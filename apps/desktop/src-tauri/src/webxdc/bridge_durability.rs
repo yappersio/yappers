@@ -145,7 +145,7 @@ pub(crate) async fn webxdc_compact_room(
     else {
         return Err(CommandError::from_code("webxdc_invalid_request"));
     };
-    if super::status_slot().runner.status().instance.as_deref() != Some(instance.as_str()) {
+    if super::slot_for(Some(&instance)).is_err() {
         return Err(CommandError::from_code("webxdc_compact_unavailable"));
     }
     let export = begin(&instance);

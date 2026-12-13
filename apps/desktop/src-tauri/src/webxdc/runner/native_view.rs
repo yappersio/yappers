@@ -1,9 +1,5 @@
-//! The Rust half of a mobile view (`mobile.rs`): which native view is current,
-//! and everything that decides what it may do. The native side forwards each
-//! request, bridge message, navigation and refusal here, tagged with the
-//! generation of the view it came from; a call from a view that is no longer
-//! the current one is refused or dropped. Compiled for the host tests too, so
-//! every decision is tested without a device.
+//! Mobile registrations are isolated by generation. A minimized app keeps
+//! its archive, bridge and host until that specific generation closes.
 
 use std::sync::{
     Arc, Mutex, MutexGuard, PoisonError,
@@ -22,8 +18,7 @@ pub(super) enum ViewKind {
     SelfTest,
 }
 
-/// The current native view as Rust knows it. The native side holds at most
-/// one view; its callbacks name the generation they were built for.
+/// A native view and its own callbacks.
 struct NativeView {
     generation: u64,
     kind: ViewKind,
@@ -33,19 +28,21 @@ struct NativeView {
     ipc: Arc<ViewIpc>,
 }
 
-static CURRENT: Mutex<Option<NativeView>> = Mutex::new(None);
+static VIEWS: Mutex<Vec<NativeView>> = Mutex::new(Vec::new());
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-fn current() -> MutexGuard<'static, Option<NativeView>> {
-    CURRENT.lock().unwrap_or_else(PoisonError::into_inner)
+fn views() -> MutexGuard<'static, Vec<NativeView>> {
+    VIEWS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Make `request` the current view and answer its generation and the
-/// prelude and URL the native side builds it with. Refused while another view
-/// is current: the native side holds one view at a time.
 pub(super) fn register(request: ViewRequest, kind: ViewKind) -> Result<Registered, String> {
-    let mut slot = current();
-    if slot.is_some() {
+    let mut slot = views();
+    if slot.iter().any(|view| {
+        kind == ViewKind::SelfTest
+            || view.kind == ViewKind::SelfTest
+            || view.instance == request.instance
+            || Arc::ptr_eq(&view.host, &request.host)
+    }) {
         return Err("a mini app view is already open".to_owned());
     }
     let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
@@ -56,7 +53,7 @@ pub(super) fn register(request: ViewRequest, kind: ViewKind) -> Result<Registere
         url: request.view_url,
         bounds: request.bounds,
     };
-    *slot = Some(NativeView {
+    slot.push(NativeView {
         generation,
         kind,
         instance: request.instance,
@@ -81,30 +78,37 @@ pub(super) struct Registered {
     pub(super) bounds: Bounds,
 }
 
-/// Drop the registration of `generation`, if it is still the current view.
 pub(super) fn forget(generation: u64) {
-    let mut slot = current();
-    if slot
-        .as_ref()
-        .is_some_and(|view| view.generation == generation)
-    {
-        *slot = None;
-    }
+    views().retain(|view| view.generation != generation);
 }
 
-/// The current view of `kind`, as (generation, instance).
 pub(super) fn current_of(kind: ViewKind) -> Option<(u64, String)> {
-    current()
-        .as_ref()
-        .filter(|view| view.kind == kind)
+    views()
+        .iter()
+        .rev()
+        .find(|view| view.kind == kind)
         .map(|view| (view.generation, view.instance.clone()))
+}
+
+pub(super) fn generation_of(instance: &str) -> Option<u64> {
+    views()
+        .iter()
+        .find(|view| view.kind == ViewKind::App && view.instance == instance)
+        .map(|view| view.generation)
+}
+
+pub(super) fn generation_for_host(host: &Arc<Mutex<HostState>>) -> Option<u64> {
+    views()
+        .iter()
+        .find(|view| view.kind == ViewKind::App && Arc::ptr_eq(&view.host, host))
+        .map(|view| view.generation)
 }
 
 /// The view's archive and host, while `generation` is still the current view.
 fn view_of(generation: u64) -> Option<(Arc<archive::XdcArchive>, Arc<Mutex<HostState>>)> {
-    current()
-        .as_ref()
-        .filter(|view| view.generation == generation)
+    views()
+        .iter()
+        .find(|view| view.generation == generation)
         .map(|view| (Arc::clone(&view.archive), Arc::clone(&view.host)))
 }
 
@@ -145,9 +149,9 @@ pub(super) fn message(generation: u64, origin: &str, body: String) {
 }
 
 fn ipc_of(generation: u64) -> Option<Arc<ViewIpc>> {
-    current()
-        .as_ref()
-        .filter(|view| view.generation == generation)
+    views()
+        .iter()
+        .find(|view| view.generation == generation)
         .map(|view| Arc::clone(&view.ipc))
 }
 
@@ -321,6 +325,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn two_app_views_keep_distinct_callbacks_and_close_independently() {
+        let _serial = SERIAL.lock().await;
+        let a = Arc::new(Mutex::new(HostState::default()));
+        let b = Arc::new(Mutex::new(HostState::default()));
+        let (first, mut first_rx) = request(&a);
+        let (mut second, mut second_rx) = request(&b);
+        second.instance = "instance-2".to_owned();
+        let one = register(first, ViewKind::App).unwrap().generation;
+        let two = register(second, ViewKind::App).unwrap().generation;
+        assert_eq!(generation_for_host(&a), Some(one));
+        assert_eq!(generation_of("instance-2"), Some(two));
+        assert!(register(request_again(&b), ViewKind::App).is_err());
+        message(one, ORIGIN, r#"{"type":"self-test","id":1}"#.to_owned());
+        assert_eq!(
+            first_rx.try_recv().unwrap(),
+            r#"{"type":"self-test","id":1}"#
+        );
+        assert!(second_rx.try_recv().is_err());
+        forget(one);
+        assert_eq!(generation_of("instance-1"), None);
+        message(two, ORIGIN, r#"{"type":"self-test","id":2}"#.to_owned());
+        assert_eq!(
+            second_rx.try_recv().unwrap(),
+            r#"{"type":"self-test","id":2}"#
+        );
+        forget(two);
+    }
+
+    #[tokio::test]
     async fn only_the_current_view_is_served_and_only_its_own_origin() {
         let _serial = SERIAL.lock().await;
         let host = Arc::new(Mutex::new(HostState::default()));
@@ -364,7 +397,7 @@ mod tests {
         );
         assert!(
             register(request_again(&host), ViewKind::App).is_err(),
-            "one native view at a time"
+            "the engine self-test runs alone"
         );
 
         forget(generation);

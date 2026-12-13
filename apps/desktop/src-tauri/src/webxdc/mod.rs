@@ -22,7 +22,7 @@ mod video;
 #[cfg(target_os = "android")]
 pub(crate) use runner::init as android_runner_plugin;
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::AppHandle;
@@ -204,18 +204,61 @@ pub(crate) const fn platform_name() -> &'static str {
     }
 }
 
-/// The one runner a window may have. The lock only guards counters and meta;
-/// the native view stays on the UI thread in the runner module.
-static STATUS_SLOT: OnceLock<StatusSlot> = OnceLock::new();
-
+/// Each phone session owns a native view and an independent bridge. Desktop
+/// still has one slot. Never hold the registry lock across a native call.
+#[derive(Default)]
 struct StatusSlot {
     runner: runner::RunnerSlot,
 }
 
-fn status_slot() -> &'static StatusSlot {
-    STATUS_SLOT.get_or_init(|| StatusSlot {
-        runner: runner::RunnerSlot::default(),
-    })
+static SLOTS: Mutex<Vec<(String, Arc<StatusSlot>)>> = Mutex::new(Vec::new());
+
+fn slots() -> std::sync::MutexGuard<'static, Vec<(String, Arc<StatusSlot>)>> {
+    SLOTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn reserve_slot(instance: &str) -> Result<Arc<StatusSlot>, CommandError> {
+    let mut live = slots();
+    // Android has four isolated service processes. Never evict a running app.
+    let full = if cfg!(target_os = "android") {
+        live.len() >= 4
+    } else {
+        cfg!(desktop) && !live.is_empty()
+    };
+    if full && cfg!(target_os = "android") {
+        return Err(CommandError::from_code("webxdc_session_limit"));
+    }
+    if full || live.iter().any(|(id, _)| id == instance) {
+        return Err(CommandError::from_code("webxdc_busy"));
+    }
+    let slot = Arc::new(StatusSlot::default());
+    live.push((instance.to_owned(), slot.clone()));
+    Ok(slot)
+}
+
+fn slot_for(instance: Option<&str>) -> Result<Arc<StatusSlot>, CommandError> {
+    slots()
+        .iter()
+        .rev()
+        .find(|(id, _)| instance.is_none_or(|wanted| wanted == id))
+        .map(|(_, slot)| slot.clone())
+        .ok_or_else(|| CommandError::from_code("webxdc_not_open"))
+}
+
+fn status_slot() -> Arc<StatusSlot> {
+    slot_for(None).unwrap_or_default()
+}
+
+fn release_slot(slot: &Arc<StatusSlot>) {
+    slots().retain(|(_, live)| !Arc::ptr_eq(live, slot));
+}
+
+async fn close_slot(app: &AppHandle, slot: &Arc<StatusSlot>) -> WebxdcStatus {
+    let status = slot.runner.close(app).await;
+    release_slot(slot);
+    status
 }
 
 /// What the main window shows of itself: whether it is visible, and whether it is minimized.
@@ -251,9 +294,9 @@ pub(crate) const fn window_shown(window: MainWindowState) -> bool {
 /// closed): a Yapp's host calls run only while the person can see it.
 pub(crate) fn view_visible(instance: &str, window: MainWindowState) -> bool {
     window_shown(window)
-        && status_slot()
-            .runner
-            .watch(instance)
+        && slot_for(Some(instance))
+            .ok()
+            .and_then(|slot| slot.runner.watch(instance))
             .is_some_and(|watch| watch.visible)
 }
 
@@ -267,7 +310,10 @@ pub(crate) fn replay_open_view(
     instance: &str,
     after: u64,
 ) {
-    if !status_slot().runner.start_replay(account, instance, after) {
+    let Ok(slot) = slot_for(Some(instance)) else {
+        return;
+    };
+    if !slot.runner.start_replay(account, instance, after) {
         return;
     }
     let Some(runtime) = crate::account_host::current_runtime(app) else {
@@ -276,7 +322,7 @@ pub(crate) fn replay_open_view(
     let app = app.clone();
     let state = std::sync::Arc::clone(state);
     runtime.spawn("webxdc-replay", async move {
-        if let Err(error) = status_slot().runner.deliver_all_pending(&app, &state).await {
+        if let Err(error) = slot.runner.deliver_all_pending(&app, &state).await {
             tracing::warn!(%error, "the mini app tail could not be delivered");
         }
     });
@@ -293,7 +339,7 @@ pub(crate) async fn webxdc_video_event(
     let attach = matches!(event, video::Event::Ready {});
     if session.len() != 32
         || !session.bytes().all(|b| b.is_ascii_hexdigit())
-        || !status_slot()
+        || !slot_for(Some(&instance))?
             .runner
             .video_session(&instance, &session, attach)
     {
@@ -1304,8 +1350,11 @@ async fn open_input(
 }
 
 #[tauri::command]
-pub(crate) async fn webxdc_close(app: AppHandle) -> WebxdcStatus {
-    status_slot().runner.close(&app).await
+pub(crate) async fn webxdc_close(app: AppHandle, instance: Option<String>) -> WebxdcStatus {
+    match slot_for(instance.as_deref()) {
+        Ok(slot) => close_slot(&app, &slot).await,
+        Err(_) => platform_status(),
+    }
 }
 
 /// Show or hide the native view. The host calls this whenever a modal, menu or
@@ -1314,6 +1363,7 @@ pub(crate) async fn webxdc_close(app: AppHandle) -> WebxdcStatus {
 #[tauri::command]
 pub(crate) async fn webxdc_set_visible(
     app: AppHandle,
+    instance: Option<String>,
     visible: bool,
 ) -> Result<WebxdcStatus, CommandError> {
     if !runner::availability().available {
@@ -1321,7 +1371,10 @@ pub(crate) async fn webxdc_set_visible(
     }
     let visible =
         visible && !crate::account_host::current(&app).is_some_and(|state| state.app_ui_locked());
-    status_slot().runner.set_visible(&app, visible).await
+    slot_for(instance.as_deref())?
+        .runner
+        .set_visible(&app, visible)
+        .await
 }
 
 /// Where the pane's content box is now, in the main window's CSS pixels.
@@ -1339,13 +1392,14 @@ pub(crate) struct WebxdcBoundsRequest {
 #[tauri::command]
 pub(crate) async fn webxdc_set_bounds(
     app: AppHandle,
+    instance: Option<String>,
     request: WebxdcBoundsRequest,
 ) -> Result<WebxdcStatus, CommandError> {
     validate_rect(request.x, request.y, request.width, request.height)?;
     if !runner::availability().available {
         return Err(CommandError::from_code("webxdc_unavailable"));
     }
-    status_slot()
+    slot_for(instance.as_deref())?
         .runner
         .set_bounds(&app, request.x, request.y, request.width, request.height)
         .await
@@ -1375,8 +1429,8 @@ pub(crate) async fn webxdc_remove_instance(
     if matches!(record.place, hub_store::WebxdcPlace::AppRoom { .. }) {
         return Err(CommandError::from_code("webxdc_invalid_request"));
     }
-    if status_slot().runner.status().instance.as_deref() == Some(instance.as_str()) {
-        let _ = status_slot().runner.close(&app).await;
+    if let Ok(slot) = slot_for(Some(&instance)) {
+        close_slot(&app, &slot).await;
     }
     state
         .webxdc_remove_instance(account, &record.instance)
@@ -1418,12 +1472,10 @@ pub(crate) async fn storage_yapp_delete(
         }
         ids
     };
-    if let Some(open) = status_slot().runner.status().instance
-        && instances
-            .iter()
-            .any(|id| hub_app::webxdc::encode_instance_hex(id) == open)
-    {
-        let _ = status_slot().runner.close(&app).await;
+    for id in &instances {
+        if let Ok(slot) = slot_for(Some(&hub_app::webxdc::encode_instance_hex(id))) {
+            close_slot(&app, &slot).await;
+        }
     }
     let result = state.storage_yapp_delete(&instances);
     crate::commands::emit_revision(&app, &state, state.revision());
@@ -1546,28 +1598,29 @@ async fn open_impl(
     if !availability.available {
         return Err(availability.open_error());
     }
-    if status_slot().runner.is_open() {
-        return Err(CommandError::from_code("webxdc_busy"));
-    }
+    let slot = reserve_slot(&input.instance)?;
     let account = input.batch.account;
-    let result = Box::pin(status_slot().runner.open(app, input)).await;
+    let result = Box::pin(slot.runner.open(app, input)).await;
     if result.is_ok()
         && crate::account_host::current(app).and_then(|state| state.event_account_id())
             != Some(account)
     {
         // The account changed while the view was building; never leave its
         // native child over the next account's page.
-        let _ = status_slot().runner.close(app).await;
+        close_slot(app, &slot).await;
         return Err(CommandError::from_code("account_switching"));
     }
     let _ = state;
     match &result {
         Ok(status) => {
             if let Some(instance) = status.instance.clone() {
-                watch_open_view(app, instance);
+                watch_open_view(app, instance, slot.clone());
             }
         }
-        Err(error) => tracing::warn!(?error, "mini app view could not be opened"),
+        Err(error) => {
+            release_slot(&slot);
+            tracing::warn!(?error, "mini app view could not be opened");
+        }
     }
     result
 }
@@ -1614,7 +1667,7 @@ const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 /// Watch the view just opened for `instance` until it closes. The Yapp runs in its own engine
 /// process on desktop; this watchdog runs on the account's runtime, never on the UI thread or in
 /// the Yapp's renderer, so a stuck Yapp cannot stop it.
-fn watch_open_view(app: &AppHandle, instance: String) {
+fn watch_open_view(app: &AppHandle, instance: String, slot: Arc<StatusSlot>) {
     let Some(runtime) = crate::account_host::current_runtime(app) else {
         return;
     };
@@ -1623,7 +1676,7 @@ fn watch_open_view(app: &AppHandle, instance: String) {
         let mut storage_told = hub_store::WebxdcShareState::Open;
         loop {
             tokio::time::sleep(WATCH_EVERY).await;
-            let Some(watch) = status_slot().runner.watch(&instance) else {
+            let Some(watch) = slot.runner.watch(&instance) else {
                 return;
             };
             storage_told = tell_storage_state(&app, &instance, storage_told).await;
@@ -1634,10 +1687,10 @@ fn watch_open_view(app: &AppHandle, instance: String) {
                 renderer_gone = watch.renderer_gone,
                 "a Yapp stopped responding and was closed"
             );
-            status_slot().runner.abandon_pending();
+            slot.runner.abandon_pending();
             // Only the view of this instance is closed; one opened meanwhile is left alone.
-            if status_slot().runner.watch(&instance).is_some() {
-                let _ = status_slot().runner.close(&app).await;
+            if slot.runner.watch(&instance).is_some() {
+                close_slot(&app, &slot).await;
             }
             if let Some(state) = crate::account_host::current(&app) {
                 crate::account_events::emit_account(
@@ -1732,7 +1785,7 @@ pub(crate) async fn webxdc_import_answer(
     request: WebxdcImportAnswerRequest,
 ) -> Result<(), CommandError> {
     validate_instance(&request.instance)?;
-    let _delivery = status_slot()
+    let _delivery = slot_for(Some(&request.instance))?
         .runner
         .import_delivery(&request.instance, &request.id)
         .ok_or_else(|| CommandError::from_code("webxdc_not_open"))?;
@@ -2109,7 +2162,10 @@ where
 /// to the account that is leaving, and its native child would otherwise stay
 /// on screen over the next account's page.
 pub(crate) async fn close_for_account_change(app: &AppHandle) {
-    let _ = status_slot().runner.close(app).await;
+    let sessions = slots().clone();
+    for (_, slot) in sessions {
+        close_slot(app, &slot).await;
+    }
 }
 
 /// Mobile: the app going to the background removes the running app view
@@ -2119,7 +2175,7 @@ pub(crate) async fn close_for_account_change(app: &AppHandle) {
 pub(crate) fn close_for_background(app: &AppHandle) {
     let app = app.clone();
     crate::crash_capture::spawn_logged(async move {
-        let _ = status_slot().runner.close(&app).await;
+        close_for_account_change(&app).await;
     });
 }
 
@@ -2127,11 +2183,12 @@ pub(crate) fn close_for_background(app: &AppHandle) {
 /// over a native child, and a locked bridge refuses every message.
 pub(crate) async fn hide_for_lock(app: &AppHandle) {
     // A locked app takes part in no realtime session (note 33, S7).
-    status_slot().runner.leave_realtime();
-    if status_slot().runner.is_open() && status_slot().runner.set_visible(app, false).await.is_err()
-    {
-        // A view that cannot be hidden must not stay over the lock screen.
-        let _ = status_slot().runner.close(app).await;
+    let sessions = slots().clone();
+    for (_, slot) in sessions {
+        slot.runner.leave_realtime();
+        if slot.runner.is_open() && slot.runner.set_visible(app, false).await.is_err() {
+            close_slot(app, &slot).await;
+        }
     }
 }
 
@@ -2151,37 +2208,37 @@ fn spawn_channel_resync(
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             };
-            let Some(instance) = status_slot().runner.status().instance else {
-                continue;
-            };
-            let Some(record) = state
-                .webxdc_instance(invalidation.account_id, &instance)
-                .ok()
-                .flatten()
-            else {
-                continue;
-            };
-            let hub_store::WebxdcPlace::Channel {
-                room_id,
-                channel_id,
-                ..
-            } = record.place
-            else {
-                continue;
-            };
-            let moved = invalidation.scopes.as_ref().iter().any(|scope| {
-                *scope
-                    == hub_app::StateInvalidationScope::SpaceChannel {
-                        room_id,
-                        channel_id,
-                    }
-            });
-            if moved
-                && let Err(error) = state
-                    .webxdc_channel_sync(invalidation.account_id, &instance)
-                    .await
-            {
-                tracing::debug!(%error, "mini app channel re-sync failed");
+            let sessions = slots().clone();
+            for (instance, _) in sessions {
+                let Some(record) = state
+                    .webxdc_instance(invalidation.account_id, &instance)
+                    .ok()
+                    .flatten()
+                else {
+                    continue;
+                };
+                let hub_store::WebxdcPlace::Channel {
+                    room_id,
+                    channel_id,
+                    ..
+                } = record.place
+                else {
+                    continue;
+                };
+                let moved = invalidation.scopes.as_ref().iter().any(|scope| {
+                    *scope
+                        == hub_app::StateInvalidationScope::SpaceChannel {
+                            room_id,
+                            channel_id,
+                        }
+                });
+                if moved
+                    && let Err(error) = state
+                        .webxdc_channel_sync(invalidation.account_id, &instance)
+                        .await
+                {
+                    tracing::debug!(%error, "mini app channel re-sync failed");
+                }
             }
         }
     });
@@ -2205,9 +2262,13 @@ pub(crate) fn spawn_update_forwarder(
                     // A failed evaluation leaves the serial unadvanced, so the
                     // same notice is retried here instead of waiting for the
                     // next update the friend happens to send.
+                    let instance = hub_app::webxdc::encode_instance_hex(&notice.instance);
+                    let Ok(slot) = slot_for(Some(&instance)) else {
+                        continue;
+                    };
                     let mut attempt = 0;
                     loop {
-                        match status_slot()
+                        match slot
                             .runner
                             .deliver_pending(&app, &state, notice.clone())
                             .await
@@ -2227,7 +2288,10 @@ pub(crate) fn spawn_update_forwarder(
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     let _ = tauri::Emitter::emit(&app, MY_YAPPS_CHANGED_EVENT, ());
-                    let _ = status_slot().runner.deliver_all_pending(&app, &state).await;
+                    let sessions = slots().clone();
+                    for (_, slot) in sessions {
+                        let _ = slot.runner.deliver_all_pending(&app, &state).await;
+                    }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             }

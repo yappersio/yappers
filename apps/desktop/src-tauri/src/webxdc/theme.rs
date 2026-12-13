@@ -209,7 +209,8 @@ pub(crate) async fn webxdc_set_theme(
         return Ok(());
     }
     *THEME.lock_unpoisoned() = Some(theme.clone());
-    if let Some(instance) = super::status_slot().runner.status().instance {
+    let sessions = super::slots().clone();
+    for (instance, _) in sessions {
         let script = format!(
             "window.__webxdcTheme && window.__webxdcTheme({});",
             super::js::json_for_script(&theme)

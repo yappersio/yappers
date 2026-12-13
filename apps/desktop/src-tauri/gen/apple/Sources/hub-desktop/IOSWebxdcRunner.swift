@@ -93,27 +93,27 @@ private enum WebxdcEvent: Int32 {
 }
 
 private final class IOSWebxdcRunner: NSObject, WKNavigationDelegate, WKUIDelegate {
-  private static var runner: IOSWebxdcRunner?
+  private static var runners: [UInt64: IOSWebxdcRunner] = [:]
   private static var pauseObserver: NSObjectProtocol?
 
   let generation: UInt64
   let view: WKWebView
 
   static func current(_ generation: UInt64) -> WKWebView? {
-    runner.flatMap { $0.generation == generation ? $0.view : nil }
+    runners[generation]?.view
   }
 
   static func open(_ generation: UInt64, _ url: String, _ prelude: String, _ box: CGRect) -> Bool {
-    guard runner == nil, let target = URL(string: url), let main = mainWebView(), let host = main.superview else { return false }
+    guard runners[generation] == nil, let target = URL(string: url), let main = mainWebView(), let host = main.superview else { return false }
     let built = IOSWebxdcRunner(generation: generation, prelude: prelude)
-    runner = built
+    runners[generation] = built
     built.view.frame = frame(box)
     host.addSubview(built.view)
     if pauseObserver == nil {
       // Backgrounding hides the view at once; Rust closes it as well.
       pauseObserver = NotificationCenter.default.addObserver(
         forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
-        runner?.view.isHidden = true
+        runners.values.forEach { $0.view.isHidden = true }
       }
     }
     built.installRulesThenLoad(target)
@@ -121,8 +121,7 @@ private final class IOSWebxdcRunner: NSObject, WKNavigationDelegate, WKUIDelegat
   }
 
   static func close(_ generation: UInt64) -> Bool {
-    guard let built = runner, built.generation == generation else { return false }
-    runner = nil
+    guard let built = runners.removeValue(forKey: generation) else { return false }
     built.view.stopLoading()
     built.view.configuration.userContentController.removeScriptMessageHandler(forName: "ipc")
     built.view.configuration.userContentController.removeAllUserScripts()
@@ -143,15 +142,15 @@ private final class IOSWebxdcRunner: NSObject, WKNavigationDelegate, WKUIDelegat
   private static func mainWebView() -> WKWebView? {
     let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
     for window in windows {
-      if let found = firstWebView(in: window, excluding: runner?.view) { return found }
+      if let found = firstWebView(in: window) { return found }
     }
     return nil
   }
 
-  private static func firstWebView(in view: UIView, excluding: WKWebView?) -> WKWebView? {
-    if let web = view as? WKWebView, web !== excluding { return web }
+  private static func firstWebView(in view: UIView) -> WKWebView? {
+    if let web = view as? WKWebView, !runners.values.contains(where: { $0.view === web }) { return web }
     for child in view.subviews {
-      if let found = firstWebView(in: child, excluding: excluding) { return found }
+      if let found = firstWebView(in: child) { return found }
     }
     return nil
   }
@@ -194,7 +193,7 @@ private final class IOSWebxdcRunner: NSObject, WKNavigationDelegate, WKUIDelegat
     WKContentRuleListStore.default().compileContentRuleList(
       forIdentifier: "yappers-webxdc-block-all", encodedContentRuleList: json) { [weak self] list, _ in
       DispatchQueue.main.async {
-        guard let self, IOSWebxdcRunner.runner === self else { return }
+        guard let self, IOSWebxdcRunner.runners[self.generation] === self else { return }
         guard let list else {
           hubWebxdcRules(self.generation, false)
           return

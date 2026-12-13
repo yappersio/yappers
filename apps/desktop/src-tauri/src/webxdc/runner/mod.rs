@@ -427,8 +427,16 @@ impl RunnerSlot {
 
     pub(crate) async fn close(&self, app: &AppHandle) -> WebxdcStatus {
         let _operation = self.operation.lock().await;
+        // A second close can arrive from a pane cleanup after the old slot
+        // has been released. Never close its replacement's desktop view.
+        if !self.is_open() {
+            return self.status();
+        }
         // Closing the pane leaves the realtime session first (note 33, S7).
         self.leave_realtime();
+        #[cfg(mobile)]
+        let closed = view::close(app, &self.host).await;
+        #[cfg(desktop)]
         let closed = view::close(app).await;
         // Stop the view before the final row is written: no bridge message can
         // change the map after the native child is gone.
@@ -519,7 +527,11 @@ impl RunnerSlot {
             width,
             height,
         };
-        view::set_bounds(app, bounds).await.map_err(|error| {
+        #[cfg(mobile)]
+        let result = view::set_bounds(app, &self.host, bounds).await;
+        #[cfg(desktop)]
+        let result = view::set_bounds(app, bounds).await;
+        result.map_err(|error| {
             tracing::warn!(%error, "the mini app view bounds could not be changed");
             CommandError::from_code("webxdc_not_open")
         })?;
@@ -602,6 +614,9 @@ impl RunnerSlot {
         app: &AppHandle,
         visible: bool,
     ) -> Result<(bool, bool), String> {
+        #[cfg(mobile)]
+        return view::set_visible(app, &self.host, visible).await;
+        #[cfg(desktop)]
         view::set_visible(app, visible).await
     }
 

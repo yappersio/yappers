@@ -48,7 +48,7 @@ import java.util.concurrent.TimeUnit
  * or crashes stops only this process. The app kills it after every close and whenever the host's
  * watchdog gives up on it; each open starts a fresh process.
  */
-class YappProcessService : Service() {
+open class YappProcessService : Service() {
   private val main = Handler(Looper.getMainLooper())
   private var host: SurfaceControlViewHost? = null
   private var view: WebView? = null
@@ -330,3 +330,7 @@ class YappProcessService : Service() {
     const val ORIGIN = "http://xdc.localhost"
   }
 }
+
+class YappProcessService2 : YappProcessService()
+class YappProcessService3 : YappProcessService()
+class YappProcessService4 : YappProcessService()

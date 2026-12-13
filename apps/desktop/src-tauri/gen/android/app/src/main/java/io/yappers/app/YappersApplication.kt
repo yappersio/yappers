@@ -4,14 +4,15 @@ import android.app.Application
 import android.os.Build
 import android.webkit.WebView
 
-/** Runs in both processes before any activity or service. Never start Tauri here. */
+/** Runs in every process before any activity or service. Never start Tauri here. */
 class YappersApplication : Application() {
   var yappDirectoryReady = false
     private set
 
   override fun onCreate() {
     super.onCreate()
-    val yapp = Build.VERSION.SDK_INT >= 28 && Application.getProcessName() == "$packageName:yapp"
+    val suffix = if (Build.VERSION.SDK_INT >= 28) Application.getProcessName().substringAfter(':', "") else ""
+    val yapp = suffix in setOf("yapp", "yapp2", "yapp3", "yapp4")
     val previous = Thread.getDefaultUncaughtExceptionHandler()
     val process = if (yapp) "yapp" else "main"
     Thread.setDefaultUncaughtExceptionHandler { thread, error ->
@@ -28,7 +29,7 @@ class YappersApplication : Application() {
       }
     }
     if (yapp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      yappDirectoryReady = runCatching { WebView.setDataDirectorySuffix("yapp") }.isSuccess
+      yappDirectoryReady = runCatching { WebView.setDataDirectorySuffix(suffix) }.isSuccess
     }
   }
 }

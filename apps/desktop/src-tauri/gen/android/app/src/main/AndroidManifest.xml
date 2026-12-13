@@ -36,6 +36,9 @@
              crashes its renderer stops only this process, never the app's UI
              (WebxdcRunnerPlugin, YappProcessService). -->
         <service android:name=".YappProcessService" android:process=":yapp" android:exported="false" />
+        <service android:name=".YappProcessService2" android:process=":yapp2" android:exported="false" />
+        <service android:name=".YappProcessService3" android:process=":yapp3" android:exported="false" />
+        <service android:name=".YappProcessService4" android:process=":yapp4" android:exported="false" />
         <service android:name=".AndroidVoiceService" android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
         <service android:name=".AndroidConnectionService" android:exported="false"

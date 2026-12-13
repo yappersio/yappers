@@ -11,6 +11,7 @@ use std::{
 
 use super::{Bounds, OpenAnswer, OpenSpec, native_view};
 use crate::webxdc::runner::{CONTENT_RULE_LIST, RULES_FAILED, RULES_INSTALLED};
+use std::collections::BTreeMap;
 
 unsafe extern "C" {
     fn hub_ios_webxdc_open(
@@ -36,9 +37,9 @@ unsafe extern "C" {
 type PendingSnapshot = Option<(u64, std::sync::mpsc::Sender<String>)>;
 static SNAPSHOT: Mutex<PendingSnapshot> = Mutex::new(None);
 
-/// The rule-list state of the current view, which the Swift side reports
+/// The rule-list state of each live view, which the Swift side reports
 /// once the asynchronous compile ends.
-static RULES: Mutex<Option<(u64, Arc<AtomicU8>)>> = Mutex::new(None);
+static RULES: Mutex<BTreeMap<u64, Arc<AtomicU8>>> = Mutex::new(BTreeMap::new());
 
 fn c_string(value: &str) -> Result<CString, String> {
     CString::new(value).map_err(|_| "a mini app view string holds a NUL byte".to_owned())
@@ -47,8 +48,10 @@ fn c_string(value: &str) -> Result<CString, String> {
 pub(super) fn open(spec: &OpenSpec) -> Result<OpenAnswer, String> {
     let url = c_string(&spec.url)?;
     let script = c_string(&spec.script)?;
-    *RULES.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some((spec.generation, Arc::clone(&spec.rules)));
+    RULES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(spec.generation, Arc::clone(&spec.rules));
     // SAFETY: both strings outlive the call; the Swift side copies them.
     let answer = unsafe {
         hub_ios_webxdc_open(
@@ -72,6 +75,10 @@ pub(super) fn open(spec: &OpenSpec) -> Result<OpenAnswer, String> {
 }
 
 pub(super) fn close(generation: u64) -> Result<bool, String> {
+    RULES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&generation);
     // SAFETY: a plain value call.
     Ok(unsafe { hub_ios_webxdc_close(generation) })
 }
@@ -235,9 +242,7 @@ pub unsafe extern "C" fn hub_ios_webxdc_event(generation: u64, code: i32, url: *
 #[unsafe(no_mangle)]
 pub extern "C" fn hub_ios_webxdc_rules(generation: u64, installed: bool) {
     let rules = RULES.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((current, state)) = rules.as_ref()
-        && *current == generation
-    {
+    if let Some(state) = rules.get(&generation) {
         state.store(
             if installed {
                 RULES_INSTALLED

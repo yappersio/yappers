@@ -16,9 +16,10 @@
 //! either: the prelude removes it before any app script runs, and the engine
 //! self-test proves that in every frame before the first app opens.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "ios")]
-use std::sync::{Arc, atomic::AtomicU8};
+use std::sync::atomic::AtomicU8;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tauri::AppHandle;
 
@@ -187,8 +188,8 @@ pub(super) async fn build(
 
 /// Close the app view. `None` when none was open; otherwise whether the
 /// native side destroyed the view and deleted its store.
-pub(super) async fn close(_app: &AppHandle) -> Option<bool> {
-    let (generation, _) = native_view::current_of(ViewKind::App)?;
+pub(super) async fn close(_app: &AppHandle, host: &Arc<Mutex<super::HostState>>) -> Option<bool> {
+    let generation = native_view::generation_for_host(host)?;
     let removed = blocking(move || native::close(generation)).await;
     native_view::forget(generation);
     Some(removed.unwrap_or_else(|error| {
@@ -202,19 +203,17 @@ pub(super) async fn evaluate(
     instance: String,
     script: String,
 ) -> Result<(), String> {
-    let Some((generation, open)) = native_view::current_of(ViewKind::App) else {
-        return Err("the mini app view is not open".to_owned());
-    };
-    // The view may have been replaced since the caller read its instance:
-    // another instance never receives this one's script.
-    if open != instance {
-        return Err("another mini app view is open".to_owned());
-    }
+    let generation =
+        native_view::generation_of(&instance).ok_or("the mini app view is not open")?;
     blocking(move || native::evaluate(generation, &script)).await
 }
 
-pub(super) async fn set_visible(app: &AppHandle, visible: bool) -> Result<(bool, bool), String> {
-    let Some((generation, _)) = native_view::current_of(ViewKind::App) else {
+pub(super) async fn set_visible(
+    app: &AppHandle,
+    host: &Arc<Mutex<super::HostState>>,
+    visible: bool,
+) -> Result<(bool, bool), String> {
+    let Some(generation) = native_view::generation_for_host(host) else {
         return Err("the mini app view is not open".to_owned());
     };
     let locked = crate::account_host::current(app).is_some_and(|state| state.app_ui_locked());
@@ -223,8 +222,12 @@ pub(super) async fn set_visible(app: &AppHandle, visible: bool) -> Result<(bool,
     Ok((visible, native))
 }
 
-pub(super) async fn set_bounds(_app: &AppHandle, bounds: Bounds) -> Result<(), String> {
-    let Some((generation, _)) = native_view::current_of(ViewKind::App) else {
+pub(super) async fn set_bounds(
+    _app: &AppHandle,
+    host: &Arc<Mutex<super::HostState>>,
+    bounds: Bounds,
+) -> Result<(), String> {
+    let Some(generation) = native_view::generation_for_host(host) else {
         return Err("the mini app view is not open".to_owned());
     };
     blocking(move || native::set_bounds(generation, bounds)).await

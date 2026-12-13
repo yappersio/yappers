@@ -69,7 +69,7 @@ internal class WebxdcBoundsArgs {
 
 /**
  * The Yapp view (note 33 section 8.3, mobile), out of the app's process. The Yapp's `WebView` lives
- * in the `:yapp` process (`YappProcessService`), drawn into a `SurfaceControlViewHost`; here the app
+ * in its own service process (`YappProcessService`), drawn into a `SurfaceControlViewHost`; here the app
  * only places that surface in a `SurfaceView` over Tauri's view and answers the Yapp's requests
  * from Rust (`webxdc/runner/native_view.rs`) over `YappIpc`. A Yapp that loops, runs out of memory
  * or crashes its renderer stops only that process: the app sees the process die (or the watchdog
@@ -78,13 +78,67 @@ internal class WebxdcBoundsArgs {
  * The engine configuration is unchanged from the in-process view: its own WebView profile, every
  * request answered by Rust, network loads blocked, no file or content access, no windows, no
  * downloads, every permission denied, the prelude in every frame before any app script, and the
- * bridge (`window.ipc`) only on the app's origin. The commands Rust calls are the same. One view at
- * a time, named by Rust's generation. Yapps need Android 11 (an out-of-process surface).
+ * bridge (`window.ipc`) only on the app's origin. The commands Rust calls are the same. Each view
+ * is named by Rust's generation. Yapps need Android 11 (an out-of-process surface).
  */
 @TauriPlugin
 class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
+  // A different process and WebView data directory per concurrent session.
+  private val views = listOf(
+    YappProcessService::class.java, YappProcessService2::class.java,
+    YappProcessService3::class.java, YappProcessService4::class.java,
+  ).map { YappSurface(activity, it) }
+
+  @Command fun support(invoke: Invoke) = views.first().support(invoke)
+
+  @Command fun open(invoke: Invoke) {
+    activity.runOnUiThread {
+      val free = views.firstOrNull { it.free() }
+      if (free == null) invoke.reject("YappHostBusy") else free.open(invoke)
+    }
+  }
+
+  private fun route(invoke: Invoke, id: Long, action: (YappSurface) -> Unit) {
+    activity.runOnUiThread {
+      val view = views.firstOrNull { it.owns(id) }
+      if (view == null) invoke.reject("YappNotOpen") else action(view)
+    }
+  }
+
+  @Command fun close(invoke: Invoke) {
+    val args = invoke.parseArgs(WebxdcViewArgs::class.java)
+    route(invoke, args.generation) { it.close(invoke, args) }
+  }
+
+  @Command fun evaluate(invoke: Invoke) {
+    val args = invoke.parseArgs(WebxdcEvaluateArgs::class.java)
+    route(invoke, args.generation) { it.evaluate(invoke, args) }
+  }
+
+  @Command fun setVisible(invoke: Invoke) {
+    val args = invoke.parseArgs(WebxdcVisibleArgs::class.java)
+    route(invoke, args.generation) { it.setVisible(invoke, args) }
+  }
+
+  @Command fun setBounds(invoke: Invoke) {
+    val args = invoke.parseArgs(WebxdcBoundsArgs::class.java)
+    route(invoke, args.generation) { it.setBounds(invoke, args) }
+  }
+
+  @Command fun snapshot(invoke: Invoke) {
+    val args = invoke.parseArgs(WebxdcViewArgs::class.java)
+    route(invoke, args.generation) { it.snapshot(invoke, args) }
+  }
+
+  override fun onPause() = views.forEach { it.onPause() }
+  override fun onDestroy(activity: AppCompatActivity) = views.forEach { it.destroyHost() }
+}
+
+private class YappSurface(private val activity: Activity, private val service: Class<out YappProcessService>) {
   private var surface: SurfaceView? = null
-  private var generation = 0L
+  @Volatile private var generation = 0L
+  fun owns(id: Long) = generation == id && surface != null
+  fun free() = surface == null && opening == null
   private var control: IBinder? = null
   private var connection: ServiceConnection? = null
   private var yappPid = 0
@@ -108,7 +162,7 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
     runCatching(work).onFailure { failOpen(it.javaClass.simpleName) }
   }
 
-  @Command fun open(invoke: Invoke) {
+  fun open(invoke: Invoke) {
     activity.runOnUiThread {
       if (surface != null || opening != null) {
         invoke.reject("a mini app view is already open")
@@ -166,7 +220,7 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
       override fun onServiceDisconnected(name: ComponentName) = processGone(args.generation)
     }
     connection = connected
-    if (!activity.bindService(Intent(activity, YappProcessService::class.java), connected, Context.BIND_AUTO_CREATE)) {
+    if (!activity.bindService(Intent(activity, service), connected, Context.BIND_AUTO_CREATE)) {
       failOpen("YappBindFailed")
     }
   }
@@ -228,15 +282,15 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
-  @Command fun support(invoke: Invoke) = command(invoke) {
+  fun support(invoke: Invoke) = command(invoke) {
     val missing = org.json.JSONArray()
     if (!YappIpc.supported(Build.VERSION.SDK_INT)) missing.put(YappIpc.ANDROID_OUTDATED)
     else missingFeatures().forEach { missing.put(it) }
     invoke.resolve(JSObject().put("missing", missing))
   }
 
-  @Command fun close(invoke: Invoke) = command(invoke) {
-    val wanted = invoke.parseArgs(WebxdcViewArgs::class.java).generation
+  fun close(invoke: Invoke, args: WebxdcViewArgs) = command(invoke) {
+    val wanted = args.generation
     val binder = control
     if (surface == null || wanted != generation || binder == null) {
       invoke.resolve(JSObject().put("removed", false))
@@ -264,8 +318,7 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
-  @Command fun evaluate(invoke: Invoke) = command(invoke) {
-    val args = invoke.parseArgs(WebxdcEvaluateArgs::class.java)
+  fun evaluate(invoke: Invoke, args: WebxdcEvaluateArgs) = command(invoke) {
     val binder = currentControl(args.generation)
     worker.execute {
       val sent = YappIpc.scriptFits(args.script) && send(binder, YappIpc.EVALUATE) {
@@ -285,8 +338,7 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
   private fun currentControl(wanted: Long): IBinder =
     control.takeIf { surface != null && wanted == generation } ?: error("the mini app view is not open")
 
-  @Command fun setVisible(invoke: Invoke) = command(invoke) {
-    val args = invoke.parseArgs(WebxdcVisibleArgs::class.java)
+  fun setVisible(invoke: Invoke, args: WebxdcVisibleArgs) = command(invoke) {
     val current = checkNotNull(surface.takeIf { args.generation == generation })
     runCatching { current.visibility = if (args.visible) View.VISIBLE else View.INVISIBLE }.onFailure {
       processGone(args.generation)
@@ -295,8 +347,7 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(JSObject().put("visible", current.isShown))
   }
 
-  @Command fun setBounds(invoke: Invoke) = command(invoke) {
-    val args = invoke.parseArgs(WebxdcBoundsArgs::class.java)
+  fun setBounds(invoke: Invoke, args: WebxdcBoundsArgs) = command(invoke) {
     val binder = currentControl(args.generation)
     val box = layout(args.x, args.y, args.width, args.height)
     surface?.layoutParams = box
@@ -308,8 +359,7 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(JSObject())
   }
 
-  @Command fun snapshot(invoke: Invoke) = command(invoke) {
-    val args = invoke.parseArgs(WebxdcViewArgs::class.java)
+  fun snapshot(invoke: Invoke, args: WebxdcViewArgs) = command(invoke) {
     val binder = currentControl(args.generation)
     snapshotWaiting = invoke
     worker.execute {
@@ -317,11 +367,11 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
-  override fun onPause() {
+  fun onPause() {
     runCatching { surface?.visibility = View.INVISIBLE }.onFailure { processGone(generation) }
   }
 
-  override fun onDestroy(activity: AppCompatActivity) {
+  fun destroyHost() {
     if (opening != null) failOpen("YappActivityDestroyed") else destroy()
     worker.shutdown()
   }
@@ -343,6 +393,7 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
     val binder = control
     val pid = yappPid
     surface = null
+    generation = 0L
     control = null
     yappPid = 0
     runCatching { (current?.parent as? ViewGroup)?.removeView(current) }
@@ -363,6 +414,7 @@ class WebxdcRunnerPlugin(private val activity: Activity) : Plugin(activity) {
       if (code !in YappIpc.SERVE..YappIpc.SNAPSHOT_RESULT) return super.onTransact(code, data, reply, flags)
       data.enforceInterface(YappIpc.HOST)
       val wanted = data.readLong()
+      if (wanted != generation) return false
       return try {
         handle(code, data, reply, wanted)
         true
