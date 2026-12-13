@@ -776,6 +776,12 @@ impl VoiceLink {
         self.failure.get().copied()
     }
 
+    /// A synchronous datagram send can fail before the readers observe
+    /// shutdown. Consult the transport on the manager task in that case.
+    pub fn end_cause(&self) -> Option<VoiceLinkFailure> {
+        self.failure().or_else(|| self.transport.close_cause())
+    }
+
     /// T13: opens the stream one video frame goes out on
     /// (`super::write_video_frame`). Waits while the peer holds as many of
     /// this side's streams open as it allows.

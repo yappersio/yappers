@@ -679,10 +679,18 @@ fn mesh(nodes: &[&Node]) {
 
 /// Cuts the link between `a` and `b`, as a leave, kick or revoke does.
 fn disconnect(a: &Node, b: &Node) {
+    cut_link(a, b, false);
+}
+
+fn cut_link(a: &Node, b: &Node, interrupted: bool) {
     for (node, other) in [(a, b), (b, a)] {
         if let Some((serial, end)) = lock(&node.links).remove(&other.peer) {
             end.down.store(true, Ordering::Release);
-            node.runtime.detach_link(node.key, serial);
+            if interrupted {
+                node.runtime.interrupt_link(node.key, serial);
+            } else {
+                node.runtime.detach_link(node.key, serial);
+            }
         }
     }
 }
@@ -2873,6 +2881,46 @@ async fn stopping_the_share_ends_every_watch_and_a_late_watch_is_refused() {
     );
     let mut late = first.watch(&sharer).await;
     assert_eq!(ended(&mut late).await, WatchEnd::NotLive);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_transport_blip_resumes_the_same_watch_on_a_fresh_keyframe() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let (_, _encoder) = go_live(&sharer, 1_000).await;
+    let mut watch = viewer.watch(&sharer).await;
+    let last = next_frame(&mut watch).await.sequence;
+    cut_link(&sharer, &viewer, true);
+    assert!(notified(&mut watch, ViewerNotice::Reconnecting).await);
+    // The measured relink took almost seven seconds.
+    tokio::time::advance(Duration::from_secs(7)).await;
+    connect(&sharer, &viewer);
+    let first = next_frame(&mut watch).await;
+    assert!(first.keyframe && first.sequence > last);
+    in_order(&mut watch, 5).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interrupted_watch_expires_or_stops_on_block_or_permission_loss() {
+    for end in [WatchEnd::LinkLost, WatchEnd::Blocked, WatchEnd::Unavailable] {
+        let sharer = Node::new(0, relay(WIDE_UPLOAD));
+        let viewer = Node::new(1, relay(WIDE_UPLOAD));
+        connect(&sharer, &viewer);
+        let (_, _encoder) = go_live(&sharer, 1_000).await;
+        let mut watch = viewer.watch(&sharer).await;
+        next_frame(&mut watch).await;
+        cut_link(&sharer, &viewer, true);
+        assert!(notified(&mut watch, ViewerNotice::Reconnecting).await);
+        match end {
+            WatchEnd::Blocked => viewer.block(&[&sharer]),
+            WatchEnd::Unavailable => viewer
+                .runtime
+                .set_stream_permissions(viewer.key, BTreeSet::new()),
+            _ => tokio::time::advance(Duration::from_secs(16)).await,
+        }
+        assert_eq!(ended(&mut watch).await, end);
+    }
 }
 
 #[tokio::test(start_paused = true)]

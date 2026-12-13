@@ -169,6 +169,7 @@ pub(super) enum HubInput {
     },
     LinkDown {
         serial: u64,
+        interrupted: bool,
     },
     Blocked(BTreeSet<AccountId>),
     MayShare(bool),
@@ -556,7 +557,10 @@ impl ShareHub {
                 carrier,
                 blocked,
             } => self.link_up(serial, carrier, blocked),
-            HubInput::LinkDown { serial } => self.link_down(serial),
+            HubInput::LinkDown {
+                serial,
+                interrupted,
+            } => self.link_down(serial, interrupted),
             HubInput::Blocked(blocked) => self.set_blocked(blocked),
             HubInput::MayShare(may_share) => {
                 self.may_share = may_share;
@@ -770,7 +774,7 @@ impl ShareHub {
         let peer = carrier.peer();
         super::log::link_up(&super::log::short_peer(peer.peer));
         if let Some(previous) = self.peers.get(&peer.peer).copied() {
-            self.link_down(previous);
+            self.link_down(previous, false);
         }
         if blocked {
             self.blocked.insert(peer.peer.account_id);
@@ -825,7 +829,7 @@ impl ShareHub {
 
     /// A link of the call is gone: whatever this device published or watched
     /// over it repairs around it.
-    fn link_down(&mut self, serial: u64) {
+    fn link_down(&mut self, serial: u64, interrupted: bool) {
         let Some(link) = self.links.remove(&serial) else {
             return;
         };
@@ -851,7 +855,7 @@ impl ShareHub {
         let keys: Vec<_> = self.subscriptions.keys().copied().collect();
         for key in keys {
             let _ = self.with_subscription(key, |hub| {
-                hub.viewer_peer_gone(peer);
+                hub.viewer_peer_gone(peer, interrupted);
                 Ok::<(), ScreenShareError>(())
             });
         }

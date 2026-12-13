@@ -1483,6 +1483,14 @@ impl LinkManager {
         }
     }
 
+    /// Keep an eligible watch through replacement of the underlying link.
+    fn interrupt_share(&self, serial: Option<u64>) {
+        if let (Some(serial), Some(app)) = (serial, self.app.upgrade()) {
+            app.screen_share_runtime
+                .interrupt_link(self.share_key(), serial);
+        }
+    }
+
     /// Follows the book and the Space state: stops once this device takes
     /// part nowhere, links again from scratch once it joined another channel
     /// or took part anew, and keeps exactly the participants of its channel
@@ -1860,7 +1868,7 @@ impl LinkManager {
             if let Some(peer) = self.peers.get_mut(&key) {
                 peer.state = PeerState::AwaitingPeer;
             }
-            self.detach_share(share_serial);
+            self.interrupt_share(share_serial);
             let _ = self.links.remove(engine_link).await;
         }
         let Some(app) = self.app.upgrade() else {
@@ -1963,7 +1971,13 @@ impl LinkManager {
             return;
         };
         if let Some(PeerState::Linked(linked)) = self.peers.get(&key).map(|peer| &peer.state) {
-            self.detach_share(linked.share_serial);
+            let failure = linked.link.end_cause();
+            if failure.is_some_and(|cause| cause.interrupted()) {
+                self.interrupt_share(linked.share_serial);
+            } else {
+                self.detach_share(linked.share_serial);
+            }
+            tracing::info!(link = ?link_end.link, ?failure, "media: Space link ended, awaiting relink");
         }
         self.call.forget_peer(key);
         self.retry(key, ScopedVoiceLinkRetry::Failed);

@@ -128,7 +128,7 @@ pub(super) struct Viewer {
     /// The children this device relays the publication to.
     pub(super) children: BTreeSet<StreamPeer>,
     /// The link to the publisher this watch waits for before its watch goes
-    /// out, and until when: a camera's viewer opens it on demand.
+    /// out. A recovering screen watch keeps its deadline through placement.
     awaiting_sharer: Option<Instant>,
     /// The answer to the watch command, held while that link is missing.
     awaiting_reply: Option<oneshot::Sender<Result<(), ScreenShareError>>>,
@@ -281,6 +281,48 @@ impl Viewer {
         self.progress = None;
         self.reorder.reset();
         self.emit(ViewerEvent::Notice(ViewerNotice::CatchingUp));
+    }
+
+    /// Preserve the publication identity and replay windows, never a route,
+    /// a decoder dependency or a privilege from the failed link.
+    fn wait_for_relink(&mut self) -> bool {
+        if !self.track.is_screen()
+            || self.last_placement != Some(None)
+            || self.generation().is_none()
+            || !self.children.is_empty()
+            || !self.awaiting_children.is_empty()
+            || self.draw.wants_publisher()
+            || self.control.wants_publisher()
+        {
+            return false;
+        }
+        self.parent = None;
+        self.depth = None;
+        self.awaiting_parent = None;
+        self.reparent_asked = None;
+        self.rewatch_at = None;
+        self.capacity_sent = None;
+        self.reorder.reset();
+        self.highest_received = None;
+        self.progress = None;
+        self.last_frame = None;
+        self.app_behind = false;
+        self.seconds.clear();
+        self.reset_interval();
+        self.decoder_queue = 0;
+        self.decoded_frames = 0;
+        // Repeated failures before placement share one normal watch budget.
+        self.awaiting_sharer
+            .get_or_insert_with(|| Instant::now() + WATCH_RETRY * u32::from(WATCH_ATTEMPTS));
+        self.emit(ViewerEvent::Notice(ViewerNotice::Reconnecting));
+        true
+    }
+
+    fn reset_interval(&mut self) {
+        self.received_frames = 0;
+        self.skipped_frames = 0;
+        self.late_frames = 0;
+        self.received_bytes = 0;
     }
 
     /// The stream's bitrate as received: the busiest of the last whole
@@ -874,14 +916,18 @@ impl ShareHub {
         self.deliver(step);
     }
 
-    /// `peer`'s link is gone: the watch ends with it when it is the
-    /// publisher, and repairs when it is the parent.
-    pub(super) fn viewer_peer_gone(&mut self, peer: StreamPeer) {
+    /// A lost relay triggers repair. A direct publisher watch may wait
+    /// through a transport interruption while its permission still stands.
+    pub(super) fn viewer_peer_gone(&mut self, peer: StreamPeer, interrupted: bool) {
+        let resume = interrupted && self.stream_allowed(peer) && !self.is_blocked(peer);
         let Some(viewer) = self.focus.as_mut() else {
             return;
         };
         viewer.children.remove(&peer);
         if viewer.sharer == peer {
+            if resume && viewer.wait_for_relink() {
+                return;
+            }
             let _ = self.stop_focused(WatchEnd::LinkLost);
             return;
         }
@@ -1039,6 +1085,7 @@ impl ShareHub {
             && viewer.last_placement.is_some()
             && let Some(wait) = full_retry_wait(viewer.full_retries)
         {
+            viewer.awaiting_sharer = None;
             viewer.full_retries += 1;
             viewer.rewatch_at = Some(Instant::now() + wait);
             viewer.parent = None;
@@ -1122,6 +1169,7 @@ impl ShareHub {
         {
             viewer.totals.reparents = viewer.totals.reparents.saturating_add(1);
         }
+        viewer.awaiting_sharer = None;
         viewer.last_placement = Some(parent.parent);
         viewer.parent = Some(parent.parent);
         viewer.depth = Some(parent.depth);
@@ -1277,11 +1325,27 @@ impl ShareHub {
     /// control and is answered, and a placement under the peer or a child
     /// waiting for it goes ahead.
     pub(super) fn viewer_link_up(&mut self, peer: StreamPeer) {
+        if self
+            .focus
+            .as_ref()
+            .is_some_and(|viewer| viewer.sharer == peer)
+        {
+            if self.is_blocked(peer) {
+                let _ = self.stop_focused(WatchEnd::Blocked);
+                return;
+            }
+            if !self.stream_allowed(peer) {
+                let _ = self.stop_focused(WatchEnd::Unavailable);
+                return;
+            }
+        }
         let Some(viewer) = self.focus.as_mut() else {
             return;
         };
         let started = if viewer.awaiting_sharer.is_some() && viewer.sharer == peer {
-            viewer.awaiting_sharer = None;
+            if viewer.generation().is_none() {
+                viewer.awaiting_sharer = None;
+            }
             viewer.watch_sent = Instant::now();
             viewer.watch_attempts = 1;
             Some((viewer.watch(), viewer.awaiting_reply.take()))
@@ -1420,10 +1484,13 @@ impl ShareHub {
                 viewer.awaiting_reply.take()
             });
         if let Some(reply) = unreachable {
-            if let Some(reply) = reply {
+            let end = if let Some(reply) = reply {
                 let _ = reply.send(Err(ScreenShareError::SharerUnreachable));
-            }
-            let _ = self.stop_focused(WatchEnd::Unavailable);
+                WatchEnd::Unavailable
+            } else {
+                WatchEnd::LinkLost
+            };
+            let _ = self.stop_focused(end);
             return;
         }
         let parent = match viewer.awaiting_parent {
@@ -1495,12 +1562,11 @@ impl ShareHub {
             return;
         };
         let sharer = viewer.sharer;
+        if viewer.awaiting_sharer.is_some() {
+            // No reports for an absent route. Subscribe on the new link.
+            return;
+        }
         let Some(generation) = viewer.generation() else {
-            if viewer.awaiting_sharer.is_some() {
-                // The link manager is bringing the publisher's link up; the
-                // watch goes out when it stands.
-                return;
-            }
             if now.duration_since(viewer.watch_sent) < WATCH_RETRY {
                 return;
             }
@@ -1545,10 +1611,7 @@ impl ShareHub {
             ext: Default::default(),
         };
         let track = viewer.track;
-        viewer.received_frames = 0;
-        viewer.skipped_frames = 0;
-        viewer.late_frames = 0;
-        viewer.received_bytes = 0;
+        viewer.reset_interval();
 
         // What this device can feed: nothing until the stream is measured,
         // with relaying turned off, or in privacy mode.

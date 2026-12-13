@@ -815,7 +815,24 @@ impl ScreenShareRuntime {
 
     /// The link numbered `serial` is gone.
     pub(crate) fn detach_link(&self, key: ShareScopeKey, serial: u64) {
-        self.input(key, HubInput::LinkDown { serial });
+        self.input(
+            key,
+            HubInput::LinkDown {
+                serial,
+                interrupted: false,
+            },
+        );
+    }
+
+    /// The Space session still stands and will authenticate a replacement.
+    pub(crate) fn interrupt_link(&self, key: ShareScopeKey, serial: u64) {
+        self.input(
+            key,
+            HubInput::LinkDown {
+                serial,
+                interrupted: true,
+            },
+        );
     }
 
     /// Current sharers allowed by the Space channel's governance. DM calls
