@@ -39,6 +39,13 @@ export function connectLinkVideo(instance: string, receive: (request: VideoReque
   };
 }
 
+/** Only a direct link needs a DNS preflight. Call after the session's IP decision. */
+export async function canLoadVideo(directHost: string | null): Promise<boolean> {
+  if (directHost !== null &&
+      await invoke<unknown>("link_video_public_host", { host: directHost }).catch(() => false) !== true) return false;
+  return linkVideoWrapperAvailable();
+}
+
 export function linkVideoWrapperAvailable(): Promise<boolean> {
   if (answer === null || Date.now() >= retryAt) {
     retryAt = Infinity;

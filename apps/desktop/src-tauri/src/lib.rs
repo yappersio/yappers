@@ -1422,6 +1422,7 @@ pub fn run() {
             link_preview_commands::scoped_preview_join,
             link_preview_commands::link_previews_get,
             link_preview_commands::link_previews_set,
+            link_video_window::link_video_public_host,
             link_video_window::link_video_wrapper_available
             ],
         )));

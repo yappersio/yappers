@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { connectLinkVideo, linkVideoWrapperAvailable, type VideoControl } from "../../bridge/linkVideoBridge";
+import { connectLinkVideo, canLoadVideo, type VideoControl } from "../../bridge/linkVideoBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { useCurrentSession } from "../../state/session/currentSession";
@@ -28,7 +28,7 @@ export function WebxdcVideo({ instance, hash }: { instance: string; hash: string
   const commands = useRef(new Map<string, VideoControl>());
   const channel = useRef<ReturnType<typeof connectLinkVideo> | null>(null);
 
-  const privateMode = settings?.connectionPrivacy !== "standard" || settings.readFailed;
+  const privateMode = error !== null || settings?.connectionPrivacy !== "standard" || settings.readFailed;
   const access = session && load && (settings || error)
     ? videoAccess(session, privateMode, webxdcTrust.hasVideoNotice(hash)) : null;
   function answer(allow: boolean) {
@@ -111,7 +111,8 @@ export function WebxdcVideo({ instance, hash }: { instance: string; hash: string
     };
     window.addEventListener("message", receive);
     // Even the wrapper probe waits for consent. A failed probe never opens an external browser.
-    void linkVideoWrapperAvailable().then((available) => {
+    const directHost = load.source.kind === "direct" ? new URL(load.source.source).hostname : null;
+    void canLoadVideo(directHost).then((available) => {
       if (!live || !session.current() || active.current !== load) return;
       if (available) setStarted(load);
       else fail();
