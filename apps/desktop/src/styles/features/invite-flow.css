@@ -42,6 +42,17 @@
   transform: var(--_arrive);
 }
 
+.invite-admission {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}
+.invite-admission > span:first-child { margin-inline-end: auto; }
+.invite-admission > [role="alert"] { color: var(--hub-danger-ink); }
+.invite-admission > .hub-scope-copy-field { flex-basis: 100%; min-inline-size: 0; }
+
 .hub-scope-invite-flow.hub-part-stage {
   display: grid;
   min-width: 0;

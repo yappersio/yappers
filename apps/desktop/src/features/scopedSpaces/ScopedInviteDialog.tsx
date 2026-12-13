@@ -6,6 +6,11 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
+import { spaceShareLinkFor } from "../shortCodes/shortCode";
+import { ScopedJoiningSettings } from "./ScopedJoiningSettings";
+import { inviteDialogJoinLinkAction } from "./scopedSpaceSettingsActions";
 import { HubTabs } from "../../shared/ui/primitive/HubTabs";
 
 import { InviteFriends } from "./InviteFriends";
@@ -95,12 +100,14 @@ export function ScopedInviteDialog({
   spaceName,
   open,
   onClose,
+  canManageSpace = false,
   contacts,
 }: {
   spaceId: string;
   spaceName: string;
   open: boolean;
   onClose(): void;
+  canManageSpace?: boolean;
   contacts: readonly ContactSnapshot[];
 }) {
   const { messages } = useI18n();
@@ -108,7 +115,9 @@ export function ScopedInviteDialog({
   const accountId = useLocalAccountId();
   const { flow, state } = useInviteFlow(accountId, spaceId, open);
   const members = useInviteMembers(accountId, spaceId, open);
-  const policy = useInviteJoinPolicy(accountId, spaceId, open);
+  const [editing, setEditing] = useState(false);
+  const joining = open && editing && canManageSpace;
+  const policy = useInviteJoinPolicy(accountId, spaceId, open && !joining);
   const sending = state.phase === "sending";
   const friendsRoot = useRef<HTMLDivElement>(null);
   const sendingPane = useRef<HTMLDivElement>(null);
@@ -140,6 +149,12 @@ export function ScopedInviteDialog({
     target?.focus({ preventScroll: true });
   }, [open, state.phase]);
 
+  if (joining) return (
+    <HubDialog open onClose={() => setEditing(false)} title={messages.spaceAdmin.sectionTitles.joining}
+      description={spaceName} closeLabel={messages.common.back} size="md" mobilePresentation="compact">
+      <ScopedJoiningSettings key={spaceId} spaceId={spaceId} />
+    </HubDialog>
+  );
   return (
     <HubDialog
       open={open}
@@ -162,6 +177,7 @@ export function ScopedInviteDialog({
         flow={flow}
         members={members}
         policy={policy}
+        onSettings={canManageSpace ? () => setEditing(true) : undefined}
         contacts={contacts}
         spaceId={spaceId}
         spaceName={spaceName}
@@ -184,6 +200,7 @@ export function InviteDialogContent({
   contacts,
   spaceId,
   spaceName,
+  onSettings,
   initialTab = "friends",
   friendsRoot,
   sendingPane,
@@ -195,6 +212,7 @@ export function InviteDialogContent({
   contacts: readonly ContactSnapshot[];
   spaceId: string;
   spaceName: string;
+  onSettings?(): void;
   initialTab?: InviteTab;
   friendsRoot?: Ref<HTMLDivElement>;
   sendingPane?: Ref<HTMLDivElement>;
@@ -266,6 +284,8 @@ export function InviteDialogContent({
         aria-hidden={sending || undefined}
         className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-pane"
       >
+        <InviteAdmission key={`${spaceId}:${policy.phase === "ready" ? policy.policy : policy.phase}`}
+          spaceId={spaceId} policy={policy} onSettings={onSettings} />
         {tabs.length === 1 ? (
           friends
         ) : (
@@ -302,6 +322,39 @@ export function InviteDialogContent({
           onBack={() => flow?.back()}
         />
       </div>
+    </div>
+  );
+}
+
+function InviteAdmission({ spaceId, policy, onSettings }: {
+  spaceId: string;
+  policy: InvitePolicyState;
+  onSettings?(): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.scopedSpaces;
+  const [link, setLink] = useState<Awaited<ReturnType<typeof inviteDialogJoinLinkAction>> | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function create() {
+    setBusy(true);
+    setLink(await inviteDialogJoinLinkAction(spaceId, Date.now()));
+    setBusy(false);
+  }
+  return (
+    <div className="invite-admission">
+      <span data-type="body">{policy.phase === "ready" ? text.joinPolicyLabel(policy.policy)
+        : policy.phase === "loading" ? text.joinPolicyLoading : text.errorMessage(policy.errorCode)}</span>
+      {onSettings && <HubButton size="sm" variant="ghost" onClick={onSettings}>
+        {messages.spaceAdmin.sectionTitles.joining}
+      </HubButton>}
+      {policy.phase === "ready" && policy.policy !== "invite_only" && (
+        link?.ok ? <HubCopyField value={spaceShareLinkFor(link.linkText)} label={messages.spaceAdmin.joinLinkLabel}
+          copyLabel={text.copyLink} copiedLabel={text.copied} failedLabel={text.copyFailed} /> :
+          <HubButton size="sm" variant="secondary" disabled={busy} onClick={() => void create()}>
+            {busy ? text.joinLinkCreating : text.joinLinkCreate}
+          </HubButton>
+      )}
+      {link && !link.ok && <span role="alert">{text.errorMessage(link.errorCode)}</span>}
     </div>
   );
 }

@@ -75,12 +75,14 @@ function render({
   members = READY,
   policy = OPEN,
   tab = "friends",
+  manage = false,
   language = "en",
 }: {
   state?: InviteFlowState;
   members?: InviteMembers;
   policy?: InvitePolicyState;
   tab?: InviteTab;
+  manage?: boolean;
   language?: LocalePreference;
 } = {}): string {
   return renderToStaticMarkup(
@@ -94,6 +96,7 @@ function render({
         spaceId={SPACE_ID}
         spaceName="Istanbul"
         initialTab={tab}
+        onSettings={manage ? () => undefined : undefined}
       />
     </I18nProvider>,
   );
@@ -133,6 +136,15 @@ describe("inviteTabs: the tabs a join policy gives", () => {
 });
 
 describe("InviteDialogContent: two plain tabs", () => {
+  it.each([[INVITE_ONLY, "Invite only", false], [APPROVAL, "Link, then approval", true],
+    [OPEN, "Anyone with a link", true]] as const)("shows the mode and valid actions for %s", (policy, label, links) => {
+    const html = render({ policy, manage: true });
+    expect(html).toContain(label);
+    expect(byRole(html, "button", "Joining")).not.toBeNull();
+    expect(byRole(render({ policy }), "button", "Joining")).toBeNull();
+    expect(byRole(html, "button", "Create join link") !== null).toBe(links);
+  });
+
   it.each([
     ["open", OPEN],
     ["approval", APPROVAL],

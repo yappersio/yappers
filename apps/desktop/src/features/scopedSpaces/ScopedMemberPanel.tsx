@@ -408,7 +408,8 @@ export function ScopedMemberPanel({
           {messages.people.error(relation.failure.errorCode)}</HubCallout>}</>}
       after={<>{!query.trim() && members.length === 1 && <p className="mobile-members-alone">{admin.onlyYou}</p>}
         {searching && search.hasMore && <HubButton disabled={search.loading} onClick={search.more}>{text.searchShowMore}</HubButton>}</>} />
-    <ScopedInviteDialog spaceId={spaceId} spaceName={spaceName} contacts={contacts} open={mobileInviteOpen} onClose={() => setMobileInviteOpen(false)} />
+    <ScopedInviteDialog spaceId={spaceId} spaceName={spaceName} contacts={contacts} open={mobileInviteOpen}
+      canManageSpace={scopedSpaceCapabilities({ isOwner, permissions }).manageSpace} onClose={() => setMobileInviteOpen(false)} />
     {transfer.dialog}
   </>;
 
@@ -416,7 +417,8 @@ export function ScopedMemberPanel({
   // the panel and closes it, invite and find move to that row's end and this header steps aside.
   const actionControl =
     action === "invite" ? (
-      <InviteButton spaceId={spaceId} spaceName={spaceName} contacts={contacts} />
+      <InviteButton spaceId={spaceId} spaceName={spaceName} contacts={contacts}
+        canManageSpace={scopedSpaceCapabilities({ isOwner, permissions }).manageSpace} />
     ) : action === "find" ? (
       <HubIconButton
         label={finding ? admin.findClose : admin.findMember}
@@ -1017,10 +1019,12 @@ function MeshArt({
 
 /** The invite button in the header: it opens the invite dialog, the one the Space menu opens too. */
 function InviteButton({
+  canManageSpace,
   spaceId,
   spaceName,
   contacts,
 }: {
+  canManageSpace: boolean;
   spaceId: string;
   spaceName: string;
   contacts: readonly ContactSnapshot[];
@@ -1046,6 +1050,7 @@ function InviteButton({
         </span>
       </button>
       <ScopedInviteDialog
+        canManageSpace={canManageSpace}
         spaceId={spaceId}
         spaceName={spaceName}
         open={open}

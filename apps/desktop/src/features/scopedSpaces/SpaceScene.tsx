@@ -1481,6 +1481,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           spaceId={spaceId}
           spaceName={name}
           open={inviteOpen}
+          canManageSpace={capabilities.manageSpace}
           onClose={() => setInviteOpen(false)}
           contacts={contacts}
         />

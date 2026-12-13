@@ -42,12 +42,11 @@ import { ScopedCategoryManagerDialog } from "./ScopedCategoryManagerDialog";
 import { ScopedExpressionsSettings } from "./ScopedExpressionsSettings";
 import { ScopedStickerPackSettings } from "./ScopedStickerPackSettings";
 import { ScopedHistoryPolicyControls } from "./ScopedHistoryPolicyControls";
-import { ScopedJoinPolicyControls } from "./ScopedJoinPolicyControls";
+import { ScopedJoiningSettings } from "./ScopedJoiningSettings";
 import { ScopedJoinRequestsList } from "./ScopedJoinRequestsList";
 import { ScopedModerationSection } from "./ScopedModerationSection";
 import { ScopedSpaceMembersSection } from "./ScopedSpaceMembersSettings";
 import { ScopedOnboardingSettings } from "./onboarding/ScopedOnboardingSettings";
-import { ScopedNewMemberWaitSetting } from "./ScopedPacingSettings";
 import { ScopedRolesSection } from "./ScopedRolesSection";
 import { ScopedSafetySettings } from "./ScopedSafetySettings";
 import { SaveSpaceTemplateDialog } from "../spaceTemplates/SaveSpaceTemplateDialog";
@@ -258,12 +257,7 @@ export function ScopedSpaceSettingsSections({
         </div>
       </div>
     ),
-    joining: (
-      <>
-        <ScopedJoinPolicyControls spaceId={spaceId} />
-        <ScopedNewMemberWaitSetting spaceId={spaceId} />
-      </>
-    ),
+    joining: <ScopedJoiningSettings spaceId={spaceId} />,
     safety: <ScopedSafetySettings spaceId={spaceId} />,
     onboarding: <ScopedOnboardingSettings spaceId={spaceId} spaceName={spaceName} avatar={avatar} />,
     requests: <ScopedJoinRequestsList spaceId={spaceId} entry={requestsEntry} />,
