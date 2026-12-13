@@ -560,13 +560,20 @@ impl RunnerSlot {
         lock_bridge(&host.bridge).abandon_pending();
     }
 
-    /// Take the open phone import request `id` of `instance`, once.
-    pub(crate) fn take_import(&self, instance: &str, id: &str) -> bool {
+    /// Keep the phone picker reserved through decoding and script delivery.
+    pub(crate) fn import_delivery(&self, instance: &str, id: &str) -> Option<impl Drop + use<>> {
+        struct Delivery(Arc<Mutex<BridgeState>>, String);
+        impl Drop for Delivery {
+            fn drop(&mut self) {
+                lock_bridge(&self.0).take_import(&self.1);
+            }
+        }
         let host = lock_host(&self.host);
-        host.meta
-            .as_ref()
-            .is_some_and(|meta| meta.instance == instance)
-            && lock_bridge(&host.bridge).take_import(id)
+        if host.meta.as_ref()?.instance != instance || !lock_bridge(&host.bridge).start_delivery(id)
+        {
+            return None;
+        }
+        Some(Delivery(Arc::clone(&host.bridge), id.to_owned()))
     }
 
     /// Set the native view's visibility and answer what took effect: the

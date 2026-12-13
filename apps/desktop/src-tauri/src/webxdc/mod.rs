@@ -1710,12 +1710,10 @@ pub(crate) async fn webxdc_import_answer(
     request: WebxdcImportAnswerRequest,
 ) -> Result<(), CommandError> {
     validate_instance(&request.instance)?;
-    if !status_slot()
+    let _delivery = status_slot()
         .runner
-        .take_import(&request.instance, &request.id)
-    {
-        return Err(CommandError::from_code("webxdc_not_open"));
-    }
+        .import_delivery(&request.instance, &request.id)
+        .ok_or_else(|| CommandError::from_code("webxdc_not_open"))?;
     let decoded = request
         .files
         .into_iter()
@@ -1734,9 +1732,13 @@ pub(crate) async fn webxdc_import_answer(
         Err(code) => Err(*code),
     };
     let script = bridge::import_answer_script(&request.id, answer);
-    runner::evaluate_in_view(&app, request.instance, script)
-        .await
-        .map_err(|_| CommandError::from_code("webxdc_not_open"))
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        runner::evaluate_in_view(&app, request.instance, script),
+    )
+    .await
+    .map_err(|_| CommandError::from_code("webxdc_import_failed"))?
+    .map_err(|_| CommandError::from_code("webxdc_not_open"))
 }
 
 #[cfg(feature = "runtime-e2e")]

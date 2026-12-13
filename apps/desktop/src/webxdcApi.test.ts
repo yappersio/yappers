@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import source from "../src-tauri/src/webxdc/webxdc.js?raw";
 
 type Delivered = { serial: number };
@@ -87,7 +87,7 @@ describe("webxdc.sendToChat and webxdc.importFiles", () => {
     expect(posted).toEqual([]);
   });
 
-  it("asks for filtered files and resolves an empty array when the pick is refused", async () => {
+  it("asks for filtered files and resolves an empty array when the picker is cancelled", async () => {
     const { page, posted } = load();
     const promise = page.webxdc.importFiles({
       extensions: [".ics"],
@@ -105,7 +105,7 @@ describe("webxdc.sendToChat and webxdc.importFiles", () => {
     expect(message.extensions).toEqual([".ics"]);
     expect(message.mimeTypes).toEqual(["text/calendar"]);
     expect(message.multiple).toBe(true);
-    page.__webxdcImportFilesResult(message.id, null);
+    page.__webxdcImportFilesResult(message.id, []);
     await expect(promise).resolves.toEqual([]);
   });
 
@@ -274,6 +274,52 @@ describe("the host watchdog's heartbeat", () => {
     (page as unknown as { __webxdcImportFilesResult: (id: string, files: unknown, error: string) => void })
       .__webxdcImportFilesResult(request.id, [], "webxdc_rate_limited");
     await expect(picked).rejects.toThrow("webxdc_rate_limited");
+  });
+
+  it("rejects a failed File allocation and clears the stream timer", async () => {
+    vi.useFakeTimers();
+    try {
+      const { page, posted } = load();
+      const picked = page.webxdc.importFiles();
+      const { id } = posted.at(-1) as { id: string };
+      const hooks = page as unknown as {
+        __webxdcImportBegin(id: string, files: unknown): void;
+        __webxdcImportEnd(id: string, error: null): void;
+      };
+      hooks.__webxdcImportBegin(id, [{ name: "empty", size: 0 }]);
+      vi.stubGlobal("File", class { constructor() { throw new Error("allocation"); } });
+      hooks.__webxdcImportEnd(id, null);
+      await expect(picked).rejects.toThrow("webxdc_import_failed");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.unstubAllGlobals(); vi.useRealTimers(); }
+  });
+
+  it("rejects and releases an abandoned stream, ignoring late chunks", async () => {
+    vi.useFakeTimers();
+    try {
+      const { page, posted } = load();
+      const picked = page.webxdc.importFiles();
+      const { id } = posted.at(-1) as { id: string };
+      const hooks = page as unknown as {
+        __webxdcImportBegin(id: string, files: unknown): void;
+        __webxdcImportChunk(id: string, index: number, data: string): void;
+      };
+      hooks.__webxdcImportBegin(id, [{ name: "file", size: 2 }]);
+      hooks.__webxdcImportChunk(id, 0, btoa("a"));
+      vi.advanceTimersByTime(45000);
+      await expect(picked).rejects.toThrow("webxdc_import_failed");
+      const count = posted.length;
+      hooks.__webxdcImportChunk(id, 0, btoa("b"));
+      expect(posted).toHaveLength(count);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("rejects a phone response with a broken file instead of delivering a partial pick", async () => {
+    const { page, posted } = load();
+    const picked = page.webxdc.importFiles({ multiple: true });
+    const { id } = posted.at(-1) as { id: string };
+    page.__webxdcImportFilesResult(id, [{ name: "ok", data: "YQ==" }, { name: "bad" }]);
+    await expect(picked).rejects.toThrow("webxdc_import_failed");
   });
 
   it("assembles a streamed pick from its pieces into one File", async () => {

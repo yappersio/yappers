@@ -432,6 +432,7 @@
     var entry = pendingChat[id];
     if (!entry) return null;
     delete pendingChat[id];
+    if (entry.files) delete streamedImports[id];
     if (entry.timeout) clearTimeout(entry.timeout);
     return entry;
   }
@@ -618,13 +619,16 @@
   }
 
   function beginImport(id, files) {
-    if (!pendingChat[id] || !Array.isArray(files) || files.length > MAX_IMPORT_FILES) return;
+    if (!pendingChat[id] || !pendingChat[id].files) return;
+    if (streamedImports[id] || !Array.isArray(files) || !files.length || files.length > MAX_IMPORT_FILES) {
+      return endImport(id, "webxdc_import_failed");
+    }
     var held = [];
     for (var index = 0; index < files.length; index += 1) {
       var file = files[index];
       if (!file || typeof file.name !== "string" || typeof file.size !== "number" ||
-          !(file.size >= 0)) {
-        return;
+          !Number.isSafeInteger(file.size) || file.size < 0) {
+        return endImport(id, "webxdc_import_failed");
       }
       held.push({ name: file.name, size: file.size, got: 0, parts: [] });
     }
@@ -634,14 +638,13 @@
 
   function importChunk(id, index, data) {
     var held = streamedImports[id];
-    if (!held || typeof data !== "string") return;
+    if (!held) return;
     var file = held[index];
-    if (!file) return;
+    if (!file || typeof data !== "string") return endImport(id, "webxdc_import_failed");
     try {
       var bytes = fromBase64(data);
       file.got += bytes.length;
       if (file.got > file.size) {
-        delete streamedImports[id];
         settleImportFiles(id, [], "webxdc_import_failed");
         return;
       }
@@ -649,27 +652,30 @@
       armImportTimeout(id, 45000);
       post({ type: "import-ack", id: id, index: index, received: file.got });
     } catch (_) {
-      delete streamedImports[id];
       settleImportFiles(id, [], "webxdc_import_failed");
     }
   }
 
   function endImport(id, error) {
     var held = streamedImports[id];
-    delete streamedImports[id];
     var entry = chatRequest(id);
     if (!entry) return;
     if (typeof error === "string" && error.length > 0) {
       entry.reject(new Error("webxdc.importFiles refused: " + error));
       return;
     }
+    if (!held) return entry.reject(new Error("webxdc.importFiles refused: webxdc_import_failed"));
     var picked = [];
-    for (var index = 0; held && index < held.length; index += 1) {
+    for (var index = 0; index < held.length; index += 1) {
       if (held[index].got !== held[index].size) {
         entry.reject(new Error("webxdc.importFiles refused: webxdc_import_failed"));
         return;
       }
-      picked.push(new File(held[index].parts, held[index].name));
+      try {
+        picked.push(new File(held[index].parts, held[index].name));
+      } catch (_) {
+        return entry.reject(new Error("webxdc.importFiles refused: webxdc_import_failed"));
+      }
     }
     entry.resolve(picked);
   }
@@ -681,17 +687,20 @@
       entry.reject(new Error("webxdc.importFiles refused: " + error));
       return;
     }
-    if (!Array.isArray(files)) {
-      entry.resolve([]);
-      return;
+    if (!Array.isArray(files) || files.length > MAX_IMPORT_FILES) {
+      return entry.reject(new Error("webxdc.importFiles refused: webxdc_import_failed"));
     }
     var picked = [];
-    for (var index = 0; index < files.length && picked.length < MAX_IMPORT_FILES; index += 1) {
+    for (var index = 0; index < files.length; index += 1) {
       var file = files[index];
-      if (!file || typeof file.name !== "string" || typeof file.data !== "string") continue;
+      if (!file || typeof file.name !== "string" || typeof file.data !== "string") {
+        return entry.reject(new Error("webxdc.importFiles refused: webxdc_import_failed"));
+      }
       try {
         picked.push(new File([fromBase64(file.data)], file.name));
-      } catch (_) {}
+      } catch (_) {
+        return entry.reject(new Error("webxdc.importFiles refused: webxdc_import_failed"));
+      }
     }
     entry.resolve(picked);
   }
