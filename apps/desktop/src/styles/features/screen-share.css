@@ -704,8 +704,40 @@
   object-fit: contain;
 }
 
-.hub-scope-share-preview[data-empty] {
+.share-local-picture {
+  position: absolute;
+  inset: 0;
+}
+
+.share-local-picture[data-empty] {
   visibility: hidden;
+}
+
+.share-source-card {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-content: center;
+  justify-items: center;
+  gap: var(--hub-space-1);
+  padding: var(--hub-space-2);
+  background: var(--hub-surface-reading-solid);
+  color: var(--hub-text-body);
+  font: var(--hub-type-button);
+}
+
+.share-source-card > bdi {
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-source-card > span {
+  color: var(--hub-positive-ink);
+  font: var(--hub-type-caption);
+  white-space: nowrap;
 }
 
 .hub-scope-share-live.hub-part-facts {

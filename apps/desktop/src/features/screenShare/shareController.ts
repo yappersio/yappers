@@ -165,6 +165,10 @@ export interface ShareControllerState {
   changing: boolean;
   /** The captured stream, for the local preview. */
   preview: MediaStream | null;
+  /** Active native capture only. The system picker can supply metadata alone. */
+  nativePreview?: "sample" | "source" | null;
+  /** A successful source switch changes the picture within one publication. */
+  sourceRevision?: number;
   /** The share carries the sound the system plays. */
   sound: boolean;
   /** The host can capture the system's sound: the sound can be turned on and off. */

@@ -22,7 +22,7 @@ const LIVE: LiveShare = {
   },
   viewers: [],
   changing: false,
-  preview: null,
+  preview: {} as MediaStream,
   sound: false,
   soundAvailable: false,
 };
@@ -38,7 +38,6 @@ const NAMES: Record<string, string> = {
 function render(
   share: Partial<LiveShare> = {},
   locale: "en" | "tr" = "en",
-  showPreview = true,
   collapsed = false,
 ): string {
   return renderToStaticMarkup(
@@ -47,7 +46,6 @@ function render(
         share={{ ...LIVE, ...share }}
         nameOf={(accountId) => NAMES[accountId] ?? accountId}
         previewLabel="Preview of what you share"
-        showPreview={showPreview}
         collapsed={collapsed}
         onToggleCollapsed={() => {}}
         onStop={() => {}}
@@ -109,15 +107,15 @@ describe("ShareLiveView", () => {
     expect(byRole(html, "button", "Stream quality")).not.toBeNull();
   });
 
-  it("shows the local preview as a muted video, empty until the capture is there", () => {
+  it("keeps a visible source card until the muted video plays", () => {
     const html = render();
-    expect(html).toContain('data-scope="share-preview"');
+    expect(html).toContain("share-source-card");
     expect(html).toMatch(/<video[^>]*\bmuted\b/u);
     expect(html).toContain("data-empty");
   });
 
   it("folds to one compact row with the live dot, the count, Stop and the way back", () => {
-    const html = render({}, "en", true, true);
+    const html = render({}, "en", true);
     expect(html).toContain('data-collapsed=""');
     expect(hasPart(html, "share-live", "compact")).toBe(true);
     expect(hasPart(html, "share-live", "expanded")).toBe(false);
@@ -141,14 +139,15 @@ describe("ShareLiveView", () => {
   });
 
   it("writes the folded row in Turkish", () => {
-    const html = render({}, "tr", true, true);
+    const html = render({}, "tr", true);
     expect(words(html)).toContain("Payla\u015f\u0131l\u0131yor");
     expect(byRole(html, "button", "Payla\u015f\u0131m ayr\u0131nt\u0131lar\u0131n\u0131 g\u00f6ster")).not.toBeNull();
     expect(byRole(html, "button", "Ekran payla\u015f\u0131m\u0131n\u0131 durdur")).not.toBeNull();
   });
 
   it("shows no preview where Rust captures natively, and the facts take the room", () => {
-    const html = render({}, "en", false);
+    const html = render({ preview: null });
+    expect(html).not.toContain("<video");
     expect(html).not.toContain('data-scope="share-preview"');
     expect(html).toContain('data-preview="none"');
     expect(words(html)).toContain("1080p \u00b7 30 fps");

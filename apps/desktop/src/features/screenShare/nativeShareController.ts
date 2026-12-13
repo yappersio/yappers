@@ -13,8 +13,8 @@
 //   - The share's targets and keyframe requests reach the capture in Rust; here they only update
 //     what the state says. A capture that stops on its own -- the shared window closed, the
 //     system's "Stop sharing", a failure -- ends the share with that reason.
-//   - There is no local preview (`preview` stays `null`) and no encoder in the page (`encoding`
-//     stays `null`).
+//   - The page has no MediaStream or encoder. A visible own tile requests
+//     the committed source and, on Windows, a small GPU sample.
 //   - A share's sound that hears nothing while other apps play is a `sound_blocked` notice: most
 //     likely the System Audio Recording permission was refused or taken back.
 //
@@ -72,6 +72,8 @@ const IDLE: ShareControllerState = {
   ended: null,
   changing: false,
   preview: null,
+  nativePreview: null,
+  sourceRevision: 0,
   sound: false,
   soundAvailable: false,
   facing: null,
@@ -260,6 +262,7 @@ export function createNativeShareController(
       update({
         phase: "live",
         generation: handle.generation,
+        nativePreview: request.sourceId === undefined ? "source" : "sample",
         sound: candidate.sound,
         soundAvailable,
       });
@@ -306,8 +309,10 @@ export function createNativeShareController(
       } catch (error) {
         return failed(error);
       }
-      if (running(candidate)) screenShareControl.retarget();
-      return running(candidate) ? { ok: true } : { ok: false, reason: "cancelled" };
+      if (!running(candidate)) return { ok: false, reason: "cancelled" };
+      update({ sourceRevision: (state.sourceRevision ?? 0) + 1 });
+      screenShareControl.retarget();
+      return { ok: true };
     });
 
   const setQuality = (next: ShareQuality): Promise<ShareResult> => {

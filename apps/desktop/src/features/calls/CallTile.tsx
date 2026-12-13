@@ -208,13 +208,16 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
   const held = stageHoldKey(tile);
   useEffect(() => (held === null ? undefined : mediaRegistry.holdStage(held)), [held]);
   const share = useShareState(screenPublisher);
-  const screenStream = tile.state === "own-screen" ? share.preview : null;
   const picture = (() => {
     switch (tile.state) {
       case "own-camera":
         return <SelfCameraPicture />;
       case "own-screen":
-        return <ShareLocalPreview stream={screenStream} label={voice.ownScreen} />;
+        return tile.offPage ? null : (
+          <ShareLocalPreview key={share.sourceRevision} stream={share.preview}
+            label={voice.ownScreen} surface={share.surface}
+            generation={share.generation} native={share.nativePreview} />
+        );
       case "live":
       case "screen-watched":
         return <RemotePicture tile={tile} />;

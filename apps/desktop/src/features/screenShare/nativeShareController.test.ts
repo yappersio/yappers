@@ -133,6 +133,7 @@ describe("going live natively", () => {
       soundAvailable: true,
     });
     expect(state.preview).toBeNull();
+    expect(state.nativePreview).toBe("source");
     expect(state.encoding).toBeNull();
   });
 
@@ -141,9 +142,14 @@ describe("going live natively", () => {
     const controller = createNativeShareController(rust.dependencies);
     expect(await controller.start(request({ sourceId: "w:7" }))).toEqual({ ok: true });
     expect(rust.asked).toEqual([{ surface: "window", quality: Q1080, sound: true, source: "w:7" }]);
+    expect(controller.getState().nativePreview).toBe("sample");
+    const revision = controller.getState().sourceRevision;
     expect(await controller.changeSource()).toEqual({ ok: true });
+    expect(controller.getState().sourceRevision).not.toBe(revision);
     expect(rust.pickSource).toHaveBeenCalledExactlyOnceWith("window");
     expect(rust.handle.changeSource).toHaveBeenCalledExactlyOnceWith("w:42");
+    await controller.stop();
+    expect(controller.getState().nativePreview).toBeNull();
   });
 
   it("changes nothing when the app's own picker is closed", async () => {
@@ -151,7 +157,9 @@ describe("going live natively", () => {
     const controller = createNativeShareController(rust.dependencies);
     await controller.start(request({ sourceId: "w:7" }));
     rust.pickSource.mockResolvedValueOnce(null);
+    const revision = controller.getState().sourceRevision;
     expect(await controller.changeSource()).toEqual({ ok: false, reason: "cancelled" });
+    expect(controller.getState().sourceRevision).toBe(revision);
     expect(rust.handle.changeSource).not.toHaveBeenCalled();
     expect(controller.getState().phase).toBe("live");
   });

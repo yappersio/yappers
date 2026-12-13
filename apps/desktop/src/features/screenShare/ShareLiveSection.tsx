@@ -252,7 +252,6 @@ export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string
   const { messages } = useI18n();
   const text = messages.screenShare;
   const share = useShareState();
-  const native = useScreenShareCapabilities()?.native === true;
   const healthCause = useShareHealthCause();
   const card = useLiveCardCollapsed();
   return (
@@ -260,7 +259,6 @@ export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string
       share={share}
       healthCause={healthCause}
       nameOf={nameOf}
-      showPreview={!native || share.surface === "device"}
       collapsed={card.collapsed}
       onToggleCollapsed={card.toggle}
       onStop={() => void stopShare()}
@@ -279,7 +277,6 @@ export function ShareLiveView({
   nameOf,
   healthCause,
   previewLabel,
-  showPreview = true,
   collapsed = false,
   onToggleCollapsed,
   onStop,
@@ -308,8 +305,6 @@ export function ShareLiveView({
   /** What is wrong with the stream, for the badge's dot (`null`: nothing). */
   healthCause?: StreamHealthCause | null;
   previewLabel: string;
-  /** `false` where Rust captures natively (macOS): the page holds no stream to preview. */
-  showPreview?: boolean;
   /** Folded to the compact row; the choice is this device's (`liveCardPreference.ts`). */
   collapsed?: boolean;
   onToggleCollapsed(): void;
@@ -322,6 +317,7 @@ export function ShareLiveView({
   const { messages } = useI18n();
   const text = messages.screenShare;
   const stopping = share.phase === "stopping";
+  const showPreview = share.preview !== null;
   const held = share.changing || stopping;
   const viewers: readonly StreamPeer[] = share.viewers;
   const status = (
@@ -379,7 +375,7 @@ export function ShareLiveView({
           >
             {showPreview && (
               <div data-scope="share-live" data-part="preview" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-preview">
-                <ShareLocalPreview stream={share.preview} label={previewLabel} />
+                <ShareLocalPreview stream={share.preview} label={previewLabel} surface={share.surface} />
                 {status}
               </div>
             )}
