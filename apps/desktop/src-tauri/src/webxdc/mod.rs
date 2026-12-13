@@ -662,8 +662,7 @@ pub(crate) async fn webxdc_manifest(
     {
         return Err(CommandError::from_code("chat_locked"));
     }
-    let prepared = state
-        .webxdc_storage_open(&request.instance, Some(expected))
+    let prepared = Box::pin(state.webxdc_storage_open(&request.instance, Some(expected)))
         .await
         .map_err(|error| match error {
             crate::state::webxdc::WebxdcHostError::BundleUnavailable => {
@@ -749,7 +748,8 @@ pub(crate) async fn webxdc_icon(
             let Some(claimed) = record.icon_hash else {
                 return Ok(None);
             };
-            let bundle = instance_icon_bundle(&state, &instance, &record.bundle_hash).await?;
+            let bundle =
+                Box::pin(instance_icon_bundle(&state, &instance, &record.bundle_hash)).await?;
             (bundle, Some(claimed))
         }
     };
@@ -1218,7 +1218,7 @@ pub(crate) async fn webxdc_open(
     {
         return Err(CommandError::from_code("chat_locked"));
     }
-    let mut input = open_input(
+    let mut input = Box::pin(open_input(
         &app,
         &state,
         request.x,
@@ -1229,10 +1229,10 @@ pub(crate) async fn webxdc_open(
         request.self_name,
         None,
         Some(expected_bundle_hash),
-    )
+    ))
     .await?;
     input.deployer_name = request.deployer_name;
-    open_impl(&app, &state, input).await
+    Box::pin(open_impl(&app, &state, input)).await
 }
 
 /// Load the instance, its bundle and its update snapshot from the store.
@@ -1249,8 +1249,7 @@ async fn open_input(
     probe: Option<String>,
     expected_bundle_hash: Option<[u8; 32]>,
 ) -> Result<OpenInput, CommandError> {
-    let prepared = state
-        .webxdc_storage_open(&instance, expected_bundle_hash)
+    let prepared = Box::pin(state.webxdc_storage_open(&instance, expected_bundle_hash))
         .await
         .map_err(|error| {
             tracing::warn!(%error, "mini app instance could not be opened");
@@ -1551,7 +1550,7 @@ async fn open_impl(
         return Err(CommandError::from_code("webxdc_busy"));
     }
     let account = input.batch.account;
-    let result = status_slot().runner.open(app, input).await;
+    let result = Box::pin(status_slot().runner.open(app, input)).await;
     if result.is_ok()
         && crate::account_host::current(app).and_then(|state| state.event_account_id())
             != Some(account)
@@ -2239,6 +2238,32 @@ pub(crate) fn spawn_update_forwarder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Bound the actual futures handed to the command runtime, without
+    // fabricating a Tauri window or an unlocked account for the test.
+    #[test]
+    fn open_command_futures_fit_a_small_dispatch_stack() {
+        fn size<A, F: std::future::Future>(_: impl FnOnce(A) -> F) -> usize {
+            std::mem::size_of::<F>()
+        }
+        for (command, bytes) in [
+            ("my_yapps_list", size(crate::my_yapps::my_yapps_list)),
+            (
+                "webxdc_icon",
+                size(|(state, request)| webxdc_icon(state, request)),
+            ),
+            (
+                "webxdc_manifest",
+                size(|(state, request)| webxdc_manifest(state, request)),
+            ),
+            (
+                "webxdc_open",
+                size(|(app, state, request)| webxdc_open(app, state, request)),
+            ),
+        ] {
+            assert!(bytes < 16 * 1024, "{command} captured {bytes} bytes");
+        }
+    }
 
     #[tokio::test]
     async fn storage_yapp_icons_use_the_exact_installed_bundle_without_a_chat_attachment() {

@@ -15,3 +15,11 @@ it("grants exactly the registered Tauri commands, including platform and probe c
   const actual = [...read("permissions/app-commands.toml").matchAll(/^\s*"(allow-[\w-]+)",/gm)].map((match) => match[1]);
   expect(actual).toEqual([...new Set(expected)].sort());
 });
+
+it("hands Android IPC to the runtime before the guards and command dispatch", () => {
+  const source = read("src/lib.rs");
+  expect(source).toMatch(/\.invoke_handler\(dispatch_ipc\(app_lock_guard::guarded\(chat_lock_guard::guarded\(\s*tauri::generate_handler!/);
+  const android = source.split("fn dispatch_ipc")[1].split('#[cfg(target_os = "android")]')[1];
+  expect(android).toMatch(/spawn_blocking\(move \|\| \{[^}]+handler\(invoke\)/);
+  expect(android).toContain("resolver.reject(");
+});

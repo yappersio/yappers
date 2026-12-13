@@ -708,7 +708,7 @@ pub fn run() {
             spawn_startup_open(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(app_lock_guard::guarded(chat_lock_guard::guarded(
+        .invoke_handler(dispatch_ipc(app_lock_guard::guarded(chat_lock_guard::guarded(
             tauri::generate_handler![
             push_commands::push_settings_get,
             push_commands::push_settings_set,
@@ -1425,7 +1425,7 @@ pub fn run() {
             link_video_window::link_video_public_host,
             link_video_window::link_video_wrapper_available
             ],
-        )));
+        ))));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
         // The files the operating system drops on the window are the only paths a drop may add to
@@ -1849,6 +1849,35 @@ async fn content_gc_loop<F, Fut>(
             (ContentGcFollowUp::GaveWay, _) => CONTENT_GC_RETRIES,
             _ => 0,
         };
+    }
+}
+
+// Android enters this callback on WebView's small JavaBridge stack. Move the
+// owned invocation before either guard, argument extraction or the generated
+// command dispatcher. Even async commands have a synchronous dispatch frame.
+#[cfg(feature = "gui")]
+fn dispatch_ipc<R: tauri::Runtime>(
+    handler: impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
+    #[cfg(not(target_os = "android"))]
+    {
+        handler
+    }
+    #[cfg(target_os = "android")]
+    {
+        let handler = std::sync::Arc::new(handler);
+        move |invoke: tauri::ipc::Invoke<R>| {
+            let handler = handler.clone();
+            drop(tauri::async_runtime::spawn_blocking(move || {
+                // We have already told Tauri we accepted this invocation.
+                // Complete even an unknown command's promise exactly once.
+                let resolver = invoke.resolver.clone();
+                if !handler(invoke) {
+                    resolver.reject("Unknown application command");
+                }
+            }));
+            true
+        }
     }
 }
 

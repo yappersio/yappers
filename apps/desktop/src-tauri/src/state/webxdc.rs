@@ -436,7 +436,7 @@ impl DesktopState {
             self.app.store().local_identity(),
         ) && let Ok(Some(record)) = self.app.webxdc().instance(identity.account_id(), &instance)
         {
-            let _ = self.webxdc_fetch_channel_carry(&record).await;
+            let _ = Box::pin(self.webxdc_fetch_channel_carry(&record)).await;
         }
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -483,18 +483,23 @@ impl DesktopState {
         let (peer, can_write, bundle) = match record.place {
             hub_store::WebxdcPlace::Dm { peer, .. } => {
                 // Compaction: the carried state is the first thing the app reads.
-                let carry = self
-                    .app
-                    .webxdc()
-                    .load_dm_carry(device.signing_device(), &blobs, account, &instance, now_ms)
-                    .await;
+                let carry = Box::pin(self.app.webxdc().load_dm_carry(
+                    device.signing_device(),
+                    &blobs,
+                    account,
+                    &instance,
+                    now_ms,
+                ))
+                .await;
                 let bundle = match carry {
-                    Ok(true) => self
-                        .app
-                        .webxdc()
-                        .bundle_bytes(device.signing_device(), &blobs, account, &instance)
-                        .await
-                        .map_err(|_| WebxdcHostError::BundleUnavailable),
+                    Ok(true) => Box::pin(self.app.webxdc().bundle_bytes(
+                        device.signing_device(),
+                        &blobs,
+                        account,
+                        &instance,
+                    ))
+                    .await
+                    .map_err(|_| WebxdcHostError::BundleUnavailable),
                     Ok(false) | Err(_) => Err(WebxdcHostError::WaitingForState),
                 };
                 (Some(peer), true, bundle)
@@ -512,9 +517,13 @@ impl DesktopState {
                 let scoped = self.app.scoped_rooms();
                 // Compaction: the carried state is fetched and applied first; until it is
                 // here the app does not run.
-                let refused = match scoped
-                    .load_channel_app_carry(device.signing_device(), &blobs, &record, now_ms)
-                    .await
+                let refused = match Box::pin(scoped.load_channel_app_carry(
+                    device.signing_device(),
+                    &blobs,
+                    &record,
+                    now_ms,
+                ))
+                .await
                 {
                     Ok(true) => None,
                     Err(hub_app::ScopedRoomError::AppBundleMismatch) => {
@@ -544,18 +553,18 @@ impl DesktopState {
                 let can_write = scoped
                     .channel_app_can_write(room_id, channel_id)
                     .unwrap_or(false);
-                let bundle = scoped
-                    .channel_app_bundle(device.signing_device(), &blobs, &record)
-                    .await
-                    .map_err(|error| match error {
-                        hub_app::ScopedRoomError::AppBundleMismatch => {
-                            WebxdcHostError::BundleMismatch
-                        }
-                        hub_app::ScopedRoomError::AppBundleTooLarge => {
-                            WebxdcHostError::BundleTooLarge
-                        }
-                        _ => WebxdcHostError::BundleUnavailable,
-                    });
+                let bundle =
+                    Box::pin(scoped.channel_app_bundle(device.signing_device(), &blobs, &record))
+                        .await
+                        .map_err(|error| match error {
+                            hub_app::ScopedRoomError::AppBundleMismatch => {
+                                WebxdcHostError::BundleMismatch
+                            }
+                            hub_app::ScopedRoomError::AppBundleTooLarge => {
+                                WebxdcHostError::BundleTooLarge
+                            }
+                            _ => WebxdcHostError::BundleUnavailable,
+                        });
                 (None, can_write, bundle)
             }
         };
