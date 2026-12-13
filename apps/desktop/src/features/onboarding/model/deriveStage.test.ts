@@ -129,7 +129,18 @@ describe("deriveOnboardingStage", () => {
     }
   });
 
-  it("asks a ready account without a display name for one, whichever way it arrived", () => {
+  it("lets a words restore reach RestoreOwner before the sibling profile arrives", () => {
+    const snapshot = readySnapshot(10, false, "starting");
+    if (snapshot.account.state !== "ready") throw new Error("ready");
+    snapshot.account.restoredAtMs = 1_790_000_000_000;
+    const saved = snapshot.account.profile;
+    snapshot.account.profile = null;
+    expect(deriveOnboardingStage({ kind: "ready", snapshot }, localEntry).kind).toBe("product");
+    snapshot.account.profile = saved;
+    expect(deriveOnboardingStage({ kind: "ready", snapshot }, localEntry).kind).toBe("product");
+  });
+
+  it("asks a newly initialized account without a display name for one", () => {
     const snapshot = readySnapshot(10, false, "ready");
     const named = snapshot.account.state === "ready" ? snapshot.account : null;
     if (named === null) throw new Error("ready");

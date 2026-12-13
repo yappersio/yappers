@@ -124,11 +124,12 @@ export function startsOnboardingJourney(
 }
 
 /**
- * The account has no display name (owner, 2026-10-22: onboarding never ends without one). While a
- * hosted recovery is still incomplete the account's own profile may yet arrive, so it waits for it.
+ * Ready can precede both the mailbox and the sibling's account-core sync. A missing
+ * profile on a words restore is not evidence that the user never chose a name.
  */
 function needsDisplayName(account: Extract<AccountSnapshot, { state: "ready" }>): boolean {
-  return (account.profile?.displayName.trim() ?? "") === "" && (account.mailboxRecovery ?? null) === null;
+  if (account.mailboxRecovery != null || (account.restoredAtMs != null && account.profile == null)) return false;
+  return (account.profile?.displayName.trim() ?? "") === "";
 }
 
 function deriveUninitializedStage(
