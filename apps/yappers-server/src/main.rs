@@ -909,14 +909,16 @@ async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, 
         kv_limit: server_kv_limit()?,
         ..limits
     };
-    let loaded = match LoadedBot::open(
+    // Account startup includes the platform vault and network futures. Keep
+    // that state out of every caller, including the daemon's load handler.
+    let loaded = match Box::pin(LoadedBot::open(
         &paths.bots_dir(),
         name,
         Protector::Password(&password),
         create,
         limits,
         Arc::clone(&MIRRORS),
-    )
+    ))
     .await
     {
         Ok(loaded) => loaded,
@@ -961,7 +963,7 @@ async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, 
             }
         };
         if taken {
-            loaded.close().await;
+            Box::pin(loaded.close()).await;
             return Err(format!(
                 "the script user {user} was taken by another bot while this one opened"
             ));
@@ -1057,6 +1059,12 @@ async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
     if let Some(reply) = control::request(paths, &request).await? {
         return Ok(reply);
     }
+    // Most bot subcommands await forward. A daemon reply should never
+    // require storage for the offline account and request state machines.
+    Box::pin(forward_offline(paths, request)).await
+}
+
+async fn forward_offline(paths: &Paths, request: Request) -> Result<String, String> {
     #[cfg(target_os = "linux")]
     let _offline = offline_guard(paths)?;
     let bots = Bots::default();
@@ -1064,7 +1072,7 @@ async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
         for (name, _) in bot::list_roots(&paths.bots_dir()) {
             bots.insert(&name, open_bot(paths, &name, false).await?);
         }
-        let result = execute(paths, &bots, request).await;
+        let result = Box::pin(execute(paths, &bots, request)).await;
         for loaded in bots.all() {
             loaded.close().await;
         }
@@ -1105,7 +1113,7 @@ async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
             ..
         }
     );
-    let result = execute(paths, &bots, request).await;
+    let result = Box::pin(execute(paths, &bots, request)).await;
     for loaded in bots.all() {
         loaded.close().await;
     }
@@ -1783,7 +1791,7 @@ async fn daemon(paths: &Paths) -> Result<String, String> {
                             ..
                         }
                     );
-                    let result = execute(&paths, &bots, request).await;
+                    let result = Box::pin(execute(&paths, &bots, request)).await;
                     if follows {
                         http.follow(&bots).await;
                     }
@@ -1993,16 +2001,7 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
                 }
                 return Ok(reply);
             }
-            #[cfg(target_os = "linux")]
-            let _offline = offline_guard(paths)?;
-            let loaded = open_bot(paths, &name, true).await?;
-            let result = set_initial_profile(&loaded, &name, about, avatar).await;
-            let account = loaded.account.account_id().unwrap_or_default();
-            loaded.close().await;
-            result?;
-            Ok(format!(
-                "Created bot {name} ({account}).\nNext: yappers-server bot join {name} <invite>, then bot script set {name} ..."
-            ))
+            Box::pin(create_offline(paths, &name, about, avatar)).await
         }
         BotCommand::List => {
             let roots = bot::list_roots(&paths.bots_dir());
@@ -2382,13 +2381,16 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
     }
 }
 
-async fn set_initial_profile(
-    loaded: &LoadedBot,
+async fn create_offline(
+    paths: &Paths,
     name: &str,
     about: Option<String>,
     avatar_png: Option<String>,
-) -> Result<(), String> {
-    loaded
+) -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    let _offline = offline_guard(paths)?;
+    let loaded = open_bot(paths, name, true).await?;
+    let result = loaded
         .bot
         .execute(
             ControlCommand::SetProfile {
@@ -2398,9 +2400,13 @@ async fn set_initial_profile(
             },
             &Origin::Local,
         )
-        .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .await;
+    let account = loaded.account.account_id().unwrap_or_default();
+    loaded.close().await;
+    result.map_err(|e| e.to_string())?;
+    Ok(format!(
+        "Created bot {name} ({account}).\nNext: yappers-server bot join {name} <invite>, then bot script set {name} ..."
+    ))
 }
 
 #[cfg(test)]
@@ -2448,6 +2454,33 @@ mod tests {
         match parse(&all).unwrap().command {
             Command::Bot { command } => command,
             other => panic!("{other:?}"),
+        }
+    }
+
+    // Check the production futures without polling them or opening an
+    // account. Leave ample stack for the runtime, callers and debug moves.
+    #[test]
+    fn bot_dispatch_keeps_offline_state_out_of_the_cli_future() {
+        let paths = Paths {
+            config: PathBuf::new(),
+            data: PathBuf::new(),
+        };
+        let sizes = [
+            (
+                "forward",
+                std::mem::size_of_val(&forward(&paths, Request::Status)),
+            ),
+            (
+                "bot command",
+                std::mem::size_of_val(&bot_command(&paths, bot(&["create", "echo"]))),
+            ),
+            (
+                "open bot",
+                std::mem::size_of_val(&open_bot(&paths, "echo", true)),
+            ),
+        ];
+        for (name, bytes) in sizes {
+            assert!(bytes < 64 * 1024, "{name} future occupies {bytes} bytes");
         }
     }
 
