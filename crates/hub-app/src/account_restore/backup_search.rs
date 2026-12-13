@@ -495,9 +495,7 @@ impl HubApp {
                 self.store()
                     .own_account_backup_versions()
                     .state(identity.account_id())
-                    .is_ok_and(|state| {
-                        restored_version(identity.device_id(), state.adopted_floor).is_some()
-                    })
+                    .is_ok_and(|state| restored_version(state).is_some())
             });
         open_window(self, now_ms).map(|window| {
             journal_status(self, window.skipped).unwrap_or(RestoreBackupSearchStatus::Searching {
@@ -1489,15 +1487,10 @@ async fn or_cancel<T>(cancel: &CancellationToken, future: impl Future<Output = T
     }
 }
 
-// The floor also advances when this fresh device seals its own empty
-// version. Only a different author's copy fulfilled the search.
-fn restored_version(
-    local: DeviceId,
-    floor: Option<hub_core::account_backup::AccountBackupVersion>,
-) -> Option<u64> {
-    floor
-        .filter(|version| version.author_device_id != local)
-        .map(|version| version.counter)
+// The store excludes unbased post-restore seals from the adopted floor.
+// Once a device builds on an adoption it can itself be the newest author.
+fn restored_version(state: hub_store::OwnAccountBackupVersionState) -> Option<u64> {
+    state.adopted_floor.map(|version| version.counter)
 }
 
 fn sibling_targets(
@@ -1598,7 +1591,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
             .own_account_backup_versions()
             .state(search.identity.account_id())
             .ok()
-            .and_then(|state| restored_version(search.identity.device_id(), state.adopted_floor))
+            .and_then(restored_version)
     });
     // The normal endpoint is up now. Before advertising to friends or
     // draining offers, try the sibling locator and the other active devices.
@@ -1969,15 +1962,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_local_post_restore_seal_does_not_count_as_an_installed_copy() {
-        let local = DeviceId::from_bytes([1; 32]);
-        let other = DeviceId::from_bytes([2; 32]);
+    fn a_rebind_uses_adopted_lineage_and_ignores_a_signed_only_local_copy() {
         let version = hub_core::account_backup::AccountBackupVersion {
             counter: 1,
-            author_device_id: local,
+            author_device_id: DeviceId::from_bytes([1; 32]),
         };
-        assert_eq!(restored_version(local, Some(version)), None);
-        assert_eq!(restored_version(other, Some(version)), Some(1));
+        let mut state = hub_store::OwnAccountBackupVersionState {
+            signed_floor: Some(hub_store::OwnAccountBackupSignedFloor {
+                version,
+                ciphertext_hash: [1; 32],
+            }),
+            ..Default::default()
+        };
+        assert_eq!(restored_version(state), None);
+        state.adopted_floor = Some(version);
+        assert_eq!(restored_version(state), Some(1));
     }
 
     #[test]
