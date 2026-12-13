@@ -26,6 +26,7 @@ import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
 import { arcActionLimit, arcY, beaconPose, BEACON_REACH, poseProperties, type BeaconPose } from "../geometry";
 import { ORBIT_MS, sonarAnimation } from "../portal/curves";
+import { followSurfaceVisibility, surfaceCovered } from "../surfaceVisibility";
 import { useLens } from "./useLens";
 
 const SKELETON_BEACONS = 5;
@@ -350,9 +351,11 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     const layout = element?.closest<HTMLElement>('[data-layout="horizon"]');
     if (!element || !layout) return;
     const measure = () => {
+      if (surfaceCovered() || !layout.offsetWidth || !layout.offsetHeight) return;
       let bottom = 0;
       // Exact label heights: rounded ones plus the ceil below could miss a zoomed gutter.
-      const scale = layout.getBoundingClientRect().width / layout.offsetWidth || 1;
+      const scale = layout.getBoundingClientRect().width / layout.offsetWidth;
+      if (!(scale > 0)) return;
       const tall = (label: HTMLElement) => label.getBoundingClientRect().height / scale;
       for (const entry of element.querySelectorAll<HTMLElement>('[data-arc]:not([data-far])')) {
         const label = entry.querySelector<HTMLElement>('[data-scope="horizon-beacon"][data-part="label"]');
@@ -374,7 +377,8 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
           if (node) bottom = Math.max(bottom, below(node));
         }
       }
-      layout.style.setProperty("--hub-layout-switcher-extent", `${Math.ceil(bottom)}px`);
+      if (!Number.isFinite(bottom) || bottom <= 0) return;
+      const extent = `${Math.ceil(bottom)}px`;
       // The panels start one shell gutter below the extent (the layout's second row): the tile's
       // bottom stays a gap above them, so the add tile never sits on a panel's edge.
       if (arc.length > 0) {
@@ -382,6 +386,9 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         const lowest = Math.ceil(bottom) + gutter - ACTION_GAP_PX - ACTION_PX / 2;
         const limit = arcActionLimit(lowest, width, ACTION_PX);
         setActionLimit((previous) => (previous === limit ? previous : limit));
+      }
+      if (layout.style.getPropertyValue("--hub-layout-switcher-extent") !== extent) {
+        layout.style.setProperty("--hub-layout-switcher-extent", extent);
       }
     };
     const observer = new ResizeObserver(measure);
@@ -394,8 +401,9 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     if (document.fonts.status !== "loaded") {
       void document.fonts.ready.then(() => { if (live) measure(); });
     }
+    const stop = followSurfaceVisibility(measure);
     measure();
-    return () => { live = false; observer.disconnect(); };
+    return () => { live = false; stop(); observer.disconnect(); };
   }, [items, center, width]);
 
   // The wheel (or a touchpad's sideways swipe) anywhere over the arc's band steps the focus:
