@@ -350,6 +350,16 @@
   opacity: 0.5;
 }
 
+.hub-scope-webxdc-pane.hub-part-download {
+  inline-size: min(100%, 32ch);
+  box-sizing: border-box;
+}
+
+.hub-scope-webxdc-pane.hub-part-download > .hub-scope-progress.hub-part-root {
+  justify-self: stretch;
+}
+
+.hub-scope-webxdc-pane.hub-part-download,
 .hub-scope-webxdc-pane.hub-part-failed {
   display: grid;
   justify-items: center;
@@ -359,6 +369,7 @@
   text-align: center;
 }
 
+.hub-scope-webxdc-pane.hub-part-download > p,
 .hub-scope-webxdc-pane.hub-part-failed > p {
   margin: 0;
 }

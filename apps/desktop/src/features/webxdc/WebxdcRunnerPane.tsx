@@ -35,6 +35,7 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
+import { HubProgress } from "../../shared/ui/primitive/HubProgress";
 import { accountStorage } from "../../shared/storage/scopedStorage";
 import {
   clampDockedWidth,
@@ -52,7 +53,7 @@ import { bringBackTargetOfRunner } from "./yappBringBack";
 import { BringBackIconButton, useBringBack } from "./yappBringBackUi";
 import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { WebviewUpdateButton, WebxdcAppIcon, webxdcDisplayName } from "./WebxdcCard";
-import { closeIfShowing, closeWebxdcRunner, openRunner, viewRect } from "./webxdcRunner";
+import { closeIfShowing, closeWebxdcRunner, openRunner, viewRect, type BundleProgress } from "./webxdcRunner";
 import {
   handleWebxdcBundleChanged,
   markWebxdcWebviewOutdated,
@@ -288,18 +289,31 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
   // 2026-12-04: a failed start said only "not available on this platform").
   const [failureDetail, setFailureDetail] = useState<string | null>(null);
 
+  const [download, setDownload] = useState<BundleProgress | null>(null);
+  const downloadLabel = download?.waiting ? messages.scopedSpaces.attachmentWaitingHolder : messages.dmFiles.downloading;
+  const opening = useRef<AbortController | null>(null);
+  function closePane() {
+    opening.current?.abort();
+    void closeWebxdcRunner();
+  }
+
   // Open once the box is known; a Try again bumps `attempt` and runs it again.
   const measured = box !== null;
   useEffect(() => {
     if (phase !== "opening" || !measured || view.current === null) return undefined;
     const rect = viewRect(view.current.getBoundingClientRect());
     if (rect === null) return undefined;
-    let current = true;
+    const controller = new AbortController();
+    opening.current = controller;
+    const { signal } = controller;
     setFailureDetail(null);
-    void openRunner(latest.current, rect).then(
+    setDownload(null);
+    void openRunner(latest.current, rect, signal, (progress) => {
+      if (!signal.aborted) setDownload(progress);
+    }).then(
       () => {
         // The pane went away while the view was building: take the view down with it.
-        if (!current) {
+        if (signal.aborted) {
           void closeIfShowing(instance.instance);
           return;
         }
@@ -307,13 +321,17 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
         setWebxdcRunnerPhase(instance.instance, "open");
       },
       (error: unknown) => {
+        if (signal.aborted) return;
         const code = commandErrorCode(error);
+        if (code === "attachment_fetch_cancelled") {
+          void closeWebxdcRunner();
+          return;
+        }
         if (code === WEBVIEW_OUTDATED_ERROR) markWebxdcWebviewOutdated();
         if (code === "webxdc_bundle_changed") {
           void handleWebxdcBundleChanged();
           return;
         }
-        if (!current) return;
         setWebxdcRunnerPhase(instance.instance, "failed", code);
         // Read after the phase changed (which ends this attempt's effect): kept while the pane
         // still shows this instance and no new attempt started.
@@ -327,7 +345,8 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
       },
     );
     return () => {
-      current = false;
+      controller.abort();
+      opening.current = null;
     };
     // The runner is read at the start of each attempt; its later changes (a fresh summary) do not reopen.
   }, [instance.instance, phase, attempt, measured]);
@@ -582,7 +601,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
           onClick={() => openWebxdcInfo(instance.instance, runner.chat, senderName)}
         />
         <HubIconButton label={text.paneClose} icon={<X aria-hidden="true" />} size="sm"
-          onClick={() => void closeWebxdcRunner()}
+          onClick={closePane}
         />
       </header>
       <p data-scope="webxdc-pane" data-part="warning" data-type="caption"
@@ -623,13 +642,23 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
       <div ref={view} data-scope="webxdc-pane" data-part="view" className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-view">
         {/* Under the native view; seen only while a host layer hides the app. */}
         {phase === "open" && <WebxdcAppIcon />}
-        {phase === "opening" && <HubLoading size="panel" label={text.paneOpening} step={text.paneOpening} />}
+        {phase === "opening" && (download === null ? (
+          <HubLoading size="panel" label={text.paneOpening} step={text.paneOpening} />
+        ) : (
+          <div data-scope="webxdc-pane" data-part="download"
+            className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-download"
+          >
+            <p data-type="caption" role="status">{downloadLabel}</p>
+            <HubProgress label={downloadLabel} value={download.fraction} />
+            <HubButton variant="secondary" size="sm" onClick={closePane}>{messages.downloads.cancel}</HubButton>
+          </div>
+        ))}
         {phase === "stopped" && (
           <div data-scope="webxdc-pane" data-part="stopped" role="alert"
             className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-stopped"
           >
             <p data-type="row-title">{text.paneStopped}</p>
-            <HubButton variant="secondary" size="sm" onClick={() => void closeWebxdcRunner()}>
+            <HubButton variant="secondary" size="sm" onClick={closePane}>
               {text.paneClose}
             </HubButton>
             <HubButton variant="primary" size="sm" onClick={retryWebxdcOpen}>{text.paneReload}</HubButton>

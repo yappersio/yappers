@@ -1,13 +1,15 @@
-// The runner's host side as the pane drives it (note 33, S4): fetch the bundle like any DM file
+// The runner's host side as the pane drives it (note 33, S4): fetch the bundle like any chat file
 // when this device does not hold it, open the native view over the pane's box, and close it on
 // every exit the UI sees (the close button, the chat or app locking, Remove). The host itself
 // closes it on an account swap, a wipe and quit.
 
 import { commandErrorCode } from "../../bridge/commandErrors";
-import { webxdcClose, webxdcOpen, webxdcPlatformStatus, type WebxdcRect, type WebxdcStatus } from "../../bridge/webxdcBridge";
+import { attachmentDownloadProgress } from "../../bridge/downloadsBridge";
+import { scopedChannelMessagesAround } from "../../bridge/scopedMessagesBridge";
+import { webxdcClose, webxdcOpen, webxdcPlatformStatus, type WebxdcChannelInstance, type WebxdcRect, type WebxdcStatus } from "../../bridge/webxdcBridge";
 import { attachmentMetadataSnapshot } from "../../shared/files/attachmentSafety";
-import { dmTransfers } from "../messages/dmAttachmentStore";
-import { downloadScopedAttachment } from "../scopedSpaces/scopedAttachmentReceiveActions";
+import { dmTransferKey, dmTransfers, type DmTransfer } from "../messages/dmAttachmentStore";
+import { cancelScopedAttachmentFetch, downloadScopedAttachment } from "../scopedSpaces/scopedAttachmentReceiveActions";
 import { clearWebxdcRunner, webxdcStore, type WebxdcRunner } from "./webxdcStore";
 
 /** The view's box in whole CSS pixels, as the host's rect check wants it. */
@@ -24,54 +26,179 @@ export function viewRect(box: { left: number; top: number; width: number; height
 /** What fetches a Yapp's bundle: the instance, its chat and the bundle's file in the message. */
 export type WebxdcBundleSource = Pick<WebxdcRunner, "instance" | "chat" | "bundle">;
 
-/** Make sure the bundle is on this device; throws the download's code when it is not. */
-export async function ensureWebxdcBundle(runner: WebxdcBundleSource): Promise<void> {
-  const accountId = webxdcStore.getState().accountId;
-  if (accountId === null) throw { code: "account_switching" };
-  if (runner.chat.kind !== "dm" || !("deliveryId" in runner.instance)) {
-    // A channel's bundle is its message's file, fetched as any Space file (S5); an app room's is the
-    // file its pin names (S6), checked against the pin's hash by the host before it runs.
-    if (runner.chat.kind === "dm" || !("operationId" in runner.instance)) throw { code: "webxdc_instance_missing" };
-    const fetched = await downloadScopedAttachment(
-      runner.chat.roomId,
-      runner.chat.channelId,
-      runner.instance.operationId,
-      runner.instance.bundleOriginId,
-      "manual",
-      runner.bundle,
-    );
-    if (!fetched.ok) throw { code: fetched.errorCode };
-    if (fetched.waiting) throw { code: "webxdc_bundle_missing" };
-    return;
-  }
-  if (runner.chat.kind !== "dm") throw { code: "webxdc_instance_missing" };
-  const outcome = await dmTransfers.download(
-    {
-      accountId,
-      peerAccountId: runner.chat.peerAccountId,
-      deliveryId: runner.instance.deliveryId,
-      contentId: runner.instance.bundleContentId,
-    },
-    "manual",
-    attachmentMetadataSnapshot(runner.bundle),
-  );
-  if (outcome.kind === "failed") throw { code: outcome.code };
+export interface BundleProgress {
+  waiting: boolean;
+  fraction?: number;
 }
 
-/**
- * Open `runner`'s instance over `rect`. A bundle that is not here yet is fetched first, and once
- * more if the host still reports it missing (another device's copy finished in between).
- */
-export async function openRunner(runner: WebxdcRunner, rect: WebxdcRect): Promise<WebxdcStatus> {
-  if (runner.bundle.state !== "available") await ensureWebxdcBundle(runner);
-  // One app per window: whatever ran before (the app this one replaces) closes first.
-  await webxdcClose();
+type Report = (progress: BundleProgress | null) => void;
+
+function checkAttempt(accountId: string, signal?: AbortSignal): void {
+  if (signal?.aborted) throw { code: "attachment_fetch_cancelled" };
+  if (webxdcStore.getState().accountId !== accountId) throw { code: "account_switching" };
+}
+
+/** Progress is advisory. The transfer itself decides success, even if no bytes were reported. */
+function trackDownload(kind: "dm" | "space", id: string, report: Report) {
+  let active = true;
+  let waiting = false;
+  let fraction: number | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const read = async () => {
+    try {
+      const rows = await attachmentDownloadProgress();
+      if (!active) return;
+      const row = rows.find((item) => item.kind === kind && item.id === id);
+      if (row && row.totalBytes > 0) {
+        fraction = Math.min(1, row.receivedBytes / row.totalBytes);
+        report({ waiting: false, fraction });
+      } else if (waiting) report({ waiting, fraction });
+    } catch {
+      // Keep the last progress while the native reporter is unavailable.
+    }
+    if (active) timer = setTimeout(read, waiting ? 1500 : 500);
+  };
+  report({ waiting });
+  void read();
+  return {
+    waiting(received?: number, total?: number) {
+      if (!active) return;
+      waiting = true;
+      if (received !== undefined && total) fraction = Math.max(fraction ?? 0, received / total);
+      report({ waiting, fraction });
+    },
+    stop() {
+      if (!active) return;
+      active = false;
+      clearTimeout(timer);
+      report(null);
+    },
+  };
+}
+
+/** A second card may have already started this exact DM transfer. Join its result. */
+function existingDmTransfer(key: string, signal?: AbortSignal): Promise<DmTransfer | undefined> {
+  return new Promise((resolve) => {
+    const check = () => {
+      const transfer = dmTransfers.store.getState().transfers.get(key);
+      if (!signal?.aborted && transfer?.kind === "downloading") return;
+      unsubscribe();
+      signal?.removeEventListener("abort", check);
+      resolve(transfer);
+    };
+    const unsubscribe = dmTransfers.store.subscribe(check);
+    signal?.addEventListener("abort", check);
+    check();
+  });
+}
+
+/** The backend owns holder discovery and retry. Read only this file's message, even off screen. */
+async function waitForBundle(
+  accountId: string,
+  source: WebxdcChannelInstance,
+  signal: AbortSignal,
+  progress: ReturnType<typeof trackDownload>,
+): Promise<void> {
+  const { roomId, channelId, operationId, bundleOriginId } = source;
+  progress.waiting();
+  for (;;) {
+    checkAttempt(accountId, signal);
+    await new Promise<void>((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, 2000);
+      signal.addEventListener("abort", wake);
+    });
+    checkAttempt(accountId, signal);
+    const page = await scopedChannelMessagesAround(roomId, channelId, operationId, 1);
+    checkAttempt(accountId, signal);
+    if (page.locked) throw { code: "chat_locked" };
+    const message = page.messages.find((row) => row.createOperationId === operationId);
+    const file = message?.content.kind === "available"
+      ? message.content.attachments.find((item) => item.originOperationId === bundleOriginId)
+      : undefined;
+    if (file?.state === "available") return;
+    if (file?.state !== "waiting") throw { code: "webxdc_bundle_missing" };
+    if (!file.wait?.retrying) progress.waiting(file.wait?.receivedBytes, file.ciphertextBytes);
+  }
+}
+
+/** Open follows a queued transfer until completion or cancellation. Save has no waiting pane. */
+export async function ensureWebxdcBundle(
+  { instance, chat, bundle }: WebxdcBundleSource,
+  attempt?: { signal: AbortSignal; report: Report },
+): Promise<void> {
+  const accountId = webxdcStore.getState().accountId;
+  if (accountId === null) throw { code: "account_switching" };
+  const signal = attempt?.signal;
+  checkAttempt(accountId, signal);
+  const metadata = attachmentMetadataSnapshot(bundle);
+  const dm = chat.kind === "dm" && "deliveryId" in instance ? {
+    accountId, peerAccountId: chat.peerAccountId, deliveryId: instance.deliveryId, contentId: instance.bundleContentId,
+  } : null;
+  const space = chat.kind !== "dm" && "operationId" in instance ? instance : null;
+  if (!dm && !space) throw { code: "webxdc_instance_missing" };
+  const id = "deliveryId" in instance ? instance.bundleContentId : instance.bundleOriginId;
+  const progress = attempt && trackDownload(dm ? "dm" : "space", id, attempt.report);
+  const cancel = () => {
+    progress?.stop();
+    if (webxdcStore.getState().accountId !== accountId) return;
+    if (dm) void dmTransfers.cancel(dm, metadata);
+    if (space) void cancelScopedAttachmentFetch(space.roomId, space.channelId, space.bundleOriginId);
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
   try {
-    return await webxdcOpen(runner.instance.instance, rect, runner.selfName, runner.instance.bundleHash, runner.senderName);
-  } catch (error) {
-    if (commandErrorCode(error) !== "webxdc_bundle_missing") throw error;
-    await ensureWebxdcBundle(runner);
+    if (space) {
+      const result = await downloadScopedAttachment(
+        space.roomId, space.channelId, space.operationId, space.bundleOriginId, "manual", metadata,
+      );
+      if (!result.ok) throw { code: result.errorCode };
+      if (result.waiting) {
+        if (!signal || !progress) throw { code: "webxdc_bundle_missing" };
+        await waitForBundle(accountId, space, signal, progress);
+      }
+    } else if (dm) {
+      const result = await dmTransfers.download(dm, "manual", metadata);
+      const settled = result.kind === "running"
+        ? await existingDmTransfer(dmTransferKey(dm, "manual", metadata), signal)
+        : result;
+      if (settled?.kind === "failed") throw { code: settled.code };
+      if (settled?.kind !== "done" && settled?.kind !== "available") throw { code: "attachment_fetch_cancelled" };
+    }
+    checkAttempt(accountId, signal);
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+    progress?.stop();
+  }
+}
+
+/** Retry also rechecks local availability through the file fetcher's preflight. */
+export async function openRunner(
+  runner: WebxdcRunner, rect: WebxdcRect, signal: AbortSignal, report: Report,
+): Promise<WebxdcStatus> {
+  const accountId = webxdcStore.getState().accountId;
+  if (accountId === null) throw { code: "account_switching" };
+  // A pane immediately replaced or unmounted must not begin a native transfer.
+  await Promise.resolve();
+  checkAttempt(accountId, signal);
+  const fetchFirst = runner.bundle.state !== "available" || runner.attempt > 0;
+  if (fetchFirst) await ensureWebxdcBundle(runner, { signal, report });
+  checkAttempt(accountId, signal);
+  await webxdcClose();
+  const open = () => {
+    checkAttempt(accountId, signal);
     return webxdcOpen(runner.instance.instance, rect, runner.selfName, runner.instance.bundleHash, runner.senderName);
+  };
+  try {
+    return await open();
+  } catch (error) {
+    if (fetchFirst || commandErrorCode(error) !== "webxdc_bundle_missing") throw error;
+    checkAttempt(accountId, signal);
+    await ensureWebxdcBundle(runner, { signal, report });
+    return open();
   }
 }
 

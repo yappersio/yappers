@@ -1,0 +1,163 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { attachmentDownloadProgress } from "../../bridge/downloadsBridge";
+import { scopedChannelMessagesAround } from "../../bridge/scopedMessagesBridge";
+import { webxdcClose, webxdcOpen } from "../../bridge/webxdcBridge";
+import { dmTransferKey, dmTransfers } from "../messages/dmAttachmentStore";
+import { cancelScopedAttachmentFetch, downloadScopedAttachment } from "../scopedSpaces/scopedAttachmentReceiveActions";
+import { openRunner } from "./webxdcRunner";
+import { retryWebxdcOpen, webxdcStore, type WebxdcRunner } from "./webxdcStore";
+
+vi.mock("../../bridge/downloadsBridge", () => ({ attachmentDownloadProgress: vi.fn() }));
+vi.mock("../../bridge/scopedMessagesBridge", () => ({ scopedChannelMessagesAround: vi.fn() }));
+vi.mock("../../bridge/webxdcBridge", async (original) => ({
+  ...(await original<typeof import("../../bridge/webxdcBridge")>()),
+  webxdcChannelInstance: vi.fn(), webxdcClose: vi.fn(), webxdcOpen: vi.fn(),
+}));
+vi.mock("../scopedSpaces/scopedAttachmentReceiveActions", () => ({
+  downloadScopedAttachment: vi.fn(), cancelScopedAttachmentFetch: vi.fn(),
+}));
+
+const accountId = "a".repeat(64);
+const roomId = "b".repeat(64);
+const channelId = "c".repeat(64);
+const operationId = "d".repeat(64);
+const origin = "e".repeat(64);
+const file = { fileName: "checklist.xdc", mediaType: "application/zip", plaintextBytes: 100 };
+const app = {
+  instance: "1".repeat(32), createdBy: accountId, manifestName: "Checklist", iconHash: null,
+  bundleHash: "f".repeat(64), bundleFileName: file.fileName, bundleBytes: 100,
+  lastSerial: 0, lastSeenSerial: 0, summary: null, needsNewer: false,
+};
+const runner: WebxdcRunner = {
+  instance: { ...app, context: "group", roomId, channelId, operationId, bundleOriginId: origin },
+  chat: { kind: "channel", roomId, channelId, name: "general" }, senderName: "Me", selfName: "Me",
+  bundle: { ...file, originOperationId: origin, ciphertextBytes: 132, state: "not_downloaded" },
+  phase: "opening", errorCode: null, attempt: 0,
+};
+const direct: WebxdcRunner = {
+  ...runner,
+  instance: { ...app, context: "dm", peerAccountId: roomId, deliveryId: "message", bundleContentId: origin },
+  chat: { kind: "dm", peerAccountId: roomId, name: "Ada" },
+  bundle: { ...file, contentId: origin, state: "not_downloaded", failure: null, fetchCancelId: null },
+};
+const rect = { x: 0, y: 0, width: 400, height: 300 };
+const progress = vi.fn();
+let controller: AbortController;
+const start = (current = runner) => openRunner(current, rect, controller.signal, progress);
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  controller = new AbortController();
+  webxdcStore.setState({ accountId, runner });
+  vi.mocked(downloadScopedAttachment).mockResolvedValue({ ok: true, waiting: false });
+  vi.mocked(attachmentDownloadProgress).mockResolvedValue([]);
+});
+
+afterEach(() => {
+  controller.abort();
+  vi.useRealTimers();
+  dmTransfers.store.setState({ transfers: new Map() });
+  vi.restoreAllMocks();
+  vi.resetAllMocks();
+  webxdcStore.setState({ accountId: null, runner: null });
+});
+
+it("waits for the sending device and opens the same instance once the queued download completes", async () => {
+  vi.mocked(downloadScopedAttachment).mockResolvedValue({ ok: true, waiting: true });
+  vi.mocked(attachmentDownloadProgress).mockResolvedValue([
+    { kind: "space", id: origin, receivedBytes: 33, totalBytes: 132 },
+  ]);
+  vi.mocked(scopedChannelMessagesAround).mockResolvedValue({
+    messages: [{ createOperationId: operationId, content: {
+      kind: "available", attachments: [{ ...runner.bundle, state: "available" }],
+    } }], hasNewer: false, nextCursor: null, locked: false,
+  } as Awaited<ReturnType<typeof scopedChannelMessagesAround>>);
+  const opening = start();
+  await vi.advanceTimersByTimeAsync(600);
+  expect(downloadScopedAttachment).toHaveBeenCalledWith(roomId, channelId, operationId, origin, "manual", file);
+  expect(progress).toHaveBeenCalledWith(expect.objectContaining({ waiting: true }));
+  expect(progress).toHaveBeenCalledWith(expect.objectContaining({ fraction: 0.25 }));
+  expect(webxdcOpen).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(2500);
+  await opening;
+  expect(scopedChannelMessagesAround).toHaveBeenCalledWith(roomId, channelId, operationId, 1);
+  expect(webxdcOpen).toHaveBeenCalledExactlyOnceWith(app.instance, rect, "Me", app.bundleHash, "Me");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("Try again fetches after a failed transfer, even for an optimistic available snapshot", async () => {
+  const stale = { ...runner, bundle: { ...runner.bundle, state: "available" as const } };
+  vi.mocked(webxdcOpen).mockRejectedValueOnce({ code: "webxdc_bundle_missing" });
+  vi.mocked(downloadScopedAttachment).mockResolvedValueOnce({ ok: false, errorCode: "network_unavailable" });
+  await expect(start(stale)).rejects.toMatchObject({ code: "network_unavailable" });
+  webxdcStore.setState({ runner: { ...stale, phase: "failed", errorCode: "network_unavailable" } });
+  retryWebxdcOpen();
+  await vi.advanceTimersByTimeAsync(0);
+  const retry = webxdcStore.getState().runner!;
+  expect(retry.attempt).toBe(1);
+  await start(retry);
+  expect(downloadScopedAttachment).toHaveBeenCalledTimes(2);
+  expect(webxdcOpen).toHaveBeenCalledTimes(2);
+});
+
+it("cancels the queued Space fetch and does not start a closed pane", async () => {
+  vi.mocked(downloadScopedAttachment).mockResolvedValue({ ok: true, waiting: true });
+  const result = expect(start()).rejects.toBeDefined();
+  await vi.advanceTimersByTimeAsync(1);
+  controller.abort();
+  await result;
+  expect(cancelScopedAttachmentFetch).toHaveBeenCalledWith(roomId, channelId, origin);
+  expect(webxdcOpen).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("never opens for a different account after downloading", async () => {
+  vi.mocked(downloadScopedAttachment).mockImplementation(async () => {
+    webxdcStore.setState({ accountId: "different" });
+    return { ok: true, waiting: false };
+  });
+  await expect(start()).rejects.toMatchObject({ code: "account_switching" });
+  expect(webxdcClose).not.toHaveBeenCalled();
+  expect(webxdcOpen).not.toHaveBeenCalled();
+});
+
+it("does not treat a cancelled DM fetch as a completed download", async () => {
+  vi.spyOn(dmTransfers, "download").mockResolvedValue({ kind: "cancelled" });
+  await expect(start(direct)).rejects.toMatchObject({ code: "attachment_fetch_cancelled" });
+  expect(webxdcOpen).not.toHaveBeenCalled();
+});
+
+it("follows an in-progress DM download to completion", async () => {
+  vi.spyOn(dmTransfers, "download").mockResolvedValue({ kind: "running" });
+  const key = dmTransferKey({ accountId, contentId: origin }, "manual", file);
+  dmTransfers.store.setState({ transfers: new Map([[key, { kind: "downloading" }]]) });
+  const opening = start(direct);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(webxdcOpen).not.toHaveBeenCalled();
+  dmTransfers.store.setState({ transfers: new Map([[key, { kind: "available" }]]) });
+  await opening;
+  expect(webxdcOpen).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("stops progress immediately on Cancel even if the native fetch completes late", async () => {
+  let finish!: () => void;
+  vi.mocked(downloadScopedAttachment).mockImplementation(() => new Promise((resolve) => {
+    finish = () => resolve({ ok: true, waiting: false });
+  }));
+  const result = expect(start()).rejects.toMatchObject({ code: "attachment_fetch_cancelled" });
+  await vi.advanceTimersByTimeAsync(1);
+  controller.abort();
+  expect(vi.getTimerCount()).toBe(0);
+  finish();
+  await result;
+  expect(webxdcOpen).not.toHaveBeenCalled();
+});
+
+it("keeps an already local Yapp usable without a network request", async () => {
+  await start({ ...runner, bundle: { ...runner.bundle, state: "available" } });
+  expect(downloadScopedAttachment).not.toHaveBeenCalled();
+  expect(attachmentDownloadProgress).not.toHaveBeenCalled();
+  expect(webxdcOpen).toHaveBeenCalledOnce();
+});
