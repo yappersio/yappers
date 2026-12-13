@@ -26,6 +26,19 @@ function render(data: ConnectedPeersSnapshot | null, locale: "en" | "tr" = "en",
   </I18nProvider>);
 }
 describe("Connected peers presentation", () => {
+  it("only labels a matching-generation explicit negative observation offline", () => {
+    const devices = ["Old", "Unknown", "Offline tablet", "Online", "Missing"].map((name, index) => ({
+      deviceId: String(index).repeat(64), deviceGeneration: 2, name, isLocal: false, status: "active",
+    }));
+    const data = snapshot({ partial: true, deviceConnections: [false, null, false, true].map((online, index) => ({
+      deviceId: devices[index]!.deviceId, deviceGeneration: index === 0 ? 1 : 2, online, lastSeenMs: null,
+    })) });
+    const html = renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}>
+      <ConnectedPeersView devices={devices as never} state={{ status: "ready", snapshot: data, refreshing: false, errorCode: null }} onRefresh={() => {}} />
+    </I18nProvider>);
+    expect(html).toContain("Offline tablet");
+    expect(html.match(/data-path="offline"/g)).toHaveLength(1);
+  });
   it("never disables Refresh, so focus stays on it; Updating only while a pressed read runs (R3-04)", () => {
     const idle = byRole(render(snapshot()), "button", "Refresh");
     expect(idle).not.toBeNull();

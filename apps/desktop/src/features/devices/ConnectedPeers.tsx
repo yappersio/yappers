@@ -79,13 +79,7 @@ export function ConnectedPeers({ binding, devices, selected = null, onSelect = (
   const privacy = useConnectionPrivacy().settings?.connectionPrivacy ?? null;
   const local = devices.find((device) => device.isLocal);
   const youLabel = local?.name ?? messages.devices.localDevice;
-  const offlineDevices = useMemo(() => {
-    const online = new Set((state.snapshot?.peers ?? []).filter((peer) => peer.kind === "own_device")
-      .map((peer) => peer.deviceId));
-    return devices.filter((device) => !device.isLocal && device.status === "active" && !online.has(device.deviceId))
-      .map((device) => ({ id: device.deviceId, label: deviceDisplayName(device, devices, messages.devices) }));
-  }, [devices, state.snapshot, messages.devices]);
-  return <ConnectedPeersView state={state} contactName={contactName} youLabel={youLabel} offlineDevices={offlineDevices}
+  return <ConnectedPeersView state={state} contactName={contactName} youLabel={youLabel}
     platform={local?.platform ?? null} privateMode={privacy === null ? null : privacy === "private"}
     devices={devices} selected={selected} onSelect={onSelect}
     onRefresh={() => void query.refresh(true)} />;
@@ -94,7 +88,6 @@ export function ConnectedPeers({ binding, devices, selected = null, onSelect = (
 interface LogLine { id: number; at: number; direction: "in" | "out"; name: string; what: string; path: string }
 
 const NO_CONTACT = () => null;
-const NO_OFFLINE: readonly { id: string; label: string }[] = [];
 const NO_DEVICES: readonly DeviceSnapshot[] = [];
 
 function relayed(peer: ConnectedPeer): boolean {
@@ -183,12 +176,11 @@ function useActivity(snapshot: ConnectedPeersSnapshot | null, names: ReadonlyMap
   return lines;
 }
 
-export function ConnectedPeersView({ state, contactName = NO_CONTACT, onRefresh, youLabel = "", offlineDevices = NO_OFFLINE,
+export function ConnectedPeersView({ state, contactName = NO_CONTACT, onRefresh, youLabel = "",
   platform = null, privateMode = null, devices = NO_DEVICES, selected = null, onSelect = () => {} }: {
   state: ConnectedPeersQueryState; contactName?: (accountId: string) => string | null;
   onRefresh(): void;
   youLabel?: string;
-  offlineDevices?: readonly { id: string; label: string }[];
   platform?: string | null;
   privateMode?: boolean | null;
   devices?: readonly DeviceSnapshot[];
@@ -198,6 +190,12 @@ export function ConnectedPeersView({ state, contactName = NO_CONTACT, onRefresh,
   const { messages, localeTag } = useI18n();
   const text = messages.devices;
   const snapshot = state.snapshot;
+  const offlineDevices = useMemo(() => {
+    const offline = new Set(snapshot?.deviceConnections.filter((row) => row.online === false)
+      .map((row) => deviceTargetKey(row)));
+    return devices.filter((device) => !device.isLocal && device.status === "active" && offline.has(deviceTargetKey(device)))
+      .map((device) => ({ id: deviceTargetKey(device), label: deviceDisplayName(device, devices, text) }));
+  }, [devices, snapshot, text]);
   const names = useMemo(() => snapshot === null ? null : connectedPeerNames(snapshot, text, contactName),
     [snapshot, text, contactName]);
   const groups = useMemo(() => snapshot === null ? null : connectedPeerGroups(snapshot), [snapshot]);
