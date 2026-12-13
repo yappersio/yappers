@@ -311,25 +311,33 @@ impl AccountSyncUseCases {
         coordinate_background: bool,
         progress: &PassProgress,
     ) -> Result<AccountSyncReport, AccountSyncError> {
-        let mut attempts = 0;
-        let report = retry_sync_pass(async || {
-            attempts += 1;
-            Box::pin(self.sync_peer_attempt(
+        // A restore or another sibling can change the account between
+        // preparation and commit. Reopen the whole pass against fresh heads.
+        // Keep each entropy reborrow inside its own attempt, with no lending
+        // async closure between this future and the scheduler's spawn.
+        let mut retries = 0;
+        let report = loop {
+            let result = Box::pin(self.sync_peer_attempt(
                 node,
                 destination.clone(),
                 peer_device_id,
                 peer_device_generation,
-                entropy,
+                &mut *entropy,
                 coordinate_background,
                 progress,
             ))
-            .await
-        })
-        .await?;
+            .await;
+            let delay = match result {
+                Ok(report) => break report,
+                Err(error) => error.retry_delay(retries).ok_or(error)?,
+            };
+            retries += 1;
+            tokio::time::sleep(delay).await;
+        };
         // A restored account can learn labels even on the deferred or
         // unchanged-catalog path, which skips checkpoint maintenance.
         if node.identity().kind() == hub_store::LocalIdentityKind::Restored
-            && (attempts > 1
+            && (retries > 0
                 || report.manifest_refreshed
                 || report.documents.iter().any(|document| {
                     Some(document.document_id) == report.account_core_document_id
@@ -2120,52 +2128,35 @@ mod background_tests {
 mod offline_sibling_tests {
     use super::*;
 
-    #[tokio::test]
-    async fn restore_write_between_catalog_read_and_reservation_restarts_from_fresh_evidence() {
-        let mut reads = 0;
-        let result = retry_sync_pass(async || {
-            reads += 1;
-            if reads == 1 {
-                return Err(AccountSyncError::from(
-                    DeviceSyncNetworkError::RelationshipRegistry(Box::new(
-                        hub_store::RelationshipStoreError::RetirementCasConflict.into(),
-                    )),
-                ));
-            }
-            Ok(reads)
-        })
-        .await;
-        assert!(matches!(result, Ok(2)));
-
-        let mut attempts = 0;
-        let result = retry_sync_pass(async || {
-            attempts += 1;
-            Err::<(), _>(AccountSyncError::PeerNotActive)
-        })
-        .await;
-        assert!(matches!(result, Err(AccountSyncError::PeerNotActive)));
-        assert_eq!(attempts, 1);
+    #[test]
+    fn restore_reservation_conflicts_get_three_retries_but_inactive_peers_get_none() {
+        for conflict in [
+            hub_store::RelationshipStoreError::RetirementCasConflict,
+            hub_store::RelationshipStoreError::PublicationCasConflict,
+        ] {
+            let error = AccountSyncError::from(DeviceSyncNetworkError::RelationshipRegistry(
+                Box::new(conflict.into()),
+            ));
+            assert_eq!(
+                [0, 1, 2, 3].map(|attempt| error.retry_delay(attempt)),
+                [Some(20), Some(80), Some(240), None].map(|ms| ms.map(Duration::from_millis)),
+            );
+        }
+        assert_eq!(AccountSyncError::PeerNotActive.retry_delay(0), None);
     }
 
-    #[tokio::test]
-    async fn a_missing_account_view_retries_but_corruption_does_not() {
-        let mut attempt = 0;
-        let result = retry_sync_pass(async || {
-            attempt += 1;
-            if attempt == 1 {
-                return Err(store_adoption(
-                    hub_store::AcceptedContactManifestAdoptionError::AccountViewUnavailable,
-                )
-                .into());
-            }
-            Ok(attempt)
-        })
-        .await;
-        assert!(matches!(result, Ok(2)));
+    #[test]
+    fn a_missing_account_view_retries_but_corruption_does_not() {
+        let missing =
+            store_adoption(hub_store::AcceptedContactManifestAdoptionError::AccountViewUnavailable);
+        assert_eq!(
+            AccountSyncError::from(missing).retry_delay(0),
+            Some(Duration::from_millis(20))
+        );
         let corrupt = store_adoption(hub_store::AcceptedContactManifestAdoptionError::Store(
             hub_store::StoreError::Corrupt("fixture"),
         ));
-        assert!(!AccountSyncError::from(corrupt).concurrent_write());
+        assert_eq!(AccountSyncError::from(corrupt).retry_delay(0), None);
     }
 
     fn store_adoption(
@@ -2680,25 +2671,17 @@ fn is_remote_peer_governance_failure(error: &PeerGovernanceError) -> bool {
     )
 }
 
-// A restore import, inbound push or a second sibling can change the
-// account CAS between the evidence read and the reservation/commit. Reopen
-// the pass, including its catalog, authority, frontiers and admission proof.
-// Committed documents are merged by heads. Never reuse the losing proof.
-async fn retry_sync_pass<T>(
-    mut attempt: impl AsyncFnMut() -> Result<T, AccountSyncError>,
-) -> Result<T, AccountSyncError> {
-    for delay in [20, 80, 240] {
-        match attempt().await {
-            Err(error) if error.concurrent_write() => {
-                tokio::time::sleep(Duration::from_millis(delay)).await;
-            }
-            result => return result,
-        }
-    }
-    attempt().await
-}
-
 impl AccountSyncError {
+    fn retry_delay(&self, retries: usize) -> Option<Duration> {
+        if !self.concurrent_write() {
+            return None;
+        }
+        [20, 80, 240]
+            .get(retries)
+            .copied()
+            .map(Duration::from_millis)
+    }
+
     pub(crate) fn concurrent_write(&self) -> bool {
         match self {
             Self::DeviceSync(error) => relationship_failures::is_conflict(error),
