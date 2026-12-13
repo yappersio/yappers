@@ -141,6 +141,8 @@ pub(crate) struct Counts {
 #[derive(Default)]
 pub(crate) struct Control {
     stopped: AtomicBool,
+    #[cfg(test)]
+    steps: AtomicU64,
     keyframe: AtomicBool,
     rate: Mutex<Option<RateTargets>>,
     captured: AtomicU64,
@@ -151,6 +153,12 @@ pub(crate) struct Control {
 }
 
 impl Control {
+    /// Includes idle ticks, when a static monitor needs no new coded frame.
+    #[cfg(test)]
+    pub(super) fn steps(&self) -> u64 {
+        self.steps.load(Ordering::Relaxed)
+    }
+
     /// The counts since the last call, which start again from 0 (the
     /// measurement's; the share's Stats come through the sink).
     #[cfg(test)]
@@ -449,6 +457,8 @@ impl Setup {
                 deadline = Instant::now();
                 continue;
             }
+            #[cfg(test)]
+            control.steps.fetch_add(1, Ordering::Relaxed);
             let started = Instant::now();
             let late = started > deadline + Duration::from_micros(pump.interval_us());
             if let Some(next) = control.rate.lock_unpoisoned().take()

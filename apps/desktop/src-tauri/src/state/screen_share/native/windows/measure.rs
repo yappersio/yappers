@@ -10,6 +10,8 @@
 //!   1280x720 at the origin), the crop path a window share takes.
 //! - `native_measure_window`: the window whose handle is in
 //!   `HUB_MEASURE_WINDOW`, through the full capture.
+//! - `native_measure_live_resize`: run alone on an unlocked desktop. Measures
+//!   the pump through a live 1080p30 -> 720p15 -> 1080p30 change.
 //! - `native_measure_encoded`: the whole primary monitor through the full
 //!   capture and Media Foundation's encoder: frames, keyframes and bytes a
 //!   second, and whether every keyframe carries its parameter sets.
@@ -284,5 +286,84 @@ fn native_measure_encoded() {
         sink.stats.lock().unwrap()
     );
     assert!(sink.frames.load(Relaxed) > 0);
+    assert_eq!(sink.keyframes_without_sets.load(Relaxed), 0);
+}
+
+#[tokio::test]
+#[ignore = "requires exclusive access to an unlocked Windows monitor"]
+async fn native_measure_live_resize() {
+    use super::{PickedSource, RunningCapture, SurfaceDto};
+    use std::sync::atomic::Ordering::Relaxed;
+    use tokio::time::{sleep, timeout};
+
+    let monitor = sources::monitors().first().unwrap().monitor;
+    let target = Target::Monitor(monitor);
+    let source = PickedSource {
+        surface: SurfaceDto::Monitor,
+        width: monitor.desktop.width().unsigned_abs(),
+        height: monitor.desktop.height().unsigned_abs(),
+        monitor: None,
+        content: Arc::new(target),
+    };
+    let quality = ShareQuality {
+        resolution: ShareResolution::P1080,
+        frame_rate: ShareFrameRate::Fps30,
+        best_for: ShareBestFor::Motion,
+    };
+    let output = |resolution, fps, bitrate_bps| {
+        CaptureConfig::of(
+            (source.width, source.height),
+            quality,
+            resolution,
+            RateTargets { bitrate_bps, fps },
+        )
+        .unwrap()
+    };
+    let high = output(ShareResolution::P1080, 30, quality.target_bps());
+    let low = output(ShareResolution::P720, 15, 1_800_000);
+    let sink = Arc::new(Encoded::default());
+    let capture = capture::start(
+        target,
+        high,
+        Arc::clone(&sink) as Arc<dyn CaptureSink>,
+        Box::new(|gpu, config| {
+            Ok(Box::new(super::encoder::MfEncoder::new(config, gpu)?) as Box<dyn Encode>)
+        }),
+    )
+    .unwrap();
+    let control = capture.control();
+    for (index, config) in [high, low, high].into_iter().enumerate() {
+        let before = if index == 0 {
+            0
+        } else {
+            let ready = capture
+                .prepare_resize(&source, config)
+                .expect("same output");
+            let commit = timeout(Duration::from_secs(10), ready)
+                .await
+                .unwrap()
+                .unwrap();
+            let previous = sink.keyframes.load(Relaxed);
+            commit(config.rate).unwrap();
+            previous
+        };
+        timeout(Duration::from_secs(10), async {
+            while sink.keyframes.load(Relaxed) == before {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("keyframe from the live encoder");
+        let start = Instant::now();
+        let steps = control.steps();
+        sleep(Duration::from_secs(3)).await;
+        let hz = (control.steps() - steps) as f64 / start.elapsed().as_secs_f64();
+        let fps = config.rate.fps;
+        println!("{{\"target\":{fps},\"steps_per_second\":{hz:.2}}}");
+        assert!(
+            (hz - f64::from(fps)).abs() <= 2.0,
+            "requested {fps}, measured {hz}"
+        );
+    }
     assert_eq!(sink.keyframes_without_sets.load(Relaxed), 0);
 }
