@@ -404,6 +404,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   storageScreenDescription: "Bu cihazın neleri tuttuğu ve nelerin sonradan yeniden indirilebileceği.",
   storageUsageTitle: "Kullanım",
   storageUsageDescription: (total: string): string => `Bu cihazda ${total}.`,
+  storageCacheDisabled: "Otomatik önbellekleme kapalı",
   storageNoLimit: "Otomatik sınır yok",
   storageOfLimit: (limit: string): string => `${limit} otomatik sınırın`,
   storageByChat: "Sohbete göre kullanım",

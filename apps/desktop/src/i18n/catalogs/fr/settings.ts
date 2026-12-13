@@ -430,6 +430,7 @@ export const settingsMessages = {
   storageScreenDescription: "Ce que cet appareil garde et ce qui peut être retéléchargé plus tard.",
   storageUsageTitle: "Utilisation",
   storageUsageDescription: (total: string): string => `${total} sur cet appareil.`,
+  storageCacheDisabled: "Mise en cache automatique désactivée",
   storageNoLimit: "Aucune limite automatique",
   storageOfLimit: (limit: string): string => `sur ${limit} de limite automatique`,
   storageByChat: "Utilisation par conversation",

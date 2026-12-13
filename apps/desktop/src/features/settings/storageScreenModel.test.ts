@@ -1,7 +1,8 @@
+import { UNLIMITED_CACHE_BYTES } from "./contentPolicyModel";
 import { describe, expect, it } from "vitest";
 
 import type { StorageFile } from "../../bridge/storageBridge";
-import { filterStorageFiles, selectedStorageBytes, storageTargetChoices } from "./storageScreenModel";
+import { cacheUsage, filterStorageFiles, selectedStorageBytes, storageTargetChoices } from "./storageScreenModel";
 
 function file(overrides: Partial<StorageFile>): StorageFile {
   return {
@@ -27,6 +28,13 @@ describe("storage screen model", () => {
       .toEqual(["3"]);
     expect(filterStorageFiles(rows, "all", "all", "name", "en").map((row) => row.key))
       .toEqual(["3", "2", "1"]);
+  });
+
+  it("keeps disabled, unlimited and limited cache readings separate from device storage", () => {
+    expect(cacheUsage(null)).toBeNull();
+    expect(cacheUsage({ maxDiskBytes: 0, ciphertextBytes: 12 })).toEqual({ kind: "disabled", used: 12 });
+    expect(cacheUsage({ maxDiskBytes: UNLIMITED_CACHE_BYTES, ciphertextBytes: 12 })).toEqual({ kind: "unlimited", used: 12 });
+    expect(cacheUsage({ maxDiskBytes: 48, ciphertextBytes: 12 })).toEqual({ kind: "limited", used: 12, limit: 48, fraction: 0.25 });
   });
 
   it("sums only the selected rows", () => {

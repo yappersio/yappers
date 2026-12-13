@@ -417,6 +417,7 @@ export const settingsMessages = {
   storageScreenDescription: "Was dieses Gerät behält und was später erneut geladen werden kann.",
   storageUsageTitle: "Belegung",
   storageUsageDescription: (total: string): string => `${total} auf diesem Gerät.`,
+  storageCacheDisabled: "Automatische Zwischenspeicherung deaktiviert",
   storageNoLimit: "Kein automatisches Limit",
   storageOfLimit: (limit: string): string => `von ${limit} automatischem Limit`,
   storageByChat: "Belegung nach Chat",

@@ -1,3 +1,4 @@
+import { UNLIMITED_CACHE_BYTES } from "./contentPolicyModel";
 // Pure ordering for the Storage screen: the same filters and sort the screen
 // uses, kept out of React so a test can pin the browser's behaviour.
 
@@ -21,6 +22,14 @@ export function filterStorageFiles(
     return right.dateMs - left.dateMs || left.name.localeCompare(right.name, localeTag);
   });
   return rows;
+}
+
+export function cacheUsage(content: { maxDiskBytes: number; ciphertextBytes: number } | null) {
+  if (!content) return null;
+  const { maxDiskBytes: limit, ciphertextBytes: used } = content;
+  if (limit === 0) return { kind: "disabled", used } as const;
+  if (limit === UNLIMITED_CACHE_BYTES) return { kind: "unlimited", used } as const;
+  return { kind: "limited", used, limit, fraction: Math.min(1, used / limit) } as const;
 }
 
 export function selectedStorageBytes(files: readonly StorageFile[]): number {

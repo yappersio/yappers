@@ -405,6 +405,7 @@ export const settingsMessages = {
   storageScreenDescription: "What this device keeps, and what can be fetched again later.",
   storageUsageTitle: "Usage",
   storageUsageDescription: (total: string): string => `${total} on this device.`,
+  storageCacheDisabled: "Automatic caching disabled",
   storageNoLimit: "No automatic limit",
   storageOfLimit: (limit: string): string => `of ${limit} automatic limit`,
   storageByChat: "Usage by chat",

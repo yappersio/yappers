@@ -48,7 +48,6 @@ import {
 import { CacheLimit } from "./CacheLimit";
 import { StorageYappsGroup } from "./StorageYappsGroup";
 import {
-  UNLIMITED_CACHE_BYTES,
   contentDraftDirty,
   toDraft,
   toInput,
@@ -56,6 +55,7 @@ import {
 } from "./contentPolicyModel";
 import { saveContentPolicyDraft } from "./contentPolicySave";
 import {
+  cacheUsage,
   filterStorageFiles,
   selectedStorageBytes,
   storageTargetChoices,
@@ -287,8 +287,7 @@ function BoundStorage({ session }: { session: CurrentSession }) {
     }
   }
 
-  const limit = content?.maxDiskBytes ?? 0;
-  const shareableLimit = limit === 0 || limit === UNLIMITED_CACHE_BYTES;
+  const cache = cacheUsage(content);
 
   return (
     <SettingsPage
@@ -312,12 +311,14 @@ function BoundStorage({ session }: { session: CurrentSession }) {
             <div className="storage-summary">
               <div className="storage-total">
                 <strong data-type="space-title" data-numeric="">{size(snapshot.totalBytes)}</strong>
-                <span data-type="caption">
-                  {limit === 0 ? text.cacheSizeNone : shareableLimit ? text.storageNoLimit : text.storageOfLimit(size(limit))}
-                </span>
-                {!shareableLimit && (
-                  <HubProgress value={(content?.ciphertextBytes ?? 0) / limit}
-                    valueText={text.storageOfLimit(size(limit))} label={text.storageUsageTitle} />
+                {cache && <span data-type="caption">
+                  {cache.kind === "disabled" ? text.storageCacheDisabled
+                    : cache.kind === "unlimited" ? text.storageNoLimit : `${text.storageLimitTitle} · ${size(cache.limit)}`}
+                </span>}
+                {cache && <span data-type="caption">{text.cacheSize} · {size(cache.used)}</span>}
+                {cache?.kind === "limited" && (
+                  <HubProgress value={cache.fraction}
+                    valueText={`${size(cache.used)} ${text.storageOfLimit(size(cache.limit))}`} label={text.cacheSize} />
                 )}
               </div>
               {snapshot.byKind.map((row) => (
