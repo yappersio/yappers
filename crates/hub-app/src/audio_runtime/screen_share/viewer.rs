@@ -142,7 +142,7 @@ pub(super) struct Viewer {
     highest_received: Option<u64>,
     /// The publisher's newest frame, as its progress says.
     progress: Option<u64>,
-    reparent_asked: Option<Instant>,
+    repair_asked: Option<Instant>,
     /// How many times a "full" since the last placement sent the watch
     /// again, and when the next goes out.
     full_retries: u8,
@@ -208,7 +208,7 @@ impl Viewer {
             last_frame: None,
             highest_received: None,
             progress: None,
-            reparent_asked: None,
+            repair_asked: None,
             full_retries: 0,
             rewatch_at: None,
             watch_sent: Instant::now(),
@@ -299,7 +299,7 @@ impl Viewer {
         self.parent = None;
         self.depth = None;
         self.awaiting_parent = None;
-        self.reparent_asked = None;
+        self.repair_asked = None;
         self.rewatch_at = None;
         self.capacity_sent = None;
         self.reorder.reset();
@@ -628,7 +628,7 @@ impl ShareHub {
         let Some(generation) = viewer.generation() else {
             return;
         };
-        viewer.reparent_asked = Some(Instant::now());
+        viewer.repair_asked = Some(Instant::now());
         viewer.last_frame = Some(Instant::now());
         viewer.emit(ViewerEvent::Notice(ViewerNotice::Reconnecting));
         let sharer = viewer.sharer;
@@ -722,7 +722,10 @@ impl ShareHub {
             return;
         };
         if !sound && progress {
-            viewer.last_frame = Some(Instant::now());
+            // Deltas arriving after a lost keyframe do not restore the picture.
+            if !viewer.video || frame.is_keyframe() || !viewer.reorder.waiting_for_keyframe() {
+                viewer.last_frame = Some(Instant::now());
+            }
             viewer.highest_received = Some(frame.sequence());
         }
         if frame.origin.codec.is_stream_audio() {
@@ -1091,7 +1094,7 @@ impl ShareHub {
             viewer.parent = None;
             viewer.depth = None;
             viewer.awaiting_parent = None;
-            viewer.reparent_asked = None;
+            viewer.repair_asked = None;
             tracing::info!(
                 track = super::log::track_label(viewer.track.is_camera()),
                 peer = %super::log::short_peer(viewer.sharer),
@@ -1173,7 +1176,7 @@ impl ShareHub {
         viewer.last_placement = Some(parent.parent);
         viewer.parent = Some(parent.parent);
         viewer.depth = Some(parent.depth);
-        viewer.reparent_asked = None;
+        viewer.repair_asked = None;
         viewer.full_retries = 0;
         viewer.rewatch_at = None;
         viewer.last_frame = Some(Instant::now());
@@ -1630,22 +1633,36 @@ impl ShareHub {
         let capacity_changed = viewer.capacity_sent != Some(capacity);
         viewer.capacity_sent = Some(capacity);
 
-        // A relaying parent that sent nothing for a while the stream ran.
-        let behind = viewer
-            .progress
-            .is_some_and(|progress| viewer.highest_received.is_none_or(|got| got < progress));
+        // Progress travels on the control stream even when every video
+        // frame is lost. In that case reorder never sees a gap to repair.
+        let behind = viewer.progress.is_some_and(|progress| {
+            viewer.highest_received.is_none_or(|got| got < progress)
+                || (viewer.video
+                    && viewer.parent == Some(None)
+                    && viewer.reorder.waiting_for_keyframe())
+        });
         let silent = viewer
             .last_frame
             .is_none_or(|last| now.duration_since(last) >= STALL);
-        let asked_lately = viewer
-            .reparent_asked
-            .is_some_and(|asked| now.duration_since(asked) < STALL);
-        let fed = viewer.video || !viewer.children.is_empty();
-        let stalled = match viewer.parent {
-            Some(Some(parent)) if behind && silent && fed => Some(parent),
-            _ => None,
+        let interval = if viewer.parent == Some(None) {
+            STALL.max(parent_rtt.unwrap_or_default())
+        } else {
+            STALL
         };
-        let encoding = viewer.encoding;
+        let asked_lately = viewer
+            .repair_asked
+            .is_some_and(|asked| now.duration_since(asked) < interval);
+        let fed = viewer.video || !viewer.children.is_empty();
+        let stalled = viewer
+            .parent
+            .filter(|_| behind && silent && fed && !asked_lately);
+        let direct = stalled == Some(None) && !viewer.app_behind && viewer.track.is_screen();
+        if direct {
+            // Require fresh publisher progress before another request.
+            viewer.progress = None;
+            viewer.repair_asked = Some(now);
+            viewer.emit(ViewerEvent::Notice(ViewerNotice::CatchingUp));
+        }
 
         let report_parent = viewer.parent.flatten().filter(|parent| *parent != sharer);
         self.send_to(
@@ -1673,15 +1690,14 @@ impl ShareHub {
                 },
             );
         }
-        let _ = encoding;
         if lower_for_relay && let Some(viewer) = self.focus.as_ref() {
             let watch = viewer.watch();
             self.send_to(sharer, watch);
         }
-        if let Some(parent) = stalled
-            && !asked_lately
-        {
+        if let Some(Some(parent)) = stalled {
             self.ask_reparent(parent, ReparentReason::STALLED);
+        } else if direct {
+            let _ = self.viewer_wants_keyframe();
         }
     }
 }

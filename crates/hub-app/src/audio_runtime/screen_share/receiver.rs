@@ -311,6 +311,10 @@ impl ReorderBuffer {
         self.newest = None;
     }
 
+    pub(super) fn waiting_for_keyframe(&self) -> bool {
+        self.waiting_keyframe
+    }
+
     /// When the current gap is given up, if one is open.
     pub(super) fn gap_deadline(&self) -> Option<Instant> {
         self.gap_since.map(|since| since + self.gap_wait)

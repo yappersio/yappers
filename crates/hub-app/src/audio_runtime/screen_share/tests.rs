@@ -2060,6 +2060,33 @@ async fn a_viewer_placed_anew_counts_the_move_in_its_status() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_direct_watch_recovers_when_every_initial_frame_was_lost() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    sharer.end_to(&viewer).set_flow(Flow::Stalled);
+    let (_, _encoder) = go_live(&sharer, 1_000).await;
+    let mut watch = viewer.watch(&sharer).await;
+    until_state(&sharer, |state| placed_in(state, &viewer, None, 1)).await;
+    // The control path still reports progress, but the viewer has no frame
+    // from which to detect a gap. The encoder has no periodic keyframes.
+    sleep(Duration::from_secs(5)).await;
+    let requests = viewer
+        .end_to(&sharer)
+        .sent_controls()
+        .iter()
+        .filter(|control| matches!(control, StreamControl::KeyframeRequest { .. }))
+        .count();
+    assert!(
+        (1..=2).contains(&requests),
+        "{requests} requests in five seconds"
+    );
+    sharer.end_to(&viewer).set_flow(Flow::Open);
+    assert!(next_frame(&mut watch).await.keyframe);
+    in_order(&mut watch, 5).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_stalled_parent_is_replaced_within_three_seconds() {
     // The sharer feeds one child directly; a free place of its own would
     // lift the child out from under the relayer before it stalls.
