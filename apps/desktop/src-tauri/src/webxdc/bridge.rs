@@ -695,6 +695,14 @@ fn has_only_fields(value: &Value, kind: &str) -> bool {
 }
 
 fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
+    // view_visible reads RunnerSlot::watch, which locks this same bridge.
+    // Take the visibility snapshot before entering the non-reentrant mutex.
+    let visible = matches!(
+        &message,
+        BridgeMessage::ImportFiles { .. }
+            | BridgeMessage::SendToChat { .. }
+            | BridgeMessage::HostCall { .. }
+    ) && shown(scope);
     let mut bridge = lock_bridge(&scope.bridge);
     bridge.messages += 1;
     match message {
@@ -878,7 +886,7 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
             // A new draft (not the next piece of a file already arriving) is a person's action:
             // only from a view the person sees, paced, and one at a time.
             if !bridge.chat_drafts.contains_key(&id) {
-                if !shown(scope) {
+                if !visible {
                     bridge.drop_message("send-to-chat-hidden");
                     drop(bridge);
                     answer_chat(scope, &id, Some("host_unavailable"));
@@ -1013,7 +1021,7 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 bridge.drop_message("invalid-request-id");
                 return Applied::Nothing;
             }
-            if !shown(scope) {
+            if !visible {
                 // A hidden view never calls: no background call loops.
                 bridge.drop_message("host-call-hidden");
                 drop(bridge);
@@ -1132,7 +1140,7 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 answer_import(scope, &id, Err("chat_locked"));
                 return Applied::Nothing;
             }
-            if !shown(scope) {
+            if !visible {
                 bridge.drop_message("import-hidden");
                 drop(bridge);
                 answer_import(scope, &id, Err("host_unavailable"));
@@ -1263,6 +1271,8 @@ fn answer_notify(scope: &BridgeScope, id: &str, answer: Result<Value, &str>) {
 fn shown(scope: &BridgeScope) -> bool {
     #[cfg(test)]
     if let Some(shown) = tests::SHOWN.with(std::cell::Cell::get) {
+        // The real watchdog takes this lock. Detect recursion without hanging the test.
+        assert!(scope.bridge.try_lock().is_ok());
         return shown;
     }
     super::view_visible(
@@ -2627,6 +2637,14 @@ mod tests {
             extensions: vec![".txt".to_owned()],
             multiple: false,
         }
+    }
+
+    #[test]
+    fn picker_checks_visibility_outside_the_bridge_lock() {
+        let (scope, _directory) = scope(bridge(), true);
+        let _shown = ShownForTest::set(false);
+        apply_at(&scope, import_files(&"a".repeat(32)), Instant::now());
+        assert_eq!(lock_bridge(&scope.bridge).last_dropped, "import-hidden");
     }
 
     /// Under the chat lock the app opens no file picker, as it sends nothing
