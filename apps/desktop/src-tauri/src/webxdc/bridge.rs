@@ -1098,10 +1098,9 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                     .import_ack
                     .as_ref()
                     .is_some_and(|(file, end, _)| (*file, *end) == (index, received))
+                && let Some((_, _, ack)) = bridge.import_ack.take()
             {
-                if let Some((_, _, ack)) = bridge.import_ack.take() {
-                    let _ = ack.send(());
-                }
+                let _ = ack.send(());
             }
             Applied::Nothing
         }

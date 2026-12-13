@@ -421,12 +421,14 @@ impl DesktopState {
             failure,
         );
         let report = result.map_err(|error| self.map_friend_network_error(error))?;
-        if let Some(name) = peer_name {
-            if let Err(error) = self.app.store().remember_contact_last_known_name(
-                context.identity.account_id(), peer, &name,
-            ) {
-                tracing::warn!(?error, "could not retain the pending contact name");
-            }
+        if let Some(name) = peer_name
+            && let Err(error) = self.app.store().remember_contact_last_known_name(
+                context.identity.account_id(),
+                peer,
+                &name,
+            )
+        {
+            tracing::warn!(?error, "could not retain the pending contact name");
         }
         self.friend_control_response(
             StartupAccount::Ready(context.identity),
