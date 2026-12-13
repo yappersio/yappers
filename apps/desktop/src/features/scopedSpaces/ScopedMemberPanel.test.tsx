@@ -587,6 +587,22 @@ describe("ScopedMemberPanel in each concept", () => {
     ],
   };
 
+  it("leaves the avatar corner clear when sharing an activity on Threshold", () => {
+    stub.experience = "terminal";
+    stub.presence = presence;
+    expect(render(false)).toContain('data-part="presence"');
+    stub.presence = {
+      ...presence,
+      members: presence.members.map((member) => ({
+        ...member,
+        activity: { kind: "using", name: "Google Chrome", startedAtMs: null },
+      })),
+    };
+    const html = render(false);
+    expect(html).toContain("In Google Chrome");
+    expect(html).not.toContain('data-part="presence"');
+  });
+
   it("draws Night Transit's Peers panel: the link map, the path groups and the service foot", () => {
     stub.experience = "night";
     stub.presence = presence;

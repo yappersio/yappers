@@ -48,6 +48,7 @@ export function ConversationHeader({
   const activity = shown.presence?.state === "online" && !shown.presence.hidden
     ? shown.presence.activity ?? null
     : null;
+  const avatarPresence = activity === null ? shown.dot : null;
   const status = activity === null ? shown.label : activityText(activity, messages.presence.activity);
   const poke = useDmPoke(accountId, contact.accountId);
   const pokeText = messages.messages.pokes;
@@ -96,7 +97,7 @@ export function ConversationHeader({
   return (
     <>
     <MobileChatHeader name={name} badge={bot ? <BotBadge ai={ai} /> : null} subtitle={status} label={text.openProfile(name)}
-      avatar={<HubAvatar seed={contact.accountId} name={name} presence={shown.dot}
+      avatar={<HubAvatar seed={contact.accountId} name={name} presence={avatarPresence}
         size="md" standalone={false} />} onOpen={onShowProfile} calls={callButtons} />
     <div data-scope="messages-header" data-part="root" data-view="classic"
       className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-root"
@@ -119,7 +120,7 @@ export function ConversationHeader({
         onClick={(event) => onShowProfile(event.currentTarget)}
         className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-person"
       >
-        <HubAvatar seed={contact.accountId} name={name} presence={shown.dot} size="lg" standalone={false} />
+        <HubAvatar seed={contact.accountId} name={name} presence={avatarPresence} size="lg" standalone={false} />
         <span data-scope="messages-header" data-part="person-copy"
           className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-person-copy"
         >
