@@ -1903,6 +1903,20 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
         .iter()
         .map(|account| (account.clone(), personality[account].talk_weight()))
         .collect();
+    // Extra Space writes obey the same moderation windows as chat.
+    let can_post = |account: &str, at: u64| {
+        blocked
+            .get(account)
+            .is_none_or(|windows| !windows.iter().any(|(from, to)| (*from..=*to).contains(&at)))
+    };
+    let writer = |rng: &mut Rng, at| {
+        let eligible: Vec<_> = main_members
+            .iter()
+            .filter(|(account, _)| can_post(account, at))
+            .map(|(account, weight)| (account, *weight))
+            .collect();
+        weighted(rng, &eligible).copied().cloned()
+    };
     let any_device = |rng: &mut Rng, account: &str| {
         let count = device_count[account];
         format!("{account}-d{}", 1 + rng.below(u64::from(count)))
@@ -1948,7 +1962,7 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
     .into_iter()
     .enumerate()
     {
-        if let Some(account) = weighted(&mut rng, &main_members).cloned() {
+        if let Some(account) = writer(&mut rng, at) {
             events.push(BusyEvent {
                 at_ms: at,
                 device: first_device(&account),
@@ -1978,7 +1992,7 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
         .into_iter()
         .enumerate()
     {
-        let Some(author) = weighted(&mut rng, &main_members).cloned() else {
+        let Some(author) = writer(&mut rng, at) else {
             continue;
         };
         let tag = format!("th{index:03}");
@@ -1997,7 +2011,7 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
             if reply_at >= extras_end {
                 break;
             }
-            if let Some(replier) = weighted(&mut rng, &main_members).cloned() {
+            if let Some(replier) = writer(&mut rng, reply_at) {
                 events.push(BusyEvent {
                     at_ms: reply_at,
                     device: first_device(&replier),
@@ -2042,8 +2056,12 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
                 continue;
             }
             let choices = 1_u64 << rng.below(options.len() as u64);
+            let vote_at = at + rng.range(10_000, 180_000);
+            if !can_post(voter, vote_at) {
+                continue;
+            }
             events.push(BusyEvent {
-                at_ms: at + rng.range(10_000, 180_000),
+                at_ms: vote_at,
                 device: first_device(voter),
                 kind: BusyKind::PollVote {
                     space: "bs1".to_owned(),
@@ -2148,7 +2166,7 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
         }
     };
     for at in poisson(&mut rng, busy.stickers_per_hour, extras_start, extras_end) {
-        if let Some(author) = weighted(&mut rng, &main_members).cloned() {
+        if let Some(author) = writer(&mut rng, at) {
             let channel = channel_for(&mut rng, at, &created, &events);
             events.push(BusyEvent {
                 at_ms: at,
@@ -2161,7 +2179,7 @@ pub fn extend_plan(config: &Config, plan: &mut Plan) -> BusyPlan {
         }
     }
     for at in poisson(&mut rng, busy.links_per_hour, extras_start, extras_end) {
-        if let Some(author) = weighted(&mut rng, &main_members).cloned() {
+        if let Some(author) = writer(&mut rng, at) {
             let channel = channel_for(&mut rng, at, &created, &events);
             let url = rng.pick(&LINKS).copied().unwrap_or(LINKS[0]);
             events.push(BusyEvent {
@@ -2500,6 +2518,39 @@ mod tests {
                     .unwrap()
                     .display_name;
                 assert!(message.text.contains(&format!("@{name}")));
+            }
+        }
+    }
+
+    #[test]
+    fn smoke_timeout_excludes_yapp_and_forum_writers_and_voters() {
+        let (_, busy) = busy_plan(300, 32);
+        assert!(
+            busy.events
+                .iter()
+                .any(|e| matches!(e.kind, BusyKind::Timeout { .. }))
+        );
+        for timeout in &busy.events {
+            let BusyKind::Timeout { target, ms, .. } = &timeout.kind else {
+                continue;
+            };
+            for event in &busy.events {
+                if matches!(
+                    event.kind,
+                    BusyKind::YappControl { .. }
+                        | BusyKind::ThreadStart { .. }
+                        | BusyKind::ThreadReply { .. }
+                        | BusyKind::Sticker { .. }
+                        | BusyKind::LinkPost { .. }
+                        | BusyKind::PollVote { .. }
+                ) && (timeout.at_ms..=timeout.at_ms + ms).contains(&event.at_ms)
+                {
+                    assert_ne!(
+                        event.device.split('-').next(),
+                        Some(target.as_str()),
+                        "{event:?}"
+                    );
+                }
             }
         }
     }
