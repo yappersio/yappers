@@ -138,21 +138,31 @@ export function ScopedMemberSections({
     const now = new Map<string, number>();
     items.forEach((item, index) => now.set(item.key, offsets[index] ?? 0));
     previous.current = now;
-    if (before === null || windowed || reducedMotion) return;
+    if (before === null || windowed || reducedMotion ||
+        scrollRef.current?.closest('[data-context-motion="busy"], [data-scope="sheet"][data-state="close"]')) return;
     const spring = EXPERIENCE_SPRINGS[experience].spring;
+    const timing = { duration: spring.durationMs, easing: spring.linear };
+    const owned: Animation[] = [];
     for (const [key, shift] of memberRowShifts(before, items, offsets)) {
-      elements.current
-        .get(key)
-        ?.animate([{ transform: `translateY(${shift}px)` }, { transform: "none" }], {
-          duration: spring.durationMs,
-          easing: spring.linear,
-        });
+      const row = elements.current.get(key);
+      if (row) owned.push(row.animate([{ transform: `translateY(${shift}px)` }, { transform: "none" }], timing));
     }
     for (const key of memberNewKeys(before, items)) {
-      elements.current
-        .get(key)
-        ?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: spring.durationMs, easing: spring.linear });
+      const row = elements.current.get(key);
+      if (row) owned.push(row.animate([{ opacity: 0 }, { opacity: 1 }], timing));
     }
+    if (!owned.length) return;
+    // A later list or an exit takes precedence over this reorder. Cancel only
+    // its own handles, leaving the virtualizer and avatar effects alone.
+    const sheet = scrollRef.current?.closest('[data-scope="sheet"][data-part="content"]');
+    const observer = new MutationObserver(stop);
+    function stop() {
+      observer.disconnect();
+      for (const animation of owned) animation.cancel();
+    }
+    if (sheet) observer.observe(sheet, { attributes: true, attributeFilter: ["data-state"] });
+    void Promise.allSettled(owned.map((animation) => animation.finished)).then(() => observer.disconnect());
+    return stop;
   }, [experience, items, offsets, reducedMotion, windowed]);
 
   // -- keyboard ----------------------------------------------------------------
