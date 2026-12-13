@@ -71,8 +71,7 @@ export function replaceConversationWindow(
 
 /**
  * The window of the page around one message (test round 1, T23, "Show in chat"). While newer
- * messages remain it stands apart from the newest end (`archive`: the way back is
- * `returnToNewest`); once the page reaches the newest it is the tail, like any other.
+ * messages remain it stands apart from the newest end until newer paging or a jump reaches it.
  */
 export function aroundConversationWindow(
   page: ConversationAroundResponse,
@@ -83,6 +82,26 @@ export function aroundConversationWindow(
   return normalizeWindow(page.hasNewer ? "archive" : "tail", [rows], page.nextBeforeSeq, "oldest", {
     readAt: stampRows(undefined, rows, readAt),
     changedAt,
+  });
+}
+
+/** Read around the newest loaded DM and keep the contiguous rows above it.
+ * As with older paging, evict pages at the end away from the reader. */
+export function prependConversationNewer(
+  current: ConversationWindow,
+  page: ConversationAroundResponse,
+  readAt: number,
+): ConversationWindow {
+  const edge = current.messages[0]?.deliveryId;
+  const at = page.messages.findIndex((message) => message.deliveryId === edge);
+  if (at < 0 || (at === 0 && page.hasNewer)) return current;
+  const newer = page.messages.slice(0, at);
+  const pages = newer.length ? [newer, ...current.pages] : current.pages;
+  const kept = pages.slice(0, CONVERSATION_MAX_LOADED_PAGES);
+  const cursor = kept.length < pages.length ? kept.at(-1)?.at(-1)?.pageCursor ?? null : current.nextBeforeSeq;
+  return normalizeWindow(page.hasNewer ? "archive" : "tail", kept, cursor, "oldest", {
+    readAt: stampRows(current.readAt, newer, readAt),
+    changedAt: current.changedAt ?? 0,
   });
 }
 

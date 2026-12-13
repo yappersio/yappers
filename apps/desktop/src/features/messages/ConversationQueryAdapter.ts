@@ -398,6 +398,25 @@ export class ConversationQueryAdapter {
     );
   }
 
+  /** Extend a detached history window without skipping the messages between it and the live tail. */
+  async loadNewer(accountId: string, peerAccountId: string): Promise<boolean> {
+    const state = this.store.getState();
+    const key = conversationKey(accountId, peerAccountId);
+    const entry = state.entries[key];
+    if (state.accountId !== accountId || entry?.window.mode !== "archive" ||
+        entry.status !== "ready" || entry.older.status === "loading") return false;
+    const edge = entry.messages[0];
+    if (!edge || !this.bridge.getAround) return this.returnToNewest(accountId, peerAccountId);
+    const generation = state.beginNewest(key, "newer");
+    if (generation === null) return false;
+    try {
+      const page = await this.bridge.getAround(peerAccountId, edge.deliveryId);
+      return this.store.getState().applyAround(key, generation, page);
+    } catch (error) {
+      return this.store.getState().failNewest(key, generation, commandErrorCode(error));
+    }
+  }
+
   async returnToNewest(
     accountId: string,
     peerAccountId: string,
@@ -408,9 +427,7 @@ export class ConversationQueryAdapter {
     if (
       current === undefined ||
       current.clear.status === "pending" ||
-      current.window.mode !== "archive" ||
-      current.status === "loading" ||
-      current.status === "refreshing"
+      current.window.mode !== "archive"
     ) {
       return false;
     }
@@ -435,7 +452,7 @@ export class ConversationQueryAdapter {
     if (this.store.getState().accountId !== accountId) return false;
     const key = conversationKey(accountId, peerAccountId);
     const current = this.store.getState().entries[key];
-    if (current?.clear.status === "pending") return false;
+    if (current?.clear.status === "pending" || (current?.newestStrategy && current.newestStrategy !== "refresh")) return false;
     const cursor = current?.nextBeforeSeq;
     if (cursor === null || cursor === undefined) return false;
     const generation = this.store.getState().beginOlder(key, cursor);

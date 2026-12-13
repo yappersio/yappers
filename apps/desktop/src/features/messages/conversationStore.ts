@@ -11,6 +11,7 @@ import { compareDecimalStrings } from "./messagesModel";
 import {
   aroundConversationWindow,
   appendConversationOlder,
+  prependConversationNewer,
   emptyConversationWindow,
   dropDeletedConversationMessage,
   markConversationChanged,
@@ -19,6 +20,8 @@ import {
   replaceConversationWindow,
   type ConversationWindow,
 } from "./conversationWindow";
+
+type NewestStrategy = "refresh" | "replace" | "around" | "newer";
 
 export interface ConversationEntry {
   revision: number;
@@ -32,7 +35,7 @@ export interface ConversationEntry {
   readThroughSeq: string | null;
   readThroughCreatedAtMs: number | null;
   newestGeneration: number;
-  newestStrategy: "refresh" | "replace" | "around" | null;
+  newestStrategy: NewestStrategy | null;
   newestInvalidationRevision: number;
   olderGeneration: number;
   readGeneration: number;
@@ -61,7 +64,7 @@ interface ConversationState {
   applyDeletedMessage(accountId: string, peerAccountId: string, deliveryId: string): boolean;
   beginNewest(
     key: string,
-    strategy: "refresh" | "replace" | "around",
+    strategy: NewestStrategy,
     invalidationRevision?: number,
   ): number | null;
   applyNewest(
@@ -70,7 +73,7 @@ interface ConversationState {
     page: ConversationPageResponse,
     strategy: "refresh" | "replace",
   ): boolean;
-  /** Replaces the window with the page around one DM (`beginNewest(key, "around")` opened it). */
+  /** A jump replaces the window. Forward paging extends the same window. */
   applyAround(
     key: string,
     generation: number,
@@ -298,12 +301,15 @@ export function createConversationStore(budget = { rows: CONVERSATION_ROW_BUDGET
       if (
         current === undefined ||
         current.newestGeneration !== generation ||
-        current.newestStrategy !== "around" ||
+        (current.newestStrategy !== "around" && current.newestStrategy !== "newer") ||
         (current.status !== "loading" && current.status !== "refreshing")
       ) {
         return false;
       }
-      const window = aroundConversationWindow(page, generation, current.window.changedAt);
+      const window = current.newestStrategy === "newer" && !page.locked
+        ? prependConversationNewer(current.window, page, generation)
+        : aroundConversationWindow(page, generation, current.window.changedAt);
+      if (window === current.window) return get().failNewest(key, generation, "message_history_failed");
       set((state) => ({
         entries: {
           ...state.entries,

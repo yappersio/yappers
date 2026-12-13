@@ -23,6 +23,7 @@ function message(seq: number): ConversationMessageSnapshot {
     createdAtMs: 100 + seq,
     admittedAtMs: 100 + seq,
     archiveSeq: String(seq),
+    pageCursor: String(seq),
     text: `message ${seq}`,
     replyTo: null,
     attachments: [],
@@ -77,6 +78,49 @@ describe("showDmMessage (test round 1, T23: Show in chat)", () => {
     vi.mocked(bridge.getPage).mockResolvedValueOnce(page([31, 30], "30"));
     await adapter.returnToNewest(ACCOUNT, PEER);
     expect(bridge.getPage).toHaveBeenLastCalledWith(PEER, null);
+    expect(entry()?.window.mode).toBe("tail");
+    expect(entry()?.messages[0]?.archiveSeq).toBe("31");
+  });
+
+  it("scrolls forward from a quote without dropping the reader or skipping messages", async () => {
+    const { adapter, bridge, around: aroundPage, dependencies, entry } = await setup();
+    aroundPage.mockResolvedValue(around([12, 11, 10], "10", true));
+    await showDmMessage(ACCOUNT, PEER, "delivery-11", dependencies);
+    bridge.getAround = vi.fn()
+      .mockResolvedValueOnce(around([14, 13, 12, 11], "11", true))
+      .mockResolvedValueOnce(around([16, 15, 14, 13], "13", false));
+    expect(await adapter.loadNewer(ACCOUNT, PEER)).toBe(true);
+    expect(entry()?.window.mode).toBe("archive");
+    expect(bridge.getAround).toHaveBeenCalledWith(PEER, "delivery-12");
+    expect(await adapter.loadNewer(ACCOUNT, PEER)).toBe(true);
+    expect(entry()?.window.mode).toBe("tail");
+    expect(entry()?.messages.map((row) => row.archiveSeq)).toEqual(["16", "15", "14", "13", "12", "11", "10"]);
+    expect(entry()?.nextBeforeSeq).toBe("10");
+  });
+
+  it("bounds forward paging and keeps the older cursor on the retained edge", async () => {
+    const { adapter, bridge, around: aroundPage, dependencies, entry } = await setup();
+    aroundPage.mockResolvedValue(around([12, 11, 10], "10", true));
+    await showDmMessage(ACCOUNT, PEER, "delivery-11", dependencies);
+    bridge.getAround = vi.fn(async (_peer: string, id: string) => {
+      const n = Number(id.split("-")[1]);
+      return around([n + 2, n + 1, n], String(n), true);
+    });
+    for (let i = 0; i < 12; i++) await adapter.loadNewer(ACCOUNT, PEER);
+    expect(entry()?.window.pages).toHaveLength(8);
+    expect(entry()?.messages.map((row) => row.archiveSeq)).toEqual(Array.from({ length: 16 }, (_, i) => String(36 - i)));
+    expect(entry()?.nextBeforeSeq).toBe("21");
+  });
+
+  it("an own send supersedes a newer page still in flight", async () => {
+    const { adapter, bridge, around: aroundPage, dependencies, entry } = await setup();
+    aroundPage.mockResolvedValue(around([12, 11, 10], "10", true));
+    await showDmMessage(ACCOUNT, PEER, "delivery-11", dependencies);
+    bridge.getAround = vi.fn().mockResolvedValue(around([14, 13, 12], "12", true));
+    const stale = adapter.loadNewer(ACCOUNT, PEER);
+    vi.mocked(bridge.getPage).mockResolvedValueOnce(page([31, 30], "30"));
+    expect(await adapter.refreshAfterSend(ACCOUNT, PEER)).toBe(true);
+    expect(await stale).toBe(false);
     expect(entry()?.window.mode).toBe("tail");
     expect(entry()?.messages[0]?.archiveSeq).toBe("31");
   });

@@ -169,6 +169,8 @@ export interface MessageTimelineProps {
   olderStatus: OlderStatus;
   olderErrorCode: string | null;
   onLoadOlder(): void;
+  newerStatus?: OlderStatus;
+  onLoadNewer?(): void;
   onJumpToNewest?(): void;
   followToken?: number;
   /** The reader reached the newest message while the window was visible: mark through this incoming message. */
@@ -256,6 +258,8 @@ export function MessageTimeline({
   olderStatus,
   olderErrorCode,
   onLoadOlder,
+  newerStatus,
+  onLoadNewer,
   onJumpToNewest,
   followToken,
   onVisibleIncoming,
@@ -519,6 +523,13 @@ export function MessageTimeline({
         olderStatus={olderStatus}
         onLoadOlder={onLoadOlder}
         hasNewer={onJumpToNewest !== undefined}
+        newerStatus={newerStatus}
+        onLoadNewer={onLoadNewer}
+        newerCopy={{
+          loading: messages.scopedSpaces.loadingNewer,
+          failed: messages.scopedSpaces.newerFailed,
+          retry: messages.scopedSpaces.retry,
+        }}
         onJumpToNewest={onJumpToNewest}
         followToken={followToken}
         onReachNewest={reachNewest}

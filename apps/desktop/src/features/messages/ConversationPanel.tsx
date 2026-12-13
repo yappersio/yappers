@@ -260,8 +260,14 @@ export const ConversationPanel = memo(function ConversationPanel({
     () => void conversationQueryAdapter.loadOlder(accountId, contact.accountId),
     [accountId, contact.accountId],
   );
-  const retryHistory = () =>
-    void conversationQueryAdapter.loadNewest(accountId, contact.accountId);
+  const loadNewer = useCallback(
+    () => void conversationQueryAdapter.loadNewer(accountId, contact.accountId),
+    [accountId, contact.accountId],
+  );
+  const retryHistory = () => {
+    if (entry.window.mode === "archive") returnToNewest();
+    else void conversationQueryAdapter.loadNewest(accountId, contact.accountId);
+  };
   // "Show in chat" from the shared-content panel: the DM to highlight, and the way back from the
   // older stretch it may have opened.
   const highlightKey = useDmHighlight(key);
@@ -461,6 +467,8 @@ export const ConversationPanel = memo(function ConversationPanel({
           onDeliveryChanged={refreshDelivery}
           calls={query.length > 0 ? [] : calls}
           placeholders={query.length > 0 ? [] : placeholders}
+          onLoadNewer={entry.window.mode === "archive" ? loadNewer : undefined}
+          newerStatus={entry.newestStrategy === "newer" ? "loading" : entry.errorCode ? "error" : "idle"}
           onJumpToNewest={entry.window.mode === "archive" ? returnToNewest : undefined}
           followToken={followToken}
           highlightKey={highlightKey}
