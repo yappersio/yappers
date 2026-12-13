@@ -90,8 +90,6 @@ const RING: usize = 1_000;
 const MAX_WAIT_S: u64 = 25;
 /// The most channels one `search_messages` looks through.
 const MAX_SEARCH_CHANNELS: usize = 50;
-/// How often a waiting `wait_events` looks at the bot's DMs.
-const DM_POLL: Duration = Duration::from_secs(2);
 const IDEMPOTENCY_MS: u64 = DAY_MS;
 const MAX_IDEMPOTENCY: usize = 4_096;
 /// The serialized size of one remembered result (ids and status only).
@@ -565,8 +563,16 @@ pub struct Session {
     pub transport: String,
     /// Where this client stands in the bot's event ring.
     events: Arc<Mutex<EventCursor>>,
-    /// The newest DM this client was told about, per friend.
-    dm_seen: Arc<Mutex<BTreeMap<String, u64>>>,
+    /// Where this client stands in the bot's DM conversations.
+    dm: Arc<Mutex<DmCursor>>,
+}
+
+/// One session's place in the bot's DMs: when it started waiting, and per peer the change
+/// number it last read and the newest DM it was told about.
+#[derive(Debug, Default)]
+struct DmCursor {
+    since: u64,
+    peers: BTreeMap<String, (u64, u64)>,
 }
 
 /// One session's place in the event ring. Delivered events are numbered by what this client
@@ -630,7 +636,15 @@ impl Session {
             nonce,
             transport: transport.into(),
             events: Arc::default(),
-            dm_seen: Arc::default(),
+            dm: Arc::default(),
+        }
+    }
+
+    /// The first wait of this session: DMs older than now are not news.
+    fn dm_start(&self) {
+        let mut cursor = lock(&self.dm);
+        if cursor.since == 0 {
+            cursor.since = now_ms();
         }
     }
 
@@ -900,6 +914,11 @@ pub struct McpEngine {
     started_ms: u64,
     /// A desktop local bot's reach into the app's own account ([`Self::attach_owner_dms`]).
     owner_dms: Mutex<Option<Arc<dyn OwnerDms>>>,
+    /// Counts each time MCP is turned off: the HTTP layer closes the bot's sessions on it.
+    turned_off: tokio::sync::watch::Sender<u64>,
+    /// The bot's DM conversations that changed since the engine started (from the account's
+    /// own change events): peer -> the change number of its newest change.
+    dm_changes: Mutex<(u64, BTreeMap<String, u64>)>,
     me: Weak<Self>,
 }
 
@@ -1054,14 +1073,13 @@ fn bounded(value: &Value) -> bool {
     }
 }
 
-/// Whether the AI may see the private channel `channel` of `space`: all channels, one granted
-/// by id, or one a permission names.
-fn private_granted(settings: &Settings, space: &str, channel: &str) -> bool {
+/// Whether `perm` may see the private channel `channel` of `space`: all channels, one granted
+/// by id, or one this permission's scope names (naming it for another permission opens
+/// nothing here).
+fn private_granted(settings: &Settings, perm: Perm, space: &str, channel: &str) -> bool {
     settings.all_channels
         || settings.extra_channels.iter().any(|c| c == channel)
-        || Perm::ALL
-            .iter()
-            .any(|perm| settings.grants.get(*perm).names_channel(space, channel))
+        || settings.grants.get(perm).names_channel(space, channel)
 }
 
 /// The accepted friends of a friend list (`state` absent counts as accepted), by account.
@@ -1104,7 +1122,14 @@ fn yapp_stem(name: &str) -> String {
         .chars()
         .take(48)
         .collect();
-    if stem.is_empty() { "yapp".to_owned() } else { stem }
+    if stem.is_empty() {
+        "yapp".to_owned()
+    } else if super::paths::portable_name(&stem) {
+        stem
+    } else {
+        // A name like "Con" would make `con.xdc`, which Windows cannot hold.
+        format!("yapp-{stem}")
+    }
 }
 
 /// The agent's files for `create_yapp`, checked: plain relative paths of allowed types,
@@ -1128,9 +1153,9 @@ fn yapp_files(value: &Value) -> Result<BTreeMap<String, String>, Fail> {
             && path.len() <= 100
             && !path.starts_with('/')
             && path.split('/').all(|part| {
-                !part.is_empty()
-                    && part != "."
+                part != "."
                     && part != ".."
+                    && super::paths::portable_name(part)
                     && part
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
@@ -1220,16 +1245,14 @@ impl Drop for Outbox {
 /// A file name the agent gave with `data`: one plain name, no folder, no control character.
 fn file_name(name: &str) -> Result<String, Fail> {
     let name = name.trim();
-    if name.is_empty()
-        || name.len() > MAX_FILE_NAME_BYTES
+    if name.len() > MAX_FILE_NAME_BYTES
         || name == "."
         || name == ".."
-        || name
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+        || !super::paths::portable_name(name)
     {
         return Err(Fail::invalid(
-            "name is one file name (no folder), at most 255 bytes",
+            "name is one file name (no folder), at most 255 bytes, that every device can hold \
+             (no CON, NUL, COM1 or such, no < > : \" / \\ | ? *)",
         ));
     }
     Ok(name.to_owned())
@@ -1270,8 +1293,14 @@ pub fn granted_file(path: &str, folders: &[String]) -> Result<std::path::PathBuf
             (folder, canonical)
         })
         .collect();
+    // Compared as the platform's file system compares: on Windows without the `\\?\` prefix
+    // `canonicalize` adds, and in any case (review finding 3).
+    let windows = cfg!(windows);
+    let inside = |child: &Path, base: &Path| {
+        super::paths::within(&child.to_string_lossy(), &base.to_string_lossy(), windows)
+    };
     if !bases.iter().any(|(folder, canonical)| {
-        asked.starts_with(folder) || canonical.as_ref().is_some_and(|c| asked.starts_with(c))
+        inside(asked, folder) || canonical.as_ref().is_some_and(|c| inside(asked, c))
     }) {
         return Err(outside());
     }
@@ -1281,7 +1310,7 @@ pub fn granted_file(path: &str, folders: &[String]) -> Result<std::path::PathBuf
     if !bases
         .iter()
         .filter_map(|(_, canonical)| canonical.as_ref())
-        .any(|canonical| resolved.starts_with(canonical))
+        .any(|canonical| inside(&resolved, canonical))
     {
         return Err(outside());
     }
@@ -1789,6 +1818,8 @@ impl McpEngine {
             runs: Mutex::new(BTreeMap::new()),
             started_ms: now_ms(),
             owner_dms: Mutex::new(None),
+            turned_off: tokio::sync::watch::channel(0).0,
+            dm_changes: Mutex::new((0, BTreeMap::new())),
             me: me.clone(),
         })
     }
@@ -1917,7 +1948,7 @@ impl McpEngine {
         channel: &str,
         settings: &Settings,
     ) -> Result<bool, Fail> {
-        let private = self.channel(space, channel, settings).await?;
+        let private = self.channel(perm, space, channel, settings).await?;
         let place = Place::Channel {
             space: space.to_owned(),
             channel: channel.to_owned(),
@@ -1999,7 +2030,10 @@ impl McpEngine {
             }
             None => {
                 let mut visible = Vec::new();
-                for (channel, _, private) in self.granted_channels(&space.id, settings).await? {
+                for (channel, _, private) in self
+                    .granted_channels(Perm::Read, &space.id, settings)
+                    .await?
+                {
                     if self
                         .channel_as(tool.perm, &space.id, &channel, settings)
                         .await
@@ -2115,13 +2149,8 @@ impl McpEngine {
             .into_iter()
             .filter(|dto| {
                 let author = dto["authorAccountId"].as_str().unwrap_or_default();
-                let actor = Actor {
-                    account: Some(author.to_owned()),
-                    roles: members
-                        .get(author)
-                        .map(|(_, roles)| roles.clone())
-                        .unwrap_or_default(),
-                };
+                let actor =
+                    Actor::member(author, members.get(author).map(|(_, roles)| roles.clone()));
                 self.allow(settings, Perm::Read, &place, &actor)
             })
             .collect();
@@ -2135,6 +2164,65 @@ impl McpEngine {
     #[must_use]
     pub fn access(&self) -> &Access {
         &self.access
+    }
+
+    /// What the owner's scope editor offers for this bot's permissions: the bot's own Spaces
+    /// (with their channels and roles) and the bot's own accepted friends. Not the person's
+    /// Spaces or friends: a bot permission can only name what the bot has.
+    pub async fn directory(&self) -> Result<Value, Fail> {
+        let listed = self.host.call(crate::account::AccountCall::Spaces).await?;
+        let mut spaces = Vec::new();
+        for row in listed["spaces"].as_array().into_iter().flatten() {
+            let Some(view) = Self::view(row) else {
+                continue;
+            };
+            let channels: Vec<Value> = self
+                .host
+                .call(crate::account::AccountCall::Channels {
+                    space: view.id.clone(),
+                })
+                .await
+                .map(|listed| {
+                    listed["channels"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|c| json!({"channel": c["channelId"], "name": c["name"],
+                            "private": c["isPrivate"] == true}))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let roles: Vec<Value> = self
+                .host
+                .call(crate::account::AccountCall::Roles {
+                    space: view.id.clone(),
+                })
+                .await
+                .map(|listed| {
+                    listed["roles"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|r| json!({"role": r["roleId"], "name": r["name"]}))
+                        .collect()
+                })
+                .unwrap_or_default();
+            spaces.push(json!({"space": view.id, "name": view.name,
+                "channels": channels, "roles": roles}));
+        }
+        let friends: Vec<Value> = self
+            .bot_friends()
+            .await?
+            .into_iter()
+            .map(|(account, name)| json!({"account": account, "name": name}))
+            .collect();
+        Ok(json!({"spaces": spaces, "friends": friends}))
+    }
+
+    /// Changes each time MCP is turned off (the HTTP layer ends the bot's sessions on it).
+    #[must_use]
+    pub fn turned_off(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.turned_off.subscribe()
     }
 
     #[must_use]
@@ -2172,6 +2260,9 @@ impl McpEngine {
         }
         self.audit.append(&format!("{} mcp disabled", now_ms()));
         let _ = self.audit.flush();
+        // A waiting wait_events answers `killed` now, and open HTTP sessions close.
+        self.turned_off.send_modify(|count| *count += 1);
+        self.ring_changed.notify_waiters();
         self.host.set_ai_badge(false).await.map_err(|refusal| {
             format!(
                 "MCP is off, but the AI badge could not be hidden now: {}",
@@ -2254,6 +2345,7 @@ impl McpEngine {
     /// The channels of `space` the AI may use, by id: name and whether private.
     async fn granted_channels(
         &self,
+        perm: Perm,
         space: &str,
         settings: &Settings,
     ) -> Result<Vec<(String, String, bool)>, Fail> {
@@ -2270,7 +2362,7 @@ impl McpEngine {
             .filter_map(|row| {
                 let id = row["channelId"].as_str()?.to_owned();
                 let private = row["isPrivate"] == true;
-                (!private || private_granted(settings, space, &id)).then(
+                (!private || private_granted(settings, perm, space, &id)).then(
                     || {
                         (
                             id,
@@ -2319,7 +2411,13 @@ impl McpEngine {
 
     /// The channel exists and the AI may see it: a private one only when the settings grant it
     /// or some permission names it ([`Target::Channel`]). Answers whether it is private.
-    async fn channel(&self, space: &str, channel: &str, settings: &Settings) -> Result<bool, Fail> {
+    async fn channel(
+        &self,
+        perm: Perm,
+        space: &str,
+        channel: &str,
+        settings: &Settings,
+    ) -> Result<bool, Fail> {
         let listed = self
             .host
             .call(crate::account::AccountCall::Channels {
@@ -2333,7 +2431,7 @@ impl McpEngine {
             .find(|row| row["channelId"].as_str() == Some(channel))
             .ok_or_else(|| Fail::new("not_found", "no such channel"))?;
         let private = row["isPrivate"] == true;
-        if private && !private_granted(settings, space, channel) {
+        if private && !private_granted(settings, perm, space, channel) {
             // The same answer as a missing channel: an ungranted private channel stays unseen.
             return Err(Fail::new("not_found", "no such channel"));
         }
@@ -2858,6 +2956,21 @@ impl McpEngine {
                 if approval.tool == "send_user_dm" {
                     targets.insert("text".to_owned(), approval.args["text"].clone());
                 }
+                if approval.tool == "create_yapp" {
+                    for field in ["name", "description", "bundle_hash"] {
+                        targets.insert(field.to_owned(), approval.args[field].clone());
+                    }
+                    targets.insert("save".to_owned(), json!(approval.args["save"] == true));
+                    let files: Vec<Value> = approval.args["files"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|(path, text)| {
+                            json!({"path": path, "bytes": text.as_str().map_or(0, str::len)})
+                        })
+                        .collect();
+                    targets.insert("files".to_owned(), json!(files));
+                }
                 json!({
                     "approval_id": id,
                     "tool": approval.tool,
@@ -3280,7 +3393,9 @@ impl McpEngine {
             }
             "list_channels" => {
                 let space = self.space_as(tool.perm, id(args, "space")?).await?;
-                let channels = self.granted_channels(&space.id, &settings).await?;
+                let channels = self
+                    .granted_channels(tool.perm, &space.id, &settings)
+                    .await?;
                 let can: Vec<&str> = ["send_message", "add_reactions", "create_threads"]
                     .into_iter()
                     .filter(|permission| space.has(permission))
@@ -3396,7 +3511,7 @@ impl McpEngine {
                     .ok_or_else(|| Fail::new("not_found", "no such message in your read scope"))?;
                 Ok(json!({ "message": message }))
             }
-            "wait_events" => self.wait_events(session, args, &settings).await,
+            "wait_events" => self.wait_events(session, args).await,
             "send_message" | "reply" => {
                 let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channel = id(args, "channel")?;
@@ -4224,7 +4339,13 @@ impl McpEngine {
                 bytes: bundle.clone(),
             })
             .await?;
-        if let Some(pending) = self.hold_when(tool, args, approved, settings.create_yapp_ask_first)? {
+        // The owner judges the Yapp by what the approval keeps: its name, description, files
+        // (names and sizes), where it goes and the checked bundle's hash.
+        let mut held = args.clone();
+        held["bundle_hash"] = checked["id"].clone();
+        if let Some(pending) =
+            self.hold_when(tool, &held, approved, settings.create_yapp_ask_first)?
+        {
             return Ok(pending);
         }
         let mut done = match target {
@@ -4332,6 +4453,43 @@ impl McpEngine {
                 engine.push_event(routed);
             }
         });
+        // DMs reach no event ring: the account's own change events name the conversation that
+        // changed, and only that one is read when a client waits.
+        let mut changes = self.host.account().subscribe();
+        let me = self.me.clone();
+        tokio::spawn(async move {
+            loop {
+                let change = match changes.recv().await {
+                    Ok(change) => change,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                };
+                let Some(engine) = me.upgrade() else { return };
+                let peers: Vec<String> = change
+                    .scopes
+                    .as_slice()
+                    .iter()
+                    .filter_map(|scope| match scope {
+                        hub_app::StateInvalidationScope::Conversation { peer_account_id } => {
+                            Some(data_encoding::HEXLOWER.encode(peer_account_id.as_bytes()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if peers.is_empty() {
+                    continue;
+                }
+                {
+                    let mut changed = lock(&engine.dm_changes);
+                    for peer in peers {
+                        changed.0 += 1;
+                        let number = changed.0;
+                        changed.1.insert(peer, number);
+                    }
+                }
+                engine.ring_changed.notify_waiters();
+            }
+        });
     }
 
     /// Adds one routed event to the ring (bounded: the oldest leaves).
@@ -4350,13 +4508,9 @@ impl McpEngine {
         self.ring_changed.notify_waiters();
     }
 
-    async fn wait_events(
-        &self,
-        session: &Session,
-        args: &Value,
-        settings: &Settings,
-    ) -> Result<Value, Fail> {
+    async fn wait_events(&self, session: &Session, args: &Value) -> Result<Value, Fail> {
         self.start_events();
+        session.dm_start();
         let max = usize::try_from(args["max"].as_u64().unwrap_or(50).clamp(1, 100)).unwrap_or(50);
         let timeout = Duration::from_secs(args["timeout_s"].as_u64().unwrap_or(20).min(MAX_WAIT_S));
         let cursor = match optional(args, "cursor") {
@@ -4393,6 +4547,12 @@ impl McpEngine {
             // Registered before the ring is read, so a push in between is not missed.
             let mut notified = std::pin::pin!(self.ring_changed.notified());
             notified.as_mut().enable();
+            // Every pass reads the access as it is now: a switch turned off, or MCP turned
+            // off, takes effect at once (review finding 6).
+            if !self.access.enabled() {
+                return Err(Fail::new("killed", "MCP is turned off for this bot"));
+            }
+            let settings = &self.access.settings();
             let (from, count) = {
                 let state = lock(&session.events);
                 (state.acked_seq, state.acked_count)
@@ -4432,6 +4592,9 @@ impl McpEngine {
                     state.pending = Some((count_end, seq_end));
                 }
             }
+            if !self.access.enabled() {
+                return Err(Fail::new("killed", "MCP is turned off for this bot"));
+            }
             if !delivered.is_empty() || tokio::time::Instant::now() >= deadline {
                 return Ok(json!({
                     "events": delivered,
@@ -4439,11 +4602,11 @@ impl McpEngine {
                     "gap": gap,
                 }));
             }
-            // Woken by the ring, or every few seconds to look at the DMs again.
-            let next = (tokio::time::Instant::now() + DM_POLL).min(deadline);
-            if tokio::time::timeout_at(next, notified).await.is_err()
-                && tokio::time::Instant::now() >= deadline
-            {
+            // Woken by the ring, a DM conversation that changed, or MCP turned off.
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                if !self.access.enabled() {
+                    return Err(Fail::new("killed", "MCP is turned off for this bot"));
+                }
                 return Ok(json!({
                     "events": [],
                     "cursor": count_end.to_string(),
@@ -4466,7 +4629,7 @@ impl McpEngine {
     ) -> Vec<Value> {
         let mut consent: BTreeMap<String, bool> = BTreeMap::new();
         let mut channels: BTreeMap<String, BTreeMap<String, bool>> = BTreeMap::new();
-        let mut roles: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        let mut roles: BTreeMap<(String, String), Option<Vec<String>>> = BTreeMap::new();
         let owners = self.owners_now();
         let mut out = Vec::new();
         for (_, routed) in picked {
@@ -4481,7 +4644,7 @@ impl McpEngine {
             let place = if let Some(channel) = routed.event["channel"].as_str() {
                 if !channels.contains_key(&space) {
                     let visible = self
-                        .granted_channels(&space, settings)
+                        .granted_channels(Perm::Read, &space, settings)
                         .await
                         .unwrap_or_default()
                         .into_iter()
@@ -4508,14 +4671,10 @@ impl McpEngine {
                             .members(&space, vec![account.clone()])
                             .await
                             .remove(account)
-                            .map(|(_, roles)| roles)
-                            .unwrap_or_default();
+                            .map(|(_, roles)| roles);
                         roles.insert(key.clone(), found);
                     }
-                    Actor {
-                        account: Some(account.clone()),
-                        roles: roles.get(&key).cloned().unwrap_or_default(),
-                    }
+                    Actor::member(account, roles.get(&key).cloned().flatten())
                 }
                 None => Actor::none(),
             };
@@ -4546,21 +4705,45 @@ impl McpEngine {
         out
     }
 
-    /// New DMs to the bot from people who may wake the agent, since this session last looked:
-    /// `dm_message` events. The first look only sets where the session starts.
+    /// New DMs to the bot from people who may wake the agent, since this session started
+    /// waiting: `dm_message` events. Only conversations the account reported changed since
+    /// this session last looked are read, one page each (no polling of every friend).
     async fn dm_events(&self, session: &Session, settings: &Settings) -> Vec<Value> {
         if !settings.grants.wake.reaches_dms() || !settings.grants.read.reaches_dms() {
             return Vec::new();
         }
-        let Ok(friends) = self.bot_friends().await else {
-            return Vec::new();
+        let changed: Vec<(String, u64)> = {
+            let changes = lock(&self.dm_changes);
+            let cursor = lock(&session.dm);
+            changes
+                .1
+                .iter()
+                .filter(|(peer, number)| {
+                    cursor.peers.get(*peer).is_none_or(|(seen, _)| seen < *number)
+                })
+                .map(|(peer, number)| (peer.clone(), *number))
+                .collect()
         };
+        if changed.is_empty() {
+            return Vec::new();
+        }
+        let friends = self.bot_friends().await.unwrap_or_default();
         let start = Self::window_start(settings);
         let mut out = Vec::new();
-        for account in friends.keys() {
+        for (account, number) in changed {
+            let since = {
+                let mut cursor = lock(&session.dm);
+                let since = cursor
+                    .peers
+                    .get(&account)
+                    .map_or(cursor.since, |(_, at)| *at);
+                cursor.peers.insert(account.clone(), (number, since));
+                since
+            };
             let place = Place::Dm(account.clone());
-            let actor = Actor::account(account);
-            if !self.allow(settings, Perm::Read, &place, &actor)
+            let actor = Actor::account(&account);
+            if !friends.contains_key(&account)
+                || !self.allow(settings, Perm::Read, &place, &actor)
                 || !self.allow(settings, Perm::Wake, &place, &actor)
             {
                 continue;
@@ -4575,18 +4758,6 @@ impl McpEngine {
             else {
                 continue;
             };
-            let newest = page["messages"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|row| row["createdAtMs"].as_u64())
-                .max()
-                .unwrap_or(0);
-            let seen = lock(&session.dm_seen).get(account).copied();
-            let Some(seen) = seen else {
-                lock(&session.dm_seen).insert(account.clone(), newest.max(self.started_ms));
-                continue;
-            };
             let mut fresh: Vec<&Value> = page["messages"]
                 .as_array()
                 .into_iter()
@@ -4595,10 +4766,17 @@ impl McpEngine {
                     row["outgoing"] != true
                         && row["createdAtMs"]
                             .as_u64()
-                            .is_some_and(|at| at > seen && at >= start)
+                            .is_some_and(|at| at > since && at >= start)
                 })
                 .collect();
             fresh.sort_by_key(|row| row["createdAtMs"].as_u64().unwrap_or(0));
+            let newest = fresh
+                .last()
+                .and_then(|row| row["createdAtMs"].as_u64())
+                .unwrap_or(since);
+            lock(&session.dm)
+                .peers
+                .insert(account.clone(), (number, newest));
             for row in fresh {
                 out.push(json!({
                     "event": "dm_message",
@@ -4610,7 +4788,6 @@ impl McpEngine {
                     },
                 }));
             }
-            lock(&session.dm_seen).insert(account.clone(), newest.max(seen));
         }
         out
     }

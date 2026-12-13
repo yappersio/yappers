@@ -427,6 +427,20 @@ async fn a_server_bot_has_no_owner_dm_tools() {
     }
 }
 
+/// The bot account reports that its DM with the member changed (a DM arrived).
+fn dm_arrived(fake: &Fake) {
+    fake.invalidate(hub_app::StateInvalidation {
+        sequence: 1,
+        account_id: hub_core::ids::AccountId::from_bytes([0xb0; 32]),
+        scopes: hub_app::BoundedInvalidationScopes::try_from_scopes([
+            hub_app::StateInvalidationScope::Conversation {
+                peer_account_id: hub_core::ids::AccountId::from_bytes([0x1e; 32]),
+            },
+        ])
+        .unwrap(),
+    });
+}
+
 fn message_event(author: String, text: &str, mentions_bot: bool) -> crate::events::Routed {
     crate::events::Routed {
         space: space(),
@@ -482,7 +496,7 @@ async fn only_whitelisted_people_wake_the_agent_and_in_a_space_only_by_mention()
 #[tokio::test]
 async fn a_dm_to_the_bot_from_someone_who_may_wake_it_is_an_event() {
     let dir = tempfile::tempdir().unwrap();
-    let (_fake, engine, _) = setup(dir.path(), true).await;
+    let (fake, engine, _) = setup(dir.path(), true).await;
     let session = Session::new("test");
     set(&engine, |s| {
         s.grants.read.include.push(Target::AllDms);
@@ -491,14 +505,19 @@ async fn a_dm_to_the_bot_from_someone_who_may_wake_it_is_an_event() {
     let first = call(&engine, &session, "wait_events", json!({"timeout_s": 0})).await.unwrap();
     let mut cursor = first["cursor"].as_str().unwrap().to_owned();
     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
-    // The scripted DM page dates its message 1 s before each read: newer than the last look.
+    // The scripted DM page dates its message 1 s before each read: newer than the session's
+    // start; the account reports the conversation changed.
+    dm_arrived(&fake);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let got = events(&engine, &session, &mut cursor).await;
     let dm = got.iter().find(|e| e["event"] == "dm_message").expect("a dm event");
     assert_eq!(dm["account"], member());
     assert!(dm["message"]["text"]["untrusted"].is_object());
     // Not whitelisted: no DM event.
     set(&engine, |s| s.grants.wake = Scope::of(vec![Target::Owner]));
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    dm_arrived(&fake);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(events(&engine, &session, &mut cursor).await.iter().all(|e| e["event"] != "dm_message"));
 }
 
@@ -627,4 +646,198 @@ async fn existing_yapps_are_listed_and_posted_within_the_yapp_scope() {
     assert!(call(&engine, &session, "send_yapp", elsewhere).await.is_err());
     let unknown = json!({"yapp": "https://x", "space": space(), "channel": public()});
     assert_eq!(call(&engine, &session, "send_yapp", unknown).await.unwrap_err().code, "invalid");
+}
+
+// Review 2026-12-13 (part 4): each test below failed before its fix.
+
+/// Finding 4: an approval of `create_yapp` shows what the owner judges.
+#[tokio::test]
+async fn a_waiting_create_yapp_shows_its_name_files_target_and_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_fake, engine, _) = setup(dir.path(), true).await;
+    let session = Session::new("test");
+    set(&engine, |s| s.grants.create_yapp = Scope::of(vec![Target::AllSpaces]));
+    let held = call(&engine, &session, "create_yapp", json!({"name": "Dice",
+        "description": "Roll a die", "files": app_files(), "space": space(), "channel": public()}))
+        .await
+        .unwrap();
+    assert_eq!(held["status"], "pending_approval");
+    let waiting = engine.approvals();
+    let targets = &waiting[0]["targets"];
+    assert_eq!(targets["name"], "Dice");
+    assert_eq!(targets["description"], "Roll a die");
+    assert_eq!(targets["save"], false);
+    assert_eq!(targets["channel"], public());
+    assert_eq!(targets["bundle_hash"], hexid("ab"));
+    let files = targets["files"].as_array().expect("file list");
+    assert_eq!(files.len(), 3);
+    assert!(files.iter().any(|f| f["path"] == "index.html" && f["bytes"].as_u64().unwrap() > 0));
+    assert!(!waiting[0].to_string().contains("Math.random"), "sizes, not contents");
+}
+
+/// Finding 5: a private channel one permission names opens it to that permission only, and
+/// a person, role or owner target passes the same private gate.
+#[tokio::test]
+async fn a_private_channel_named_by_one_permission_stays_closed_to_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_fake, engine, _) = setup(dir.path(), true).await;
+    let session = Session::new("test");
+    set(&engine, |s| {
+        s.grants.read = Scope::of(vec![Target::Person { account: member() }]);
+        s.grants.send = Scope::of(vec![Target::Channel { space: space(), channel: super::tests::private() }]);
+    });
+    let read = call(&engine, &session, "read_messages",
+        json!({"space": space(), "channel": super::tests::private()}))
+        .await;
+    assert!(read.is_err() || read.unwrap()["messages"].as_array().unwrap().is_empty(),
+        "naming the channel for sending does not open it for reading by person");
+    // Named for reading too: the person's messages show.
+    set(&engine, |s| s.grants.read.include.push(Target::Channel { space: space(), channel: super::tests::private() }));
+    let read = call(&engine, &session, "read_messages",
+        json!({"space": space(), "channel": super::tests::private()}))
+        .await
+        .unwrap();
+    assert!(!read["messages"].as_array().unwrap().is_empty());
+}
+
+/// Finding 6: turning MCP off ends a waiting `wait_events` at once with `killed`.
+#[tokio::test]
+async fn turning_mcp_off_ends_a_waiting_wait_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_fake, engine, _) = setup(dir.path(), true).await;
+    let session = Session::new("test");
+    let first = call(&engine, &session, "wait_events", json!({"timeout_s": 0})).await.unwrap();
+    let cursor = first["cursor"].as_str().unwrap().to_owned();
+    let waiting = {
+        let engine = Arc::clone(&engine);
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            let answer = call(&engine, &Session::new("test"), "wait_events",
+                json!({"cursor": cursor, "timeout_s": 20})).await;
+            (answer, started.elapsed())
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    engine.disable().await.unwrap();
+    let (answer, took) = waiting.await.unwrap();
+    assert!(took < std::time::Duration::from_secs(5), "ended after {took:?}");
+    assert_eq!(answer.unwrap_err().code, "killed");
+    let _ = session;
+}
+
+/// Finding 7: no DM page is read while nothing arrived; an arrival reads only that peer.
+#[tokio::test]
+async fn dm_wake_reads_only_the_peer_whose_conversation_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, engine, _) = setup(dir.path(), true).await;
+    let session = Session::new("test");
+    set(&engine, |s| {
+        s.grants.read.include.push(Target::AllDms);
+        s.grants.wake.include.push(Target::Person { account: member() });
+    });
+    let first = call(&engine, &session, "wait_events", json!({"timeout_s": 0})).await.unwrap();
+    let mut cursor = first["cursor"].as_str().unwrap().to_owned();
+    let reads = || fake.called(|c| matches!(c, AccountCall::DirectMessages { .. }));
+    let before = reads();
+    let quiet = call(&engine, &session, "wait_events",
+        json!({"cursor": cursor.clone(), "timeout_s": 3})).await.unwrap();
+    assert!(quiet["events"].as_array().unwrap().is_empty());
+    assert_eq!(reads(), before, "no DM page is read while no conversation changed");
+    cursor = quiet["cursor"].as_str().unwrap().to_owned();
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    fake.invalidate(hub_app::StateInvalidation {
+        sequence: 1,
+        account_id: hub_core::ids::AccountId::from_bytes([0xb0; 32]),
+        scopes: hub_app::BoundedInvalidationScopes::try_from_scopes([
+            hub_app::StateInvalidationScope::Conversation {
+                peer_account_id: hub_core::ids::AccountId::from_bytes([0x1e; 32]),
+            },
+        ])
+        .unwrap(),
+    });
+    let woke = call(&engine, &session, "wait_events",
+        json!({"cursor": cursor, "timeout_s": 5})).await.unwrap();
+    assert!(woke["events"].as_array().unwrap().iter().any(|e| e["event"] == "dm_message"));
+    assert_eq!(reads(), before + 1, "one page, of the peer that changed");
+}
+
+/// Finding 8: when the member lookup fails, a role exclusion in that Space drops the message.
+#[tokio::test]
+async fn an_unknown_role_never_slips_past_a_role_exclusion() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, engine, _) = setup(dir.path(), true).await;
+    let session = Session::new("test");
+    set(&engine, |s| {
+        s.grants.read = Scope {
+            include: vec![Target::AllSpaces],
+            exclude: vec![Target::Role { space: space(), role: hexid("7a") }],
+        };
+    });
+    fake.fail_members.store(true, std::sync::atomic::Ordering::Relaxed);
+    let read = call(&engine, &session, "read_messages",
+        json!({"space": space(), "channel": public()})).await.unwrap();
+    assert!(read["messages"].as_array().unwrap().is_empty(), "{read}");
+    // Without a role exclusion, the lookup's failure costs nothing.
+    set(&engine, |s| s.grants.read = Scope::of(vec![Target::AllSpaces]));
+    let read = call(&engine, &session, "read_messages",
+        json!({"space": space(), "channel": public()})).await.unwrap();
+    assert!(!read["messages"].as_array().unwrap().is_empty());
+}
+
+/// Finding 3: names Windows cannot hold are refused for sent files and Yapp files; a Yapp
+/// named like a device gets a file name Windows can keep.
+#[tokio::test]
+async fn names_windows_cannot_hold_are_refused_for_files_and_yapps() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, engine, _) = setup(dir.path(), true).await;
+    let session = Session::new("test");
+    set(&engine, |s| {
+        s.grants.send_file = Scope::of(vec![Target::AllSpaces]);
+        s.grants.create_yapp = Scope::of(vec![Target::AllSpaces]);
+        s.create_yapp_ask_first = false;
+    });
+    for name in ["CON.txt", "nul", "a?b.txt", "x:y.txt", "trail."] {
+        engine.reset_meters();
+        let sent = call(&engine, &session, "send_file", json!({"space": space(), "channel": public(),
+            "data": data_encoding::BASE64.encode(b"x"), "name": name}))
+            .await
+            .unwrap_err();
+        assert_eq!(sent.code, "invalid", "{name}");
+    }
+    engine.reset_meters();
+    let mut files = app_files();
+    files["com1.js"] = json!("1");
+    let refused = call(&engine, &session, "create_yapp", json!({"name": "Dice", "files": files,
+        "space": space(), "channel": public()}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "invalid");
+    engine.reset_meters();
+    call(&engine, &session, "create_yapp", json!({"name": "Con", "files": app_files(),
+        "space": space(), "channel": public()}))
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.called(|c| matches!(c, AccountCall::SendYapp {
+            yapp: crate::account::YappSource::Bundle { file_name, .. }, .. } if file_name == "yapp-con.xdc")),
+        1
+    );
+}
+
+/// Finding 10: the scope editor lists the bot's own Spaces (with channels and roles) and the
+/// bot's own friends.
+#[tokio::test]
+async fn the_directory_lists_the_bots_spaces_channels_roles_and_friends() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_fake, engine, _) = setup(dir.path(), true).await;
+    let listed = engine.directory().await.unwrap();
+    let spaces = listed["spaces"].as_array().unwrap();
+    assert_eq!(spaces.len(), 1);
+    assert_eq!(spaces[0]["space"], space());
+    assert_eq!(spaces[0]["channels"].as_array().unwrap().len(), 2);
+    assert_eq!(spaces[0]["channels"][1]["private"], true);
+    assert_eq!(spaces[0]["roles"][0]["role"], hexid("7a"));
+    let friends = listed["friends"].as_array().unwrap();
+    assert_eq!(friends.len(), 1, "accepted friends only");
+    assert_eq!(friends[0]["account"], member());
 }

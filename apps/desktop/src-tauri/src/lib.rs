@@ -1362,6 +1362,8 @@ pub fn run() {
             #[cfg(desktop)]
             local_bot_commands::local_bot_mcp_folder_pick,
             #[cfg(desktop)]
+            local_bot_commands::local_bot_mcp_directory,
+            #[cfg(desktop)]
             local_bot_commands::local_bot_mcp_decide,
             #[cfg(desktop)]
             local_bot_commands::local_bot_mcp_audit,

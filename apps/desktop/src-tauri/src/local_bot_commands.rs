@@ -416,12 +416,22 @@ fn listener_json(status: &ListenerStatus) -> Value {
 }
 
 /// What the "What this bot may do" page shows: never the key or its hash.
-fn mcp_status(mcp: &LocalMcp, name: &str, engine: &McpEngine) -> Value {
+/// The account open in the app, as its id.
+fn open_account<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    app.try_state::<AccountHost>()
+        .and_then(|host| host.current())
+        .and_then(|state| state.event_account_id())
+        .map(|account| crate::state::encode_id(account.as_bytes()))
+}
+
+/// What the page of the account open in the app is shown (another account's DM grants are
+/// left out, `local_mcp::owner_view`).
+fn mcp_status(mcp: &LocalMcp, name: &str, engine: &McpEngine, open: Option<&str>) -> Value {
     let access = engine.access().status();
     json!({
         "enabled": access.enabled,
         "tokenCreatedAtMs": access.token_created_at_ms,
-        "settings": access.settings,
+        "settings": local_mcp::owner_view(&access.settings, open),
         "badge": engine.host().ai_badge(),
         "url": mcp.url(name),
         "listener": listener_json(&mcp.status()),
@@ -442,7 +452,7 @@ pub async fn local_bot_mcp_status<R: Runtime>(
     bots: tauri::State<'_, LocalBots>,
 ) -> BotResult<Value> {
     let (_, engine) = engine_of(&app, &bots, &name).await?;
-    Ok(mcp_status(bots.mcp(&app), &name, &engine))
+    Ok(mcp_status(bots.mcp(&app), &name, &engine, open_account(&app).as_deref()))
 }
 
 /// "Connect an AI agent": turns MCP on with a new key, answered this once, shows the AI badge
@@ -500,7 +510,7 @@ pub async fn local_bot_mcp_disable<R: Runtime>(
     let mcp = bots.mcp(&app);
     mcp.follow(&dir).await;
     result.map_err(|e| BotCommandError::new("internal", e))?;
-    Ok(mcp_status(mcp, &name, &engine))
+    Ok(mcp_status(mcp, &name, &engine, open_account(&app).as_deref()))
 }
 
 /// Saves the page's switches; the next call of the agent follows them.
@@ -512,18 +522,14 @@ pub async fn local_bot_mcp_set<R: Runtime>(
     bots: tauri::State<'_, LocalBots>,
 ) -> BotResult<Value> {
     let (_, engine) = engine_of(&app, &bots, &name).await?;
-    let owner = app
-        .try_state::<AccountHost>()
-        .and_then(|host| host.current())
-        .and_then(|state| state.event_account_id())
-        .map(|account| crate::state::encode_id(account.as_bytes()));
+    let owner = open_account(&app);
     let settings = local_mcp::apply_switches(&engine.access().settings(), switches, owner)
         .map_err(|(code, message)| BotCommandError::new(code, message))?;
     engine
         .access()
         .set_settings(settings)
         .map_err(|e| BotCommandError::new("internal", e.to_string()))?;
-    Ok(mcp_status(bots.mcp(&app), &name, &engine))
+    Ok(mcp_status(bots.mcp(&app), &name, &engine, open_account(&app).as_deref()))
 }
 
 /// Adds a folder the agent may send files from, chosen in the system folder picker the
@@ -548,6 +554,9 @@ pub async fn local_bot_mcp_folder_pick<R: Runtime>(
         .ok()
         .and_then(|path| path.canonicalize().ok())
         .filter(|path| path.is_dir())
+        // Kept as the owner sees it (`C:\...`, not `\\?\C:\...`); `send_file` compares both
+        // sides the platform's way.
+        .map(|path| hub_bot_host::mcp::paths::simplified(&path))
         .ok_or_else(|| BotCommandError::new("invalid", "not a folder on this device"))?
         .to_string_lossy()
         .into_owned();
@@ -559,7 +568,22 @@ pub async fn local_bot_mcp_folder_pick<R: Runtime>(
         .access()
         .set_settings(settings)
         .map_err(|e| BotCommandError::new("internal", e.to_string()))?;
-    Ok(json!({ "added": true, "status": mcp_status(bots.mcp(&app), &name, &engine) }))
+    Ok(json!({ "added": true, "status": mcp_status(bots.mcp(&app), &name, &engine, open_account(&app).as_deref()) }))
+}
+
+/// What the scope editor offers for this bot's permissions: the bot's own Spaces (channels,
+/// roles) and friends (`McpEngine::directory`).
+#[tauri::command]
+pub async fn local_bot_mcp_directory<R: Runtime>(
+    name: String,
+    app: AppHandle<R>,
+    bots: tauri::State<'_, LocalBots>,
+) -> BotResult<Value> {
+    let (_, engine) = engine_of(&app, &bots, &name).await?;
+    engine
+        .directory()
+        .await
+        .map_err(|fail| BotCommandError::new(fail.code, fail.message))
 }
 
 /// Approves (runs once, checked again) or refuses one action the agent asked for.
@@ -601,20 +625,25 @@ pub async fn ai_stop_everywhere<R: Runtime>(
     let dir = bots_dir(&app)?;
     let mcp = bots.mcp(&app);
     let mut stopped = Vec::new();
-    for (name, engine) in mcp.enabled() {
-        let _ = engine.disable().await;
+    let mut failed = Vec::new();
+    // Every bot folder, not only the engines this run loaded (review finding 2): its access
+    // record goes off (both keys void, nothing waits), its AI badge goes, its marker goes, so no
+    // later start or `follow` brings an old key back.
+    for name in local_mcp::stop_targets(&dir) {
         local_mcp::mark(&dir, &name, false);
-        stopped.push(name);
-    }
-    // A bot with MCP on that is not open yet keeps no marker either: it starts off.
-    for name in local_mcp::marked(&dir) {
-        local_mcp::mark(&dir, &name, false);
-        if !stopped.contains(&name) {
-            stopped.push(name);
+        match bots.get(&dir, &name).await {
+            Ok(bot) => {
+                let engine = mcp.engine(&name, &bot.bot);
+                if engine.access().enabled() || engine.host().ai_badge() {
+                    let _ = engine.disable().await;
+                    stopped.push(name);
+                }
+            }
+            Err(error) => failed.push(json!({"bot": name, "code": error.code})),
         }
     }
     mcp.follow(&dir).await;
-    Ok(json!({ "stopped": stopped }))
+    Ok(json!({ "stopped": stopped, "failed": failed }))
 }
 
 /// At launch: opens the local bots that had MCP on, so their agents can connect while the app

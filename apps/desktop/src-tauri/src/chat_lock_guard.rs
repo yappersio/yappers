@@ -975,6 +975,7 @@ pub(crate) const REFUSED_WHILE_CHATS_LOCKED: &[&str] = &[
     "local_bot_mcp_disable",
     "local_bot_mcp_set",
     "local_bot_mcp_folder_pick",
+    "local_bot_mcp_directory",
     "local_bot_mcp_decide",
     "local_bot_mcp_audit",
 ];

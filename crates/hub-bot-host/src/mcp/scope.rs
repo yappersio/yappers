@@ -152,6 +152,9 @@ pub enum Place {
 pub struct Actor {
     pub account: Option<String>,
     pub roles: Vec<String>,
+    /// Whether `roles` is known; an actor whose roles could not be read never passes a scope
+    /// that excludes a role in that Space (fail closed).
+    pub roles_known: bool,
 }
 
 impl Actor {
@@ -160,11 +163,23 @@ impl Actor {
         Self::default()
     }
 
+    /// An account whose roles do not matter here (a DM's peer).
     #[must_use]
     pub fn account(account: &str) -> Self {
         Self {
             account: Some(account.to_owned()),
             roles: Vec::new(),
+            roles_known: true,
+        }
+    }
+
+    /// A Space member, with their roles when the lookup answered (`None`: unknown).
+    #[must_use]
+    pub fn member(account: &str, roles: Option<Vec<String>>) -> Self {
+        Self {
+            account: Some(account.to_owned()),
+            roles_known: roles.is_some(),
+            roles: roles.unwrap_or_default(),
         }
     }
 }
@@ -182,6 +197,7 @@ fn matches(
     actor: &Actor,
     owners: &[String],
     private: Private<'_>,
+    who_may_enter: bool,
 ) -> bool {
     let space_of = |space: &str| match place {
         Place::Space(s) => s == space,
@@ -211,18 +227,26 @@ fn matches(
             place,
             Place::Channel { space: s, channel: c, .. } if s == space && c == channel
         ),
-        Target::Role { space, role } => space_of(space) && actor.roles.iter().any(|r| r == role),
+        Target::Role { space, role } => {
+            who_may_enter && space_of(space) && actor.roles.iter().any(|r| r == role)
+        }
         Target::Person { account } => {
-            actor_is(account) || matches!(place, Place::Dm(peer) if peer == account)
+            (who_may_enter && actor_is(account))
+                || matches!(place, Place::Dm(peer) if peer == account)
         }
         Target::Owner => {
-            owners.iter().any(|owner| actor_is(owner))
+            (who_may_enter && owners.iter().any(|owner| actor_is(owner)))
                 || matches!(place, Place::Dm(peer) if owners.contains(peer))
         }
     }
 }
 
 /// The one decision: whether `scope` grants a call at `place` concerning `actor`.
+///
+/// A private channel admits a "who" target (person, role, owner) only through the same gate
+/// as a Space-wide target, or when this scope names the channel: naming it in another
+/// permission opens nothing here. An actor whose roles are unknown never passes a scope that
+/// excludes a role in the place's Space.
 #[must_use]
 pub fn allows(
     scope: &Scope,
@@ -231,14 +255,38 @@ pub fn allows(
     owners: &[String],
     private: Private<'_>,
 ) -> bool {
+    let who_may_enter = match place {
+        Place::Channel {
+            space,
+            channel,
+            private: true,
+        } => {
+            private.all_channels
+                || private.extra_channels.contains(channel)
+                || scope.names_channel(space, channel)
+        }
+        _ => true,
+    };
+    let space = match place {
+        Place::Space(space) | Place::Channel { space, .. } => Some(space.as_str()),
+        Place::Dm(_) => None,
+    };
+    let roles_unknown = actor.account.is_some() && !actor.roles_known;
+    if roles_unknown
+        && scope.exclude.iter().any(
+            |target| matches!(target, Target::Role { space: s, .. } if Some(s.as_str()) == space),
+        )
+    {
+        return false;
+    }
     scope
         .include
         .iter()
-        .any(|target| matches(target, place, actor, owners, private))
+        .any(|target| matches(target, place, actor, owners, private, who_may_enter))
         && !scope
             .exclude
             .iter()
-            .any(|target| matches(target, place, actor, owners, private))
+            .any(|target| matches(target, place, actor, owners, private, true))
 }
 
 #[cfg(test)]
@@ -257,10 +305,7 @@ mod tests {
     }
 
     fn person(account: &str, roles: &[&str]) -> Actor {
-        Actor {
-            account: Some(account.into()),
-            roles: roles.iter().map(|r| (*r).to_owned()).collect(),
-        }
+        Actor::member(account, Some(roles.iter().map(|r| (*r).to_owned()).collect()))
     }
 
     /// The table: scope x place x actor -> allow.
@@ -317,6 +362,16 @@ mod tests {
             ("owner: the owner's DM", Scope::of(vec![Target::Owner]), Place::Dm("owner".into()), Actor::none(), none, true),
             ("owner: anyone else", Scope::of(vec![Target::Owner]), channel("general", false), person("bob", &[]), none, false),
             ("all DMs except one", Scope { include: vec![Target::AllDms], exclude: vec![Target::Dm { account: "bob".into() }] }, Place::Dm("bob".into()), person("bob", &[]), none, false),
+            // Review finding 5: a who target passes the private gate too.
+            ("person: private channel not granted", Scope::of(vec![Target::Person { account: "bob".into() }]), channel("staff", true), person("bob", &[]), none, false),
+            ("person: private channel granted", Scope::of(vec![Target::Person { account: "bob".into() }]), channel("granted", true), person("bob", &[]), granted, true),
+            ("person: private channel named here", Scope::of(vec![Target::Person { account: "bob".into() }, Target::Channel { space: S.into(), channel: "staff".into() }]), channel("staff", true), person("bob", &[]), none, true),
+            ("role: private channel not granted", Scope::of(vec![Target::Role { space: S.into(), role: "mods".into() }]), channel("staff", true), person("bob", &["mods"]), none, false),
+            ("owner: private channel not granted", Scope::of(vec![Target::Owner]), channel("staff", true), person("owner", &[]), none, false),
+            // Review finding 8: unknown roles fail closed against a role exclusion.
+            ("unknown roles, role excluded", Scope { include: vec![Target::AllSpaces], exclude: vec![Target::Role { space: S.into(), role: "mods".into() }] }, channel("general", false), Actor::member("bob", None), none, false),
+            ("unknown roles, no role excluded", Scope::of(vec![Target::AllSpaces]), channel("general", false), Actor::member("bob", None), none, true),
+            ("unknown roles, exclusion elsewhere", Scope { include: vec![Target::AllSpaces], exclude: vec![Target::Role { space: OTHER.into(), role: "mods".into() }] }, channel("general", false), Actor::member("bob", None), none, true),
         ];
         for (name, scope, place, actor, private, expected) in rows {
             assert_eq!(

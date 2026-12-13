@@ -104,6 +104,8 @@ pub struct Fake {
     pub calls: Mutex<Vec<AccountCall>>,
     /// Whether the snapshot holds a file of a channel the Space does not list.
     pub ghost_file: std::sync::atomic::AtomicBool,
+    /// The member lookup fails (the account cannot say who holds which role).
+    pub fail_members: std::sync::atomic::AtomicBool,
     changes: tokio::sync::broadcast::Sender<hub_app::StateInvalidation>,
     packets: tokio::sync::broadcast::Sender<hub_app::bot_owner::BotOwnerPacket>,
     yapps: tokio::sync::broadcast::Sender<hub_app::webxdc::WebxdcUpdateNotice>,
@@ -158,11 +160,17 @@ impl Fake {
             asked_at: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             ghost_file: std::sync::atomic::AtomicBool::new(true),
+            fail_members: std::sync::atomic::AtomicBool::new(false),
             changes: tokio::sync::broadcast::channel(4).0,
             packets: tokio::sync::broadcast::channel(4).0,
             yapps: tokio::sync::broadcast::channel(4).0,
             interactions: tokio::sync::broadcast::channel(4).0,
         })
+    }
+
+    /// The account publishes a state change (a DM arrived, ...).
+    pub fn invalidate(&self, change: hub_app::StateInvalidation) {
+        let _ = self.changes.send(change);
     }
 
     pub fn called(&self, matches: impl Fn(&AccountCall) -> bool) -> usize {
@@ -186,6 +194,12 @@ impl Fake {
                 {"channelId": public(), "name": "general", "isPrivate": false},
                 {"channelId": private(), "name": "staff", "isPrivate": true},
             ]}),
+            AccountCall::MembersById { accounts, .. }
+                if self.fail_members.load(std::sync::atomic::Ordering::Relaxed)
+                    && !accounts.contains(&bot_id()) =>
+            {
+                return Err(AccountError::new("store_unavailable"));
+            }
             AccountCall::MembersById { accounts, .. } => {
                 let rows: Vec<Value> = accounts
                     .iter()
@@ -296,6 +310,7 @@ impl Fake {
                 json!({"delivery_id": hexid("dd")})
             }
             AccountCall::BotCard => json!({"name": "Claude"}),
+            AccountCall::Roles { .. } => json!({"roles": [{"roleId": hexid("7a"), "name": "Mods"}]}),
             AccountCall::Search { query, .. } => json!({"results": [
                 message_dto(&recent_message(), &member(), &format!("about {query}"), now - 2_000),
                 message_dto(&own_message(), &space_owner(), &format!("owner on {query}"), now - 3_000),

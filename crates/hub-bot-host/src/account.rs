@@ -249,6 +249,10 @@ pub enum AccountCall {
         query: String,
         limit: usize,
     },
+    /// A Space's roles: `{"roles": [{"roleId", "name", ...}]}`.
+    Roles {
+        space: String,
+    },
     /// The Yapps this account may post: `{"official": [..], "yapps": [..]}`, each
     /// `{"id", "name", "description", "fileName"}` (`id`: `official:<file>` or `bot:<hash>`).
     YappLibrary,

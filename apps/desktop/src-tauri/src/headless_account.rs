@@ -1679,6 +1679,9 @@ impl BotAccount for HeadlessAccount {
                     )?;
                     Ok(json!({ "results": found["results"] }))
                 }
+                AccountCall::Roles { space } => {
+                    value(self.state.scoped_space_roles(space).await?)
+                }
                 AccountCall::YappLibrary => Ok(self.yapp_library()),
                 AccountCall::YappBundle { id } => self.yapp_bundle(&id),
                 AccountCall::CheckYapp { file_name, bytes } => {

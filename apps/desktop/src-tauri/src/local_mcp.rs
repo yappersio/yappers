@@ -277,6 +277,8 @@ pub struct McpSwitches {
     file_folders: Vec<String>,
     owner_reply_ask_first: bool,
     create_yapp_ask_first: bool,
+    /// The account whose DM grants the page was showing (`""`: none); see [`apply_switches`].
+    owner_account: String,
 }
 
 /// The most targets one scope's include and exclude lists hold together.
@@ -319,12 +321,55 @@ pub fn apply_switches(
         .retain(|folder| switches.file_folders.contains(folder));
     settings.owner_reply_ask_first = switches.owner_reply_ask_first;
     settings.create_yapp_ask_first = switches.create_yapp_ask_first;
-    settings.owner_account = if settings.grants.owner_read.any() || settings.grants.owner_reply.any() {
-        owner.ok_or(("account_unavailable", "no account is open in the app"))?
+    // The owner's DM grants belong to the account that made them (review finding 1). The page
+    // of another account was shown none of them ([`owner_view`]): saving without granting
+    // keeps them (inactive while that other account is open), granting fresh replaces them,
+    // and a page that was showing one account's grants never saves them for another.
+    let open = owner.as_deref();
+    let seen = switches.owner_account.as_str();
+    if !seen.is_empty() && Some(seen) != open {
+        return Err((
+            "owner_changed",
+            "another account is open now; reopen the page before changing its DM permissions",
+        ));
+    }
+    let grants_owner = settings.grants.owner_read.any() || settings.grants.owner_reply.any();
+    let foreign = !current.owner_account.is_empty() && Some(current.owner_account.as_str()) != open;
+    if foreign && !grants_owner {
+        settings.grants.owner_read = current.grants.owner_read.clone();
+        settings.grants.owner_reply = current.grants.owner_reply.clone();
+        settings.owner_account = current.owner_account.clone();
+    } else if grants_owner {
+        settings.owner_account = owner
+            .clone()
+            .ok_or(("account_unavailable", "no account is open in the app"))?;
     } else {
-        String::new()
-    };
+        settings.owner_account = String::new();
+    }
     Ok(settings)
+}
+
+/// The settings as the page of the account `open` is shown them: another account's grants for
+/// its own DMs are not that page's to see or keep editing (review finding 1).
+#[must_use]
+pub fn owner_view(settings: &Settings, open: Option<&str>) -> Settings {
+    let mut view = settings.clone();
+    if !view.owner_account.is_empty() && Some(view.owner_account.as_str()) != open {
+        view.owner_account = String::new();
+        view.grants.owner_read = Scope::default();
+        view.grants.owner_reply = Scope::default();
+    }
+    view
+}
+
+/// Every local bot, by folder: "Stop AI everywhere" turns each one's AI off, also a bot whose
+/// engine never loaded in this run or that has no MCP marker (review finding 2).
+#[must_use]
+pub fn stop_targets(bots_dir: &Path) -> Vec<String> {
+    hub_bot_host::bot::list_roots(bots_dir)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
 }
 
 fn read_port(bots_dir: &Path) -> Option<u16> {
@@ -412,7 +457,7 @@ mod tests {
             json!({"grants": grants, "wakeMentionsOnly": true, "historyDays": 30,
                 "allChannels": false, "approvalDestructive": true,
                 "fileFolders": ["/home/a/docs", "/etc"], "ownerReplyAskFirst": true,
-                "createYappAskFirst": true})
+                "createYappAskFirst": true, "ownerAccount": ""})
         };
         let grants = json!({"read": {"include": [{"kind": "all_spaces"}],
             "exclude": [{"kind": "channel", "space": "aa", "channel": "bb"}]},
@@ -439,6 +484,61 @@ mod tests {
         let mut extra = page(json!({}));
         extra["extra"] = json!(true);
         assert!(serde_json::from_value::<McpSwitches>(extra).is_err());
+    }
+
+    /// Review finding 1: account A's grants for its own DMs never apply to account B, whoever
+    /// saves the page. B sees none of them; saving without touching them keeps them A's (and
+    /// inactive for B); B granting fresh replaces them for B; a page still showing A's grants
+    /// cannot save them as B's.
+    #[test]
+    fn owner_dm_grants_stay_with_the_account_that_made_them() {
+        let a = "aa".repeat(32);
+        let b = "bb".repeat(32);
+        let friend = "cd".repeat(32);
+        let mut current = Settings::local();
+        current.owner_account = a.clone();
+        current.grants.owner_read = Scope::of(vec![Target::Dm { account: friend.clone() }]);
+        current.grants.owner_reply = Scope::of(vec![Target::AllDms]);
+        // What B's page is shown.
+        let view = owner_view(&current, Some(&b));
+        assert!(!view.grants.owner_read.any() && !view.grants.owner_reply.any());
+        assert!(view.owner_account.is_empty());
+        assert_eq!(owner_view(&current, Some(&a)), current, "A sees its own grants");
+        let page = |grants: Value, seen: &str| {
+            json!({"grants": grants, "wakeMentionsOnly": true, "historyDays": 7,
+                "allChannels": false, "approvalDestructive": true, "fileFolders": [],
+                "ownerReplyAskFirst": true, "createYappAskFirst": true, "ownerAccount": seen})
+        };
+        // B saves other switches: A's grants stay A's.
+        let kept = apply_switches(&current, switches(page(json!({"read": {"include": [{"kind": "all_spaces"}]}}), "")), Some(b.clone())).unwrap();
+        assert_eq!(kept.owner_account, a);
+        assert_eq!(kept.grants.owner_read, current.grants.owner_read);
+        assert!(kept.grants.read.any());
+        // B grants its own, fresh: they are B's, A's are gone.
+        let fresh = json!({"owner_read": {"include": [{"kind": "dm", "account": "ef".repeat(32)}]}});
+        let mine = apply_switches(&current, switches(page(fresh.clone(), "")), Some(b.clone())).unwrap();
+        assert_eq!(mine.owner_account, b);
+        assert!(!mine.grants.owner_reply.any());
+        // A page that was showing A's grants cannot save them under B.
+        let stale = json!({"owner_read": {"include": [{"kind": "dm", "account": friend}]}});
+        assert!(apply_switches(&current, switches(page(stale, &a)), Some(b.clone())).is_err());
+        // A itself still edits its own.
+        let own = apply_switches(&current, switches(page(fresh, &a)), Some(a.clone())).unwrap();
+        assert_eq!(own.owner_account, a);
+    }
+
+    /// Review finding 2: Stop AI everywhere reaches every bot folder, also one whose engine
+    /// never loaded and one without the MCP marker.
+    #[test]
+    fn stop_everywhere_names_every_bot_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["claude", "quiet"] {
+            let root = dir.path().join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join(hub_bot_host::bot::SETTINGS_FILE), b"{}").unwrap();
+        }
+        mark(dir.path(), "claude", true);
+        assert_eq!(stop_targets(dir.path()), vec!["claude".to_owned(), "quiet".to_owned()]);
     }
 
     #[test]

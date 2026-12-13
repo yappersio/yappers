@@ -11,6 +11,7 @@
 pub mod access;
 pub mod engine;
 pub mod owner_dms;
+pub mod paths;
 pub mod scope;
 pub mod server;
 

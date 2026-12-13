@@ -233,6 +233,21 @@ async fn handle(
                 let mut manager = LocalSessionManager::default();
                 manager.session_config.keep_alive = Some(SESSION_IDLE);
                 let sessions = Arc::new(manager);
+                // Turning MCP off ends every open session of the bot at once (review finding 6):
+                // a client that held one starts over, with a key that works.
+                let mut turned_off = engine.turned_off();
+                let closing = Arc::downgrade(&sessions);
+                tokio::spawn(async move {
+                    while turned_off.changed().await.is_ok() {
+                        let Some(sessions) = closing.upgrade() else {
+                            return;
+                        };
+                        let open: Vec<_> = sessions.sessions.write().await.drain().collect();
+                        for (_, handle) in open {
+                            let _ = handle.close().await;
+                        }
+                    }
+                });
                 let held = BotService {
                     engine: key,
                     service: StreamableHttpService::new(
@@ -465,6 +480,72 @@ mod tests {
             status(address, "/bots/helper/mcp", &[("Authorization", &auth)]).await,
             401
         );
+        server.abort();
+    }
+
+    /// One HTTP request: its status and its `mcp-session-id` header, if any.
+    async fn exchange(
+        address: std::net::SocketAddr,
+        body: &str,
+        headers: &[(&str, &str)],
+    ) -> (u16, Option<String>) {
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut request = format!(
+            "POST /bots/helper/mcp HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str("\r\n");
+        request.push_str(body);
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).await.unwrap() == 0 {
+                break;
+            }
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8_lossy(&head).to_string();
+        let status = head[9..12].parse().unwrap();
+        let session = head.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("mcp-session-id")
+                .then(|| value.trim().to_owned())
+        });
+        (status, session)
+    }
+
+    /// Review finding 6: turning MCP off ends the bot's open HTTP sessions; a session opened
+    /// before is gone even for a client that later holds a new key.
+    #[tokio::test]
+    async fn turning_mcp_off_closes_every_open_http_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_fake, engine, token) = setup(dir.path(), true).await;
+        let held = Arc::clone(&engine);
+        let lookup: Lookup =
+            Arc::new(move |name: &str| (name == "helper").then(|| Arc::clone(&held)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(serve_http(listener, lookup));
+        let auth = format!("Bearer {token}");
+        let (status, session) = exchange(address, INITIALIZE, &[("Authorization", &auth)]).await;
+        assert_eq!(status, 200);
+        let session = session.expect("a session id");
+        engine.disable().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let token = engine.enable().await.unwrap();
+        let auth = format!("Bearer {token}");
+        let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+        let (status, _) = exchange(
+            address,
+            list,
+            &[("Authorization", &auth), ("mcp-session-id", &session)],
+        )
+        .await;
+        assert_eq!(status, 404, "the old session is closed");
         server.abort();
     }
 
