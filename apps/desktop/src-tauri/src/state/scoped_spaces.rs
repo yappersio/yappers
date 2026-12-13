@@ -2092,7 +2092,8 @@ impl DesktopState {
 
     /// ADR 0055 plan slice S7b1a: the Space alone, with no channel in it. The
     /// create-Space command makes its Space through
-    /// [`Self::scoped_create_space_with_default_channels`].
+    /// [`Self::scoped_create_space_with_default_channels`]; only tests make one.
+    #[cfg(test)]
     pub async fn scoped_create_space(
         &self,
         name: String,
