@@ -8,11 +8,10 @@ function fixture() {
   const geometry = { width: 396, height: 584 };
   const read = vi.fn(() => ({ ...geometry }));
   const published: typeof geometry[] = [];
-  const cancelFrame = vi.fn((id: number) => { callbacks.delete(id); });
   const schedule = createPaneMeasureSchedule({ blocked: () => portalPoseHeld(phase),
-    frame(callback) { const id = ++next; callbacks.set(id, callback); all.set(id, callback); return id; },
-    cancelFrame, measure() { published.push(read()); } });
-  return { schedule, read, published, geometry, callbacks, all, cancelFrame, setPhase(value: PortalPhase) { phase = value; },
+    enqueue(callback) { const id = ++next; callbacks.set(id, callback); all.set(id, callback); },
+    measure() { published.push(read()); } });
+  return { schedule, read, published, geometry, callbacks, all, setPhase(value: PortalPhase) { phase = value; },
     flush() { const ready = [...callbacks.values()]; callbacks.clear(); ready.forEach((callback) => callback()); } };
 }
 describe("Horizon resting-pane measurement ownership", () => {
@@ -35,9 +34,9 @@ describe("Horizon resting-pane measurement ownership", () => {
     f.schedule.request(); f.schedule.request(); f.flush();
     expect(f.read).toHaveBeenCalledOnce(); expect(f.published).toEqual([{ width: 985, height: 898 }]); f.schedule.dispose();
   });
-  it("rejects a canceled late frame when a new portal owns the surfaces", () => {
-    const f = fixture(); f.schedule.request(); const stale = [...f.all.values()][0];
-    f.setPhase("cover"); f.schedule.request(); expect(f.cancelFrame).toHaveBeenCalledOnce(); stale();
+  it("rejects a queued measurement when a new portal owns the surfaces", () => {
+    const f = fixture(); f.schedule.request();
+    f.setPhase("cover"); f.schedule.request(); f.flush();
     expect(f.read).not.toHaveBeenCalled(); f.setPhase("idle"); f.schedule.request(); f.flush();
     expect(f.read).toHaveBeenCalledOnce(); f.schedule.dispose();
   });

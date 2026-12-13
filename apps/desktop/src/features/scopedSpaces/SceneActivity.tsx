@@ -21,8 +21,8 @@ interface SlotWatch {
 const slotWatches = new WeakMap<Node, SlotWatch>();
 
 /**
- * Calls `listener` after DOM changes that can move a shell slot: the shell root's tree (and its
- * context motion) and the overlay sheets. Every mounted scene shares one observer, so a DOM
+ * Calls `listener` after DOM changes that can move a shell slot: the shell root's tree and the
+ * overlay sheets. Every mounted scene shares one observer, so a DOM
  * change in the shell is recorded once, not once per pre-rendered scene.
  */
 function watchShellSlots(root: HTMLElement | null, sheets: HTMLElement | null, listener: () => void) {
@@ -34,8 +34,7 @@ function watchShellSlots(root: HTMLElement | null, sheets: HTMLElement | null, l
     const observer = new MutationObserver(() => {
       for (const notify of [...listeners]) notify();
     });
-    if (root !== null) observer.observe(root, { childList: true, subtree: true,
-      attributes: true, attributeFilter: ["data-context-motion"] });
+    if (root !== null) observer.observe(root, { childList: true, subtree: true });
     if (sheets !== null) observer.observe(sheets, { childList: true, subtree: true });
     watch = { observer, listeners };
     slotWatches.set(key, watch);
@@ -61,17 +60,14 @@ export function SceneActivity({ identity, active, children }: { identity: string
     if (parking === null || shell === null || placement === null || fallback === null) return undefined;
     let current = true;
     const root = fallback.closest<HTMLElement>('.hub-scope-shell.hub-part-root');
-    const moving = () => root !== null && (root.dataset.contextMotion === "busy" ||
-      root.querySelector('[data-context-motion="busy"]') !== null);
-    const affected = (region: string) => region === "stage" || region === "stageHeader" || region === "context";
-    let wasMoving = moving();
+    // ResizeObserver gives layout dimensions, unaffected by the sheet's translation.
     const observed = new Set<HTMLElement>();
     const observer = new ResizeObserver((entries) => {
       if (!current) return;
       const targets = sceneTargets(shell, placement);
       for (const entry of entries) for (const region of SCENE_REGIONS) {
         const target = targets[region];
-        if (target?.bounds === entry.target && !(affected(region) && moving())) {
+        if (target?.bounds === entry.target) {
           parking.measure(region, target.bounds, entry.contentRect.width, entry.contentRect.height);
         }
       }
@@ -80,14 +76,6 @@ export function SceneActivity({ identity, active, children }: { identity: string
       if (!current) return;
       const targets = sceneTargets(shell, placement);
       parking.reconcile(targets);
-      const busy = moving();
-      for (const region of SCENE_REGIONS) {
-        const target = targets[region];
-        if (target === undefined || !affected(region)) continue;
-        if (busy) parking.measure(region, target.bounds, 0, 0);
-        else if (wasMoving) { observer.unobserve(target.bounds); observed.delete(target.bounds); }
-      }
-      wasMoving = busy;
       const next = new Set(SCENE_REGIONS.flatMap((region) => {
         const target = targets[region]; return target === undefined ? [] : [target.bounds];
       }));

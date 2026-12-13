@@ -746,7 +746,7 @@ export const ShellFrame = memo(function ShellFrame({
   const spaceOrder = useMemo(() => switcherSpaceOrder(switcher.items), [switcher.items]);
   useShellShortcuts({ accountId, spaces: spaceOrder, currentSpaceId });
   useEffect(() => trackRegionFocus(document), []);
-  // Side panels, sheets and dialogs grow out of the control the reader pressed (morphOrigin.ts).
+  // Dialogs and menus can use the control the reader pressed (morphOrigin.ts).
   useEffect(() => trackMorphPresses(document), []);
 
   const keyboard = useKeyboardModality();

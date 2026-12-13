@@ -105,7 +105,9 @@ function measurePanes(root: HTMLElement, layout: Element): Record<GlassPane, Pan
   for (const pane of GLASS_PANES) {
     if (pane === "pills") continue;
     const surface = layout.querySelector(PANE_SURFACES[pane]);
-    const rect = surface === null ? null : rectOf(surface);
+    // A dock moves only its sheet. The owning grid cell stays at rest.
+    const bounds = pane === "context" ? surface?.parentElement : surface;
+    const rect = bounds ? rectOf(bounds) : null;
     /* A visibility-hidden surface (the closed nav drawer) keeps its box but paints nothing;
        its baked glass must not stay behind at the edge of the window. */
     const shown =
@@ -349,32 +351,16 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     const layout = element?.closest('[data-scope="shell"][data-part="layout"]');
     const shell = element?.closest('[data-scope="shell"][data-part="root"]');
     if (element === null || element === undefined || layout === null || layout === undefined) return undefined;
-    const awaited = new WeakSet<Animation>();
     let disposed = false;
     const measure = () => {
       panes.current = measurePanes(element, layout);
       repaintFrost.current();
-      followMovingSurfaces();
-    };
-    /** Measures again once each animation now moving a surface, or a box around one, ends. */
-    const followMovingSurfaces = () => {
-      const surfaces = GLASS_PANES.flatMap((pane) => [
-        ...layout.querySelectorAll(PANE_SURFACES[pane]),
-      ]);
-      for (const animation of document.getAnimations()) {
-        const target = animation.effect instanceof KeyframeEffect ? animation.effect.target : null;
-        if (target === null || awaited.has(animation) || animation.playState === "finished") continue;
-        if (!surfaces.some((surface) => target === surface || target.contains(surface))) continue;
-        awaited.add(animation);
-        void animation.finished.then(soon, soon);
-      }
     };
     // A travel animates the content on these surfaces. Reading a posed box would place the
     // pane where the surface only passes through.
     const schedule = createPaneMeasureSchedule({
       blocked: () => portalPoseHeld(portalStore.getState().phase),
-      frame: (callback) => requestAnimationFrame(callback),
-      cancelFrame: (id) => cancelAnimationFrame(id),
+      enqueue: queueMicrotask,
       measure,
     });
     const soon = () => {
@@ -385,15 +371,25 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     // Size deliveries request a measure without re-observing their targets; re-observation
     // would trigger another initial delivery and turn this into a perpetual frame loop.
     const resized = new ResizeObserver(schedule.request);
+    const observed = new Set<Element>();
     const observeAll = () => {
-      resized.disconnect();
-      resized.observe(element);
+      const next = new Set<Element>([element]);
       for (const pane of GLASS_PANES) {
-        for (const surface of layout.querySelectorAll(PANE_SURFACES[pane])) resized.observe(surface);
+        for (const surface of layout.querySelectorAll(PANE_SURFACES[pane])) {
+          next.add(pane === "context" ? surface.parentElement ?? surface : surface);
+        }
       }
+      for (const node of observed) if (!next.has(node)) { resized.unobserve(node); observed.delete(node); }
+      for (const node of next) if (!observed.has(node)) { observed.add(node); resized.observe(node); }
     };
     observeAll();
     const titlebar = layout.querySelector('[data-scope="shell"][data-part="titlebar"]');
+    // The left drawer may finish without a size change.
+    const settledDrawer = (event: Event) => {
+      if (event.target instanceof Element && event.target.matches(PANE_SURFACES.nav)) schedule.request();
+    };
+    layout.addEventListener("transitionend", settledDrawer);
+    layout.addEventListener("transitioncancel", settledDrawer);
     const changed = new MutationObserver(soon);
     if (titlebar !== null) {
       changed.observe(titlebar, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-quiet"] });
@@ -406,6 +402,8 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     });
     return () => {
       disposed = true;
+      layout.removeEventListener("transitionend", settledDrawer);
+      layout.removeEventListener("transitioncancel", settledDrawer);
       schedule.dispose();
       resized.disconnect();
       changed.disconnect();

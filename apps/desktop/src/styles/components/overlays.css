@@ -984,6 +984,10 @@
   background: var(--hub-surface-aside);
 }
 
+.hub-scope-sheet.hub-part-content[data-presentation="docked"][data-state="close"] {
+  opacity: 0;
+}
+
 .hub-scope-sheet.hub-part-content[data-presentation="overlay"] {
   --_from: calc(100% + var(--hub-space-4));
   position: fixed;
@@ -997,7 +1001,7 @@
   box-shadow: var(--hub-shadow-panel);
   outline: none;
   transform: translateX(0);
-  transition: transform var(--hub-motion-route) var(--hub-ease-standard);
+  transition: transform var(--hub-motion-route) var(--hub-ease-standard), opacity var(--hub-motion-control) var(--hub-ease-standard);
 }
 
 .hub-scope-sheet.hub-part-content[data-presentation="overlay"][data-width="480"] {
@@ -1013,18 +1017,24 @@
   transform: translateX(var(--_from));
 }
 
-/* A sheet that grows out of the control that opened it (HubSheet, `playFrameMorph`) neither slides
-   nor fades: its morph is script-driven, on the compositor. */
-.hub-scope-sheet.hub-part-content[data-presentation="overlay"][data-morph] {
-  transition: none;
+.hub-scope-sheet.hub-part-content[data-presentation="overlay"][data-origin="control"] {
+  --_from: var(--hub-space-4);
 }
 
-.hub-scope-sheet.hub-part-content[data-presentation="overlay"][data-morph]:is([data-status="initial"], [data-status="close"]) {
-  transform: none;
+.hub-scope-sheet.hub-part-content[data-presentation="overlay"][data-origin="control"][data-side="start"] {
+  --_from: calc(-1 * var(--hub-space-4));
+}
+
+.hub-scope-sheet.hub-part-content[data-presentation="overlay"]:is([data-status="initial"], [data-status="close"]) {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-scope-sheet.hub-part-content[data-presentation="overlay"] { transition: none; }
 }
 
 :root[data-hub-motion="reduced"] .hub-scope-sheet.hub-part-content[data-presentation="overlay"] {
-  transition-property: opacity;
+  transition: none;
 }
 
 :root[data-hub-motion="reduced"] .hub-scope-sheet.hub-part-content[data-presentation="overlay"]:is([data-status="initial"], [data-status="close"]) {

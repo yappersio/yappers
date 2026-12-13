@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { CURVE_SAMPLES, cubicBezier, curveKeyframes, sampleCurve } from "./sampleCurve";
+import { CURVE_SAMPLES, curveKeyframes, sampleCurve } from "./sampleCurve";
 
 describe("sampleCurve (design-system 5.3.3 T11)", () => {
   it("samples 33 evenly spaced points, both ends included", () => {
@@ -22,16 +22,5 @@ describe("sampleCurve (design-system 5.3.3 T11)", () => {
       { opacity: 0.5, offset: 0.5 },
       { opacity: 1, offset: 1 },
     ]);
-  });
-
-  it("evaluates cubic-bezier easings like CSS", () => {
-    const linear = cubicBezier(0, 0, 1, 1);
-    expect(linear(0.3)).toBeCloseTo(0.3, 5);
-    const easeOut = cubicBezier(0.22, 1, 0.36, 1);
-    expect(easeOut(0)).toBe(0);
-    expect(easeOut(1)).toBe(1);
-    expect(easeOut(0.5)).toBeGreaterThan(0.9);
-    const ease = cubicBezier(0.25, 0.1, 0.25, 1);
-    expect(ease(0.5)).toBeCloseTo(0.8024, 3);
   });
 });

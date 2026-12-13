@@ -6,10 +6,11 @@
 // slide in the direction of travel while the column's width never changes. All of it is
 // compositor-only WAAPI (opacity and transform) whose clock starts at its first presented frame,
 // timed by the look's motion tokens; nothing waits for it. Reduced motion switches pages at once
-// and keeps the swap's fade. Nothing plays while a portal runs: the portal owns the regions then.
+// and skips panel swaps. Nothing plays while a portal runs: the portal owns the regions then.
 
 import { useLayoutEffect, useRef, type RefObject } from "react";
 
+import { switchStatusStore } from "../../shared/theme/experienceSwitch";
 import { useOptionalDecor } from "../../shared/theme/decorSlots";
 import { contentLayers } from "../../shared/ui/motion/contentLayers";
 import { tokenTime } from "../../shared/ui/overlay/useHubFloating";
@@ -19,11 +20,10 @@ const RISE_PX = 4;
 const SLIDE_PX = 8;
 /** A page switch's entrance never runs longer than this (the look's control time otherwise). */
 const PAGE_MS = 150;
-/** A title change this soon after the column opened belongs to the opening, not a swap. */
-const OPEN_SETTLE_MS = 100;
 
 function reducedMotion(): boolean {
-  return document.documentElement.dataset.hubMotion === "reduced";
+  return document.documentElement.dataset.hubMotion === "reduced" ||
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 }
 
 function easing(element: Element): string {
@@ -33,19 +33,25 @@ function easing(element: Element): string {
 /** The entrance running on each element; a new one replaces it, so two never share a target. */
 const running = new WeakMap<HTMLElement, Animation>();
 
-/** Slide independently of the sheet morph's size-preserving transform on this host. */
+/** A closing sheet takes over from any earlier content swap. */
+export function cancelPanelSwap(sheet: HTMLElement): void {
+  const content = sheet.querySelector<HTMLElement>('[data-scope="shell"][data-part="context-content"]');
+  if (content) {
+    running.get(content)?.cancel();
+    running.delete(content);
+  }
+}
+
 function enterPanel(element: HTMLElement): void {
   running.get(element)?.cancel();
   running.delete(element);
   const duration = tokenTime(element, "--hub-motion-control");
   if (duration === 0) return;
-  const keyframes: Keyframe[] =
-    reducedMotion()
-      ? [{ opacity: 0 }, { opacity: 1 }]
-      : [
-          { opacity: 0, translate: `${SLIDE_PX}px` },
-          { opacity: 1, translate: "none" },
-        ];
+  if (reducedMotion()) return;
+  const keyframes = [
+    { opacity: 0, transform: `translateX(${SLIDE_PX}px)` },
+    { opacity: 1, transform: "none" },
+  ];
   const animation = element.animate(keyframes, { duration, easing: easing(element) });
   running.set(element, animation);
   animation.addEventListener("finish", () => {
@@ -54,7 +60,7 @@ function enterPanel(element: HTMLElement): void {
 }
 
 function portalRunning(): boolean {
-  return portalStore.getState().phase !== "idle";
+  return portalStore.getState().phase !== "idle" || switchStatusStore.getState().phase !== "idle";
 }
 
 /** Fades and raises the content of `regions` into place, over the surfaces it sits on. */
@@ -64,15 +70,15 @@ function enterPage(regions: readonly HTMLElement[]): void {
   const duration = Math.min(PAGE_MS, tokenTime(first, "--hub-motion-control"));
   if (duration === 0) return;
   const timing = { duration, easing: easing(first) };
-  for (const region of regions) {
-    for (const { node } of contentLayers(region)) {
-      running.get(node)?.cancel();
-      const animation = node.animate([{ opacity: 0, transform: `translateY(${RISE_PX}px)` }, { opacity: 1, transform: "none" }], timing);
-      running.set(node, animation);
-      animation.addEventListener("finish", () => {
-        if (running.get(node) === animation) running.delete(node);
-      });
-    }
+  // Collect all geometry before starting any animation.
+  const targets = new Set(regions.flatMap((region) => contentLayers(region).map(({ node }) => node)));
+  for (const node of targets) {
+    running.get(node)?.cancel();
+    const animation = node.animate([{ opacity: 0, transform: `translateY(${RISE_PX}px)` }, { opacity: 1, transform: "none" }], timing);
+    running.set(node, animation);
+    animation.addEventListener("finish", () => {
+      if (running.get(node) === animation) running.delete(node);
+    });
   }
 }
 
@@ -91,18 +97,21 @@ export function useRouteTransition(pageKey: string, regions: readonly RefObject<
 
 /**
  * Crossfades the context column's content when its title changes while it shows: one panel morphs
- * into the next in place. A column that opens with a new panel grows with it instead (the dock's
+ * into the next in place. A column that opens with a new panel moves as a unit (the dock's
  * own motion), so nothing slides inside it then.
  */
 export function useContextSwap(title: string | null, content: RefObject<HTMLElement | null>, shown: boolean): void {
-  const previous = useRef({ title, shown, shownAt: 0 });
+  const previous = useRef({ title, shown });
   useLayoutEffect(() => {
     const before = previous.current;
-    const now = performance.now();
-    previous.current = { title, shown, shownAt: shown && !before.shown ? now : before.shownAt };
-    if (!before.shown || !shown || before.title === null || title === null || before.title === title) return;
-    // The panel a header button chooses registers a commit after the click that revealed the column.
-    if (now - before.shownAt < OPEN_SETTLE_MS || portalRunning()) return;
-    if (content.current !== null) enterPanel(content.current);
+    previous.current = { title, shown };
+    const node = content.current;
+    if (!node || !before.shown || !shown || before.title === null || title === null || before.title === title) return;
+    const sheet = node.closest<HTMLElement>('[data-scope="sheet"][data-part="content"]');
+    if (portalRunning() || node.closest('[data-context-motion="busy"]') ||
+        (sheet?.dataset.presentation === "overlay" &&
+          (sheet.dataset.status !== "open" || sheet.getAnimations().length))) return;
+    enterPanel(node);
+    return () => { running.get(node)?.cancel(); running.delete(node); };
   }, [content, shown, title]);
 }

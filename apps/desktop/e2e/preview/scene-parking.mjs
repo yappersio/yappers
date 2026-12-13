@@ -98,10 +98,13 @@ async function fixture(page, look) {
   await page.evaluate(() => window.__SCENE_PARKING_FIXTURE__.startMotion()); await settle(page);
   const moving = await checkpoint(look, "fixture-motion-busy", await take());
   for (const row of moving.regions.filter((entry) => /:(stage|stageHeader|context)$/u.test(entry.key))) {
-    assert.equal(row.bounds, "cold"); assert.equal(row.width, 0); assert.equal(row.height, 0);
+    const initial = before.regions.find((entry) => entry.key === row.key);
+    assert.equal(row.bounds, "warm");
+    assert.equal(row.width, initial.width);
+    assert.equal(row.height, initial.height);
   }
   await page.evaluate(() => window.__SCENE_PARKING_FIXTURE__.finishMotion());
-  // Same final dimensions: attribute removal must force a fresh observer delivery without a resize.
+  // A translation keeps the same layout dimensions throughout, without a forced resize delivery.
   await page.waitForFunction(() => window.__SCENE_PARKING_FIXTURE__.snapshot().regions.every((row) => row.bounds === "warm"));
   const settledBounds = await checkpoint(look, "fixture-motion-settled", await take());
   for (const row of settledBounds.regions) {

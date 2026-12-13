@@ -146,9 +146,11 @@ export function createSceneParking(identity: string, env = browserEnvironment): 
       if (!connected || targets[region]?.bounds !== source) return;
       const frame = frames[region];
       const valid = Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0;
+      const w = `${valid ? width : 0}px`, h = `${valid ? height : 0}px`;
+      if (frame.style.width === w && frame.style.height === h) return;
       frame.dataset.bounds = valid ? "warm" : "cold";
-      frame.style.width = `${valid ? width : 0}px`;
-      frame.style.height = `${valid ? height : 0}px`;
+      frame.style.width = w;
+      frame.style.height = h;
     },
     remember(region) {
       const adoption = currentAdoption(region);

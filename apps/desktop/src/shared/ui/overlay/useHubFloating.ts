@@ -30,9 +30,6 @@ import {
   type RefObject,
 } from "react";
 
-import { boxFlip, easingCurve, bottomAnchored, endAnchored, morphOpacity } from "../motion/morphOrigin";
-import { contentLayers } from "../motion/contentLayers";
-import { curveKeyframes, sampleCurve } from "../motion/sampleCurve";
 import { hubFloatingPlatform } from "./floatingPlatform";
 
 export type FloatingKind =
@@ -260,56 +257,6 @@ export function playMorph(element: HTMLElement, from: DOMRect): Animation | null
 }
 
 /**
- * The frame morph (M2 without stretching): `element` grows out of the box of the control that
- * opened it, `from` -- its box moves and scales from there while its children keep their own size
- * inside it, clipped to it -- or, `out`, shrinks back into it and stays hidden until it unmounts.
- * The look's `--hub-motion-utility` in, `--hub-motion-control` out, along its standard (in) or
- * accelerating (out) curve, sampled so the compositor runs it (transform and opacity only).
- * Nothing plays under reduced motion; the returned animations are the exit an overlay waits for.
- */
-export function playFrameMorph(element: HTMLElement, from: DOMRect, direction: "in" | "out"): Animation[] {
-  if (document.documentElement.dataset.hubMotion === "reduced" || matchMedia("(prefers-reduced-motion: reduce)").matches) return [];
-  const to = element.getBoundingClientRect();
-  if (to.width === 0 || to.height === 0) return [];
-  const duration = tokenTime(element, direction === "out" ? "--hub-motion-morph-out" : "--hub-motion-morph");
-  if (duration === 0) return [];
-  const style = getComputedStyle(element);
-  const ease = easingCurve(style.getPropertyValue(direction === "in" ? "--hub-ease-standard" : "--hub-ease-in").trim());
-  const zoom = element.offsetWidth > 0 ? to.width / element.offsetWidth : 1;
-  const flip = boxFlip(from, to, zoom);
-  const values = sampleCurve(ease).map((value) => (direction === "in" ? value : 1 - value));
-  const timing: KeyframeAnimationOptions = { duration, easing: "linear", fill: direction === "in" ? "backwards" : "forwards" };
-  const restore: (() => void)[] = [];
-  const pin = (node: HTMLElement, property: "overflow" | "transformOrigin", value: string) => {
-    const before = node.style[property];
-    node.style[property] = value;
-    restore.push(() => {
-      node.style[property] = before;
-    });
-  };
-  pin(element, "overflow", "hidden");
-  pin(element, "transformOrigin", "0 0");
-  const lastWidth = to.width / zoom;
-  const lastHeight = to.height / zoom;
-  const animations = [
-    element.animate(curveKeyframes(values, (value) => ({ transform: flip.frame(value), opacity: morphOpacity(value) })), timing),
-  ];
-  for (const { node: child, box } of contentLayers(element)) {
-    const offset = { x: (box.left - to.left) / zoom, y: (box.top - to.top) / zoom };
-    const x = endAnchored(box, to) ? "end" : "start";
-    const y = bottomAnchored(box, to) ? "end" : "start";
-    pin(child, "transformOrigin", "0 0");
-    animations.push(child.animate(curveKeyframes(values, (value) => ({
-      transform: flip.edge(value, offset, lastWidth, lastHeight, x, y),
-    })), timing));
-  }
-  void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
-    for (const undo of restore) undo();
-  });
-  return animations;
-}
-
-/**
  * Enter and exit for an overlay surface without a duration in script: the
  * surface mounts in `initial`, turns `open` on the first frame after it is
  * ready (positioned), and on close turns `close` and unmounts once the
@@ -356,31 +303,15 @@ export function useOverlayPresence(
     return () => cancelAnimationFrame(frame);
   }, [open, ready, status]);
 
-  // The exit's animations are asked for in the next frame, where the style they start from is
-  // computed for that frame anyway: asking in this commit would force a style pass in the middle
-  // of it (a press that closes a tooltip and navigates paid that pass per overlay).
-  useLayoutEffect(() => {
+  // Inspect the owned exit once after the commit. A dock's child layout
+  // effect has installed its animation by then, regardless of effect order.
+  useEffect(() => {
     if (open || !mounted) return undefined;
-    generation.current += 1;
-    const current = generation.current;
-    const frame = requestAnimationFrame(() => {
-      if (generation.current !== current) return;
-      const animations = overlayExitAnimations(element.current, ownedAnimations);
-      if (animations.length === 0) {
-        setMounted(false);
-        return;
-      }
-      void finishOverlayExit(animations, () => generation.current, current, () => setMounted(false));
-    });
-    return () => cancelAnimationFrame(frame);
+    const current = ++generation.current;
+    const animations = overlayExitAnimations(element.current, ownedAnimations);
+    void finishOverlayExit(animations, () => generation.current, current, () => setMounted(false));
+    return () => { generation.current += 1; };
   }, [element, mounted, open, ownedAnimations]);
-
-  useEffect(
-    () => () => {
-      generation.current += 1;
-    },
-    [],
-  );
 
   return { mounted: mounted || open, status };
 }

@@ -35,9 +35,8 @@ import {
   type ReactNode,
 } from "react";
 
-import { recentPress } from "../motion/morphOrigin";
 import { layerStack, useLayer } from "./layerStack";
-import { playFrameMorph, useOverlayPresence } from "./useHubFloating";
+import { useOverlayPresence } from "./useHubFloating";
 import { getLayerRoots, useLayerRoot } from "./useLayerRoot";
 
 export type SheetPresentation = "docked" | "overlay";
@@ -127,8 +126,7 @@ export interface HubSheetProps {
   /** Overlay only: modal while it holds a dirty form. Live: it may change while the sheet is open. */
   modal?: boolean;
   /**
-   * Overlay: grow out of the control the reader pressed to open it (the default), or slide in
-   * from the sheet's edge whatever opened it.
+   * Overlay: a short reveal for controls or a slide from the outer edge.
    */
   origin?: "control" | "edge";
   /** Overlay width: the context column's, or 480 px. */
@@ -244,9 +242,10 @@ function DockedSheet({
   useLayoutEffect(() => {
     const element = contentRef.current;
     if (!resizable || width !== null || element === null) return;
-    const measure = () => setMeasured(Math.round(element.getBoundingClientRect().width));
-    measure();
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry?.borderBoxSize[0]?.inlineSize ?? entry?.contentRect.width;
+      if (width) setMeasured(Math.round(width));
+    });
     observer.observe(element);
     return () => observer.disconnect();
   }, [resizable, width]);
@@ -354,7 +353,14 @@ function DockedSheet({
 
 function OverlaySheet(props: HubSheetProps) {
   const frameRef = useRef<HTMLDivElement | null>(null);
-  const presence = useOverlayPresence(props.open, frameRef);
+  // A child spinner or member animation does not own the sheet's lifetime.
+  const exit = useCallback(() => {
+    const surfaces = frameRef.current?.querySelectorAll<HTMLElement>(
+      ':scope > [data-scope="sheet"]:is([data-part="content"], [data-part="backdrop"])',
+    );
+    return Array.from(surfaces ?? []).flatMap((surface) => surface.getAnimations());
+  }, []);
+  const presence = useOverlayPresence(props.open, frameRef, true, exit);
   if (!presence.mounted) return null;
   return <OverlaySheetLayer {...props} frameRef={frameRef} status={presence.status} />;
 }
@@ -406,13 +412,8 @@ function OverlaySheetLayer({
     returnFocus: true,
   });
 
-  // React attaches refs child first: when the frame attaches the content
-  // exists, the stack re-reads the modal element, the sheet grows out of the
-  // control the reader pressed to open it (else, or for an `edge` sheet, it
-  // slides in from its edge), and focus moves to the title (one opening).
-  const fromControl = origin === "control";
+  // The overlay CSS owns entry and exit. The header and body always travel together.
   const focused = useRef(false);
-  const morphFrom = useRef<DOMRect | null>(null);
   const attachFrame = useCallback(
     (frame: HTMLDivElement | null) => {
       frameRef.current = frame;
@@ -420,15 +421,9 @@ function OverlaySheetLayer({
       const content = frame?.querySelector<HTMLElement>('[data-scope="sheet"][data-part="content"]') ?? null;
       if (frame === null || content === null || focused.current) return;
       focused.current = true;
-      const control = fromControl ? recentPress((element) => !frame.contains(element)) : null;
-      if (control !== null && document.documentElement.dataset.hubMotion !== "reduced") {
-        morphFrom.current = control.getBoundingClientRect();
-        content.dataset.morph = "";
-        playFrameMorph(content, morphFrom.current, "in");
-      }
       focusTitle(content);
     },
-    [frameRef, fromControl],
+    [frameRef],
   );
 
   // An end-side sheet covers the stage's end until its exit starts.
@@ -443,17 +438,6 @@ function OverlaySheetLayer({
       publishSheetCover();
     };
   }, [cover]);
-
-  // A sheet that grew out of its control closes back into it.
-  useLayoutEffect(() => {
-    const from = morphFrom.current;
-    const content = frameRef.current?.querySelector<HTMLElement>('[data-scope="sheet"][data-part="content"]') ?? null;
-    if (!closing || from === null || content === null) return undefined;
-    const animations = playFrameMorph(content, from, "out");
-    return () => {
-      for (const animation of animations) animation.cancel();
-    };
-  }, [closing, frameRef]);
 
   return (
     <FloatingPortal root={root} preserveTabOrder={!modal}>
@@ -495,6 +479,7 @@ function OverlaySheetLayer({
 "data-scope": "sheet",
 "data-part": "content",
 "data-presentation": "overlay",
+"data-origin": origin,
 "data-width": width === 480 ? "480" : "context",
 "data-side": side,
 "data-state": open ? "open" : "closed",
