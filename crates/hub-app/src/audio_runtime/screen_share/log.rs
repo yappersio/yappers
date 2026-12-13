@@ -166,23 +166,19 @@ pub(super) fn media_error(peer: &str, error: &str) {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        io::Write,
-        sync::{Arc, Mutex},
-    };
-
-    use tracing_subscriber::fmt::MakeWriter;
+    use std::{cell::RefCell, io::Write};
 
     use super::*;
 
-    #[derive(Clone, Default)]
-    struct Capture(Arc<Mutex<Vec<u8>>>);
+    thread_local! {
+        static LINES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
 
-    struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+    struct CaptureWriter;
 
     impl Write for CaptureWriter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
+            LINES.with_borrow_mut(|lines| lines.extend_from_slice(bytes));
             Ok(bytes.len())
         }
 
@@ -191,26 +187,38 @@ mod tests {
         }
     }
 
-    impl<'a> MakeWriter<'a> for Capture {
-        type Writer = CaptureWriter;
-
-        fn make_writer(&'a self) -> Self::Writer {
-            CaptureWriter(Arc::clone(&self.0))
-        }
-    }
-
     /// Every line names its fields and nothing else: a key, a payload or a
     /// frame never reaches this module's arguments, so no line can carry its
     /// bytes.
     #[test]
     fn a_lifecycle_line_carries_no_key_or_content_bytes() {
-        let capture = Capture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::INFO)
-            .without_time()
-            .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        // With just one registered dispatch, tracing-core can cache a
+        // callsite's interest from the first thread to hit it. Keep both
+        // dispatches alive so another thread cannot disable our INFO sites.
+        let quiet = tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::WARN)
+                .finish(),
+        );
+        let capture = tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_writer(|| CaptureWriter)
+                .with_max_level(tracing::Level::INFO)
+                .with_ansi(false)
+                .without_time()
+                .finish(),
+        );
+        tracing::dispatcher::with_default(&capture, || {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    // Hit a shared site with INFO disabled, then log with
+                    // the test's dispatcher from the same worker.
+                    tracing::dispatcher::with_default(&quiet, || link_up("5a5a5a5a"));
+                    tracing::dispatcher::with_default(&capture, || link_down("5a5a5a5a"));
+                    let worker = String::from_utf8(LINES.take()).unwrap();
+                    assert!(worker.contains("media: link down") && worker.contains("5a5a5a5a"));
+                });
+            });
             call_start("space", "51515151");
             call_end("space", "51515151");
             link_up("51515151/52525252");
@@ -229,8 +237,8 @@ mod tests {
             key_grant_refused("51515151/52525252");
             media_error("51515151/52525252", "frame-signature");
         });
-        let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
-        assert_eq!(text.lines().count(), 17);
+        let text = String::from_utf8(LINES.take()).unwrap();
+        assert_eq!(text.lines().count(), 17, "{text}");
         for line in text.lines() {
             assert!(line.contains("media: "), "{line}");
             // No field or message carries encoded bytes: at most the short
@@ -239,7 +247,7 @@ mod tests {
             for character in line.chars() {
                 if character.is_ascii_hexdigit() {
                     run += 1;
-                    assert!(run <= 9, "a long byte run in {line}");
+                    assert!(run <= 8, "a long byte run in {line}");
                 } else {
                     run = 0;
                 }
