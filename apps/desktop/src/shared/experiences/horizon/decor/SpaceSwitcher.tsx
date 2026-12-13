@@ -320,23 +320,15 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   useLayoutEffect(() => {
     const element = list.current;
     if (element === null) return undefined;
-    // Coalesced to one update a frame, from the last size observed.
-    let frame = 0;
-    let latest = 0;
+    let previous = 0;
     const observer = new ResizeObserver(([entry]) => {
-      if (entry === undefined || entry.contentRect.width <= 0) return;
-      latest = entry.contentRect.width;
-      if (frame !== 0) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        setWidth(latest);
-      });
+      const next = entry?.contentRect.width;
+      if (!next || next === previous) return;
+      previous = next;
+      setWidth(next);
     });
     observer.observe(element);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
+    return () => observer.disconnect();
   }, []);
 
   // The focus: the current Space, or the beacon the keyboard or the wheel moved to.

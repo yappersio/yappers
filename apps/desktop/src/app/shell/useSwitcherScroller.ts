@@ -40,15 +40,14 @@ export function useSwitcherScroller(ref: RefObject<HTMLElement | null>, options:
     currentRef.current = currentId;
   });
 
-  // The strip is measured only where layout is already done (a resize observation, which also
-  // covers an item coming or going) or in the frame's animation callback (a scroll): never in a
-  // commit, and once per frame however many scroll events it has.
+  // Scroll and size events already deliver the scroller's updated geometry.
   useLayoutEffect(() => {
     const scroller = ref.current;
     if (scroller === null) return undefined;
-    const update = () => {
+    let room = 0;
+    const update = (measure = true) => {
       const position = vertical ? scroller.scrollTop : Math.abs(scroller.scrollLeft);
-      const room = vertical
+      if (measure) room = vertical
         ? scroller.scrollHeight - scroller.clientHeight
         : scroller.scrollWidth - scroller.clientWidth;
       scroller.toggleAttribute("data-scroll-before", room > 1 && position > 1);
@@ -72,14 +71,9 @@ export function useSwitcherScroller(ref: RefObject<HTMLElement | null>, options:
       if ((vertical ? scroller.scrollTop : scroller.scrollLeft) !== before) event.preventDefault();
     };
     const scrolling = createScrollingMark(scroller);
-    let frame = 0;
     const onScrollEvent = () => {
-      if (frame !== 0) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        update();
-        scrolling.mark();
-      });
+      update(false);
+      scrolling.mark();
     };
     // Keyboard focus brings the focused item wholly into view, clear of the faded edges, at once:
     // a glide per key press would be cut short by the next one and leave the focus outside.
@@ -113,7 +107,7 @@ export function useSwitcherScroller(ref: RefObject<HTMLElement | null>, options:
     });
     observer.observe(scroller);
     for (const child of scroller.children) observer.observe(child);
-    // An item that leaves resizes nothing observed: observing the strip anew reports it once more.
+    // A removal need not resize a remaining item. Refresh the edges without re-observing the strip.
     const items = new MutationObserver((records) => {
       let removed = false;
       for (const record of records) {
@@ -124,13 +118,10 @@ export function useSwitcherScroller(ref: RefObject<HTMLElement | null>, options:
           removed = true;
         });
       }
-      if (!removed) return;
-      observer.unobserve(scroller);
-      observer.observe(scroller);
+      if (removed) update();
     });
     items.observe(scroller, { childList: true });
     return () => {
-      cancelAnimationFrame(frame);
       scroller.removeEventListener("scroll", onScrollEvent);
       scroller.removeEventListener("focusin", onFocus);
       scrolling.dispose();
@@ -161,7 +152,7 @@ export function createScrollingMark(element: HTMLElement): { mark(): void; dispo
   const nav = element.closest<HTMLElement>('nav[data-scope="switcher"]') ?? element;
   return {
     mark() {
-      nav.setAttribute("data-scrolling", "");
+      if (!nav.hasAttribute("data-scrolling")) nav.setAttribute("data-scrolling", "");
       const previous = settleTimers.get(nav);
       if (previous !== undefined) window.clearTimeout(previous);
       settleTimers.set(nav, window.setTimeout(() => {

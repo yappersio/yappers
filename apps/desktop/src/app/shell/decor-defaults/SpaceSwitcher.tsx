@@ -15,7 +15,7 @@ import { anatomyProps } from "../../../shared/ui/anatomy";
 // `create` and `join` sit after it, pinned, so they never scroll away.
 
 import { Link2, Plus, RotateCcw } from "lucide-react";
-import { memo, useMemo, useRef } from "react";
+import { memo, useLayoutEffect, useMemo, useRef } from "react";
 
 import { ScopedSpaceAvatar } from "../../../features/scopedSpaces/ScopedSpaceAvatar";
 import { SpaceMirrorBadge } from "../../../features/scopedSpaces/SpaceMirrorBadge";
@@ -163,15 +163,21 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const mirror = useMirrorSpaces();
   const wholeItems = getThemePack(appliedAppearanceStore.getState().effective.experience)
     .headerDockPriority === "names";
-  useSwitcherScroller(list, { orientation, currentId,
-    onScroll: wholeItems ? scroller => {
-      const bounds = scroller.getBoundingClientRect();
-      const entries = [...scroller.children].map(node => ({ node,
-        box: node.getBoundingClientRect() }));
-      entries.forEach(({ node, box }) => node.toggleAttribute("data-partial",
-        box.left < bounds.left - .5 || box.right > bounds.right + .5));
-    } : undefined,
-  });
+  useSwitcherScroller(list, { orientation, currentId });
+  useLayoutEffect(() => {
+    const scroller = list.current;
+    if (!wholeItems || !scroller) return;
+    // The observer supplies clipping geometry when an entry crosses the edge,
+    // without reading every tile during a smooth scroll to the new Space.
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        entry.target.toggleAttribute("data-partial",
+          entry.intersectionRect.width + 0.5 < entry.boundingClientRect.width);
+      }
+    }, { root: scroller, threshold: [0, 1] });
+    for (const node of scroller.children) observer.observe(node);
+    return () => observer.disconnect();
+  }, [items, wholeItems, status]);
 
   return (
     <Marks accountId={props.accountId} ids={ids}>

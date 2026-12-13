@@ -27,11 +27,14 @@ export function SwitcherFolderFrames({ root, items, open, currentId }: {
   useLayoutEffect(() => {
     const element = root.current;
     if (element === null || !hasOpen) { setFrames([]); return undefined; }
-    let frame: number | null = null;
+    const tracked = new WeakSet<Animation>();
+    let queued = false;
     let live = true;
     const publish = () => {
-      frame = null;
-      if (!live) return;
+      queued = false;
+      // Folder backdrops are already hidden during scrolling. Rebuild
+      // once on removal of the shared scroll marker, never on each step.
+      if (!live || element.hasAttribute("data-scrolling")) return;
       const origin = element.getBoundingClientRect();
       const bounds = new Map<string, { left: number; right: number; top: number; bottom: number }>();
       const clips = new Map<string, DOMRect>();
@@ -76,31 +79,39 @@ export function SwitcherFolderFrames({ root, items, open, currentId }: {
           Math.abs(old.width - value.width) < 0.25 && Math.abs(old.height - value.height) < 0.25 &&
           Math.abs(old.radius - value.radius) < 0.25;
       }) ? previous : next);
-      // Follow finite item reorders/travel; ambient loops never keep this measurement running.
-      if (element.getAnimations({ subtree: true }).some((animation) => animation.playState === "running" &&
-        animation.effect?.getTiming().iterations !== Infinity)) frame = requestAnimationFrame(publish);
+      // Re-sample only the resting geometry of a reorder or Space trip.
+      for (const animation of element.getAnimations({ subtree: true })) {
+        if (tracked.has(animation) || animation.playState !== "running" ||
+            animation.effect?.getTiming().iterations === Infinity) continue;
+        tracked.add(animation);
+        void animation.finished.then(schedule, schedule);
+      }
     };
-    const schedule = () => { if (frame === null && live) frame = requestAnimationFrame(publish); };
+    const schedule = () => {
+      if (queued || !live) return;
+      queued = true;
+      queueMicrotask(publish);
+    };
     const resize = new ResizeObserver(schedule);
     resize.observe(element);
+    const observed = new Set<HTMLElement>();
     const observeTiles = () => {
-      for (const tile of element.querySelectorAll<HTMLElement>("button[data-folder-frame]")) resize.observe(tile);
+      const tiles = new Set(element.querySelectorAll<HTMLElement>("button[data-folder-frame]"));
+      for (const tile of observed) if (!tiles.has(tile)) { resize.unobserve(tile); observed.delete(tile); }
+      for (const tile of tiles) if (!observed.has(tile)) { resize.observe(tile); observed.add(tile); }
       schedule();
     };
     const attributes = new MutationObserver((records) => {
       if (records.some((record) => !(record.target instanceof Element) ||
         record.target.closest('[data-scope="switcher-folder-frame"]') === null)) schedule();
     });
-    attributes.observe(element, { subtree: true, attributes: true, attributeFilter: ["style", "class", "data-current", "data-far"] });
+    attributes.observe(element, { subtree: true, attributes: true, attributeFilter: ["style", "class", "data-current", "data-far", "data-scrolling"] });
     const mount = new MutationObserver(observeTiles);
     mount.observe(element, { childList: true });
-    element.addEventListener("scroll", schedule, true);
     observeTiles();
     return () => {
       live = false;
-      if (frame !== null) cancelAnimationFrame(frame);
       resize.disconnect(); attributes.disconnect(); mount.disconnect();
-      element.removeEventListener("scroll", schedule, true);
     };
   }, [root, membership, currentId, effective.look, hasOpen]);
   if (!hasOpen) return null;

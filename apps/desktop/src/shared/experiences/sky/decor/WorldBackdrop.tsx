@@ -97,7 +97,6 @@ function useGlassClip(layer: RefObject<HTMLDivElement | null>) {
       const scale = box.width === 0 ? 1 : element.offsetWidth / box.width;
       const path = [...bar.querySelectorAll<HTMLElement>(GLASS_PILLS)]
         .map((pill) => {
-          resized.observe(pill);
           const rect = pill.getBoundingClientRect();
           if (rect.width === 0 || rect.height === 0) return "";
           return pillPath((rect.left - box.left) * scale, (rect.top - box.top) * scale, rect.width * scale, rect.height * scale);
@@ -113,19 +112,17 @@ function useGlassClip(layer: RefObject<HTMLDivElement | null>) {
     resized.observe(bar);
     for (const child of bar.children) resized.observe(child);
     for (const list of bar.querySelectorAll('[data-scope="switcher"][data-part="list"]')) resized.observe(list);
-    // A mutation measures at the next frame, with the frame's own layout, never inside a commit.
-    let frame = 0;
-    const changed = new MutationObserver(() => {
-      if (frame === 0) {
-        frame = requestAnimationFrame(() => {
-          frame = 0;
-          measure();
-        });
-      }
-    });
+    const observed = new Set<Element>();
+    const refresh = () => {
+      const pills = new Set(bar.querySelectorAll(GLASS_PILLS));
+      for (const pill of observed) if (!pills.has(pill)) { resized.unobserve(pill); observed.delete(pill); }
+      for (const pill of pills) if (!observed.has(pill)) { resized.observe(pill); observed.add(pill); }
+      measure();
+    };
+    const changed = new MutationObserver(refresh);
+    refresh();
     changed.observe(bar, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-quiet"] });
     return () => {
-      cancelAnimationFrame(frame);
       resized.disconnect();
       changed.disconnect();
     };

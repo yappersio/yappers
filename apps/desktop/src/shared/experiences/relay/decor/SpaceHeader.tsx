@@ -45,12 +45,11 @@ export function PlaceCanvas({ place, part, portal = false }: { place: SpaceHeade
   const art = usePlaceArt({ place, kind: "world" });
   const key = art.status === "bitmap" ? art.key : null;
   const size = useSyncExternalStore(windowSizeStore.subscribe, windowSizeStore.getSnapshot, () => NO_WINDOW);
-  // Drawn in the next animation frame, before it paints: the card's box is read where that frame
-  // lays out anyway, never in the commit that mounts it (a Space arrival).
+  // Repaint the resting card when its layout box changes.
   useLayoutEffect(() => {
     const element = canvas.current;
     if (element === null || key === null) return undefined;
-    const draw = requestAnimationFrame(() => {
+    const observer = new ResizeObserver(() => {
       const box = element.getBoundingClientRect();
       const frame = portal ? { w: window.innerWidth - box.left, h: window.innerHeight - box.top } : undefined;
       // A card of its own (the Home greeting) crops around the artwork's own focal point (test
@@ -58,7 +57,8 @@ export function PlaceCanvas({ place, part, portal = false }: { place: SpaceHeade
       const focus = portal ? PLACE_FOCUS : catalogImage(place.id).focus;
       drawCover(element, key, focus.x, focus.y, frame);
     });
-    return () => cancelAnimationFrame(draw);
+    observer.observe(element);
+    return () => observer.disconnect();
   }, [key, size, portal, place.id]);
   return <canvas ref={canvas} {...anatomyProps("canvas", {
 "data-scope": "relay-place",
