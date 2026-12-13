@@ -51,7 +51,7 @@ import {
   type FrostBox,
 } from "../world";
 import { Glint, Limb } from "./Limb";
-import { followSurfaceVisibility, surfaceCovered } from "../surfaceVisibility";
+import { surfaceCovered, watchSurfaceLayout } from "../../../ui/portal/surfaceVisibility";
 import { createPaneMeasureSchedule, portalPoseHeld } from "../paneMeasureSchedule";
 
 /** Each glass pane's surfaces, found in the layout. */
@@ -117,6 +117,9 @@ function measurePanes(root: HTMLElement, layout: Element, shell: Element | null)
       rect.w >= 1 &&
       rect.h >= 1 &&
       getComputedStyle(surface).visibility !== "hidden";
+    // The world can become visible before the stage. A partial reading
+    // must not hide all the foreground glass in both retained slots.
+    if (pane === "stage" && !shown) return null;
     panes[pane] = { box: shown ? { ...rect, radius: radiusOf(surface) } : null, clip: null };
   }
   const pills = [...layout.querySelectorAll(PANE_SURFACES.pills)]
@@ -372,7 +375,6 @@ export function watchHorizonPanes(element: HTMLElement, publish: (panes: Record<
   const layout = element.closest('[data-scope="shell"][data-part="layout"]');
   const shell = element.closest('[data-scope="shell"][data-part="root"]');
   if (!layout) return () => {};
-  let disposed = false;
   const measure = () => {
     const panes = measurePanes(element, layout, shell);
     if (panes) publish(panes);
@@ -384,20 +386,12 @@ export function watchHorizonPanes(element: HTMLElement, publish: (panes: Record<
     enqueue: queueMicrotask,
     measure,
   });
-  const soon = () => {
-    if (disposed) return;
-    observeAll();
-    schedule.request();
-  };
-  // Size deliveries request a measure without re-observing their targets; re-observation
-  // would trigger another initial delivery and turn this into a perpetual frame loop.
-  const resized = new ResizeObserver(schedule.request);
+  const soon = () => watcher.refresh();
   const changed = new MutationObserver(soon);
   const positions = new MutationObserver(schedule.request);
   let rail: Element | null = null;
   let titlebar: Element | null = null;
-  const observed = new Set<Element>();
-  const observeAll = () => {
+  const targets = (): Set<Element> => {
     // The vertical rail is positioned with a CSS variable. Its dimensions
     // need not change when the orbit above the panels gets a new height.
     const nextRail = layout.querySelector(PANE_SURFACES.ornament);
@@ -420,11 +414,14 @@ export function watchHorizonPanes(element: HTMLElement, publish: (panes: Record<
         next.add(pane === "context" ? surface.parentElement ?? surface : surface);
       }
     }
-    for (const node of observed) if (!next.has(node)) { resized.unobserve(node); observed.delete(node); }
-    for (const node of next) if (!observed.has(node)) { observed.add(node); resized.observe(node); }
+    return next;
   };
-  soon();
-  const stopVisibility = followSurfaceVisibility(soon);
+  const watcher = watchSurfaceLayout(element, targets, schedule.request, () => {
+    // Geometry can be unchanged even if the compositor discarded its pixels.
+    for (const canvas of element.querySelectorAll<HTMLCanvasElement>('canvas[data-part="frost"]')) {
+      frostShown.delete(canvas);
+    }
+  });
   const structure = new MutationObserver(soon);
   // Observe structural replacements even if the new node has the same dimensions.
   structure.observe(layout, { childList: true, attributes: true, attributeFilter: ["hidden", "class"] });
@@ -436,23 +433,15 @@ export function watchHorizonPanes(element: HTMLElement, publish: (panes: Record<
   const lookSettled = switchStatusStore.subscribe((state, previous) => {
     if (state.phase === "idle" && previous.phase !== "idle") soon();
   });
-  const restored = (event: Event) => {
-    if (event.target instanceof HTMLCanvasElement) frostShown.delete(event.target);
-    schedule.request();
-  };
-  element.addEventListener("contextrestored", restored, true);
   const settled = portalStore.subscribe((state, previous) => {
     if (state.phase !== previous.phase) soon();
   });
   return () => {
-    disposed = true;
+    watcher.dispose();
     structure.disconnect();
     positions.disconnect();
-    element.removeEventListener("contextrestored", restored, true);
     lookSettled();
-    stopVisibility();
     schedule.dispose();
-    resized.disconnect();
     changed.disconnect();
     settled();
   };

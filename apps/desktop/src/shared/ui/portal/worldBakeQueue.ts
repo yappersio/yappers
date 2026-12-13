@@ -23,6 +23,7 @@ import { placeKey } from "../art/placeModel";
 import { requestQuietIdle } from "./appQuiet";
 import { artCacheDb } from "./artCacheDb";
 import { effects } from "./effectsClient";
+import { followSurfaceVisibility } from "./surfaceVisibility";
 import { textureKey, textures } from "./textureCache";
 
 /** The blurred glass copy: downscale to 1/8 and blur 3 px; stored at that size and drawn scaled up (T1, T2). */
@@ -76,24 +77,34 @@ let windowSize: WindowSize | null = null;
 const sizeListeners = new Set<() => void>();
 let settleTimer = 0;
 
+let stopVisibility: (() => void) | undefined;
+
+function refreshSize(): void {
+  const next = readWindowSize();
+  if (document.hidden || next.width < 1 || next.height < 1) return;
+  if (windowSize !== null && next.width === windowSize.width && next.height === windowSize.height) return;
+  windowSize = next;
+  for (const listener of sizeListeners) listener();
+}
+
 function onResize(): void {
   window.clearTimeout(settleTimer);
-  settleTimer = window.setTimeout(() => {
-    const next = readWindowSize();
-    if (windowSize !== null && next.width === windowSize.width && next.height === windowSize.height) return;
-    windowSize = next;
-    for (const listener of sizeListeners) listener();
-  }, RESIZE_SETTLE_MS);
+  settleTimer = window.setTimeout(refreshSize, RESIZE_SETTLE_MS);
 }
 
 /** The window size for `useSyncExternalStore`; the resize listener exists only while subscribed. */
 export const windowSizeStore = {
   subscribe(listener: () => void): () => void {
-    if (sizeListeners.size === 0) window.addEventListener("resize", onResize);
+    if (sizeListeners.size === 0) {
+      window.addEventListener("resize", onResize);
+      stopVisibility = followSurfaceVisibility(refreshSize);
+    }
     sizeListeners.add(listener);
     return () => {
       sizeListeners.delete(listener);
       if (sizeListeners.size > 0) return;
+      stopVisibility?.();
+      stopVisibility = undefined;
       window.removeEventListener("resize", onResize);
       window.clearTimeout(settleTimer);
     };
@@ -102,6 +113,7 @@ export const windowSizeStore = {
   getSnapshot(): WindowSize {
     if (sizeListeners.size > 0 && windowSize !== null) return windowSize;
     const now = readWindowSize();
+    if (windowSize && (now.width < 1 || now.height < 1)) return windowSize;
     if (windowSize === null || now.width !== windowSize.width || now.height !== windowSize.height) windowSize = now;
     return windowSize;
   },

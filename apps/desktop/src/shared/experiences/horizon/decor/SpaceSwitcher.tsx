@@ -26,7 +26,7 @@ import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
 import { arcActionLimit, arcY, beaconPose, BEACON_REACH, poseProperties, type BeaconPose } from "../geometry";
 import { ORBIT_MS, sonarAnimation } from "../portal/curves";
-import { followSurfaceVisibility, surfaceCovered } from "../surfaceVisibility";
+import { followSurfaceVisibility, surfaceCovered } from "../../../ui/portal/surfaceVisibility";
 import { useLens } from "./useLens";
 
 const SKELETON_BEACONS = 5;

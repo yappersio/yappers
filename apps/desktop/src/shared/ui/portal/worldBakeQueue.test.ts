@@ -13,7 +13,7 @@ vi.mock("./appQuiet", () => ({ requestQuietIdle: deps.quiet }));
 
 import { placeKey } from "../art/placeModel";
 import { textures } from "./textureCache";
-import { bakeWorld, currentWorldTarget, normalizeWorldTarget, queueWorldBakes, worldDpr, worldKey } from "./worldBakeQueue";
+import { bakeWorld, currentWorldTarget, normalizeWorldTarget, queueWorldBakes, windowSizeStore, worldDpr, worldKey } from "./worldBakeQueue";
 
 function bitmap(width: number, height: number) {
   return { width, height, close: vi.fn() } as unknown as ImageBitmap;
@@ -115,4 +115,35 @@ describe("world-only pixel target", () => {
     expect(deps.raster).toHaveBeenCalledWith("pixel-rome", 150, 120, 3);
     expect(textures.get(`sky-light|world|${placeKey(place)}|150x120@1.5`)).toBe(output);
   });
+});
+
+it("retains a usable world through a zero-size hide and rereads a shown viewport without a resize", () => {
+  vi.useFakeTimers();
+  const win = Object.assign(new EventTarget(), { innerWidth: 1280, innerHeight: 720, setTimeout, clearTimeout });
+  const doc = Object.assign(new EventTarget(), {
+    hidden: false, hasFocus: () => true, documentElement: { hasAttribute: () => false },
+  });
+  vi.stubGlobal("window", win);
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("MutationObserver", class { observe() {} disconnect() {} });
+  const initial = windowSizeStore.getSnapshot();
+  const changed = vi.fn();
+  const stop = windowSizeStore.subscribe(changed);
+  try {
+    doc.hidden = true;
+    win.innerWidth = win.innerHeight = 0;
+    win.dispatchEvent(new Event("resize"));
+    vi.advanceTimersByTime(200);
+    expect(windowSizeStore.getSnapshot()).toBe(initial);
+    expect(changed).not.toHaveBeenCalled();
+    win.innerWidth = 1024;
+    win.innerHeight = 600;
+    doc.hidden = false;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(windowSizeStore.getSnapshot()).toEqual({ width: 1024, height: 600 });
+    expect(changed).toHaveBeenCalledOnce();
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
 });

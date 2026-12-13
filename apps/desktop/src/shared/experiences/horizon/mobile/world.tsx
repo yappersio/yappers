@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 
 import type { MobileSlotProps } from "../../../theme/mobileKit";
 import { textures } from "../../../ui/portal/textureCache";
-import { followArtworkBox } from "../surfaceVisibility";
+import { followArtworkBox } from "../../../ui/portal/surfaceVisibility";
 import { WORLD_BLEED } from "../geometry";
 import { clearWorldCanvas, paintWorld } from "../world";
 import { useHorizonWorld } from "../decor/useWorld";

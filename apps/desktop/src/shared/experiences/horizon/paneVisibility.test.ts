@@ -5,7 +5,7 @@ import { windowAttention } from "../../../app/notifications/windowAttention";
 import { switchStatusStore } from "../../theme/experienceSwitch";
 import { portalStore } from "../../ui/portal/portalStore";
 import { paintPanes, watchHorizonPanes } from "./decor/WorldBackdrop";
-import { followArtworkBox } from "./surfaceVisibility";
+import { followArtworkBox } from "../../ui/portal/surfaceVisibility";
 import { GLASS_PANES, slotView } from "./portal/layers";
 
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
@@ -98,7 +98,7 @@ function fixture() {
       expect(groups.nav.style.width).toBe(`${width}px`);
     }
   };
-  return { doc, win, html, shell, world, nav, rail, sheet, cell, pill, slots, resize, publish, stop, expectAll, focus: () => focus() };
+  return { doc, win, html, shell, world, nav, stage, rail, sheet, cell, pill, slots, resize, publish, stop, expectAll, focus: () => focus() };
 }
 
 afterEach(() => {
@@ -141,6 +141,23 @@ describe("Horizon pane lifetime", () => {
     f.focus();
     await flush();
     f.expectAll(295);
+  });
+
+  it("retains the backdrop when the world returns before its panel content", async () => {
+    const f = fixture();
+    await flush();
+    f.expectAll(285);
+    const unlock = coverApp(f.doc);
+    f.nav.width = 0;
+    f.stage.visible = false;
+    unlock();
+    await flush();
+    f.expectAll(285);
+    f.nav.width = 315;
+    f.stage.visible = true;
+    f.resize();
+    await flush();
+    f.expectAll(315);
   });
 
   it("recovers from an initially hidden window and a look change at the same window size", async () => {

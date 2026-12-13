@@ -47,6 +47,7 @@ import { registerDefaultDecor, useDecor, useOptionalDecor, type DeviceState }
 import type { WorldHandle } from "../../shared/theme/themePack";
 import { portalStore, setPortalRegions } from "../../shared/ui/portal/portalStore";
 import { portalNavTargets } from "./portalNavTargets";
+import { watchShellSurfaces } from "./shellSurfaces";
 import { registerPortalWorld } from "../../shared/ui/portal/worldSlots";
 import { useHomePlace, useSpaceArt, type PlaceRef } from "../../state/appearance/spaceArtStore";
 import { CommandSurface, toggleCommandPalette } from "../command/CommandSurface";
@@ -401,12 +402,7 @@ function useMeasuredMetrics(
       const next = metricsFor(element.clientWidth, element.clientHeight, dock, optIns);
       setMetrics((current) => (sameMetrics(current, next) ? current : next));
     };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(element);
-    if (stage.current !== null) observer.observe(stage.current);
-    if (context.current !== null) observer.observe(context.current);
-    return () => observer.disconnect();
+    return watchShellSurfaces(element, stage, context, update);
   }, [context, experience, root, stage]);
   return metrics;
 }
