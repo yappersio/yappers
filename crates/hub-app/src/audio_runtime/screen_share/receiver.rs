@@ -114,6 +114,15 @@ impl LinkInbound {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ReadEnd {
+    Timeout,
+    Incomplete,
+    Dropped,
+    Held,
+    Opened,
+}
+
 /// Starts the reader of the link `inbound` names (see the module doc).
 pub(super) fn spawn_reader(
     carrier: Arc<dyn StreamCarrier>,
@@ -121,7 +130,10 @@ pub(super) fn spawn_reader(
     inbound: LinkInbound,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut reads = JoinSet::new();
+        let mut reads = JoinSet::<ReadEnd>::new();
+        let mut since = Instant::now();
+        let (mut timed_out, mut incomplete, mut dropped, mut held, mut opened) =
+            (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
         let budget = Arc::new(Semaphore::new(READ_BUDGET_BYTES));
         loop {
             tokio::select! {
@@ -133,19 +145,43 @@ pub(super) fn spawn_reader(
                     let inbound = inbound.clone();
                     let budget = Arc::clone(&budget);
                     reads.spawn(async move {
-                        let Some(frame) = read_frame(&mut stream, &budget).await else {
-                            return;
+                        let frame = match read_frame(&mut stream, &budget).await {
+                            Ok(frame) => frame,
+                            Err(end) => return end,
                         };
                         let opened = openers
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
                             .open(frame, Instant::now());
-                        if let Opened::Plaintext(header, plaintext) = opened {
-                            deliver(header, plaintext, &inbound);
+                        match opened {
+                            Opened::Plaintext(header, plaintext) => {
+                                deliver(header, plaintext, &inbound);
+                                ReadEnd::Opened
+                            }
+                            Opened::Held => ReadEnd::Held,
+                            Opened::Dropped => ReadEnd::Dropped,
                         }
                     });
                 }
-                Some(_) = reads.join_next(), if !reads.is_empty() => {}
+                Some(result) = reads.join_next(), if !reads.is_empty() => {
+                    match result {
+                        Ok(ReadEnd::Timeout) => timed_out += 1,
+                        Ok(ReadEnd::Incomplete) | Err(_) => incomplete += 1,
+                        Ok(ReadEnd::Dropped) => dropped += 1,
+                        Ok(ReadEnd::Held) => held += 1,
+                        Ok(ReadEnd::Opened) => opened += 1,
+                    }
+                    // Count failures before the viewer can observe a frame.
+                    // Report once per link window, never log frame contents.
+                    if since.elapsed() >= super::report::REPORT_EVERY {
+                        if timed_out + incomplete + dropped + held > 0 {
+                            tracing::info!(peer = %super::log::short_peer(carrier.peer().peer),
+                                timed_out, incomplete, dropped, held, opened, "video: link frame reads");
+                        }
+                        (timed_out, incomplete, dropped, held, opened) = (0, 0, 0, 0, 0);
+                        since = Instant::now();
+                    }
+                }
             }
         }
     })
@@ -153,11 +189,11 @@ pub(super) fn spawn_reader(
 
 /// Reads the one frame `stream` carries within its read timeout, a frame
 /// past [`SMALL_FRAME_BYTES`] holding room for its ciphertext in `budget`
-/// while its bytes are read; `None` when it could not be read.
+/// while its bytes are read. Keep expiry distinct from a failed read.
 async fn read_frame(
     stream: &mut ScopedRecvStream,
     budget: &Arc<Semaphore>,
-) -> Option<EncryptedVideoFrame> {
+) -> Result<EncryptedVideoFrame, ReadEnd> {
     timeout(VIDEO_FRAME_READ_TIMEOUT, async {
         let header = read_video_frame_header(stream).await.ok()?;
         // The header checked it is at most `VIDEO_FRAME_MAX_BYTES`.
@@ -170,8 +206,8 @@ async fn read_frame(
         read_video_frame_body(stream, header).await.ok()
     })
     .await
-    .ok()
-    .flatten()
+    .map_err(|_| ReadEnd::Timeout)?
+    .ok_or(ReadEnd::Incomplete)
 }
 
 /// Reads one opened frame and hands it to the hub when its header repeats
@@ -467,6 +503,22 @@ mod tests {
         GAP_WAIT, GAP_WAIT_MAX, LINK_INBOUND_FRAMES, LinkInbound, ReorderBuffer, Reordered, deliver,
     };
     use crate::audio_runtime::screen_share::frame::ShareFrame;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_read_and_a_reset_stream_leave_distinct_evidence() {
+        let budget = Arc::new(tokio::sync::Semaphore::new(super::READ_BUDGET_BYTES));
+        let (writer, reader) = tokio::io::duplex(64);
+        let mut stream: hub_net::ScopedRecvStream = Box::pin(reader);
+        assert!(matches!(
+            super::read_frame(&mut stream, &budget).await,
+            Err(super::ReadEnd::Timeout)
+        ));
+        drop(writer);
+        assert!(matches!(
+            super::read_frame(&mut stream, &budget).await,
+            Err(super::ReadEnd::Incomplete)
+        ));
+    }
 
     /// Frame `sequence` of share 7, `len` payload bytes.
     fn frame(sequence: u64, keyframe: bool, len: usize) -> Arc<ShareFrame> {
