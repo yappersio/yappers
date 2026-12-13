@@ -59,7 +59,6 @@ export function TabBed(_props: MobileSlotProps["MobileTabBed"]) {
         <path className="mobile-horizon-air" d={DOCK_LIMB} vectorEffect="non-scaling-stroke" />
         <path className="mobile-horizon-line" d={DOCK_LIMB} vectorEffect="non-scaling-stroke" />
       </svg>
-      <span className="mobile-horizon-dock-ground" />
     </span>
   );
 }

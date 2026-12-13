@@ -133,3 +133,21 @@ describe("People collection tabs", () => {
     }
   });
 });
+
+describe("Horizon phone layers", () => {
+  const horizon = read(new URL("horizon/mobile/mobile.css", experiencesUrl));
+
+  it("keeps the header arc below the drawer scrim and clears all content below the bar", () => {
+    expect(horizon).toMatch(/\.mobile-main\s*\{[^}]*isolation:\s*isolate/);
+    expect(horizon).toMatch(/\.mobile-header\s*\{[^}]*margin-block-end:\s*var\(--mobile-header-after-space\)/);
+    expect(horizon).toMatch(/\.mobile-global-call-strip\s*\{[^}]*padding-block-start:\s*0/);
+    expect(horizon).not.toMatch(/\.mobile-stage\s*\{[^}]*margin-block-start:\s*-/);
+  });
+
+  it("uses the complete footer arc as the only tab bar edge", () => {
+    expect(horizon).toMatch(/\.mobile-tabs\.mobile-navigation\s*\{[^}]*border-block-start:\s*0/);
+    expect(horizon).toMatch(/\.mobile-navigation-bed\s*\{[^}]*block-size:\s*12px/);
+    expect(horizon).toMatch(/\.mobile-horizon-dock-limb\s*\{[^}]*block-size:\s*100%/);
+    expect(horizon).not.toContain(".mobile-horizon-dock-ground");
+  });
+});
