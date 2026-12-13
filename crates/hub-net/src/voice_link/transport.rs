@@ -99,6 +99,7 @@ pub enum VoiceLinkFailure {
     PeerDone,
     PeerClose(u64),
     PeerListenerClosed,
+    PeerHeartbeatTimeout,
     PeerTransportClose,
     TransportTimeout,
     TransportReset,
@@ -116,6 +117,7 @@ impl VoiceLinkFailure {
         matches!(
             self,
             Self::PeerListenerClosed
+                | Self::PeerHeartbeatTimeout
                 | Self::PeerTransportClose
                 | Self::TransportTimeout
                 | Self::TransportReset
@@ -129,6 +131,8 @@ impl VoiceLinkFailure {
     pub(super) fn peer(code: u64) -> Self {
         if code == u64::from(VoiceLinkCloseReason::DONE.code()) {
             Self::PeerDone
+        } else if code == u64::from(VoiceLinkCloseReason::TIMEOUT.code()) {
+            Self::PeerHeartbeatTimeout
         } else {
             Self::PeerClose(code)
         }

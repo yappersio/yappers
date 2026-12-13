@@ -1230,8 +1230,17 @@ async fn link_stats_read_the_path_rtt_and_video_sent() {
         alice.failure(),
         Some(super::VoiceLinkFailure::HeartbeatTimeout)
     );
-    assert!(!super::VoiceLinkFailure::PeerDone.interrupted());
-    assert!(super::VoiceLinkFailure::TransportReset.interrupted());
+}
+
+#[test]
+fn peer_heartbeat_expiry_is_recoverable_but_done_and_refusals_are_terminal() {
+    let peer = |reason: VoiceLinkCloseReason| VoiceLinkFailure::peer(u64::from(reason.code()));
+    assert_eq!(peer(VoiceLinkCloseReason::DONE), VoiceLinkFailure::PeerDone);
+    assert!(!peer(VoiceLinkCloseReason::DONE).interrupted());
+    assert!(!peer(VoiceLinkCloseReason::UNAUTHORIZED).interrupted());
+    assert!(!peer(VoiceLinkCloseReason::PROTOCOL).interrupted());
+    assert!(peer(VoiceLinkCloseReason::TIMEOUT).interrupted());
+    assert!(VoiceLinkFailure::TransportReset.interrupted());
 }
 
 #[tokio::test(start_paused = true)]
