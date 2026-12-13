@@ -9,6 +9,7 @@ import {
   stickerPackPreview,
   type StickerPackSource,
 } from "../../bridge/scopedExpressionsBridge";
+import { currentSessions } from "../../state/session/currentSession";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { commandErrorMessage } from "../../i18n/commandErrors";
@@ -83,10 +84,10 @@ export type PackPreviewState =
  * serving the copy to later copiers.
  */
 export async function addPublicPack(source: StickerPackSource, copyId: string, current = () => true): Promise<string | null> {
+  const session = currentSessions.getSnapshot();
+  if (session === null || !current()) return null;
   const copied = await stickerPackCopy(source, copyId);
-  if (!current()) return null;
-  return usePersonalStickers.getState().installCopy(copied.title, copied.manifestHash,
-    copied.stickers.map(({ sticker, keywords }) => ({
+  const stickers = copied.stickers.map(({ sticker, keywords }) => ({
       createdAtMs: Date.now(),
       id: sticker.stickerId,
       title: stickerTitle(sticker.title),
@@ -95,7 +96,9 @@ export async function addPublicPack(source: StickerPackSource, copyId: string, c
       encodedBytes: sticker.encodedBytes,
       keywords: [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(keywords)]
         .map((segment) => segment.segment),
-    })));
+    }));
+  if (!current() || !session.current()) return null;
+  return usePersonalStickers.getState().installCopy(copied.title, copied.manifestHash, stickers);
 }
 
 /**
@@ -177,9 +180,10 @@ export function StickerInfoDialog({
     copyId.current = id;
     dispatch({ kind: "start" });
     addPublicPack(reference, id, () => current === attempt.current)
-      .then(() => {
+      .then((installed) => {
         if (current !== attempt.current) return;
         copyId.current = null;
+        if (installed === null) { dispatch({ kind: "cancel" }); return; }
         dispatch({ kind: "done" });
         toast.show({ tone: "positive", title: text.info.packAdded, owner: "expressions" });
         onClose();

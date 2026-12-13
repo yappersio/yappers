@@ -132,13 +132,17 @@ fn publication(key: std::path::PathBuf) -> (Publication, u64) {
     use std::sync::{Arc, LazyLock, Mutex, Weak};
     type Generations = std::collections::HashMap<std::path::PathBuf, Weak<Mutex<u64>>>;
     static PACKS: LazyLock<Mutex<Generations>> = LazyLock::new(Default::default);
-    let mut packs = PACKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut packs = PACKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     packs.retain(|_, value| value.strong_count() > 0);
     let slot = packs.entry(key).or_default();
     let current = slot.upgrade().unwrap_or_default();
     *slot = Arc::downgrade(&current);
     drop(packs);
-    let mut generation = current.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut generation = current
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     *generation += 1;
     (Arc::clone(&current), *generation)
 }
@@ -395,7 +399,9 @@ impl DesktopState {
             &listed,
         );
         let (_, bytes, hash) = signed.map_err(sticker_pack_error)?;
-        let current = pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if generation != *current {
             return Err(DesktopStateError::Scoped(ScopedErrorKind::ActionChanged));
         }
@@ -412,7 +418,9 @@ impl DesktopState {
     pub fn sticker_pack_unpublish(&self, pack_id: &str) -> Result<(), DesktopStateError> {
         let pack = parse_pack_id(pack_id)?;
         let (pending, generation) = publication(self.app.store().data_dir().join(pack_id));
-        let current = pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if generation != *current {
             return Err(DesktopStateError::Scoped(ScopedErrorKind::ActionChanged));
         }
@@ -544,6 +552,9 @@ impl DesktopState {
         if !valid_copy_id(&copy_id) {
             return Err(scoped_invalid_input());
         }
+        let binding = self
+            .capture_device_unlock_binding(DesktopStateError::DeviceUnlock)
+            .await?;
         let job = std::sync::Arc::new(PackCopyJob {
             done: Default::default(),
             total: Default::default(),
@@ -581,14 +592,27 @@ impl DesktopState {
                 ScopedErrorKind::StickerPackCancelled,
             ));
         }
-        self.store_catalog_stickers(&copied.stickers)?;
-        if job.cancel.is_cancelled() {
-            return Err(DesktopStateError::Scoped(ScopedErrorKind::StickerPackCancelled));
+        let _operation = self.operations.read().await;
+        if !self.device_unlock_binding_is_current(&binding) {
+            return Err(scoped_stale_binding());
         }
-        peers
-            .local
-            .keep_copied_manifest(&copied.manifest_bytes)
-            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        self.store_catalog_stickers_with(
+            &copied.stickers,
+            |staging, sticker| staging.write_staged_sticker(&sticker.bytes),
+            || {
+                if job.cancel.is_cancelled() || !self.device_unlock_binding_is_current(&binding) {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+                }
+                peers.local.keep_copied_manifest(&copied.manifest_bytes)
+            },
+        )
+        .map_err(|error| {
+            DesktopStateError::Scoped(if error.kind() == std::io::ErrorKind::Interrupted {
+                ScopedErrorKind::StickerPackCancelled
+            } else {
+                ScopedErrorKind::StorageUnavailable
+            })
+        })?;
         let mut stickers = Vec::new();
         for entry in copied.manifest.unsigned.stickers.as_slice() {
             stickers.push(CopiedPackStickerDto {
@@ -697,9 +721,11 @@ impl DesktopState {
         &self,
         stickers: &[hub_app::ImportedSticker],
     ) -> Result<(), DesktopStateError> {
-        self.store_catalog_stickers_with(stickers, |staging, sticker| {
-            staging.write_staged_sticker(&sticker.bytes)
-        })
+        self.store_catalog_stickers_with(
+            stickers,
+            |staging, sticker| staging.write_staged_sticker(&sticker.bytes),
+            || Ok(()),
+        )
         .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))
     }
 
@@ -707,6 +733,7 @@ impl DesktopState {
         &self,
         stickers: &[hub_app::ImportedSticker],
         mut stage: F,
+        commit: impl FnOnce() -> std::io::Result<()>,
     ) -> std::io::Result<()>
     where
         F: FnMut(
@@ -738,7 +765,11 @@ impl DesktopState {
                 for sticker in stickers {
                     let name = format!("{}.webp", encode_id(&sticker.sticker_id));
                     let destination = folders.stickers.join(&name);
-                    if !queued.insert(sticker.sticker_id) || folders.sticker(&sticker.sticker_id, STICKER_MAX_BYTES as usize).is_some() {
+                    if !queued.insert(sticker.sticker_id)
+                        || folders
+                            .sticker(&sticker.sticker_id, STICKER_MAX_BYTES as usize)
+                            .is_some()
+                    {
                         continue;
                     }
                     let staged_id = stage(&staging, sticker)?;
@@ -757,11 +788,24 @@ impl DesktopState {
                     }
                     moved.push(to.clone());
                 }
-                if ids.iter().any(|id| folders.sticker(id, STICKER_MAX_BYTES as usize).is_none()) {
+                if ids
+                    .iter()
+                    .any(|id| folders.sticker(id, STICKER_MAX_BYTES as usize).is_none())
+                {
                     for path in moved {
                         let _ = std::fs::remove_file(path);
                     }
-                    return Err(std::io::Error::other("installed sticker failed verification"));
+                    return Err(std::io::Error::other(
+                        "installed sticker failed verification",
+                    ));
+                }
+                // The manifest is the final visibility point. Roll back only
+                // files created by this attempt if cancellation or storage wins.
+                if let Err(error) = commit() {
+                    for path in moved {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    return Err(error);
                 }
                 Ok(())
             })();
@@ -1286,10 +1330,21 @@ mod tests {
         let stickers = bundled_stickers(1);
         state.store_catalog_stickers(&stickers).unwrap();
         let id = stickers[0].sticker_id;
-        let path = std::fs::read_dir(state.sticker_root()).unwrap().next().unwrap().unwrap().path();
+        let path = std::fs::read_dir(state.sticker_root())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
         std::fs::write(path, b"bad").unwrap();
         state.store_catalog_stickers(&stickers).unwrap();
-        assert_eq!(state.sticker_folders().sticker(&id, stickers[0].bytes.len()).as_ref(), Some(&stickers[0].bytes));
+        assert_eq!(
+            state
+                .sticker_folders()
+                .sticker(&id, stickers[0].bytes.len())
+                .as_ref(),
+            Some(&stickers[0].bytes)
+        );
     }
 
     /// A catalog install is all-or-nothing: a failure on the third file
@@ -1301,16 +1356,28 @@ mod tests {
         let stickers = bundled_stickers(3);
         assert_eq!(stickers.len(), 3);
         let mut writes = 0;
-        let result = state.store_catalog_stickers_with(&stickers, |folders, sticker| {
-            writes += 1;
-            if writes == 3 {
-                return Err(std::io::Error::other("injected store failure"));
-            }
-            folders.write_staged_sticker(&sticker.bytes)
-        });
+        let result = state.store_catalog_stickers_with(
+            &stickers,
+            |folders, sticker| {
+                writes += 1;
+                if writes == 3 {
+                    return Err(std::io::Error::other("injected store failure"));
+                }
+                folders.write_staged_sticker(&sticker.bytes)
+            },
+            || Ok(()),
+        );
         assert!(result.is_err());
         let blobs = std::fs::read_dir(state.sticker_root()).unwrap().count();
         assert_eq!(blobs, 0, "a failed batch must leave no new blobs");
+
+        let cancelled = state.store_catalog_stickers_with(
+            &stickers,
+            |folders, sticker| folders.write_staged_sticker(&sticker.bytes),
+            || Err(std::io::Error::from(std::io::ErrorKind::Interrupted)),
+        );
+        assert!(cancelled.is_err());
+        assert_eq!(std::fs::read_dir(state.sticker_root()).unwrap().count(), 0);
 
         // The same batch succeeds whole when every write does.
         state.store_catalog_stickers(&stickers).unwrap();

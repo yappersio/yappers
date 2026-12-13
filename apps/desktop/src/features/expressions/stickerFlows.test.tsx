@@ -38,6 +38,11 @@ vi.mock("../../shared/storage/scopedStorage", async (original) => {
   } };
 });
 
+vi.mock("../../state/session/currentSession", async (original) => ({
+  ...await original<typeof import("../../state/session/currentSession")>(),
+  currentSessions: { getSnapshot: () => ({ current: () => true }) },
+}));
+import { currentSessions } from "../../state/session/currentSession";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { expressionsDelete, stickerPackFileSticker, type PackLinkPreview } from "../../bridge/scopedExpressionsBridge";
 import { emojiKeywords, saveAddedSticker } from "./AddStickerDialog";
@@ -138,6 +143,15 @@ describe("a received sticker from a public pack", () => {
     expect(offline).toContain("Paketin sahibi çevrimdışı");
     const plain = render(<StickerInfoDialog open portal={false} onClose={() => {}} title="Wave" source={SOURCE} />);
     expect(plain).not.toContain("Add pack");
+  });
+
+  it("discards a finished copy if its account changed before commit", async () => {
+    const session = vi.spyOn(currentSessions, "getSnapshot").mockReturnValue({ current: () => false } as never);
+    try {
+      const result = await addPublicPack({ ...PACK, sender: null, spaceId: null }, "switched");
+      expect(usePersonalStickers.getState().document.packs).toHaveLength(0);
+      expect(result).toBeNull();
+    } finally { session.mockRestore(); }
   });
 
   it("repairs an incomplete copy in place on retry", async () => {
