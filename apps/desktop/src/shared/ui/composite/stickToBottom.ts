@@ -41,7 +41,7 @@ export function bottomTop(metrics: ScrollMetrics): number {
 }
 
 export function stickOnScroll(state: StickState, metrics: ScrollMetrics, byReader = true): StickState {
-  if (distanceFromBottom(metrics) <= PIN_THRESHOLD_PX) {
+  if (byReader && distanceFromBottom(metrics) <= PIN_THRESHOLD_PX) {
     return { pinned: true, lastTop: metrics.scrollTop, unseen: 0 };
   }
   const movedUp = byReader && metrics.scrollTop < state.lastTop - 0.5;

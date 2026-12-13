@@ -30,7 +30,8 @@
   overflow-y: auto;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
-  overflow-anchor: auto;
+  /* The shared timeline corrects the same row across both rendering modes. */
+  overflow-anchor: none;
 }
 
 .hub-scope-timeline.hub-part-content {
@@ -78,11 +79,7 @@
    Its placeholder and remembered sizes outlived the group's real content -- a group that gained a
    row, or arrived, while its Space was parked came back at the old or the 96 px placeholder height,
    its rows clipped by the containment's paint clip (2026-11-25, WebView2; #69 on WebKit, painted
-   over the next group). Windowing (above 100 messages) bounds what is mounted, and there the engine,
-   not the browser's anchoring, holds the reader when a group above the viewport changes size. */
-.hub-scope-timeline.hub-part-root[data-windowed] .hub-scope-timeline.hub-part-viewport {
-  overflow-anchor: none;
-}
+   over the next group). Windowing (above 100 messages) bounds what is mounted. */
 
 .hub-scope-timeline.hub-part-spacer {
   display: block;

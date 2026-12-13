@@ -1,0 +1,110 @@
+import {
+  INITIAL_STICK, PIN_THRESHOLD_PX, bottomTop, stickOnAppend, stickOnResize, stickOnScroll, stickRelease, stickToNewest,
+  type ScrollMetrics, type StickState, type TailGrowth,
+} from "../stickToBottom";
+import { restoredTop } from "./readingPosition";
+
+/**
+ * The timeline owns the DOM offset. Measurements supply geometry, and a real
+ * reader movement or explicit destination changes which point we follow.
+ * A pin in an archive is a pending request for the live page. We never
+ * follow the bottom of that intermediate page or mark it read.
+ */
+export class TimelinePosition {
+  stick: StickState;
+  restoring = true;
+  private bottom: number | null = null;
+
+  constructor(stick = INITIAL_STICK, private archived = false) {
+    this.stick = archived ? stickRelease(stick) : stick;
+  }
+
+  get atNewest() { return this.stick.pinned && !this.archived; }
+  get awaitingNewest() { return this.stick.pinned && this.archived; }
+
+  windowChanged(archived: boolean) {
+    if (this.archived === archived) return;
+    this.archived = archived;
+    if (archived) this.release();
+    else if (this.stick.pinned) this.follow();
+  }
+
+  append(growth: TailGrowth) {
+    const result = stickOnAppend(this.stick, growth);
+    this.stick = result.state;
+    if (result.follow) this.bottom = null;
+    return result.follow;
+  }
+
+  follow() {
+    this.stick = stickToNewest(this.stick);
+    this.bottom = null;
+  }
+
+  release() {
+    this.stick = stickRelease(this.stick);
+    this.restoring = false;
+  }
+
+  /** Run after commits, on resize and on scroll. Only write for a changed destination. */
+  reconcile(
+    viewport: ScrollMetrics,
+    count: number,
+    readerIntent: boolean,
+    jumping: boolean,
+    drift: () => number | null,
+  ): "hidden" | "moved" | "layout" {
+    if (!count || !viewport.clientHeight || !viewport.scrollHeight) {
+      this.restoring = true;
+      return "hidden";
+    }
+    const end = bottomTop(viewport);
+    const top = Math.min(end, Math.max(0, viewport.scrollTop));
+    const previous = this.stick.lastTop;
+    if (!jumping && !this.stick.pinned && end === 0 && previous > 0) {
+      this.restoring = true;
+      return "hidden";
+    }
+    // Scroll input can arrive before the virtualizer's React commit or the
+    // native scroll event. Let it win in either order. A clamp is not input.
+    const moved = Math.abs(top - Math.min(previous, end)) >= 0.5;
+    const changed = end !== this.bottom;
+    // Momentum and scrollbar drags can outlast the wheel/pointer event. An
+    // unchanged box has no reason to move, except for a transient zero
+    // during a spacer swap. Downward movement is never a shrink clamp.
+    const input = readerIntent || top > previous || (top > 0 && !changed);
+    const reader = !jumping && !this.restoring && this.bottom !== null && moved && input;
+    let target: number | null = null;
+    if (reader) {
+      // Mounting the last groups can replace the estimated end just as the
+      // reader gets there. Complete that downward movement to the measured end.
+      if (this.archived) this.stick = stickRelease(this.stick);
+      else if (this.bottom !== null && end > this.bottom && top > previous &&
+          Math.abs(this.bottom - top) <= PIN_THRESHOLD_PX) {
+        this.stick = stickToNewest(this.stick);
+        target = end;
+      } else this.stick = stickOnScroll(this.stick, viewport);
+    } else if (!jumping && !this.awaitingNewest) {
+      if (this.restoring) {
+        target = restoredTop(viewport, count, this.stick, this.atNewest ? null : drift());
+        if (target === null) return "hidden";
+      } else if (this.atNewest) {
+        // A small trackpad step can still be inside the pin threshold. Never
+        // write it back on each scroll event or the reader cannot escape.
+        if (changed || (top === 0 && previous > 0)) target = stickOnResize(this.stick, viewport);
+      } else {
+        const delta = drift();
+        if (delta !== null) target = top + delta;
+        else if (top === 0 && previous > 0) target = previous;
+      }
+    }
+    this.restoring = false;
+    this.bottom = end;
+    if (target !== null) {
+      const next = Math.min(end, Math.max(0, target));
+      if (Math.abs(next - top) >= 0.5) viewport.scrollTop = next;
+    }
+    this.stick = { ...this.stick, lastTop: Math.max(0, Math.min(end, viewport.scrollTop)) };
+    return reader || jumping ? "moved" : "layout";
+  }
+}

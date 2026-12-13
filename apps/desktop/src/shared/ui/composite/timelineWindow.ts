@@ -1,7 +1,7 @@
 // Windowing policy of `HubTimeline` (design-system 6.46), independent of the
 // engine. Below the threshold every group is mounted and drawn; above it `@tanstack/react-virtual` (D10) picks
 // the range and this module turns the range into in-flow slices with
-// spacers, so the browser's scroll anchoring keeps working on real elements.
+// spacers. The timeline anchors a measured message row in either mode.
 // Heights are cached per (experience, width bucket, group key) and serve as
 // the engine's estimates, so a switch into windowing starts from the heights
 // the reader already saw.

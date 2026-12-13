@@ -60,6 +60,11 @@ describe("stickOnScroll", () => {
     expect(stickOnScroll(pinned, clamped, true).pinned).toBe(false);
   });
 
+  it("does not clear unseen messages when a shorter layout clamps a reader to the bottom", () => {
+    const reading = { pinned: false, lastTop: 800, unseen: 3 };
+    expect(stickOnScroll(reading, at(400, 1000), false)).toEqual({ ...reading, lastTop: 400 });
+  });
+
   it("re-pins and clears the count on reaching the bottom", () => {
     const away: StickState = { pinned: false, lastTop: 1_000, unseen: 4 };
     expect(stickOnScroll(away, at(bottom - 10))).toEqual({ pinned: true, lastTop: bottom - 10, unseen: 0 });

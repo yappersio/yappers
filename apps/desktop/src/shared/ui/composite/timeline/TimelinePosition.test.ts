@@ -1,0 +1,186 @@
+import { describe, expect, it } from "vitest";
+
+import { INITIAL_STICK, type ScrollMetrics, type StickState } from "../stickToBottom";
+import { TimelinePosition } from "./TimelinePosition";
+
+// A real scroll box clamps when content shrinks, and dispatches a separate
+// scroll event after writes. Keep the measured row in content coordinates.
+function scroller(stick: StickState = INITIAL_STICK, archived = false) {
+  const position = new TimelinePosition(stick, archived);
+  let top = 0;
+  const writes: number[] = [];
+  const box: ScrollMetrics = {
+    scrollHeight: 2600, clientHeight: 600,
+    get scrollTop() { return Math.min(top, Math.max(0, this.scrollHeight - this.clientHeight)); },
+    set scrollTop(value) { writes.push(value); top = value; },
+  };
+  let row: number | null = null;
+  function layout(reader = false, jumping = false, count = 20) {
+    return position.reconcile(box, count, reader, jumping, () => row === null ? null : row - box.scrollTop);
+  }
+  function move(value: number, input = true) {
+    top = value;
+    layout(input);
+    row = position.atNewest ? null : box.scrollTop;
+  }
+  layout();
+  return { position, box, writes, layout, move, anchor: (y: number) => { row = y; } };
+}
+
+describe("one timeline position across layout and input", () => {
+  it("follows estimates in either direction, then late images, embeds and composer resizes", () => {
+    const { box, writes, layout } = scroller();
+    for (const [height, viewport] of [[4100, 600], [1200, 600], [1890, 600], [2030, 480], [2030, 660]]) {
+      box.scrollHeight = height;
+      box.clientHeight = viewport;
+      layout();
+      expect(box.scrollTop).toBe(height - viewport);
+      const count = writes.length;
+      layout(true);
+      expect(writes).toHaveLength(count);
+    }
+  });
+
+  it("does not undo small trackpad steps or downward momentum after the input timer expires", () => {
+    const { move, position, box, writes, layout } = scroller();
+    for (const top of [1996, 1989, 1970, 600]) {
+      move(top);
+      layout();
+      expect(box.scrollTop).toBe(top);
+    }
+    expect(position.atNewest).toBe(false);
+    for (const top of [1000, 1400, 1700, 2000]) {
+      move(top, false);
+      expect(box.scrollTop).toBe(top);
+    }
+    expect(position.atNewest).toBe(true);
+    expect(writes).toEqual([2000]);
+  });
+
+  it("finishes a downward scroll when the end estimate grows in the same commit", () => {
+    const { position, box, move, layout } = scroller();
+    move(1400);
+    box.scrollHeight += 700;
+    move(2000);
+    expect(position.atNewest).toBe(true);
+    expect(box.scrollTop).toBe(2700);
+    box.scrollHeight -= 300;
+    layout();
+    expect(box.scrollTop).toBe(2400);
+  });
+
+  it("does not forget a reader when replacement spacers briefly fit the viewport", () => {
+    const { box, move, layout, position } = scroller();
+    move(530);
+    box.scrollHeight = box.clientHeight;
+    layout();
+    expect(position.stick.lastTop).toBe(530);
+    box.scrollHeight = 3100;
+    layout();
+    expect(box.scrollTop).toBe(530);
+  });
+
+  it("preserves the reader through prepends and late resizes above and below the anchor", () => {
+    const { move, anchor, box, layout, position } = scroller();
+    move(700);
+    box.scrollHeight += 800;
+    anchor(1500);
+    layout();
+    expect(box.scrollTop).toBe(1500);
+    box.scrollHeight += 60;
+    anchor(1560);
+    layout();
+    expect(box.scrollTop).toBe(1560);
+    box.scrollHeight += 300;
+    box.clientHeight -= 110;
+    layout();
+    expect(box.scrollTop).toBe(1560);
+    expect(position.atNewest).toBe(false);
+  });
+
+  it("counts incoming messages while away, clears at the real bottom and follows subsequent arrivals", () => {
+    const { move, box, layout, position } = scroller();
+    move(720);
+    position.append({ own: false, fromOthers: 2 });
+    box.scrollHeight += 100;
+    layout();
+    expect(box.scrollTop).toBe(720);
+    expect(position.stick.unseen).toBe(2);
+    move(2100);
+    expect(position.stick.unseen).toBe(0);
+    position.append({ own: false, fromOthers: 1 });
+    box.scrollHeight += 90;
+    layout();
+    expect(box.scrollTop).toBe(2190);
+  });
+
+  it("an own send overrides an old anchor even at unchanged height and tracks later estimates", () => {
+    const { position, box, layout, move } = scroller();
+    move(500);
+    position.append({ own: true, fromOthers: 0 });
+    layout();
+    expect(box.scrollTop).toBe(2000);
+    box.scrollHeight += 310;
+    layout();
+    expect(box.scrollTop).toBe(2310);
+    move(1200);
+    layout();
+    expect(box.scrollTop).toBe(1200);
+  });
+
+  it("never treats the bottom of an archive page as newest, even during a pending send or jump", () => {
+    const { position, box, move, layout } = scroller(INITIAL_STICK, true);
+    move(2000);
+    expect(position.atNewest).toBe(false);
+    move(600);
+    position.follow();
+    box.scrollHeight += 330;
+    layout();
+    expect(position.awaitingNewest).toBe(true);
+    expect(box.scrollTop).toBe(600);
+    position.windowChanged(false);
+    box.scrollHeight = 1000;
+    layout();
+    expect(position.atNewest).toBe(true);
+    expect(box.scrollTop).toBe(400);
+  });
+
+  it("lets a message jump land at zero and a newest jump supersede it", () => {
+    const { position, box, layout } = scroller();
+    position.release();
+    box.scrollTop = 0;
+    layout(false, true);
+    expect(box.scrollTop).toBe(0);
+    position.follow();
+    layout();
+    expect(box.scrollTop).toBe(2000);
+  });
+
+  it("retains the reading offset across hidden, empty and clamped commits", () => {
+    const { move, layout, box, position } = scroller();
+    move(650);
+    box.clientHeight = 0;
+    expect(layout()).toBe("hidden");
+    box.scrollTop = 0;
+    box.clientHeight = 600;
+    layout(false, false, 0);
+    layout();
+    expect(box.scrollTop).toBe(650);
+    box.scrollTop = 0;
+    layout();
+    expect(box.scrollTop).toBe(650);
+    expect(position.atNewest).toBe(false);
+    move(0);
+    expect(box.scrollTop).toBe(0);
+  });
+
+  it("clamps a collapsed row to the real bottom with no blank space or synthetic floor", () => {
+    const { anchor, move, box, layout } = scroller();
+    move(1300);
+    anchor(1300);
+    box.scrollHeight = 1000;
+    layout();
+    expect(box.scrollHeight).toBe(1000);
+    expect(box.scrollTop).toBe(400);
+  });
+});

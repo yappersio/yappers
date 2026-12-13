@@ -1,10 +1,5 @@
-// DOM side of `HubTimeline` (design-system 6.46): the anchoring snapshot and
-// the helpers that read or scroll the viewport. Called from event handlers,
-// effects and the snapshot phase only, never during render.
-
-import { Component, type ReactNode, type RefObject } from "react";
-
-import type { ScrollMetrics, StickState } from "../stickToBottom";
+// DOM helpers for the shared timeline.
+import type { ScrollMetrics } from "../stickToBottom";
 import { centredTop, firstIndexBelow, jumpPlan, type ReaderAnchor } from "../timelineWindow";
 
 const ROW_SELECTOR = "[data-scope='message-row'][data-part='row']";
@@ -17,13 +12,6 @@ export function metricsOf(viewport: HTMLElement): ScrollMetrics {
 export function findRow(list: HTMLElement | null, key: string): HTMLElement | null {
   if (list === null) return null;
   return list.querySelector<HTMLElement>(`${ROW_SELECTOR}[data-key="${CSS.escape(key)}"]`);
-}
-
-/** Whether any part of an element shows inside the viewport. */
-export function inView(element: HTMLElement, viewport: HTMLElement): boolean {
-  const box = element.getBoundingClientRect();
-  const frame = viewport.getBoundingClientRect();
-  return box.bottom > frame.top && box.top < frame.bottom;
 }
 
 const NAVIGATION_KEYS = new Set(["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End", " "]);
@@ -84,8 +72,7 @@ const JUMP_QUIET_FRAMES = 3;
  * Scrolls an element to the centre (design-system 6.46): smoothly for three
  * viewports or fewer, else an instant teleport to one viewport short and a
  * smooth last viewport on the next frame. Returns a cancel for its frames.
- * `scrollTo` performs the scroll (the windowing engine's own, while windowed,
- * so its size corrections never cut a smooth scroll short). Windowed, the rows
+ * Windowed, the rows
  * between were never measured and their real heights move the element as they
  * mount: once the scroll rests, the element is centred again where it ended
  * up off-centre (bounded at 90 frames).
@@ -142,44 +129,4 @@ export function scrollElementIntoView(
     if (frame !== null) cancelAnimationFrame(frame);
     frame = null;
   };
-}
-
-// ---------------------------------------------------------------------------
-// Scroll anchoring fallback: the first visible row before a data commit keeps
-// its offset after it, whatever the browser's own anchoring did. The row is
-// kept mounted through the commit by the timeline (its reader anchor).
-
-interface AnchorKeeperProps {
-  viewportRef: RefObject<HTMLDivElement | null>;
-  listRef: RefObject<HTMLOListElement | null>;
-  stick: RefObject<StickState>;
-  /** Changes with the data (and, windowed, the page bands); only commits that change it are corrected. */
-  dataVersion: unknown;
-  /** The viewport's scrollTop after a correction. */
-  onCorrected(scrollTop: number): void;
-  children: ReactNode;
-}
-
-export class AnchorKeeper extends Component<AnchorKeeperProps> {
-  getSnapshotBeforeUpdate(previous: AnchorKeeperProps): RowOffset | null {
-    if (previous.dataVersion === this.props.dataVersion || this.props.stick.current.pinned) return null;
-    const viewport = this.props.viewportRef.current;
-    const list = this.props.listRef.current;
-    if (viewport === null || list === null || viewport.clientHeight === 0) return null;
-    return firstVisibleRow(viewport, list);
-  }
-
-  componentDidUpdate(_previous: AnchorKeeperProps, _state: unknown, snapshot: RowOffset | null): void {
-    if (snapshot === null) return;
-    const viewport = this.props.viewportRef.current;
-    const row = findRow(this.props.listRef.current, snapshot.anchor.row);
-    if (viewport === null || row === null || !viewport.clientHeight || !viewport.scrollHeight) return;
-    const delta = row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - snapshot.offset;
-    if (Math.abs(delta) >= 0.5) viewport.scrollTop += delta;
-    this.props.onCorrected(viewport.scrollTop);
-  }
-
-  render(): ReactNode {
-    return this.props.children;
-  }
 }
