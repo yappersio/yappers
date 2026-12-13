@@ -219,7 +219,7 @@ fn verdict(
 ) -> Result<(), BotAddOutcome> {
     bot.app
         .scoped_rooms()
-        .verify_bot_add_request(room_id, request)
+        .verify_bot_add_request(room_id, request, request.unsigned.invite.as_str())
         .expect("the bot reads its copy")
 }
 

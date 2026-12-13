@@ -39,14 +39,17 @@ use crate::{HubApp, ScopedInviteLink, bot_command_files::read as read_command_fi
 /// checked after the join, on the bot's own synced copy
 /// (`ScopedRoomUseCases::verify_bot_add_request`).
 pub fn precheck_bot_add_request(request: &BotAddRequest) -> Result<(), BotAddOutcome> {
-    precheck_bot_add_request_explained(request).map_err(|(outcome, _)| outcome)
+    precheck_bot_add_request_explained(request, request.unsigned.invite.as_str())
+        .map(|_| ())
+        .map_err(|(outcome, _)| outcome)
 }
 
-/// [`precheck_bot_add_request`] with the reason for the operator's log: the
-/// app is only ever told the closed outcome.
+/// Check the signed request and the invite resolved by the bot's own account.
+/// Returns its operation id for the membership check, or a reason for the operator's log.
 pub fn precheck_bot_add_request_explained(
     request: &BotAddRequest,
-) -> Result<(), (BotAddOutcome, String)> {
+    resolved_invite: &str,
+) -> Result<hub_core::ids::RoomOperationId, (BotAddOutcome, String)> {
     use hub_core::room_scoped_control::{
         DecodedRoomScopedControlAction, decode_room_scoped_control_action,
     };
@@ -59,7 +62,14 @@ pub fn precheck_bot_add_request_explained(
             )
         },
     )?;
-    let link = ScopedInviteLink::parse(unsigned.invite.as_str())
+    // A code signs the reference. Check its resolved ticket against the same
+    // signed room, bot, requester and device as an embedded ticket.
+    if resolved_invite != unsigned.invite.as_str()
+        && !crate::ScopedJoinPreviewer::is_space_code(unsigned.invite.as_str())
+    {
+        return Err((BotAddOutcome::Invalid, "the invite changed".to_owned()));
+    }
+    let link = ScopedInviteLink::parse(resolved_invite)
         .map_err(|error| (BotAddOutcome::Invalid, format!("the invite link: {error}")))?;
     if link.room_id() != unsigned.room_id {
         return Err((
@@ -101,7 +111,7 @@ pub fn precheck_bot_add_request_explained(
         Ok(DecodedRoomScopedControlAction::TargetInviteCreated(invite))
             if invite.target_account_id == unsigned.bot =>
         {
-            Ok(())
+            Ok(operation.unsigned.operation_id)
         }
         _ => Err((
             BotAddOutcome::Invalid,

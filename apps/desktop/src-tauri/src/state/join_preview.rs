@@ -80,11 +80,21 @@ impl DesktopState {
         link_or_code: String,
         dial: ScopedPreviewDial,
     ) -> Result<ScopedJoinPreviewResponse, DesktopStateError> {
+        self.checked_join_preview(&link_or_code, dial)
+            .await
+            .map(scoped_join_preview_response)
+    }
+
+    pub(crate) async fn checked_join_preview(
+        &self,
+        link_or_code: &str,
+        dial: ScopedPreviewDial,
+    ) -> Result<ScopedJoinPreview, DesktopStateError> {
         let context = self
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await?;
         self.ensure_join_preview_current(context)?;
-        let preview = self.read_join_preview(context, &link_or_code, dial).await?;
+        let preview = self.read_join_preview(context, link_or_code, dial).await?;
         self.publish_join_preview(context, preview).await
     }
 
@@ -153,10 +163,10 @@ impl DesktopState {
         &self,
         context: NetworkOperationContext,
         preview: ScopedJoinPreview,
-    ) -> Result<ScopedJoinPreviewResponse, DesktopStateError> {
+    ) -> Result<ScopedJoinPreview, DesktopStateError> {
         let _operation = self.operations.write().await;
         self.ensure_join_preview_current(context)?;
-        Ok(scoped_join_preview_response(preview))
+        Ok(preview)
     }
 }
 

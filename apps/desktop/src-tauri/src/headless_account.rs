@@ -292,40 +292,67 @@ impl HeadlessAccount {
         self.state.subscribe_state_invalidations()
     }
 
-    /// Joins with a join link (`hubjoin`-style Space link) or an invite link; answers the
-    /// Space id. A link that asks for approval answers `server_join_pending`.
+    // Use the app's resolver, including its code cache, expiry and account checks.
+    // Redemption contacts the issuer, so no extra preview dial is needed.
+    async fn resolve_join(
+        &self,
+        input: &str,
+    ) -> Result<hub_app::ScopedJoinPreviewLink, AccountError> {
+        use hub_app::{ScopedJoinPreviewStatus as Status, ScopedPreviewDial};
+        let input = hub_app::ScopedJoinPreviewer::join_input(input);
+        let preview = self
+            .state
+            .checked_join_preview(&input, ScopedPreviewDial::Unasked)
+            .await?;
+        match preview.status {
+            Status::Expired => return Err(AccountError::new("code_expired")),
+            Status::Revoked | Status::NotForYou => {
+                return Err(AccountError::new("scoped_rejected"));
+            }
+            Status::Invalid => return Err(AccountError::new("scoped_invalid_input")),
+            Status::NeedsUpdate if preview.link.is_none() => {
+                return Err(AccountError::new("code_unsupported"));
+            }
+            // A valid link can still be redeemed if the peer cannot answer previews.
+            _ => {}
+        }
+        preview
+            .link
+            .ok_or_else(|| AccountError::new("code_unreachable"))
+    }
+
+    /// Join by Space code, invite or join link. Pending approvals carry the Space id.
     pub async fn join(
         &self,
         link: String,
         display_name: Option<String>,
     ) -> Result<String, AccountError> {
         use crate::state::ScopedRedeemJoinLinkResponse as Joined;
-        // A bot holds the Space lean: the newest week, never the whole history from before it
-        // joined (docs/bots.md, "Storage").
-        let room = hub_app::ScopedJoinLink::parse(link.trim())
-            .map(|link| link.room_id())
-            .or_else(|_| hub_app::ScopedInviteLink::parse(link.trim()).map(|link| link.room_id()));
-        if let Ok(room) = room {
-            self.state
-                .scoped_choose_join_history(
-                    crate::state::encode_id(room.as_bytes()),
-                    BOT_JOIN_HISTORY.to_owned(),
-                )
-                .await?;
-        }
-        match self
-            .state
-            .scoped_redeem_join_link(link.clone(), display_name, None)
-            .await
-        {
-            Ok(Joined::Joined { space_id }) => Ok(space_id),
-            Ok(Joined::RequestPending { space_id } | Joined::Queued { space_id }) => {
-                Err(AccountError::new(format!("server_join_pending:{space_id}")))
-            }
-            Err(_) => {
-                let joined = value(self.state.scoped_redeem_invite_link(link).await?)?;
-                Ok(joined["spaceId"].as_str().unwrap_or_default().to_owned())
-            }
+        use hub_app::ScopedJoinLinkKind;
+
+        let resolved = self.resolve_join(&link).await?;
+        self.state
+            .scoped_choose_join_history(
+                crate::state::encode_id(resolved.room_id.as_bytes()),
+                BOT_JOIN_HISTORY.to_owned(),
+            )
+            .await?;
+        match resolved.kind {
+            ScopedJoinLinkKind::Invite => Ok(self
+                .state
+                .scoped_redeem_invite_link(resolved.link_text)
+                .await?
+                .space_id),
+            ScopedJoinLinkKind::Join => match self
+                .state
+                .scoped_redeem_join_link(resolved.link_text, display_name, None)
+                .await?
+            {
+                Joined::Joined { space_id } => Ok(space_id),
+                Joined::RequestPending { space_id } | Joined::Queued { space_id } => {
+                    Err(AccountError::new(format!("server_join_pending:{space_id}")))
+                }
+            },
         }
     }
 
@@ -1189,6 +1216,7 @@ impl HeadlessAccount {
         &self,
         space: String,
         request: hub_core::bot_add::BotAddRequest,
+        invite: String,
     ) -> Result<Value, AccountError> {
         let room = parse_room(&space).ok_or_else(|| AccountError::new("invalid"))?;
         // A copy this device cannot read yet answers "not yet": the bot polls
@@ -1198,7 +1226,7 @@ impl HeadlessAccount {
                 .state
                 .app()
                 .scoped_rooms()
-                .verify_bot_add_request(room, &request)
+                .verify_bot_add_request(room, &request, &invite)
             {
                 Ok(Ok(())) => json!({ "verified": true }),
                 Ok(Err(refusal)) => json!({ "verified": false, "refusal": refusal.as_str() }),
@@ -1428,6 +1456,10 @@ impl BotAccount for HeadlessAccount {
                 AccountCall::SendDirect { account, text } => {
                     self.send_direct(account, text).await.map(|()| done)
                 }
+                AccountCall::ResolveJoin { input } => self
+                    .resolve_join(&input)
+                    .await
+                    .map(|link| Value::String(link.link_text)),
                 AccountCall::Join { link } => self
                     .join(link, None)
                     .await
@@ -1464,9 +1496,11 @@ impl BotAccount for HeadlessAccount {
                 AccountCall::BotAddRequesterKnown { request } => {
                     Ok(self.bot_add_requester_known(&request))
                 }
-                AccountCall::VerifyBotAddRequest { space, request } => {
-                    self.verify_bot_add_request(space, request)
-                }
+                AccountCall::VerifyBotAddRequest {
+                    space,
+                    request,
+                    invite,
+                } => self.verify_bot_add_request(space, request, invite),
                 AccountCall::StorageSnapshot => self.storage_snapshot().await,
                 AccountCall::StoragePrune {
                     older_than_ms,

@@ -211,6 +211,77 @@ impl Host {
 }
 
 #[tokio::test]
+async fn codes_resolve_before_the_operator_claims_or_the_add_checks_the_invite() {
+    use crate::control::BotController;
+    let fixture = Fixture::new();
+    for code in ["9PZ4R-T2MWB", "YAPPERS:HRGRGG6PDDQHTBVMOZM3YAGDRI"] {
+        let host = start_host(
+            &fixture,
+            AddAnswers {
+                resolved: Some(fixture.link.clone()),
+                ..answers()
+            },
+        );
+        host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+        let mut unsigned = fixture.unsigned(1, BotAddMode::Standard);
+        unsigned.invite = BoundedString::new(code.to_owned()).unwrap();
+        let request = fixture
+            .requester
+            .device
+            .signing_device()
+            .sign_bot_add_request(unsigned)
+            .unwrap();
+        assert_eq!(host.add(request).await, BotAddOutcome::Joined);
+        crate::bot::LocalController(Arc::clone(&host.bot))
+            .control(ControlCommand::JoinSpace {
+                invite: code.to_owned(),
+                mode: Some(SpaceMode::Standard),
+            })
+            .await
+            .unwrap();
+        let calls = lock(&host.account.calls);
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| matches!(call, AccountCall::Join { link } if link == &fixture.link))
+                .count(),
+            2
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| matches!(call, AccountCall::ResolveJoin { .. }))
+                .count(),
+            2
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_add_code_cannot_substitute_another_rooms_invite() {
+    let fixture = Fixture::new();
+    let other = Fixture::new();
+    let host = start_host(
+        &fixture,
+        AddAnswers {
+            resolved: Some(other.link),
+            ..answers()
+        },
+    );
+    host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+    let mut unsigned = fixture.unsigned(1, BotAddMode::Standard);
+    unsigned.invite = BoundedString::new("9PZ4R-T2MWB".to_owned()).unwrap();
+    let request = fixture
+        .requester
+        .device
+        .signing_device()
+        .sign_bot_add_request(unsigned)
+        .unwrap();
+    assert_eq!(host.add(request).await, BotAddOutcome::Invalid);
+    assert_eq!(host.joins(), 0);
+}
+
+#[tokio::test]
 async fn public_policy_takes_a_verified_admin_and_joins_standard() {
     let fixture = Fixture::new();
     let host = start_host(&fixture, answers());

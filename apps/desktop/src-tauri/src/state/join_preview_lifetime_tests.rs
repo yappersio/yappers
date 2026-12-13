@@ -69,7 +69,7 @@ async fn preview_publication_rechecks_generation_after_wait_and_allows_fresh_res
             .await
             .unwrap()
             .status,
-        "invalid"
+        ScopedJoinPreviewStatus::Invalid
     );
 }
 

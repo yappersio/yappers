@@ -5,8 +5,9 @@
 //! step fail closed:
 //!
 //! 1. Cheap checks on the request alone: it names this bot, it is fresh, its
-//!    device signature verifies under the key it names, its invite is a
-//!    targeted invite for this bot in the named room, made and signed by the
+//!    device signature verifies under the key it names. An embedded invite
+//!    is checked here, a code after the limits and before claiming the room.
+//!    Both must give a targeted invite for this bot in the named room, signed by the
 //!    request's own device (`hub_app::precheck_bot_add_request`), its id was not taken
 //!    before, and its add code is a live code of this bot. A forged,
 //!    mismatched or replayed request never causes a join.
@@ -461,13 +462,25 @@ impl AddService {
         if unsigned.issued_at_ms.abs_diff(now_ms()) > hub_core::limits::ALLOWED_CLOCK_SKEW_MS {
             return Err(BotAddOutcome::Expired);
         }
-        hub_app::precheck_bot_add_request_explained(request).map_err(|(outcome, why)| {
-            self.bot
-                .host()
-                .logs()
-                .append(&format!("[add] refused before any join: {why}"));
-            outcome
-        })?;
+        let check_invite = |link: &str| {
+            hub_app::precheck_bot_add_request_explained(request, link).map_err(|(outcome, why)| {
+                self.bot
+                    .host()
+                    .logs()
+                    .append(&format!("[add] refused before any join: {why}"));
+                outcome
+            })
+        };
+        let input = unsigned.invite.as_str();
+        let by_code = hub_app::ScopedJoinPreviewer::is_space_code(input);
+        if by_code {
+            // Authenticate before any lookup. The lookup itself also waits for
+            // replay, owner policy, rate and concurrency checks below.
+            hub_crypto::verify_bot_add_request_signature(unsigned.requester_public_key, request)
+                .map_err(|_| BotAddOutcome::Unverified)?;
+        } else {
+            check_invite(input)?;
+        }
         if !lock(&self.replay).take(unsigned.request_id, Instant::now()) {
             return Err(BotAddOutcome::Expired);
         }
@@ -525,6 +538,30 @@ impl AddService {
                 room: unsigned.room_id,
             }
         };
+        // Code lookup and redemption share the existing join budget.
+        let within = if owner {
+            self.owner_join_within
+        } else {
+            self.stranger_join_within
+        };
+        let deadline = Instant::now() + within;
+        let resolved;
+        let invite = if by_code {
+            resolved = tokio::time::timeout(
+                within,
+                self.account.call(AccountCall::ResolveJoin {
+                    input: input.to_owned(),
+                }),
+            )
+            .await
+            .map_err(|_| BotAddOutcome::JoinFailed)?
+            .map_err(|_| BotAddOutcome::JoinFailed)?;
+            let link = resolved.as_str().ok_or(BotAddOutcome::Invalid)?;
+            check_invite(link)?;
+            link
+        } else {
+            input
+        };
         let room = hex(unsigned.room_id.as_bytes());
         // A cut-off join of this room may still be landing: this add takes its
         // room over, so the old watch can never leave a room this add verified,
@@ -555,7 +592,7 @@ impl AddService {
             }
         });
         let decided = self
-            .join_and_verify(request, &room, owner, was_member, inherited, requester)
+            .join_and_verify(request, invite, &room, deadline, was_member, inherited)
             .await;
         match decided {
             Ok(outcome) => Ok(outcome),
@@ -579,24 +616,19 @@ impl AddService {
     async fn join_and_verify(
         &self,
         request: &BotAddRequest,
+        invite: &str,
         room: &str,
-        owner: bool,
+        deadline: Instant,
         was_member: bool,
         inherited: bool,
-        requester: String,
     ) -> Result<BotAddOutcome, (BotAddOutcome, bool)> {
         let unsigned = &request.unsigned;
         if !was_member {
-            let within = if owner {
-                self.owner_join_within
-            } else {
-                self.stranger_join_within
-            };
             let joined = tokio::time::timeout(
-                within,
+                deadline.saturating_duration_since(Instant::now()),
                 self.bot.execute(
                     ControlCommand::JoinSpace {
-                        invite: unsigned.invite.as_str().to_owned(),
+                        invite: invite.to_owned(),
                         mode: Some(SpaceMode::Standard),
                     },
                     &Origin::Local,
@@ -622,7 +654,7 @@ impl AddService {
                 }
             }
         }
-        if let Err(refusal) = self.verify(room, request).await {
+        if let Err(refusal) = self.verify(room, request, invite).await {
             // A membership this add made, or one inherited from a cut-off
             // join, is never kept for a requester the room refused.
             if !was_member || inherited {
@@ -641,7 +673,7 @@ impl AddService {
                         files: None,
                         limit: None,
                     },
-                    &Origin::Owner(requester),
+                    &Origin::Owner(hex(unsigned.requester.as_bytes())),
                 )
                 .await
             {
@@ -729,13 +761,19 @@ impl AddService {
 
     /// Reads the bot's own copy of the room until it proves the requester's
     /// right, or the deadline passes; the last refusal it read is the answer.
-    async fn verify(&self, room: &str, request: &BotAddRequest) -> Result<(), BotAddOutcome> {
+    async fn verify(
+        &self,
+        room: &str,
+        request: &BotAddRequest,
+        invite: &str,
+    ) -> Result<(), BotAddOutcome> {
         let deadline = Instant::now() + self.verify_within;
         loop {
             let answer = self
                 .account
                 .call(AccountCall::VerifyBotAddRequest {
                     space: room.to_owned(),
+                    invite: invite.to_owned(),
                     request: request.clone(),
                 })
                 .await

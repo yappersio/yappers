@@ -162,7 +162,7 @@ enum BotCommand {
         #[arg(long)]
         yes: bool,
     },
-    /// Join a Space with an invite or join link. A server bot mirrors it by default (it
+    /// Join a Space with a short code, YAPPERS: code, invite or join link. A server bot mirrors it by default (it
     /// becomes the Space's mirror on this host once the Space gives it the Mirror Space role);
     /// `--standard` keeps a member's storage from the join on, without files.
     #[command(group = clap::ArgGroup::new("mode").args(["mirror", "standard"]))]

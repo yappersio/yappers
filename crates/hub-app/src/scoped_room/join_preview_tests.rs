@@ -688,6 +688,81 @@ async fn a_preview_nobody_asked_for_dials_nothing() {
     assert!(dialed().is_empty());
 }
 
+/// Bots resolve through the preview without dialing the issuer before redemption.
+#[tokio::test(start_paused = true)]
+async fn bot_inputs_resolve_to_the_same_room_kind_and_signed_link() {
+    let now = test_now_ms();
+    let owner = TestAccount::create("bot-code-owner");
+    let bot = TestAccount::create("bot-code-joiner");
+    let rooms = owner.app.scoped_rooms();
+    let room = rooms
+        .create_space_with_policy(owner.device(), "Book club", RoomScopedJoinPolicy::OPEN, now)
+        .unwrap()
+        .room_id;
+    let (invite, _) = invite_link(&owner, room, bot.account_id(), now + 10);
+    let join = rooms
+        .create_join_link(
+            owner.device(),
+            room,
+            crate::scoped_room::ScopedJoinLinkOptions {
+                expires_in_ms: None,
+                max_uses: None,
+                requires_approval: false,
+            },
+            answering_hint(),
+            now + 20,
+        )
+        .unwrap()
+        .into_text()
+        .unwrap();
+    let registry = MemoryShortCodeRegistry::default();
+    let network = MemoryNetwork::new();
+    let dialer = network.dialer(endpoint_id_of(0x62));
+    let cache = ScopedJoinPreviewCache::default();
+    for (link, kind, expiry) in [
+        (
+            invite,
+            ScopedJoinLinkKind::Invite,
+            Some(now + ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS),
+        ),
+        (join, ScopedJoinLinkKind::Join, None),
+    ] {
+        let shared = owner
+            .app
+            .short_codes()
+            .create_space_code(&registry, &link, expiry, None, now + 30)
+            .await
+            .unwrap();
+        let short = shared.short.unwrap().code;
+        let permanent = shared.code.encode();
+        let body = permanent.strip_prefix("YAPPERS:").unwrap();
+        for input in [
+            link.clone(),
+            short.clone(),
+            permanent.clone(),
+            format!("https://yapp.contact/space#{short}"),
+            format!("https://yapp.contact/space#{body}"),
+            format!("https://yapp.contact/space#{link}"),
+            short.to_lowercase().replace('-', " "),
+        ] {
+            let normalized = ScopedJoinPreviewer::join_input(&input);
+            let preview = preview_dialing(
+                &bot,
+                &*dialer,
+                Some(&registry),
+                &cache,
+                &normalized,
+                ScopedPreviewDial::Unasked,
+            )
+            .await;
+            let resolved = preview.link.expect("a resolved Space link");
+            assert_eq!(resolved.kind, kind);
+            assert_eq!(resolved.room_id, room);
+            assert_eq!(resolved.link_text, link);
+        }
+    }
+}
+
 /// A Space code previews as the link it stands for.
 #[tokio::test(start_paused = true)]
 async fn a_space_code_previews_as_its_link() {

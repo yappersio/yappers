@@ -1154,6 +1154,14 @@ impl Bot {
                 // An add's own join runs as `Local` and keeps its watch handling.
                 // The room's lock is held across the join, so a watch's leave
                 // that was already under way lands before it, never after.
+                let mut invite = hub_app::ScopedJoinPreviewer::join_input(&invite);
+                if hub_app::ScopedJoinPreviewer::is_space_code(&invite) {
+                    let answer = call(AccountCall::ResolveJoin { input: invite }).await?;
+                    invite = answer
+                        .as_str()
+                        .ok_or_else(|| ControlError::invalid("invalid Space code"))?
+                        .to_owned();
+                }
                 let _claimed = match invited_space(&invite) {
                     Some(space) if matches!(origin, Origin::Owner(_) | Origin::Operator) => {
                         let scope = self.host.cut_offs().scope(&space);
@@ -1424,6 +1432,7 @@ pub(crate) mod fake {
         pub refusal: Option<&'static str>,
         /// The Space a join lands in (the link itself when unset).
         pub joined: Option<String>,
+        pub resolved: Option<String>,
         /// How long a join takes.
         pub join_delay: Option<std::time::Duration>,
         /// How long a leave takes; it is recorded once it is done.
@@ -1472,6 +1481,7 @@ pub(crate) mod fake {
         fn call(&self, call: AccountCall) -> BoxFuture<'_, Result<Value, AccountError>> {
             let add = lock(&self.add).clone();
             let answer = match &call {
+                AccountCall::ResolveJoin { .. } => Ok(json!(add.resolved)),
                 // The link names the Space it joins, unless a test says otherwise.
                 AccountCall::Join { link } => {
                     Ok(json!({ "space": add.joined.clone().unwrap_or_else(|| link.clone()) }))

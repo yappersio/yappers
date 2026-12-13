@@ -292,6 +292,51 @@ pub struct ScopedJoinPreviewer {
 }
 
 impl ScopedJoinPreviewer {
+    /// The app's paste forms (shortCode.ts). Leave signed link text intact.
+    pub fn join_input(text: &str) -> String {
+        let trimmed = text.trim();
+        let input = trimmed
+            .split_once('#')
+            .and_then(|(prefix, fragment)| {
+                let prefix = prefix.to_ascii_lowercase();
+                let path = prefix
+                    .strip_prefix("https://")
+                    .or_else(|| prefix.strip_prefix("http://"))
+                    .unwrap_or(&prefix);
+                matches!(
+                    path,
+                    "yapp.contact/" | "yapp.contact/space" | "yapp.contact/space/"
+                )
+                .then_some(fragment.trim())
+            })
+            .unwrap_or(trimmed);
+        if input.len() > hub_core::friend_code::PERMANENT_CODE_MAX_INPUT_CHARS
+            || input.starts_with(SCOPED_INVITE_LINK_PREFIX)
+            || input.starts_with(SCOPED_JOIN_LINK_PREFIX)
+        {
+            return input.to_owned();
+        }
+        let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+        let upper = compact.to_ascii_uppercase();
+        if upper.starts_with(hub_core::friend_code::PERMANENT_CODE_PREFIX) {
+            return upper;
+        }
+        if upper.len() == hub_core::friend_code::PERMANENT_CODE_BODY_CHARS && upper.is_ascii() {
+            return format!("{}{upper}", hub_core::friend_code::PERMANENT_CODE_PREFIX);
+        }
+        compact.replace(
+            [
+                '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}',
+            ],
+            "-",
+        )
+    }
+
+    /// Whether the host must resolve a code before it can lock the named room.
+    pub fn is_space_code(text: &str) -> bool {
+        is_space_code(&Self::join_input(text))
+    }
+
     pub(crate) fn new(
         app: Arc<HubApp>,
         dialer: Arc<dyn ScopedDialer>,

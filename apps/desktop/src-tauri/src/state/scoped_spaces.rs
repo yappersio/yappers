@@ -550,7 +550,7 @@ pub struct ScopedCancelInviteResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedRedeemInviteLinkResponse {
-    pub(super) space_id: String,
+    pub(crate) space_id: String,
 }
 
 /// The accounts whose reaction with one emoji to one message counts, in the

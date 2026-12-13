@@ -231,6 +231,10 @@ pub enum AccountCall {
         account: String,
         text: String,
     },
+    /// Resolves a Space code to the signed link before the host claims its room.
+    ResolveJoin {
+        input: String,
+    },
     /// Answers `{"space": ...}`.
     Join {
         link: String,
@@ -287,6 +291,7 @@ pub enum AccountCall {
     /// current devices in `space`.
     VerifyBotAddRequest {
         space: String,
+        invite: String,
         request: hub_core::bot_add::BotAddRequest,
     },
     /// The account's local storage as the app's Storage screen reads it:

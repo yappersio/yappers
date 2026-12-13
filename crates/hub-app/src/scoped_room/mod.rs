@@ -5809,24 +5809,22 @@ impl ScopedRoomUseCases {
         &self,
         room_id: RoomId,
         request: &hub_core::bot_add::BotAddRequest,
+        resolved_invite: &str,
     ) -> Result<Result<(), hub_core::bot_add::BotAddOutcome>, ScopedRoomError> {
         use hub_core::bot_add::BotAddOutcome;
         let unsigned = &request.unsigned;
         if unsigned.room_id != room_id {
             return Ok(Err(BotAddOutcome::Invalid));
         }
-        if let Err(refusal) = crate::precheck_bot_add_request(request) {
-            return Ok(Err(refusal));
-        }
+        let invite_operation_id =
+            match crate::precheck_bot_add_request_explained(request, resolved_invite) {
+                Ok(id) => id,
+                Err((refusal, _)) => return Ok(Err(refusal)),
+            };
         let local = self.local_account_id()?;
         if unsigned.bot != local {
             return Ok(Err(BotAddOutcome::Invalid));
         }
-        let Ok(link) = crate::scoped_invite_link::ScopedInviteLink::parse(unsigned.invite.as_str())
-        else {
-            return Ok(Err(BotAddOutcome::Invalid));
-        };
-        let invite_operation_id = link.invite_operation().unsigned.operation_id;
         let state = governance::committed_state(&self.app, room_id)?;
         let Some(invite) = state.invite(invite_operation_id) else {
             return Ok(Err(BotAddOutcome::NotAllowed));
