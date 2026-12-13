@@ -70,6 +70,11 @@ pub trait VoiceLinkTransport: ScopedLink {
     /// T13: the connection's path and its QUIC statistics, read now.
     fn stats(&self) -> VoiceLinkStats;
 
+    /// A local diagnostic, never the peer's arbitrary reason text.
+    fn close_cause(&self) -> Option<VoiceLinkFailure> {
+        None
+    }
+
     /// BE-01: the link's handshake succeeded. Only from now on may the peer
     /// open [`STREAM_MAX_UNI_STREAMS`] frame streams on the connection, and
     /// only now is its path followed: an unauthenticated peer gets neither.
@@ -86,6 +91,48 @@ pub struct VoiceLinkStats {
     pub congestion_window_bytes: Option<u64>,
     pub lost_packets: u64,
     pub sent_bytes: u64,
+}
+
+/// The first failure observed before local teardown can mask its cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceLinkFailure {
+    PeerDone,
+    PeerClose(u64),
+    PeerListenerClosed,
+    PeerTransportClose,
+    TransportTimeout,
+    TransportReset,
+    TransportIo,
+    LocalClose,
+    HeartbeatTimeout,
+    ControlWriteTimeout,
+    Refused(VoiceLinkCloseReason),
+    Protocol,
+}
+
+impl VoiceLinkFailure {
+    /// Only a fresh authenticated link may resume an interrupted watch.
+    pub fn interrupted(self) -> bool {
+        matches!(
+            self,
+            Self::PeerListenerClosed
+                | Self::PeerTransportClose
+                | Self::TransportTimeout
+                | Self::TransportReset
+                | Self::TransportIo
+                | Self::HeartbeatTimeout
+                | Self::ControlWriteTimeout
+                | Self::PeerClose(0)
+        )
+    }
+
+    pub(super) fn peer(code: u64) -> Self {
+        if code == u64::from(VoiceLinkCloseReason::DONE.code()) {
+            Self::PeerDone
+        } else {
+            Self::PeerClose(code)
+        }
+    }
 }
 
 /// Most datagrams of a frame's own size that may still wait on the
@@ -413,6 +460,25 @@ impl VoiceLinkTransport for IrohVoiceLink {
                 .map_err(ScopedLinkError::Connection)?;
             let recv: ScopedRecvStream = Box::pin(recv);
             Ok(recv)
+        })
+    }
+
+    fn close_cause(&self) -> Option<VoiceLinkFailure> {
+        use iroh::endpoint::ConnectionError;
+        Some(match self.link.connection.close_reason()? {
+            ConnectionError::ApplicationClosed(close)
+                if close.reason.as_ref() == b"voice links closed" =>
+            {
+                VoiceLinkFailure::PeerListenerClosed
+            }
+            ConnectionError::ApplicationClosed(close) => {
+                VoiceLinkFailure::peer(close.error_code.into_inner())
+            }
+            ConnectionError::ConnectionClosed(_) => VoiceLinkFailure::PeerTransportClose,
+            ConnectionError::TimedOut => VoiceLinkFailure::TransportTimeout,
+            ConnectionError::Reset => VoiceLinkFailure::TransportReset,
+            ConnectionError::LocallyClosed => VoiceLinkFailure::LocalClose,
+            _ => VoiceLinkFailure::TransportIo,
         })
     }
 

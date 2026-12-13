@@ -1207,12 +1207,31 @@ async fn link_stats_read_the_path_rtt_and_video_sent() {
     let before = alice.stats();
     assert_eq!(before.path, HubTransportPath::Direct);
     assert_eq!(before.rtt, Some(Duration::from_millis(40)));
+    assert_eq!(alice.last_rtt(), before.rtt);
     assert_eq!(before.sent_bytes, 0);
 
     cross(&alice, &bob, &video_frame(0, 10_000)).await.unwrap();
     assert!(alice.stats().sent_bytes >= 10_000);
     fixture.set_path(HubTransportPath::Relay);
     assert_eq!(bob.stats().path, HubTransportPath::Relay);
+    fixture.network.set_rtt(
+        fixture.alice_endpoint,
+        fixture.bob_endpoint,
+        Duration::from_millis(294),
+    );
+    let _ = alice.stats();
+    alice.note_failure(&super::VoiceLinkError::HeartbeatTimeout);
+    alice.note_failure(&super::VoiceLinkError::ClosedByPeer {
+        reason: VoiceLinkCloseReason::DONE,
+        retry_after_ms: None,
+    });
+    assert_eq!(alice.last_rtt(), Some(Duration::from_millis(294)));
+    assert_eq!(
+        alice.failure(),
+        Some(super::VoiceLinkFailure::HeartbeatTimeout)
+    );
+    assert!(!super::VoiceLinkFailure::PeerDone.interrupted());
+    assert!(super::VoiceLinkFailure::TransportReset.interrupted());
 }
 
 #[tokio::test(start_paused = true)]

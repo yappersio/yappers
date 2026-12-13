@@ -6,7 +6,7 @@ use std::{
     fmt,
     future::Future,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -48,8 +48,8 @@ use tokio::{
 use super::{
     InboundVoiceLink, VoiceLinkCapacity, VoiceLinkPermit,
     transport::{
-        VoiceLinkDatagramError, VoiceLinkDialer, VoiceLinkStats, VoiceLinkTransport,
-        voice_queue_is_stale,
+        VoiceLinkDatagramError, VoiceLinkDialer, VoiceLinkFailure, VoiceLinkStats,
+        VoiceLinkTransport, voice_queue_is_stale,
     },
     video::{
         CAMERA_STREAM_PRIORITY, SOUND_STREAM_PRIORITY, VIDEO_STREAM_PRIORITY, VideoSendStream,
@@ -640,6 +640,8 @@ pub struct VoiceLink {
     send: TokioMutex<ScopedSendStream>,
     control: TokioMutex<ControlReader>,
     next_heartbeat: AtomicU64,
+    last_rtt_us: AtomicU64,
+    failure: OnceLock<VoiceLinkFailure>,
     /// Note 33, S7r2: the unidirectional streams, routed by type.
     pub(super) uni: super::app_stream::UniStreams,
     _permit: VoiceLinkPermit,
@@ -656,6 +658,10 @@ impl fmt::Debug for VoiceLink {
     }
 }
 
+fn rtt_us(rtt: Duration) -> u64 {
+    u64::try_from(rtt.as_micros()).unwrap_or(u64::MAX).max(1)
+}
+
 impl VoiceLink {
     fn new(
         transport: Arc<dyn VoiceLinkTransport>,
@@ -666,6 +672,7 @@ impl VoiceLink {
         permit: VoiceLinkPermit,
     ) -> Self {
         transport.opened();
+        let rtt = transport.stats().rtt;
         Self {
             transport,
             role,
@@ -679,6 +686,8 @@ impl VoiceLink {
                 last_report: 0,
             }),
             next_heartbeat: AtomicU64::new(1),
+            last_rtt_us: AtomicU64::new(rtt.map_or(0, rtt_us)),
+            failure: OnceLock::new(),
             uni: super::app_stream::UniStreams::default(),
             _permit: permit,
         }
@@ -726,7 +735,45 @@ impl VoiceLink {
     /// T13: the connection's path and QUIC statistics, read now.
     #[must_use]
     pub fn stats(&self) -> VoiceLinkStats {
-        self.transport.stats()
+        let stats = self.transport.stats();
+        if let Some(rtt) = stats.rtt {
+            self.last_rtt_us.store(rtt_us(rtt), Ordering::Relaxed);
+        }
+        stats
+    }
+
+    /// A failed connection may have no selected path left at teardown.
+    pub fn last_rtt(&self) -> Option<Duration> {
+        let us = self.last_rtt_us.load(Ordering::Relaxed);
+        (us != 0).then(|| Duration::from_micros(us))
+    }
+
+    /// Called on the link I/O tasks, before reporting a failure to the mixer.
+    pub fn note_failure(&self, error: &VoiceLinkError) {
+        self.failure.get_or_init(|| match error {
+            VoiceLinkError::ClosedByPeer { reason, .. } => {
+                VoiceLinkFailure::peer(u64::from(reason.code()))
+            }
+            VoiceLinkError::Refused { reason, .. } => VoiceLinkFailure::Refused(*reason),
+            VoiceLinkError::HeartbeatTimeout
+            | VoiceLinkError::Frame(GenericFrameIoError::ReadTimeout) => {
+                VoiceLinkFailure::HeartbeatTimeout
+            }
+            VoiceLinkError::Frame(GenericFrameIoError::WriteTimeout) => {
+                VoiceLinkFailure::ControlWriteTimeout
+            }
+            VoiceLinkError::Link(_)
+            | VoiceLinkError::Frame(GenericFrameIoError::Io(_))
+            | VoiceLinkError::Datagram(VoiceLinkDatagramError::Closed) => self
+                .transport
+                .close_cause()
+                .unwrap_or(VoiceLinkFailure::TransportIo),
+            _ => VoiceLinkFailure::Protocol,
+        });
+    }
+
+    pub fn failure(&self) -> Option<VoiceLinkFailure> {
+        self.failure.get().copied()
     }
 
     /// T13: opens the stream one video frame goes out on
@@ -859,6 +906,7 @@ impl VoiceLink {
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
+            let _ = self.stats();
             if let Err(error) = self.send_heartbeat().await {
                 return error;
             }
@@ -968,6 +1016,7 @@ impl VoiceLink {
 
     /// Ends the link on a failed control read and returns what to report.
     async fn fail(&self, error: VoiceLinkError) -> VoiceLinkError {
+        self.note_failure(&error);
         match error {
             VoiceLinkError::Frame(GenericFrameIoError::ReadTimeout) => {
                 self.close(VoiceLinkCloseReason::TIMEOUT).await;

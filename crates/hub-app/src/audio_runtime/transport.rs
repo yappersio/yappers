@@ -92,6 +92,8 @@ pub struct LiveAudioSessionReport {
     pub final_fec: bool,
     pub send_pressure_drops: u64,
     pub final_rtt_ms: u16,
+    /// First observed Space link failure, captured before teardown.
+    pub link_failure: Option<hub_net::voice_link::VoiceLinkFailure>,
 }
 
 /// Runs a two-party DIRECT call: a voice session holding this one link,
@@ -504,6 +506,7 @@ impl DirectLink {
             final_fec: false,
             send_pressure_drops: self.send_pressure_total,
             final_rtt_ms: selected_rtt_ms(self.session.connection().selected_rtt()),
+            link_failure: None,
         };
         self.close();
         report
@@ -597,10 +600,14 @@ fn engine_report(
     }
 }
 
-fn selected_rtt_ms(rtt: Option<Duration>) -> u16 {
-    rtt.map(|duration| u16::try_from(duration.as_millis()).unwrap_or(u16::MAX))
-        .unwrap_or(0)
-        .min(hub_audio::RECEIVER_REPORT_MAX_RTT_MS)
+pub(super) fn selected_rtt_ms(rtt: Option<Duration>) -> u16 {
+    rtt.map(|duration| {
+        u16::try_from(duration.as_millis())
+            .unwrap_or(u16::MAX)
+            .max(1)
+    })
+    .unwrap_or(0)
+    .min(hub_audio::RECEIVER_REPORT_MAX_RTT_MS)
 }
 
 pub(super) fn duration_ms(duration: Duration) -> u64 {

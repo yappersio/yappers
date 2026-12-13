@@ -29,8 +29,8 @@ use std::{
 };
 
 use hub_audio::{
-    MediaBinding, MediaDatagram, ReceiverReport, VoiceBitrate, VoiceLinkId,
-    VoiceMediaError, VoiceProcessingConfig,
+    MediaBinding, MediaDatagram, ReceiverReport, VoiceBitrate, VoiceLinkId, VoiceMediaError,
+    VoiceProcessingConfig,
 };
 #[cfg(test)]
 use hub_core::ids::AccountId;
@@ -1277,9 +1277,10 @@ impl SessionCore {
         let clock_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let outcome = match kind {
             LinkEventKind::Media(envelope) => match entry.open_media(&envelope, now_ms) {
-                Ok(Some(SpaceIncoming::Frame(frame))) => {
-                    self.engine.ingest(link, frame, arrival_us).map_err(Into::into)
-                }
+                Ok(Some(SpaceIncoming::Frame(frame))) => self
+                    .engine
+                    .ingest(link, frame, arrival_us)
+                    .map_err(Into::into),
                 Ok(Some(SpaceIncoming::Bundle(bundle))) => match entry.peer_join_id() {
                     Some(peer_join) => ingest_bundle(
                         &mut self.forwarding,
@@ -1506,6 +1507,7 @@ fn log_link_report(
         path = ?report.path,
         duration_ms = report.duration_ms,
         final_rtt_ms = report.final_rtt_ms,
+        link_failure = ?report.link_failure,
         sent_frames = report.sent_frames,
         send_pressure_drops = report.send_pressure_drops,
         playout_frames = report.playout_frames,

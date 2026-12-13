@@ -53,7 +53,7 @@ use super::{
     AudioMediaCipher, AudioMediaCipherError, LiveAudioSessionEnd, LiveAudioSessionReport,
     LiveAudioTransportError, MediaPeer, MediaScope, runtime_time_ms,
     screen_share::StreamInbox,
-    transport::{LinkEvent, LinkEventKind, LinkTasks, duration_ms},
+    transport::{LinkEvent, LinkEventKind, LinkTasks, duration_ms, selected_rtt_ms},
     voice_engine::LinkReceiveMetrics,
 };
 
@@ -444,7 +444,8 @@ impl SpaceLink {
             min_bitrate_bps: 0,
             final_fec: false,
             send_pressure_drops: self.send_pressure_total,
-            final_rtt_ms: 0,
+            final_rtt_ms: selected_rtt_ms(self.link.last_rtt()),
+            link_failure: self.link.failure(),
         };
         self.close();
         report
@@ -471,10 +472,9 @@ fn transport_epoch(session_id: AudioSessionId) -> u32 {
 }
 
 /// The peer's report on our frames as sender feedback. The report's own
-/// order and bounds were checked when the link read it; round-trip time is
-/// not observed on a voice link, and the voice session adds the send pressure
-/// of the frames this link skipped.
-fn feedback(report: VoiceLinkReceiverReport, transport_epoch: u32) -> ReceiverReport {
+/// order and bounds were checked when the link read it. RTT is measured
+/// locally and the session adds this link's send pressure.
+fn feedback(report: VoiceLinkReceiverReport, transport_epoch: u32, rtt_ms: u16) -> ReceiverReport {
     ReceiverReport {
         transport_epoch,
         highest_sequence: report.highest_sequence,
@@ -486,7 +486,7 @@ fn feedback(report: VoiceLinkReceiverReport, transport_epoch: u32) -> ReceiverRe
             .min(hub_audio::RECEIVER_REPORT_MAX_JITTER_MS),
         queue_frames: u8::try_from(report.queue_depth_frames).unwrap_or(u8::MAX),
         send_pressure_drops: 0,
-        rtt_ms: 0,
+        rtt_ms,
         interval_ms: report.interval_ms,
     }
 }
@@ -515,7 +515,7 @@ fn spawn_space_link_tasks(
                     SpaceControl::Soundboard(play) => link.send_soundboard(play).await,
                 };
                 if let Err(error) = sent {
-                    report_failure(&events, id, error).await;
+                    report_failure(&events, id, &link, error).await;
                     return;
                 }
             }
@@ -550,7 +550,10 @@ fn spawn_space_link_tasks(
                                 .await;
                             return;
                         }
-                        LinkEventKind::Feedback(feedback(report, transport_epoch))
+                        // Sample on the control task, not in playout. The
+                        // sample survives a subsequent loss of all paths.
+                        let rtt_ms = selected_rtt_ms(link.stats().rtt);
+                        LinkEventKind::Feedback(feedback(report, transport_epoch, rtt_ms))
                     }
                     Ok(VoiceLinkControl::Heartbeat) => continue,
                     Ok(VoiceLinkControl::Stream(control)) => {
@@ -603,7 +606,7 @@ fn spawn_space_link_tasks(
                         LinkEventKind::Soundboard(play)
                     }
                     Err(error) => {
-                        report_failure(&events, id, error).await;
+                        report_failure(&events, id, &link, error).await;
                         return;
                     }
                 };
@@ -620,7 +623,7 @@ fn spawn_space_link_tasks(
                 let kind = match link.recv_media().await {
                     Ok(envelope) => LinkEventKind::Media(envelope),
                     Err(error) => {
-                        report_failure(&events, id, error).await;
+                        report_failure(&events, id, &link, error).await;
                         return;
                     }
                 };
@@ -634,7 +637,7 @@ fn spawn_space_link_tasks(
         let (link, events) = (Arc::clone(&link), events.clone());
         tokio::spawn(async move {
             let error = link.run_heartbeats().await;
-            report_failure(&events, id, error).await;
+            report_failure(&events, id, &link, error).await;
         })
     };
     let path = {
@@ -653,7 +656,13 @@ fn spawn_space_link_tasks(
     )
 }
 
-async fn report_failure(events: &mpsc::Sender<LinkEvent>, id: VoiceLinkId, error: VoiceLinkError) {
+async fn report_failure(
+    events: &mpsc::Sender<LinkEvent>,
+    id: VoiceLinkId,
+    link: &VoiceLink,
+    error: VoiceLinkError,
+) {
+    link.note_failure(&error);
     let kind = LinkEventKind::Failed(error.into());
     let _ = events.send(LinkEvent { link: id, kind }).await;
 }

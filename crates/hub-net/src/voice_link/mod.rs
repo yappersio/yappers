@@ -91,8 +91,8 @@ pub use memory::{
 };
 pub use transport::{
     IrohVoiceLinkAcceptHandler, IrohVoiceLinkDialer, MAX_QUEUED_VOICE_DATAGRAMS,
-    VOICE_DATAGRAM_BUFFER_BYTES, VoiceLinkDatagramError, VoiceLinkDialer, VoiceLinkStats,
-    VoiceLinkTransport, voice_queue_is_stale,
+    VOICE_DATAGRAM_BUFFER_BYTES, VoiceLinkDatagramError, VoiceLinkDialer, VoiceLinkFailure,
+    VoiceLinkStats, VoiceLinkTransport, voice_queue_is_stale,
 };
 pub use video::{
     CAMERA_STREAM_PRIORITY, CONTROL_STREAM_PRIORITY, KEYFRAME_PRIORITY_RAISE,
