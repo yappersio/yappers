@@ -259,8 +259,39 @@ extensions! {
         /// The preview of a link in the text, built by the sender (`crate::link_preview`). A
         /// text DM's preview carries no thumbnail. Even: an older build shows the text alone.
         34 => link_preview: crate::link_preview::LinkPreview,
+        /// The author's AI agent wrote this DM for them through one of their bots
+        /// ([`AiSentMark`]). Signed with the DM, so a reader can show who wrote it; it never
+        /// travels beside a link preview. Even: an older build shows the text alone.
+        38 => ai_sent: AiSentMark,
     }
 }
+
+/// The field number of [`DirectMessageExt::ai_sent`].
+pub const DIRECT_MESSAGE_AI_SENT_FIELD: u16 = 38;
+
+/// The most bytes of the bot's display name an [`AiSentMark`] carries.
+pub const AI_SENT_BOT_NAME_BYTES: usize = 64;
+
+/// A bot's display name as an [`AiSentMark`] carries it.
+pub type AiSentBotName = BoundedString<AI_SENT_BOT_NAME_BYTES>;
+
+/// "Sent by `bot_name` for the author": the author let an AI agent that operates their bot
+/// `bot` reply in this conversation (docs/bots-ai-agent.md, "Reply for me"). The author's own
+/// device signs the DM, mark included, so a recipient sees the author vouching that an agent
+/// wrote it; the name is what the author's app called the bot when it sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiSentMark {
+    pub bot: AccountId,
+    pub bot_name: AiSentBotName,
+}
+
+const _: () = assert!(
+    // The entry's field number (1) and value length (2) beside a mark with the longest name
+    // (32 + 1 + 64), a forwarded label (2) and a poll marker (3) fit the region with its
+    // 2-byte prefix; a marked DM carries no link preview.
+    2 + 3 + 32 + 1 + AI_SENT_BOT_NAME_BYTES + 2 + 3 <= FRAME_EXTENSION_BYTES,
+    "an AI-sent mark fits a DM's extension region"
+);
 
 impl DirectMessageExt {
     pub fn validate_shape(&self) -> Result<(), PollMarkerError> {

@@ -143,6 +143,9 @@ pub struct ConversationMessage {
     /// passes the reader check against `attachments`; each names a video and its poster file by
     /// index, and a reader shows the poster on the video and not as a file.
     pub video_posters: Vec<hub_core::video_poster::VideoPoster>,
+    /// Its author's AI agent wrote it for them through one of their bots (the DM's even field
+    /// 38, signed with it): a reader shows "sent by <bot> for <author>".
+    pub ai_sent: Option<hub_core::direct_message::AiSentMark>,
 }
 
 /// One message of the shared pinned list (#142), with when it was pinned and
@@ -308,6 +311,8 @@ pub(crate) struct OpenedDirectMessage {
     pub(crate) sticker: Option<StickerMarker>,
     /// The DM carries the forwarded label.
     pub(crate) forwarded: bool,
+    /// The DM's AI-sent mark (a text DM only).
+    pub(crate) ai_sent: Option<hub_core::direct_message::AiSentMark>,
     /// The link preview its sender embedded, unchecked: a reader takes it only through
     /// [`crate::readable_link_preview`] against the text as last edited.
     pub(crate) link_preview: Option<hub_core::link_preview::LinkPreview>,
@@ -444,6 +449,29 @@ impl DirectMessageDraft {
         Ok(Self {
             content_type: self.content_type,
             payload,
+        })
+    }
+
+    /// This text DM marked as written by the author's AI agent through `mark`'s bot: the DM's
+    /// even extension field 38, signed with it (an older build shows the text alone). A
+    /// marked DM carries no link preview; only a plain text DM is marked, anything else is
+    /// [`MessageHistoryError::NotForwardable`]. The delivery id stays.
+    pub fn into_ai_sent(
+        self,
+        mark: hub_core::direct_message::AiSentMark,
+    ) -> Result<Self, MessageHistoryError> {
+        if self.content_type.as_str() != DIRECT_MESSAGE_CONTENT_TYPE {
+            return Err(MessageHistoryError::NotForwardable);
+        }
+        let mut body = decode_canonical_body::<DirectMessage>(&self.payload)?;
+        if body.ext.poll.is_some() {
+            return Err(MessageHistoryError::NotForwardable);
+        }
+        body.ext.link_preview = None;
+        body.ext.ai_sent = Some(mark);
+        Ok(Self {
+            content_type: self.content_type,
+            payload: encode_canonical_body(&body)?,
         })
     }
 }
@@ -1868,6 +1896,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 gif_invalid: false,
                 sticker: None,
                 forwarded: false,
+                ai_sent: None,
                 link_preview: None,
                 video_posters: None,
             });
@@ -1939,6 +1968,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 forwarded: body.forwarded,
                 link_preview,
                 video_posters,
+                ai_sent: body.ai_sent,
             });
         }
         Ok(ConversationHistoryPage {
@@ -2104,6 +2134,7 @@ pub(crate) fn open_archived(
             OpenedDirectMessage {
                 poll: body.ext.poll.is_some(),
                 forwarded: body.ext.forwarded.is_some(),
+                ai_sent: body.ext.ai_sent,
                 // A text DM carries no file, so no thumbnail.
                 link_preview: body
                     .ext
@@ -2127,6 +2158,7 @@ pub(crate) fn open_archived(
             OpenedDirectMessage {
                 poll: false,
                 forwarded: body.ext.forwarded.is_some(),
+                ai_sent: None,
                 link_preview: body.ext.link_preview,
                 video_posters: body.ext.video_posters,
                 text: body.text.into_inner(),
@@ -2147,6 +2179,7 @@ pub(crate) fn open_archived(
                 gif_invalid: !valid,
                 sticker: None,
                 forwarded: false,
+                ai_sent: None,
                 link_preview: None,
                 video_posters: None,
             }

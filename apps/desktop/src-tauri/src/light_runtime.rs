@@ -1146,6 +1146,7 @@ mod tests {
             forwarded: false,
             link_preview: None,
             video_posters: Vec::new(),
+            ai_sent: None,
         }
     }
 
