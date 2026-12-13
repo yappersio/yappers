@@ -345,8 +345,6 @@ export const deviceMessages: MessageCatalog["devices"] = {
   hudAbstract: "Konumlar soyut · IP yok",
   legendDirect: "Doğrudan",
   legendRelay: "Relay üzerinden",
-  logPing: "ping",
-  logEcho: "yanıt",
   logTyping: "yazıyor",
   error: (code: string): string => commandErrorMessage("tr", code, "devices.error"),
 };

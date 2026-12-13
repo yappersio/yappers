@@ -98,9 +98,7 @@ function peerByAccount(snapshot: ConnectedPeersSnapshot | null, accountId: strin
   return snapshot?.peers.find((peer) => peer.accountId === accountId || peer.purposeAccountId === accountId) ?? null;
 }
 
-/** Pings out and back to each connected peer on every refresh (timed by its round trip), the
- *  friends' typing events, real DM/Space scopes, read receipts and the mailbox check, as packets
- *  on the map and at most seven lines in the log. */
+/** Show the three most recent observed events and their current routes. */
 function useActivity(snapshot: ConnectedPeersSnapshot | null, names: ReadonlyMap<string, string> | null,
   controller: { current: OrbitController | null }) {
   const { messages } = useI18n();
@@ -115,17 +113,6 @@ function useActivity(snapshot: ConnectedPeersSnapshot | null, names: ReadonlyMap
     const route = connectedPeerPath(peer, text) + (peer.rttMs === null ? "" : ` · ${text.orbitRtt(peer.rttMs)}`);
     setLines((current) => [...current.slice(-2), { id: next.current++, at: Date.now(), direction, name, what, path: route }]);
   }, [controller, text]);
-  useEffect(() => {
-    if (snapshot === null) return;
-    const timers: ReturnType<typeof setTimeout>[] = [];
-    snapshot.peers.forEach((peer, index) => {
-      timers.push(setTimeout(() => {
-        add(peer, "out", text.logPing);
-        timers.push(setTimeout(() => add(peer, "in", text.logEcho), 900 + Math.min(1500, peer.rttMs ?? 120)));
-      }, index * 300));
-    });
-    return () => { for (const timer of timers) clearTimeout(timer); };
-  }, [snapshot, add, text.logPing, text.logEcho]);
   useEffect(() => {
     let unlisten: (() => void) | null = null, stopped = false;
     void listenForDmTyping((event) => {

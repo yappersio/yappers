@@ -387,8 +387,6 @@ export const deviceMessages = {
   hudAbstract: "Orte abstrakt · keine IP",
   legendDirect: "Direkt",
   legendRelay: "Über ein Relay",
-  logPing: "Ping",
-  logEcho: "Antwort",
   logTyping: "tippt",
   error: (code: string): string => commandErrorMessage("de", code, "devices.error"),
 } as const;
