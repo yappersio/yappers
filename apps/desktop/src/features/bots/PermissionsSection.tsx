@@ -11,9 +11,9 @@ import { HubRadioGroup } from "../../shared/ui/primitive/HubRadioGroup";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { ScopeEditor } from "./ScopeEditor";
-import { targetKey, withScope, type ScopePerson } from "./scopeModel";
+import { directoryFor, targetKey, withScope, type ScopePerson } from "./scopeModel";
+import { useBotDirectory } from "./useBotDirectory";
 import { useChipLabel } from "./useChipLabel";
-import { useScopeSpaces } from "./useScopeSpaces";
 
 /** "What this bot may do": one row per permission with its scope, and the settings beside them. */
 export function PermissionsSection({ name, status, friends, busy, run, save, onStatus }: {
@@ -27,9 +27,11 @@ export function PermissionsSection({ name, status, friends, busy, run, save, onS
 }) {
   const text = useI18n().messages.bots.ai;
   const { settings } = status;
-  const spaces = useScopeSpaces();
-  const directory = useMemo(() => ({ spaces, people: friends }), [spaces, friends]);
-  const label = useChipLabel(directory);
+  // Bot permissions name the bot's own Spaces and friends; the person's own DMs name theirs.
+  const bot = useBotDirectory(name);
+  const owner = useMemo(() => directoryFor("owner_read", bot, friends), [bot, friends]);
+  const botLabel = useChipLabel(bot);
+  const ownerLabel = useChipLabel(owner);
   const [editing, setEditing] = useState<McpGrantKey | null>(null);
   const history = settings.history_days === null ? "none" : String(settings.history_days);
 
@@ -83,7 +85,8 @@ export function PermissionsSection({ name, status, friends, busy, run, save, onS
     }
   }
 
-  function chips(scope: McpScope): ReactNode {
+  function chips(grant: McpGrantKey, scope: McpScope): ReactNode {
+    const label = grant === "owner_read" || grant === "owner_reply" ? ownerLabel : botLabel;
     if (scope.include.length === 0) return <p data-type="caption">{text.off}</p>;
     return (
       <ul className="my-bots-chips">
@@ -106,7 +109,7 @@ export function PermissionsSection({ name, status, friends, busy, run, save, onS
         <div key={grant} className="my-bots-room">
           <strong data-type="row-title">{text.grants[grant].label}</strong>
           <p data-type="caption">{text.grants[grant].hint}</p>
-          {chips(settings.grants[grant])}
+          {chips(grant, settings.grants[grant])}
           <div className="my-bots-actions">
             <HubButton type="button" variant="secondary" size="sm" disabled={busy}
               onClick={() => setEditing(grant)}>{text.edit}</HubButton>
@@ -129,7 +132,7 @@ export function PermissionsSection({ name, status, friends, busy, run, save, onS
         }))} />
       {editing && (
         <ScopeEditor grant={editing} title={text.grants[editing].label} busy={busy}
-          scope={settings.grants[editing]} directory={directory}
+          scope={settings.grants[editing]} directory={directoryFor(editing, bot, friends)}
           onClose={() => setEditing(null)}
           onSave={(scope) => void run(async () => {
             await save({ grants: withScope(status, editing, scope) });

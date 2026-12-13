@@ -2,7 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  aiStopEverywhere, localBotMcpAudit, localBotMcpDecide, localBotMcpEnable, localBotMcpFolderPick,
+  aiStopEverywhere, localBotMcpAudit, localBotMcpDecide, localBotMcpDirectory, localBotMcpEnable,
+  localBotMcpFolderPick,
   localBotMcpSet, localBotMcpStatus, parseAuditLine, type McpSwitches,
 } from "./localBotMcpBridge";
 
@@ -47,7 +48,7 @@ const status = (extra: Record<string, unknown> = {}) => ({
 const switches: McpSwitches = {
   grants: Object.fromEntries(Object.keys(grants).map((key) => [key, off])) as unknown as McpSwitches["grants"],
   wakeMentionsOnly: false, historyDays: null, allChannels: true, approvalDestructive: true,
-  fileFolders: [], ownerReplyAskFirst: true, createYappAskFirst: true,
+  fileFolders: [], ownerReplyAskFirst: true, createYappAskFirst: true, ownerAccount: "",
 };
 
 
@@ -108,6 +109,24 @@ describe("local bot AI connection", () => {
     call.mockResolvedValueOnce({ stopped: ["echo"] });
     expect(await aiStopEverywhere()).toEqual(["echo"]);
     expect(call).toHaveBeenLastCalledWith("ai_stop_everywhere");
+  });
+});
+
+describe("the bot's directory", () => {
+  it("reads the bot's Spaces, channels, roles and friends, and refuses a malformed answer", async () => {
+    call.mockResolvedValueOnce({
+      spaces: [{ space: "aa", name: "Garden", channels: [{ channel: "c1", name: "general", private: false }],
+        roles: [{ role: "r1", name: "Mods" }] }],
+      friends: [{ account: "b1", name: "Alice" }],
+    });
+    expect(await localBotMcpDirectory(name)).toEqual({
+      spaces: [{ id: "aa", name: "Garden", channels: [{ id: "c1", name: "general" }],
+        roles: [{ id: "r1", name: "Mods" }] }],
+      people: [{ account: "b1", name: "Alice" }],
+    });
+    expect(call).toHaveBeenLastCalledWith("local_bot_mcp_directory", { name });
+    call.mockResolvedValueOnce({ spaces: [{ name: "x" }], friends: [] });
+    await expect(localBotMcpDirectory(name)).rejects.toThrow(TypeError);
   });
 });
 

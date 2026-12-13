@@ -15,7 +15,12 @@ const OWNER_KINDS: readonly TargetKind[] = ["all_dms", "dm", "person"];
 
 /** The kinds a permission may name: the owner's own DMs are never about Spaces or roles. */
 export function kindsFor(grant: McpGrantKey): readonly TargetKind[] {
-  return grant === "owner_read" || grant === "owner_reply" ? OWNER_KINDS : TARGET_KINDS;
+  return isOwnerGrant(grant) ? OWNER_KINDS : TARGET_KINDS;
+}
+
+/** The permissions over the person's own DMs (not the bot's). */
+export function isOwnerGrant(grant: McpGrantKey): boolean {
+  return grant === "owner_read" || grant === "owner_reply";
 }
 
 export interface ScopePerson {
@@ -34,6 +39,16 @@ export interface ScopeSpace {
 export interface ScopeDirectory {
   spaces: ScopeSpace[];
   people: ScopePerson[];
+}
+
+/**
+ * What a permission's editor and chips can name: a bot permission names the bot's own Spaces
+ * and friends; a permission over the person's own DMs names that person's friends only.
+ */
+export function directoryFor(
+  grant: McpGrantKey, bot: ScopeDirectory, ownerFriends: ScopePerson[],
+): ScopeDirectory {
+  return isOwnerGrant(grant) ? { spaces: [], people: ownerFriends } : bot;
 }
 
 /** The fixed words and patterns of the chips, from the catalog. */
@@ -121,6 +136,7 @@ export function toSwitches(status: McpStatus, change: Partial<McpSwitches>): Mcp
     fileFolders: settings.file_folders,
     ownerReplyAskFirst: settings.owner_reply_ask_first,
     createYappAskFirst: settings.create_yapp_ask_first,
+    ownerAccount: settings.owner_account,
     ...change,
   };
 }

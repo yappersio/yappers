@@ -79,6 +79,19 @@ export interface McpSwitches {
   fileFolders: string[];
   ownerReplyAskFirst: boolean;
   createYappAskFirst: boolean;
+  /** The account whose own-DM grants the page was showing ("" for none). */
+  ownerAccount: string;
+}
+
+/** What the bot itself has, for naming its permissions: its Spaces and its friends. */
+export interface McpDirectory {
+  spaces: {
+    id: string;
+    name: string;
+    channels: { id: string; name: string }[];
+    roles: { id: string; name: string }[];
+  }[];
+  people: { account: string; name: string }[];
 }
 
 export interface McpDecision {
@@ -245,6 +258,30 @@ export async function localBotMcpDecide(
 export async function localBotMcpAudit(name: string, lines: number): Promise<string[]> {
   const result = record(await invoke("local_bot_mcp_audit", { name, lines }), "AI activity");
   return strings(result.lines, "AI activity");
+}
+
+/** The bot's own Spaces (with channels and roles) and friends: what its permissions can name. */
+export async function localBotMcpDirectory(name: string): Promise<McpDirectory> {
+  const result = record(await invoke("local_bot_mcp_directory", { name }), "Bot directory");
+  const named = (value: unknown, id: string, what: string) => {
+    const row = record(value, what);
+    return { id: text(row[id], what), name: typeof row.name === "string" ? row.name : "" };
+  };
+  return {
+    spaces: array(result.spaces, "Bot Spaces").map((value) => {
+      const space = record(value, "Bot Space");
+      return {
+        id: text(space.space, "Bot Space"),
+        name: typeof space.name === "string" ? space.name : "",
+        channels: array(space.channels, "Bot channels").map((row) => named(row, "channel", "Bot channel")),
+        roles: array(space.roles, "Bot roles").map((row) => named(row, "role", "Bot role")),
+      };
+    }),
+    people: array(result.friends, "Bot friends").map((value) => {
+      const row = named(value, "account", "Bot friend");
+      return { account: row.id, name: row.name };
+    }),
+  };
 }
 
 export async function aiStopEverywhere(): Promise<string[]> {

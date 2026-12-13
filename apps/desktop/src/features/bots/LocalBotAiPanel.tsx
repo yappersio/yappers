@@ -16,6 +16,7 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
+import { ApprovalCard } from "./ApprovalCard";
 import { PermissionsSection } from "./PermissionsSection";
 import { toSwitches, type ScopePerson } from "./scopeModel";
 
@@ -186,31 +187,10 @@ export function LocalBotAiPanel({ name }: { name: string }) {
             run={run} save={save} onStatus={setStatus} />
           <strong data-type="row-title">{text.waiting}</strong>
           {status.approvals.length === 0 && <p data-type="caption">{text.noWaiting}</p>}
-          {status.approvals.map((approval) => {
-            const { account, space, text: body } = approval.targets;
-            const person = typeof account === "string"
-              ? friends.find((friend) => friend.account === account)?.name ?? shortId(account) : null;
-            const minutes = Math.max(0, Math.ceil((approval.expires_at_ms - Date.now()) / 60_000));
-            return (
-              <div key={approval.approval_id} className="my-bots-room">
-                <strong data-type="row-title">{approval.tool}</strong>
-                {person && <p data-type="caption">{text.friend}: <span data-user-text="">{person}</span></p>}
-                {typeof space === "string" && <p data-type="caption">{text.space}: <code>{shortId(space)}</code></p>}
-                {approval.tool === "send_user_dm" && typeof body === "string" && (
-                  <pre className="my-bots-output" data-user-text="" tabIndex={0}>{body}</pre>
-                )}
-                <p data-type="caption">{text.expiresIn(minutes)}</p>
-                <div className="my-bots-pair">
-                  <HubButton type="button" variant="primary" disabled={busy}
-                    onClick={() => void run(() => decide(approval.approval_id, true))}>
-                    {text.approve}</HubButton>
-                  <HubButton type="button" variant="secondary" disabled={busy}
-                    onClick={() => void run(() => decide(approval.approval_id, false))}>
-                    {text.refuse}</HubButton>
-                </div>
-              </div>
-            );
-          })}
+          {status.approvals.map((approval) => (
+            <ApprovalCard key={approval.approval_id} approval={approval} friends={friends}
+              busy={busy} onDecide={(approve) => void run(() => decide(approval.approval_id, approve))} />
+          ))}
         </>
       )}
       <strong data-type="row-title">{text.activity}</strong>

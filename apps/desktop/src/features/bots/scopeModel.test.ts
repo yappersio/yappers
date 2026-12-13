@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { McpStatus, McpTarget } from "../../bridge/localBotMcpBridge";
 import {
-  addTargets, chipLabel, fixedTarget, kindsFor, pickGroups, removeTarget, sameScope, toSwitches,
+  addTargets, chipLabel, directoryFor, fixedTarget, kindsFor, pickGroups, removeTarget, sameScope, toSwitches,
   withScope, type ChipWords, type ScopeDirectory,
 } from "./scopeModel";
 
@@ -101,7 +101,7 @@ describe("the switches sent to save", () => {
     expect(toSwitches(status, {})).toEqual({
       grants: status.settings.grants, wakeMentionsOnly: true, historyDays: 7, allChannels: true,
       approvalDestructive: true, fileFolders: ["/a"], ownerReplyAskFirst: true,
-      createYappAskFirst: false,
+      createYappAskFirst: false, ownerAccount: "o",
     });
     expect(toSwitches(status, { historyDays: null }).historyDays).toBeNull();
   });
@@ -111,5 +111,20 @@ describe("the switches sent to save", () => {
     const grants = withScope(status, "send", scope);
     expect(grants.send).toEqual(scope);
     expect(grants.read).toBe(status.settings.grants.read);
+  });
+});
+
+describe("what a permission can name", () => {
+  const owners = [{ account: "f1", name: "Deniz" }];
+  it("names the bot's own Spaces and friends for the bot's permissions", () => {
+    for (const grant of ["read", "wake", "send", "send_file", "yapps", "create_yapp"] as const) {
+      expect(directoryFor(grant, directory, owners)).toBe(directory);
+    }
+  });
+
+  it("names only the person's own friends for their own DMs", () => {
+    for (const grant of ["owner_read", "owner_reply"] as const) {
+      expect(directoryFor(grant, directory, owners)).toEqual({ spaces: [], people: owners });
+    }
   });
 });
