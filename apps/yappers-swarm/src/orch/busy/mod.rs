@@ -156,6 +156,17 @@ struct State {
     unplaced_reported: BTreeSet<(String, String)>,
 }
 
+impl State {
+    fn media_devices(&self) -> BTreeSet<String> {
+        self.voice
+            .keys()
+            .chain(self.streaming.keys())
+            .chain(self.watching.keys())
+            .cloned()
+            .collect()
+    }
+}
+
 /// What a relay tree looks like.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct TreeShape {
@@ -239,6 +250,10 @@ impl Busy {
 
     pub fn records(&self) -> MutexGuard<'_, Records> {
         lock(&self.records)
+    }
+
+    pub(super) fn media_devices(&self) -> BTreeSet<String> {
+        lock(&self.state).media_devices()
     }
 
     fn push(&self, mut found: Finding) {
@@ -2697,6 +2712,20 @@ impl Busy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planned_restarts_spare_busy_calls_shares_and_watches() {
+        let mut state = State::default();
+        state.streaming.insert("bz04".into(), 1);
+        state.voice.insert("bz10".into(), VoiceNow::default());
+        state.watching.insert("bz20".into(), ("bz04".into(), 1));
+        assert_eq!(
+            state.media_devices(),
+            BTreeSet::from(["bz04".into(), "bz10".into(), "bz20".into()])
+        );
+        state.streaming.clear();
+        assert!(!state.media_devices().contains("bz04"));
+    }
 
     #[test]
     fn a_tree_shape_counts_relays_leaves_and_depth() {

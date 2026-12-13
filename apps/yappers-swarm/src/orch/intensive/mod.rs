@@ -158,6 +158,7 @@ pub struct Intensive {
     log: EventLog,
     run_dir: PathBuf,
     life: Option<Arc<Life>>,
+    busy: Option<Arc<super::busy::Busy>>,
     /// The mailbox stores' endpoint ids (hex), for mailbox outages.
     mailbox_endpoints: Vec<String>,
     pub watch: Arc<CallWatch>,
@@ -205,6 +206,7 @@ impl Intensive {
         log: EventLog,
         run_dir: PathBuf,
         life: Option<Arc<Life>>,
+        busy: Option<Arc<super::busy::Busy>>,
         mailbox_endpoints: Vec<String>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -215,6 +217,7 @@ impl Intensive {
             log,
             run_dir,
             life,
+            busy,
             mailbox_endpoints,
             watch: watch::install(),
             records: Mutex::default(),
@@ -307,9 +310,11 @@ impl Intensive {
             .collect()
     }
 
-    /// The devices in a life voice session now.
+    /// A planned process restart would discard the live media counters
+    /// that both scenarios still need to verify.
     fn in_voice(&self) -> BTreeSet<String> {
-        self.life
+        let mut active: BTreeSet<String> = self
+            .life
             .as_ref()
             .map(|life| {
                 life.snapshot()
@@ -319,7 +324,11 @@ impl Intensive {
                     .filter_map(|session| session.device.clone())
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Some(busy) = &self.busy {
+            active.extend(busy.media_devices());
+        }
+        active
     }
 
     /// Everything the step runs during the activity window; returns once

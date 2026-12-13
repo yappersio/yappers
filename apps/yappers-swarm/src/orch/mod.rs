@@ -1616,6 +1616,11 @@ async fn run(args: SwarmArgs) -> ExitCode {
         mirror::Mirror::new(config.clone(), mirror_plan, Arc::clone(&fleet), log.clone())
     });
     let life_step = life_plan.map(|life_plan| life::Life::new(config.clone(), life_plan, &plan));
+    let busy_owner_hooks = busy_plan
+        .as_ref()
+        .map(busy::plan::BusyPlan::owner_hooks)
+        .unwrap_or_default();
+    let busy_step = busy_plan.map(|busy_plan| busy::Busy::new(config.clone(), busy_plan));
     let intensive_step = intensive_plan.map(|intensive_plan| {
         let mut mailbox_endpoints = mailbox_endpoint_ids(&catalog_file);
         if let Some(service) = &local_mailbox {
@@ -1631,14 +1636,10 @@ async fn run(args: SwarmArgs) -> ExitCode {
             log.clone(),
             run_dir.clone(),
             life_step.clone(),
+            busy_step.clone(),
             mailbox_endpoints,
         )
     });
-    let busy_owner_hooks = busy_plan
-        .as_ref()
-        .map(busy::plan::BusyPlan::owner_hooks)
-        .unwrap_or_default();
-    let busy_step = busy_plan.map(|busy_plan| busy::Busy::new(config.clone(), busy_plan));
     let bloat = bloat_plan.map(|bloat_plan| {
         bloat::Bloat::new(
             config.clone(),
