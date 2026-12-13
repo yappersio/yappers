@@ -103,8 +103,8 @@ export interface ScopedChannelTimelineProps {
   /** A message to jump to and highlight for 2 s (search results). */
   highlightId: string | null;
   onHighlightEnd(messageId: string): void;
-  /** These are a thread's own messages (its panel): its first message is a message, not a system line. */
-  inThread?: boolean;
+  threadAnchor?: string;
+  placement?: "stage" | "panel";
 }
 
 /**
@@ -154,8 +154,11 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   onEdit,
   highlightId,
   onHighlightEnd,
-  inThread = false,
+  threadAnchor,
+  placement = "stage",
 }: ScopedChannelTimelineProps) {
+  const inThread = threadAnchor !== undefined;
+  const scope = `space:${localAccountId}:${spaceId}:${channelId}:${threadAnchor ?? placement}`;
   const { localeTag, messages } = useI18n();
   const personProfile = usePersonProfileHost();
   const openAuthor = useCallback(
@@ -393,7 +396,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
     <ChannelMentionProvider onOpen={onOpenChannel} name={channelNameOf}>
     <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}
       memberName={mentionMemberName} onOpenMember={openAuthor} roleName={mentionRoleName}>
-      <HubTimeline
+      <HubTimeline key={scope} scrollScope={scope}
         groups={groups}
         groupKey={groupKey}
         renderGroup={renderGroup}

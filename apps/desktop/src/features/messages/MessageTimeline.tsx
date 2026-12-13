@@ -502,7 +502,7 @@ export function MessageTimeline({
   return (
     <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}
       memberName={mentionMemberName} onOpenMember={openAuthor}>
-      <HubTimeline
+      <HubTimeline key={scopeKey} scrollScope={scopeKey}
         groups={timelineGroups}
         groupKey={groupKey}
         renderGroup={renderGroup}

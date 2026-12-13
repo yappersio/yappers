@@ -317,8 +317,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
     () => void attachScopedChannelNewest(scopedSpaceQueryStore, spaceId, channelId),
     [channelId, spaceId],
   );
-  // A send while older messages are shown, a channel opened again on such a window (the
-  // timeline opens at the bottom), a retry there: the newest messages, followed to the bottom.
+  // A send or an explicit retry while older messages are shown follows the newest.
   const [followToken, setFollowToken] = useState(0);
   const showNewest = useCallback(() => {
     jumpToNewest();
@@ -329,12 +328,6 @@ export const ScopedChannelView = memo(function ScopedChannelView({
     if (latest?.kind === "messages" && latest.hasNewer === true) showNewest();
     else void loadScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId);
   }, [channelId, showNewest, spaceId]);
-  useLayoutEffect(() => {
-    const cached = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
-    // Workspace tools can reveal an older message before mounting its conversation.
-    // Keep that loaded window in a panel; ordinary channel navigation still starts newest.
-    if (placement === "stage" && cached?.kind === "messages" && cached.hasNewer === true) showNewest();
-  }, [channelId, showNewest, spaceId, placement]);
   const pendingCount = pendingRows.length;
   const seenPending = useRef(pendingCount);
   const detachedRef = useRef(detached);
@@ -471,6 +464,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
         )}
         {phase === "ready" && profilePreview("timeline", (
           <ScopedChannelTimeline
+            placement={placement}
             spaceId={spaceId}
             channelId={channelId}
             channelName={channel.name}

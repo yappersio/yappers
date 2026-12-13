@@ -35,6 +35,7 @@ import { useDecor } from "../../theme/decorSlots";
 import { useAppearance } from "../../theme/useAppearance";
 import { announceMessage } from "../primitive/liveAnnouncer";
 import { startPinSettle } from "./pinSettle";
+import { readingPosition, rememberPosition, restoredTop } from "./timeline/readingPosition";
 import {
   INITIAL_STICK,
   PIN_THRESHOLD_PX,
@@ -102,6 +103,8 @@ export type { OlderStatus, TimelineGroupInfo };
 export const HubTimelinePolicyContext = createContext<{ windowing: "auto" | "always"; announce: boolean }>({ windowing: "auto", announce: true });
 
 export interface HubTimelineProps<G> {
+  /** Stable across history revisions, also the React key when switching conversations. */
+  scrollScope?: string;
   /** Oldest first. */
   groups: readonly G[];
   groupKey(group: G): string;
@@ -227,12 +230,15 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLOListElement>(null);
-  const stick = useRef<StickState>(INITIAL_STICK);
-  const lastTop = useRef(0);
+  const { scrollScope } = props;
+  const [saved] = useState(() => readingPosition(scrollScope));
+  const stick = useRef<StickState>(saved?.stick ?? INITIAL_STICK);
+  const lastTop = useRef(stick.current.lastTop);
+  const restoring = useRef(true);
   /** The reader's top row, recorded on every scroll in both modes. */
-  const anchor = useRef<ReaderAnchor | null>(null);
+  const anchor = useRef<ReaderAnchor | null>(saved?.anchor ?? null);
   const anchorDirty = useRef(true);
-  const anchorOffset = useRef<number | null>(null);
+  const anchorOffset = useRef<number | null>(saved?.offset ?? null);
   const geometryScope = useRef<{ width: number; look: string } | null>(null);
   const geometryTarget = useRef<{ row: string; offset: number; frames: number; quiet: number } | null>(null);
   const geometryFrame = useRef<number | null>(null);
@@ -291,10 +297,17 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     () => ({ keyOf: groupKey, countOf: messageCount, isOwn }),
     [groupKey, messageCount, isOwn],
   );
-  const committedTail = useRef<TailMark | null>(null);
+  const committedTail = useRef<TailMark | null>(saved?.tail ?? null);
   const committedArrival = useRef<Arrival | null>(null);
   /** The committed groups stopped short of the newest: what lands below them is a page, not an arrival. */
-  const committedNewer = useRef(hasNewer);
+  const committedNewer = useRef(saved?.hasNewer ?? hasNewer);
+  const remember = useCallback(() => {
+    if (scrollScope === undefined || restoring.current) return;
+    rememberPosition(scrollScope, {
+      stick: { ...stick.current, lastTop: lastTop.current }, anchor: anchor.current,
+      offset: anchorOffset.current, tail: committedTail.current, hasNewer: committedNewer.current,
+    });
+  }, [scrollScope]);
   const growth = useMemo(
     () => (committedNewer.current ? NO_GROWTH : tailGrowth(committedTail.current, groups, tailAccessors)),
     // The previous tail is read once per new `groups`.
@@ -362,7 +375,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       // (the DOM already holds any earlier adjustment, so none is carried over). Unpinned,
       // the engine applies its own adjustment for a group above the viewport.
       const viewport = viewportRef.current;
-      if (viewport !== null && viewport.clientHeight > 0 && stick.current.pinned) {
+      if (viewport !== null && viewport.clientHeight > 0 && viewport.scrollHeight > 0 && stick.current.pinned) {
         viewport.scrollTop = bottomTop(metricsOf(viewport));
         lastTop.current = viewport.scrollTop;
         instance.scrollOffset = viewport.scrollTop;
@@ -516,7 +529,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const olderRequested = useRef(false);
   const requestOlder = useCallback((metrics: ScrollMetrics) => {
     const { hasOlder: more, olderStatus: status } = older.current;
-    if (olderRequested.current) return;
+    if (olderRequested.current || (restoring.current && lastTop.current > 0)) return;
     const { scrollTop, clientHeight } = metrics;
     const input = { hasOlder: more, status, scrollTop, clientHeight };
     if (!shouldLoadOlder(input)) return;
@@ -548,7 +561,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
 
   const scrollToBottom = useCallback(() => {
     const viewport = viewportRef.current;
-    if (viewport === null) return;
+    if (viewport === null || !groupCount.current || !viewport.clientHeight || !viewport.scrollHeight) return;
     viewport.scrollTop = bottomTop(metricsOf(viewport));
     syncEngine(viewport.scrollTop);
   }, [syncEngine]);
@@ -587,6 +600,10 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     let frames = 0;
     let quiet = 0;
     const step = (now: number) => {
+      if (!viewport.clientHeight || !viewport.scrollHeight || !groupCount.current) {
+        followFrame.current = null;
+        return;
+      }
       const target = bottomTop(metricsOf(viewport));
       const t = animate ? Math.min(1, (now - start) / OWN_SEND_SCROLL_MS) : 1;
       const top = t < 1 ? from + (target - from) * (1 - (1 - t) ** 3) : target;
@@ -658,6 +675,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
    * and are measured later never move it; a scroll by the reader always records afresh.
    */
   const recordAnchor = useCallback((fresh: boolean) => {
+    if (restoring.current) return;
     // Pinned readers follow the tail; no row anchor is needed until they scroll away.
     if (stick.current.pinned) {
       anchor.current = null;
@@ -692,11 +710,32 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     anchorDirty.current = false;
   }, []);
 
+  const restore = useCallback((viewport: HTMLDivElement) => {
+    const metrics = metricsOf(viewport);
+    // The browser can clamp the offset while replacing spacers, including a window
+    // that momentarily fits the viewport. Honor a deliberate scroll to the start.
+    const clamped = metrics.scrollTop === 0 && lastTop.current > 0 &&
+      performance.now() - intentAt.current > READER_INTENT_MS;
+    if (!groupCount.current || !metrics.clientHeight || !metrics.scrollHeight || clamped) restoring.current = true;
+    if (!restoring.current) return true;
+    const row = anchor.current && findRow(listRef.current, anchor.current.row);
+    const drift = row && anchorOffset.current !== null
+      ? row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - anchorOffset.current : null;
+    const top = restoredTop(metrics, groupCount.current, { ...stick.current, lastTop: lastTop.current }, drift);
+    if (top === null) return false;
+    restoring.current = false;
+    viewport.scrollTop = top;
+    syncEngine(viewport.scrollTop);
+    stick.current = { ...stick.current, lastTop: viewport.scrollTop };
+    syncPill(stick.current, metricsOf(viewport));
+    return true;
+  }, [syncEngine, syncPill]);
+
   const handleScroll = useCallback(() => {
     const viewport = viewportRef.current;
     const list = listRef.current;
     // A hidden timeline (Activity, display none) reports 0 and must not lose its place.
-    if (viewport === null || list === null || viewport.clientHeight === 0) return;
+    if (viewport === null || list === null || !restore(viewport)) return;
     // Slack the reader scrolled away from is out of view: it goes without moving anything.
     if (slack.current > 0) {
       const below = distanceFromBottom(metricsOf(viewport));
@@ -720,12 +759,13 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (!stick.current.pinned) awaitingNewest.current = false;
     lastTop.current = metrics.scrollTop;
     recordAnchor(true);
+    remember();
     syncPill(stick.current, metrics);
     reportReader();
     if (!wasPinned && stick.current.pinned) reachNewest.current?.();
     requestOlder(metrics);
     requestNewer(metrics);
-  }, [syncPill, requestOlder, requestNewer, recordAnchor, reportReader, scrollToBottom, setSlack, markScrolling]);
+  }, [syncPill, requestOlder, requestNewer, recordAnchor, reportReader, scrollToBottom, setSlack, markScrolling, restore, remember]);
 
   /**
    * Keeps the held row at its offset after a resize (inside the ResizeObserver callback, before
@@ -780,7 +820,10 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   useLayoutEffect(() => {
     anchorDirty.current = true;
   }, [effective, groups, head, hasOlder, olderStatus, viewportWidth, listOrigin, windowed]);
-  useLayoutEffect(() => recordAnchor(false));
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    if (viewport && restore(viewport)) recordAnchor(false);
+  });
 
   // Mount, and every reveal after React Activity hid the timeline: the stick state
   // (kept in refs) decides; an unpinned reader gets their place back and nothing is read.
@@ -792,7 +835,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     setViewportWidth(viewport.clientWidth);
     setListOrigin(list.offsetTop);
     const observer = new ResizeObserver(() => {
-      if (viewport.clientHeight === 0) return;
+      if (!restore(viewport)) return;
       const width = viewport.clientWidth;
       observeGeometryScope(width);
       // An own send's follow owns the pinned writes while it runs (it re-reads the bottom each frame).
@@ -802,6 +845,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       syncEngine(viewport.scrollTop);
       anchorDirty.current = true;
       recordAnchor(false);
+      remember();
       setViewportWidth(width);
       setListOrigin(list.offsetTop);
       // A group that grew or shrank changes the content's height: the older-page decision runs again.
@@ -840,7 +884,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     // A key that opened this timeline (arrows in a channel list) is not the reader scrolling it.
     intentAt.current = Number.NEGATIVE_INFINITY;
     stopSettle();
-    if (stick.current.pinned) {
+    if (stick.current.pinned && !newer.current.hasNewer && !restoring.current) {
       scrollToBottom();
       reachNewest.current?.();
       // Keep the newest message in view while rows, images and the composer settle after the open.
@@ -854,7 +898,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
             stick.current = { ...stick.current, lastTop: viewport.scrollTop };
           },
           pinned: () => stick.current.pinned,
-          visible: () => viewport.clientHeight > 0,
+          visible: () => viewport.clientHeight > 0 && viewport.scrollHeight > 0 && groupCount.current > 0,
           schedule: (step) => requestAnimationFrame(step),
           cancel: (handle) => cancelAnimationFrame(handle),
         },
@@ -862,12 +906,10 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
           settleStop.current = null;
         },
       );
-    } else {
-      viewport.scrollTop = lastTop.current;
-      syncEngine(viewport.scrollTop);
     }
     reportReader();
     return () => {
+      restoring.current = true;
       anchorDirty.current = true;
       stopGeometryRestore();
       stopFollow();
@@ -881,6 +923,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     };
   }, [
     applyHold,
+    restore,
+    remember,
     virtualizer,
     scrollToBottom,
     syncEngine,
@@ -921,6 +965,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const appliedGroups = useRef<readonly G[] | null>(null);
   useLayoutEffect(() => {
     const hadNewer = committedNewer.current;
+    if (groups.length === 0) return;
     committedTail.current = tailMark(groups, tailAccessors);
     committedArrival.current = arrival;
     committedNewer.current = hasNewer;
@@ -934,7 +979,11 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       reachNewest.current?.();
       return;
     }
-    if (growth.fromOthers === 0 && !growth.own) return;
+    if (growth.fromOthers === 0 && !growth.own) {
+      // A projection replacement can lose its old tail key without changing overall height.
+      if (stick.current.pinned && !hasNewer && followFrame.current === null) scrollToBottom();
+      return;
+    }
     // An arrival lands under the list, never under slack.
     if (slack.current > 0) setSlack(0);
     const result = stickOnAppend(stick.current, growth);
@@ -1092,6 +1141,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     followNewest();
   }, [followToken, hasNewer, followNewest, stopJump, syncPill]);
 
+  useLayoutEffect(remember);
   const pillRef = useRef<HTMLButtonElement>(null);
   function jumpToNewest() {
     const viewport = viewportRef.current;

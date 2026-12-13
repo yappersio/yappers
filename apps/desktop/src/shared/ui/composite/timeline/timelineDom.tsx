@@ -173,7 +173,7 @@ export class AnchorKeeper extends Component<AnchorKeeperProps> {
     if (snapshot === null) return;
     const viewport = this.props.viewportRef.current;
     const row = findRow(this.props.listRef.current, snapshot.anchor.row);
-    if (viewport === null || row === null) return;
+    if (viewport === null || row === null || !viewport.clientHeight || !viewport.scrollHeight) return;
     const delta = row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - snapshot.offset;
     if (Math.abs(delta) >= 0.5) viewport.scrollTop += delta;
     this.props.onCorrected(viewport.scrollTop);

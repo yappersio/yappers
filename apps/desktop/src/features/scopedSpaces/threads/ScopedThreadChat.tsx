@@ -232,7 +232,7 @@ export function ScopedThreadChat({
         onEdit={edit}
         highlightId={null}
         onHighlightEnd={noop}
-        inThread
+        threadAnchor={anchor}
       />
     );
   }

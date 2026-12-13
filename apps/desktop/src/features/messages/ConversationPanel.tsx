@@ -434,7 +434,7 @@ export const ConversationPanel = memo(function ConversationPanel({
           restoredAtMs={restoredAtMs}
         />
         <MessageTimeline
-          scopeKey={key}
+          scopeKey={`dm:${placement}:${key}`}
           accountId={accountId}
           selfName={selfName}
           peer={{ accountId: contact.accountId, name: peerName, friend: contact.state === "accepted",
