@@ -1116,6 +1116,29 @@ pub enum ManifestRefreshNetworkError {
     FriendPacket(Box<crate::FriendPacketAuthoringError>),
 }
 
+impl ManifestRefreshNetworkError {
+    /// An intervening account write invalidated the prepared proof. A new
+    /// request must read current authority and use a new nonce.
+    pub(crate) fn concurrent_write(&self) -> bool {
+        use hub_store::{
+            AcceptedContactManifestAdoptionError as Contact, ManifestStoreError as Manifest,
+            SameAccountManifestAdoptionError as Own,
+        };
+        matches!(
+            self,
+            Self::ConcurrentMutation
+                | Self::Adoption(SameAccountManifestRefreshError::Durable(
+                    Own::PreparedStateChanged | Own::Manifest(Manifest::PreparedStateChanged)
+                ))
+                | Self::ContactAdoption(AcceptedContactManifestRefreshError::Durable(
+                    Contact::AccountViewUnavailable
+                        | Contact::PreparedStateChanged
+                        | Contact::Manifest(Manifest::PreparedStateChanged)
+                ))
+        )
+    }
+}
+
 #[cfg(test)]
 #[path = "network/grant_publication_tests.rs"]
 mod grant_publication_tests;

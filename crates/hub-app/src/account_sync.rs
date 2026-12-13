@@ -1182,22 +1182,7 @@ impl AccountSyncUseCases {
         local_account: AccountId,
         fetched: &FetchedDeviceCatalog,
     ) -> Result<CatalogAdoptionOutcome, AccountSyncError> {
-        let view = self
-            .app
-            .store()
-            .account_views()
-            .current_view(local_account)?
-            .ok_or(AccountSyncError::FinalCheckpointNonCurrent {
-                phase: "catalog_artifacts",
-            })?;
-        let accepted = view
-            .contacts()
-            .filter(|contact| {
-                contact.state == hub_core::wire::ContactState::ACCEPTED
-                    || contact.is_pending_inbound()
-            })
-            .map(|contact| (contact.peer_account, contact.is_pending_inbound()))
-            .collect::<BTreeMap<_, _>>();
+        let mut view = self.app.current_view(local_account)?;
         let summaries = fetched
             .peer_governance_summaries()
             .iter()
@@ -1207,7 +1192,11 @@ impl AccountSyncUseCases {
         let mut outcome = CatalogAdoptionOutcome::default();
         for card in fetched.hub_cards() {
             let peer_account = card.unsigned.account_id;
-            let adopted = if !accepted.contains_key(&peer_account) {
+            let eligible = view.contact(peer_account).filter(|contact| {
+                contact.state == hub_core::wire::ContactState::ACCEPTED
+                    || contact.is_pending_inbound()
+            });
+            let adopted = if eligible.is_none() {
                 ContactAdoption::Skipped("catalog_adoption_contact_not_eligible")
             } else if let Some(summary) = summaries.get(&peer_account).copied() {
                 self.adopt_catalog_contact(
@@ -1215,7 +1204,7 @@ impl AccountSyncUseCases {
                     card,
                     summary,
                     observed_now_ms,
-                    accepted[&peer_account],
+                    eligible.is_some_and(|contact| contact.is_pending_inbound()),
                 )?
             } else {
                 ContactAdoption::Skipped("catalog_adoption_summary_missing")
@@ -1234,17 +1223,10 @@ impl AccountSyncUseCases {
                     outcome.last_contact_skip = Some(detail);
                 }
                 ContactAdoption::GovernanceChanged => {
-                    let detail = "catalog_adoption_governance_changed";
-                    if CONTACT_SKIP_WARNINGS.admit((peer_account, detail), Instant::now()) {
-                        tracing::warn!(
-                            peer = ?peer_account,
-                            detail,
-                            "account sync: contact adoption changed peer governance"
-                        );
-                    }
+                    // This very card invalidated the checkpoint. The next
+                    // card must recheck eligibility against the rebuilt view.
+                    view = self.app.current_view(local_account)?;
                     outcome.governance_changed = true;
-                    outcome.skipped_contacts = outcome.skipped_contacts.saturating_add(1);
-                    outcome.last_contact_skip = Some(detail);
                 }
                 ContactAdoption::Skipped(detail) => {
                     if CONTACT_SKIP_WARNINGS.admit((peer_account, detail), Instant::now()) {
@@ -1301,7 +1283,7 @@ impl AccountSyncUseCases {
                 .notify_peer_account_state_changed(local_account, card.unsigned.account_id);
         }
         if adopted.governance_changed {
-            // The checkpoint this pass published is now behind; the next pass rebuilds it.
+            // Refresh before considering the next card.
             return Ok(ContactAdoption::GovernanceChanged);
         }
         if pending || card.unsigned.route.is_none() {
@@ -1698,7 +1680,10 @@ fn is_local_adoption_failure(error: &AcceptedContactHubCardAdoptionError) -> boo
         | Adoption::CompleteGovernance(_)
         | Adoption::Manifest(_) => true,
         Adoption::Adoption(error) => match error.as_ref() {
-            Store::Store(_) | Store::AccountViewUnavailable | Store::InjectedWriteFault => true,
+            Store::Store(_)
+            | Store::AccountViewUnavailable
+            | Store::PreparedStateChanged
+            | Store::InjectedWriteFault => true,
             Store::Manifest(error) => is_local_manifest_failure(error),
             Store::DeviceRoute(error) => is_local_route_failure(error),
             Store::PeerGovernance(error) => is_local_peer_governance_failure(error),
@@ -1729,7 +1714,9 @@ fn is_local_adoption_failure(error: &AcceptedContactHubCardAdoptionError) -> boo
 fn is_local_manifest_failure(error: &hub_store::ManifestStoreError) -> bool {
     matches!(
         error,
-        hub_store::ManifestStoreError::Store(_) | hub_store::ManifestStoreError::Corrupt(_)
+        hub_store::ManifestStoreError::Store(_)
+            | hub_store::ManifestStoreError::Corrupt(_)
+            | hub_store::ManifestStoreError::PreparedStateChanged
     )
 }
 
@@ -2155,6 +2142,27 @@ mod offline_sibling_tests {
         .await;
         assert!(matches!(result, Err(AccountSyncError::PeerNotActive)));
         assert_eq!(attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn a_missing_account_view_retries_but_corruption_does_not() {
+        let mut attempt = 0;
+        let result = retry_sync_pass(async || {
+            attempt += 1;
+            if attempt == 1 {
+                return Err(store_adoption(
+                    hub_store::AcceptedContactManifestAdoptionError::AccountViewUnavailable,
+                )
+                .into());
+            }
+            Ok(attempt)
+        })
+        .await;
+        assert!(matches!(result, Ok(2)));
+        let corrupt = store_adoption(hub_store::AcceptedContactManifestAdoptionError::Store(
+            hub_store::StoreError::Corrupt("fixture"),
+        ));
+        assert!(!AccountSyncError::from(corrupt).concurrent_write());
     }
 
     fn store_adoption(
@@ -2689,7 +2697,25 @@ async fn retry_sync_pass<T>(
 
 impl AccountSyncError {
     pub(crate) fn concurrent_write(&self) -> bool {
-        matches!(self, Self::DeviceSync(error) if relationship_failures::is_conflict(error))
+        match self {
+            Self::DeviceSync(error) => relationship_failures::is_conflict(error),
+            Self::AcceptedCatalogAdoption(AcceptedContactHubCardAdoptionError::Adoption(error)) => {
+                matches!(
+                    error.as_ref(),
+                    hub_store::AcceptedContactManifestAdoptionError::AccountViewUnavailable
+                        | hub_store::AcceptedContactManifestAdoptionError::PreparedStateChanged
+                        | hub_store::AcceptedContactManifestAdoptionError::Manifest(
+                            hub_store::ManifestStoreError::PreparedStateChanged
+                        )
+                )
+            }
+            Self::ManifestRefresh(error) => error.concurrent_write(),
+            Self::FinalCheckpointNonCurrent { .. } => true,
+            Self::RebuildView(error) => {
+                crate::account_view_publication::lost_view_publication(error)
+            }
+            _ => false,
+        }
     }
 
     /// The exact variant's diagnostics code, where it says more than its failure class.

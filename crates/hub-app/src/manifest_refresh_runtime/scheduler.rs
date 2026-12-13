@@ -601,13 +601,14 @@ fn spawn_refresh(
         })
         .collect::<BTreeMap<_, _>>();
     refreshes.spawn(async move {
-        let (report, successful_account, failed_routes, terminal_routes) =
+        let (report, successful_account, failed_routes, terminal_routes, deferred_routes) =
             refresh_routes(app, endpoint, local_device, routes).await;
         RefreshCompletion {
             trigger,
             report,
             failed_routes,
             terminal_routes,
+            deferred_routes,
             successful_account: successful_account.and_then(|account_id| {
                 observed_revisions
                     .get(&account_id)
@@ -623,6 +624,7 @@ struct RefreshCompletion {
     report: ManifestRefreshRetryReport,
     successful_account: Option<(hub_core::ids::AccountId, u64)>,
     failed_routes: Vec<ManifestRefreshRetryRoute>,
+    deferred_routes: Vec<ManifestRefreshRetryRoute>,
     /// Routes whose contact is gone: they end at once.
     terminal_routes: Vec<ManifestRefreshRetryRoute>,
     reply: Option<
@@ -646,6 +648,13 @@ fn finish_completion(
             recovery.exhausted.remove(&route.key());
             recovery.probe_only.remove(&route.key());
             touched.insert(route.account_id);
+        }
+    }
+    for route in &completion.deferred_routes {
+        if routes.get(&route.key()) == Some(route) {
+            let now = tokio::time::Instant::now();
+            let (_, until) = backoffs.0.entry(route.account_id).or_insert((0, now));
+            *until = (*until).max(now + Duration::from_secs(1));
         }
     }
     let failed_accounts = completion
@@ -714,16 +723,18 @@ async fn refresh_routes(
     Option<hub_core::ids::AccountId>,
     Vec<ManifestRefreshRetryRoute>,
     Vec<ManifestRefreshRetryRoute>,
+    Vec<ManifestRefreshRetryRoute>,
 ) {
     let mut report = ManifestRefreshRetryReport::default();
     let Some(app) = app.upgrade() else {
         report.routes_considered = u32::try_from(routes.len()).unwrap_or(u32::MAX);
         report.failed = report.routes_considered;
-        return (report, None, routes, Vec::new());
+        return (report, None, routes, Vec::new(), Vec::new());
     };
     let mut successful_account = None;
     let mut failed_routes = Vec::new();
     let mut terminal_routes = Vec::new();
+    let mut deferred_routes = Vec::new();
     for route in routes {
         report.routes_considered = report.routes_considered.saturating_add(1);
         let mut entropy = OsEntropy;
@@ -746,6 +757,10 @@ async fn refresh_routes(
                 report.failed = report.failed.saturating_add(1);
                 terminal_routes.push(route);
             }
+            Err(RefreshRouteError::ManifestRefresh(error)) if error.concurrent_write() => {
+                tracing::debug!(peer = ?route.account_id, "manifest refresh deferred during an account write");
+                deferred_routes.push(route);
+            }
             Err(error) => {
                 tracing::warn!(peer = ?route.account_id, ?error, "manifest authority refresh failed");
                 report.failed = report.failed.saturating_add(1);
@@ -754,7 +769,13 @@ async fn refresh_routes(
         }
     }
     drop(app);
-    (report, successful_account, failed_routes, terminal_routes)
+    (
+        report,
+        successful_account,
+        failed_routes,
+        terminal_routes,
+        deferred_routes,
+    )
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -75,6 +75,7 @@ fn success_retires_every_pending_route_for_the_refreshed_account() {
             },
             successful_account: Some((account, 1)),
             failed_routes: Vec::new(),
+            deferred_routes: Vec::new(),
             terminal_routes: Vec::new(),
             reply: None,
         },
@@ -108,6 +109,7 @@ fn in_flight_success_cannot_retire_a_newer_upsert() {
             },
             successful_account: Some((account, 1)),
             failed_routes: Vec::new(),
+            deferred_routes: Vec::new(),
             terminal_routes: Vec::new(),
             reply: None,
         },
@@ -137,6 +139,7 @@ async fn account_refresh_backoff_survives_equal_rearms_and_does_not_block_other_
         },
         successful_account: None,
         failed_routes: vec![failed.clone()],
+        deferred_routes: Vec::new(),
         terminal_routes: Vec::new(),
         reply: None,
     };
@@ -206,11 +209,48 @@ async fn failure_of_an_old_locator_cannot_delay_a_changed_locator() {
             },
             successful_account: None,
             failed_routes: vec![old],
+            deferred_routes: Vec::new(),
             terminal_routes: Vec::new(),
             reply: None,
         },
     );
     assert_eq!(select_due_routes(&routes, &mut 0, &backoffs), vec![moved]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_manifest_prepare_race_defers_without_spending_peer_attempts() {
+    use crate::manifest_refresh::SameAccountManifestRefreshError;
+    let error =
+        crate::ManifestRefreshNetworkError::Adoption(SameAccountManifestRefreshError::Durable(
+            hub_store::SameAccountManifestAdoptionError::Manifest(
+                hub_store::ManifestStoreError::PreparedStateChanged,
+            ),
+        ));
+    assert!(error.concurrent_write());
+    let mut pending = completion(vec![], vec![]);
+    pending.deferred_routes.push(route(1));
+    let mut routes = initial_route_map(vec![route(1)]).unwrap();
+    let mut backoffs = AccountBackoffs::default();
+    let (snapshots, _) = tokio::sync::watch::channel(None);
+    finish_completion(
+        &mut routes,
+        &mut Default::default(),
+        &mut backoffs,
+        std::time::Duration::from_secs(30),
+        &snapshots,
+        &mut Recovery::default(),
+        pending,
+    );
+    assert!(select_due_routes(&routes, &mut 0, &backoffs).is_empty());
+    assert_eq!(
+        backoffs.0.get(&route(1).account_id).map(|value| value.0),
+        Some(0)
+    );
+    tokio::time::advance(std::time::Duration::from_secs(2)).await;
+    assert_eq!(
+        select_due_routes(&routes, &mut 0, &backoffs),
+        vec![route(1)]
+    );
 }
 
 fn completion(
@@ -222,6 +262,7 @@ fn completion(
         report: ManifestRefreshRetryReport::default(),
         successful_account: None,
         failed_routes: failed,
+        deferred_routes: Vec::new(),
         terminal_routes: terminal,
         reply: None,
     }
@@ -459,6 +500,7 @@ async fn recovery_rearms_only_exhaustion_once_and_keeps_the_account_backoff() {
             },
             successful_account: Some((account, 1)),
             failed_routes: vec![],
+            deferred_routes: Vec::new(),
             terminal_routes: vec![],
             reply: None,
         },
