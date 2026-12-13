@@ -82,7 +82,6 @@ import {
   createAnnouncer,
   groupIndex,
   heightScope,
-  jumpPlan,
   measuredHeight,
   mountedIndexes,
   pruneSettled,
@@ -529,7 +528,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const olderRequested = useRef(false);
   const requestOlder = useCallback((metrics: ScrollMetrics) => {
     const { hasOlder: more, olderStatus: status } = older.current;
-    if (olderRequested.current || (restoring.current && lastTop.current > 0)) return;
+    if (awaitingNewest.current || olderRequested.current || (restoring.current && lastTop.current > 0)) return;
     const { scrollTop, clientHeight } = metrics;
     const input = { hasOlder: more, status, scrollTop, clientHeight };
     if (!shouldLoadOlder(input)) return;
@@ -578,7 +577,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   }, [scrollToBottom]);
 
   /**
-   * Follows an own send to the true end (#59). Every frame re-reads the bottom, so a row measured,
+   * Follows a jump or own send to the true end (#59). Every frame re-reads the bottom, so a row measured,
    * an image decoded or the composer shrinking after the send is included; the follow settles after
    * two quiet frames (bounded at 60) and stops the moment the reader scrolls away. While it runs, it
    * owns the pinned writes the resize observer would make.
@@ -588,7 +587,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (followFrame.current !== null) cancelAnimationFrame(followFrame.current);
     followFrame.current = null;
   }, []);
-  const followOwnSend = useCallback(() => {
+  const followToEnd = useCallback(() => {
     const viewport = viewportRef.current;
     if (viewport === null) return;
     stopFollow();
@@ -658,7 +657,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     else geometryFrame.current = requestAnimationFrame(restoreGeometry);
   }, [stopGeometryRestore, syncEngine]);
   const beginGeometryRestore = useCallback(() => {
-    if (!virtualizer.options.enabled || stick.current.pinned || anchor.current === null || anchorOffset.current === null) return;
+    if (cancelJump.current || !virtualizer.options.enabled || stick.current.pinned || anchor.current === null || anchorOffset.current === null) return;
     geometryTarget.current ??= { row: anchor.current.row, offset: anchorOffset.current, frames: 0, quiet: 0 };
     if (geometryFrame.current === null) geometryFrame.current = requestAnimationFrame(restoreGeometry);
   }, [restoreGeometry, virtualizer]);
@@ -714,7 +713,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const metrics = metricsOf(viewport);
     // The browser can clamp the offset while replacing spacers, including a window
     // that momentarily fits the viewport. Honor a deliberate scroll to the start.
-    const clamped = metrics.scrollTop === 0 && lastTop.current > 0 &&
+    const clamped = cancelJump.current === null && metrics.scrollTop === 0 && lastTop.current > 0 &&
       performance.now() - intentAt.current > READER_INTENT_MS;
     if (!groupCount.current || !metrics.clientHeight || !metrics.scrollHeight || clamped) restoring.current = true;
     if (!restoring.current) return true;
@@ -969,7 +968,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     committedTail.current = tailMark(groups, tailAccessors);
     committedArrival.current = arrival;
     committedNewer.current = hasNewer;
-    if (appliedGroups.current === groups) return;
+    if (appliedGroups.current === groups && hadNewer === hasNewer) return;
     appliedGroups.current = groups;
     // The newest messages are shown again after the pill or a send asked for them: follow them.
     if (hadNewer && !hasNewer && stick.current.pinned) {
@@ -988,7 +987,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (slack.current > 0) setSlack(0);
     const result = stickOnAppend(stick.current, growth);
     stick.current = result.state;
-    if (result.follow && growth.own) followOwnSend();
+    if (result.follow && growth.own) followToEnd();
     else if (result.follow) scrollToBottom();
     if (arrival !== null) {
       const arrived = arrival.tailKey === null ? [...arrival.keys] : [...arrival.keys, arrival.tailKey];
@@ -1005,7 +1004,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       const text = announceRef.current?.(announcedGroup);
       if (text !== undefined && text !== "") announcer.current?.push(text);
     }
-  }, [groups, tailAccessors, arrival, announcedGroup, growth, hasNewer, scrollToBottom, followNewest, followOwnSend, syncPill, setSlack]);
+  }, [groups, tailAccessors, arrival, announcedGroup, growth, hasNewer, scrollToBottom, followNewest, followToEnd, syncPill, setSlack]);
 
   // A page that did not fill the viewport asks for the next one.
   useEffect(() => {
@@ -1052,6 +1051,20 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
 
   const highlightEnd = useRef(onHighlightEnd);
   highlightEnd.current = onHighlightEnd;
+  // An explicit destination supersedes a saved position and all pending scroll corrections.
+  const beginJump = useCallback(() => {
+    stopJump();
+    stopSettle();
+    stopFollow();
+    stopGeometryRestore();
+    intentAt.current = Number.NEGATIVE_INFINITY;
+    restoring.current = false;
+    held.current = null;
+    anchor.current = null;
+    anchorOffset.current = null;
+    anchorIndex.current = -1;
+    awaitingNewest.current = false;
+  }, [stopJump, stopSettle, stopFollow, stopGeometryRestore]);
   const jumpedTo = useRef<string | null>(null);
   // Scrolls once the highlighted group is mounted (it stays mounted while highlighted).
   useLayoutEffect(() => {
@@ -1064,8 +1077,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const element = findRow(listRef.current, highlight.key) ?? elements.current.get(highlight.groupKey) ?? null;
     if (viewport === null || element === null) return;
     jumpedTo.current = highlight.key;
+    beginJump();
     stick.current = stickRelease(stick.current);
-    stopJump();
     cancelJump.current = scrollElementIntoView(viewport, element, reduced.motion, (top, behavior) => {
       if (virtualizer.options.enabled) virtualizer.scrollToOffset(top, { behavior });
       else viewport.scrollTo({ top, behavior });
@@ -1129,41 +1142,38 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   // -------------------------------------------------------------------------
   // Jump pill. Keyboard focus moves to the newest message once its group is mounted.
 
-  // A send while older messages were shown: the newest messages, followed.
+  const beginNewest = useCallback(() => {
+    beginJump();
+    if (highlightKeyRef.current !== null) {
+      highlightEnd.current?.(highlightKeyRef.current);
+      setHighlight(null);
+    }
+    awaitingNewest.current = hasNewer;
+    stick.current = stickToNewest(stick.current);
+    setSlack(0);
+    syncPill(stick.current, null);
+    remember();
+  }, [beginJump, hasNewer, remember, setSlack, syncPill]);
+
+  // A send or a return from the archive notice follows the newest messages.
   const followSeen = useRef(followToken);
   useLayoutEffect(() => {
     if (followSeen.current === followToken) return;
     followSeen.current = followToken;
-    stopJump();
-    awaitingNewest.current = hasNewer;
-    stick.current = stickToNewest(stick.current);
-    syncPill(stick.current, null);
-    followNewest();
-  }, [followToken, hasNewer, followNewest, stopJump, syncPill]);
+    beginNewest();
+    if (!hasNewer) followNewest();
+  }, [followToken, hasNewer, followNewest, beginNewest]);
 
   useLayoutEffect(remember);
   const pillRef = useRef<HTMLButtonElement>(null);
   function jumpToNewest() {
-    const viewport = viewportRef.current;
-    if (viewport === null) return;
+    pendingFocus.current = pillRef.current !== null && document.activeElement === pillRef.current;
+    beginNewest();
     if (hasNewer) {
-      // The owner shows the newest messages again; their commit scrolls to them.
-      stopJump();
-      pendingFocus.current = pillRef.current !== null && document.activeElement === pillRef.current;
-      awaitingNewest.current = true;
-      stick.current = stickToNewest(stick.current);
-      syncPill(stick.current, null);
       onJumpToNewest?.();
       return;
     }
-    stopJump();
-    pendingFocus.current = pillRef.current !== null && document.activeElement === pillRef.current;
-    stick.current = stickToNewest(stick.current);
-    syncPill(stick.current, null);
-    const metrics = metricsOf(viewport);
-    const plan = jumpPlan(bottomTop(metrics) - metrics.scrollTop, metrics.clientHeight, reduced.motion);
-    if (plan.teleportBy !== 0) viewport.scrollTop += plan.teleportBy;
-    viewport.scrollTo({ top: viewport.scrollHeight, behavior: plan.smooth ? "smooth" : "auto" });
+    followToEnd();
     reachNewest.current?.();
   }
   useLayoutEffect(() => {
@@ -1265,11 +1275,11 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
               })}
             </ol>
           </AnchorKeeper>
-          {hasNewer && (
+          {hasNewer && onLoadNewer !== undefined && (
             <OlderBand
               status={newerStatus}
               copy={newerCopy ?? olderCopy}
-              onRetry={onLoadNewer ?? never}
+              onRetry={onLoadNewer}
               edge="newer"
             />
           )}

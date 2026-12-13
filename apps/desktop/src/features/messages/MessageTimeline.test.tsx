@@ -64,6 +64,7 @@ function verified(deliveryId: string): PacketDeliveryResponse {
 function render(
   newestFirst: readonly ConversationMessageSnapshot[],
   sendResponses: Record<string, PacketDeliveryResponse> = {},
+  onJumpToNewest?: () => void,
 ) {
   return renderToStaticMarkup(
     <MemoryRouter>
@@ -80,6 +81,7 @@ function render(
           readThroughSeq={null}
           olderStatus="idle"
           olderErrorCode={null}
+          onJumpToNewest={onJumpToNewest}
           onLoadOlder={() => {}}
           onVisibleIncoming={() => {}}
           sendResponses={sendResponses}
@@ -90,6 +92,11 @@ function render(
     </MemoryRouter>,
   );
 }
+
+it("offers Jump to newest even at the bottom of an archived DM page", () => {
+  expect(render([fixture()], {}, vi.fn())).toContain('data-part="jump" data-state="open"');
+  expect(render([fixture()])).toContain('data-part="jump" data-state="closed"');
+});
 
 /** The text of every message body, in reading order. */
 function bodies(html: string): string[] {

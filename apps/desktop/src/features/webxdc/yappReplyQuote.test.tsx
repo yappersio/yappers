@@ -9,7 +9,7 @@ import { composerReplies } from "../composer/replyStore";
 import { DmReplyQuote, ReplyQuoteView } from "../messageBody/ReplyQuote";
 import { bringBackComposerKey, bringBackThrottle, type BringBackTarget } from "./yappBringBack";
 import { bringBackMenuEntry, useBringBack } from "./yappBringBackUi";
-import { openQuotedYapp, QUOTE_OPEN_SETTLE_MS } from "./YappReplyQuote";
+import { openQuotedYapp } from "./YappReplyQuote";
 import { takePendingOpen, webxdcStore } from "./webxdcStore";
 
 // Static rendering reads a zustand store's initial state; these tests set the live one.
@@ -63,11 +63,11 @@ afterEach(() => {
 });
 
 describe("a reply to a Yapp's message", () => {
-  it("quotes it as the Yapp's card: its name and Open, in one button", () => {
+  it("quotes it as the Yapp's card: separate jump and Open buttons", () => {
     const markup = drawDm();
     const button = byRole(markup, "button", "Open Chess");
     expect(button).not.toBeNull();
-    expect(button?.attrs["data-yapp"]).toBe("");
+    expect(byRole(markup, "button", "Reply to Mira: Chess. Go to the message.")).not.toBeNull();
     const name = all(markup, (node) => node.attrs["data-part"] === "name")[0]!;
     expect(textContent(name)).toBe("Chess");
     const open = all(markup, (node) => node.attrs["data-part"] === "excerpt")[0]!;
@@ -110,32 +110,19 @@ describe("a reply to a Yapp's message", () => {
 });
 
 describe("opening the quoted Yapp", () => {
-  it("asks the instance's own card to open it and scrolls only while that card is not on screen", () => {
-    vi.useFakeTimers();
-    const scroll = vi.fn();
-    openQuotedYapp(instance.instance, scroll);
-    expect(webxdcStore.getState().pendingOpen?.instance).toBe(instance.instance);
-    vi.advanceTimersByTime(QUOTE_OPEN_SETTLE_MS + 1);
-    expect(scroll).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not scroll when the card on screen took the open", () => {
-    vi.useFakeTimers();
+  it("jumps even when a mounted card immediately takes Open", () => {
     const scroll = vi.fn();
     openQuotedYapp(instance.instance, scroll);
     expect(takePendingOpen(instance.instance)).toBe(true);
-    vi.advanceTimersByTime(QUOTE_OPEN_SETTLE_MS + 1);
-    expect(scroll).not.toHaveBeenCalled();
+    expect(scroll).toHaveBeenCalledTimes(1);
   });
 
-  it("does nothing for a Yapp that is already open", () => {
-    vi.useFakeTimers();
+  it("still jumps without reopening the active Yapp", () => {
     const scroll = vi.fn();
     webxdcStore.setState({ runner: { instance } as never });
     openQuotedYapp(instance.instance, scroll);
-    vi.advanceTimersByTime(QUOTE_OPEN_SETTLE_MS + 1);
     expect(webxdcStore.getState().pendingOpen).toBeNull();
-    expect(scroll).not.toHaveBeenCalled();
+    expect(scroll).toHaveBeenCalledTimes(1);
   });
 });
 

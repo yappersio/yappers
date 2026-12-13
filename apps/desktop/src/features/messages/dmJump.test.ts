@@ -65,7 +65,7 @@ describe("showDmMessage (test round 1, T23: Show in chat)", () => {
   });
 
   it("reads the page around an older message and replaces the window, apart from the newest end", async () => {
-    const { around: aroundPage, dependencies, entry } = await setup();
+    const { around: aroundPage, dependencies, entry, bridge, adapter } = await setup();
     aroundPage.mockResolvedValue(around([12, 11, 10], "10", true));
     await expect(showDmMessage(ACCOUNT, PEER, "delivery-11", dependencies)).resolves.toBe("shown");
     expect(aroundPage).toHaveBeenCalledWith(PEER, "delivery-11");
@@ -74,6 +74,11 @@ describe("showDmMessage (test round 1, T23: Show in chat)", () => {
     expect(entry()?.nextBeforeSeq).toBe("10");
     expect(entry()?.status).toBe("ready");
     expect(dmHighlightStore.getState().deliveryId).toBe("delivery-11");
+    vi.mocked(bridge.getPage).mockResolvedValueOnce(page([31, 30], "30"));
+    await adapter.returnToNewest(ACCOUNT, PEER);
+    expect(bridge.getPage).toHaveBeenLastCalledWith(PEER, null);
+    expect(entry()?.window.mode).toBe("tail");
+    expect(entry()?.messages[0]?.archiveSeq).toBe("31");
   });
 
   it("keeps the ordinary tail when the page reaches the newest message", async () => {

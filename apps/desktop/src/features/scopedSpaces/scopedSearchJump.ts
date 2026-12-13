@@ -1,6 +1,7 @@
 // Jumping from a search result to its message (design-system 10.2.1): if
 // the message is loaded, the timeline scrolls to it and highlights it; if
-// not, older pages load through the existing `loadOlderScopedChannelMessages`
+// not, replies and shared content can read around the exact operation.
+// For targets known only by message ID, older pages load through the existing `loadOlderScopedChannelMessages`
 // one by one until it is, at most `JUMP_PAGE_BUDGET` pages per attempt. A
 // message still further back reports `notLoaded`, and the result row offers
 // "Keep loading" (another attempt of the same budget). The loop checks,
@@ -9,7 +10,7 @@
 // result and a pinned message name their message by its `messageId`; a
 // shared-content entry (test round 1, T23) by the operation that created it.
 
-import { loadOlderScopedChannelMessages } from "./scopedChannelMessagesQuery";
+import { loadOlderScopedChannelMessages, showScopedChannelOperation } from "./scopedChannelMessagesQuery";
 import { scopedChannelMessagesKey } from "./scopedSpaceQueryRuntime";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
@@ -43,7 +44,7 @@ export interface ScopedJumpRequest {
   budget?: number;
 }
 
-type Step = { kind: "done"; outcome: ScopedJumpOutcome } | { kind: "load" } | { kind: "wait" };
+type Step = { kind: "around"; operation: string } | { kind: "done"; outcome: ScopedJumpOutcome } | { kind: "load" } | { kind: "wait" };
 
 function isJumpTarget(message: { messageId: string; createOperationId: string }, target: ScopedJumpTarget): boolean {
   return "messageId" in target
@@ -69,6 +70,7 @@ export function scopedJumpStep(
     return { kind: "done", outcome: "failed" };
   }
   if (entry.messages.some((message) => isJumpTarget(message, target))) return { kind: "done", outcome: "loaded" };
+  if ("createOperationId" in target) return { kind: "around", operation: target.createOperationId };
   // A page already in flight (the timeline's own near-top load): wait for it rather than count it.
   if (entry.status === "loading" || entry.status === "loadingMore") return { kind: "wait" };
   if (entry.nextCursor === null || entry.nextCursor === undefined) return { kind: "done", outcome: "missing" };
@@ -88,6 +90,7 @@ export async function jumpToScopedMessage(request: ScopedJumpRequest): Promise<S
     if (!isCurrent()) return "stale";
     const step = scopedJumpStep(store.getState().entries[key], target, pages, budget);
     if (step.kind === "done") return step.outcome;
+    if (step.kind === "around") return showScopedChannelOperation(store, spaceId, channelId, step.operation, isCurrent);
     if (step.kind === "wait") {
       await settled(store, key);
       continue;

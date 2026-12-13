@@ -61,8 +61,8 @@ describe("scopedJumpStep", () => {
       outcome: "loaded",
     });
     expect(scopedJumpStep(entry(["m1"], null), { createOperationId: "m1" }, 0, 10)).toEqual({
-      kind: "done",
-      outcome: "missing",
+      kind: "around",
+      operation: "m1",
     });
     expect(scopedJumpStep(entry(["m1"], null), { messageId: "op-m1" }, 0, 10)).toEqual({
       kind: "done",
@@ -116,15 +116,6 @@ describe("jumpToScopedMessage", () => {
     const store = seeded(["m9"], "c0");
     const { loadOlder, calls } = pager([["m8"], ["m7"], ["m6"]]);
     expect(await jumpToScopedMessage({ ...base, store, target: { messageId: "m7" }, loadOlder })).toBe("loaded");
-    expect(calls()).toBe(2);
-  });
-
-  it("loads older pages until the message with this create operation is there (Show in chat)", async () => {
-    const store = seeded(["m9"], "c0");
-    const { loadOlder, calls } = pager([["m8"], ["m7"], ["m6"]]);
-    expect(await jumpToScopedMessage({ ...base, store, target: { createOperationId: "op-m7" }, loadOlder })).toBe(
-      "loaded",
-    );
     expect(calls()).toBe(2);
   });
 

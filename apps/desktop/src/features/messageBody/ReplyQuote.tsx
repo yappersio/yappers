@@ -136,20 +136,33 @@ export function ReplyQuoteView({ facts, color, onJump, busy, yapp = null }: Repl
   }
   if (yapp !== null) {
     return (
-      <button
-        type="button"
-        aria-label={messages.webxdc.replyYappLabel(yapp.quote.name)}
+      <div
+        aria-busy={busy || undefined}
         data-scope="reply-quote"
         data-part="root"
         data-state="available"
         data-actionable=""
         data-yapp=""
         style={color === undefined ? undefined : ({ "--person-color": color } as CSSProperties)}
-        onClick={yapp.onOpen}
         className="hub-has-scope hub-scope-reply-quote hub-has-part hub-part-root"
       >
-        <YappQuoteBody yapp={yapp.quote} />
-      </button>
+        <button
+          type="button"
+          aria-label={onJump ? text.quoteLabel(facts.authorName, yapp.quote.name) : yapp.quote.name}
+          onClick={onJump ?? yapp.onOpen}
+        >
+          <YappQuoteBody yapp={yapp.quote} />
+        </button>
+        <button
+          type="button"
+          data-part="excerpt"
+          className="hub-has-scope hub-scope-reply-quote hub-has-part hub-part-excerpt"
+          aria-label={messages.webxdc.replyYappLabel(yapp.quote.name)}
+          onClick={yapp.onOpen}
+        >
+          {messages.webxdc.cardOpen}
+        </button>
+      </div>
     );
   }
   const excerpt =

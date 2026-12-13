@@ -17,6 +17,7 @@ import {
 } from "../../bridge/scopedMessagesBridge";
 import { scopedSpaceChannels } from "../../bridge/scopedSpacesBridge";
 
+import { jumpToScopedMessage } from "./scopedSearchJump";
 import * as messagesQuery from "./scopedChannelMessagesQuery";
 import { setScopedPinAction, setScopedReactionAction } from "./scopedReactionActions";
 import { deleteScopedMessageAction, editScopedMessageAction } from "./scopedSpaceActions";
@@ -330,6 +331,43 @@ describe("FE-04: the rows one channel keeps stay bounded", () => {
     // Every row between the window's ends is there, in order: nothing was skipped on the way.
     const indexes = entryOf(store).messages.map((message) => Number.parseInt(message.messageId, 16));
     expect(indexes).toEqual(indexes.map((_, at) => 3_000 - at));
+  });
+
+  it("jumps directly to an unloaded reply and returns to the live newest page", async () => {
+    const store = createScopedSpaceQueryStore();
+    const channel = fakeChannel(2_000);
+    await messagesQuery.loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    const reads = channel.reads;
+    expect(shown(store, 203)).toBeUndefined();
+    expect(await jumpToScopedMessage({
+      store, spaceId: SPACE_ID, channelId: CHANNEL_ID, target: { createOperationId: id(203) },
+      isCurrent: () => true,
+    })).toBe("loaded");
+    expect(channel.reads).toBe(reads + 1);
+    expect(shown(store, 203)?.messageId).toBe(id(203));
+    expect(entryOf(store).hasNewer).toBe(true);
+    channel.append();
+    const newest = messagesQuery.attachScopedChannelNewest(store, SPACE_ID, CHANNEL_ID);
+    await messagesQuery.loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    await newest;
+    expect(entryOf(store).hasNewer).toBe(false);
+    expect(entryOf(store).messages[0]?.messageId).toBe(id(2_001));
+    expect(channel.reads).toBe(reads + 2);
+  });
+
+  it("keeps the current page when the target disappears or a newer jump wins", async () => {
+    const store = createScopedSpaceQueryStore();
+    fakeChannel(2_000);
+    await messagesQuery.loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    const jump = (index: number, isCurrent = () => true) => jumpToScopedMessage({
+      store, spaceId: SPACE_ID, channelId: CHANNEL_ID, target: { createOperationId: id(index) }, isCurrent,
+    });
+    expect(await jump(0)).toBe("missing");
+    let current = true;
+    const first = jump(203, () => current);
+    current = false;
+    expect(await first).toBe("stale");
+    expect(entryOf(store).messages[0]?.messageId).toBe(id(2_000));
   });
 
   it("far up, a change reads only the rows around the reader; the jump shows the newest", async () => {

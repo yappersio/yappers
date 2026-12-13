@@ -417,6 +417,7 @@ export async function loadOlderScopedChannelMessages(
   if (
     current === null ||
     current.nextCursor === null ||
+    (current.hasNewer && current.status === "refreshing") ||
     current.status === "loading" ||
     current.status === "loadingMore"
   ) {
@@ -545,6 +546,40 @@ export async function loadNewerScopedChannelMessages(
       errorCode,
     });
   }
+}
+
+/** Replace the window only after the requested operation is found and the jump is still current. */
+export async function showScopedChannelOperation(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+  operation: string,
+  isCurrent: () => boolean,
+): Promise<"loaded" | "stale" | "missing" | "failed"> {
+  const key = scopedChannelMessagesKey(spaceId, channelId);
+  const account = store.getState().accountId;
+  const readAt = nextRequestGeneration();
+  const stale = () => !isCurrent() || account !== store.getState().accountId;
+  let response;
+  try {
+    response = await scopedChannelMessagesAround(spaceId, channelId, operation, SCOPED_MESSAGE_PAGE_LIMIT);
+  } catch (error) {
+    if (stale()) return "stale";
+    return commandErrorCode(error) === "scoped_not_found" ? "missing" : "failed";
+  }
+  const latest = messagesEntry(store, key);
+  if (stale() || latest === null) return "stale";
+  if (!response.messages.some((row) => row.createOperationId === operation)) return "missing";
+  const read = { ...response, reachesNewest: !response.hasNewer, readAt };
+  store.getState().replace(key, {
+    ...latest,
+    ...scopedWindowFields(scopedWindowFromRead(read, latest.changedAt ?? 0)),
+    status: "ready",
+    paging: undefined,
+    requestGeneration: nextRequestGeneration(),
+    errorCode: null,
+  });
+  return "loaded";
 }
 
 /**

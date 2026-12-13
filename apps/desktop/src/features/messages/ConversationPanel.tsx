@@ -276,8 +276,11 @@ export const ConversationPanel = memo(function ConversationPanel({
     (deliveryId: string) => endDmHighlight(key, deliveryId),
     [key],
   );
-  const returnToNewest = () =>
+  const [followToken, setFollowToken] = useState(0);
+  const returnToNewest = () => {
+    setFollowToken((token) => token + 1);
     void conversationQueryAdapter.returnToNewest(accountId, contact.accountId);
+  };
 
   const query = searchQuery.trim().toLocaleLowerCase(localeTag);
   // The pinned Yapps strip reads the pinned list again whenever a loaded message's pin changes.
@@ -458,6 +461,8 @@ export const ConversationPanel = memo(function ConversationPanel({
           onDeliveryChanged={refreshDelivery}
           calls={query.length > 0 ? [] : calls}
           placeholders={query.length > 0 ? [] : placeholders}
+          onJumpToNewest={entry.window.mode === "archive" ? returnToNewest : undefined}
+          followToken={followToken}
           highlightKey={highlightKey}
           onHighlightEnd={endHighlight}
         />
