@@ -33,6 +33,7 @@ export function useVerticalNavFit(
       const gap = parseFloat(listCss.rowGap) || 4;
       const padding = parseFloat(css.paddingTop) + parseFloat(css.paddingBottom);
       const bounds = shell.getBoundingClientRect();
+      if (!bounds.width || !shell.clientWidth || !shell.clientHeight) return;
       const scale = bounds.width / shell.clientWidth;
       const target = item.getBoundingClientRect().height / scale || 40;
       const top = (stage.getBoundingClientRect().top - bounds.top) / scale;
@@ -47,10 +48,10 @@ export function useVerticalNavFit(
         fits * target + (fits - 1) * gap + padding + (fits === count ? rule.current : 0);
       const header =
         ((element.parentElement?.getBoundingClientRect().top ?? bounds.top) - bounds.top) / scale;
-      element.style.setProperty(
-        "--hub-sysnav-top",
-        `${top - header + Math.max(0, (room - height) / 2)}px`,
-      );
+      const offset = top - header + Math.max(0, (room - height) / 2);
+      if (Number.isFinite(offset) && element.style.getPropertyValue("--hub-sysnav-top") !== `${offset}px`) {
+        element.style.setProperty("--hub-sysnav-top", `${offset}px`);
+      }
     };
     const observer = new ResizeObserver(measure);
     observer.observe(shell);
