@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties,
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties,
   type ReactNode } from "react";
 import { Pause, Play } from "lucide-react";
 import { useObjectUrl } from "../photo/useObjectUrl";
@@ -211,13 +211,19 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   const root = useRef<HTMLDivElement>(null);
   const audio = useRef<HTMLAudioElement>(null);
   const observed = useRef(false);
-  const visible = useVisibleAttachment(root, observed, identity);
+  const retryKey = `${identity}:${available ? 1 : 0}`;
+  const visible = useVisibleAttachment(root, observed, retryKey);
   const [requested, setRequested] = useState(false);
   const [preview, setPreview] = useState<InlineAttachmentResult>(null);
-  const [failed, setFailed] = useState(false);
+  // A transfer may settle before the channel publishes its new availability.
+  // Keep that result for this descriptor only. Never cache a remote refusal as bad bytes.
+  const network = useMemo(() => ({
+    available, pending: null as Promise<boolean> | null, failed: false, attempted: false,
+  }), [identity, available, downloadSession, eligibleForAutomaticPreview]);
+  const [failure, setFailure] = useState<typeof network | null>(null);
+  const failed = failure === network;
   const [retryTick, setRetryTick] = useState(0);
   const retry = useRef({ key: "", index: 0 });
-  const retryKey = `${identity}:${available ? 1 : 0}`;
   if (retry.current.key !== retryKey) retry.current = { key: retryKey, index: 0 };
   useLayoutEffect(() => {
     setRequested(false);
@@ -229,13 +235,12 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   visibleRef.current = visible;
   // #224: whether this card's current fetch is automatic and still running; a manual download is
   // never cancelled by the card leaving view.
-  const automaticFetch = useRef(false);
+  const automaticFetch = useRef<(() => void) | null>(null);
   const cancelAutomaticFetchRef = useRef(cancelAutomaticFetch);
   cancelAutomaticFetchRef.current = cancelAutomaticFetch;
   function cancelAutomatic() {
-    if (!automaticFetch.current) return;
-    automaticFetch.current = false;
-    cancelAutomaticFetchRef.current?.();
+    automaticFetch.current?.();
+    automaticFetch.current = null;
   }
   // A real unmount cancels after the commit; StrictMode's immediate remount clears the timer first,
   // so its simulated unmount never stops a fetch the next setup reuses.
@@ -248,34 +253,16 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
       }, 0);
     };
   }, []);
-  const network = useRef<{ identity: string; attempted: boolean; available: boolean;
-    pending: Promise<boolean> | null; failed: boolean; decodeFailed: boolean; lastAvailable: boolean; epoch: number }>({
-    identity, attempted: false, available, pending: null, failed: false, decodeFailed: false, lastAvailable: available, epoch: 0,
-  });
-  if (network.current.identity !== identity) {
-    network.current = { identity, attempted: false, available, pending: null, failed: false,
-      decodeFailed: false, lastAvailable: available, epoch: 0 };
-  }
-  if (network.current.lastAvailable !== available) {
-    network.current.lastAvailable = available;
-    network.current.available = available;
-    network.current.pending = null;
-    network.current.epoch += 1;
-    // Manual Download can recover a failed automatic request; immutable undecodable bytes stay a card.
-    if (available && !network.current.decodeFailed) network.current.failed = false;
-  }
   const [seenAvailable, setSeenAvailable] = useState(available);
   if (seenAvailable !== available) {
     setSeenAvailable(available);
     setPreview(null);
-    setFailed(network.current.failed);
     if (!available) setRequested(false);
   }
   const [seenIdentity, setSeenIdentity] = useState(identity);
   if (seenIdentity !== identity) {
     setSeenIdentity(identity);
     setPreview(null);
-    setFailed(false);
     setRequested(false);
   }
   const [imageSize, setImageSize] = useState(() => imageSizes.get(identity) ?? null);
@@ -293,14 +280,12 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
 
   useEffect(() => {
     setPreview(null);
-    if (!visible || !observed.current || kind === null || (kind !== "image" && !requested) || network.current.failed ||
+    if (!visible || !observed.current || kind === null || (kind !== "image" && !requested) || network.failed ||
       (!available && !downloadable) || !eligibleForAutomaticPreview) return undefined;
     let live = true;
     let held: InlineAttachmentResult = null;
     let retryTimer = 0;
     const current = facts.current;
-    const networkState = network.current;
-    const epoch = networkState.epoch;
     const scheduleRetry = () => {
       const delay = previewRetryDelay(retry.current.index);
       if (delay === null) return false;
@@ -310,20 +295,28 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
       }, delay);
       return true;
     };
-    const fetch = networkState.available ? undefined : async (purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata) => {
+    const fetch = network.available ? undefined : async (purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata) => {
       if (purpose === "automatic" && (kind !== "image" || !canAutomaticallyDownloadPhoto(trustedSender) ||
         !permitsAutomaticDownload(downloadSession, automaticDownloadId))) return false;
-      if (networkState.pending !== null) return networkState.pending;
-      if (!current.downloadable || networkState.attempted) return false;
-      networkState.attempted = true;
-      if (purpose === "automatic") automaticFetch.current = true;
-      networkState.pending = current.download(purpose, expected).then((ok) => {
-        if (ok && networkState.epoch === epoch) networkState.available = true;
+      if (network.pending !== null) return network.pending;
+      if (!current.downloadable || network.attempted) return false;
+      network.attempted = true;
+      const stop = cancelAutomaticFetchRef.current;
+      const cancel = () => {
+        network.attempted = false;
+        network.pending = null;
+        stop?.();
+      };
+      if (purpose === "automatic") automaticFetch.current = cancel;
+      const pending = current.download(purpose, expected).then((ok) => {
+        if (ok && network.pending === pending) network.available = true;
         return ok;
       }).finally(() => {
-        if (purpose === "automatic") automaticFetch.current = false;
+        if (network.pending === pending) network.pending = null;
+        if (automaticFetch.current === cancel) automaticFetch.current = null;
       });
-      return networkState.pending;
+      network.pending = pending;
+      return network.pending;
     };
     const thumbnail = current.thumbnail === undefined ? undefined : async () =>
       current.thumbnail!(() => live && current.source.actionTarget?.isCurrent() !== false, imageReducedMotion);
@@ -336,24 +329,26 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
       held = result;
       setPreview(result);
       if (result !== null) retry.current.index = 0;
-      if (result === null && kind === "image" && available && scheduleRetry()) {
-        setFailed(false);
-        return;
-      }
-      setFailed(result === null);
       if (result === null) {
-        networkState.failed = true;
-        if (kind === "image") networkState.decodeFailed = true;
+        // No bytes yet (waiting for the origin, policy, a cancellation or
+        // another fetch). Keep observing the mounted tile for the next update.
+        if (kind === "image" && !network.available) return;
+        if (kind === "image" && scheduleRetry()) return;
+        network.failed = true;
+        setFailure(network);
       }
     });
     return () => {
       live = false;
       window.clearTimeout(retryTimer);
-      if (!visibleRef.current) cancelAutomatic();
+      if (!visibleRef.current) {
+        cancelAutomatic();
+        if (!network.available) network.attempted = false;
+      }
       releaseInlinePreview(held);
       setPreview(null);
     };
-  }, [visible, identity, kind, requested, available, downloadable, imageReducedMotion, eligibleForAutomaticPreview, downloadSession, automaticDownloadId, trustedSender, retryTick]);
+  }, [network, visible, identity, kind, requested, available, downloadable, imageReducedMotion, eligibleForAutomaticPreview, downloadSession, automaticDownloadId, trustedSender, retryTick]);
 
   // A video that is on this device shows its first frame before Play; a remote one is never
   // fetched for a poster.
@@ -375,7 +370,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   }, [identity, kind, visible, available]);
 
   // Prefer the locally decoded frame once available.
-  const senderPoster = useSenderPoster(posterFile, kind === "video" && visible && observed.current, trustedSender);
+  const senderPoster = useSenderPoster(posterFile, kind === "video" && visible && observed.current, automaticDownloads, downloadSession);
   const shownPoster = poster && posterUrl ? { ...poster, url: posterUrl } : senderPoster;
 
   const shown = visible && observed.current ? preview : null;
@@ -389,11 +384,10 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   }, [audioUrl, requested]);
 
   function fail() {
-    network.current.failed = true;
-    network.current.decodeFailed = true;
+    network.failed = true;
     releaseInlinePreview(preview);
     setPreview(null);
-    setFailed(true);
+    setFailure(network);
   }
 
   /** Inside the budget the file plays here; past it the viewer plays it, once it is on this device. */

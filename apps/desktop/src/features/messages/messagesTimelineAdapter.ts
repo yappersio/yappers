@@ -106,6 +106,10 @@ function sameFiles(
         return (
           other !== undefined &&
           file.contentId === other.contentId &&
+          file.fileName === other.fileName &&
+          file.mediaType === other.mediaType &&
+          file.plaintextBytes === other.plaintextBytes &&
+          file.fetchCancelId === other.fetchCancelId &&
           file.state === other.state &&
           file.failure === other.failure
         );
@@ -140,7 +144,10 @@ function sameMessage(
       left.replyTo?.excerpt === right.replyTo?.excerpt &&
       left.replyTo?.mentionsReader === right.replyTo?.mentionsReader &&
       sameReactions(left.reactions ?? [], right.reactions ?? []) &&
-      sameFiles(left.attachments, right.attachments))
+      sameFiles(left.attachments, right.attachments) &&
+      (left.videoPosters?.length ?? 0) === (right.videoPosters?.length ?? 0) &&
+      (left.videoPosters ?? []).every(({ video, poster }, i) =>
+        video === right.videoPosters?.[i]?.video && poster === right.videoPosters[i]?.poster))
   );
 }
 

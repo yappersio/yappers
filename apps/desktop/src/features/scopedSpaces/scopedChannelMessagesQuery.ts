@@ -681,11 +681,15 @@ export function revalidateScopedReaderRows(
   channelId: string,
 ): Promise<void> {
   const key = scopedChannelMessagesKey(spaceId, channelId);
-  // N1: a reader scrolled up pays at most one 60-row read a second per channel.
-  const now = Date.now();
-  const last = readerReadAt.get(store)?.get(key);
-  if (last !== undefined && now - last < 1_000) return Promise.resolve();
+  // N1: coalesce bursts but keep the trailing invalidation. The attachment
+  // origin and then the completed file may arrive within the same second.
+  const account = store.getState().accountId;
   return coalesceLoad(store, `${key}|reader`, async () => {
+    if (readerNote(store, key).row === null) return;
+    const last = readerReadAt.get(store)?.get(key);
+    const gap = last === undefined ? 0 : 1_000 - (Date.now() - last);
+    if (gap > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(1_000, gap)));
+    if (store.getState().accountId !== account) return;
     const row = readerNote(store, key).row;
     const current = messagesEntry(store, key);
     if (row === null || current === null) return;

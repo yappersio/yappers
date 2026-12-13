@@ -6,6 +6,8 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { attachmentPresentation, loadInlineAttachment } from "../../shared/ui/viewer/inlineAttachmentPreview";
+import { automaticPhotoAllowed } from "../../shared/files/autoDownloadPolicy";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import {
   scopedChannelMessages,
@@ -268,6 +270,58 @@ describe("FE-01: rows on older loaded pages see later edits and deletions", () =
       expect(shown(store, 42)?.pinned).toBe(true);
       expect(shown(store, 45)?.content).toMatchObject({ kind: "available", text: "arrived later" });
     });
+  });
+
+  it("upgrades the same visible row through late image metadata and download completion in a burst", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createScopedSpaceQueryStore();
+      const channel = fakeChannel(120);
+      await loadPages(store, 2);
+      readerAt(store, 40);
+      const file = { originOperationId: id(900), fileName: "photo", mediaType: "application/octet-stream",
+        plaintextBytes: 0, ciphertextBytes: 120, state: "pending" as const };
+      const update = async (state: "pending" | "not_downloaded" | "available") => {
+        const image = state === "pending" ? file : {
+          ...file, fileName: "photo.jpg", mediaType: "image/jpeg", plaintextBytes: 100, state,
+        };
+        channel.rows[44] = { ...channel.rows[44], content: { kind: "available", text: null, attachments: [image] } };
+        await messagesQuery.loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      const download = vi.fn(async () => false);
+      const thumbnail = vi.fn(async () => "blob:photo");
+      const presentations: string[] = [];
+      const previews: Promise<unknown>[] = [];
+      let previous: unknown;
+      const stop = store.subscribe(() => {
+        const row = shown(store, 45);
+        const attachment = row?.content.kind === "available" ? row.content.attachments[0] : undefined;
+        if (!attachment || previous === attachment) return;
+        previous = attachment;
+        const source = { ...attachment, sizeBytes: attachment.plaintextBytes, load: vi.fn() };
+        presentations.push(attachmentPresentation(source));
+        const allowed = automaticPhotoAllowed("trusted", { mobile: false, network: "unknown", trustedSender: true });
+        if (attachment.state === "available" || (allowed && attachment.state === "not_downloaded")) {
+          previews.push(loadInlineAttachment(source, attachment.state === "available" ? undefined : download,
+            () => true, thumbnail));
+        }
+      });
+      await update("pending");
+      await update("not_downloaded");
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(download).toHaveBeenCalledExactlyOnceWith("automatic", {
+        fileName: "photo.jpg", mediaType: "image/jpeg", plaintextBytes: 100,
+      });
+      await update("available");
+      await vi.advanceTimersByTimeAsync(1100);
+      stop();
+      expect(presentations).toEqual(["file", "image", "image"]);
+      expect(await Promise.all(previews)).toEqual([null, { kind: "image", url: "blob:photo" }]);
+      expect(thumbnail).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a remote change the reader is not looking at is read once the reader scrolls to it", async () => {

@@ -6,10 +6,9 @@
 import { useEffect, useState } from "react";
 
 import type { VideoPosterPair } from "../../../bridge/scopedMessageDto";
-import { useCurrentSession } from "../../../state/session/currentSession";
-import { canAutomaticallyDownloadPhoto } from "../../files/autoDownloadPolicy";
+import type { CurrentSession } from "../../../state/session/currentSession";
 import { permitsAutomaticDownload } from "../../files/localDownloadChoices";
-import type { AttachmentFetchPurpose, ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
+import { attachmentMetadataKey, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
 import { releaseImageUrl } from "./imagePreview";
 import type { VideoPoster } from "./videoPoster";
 
@@ -73,16 +72,16 @@ export async function senderPosterUrl(file: PosterFileRef, mayFetch: boolean, li
  * photo policy lets it be fetched like any small image. Null until then, and whenever the video
  * has none; the tile then keeps its other ways to a poster.
  */
-export function useSenderPoster(file: PosterFileRef | undefined, enabled: boolean, trustedSender: boolean): VideoPoster | null {
-  const session = useCurrentSession();
+export function useSenderPoster(
+  file: PosterFileRef | undefined, enabled: boolean, automatic: boolean, session: CurrentSession | null,
+): VideoPoster | null {
   const [poster, setPoster] = useState<VideoPoster | null>(null);
-  const identity = file?.identity;
-  const available = file?.available === true;
+  const metadata = file && attachmentMetadataKey(file.expected);
+  const mayFetch = automatic && !!file && permitsAutomaticDownload(session, file.automaticDownloadId);
   useEffect(() => {
     if (file === undefined || !enabled) return undefined;
     let live = true;
     let held: string | null = null;
-    const mayFetch = canAutomaticallyDownloadPhoto(trustedSender) && permitsAutomaticDownload(session, file.automaticDownloadId);
     void senderPosterUrl(file, mayFetch, () => live).then((url) => {
       if (!live) {
         releaseImageUrl(url);
@@ -98,6 +97,6 @@ export function useSenderPoster(file: PosterFileRef | undefined, enabled: boolea
     };
     // The poster follows the file's identity and presence, not every render of its ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [identity, available, enabled, trustedSender]);
+  }, [file?.identity, file?.available, file?.downloadable, metadata, enabled, session, mayFetch]);
   return poster;
 }

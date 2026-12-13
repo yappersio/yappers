@@ -274,6 +274,25 @@ describe("stabilizeGroups", () => {
     expect(stabilizeGroups([], next)).toBe(next);
   });
 
+  it("updates a mounted row for late metadata and poster pairing even with unchanged file ids and states", () => {
+    const file = { contentId: "c".repeat(64), fileName: "photo", mediaType: "application/octet-stream",
+      plaintextBytes: 0, state: "not_downloaded" as const, failure: null, fetchCancelId: null };
+    const groups = (patch: Partial<typeof file>, paired = false) => groupDirectMessages(newestFirst({
+      ...message(1, "incoming", 0),
+      attachments: [{ ...file, ...patch }, { ...file, contentId: "e".repeat(64) }],
+      videoPosters: paired ? [{ video: 0, poster: 1 }] : undefined,
+    }), null, oneDay);
+    const first = groups({});
+    for (const patch of [{ fileName: "photo.png" }, { mediaType: "image/png" }, { plaintextBytes: 42 }]) {
+      const next = groups(patch);
+      expect(stabilizeGroups(first, next)[0]).toBe(next[0]);
+      expect(next[0]?.key).toBe(first[0]?.key);
+    }
+    const paired = groups({}, true);
+    expect(stabilizeGroups(first, paired)[0]).toBe(paired[0]);
+    expect(stabilizeGroups(paired, groups({}, true))[0]).toBe(paired[0]);
+  });
+
   it("lets a file that changed state reach its row: a group whose files stand differently is new (test round 1, T29h)", () => {
     const file = (state: "not_downloaded" | "available") => ({
       contentId: "c".repeat(64),
