@@ -28,7 +28,7 @@ export function groupHandlers(context, spaces, voice) {
   }
   function create(name) {
     // A group may go unnamed; the Space mock wants a name, so the group's own is set after.
-    const made = spaces.scoped_create_space({name:name || "group"}), group = context.space(made.spaceId); groupKeys.add(group.spaceId); group.name = name;
+    const made = spaces.scoped_create_space({name:name || "group",joinPolicy:"invite_only"}), group = context.space(made.spaceId); groupKeys.add(group.spaceId); group.name = name;
     group.productKind = "group"; group.presence = null; group.createdAtMs = Date.now(); group.everyoneInvites = true; group.everyoneEdits = false;
     group.defaultPermissions = ["view_channel","send_message","join_voice","speak","add_reactions","attach_files","stream","invite"].sort();
     group.channels[0].name = "group-chat"; group.channels[1].name = "group-call"; group.revision = 1;

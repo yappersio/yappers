@@ -737,7 +737,7 @@ async function waitForContactState(app, accountId, state) {
 }
 
 async function createSpaceAndChannel(ownerApp) {
-  const created = await invoke(ownerApp, "scoped_create_space", { name: SPACE_NAME });
+  const created = await invoke(ownerApp, "scoped_create_space", { name: SPACE_NAME, joinPolicy: "approval" });
   const channel = await invoke(ownerApp, "scoped_create_channel", {
     spaceId: created.spaceId,
     name: CHANNEL_NAME,

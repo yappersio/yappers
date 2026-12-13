@@ -206,8 +206,8 @@ describe("scopedCreateSpace", () => {
 
   it("passes the name and returns the parsed ids", async () => {
     vi.mocked(invoke).mockResolvedValue(created);
-    const response = await scopedCreateSpace("Design");
-    expect(invoke).toHaveBeenCalledWith("scoped_create_space", { name: "Design" });
+    const response = await scopedCreateSpace("Design", "approval");
+    expect(invoke).toHaveBeenCalledWith("scoped_create_space", { name: "Design", joinPolicy: "approval" });
     expect(response).toEqual({
       spaceId: SPACE_ID,
       genesisOperationId: GENESIS_OPERATION_ID,
@@ -220,7 +220,7 @@ describe("scopedCreateSpace", () => {
       ...created,
       defaultChannelsError: { code: "scoped_internal" },
     });
-    const response = await scopedCreateSpace("Design");
+    const response = await scopedCreateSpace("Design", "approval");
     expect(response.spaceId).toBe(SPACE_ID);
     expect(response.defaultChannelsErrorCode).toBe("scoped_internal");
   });
@@ -234,7 +234,7 @@ describe("scopedCreateSpace", () => {
     ["an error with an extra key", { ...created, defaultChannelsError: { code: "x", entry: 1 } }],
   ])("rejects a response with %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
-    await expect(scopedCreateSpace("Design")).rejects.toThrow();
+    await expect(scopedCreateSpace("Design", "approval")).rejects.toThrow();
   });
 });
 

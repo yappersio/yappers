@@ -1,10 +1,4 @@
-// The Create Space form's steps (test round 1, plan slices T15 and F), pure
-// apart from the three actions they call: the name, who can join (three
-// cards, Invite only by default) and an optional icon. The Space is made
-// first. A choice other than the default and the icon follow as their own
-// commands, so a failure in either shows at its field while the Space, which
-// exists by then, still opens; another press of the form's button repeats
-// only the steps that are still owed.
+// The name and admission are created together. Only an optional icon can need a retry.
 
 import type { ScopedJoinPolicy } from "../../bridge/scopedJoinBridge";
 import type { MessageCatalog } from "../../i18n/types";
@@ -13,16 +7,11 @@ import type { EncodedPhoto } from "../../shared/ui/photo/photoEncoding";
 import { encodeScopedSpaceAvatar, setScopedSpaceAvatarAction } from "./scopedAvatarActions";
 import { createScopedSpaceAction } from "./scopedSpaceActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
-import { setScopedJoinPolicyAction } from "./scopedSpaceSettingsActions";
 
 /** Who can join a new Space, in the order the cards show them. */
 export const SCOPED_ADMISSIONS: readonly ScopedJoinPolicy[] = ["invite_only", "approval", "open"];
 
-/**
- * What every new Space starts with (the host's create sets it too): people ask to join, by an
- * invite or by the Space's code or link, so every new Space can be shared by a code (owner
- * 2026-12-04). Invite-only takes no code at all.
- */
+/** The preselected card in both Space creation forms. */
 export const DEFAULT_ADMISSION: ScopedJoinPolicy = "approval";
 
 /** A Space name is at most this many UTF-8 bytes on the wire (`ROOM_NAME_BYTES`). */
@@ -60,7 +49,6 @@ export function spaceIconChoice(photo: EncodedPhoto): SpaceIconChoice | null {
 /** What the new Space holds so far, as far as this form knows. */
 export interface CreateSpaceProgress {
   spaceId: string;
-  admission: ScopedJoinPolicy;
   /** The chosen icon is set on the Space. */
   iconSet: boolean;
 }
@@ -72,7 +60,6 @@ export interface CreateSpaceState {
   icon: SpaceIconChoice | null;
   nameError: string | null;
   iconError: string | null;
-  admissionError: string | null;
   /** The Space, once it exists. */
   created: CreateSpaceProgress | null;
 }
@@ -83,7 +70,6 @@ export const CREATE_SPACE_START: CreateSpaceState = {
   icon: null,
   nameError: null,
   iconError: null,
-  admissionError: null,
   created: null,
 };
 
@@ -97,7 +83,6 @@ export type CreateSpaceAction =
   | {
       kind: "created";
       progress: CreateSpaceProgress;
-      admissionError: string | null;
       iconError: string | null;
     };
 
@@ -118,7 +103,7 @@ export function createSpaceReducer(
     case "nameError":
       return { ...state, nameError: action.message };
     case "admission":
-      return { ...state, admission: action.value, admissionError: null };
+      return state.created === null ? { ...state, admission: action.value } : state;
     case "icon":
       return state.created?.iconSet === true
         ? state
@@ -130,7 +115,6 @@ export function createSpaceReducer(
         ...state,
         created: action.progress,
         nameError: null,
-        admissionError: action.admissionError,
         iconError: action.iconError,
       };
   }
@@ -148,15 +132,10 @@ export type CreateSpaceAttempt =
       progress: CreateSpaceProgress;
       /** Why the Space lacks its first channels; only the press that made the Space reports it. */
       defaultChannelsErrorCode: string | null;
-      admissionError: string | null;
       iconError: string | null;
     };
 
-/**
- * Makes the Space when it does not exist yet, then the steps still owed: the
- * chosen admission, when it is not what the Space holds (so the default costs
- * no command), and the chosen icon, when it is not set.
- */
+/** A retry after creation saves only the icon. */
 export async function attemptCreateSpace(
   state: CreateSpaceState,
   messages: MessageCatalog,
@@ -168,20 +147,10 @@ export async function attemptCreateSpace(
   if (progress === null) {
     const nameError = spaceNameError(state.name, messages);
     if (nameError !== null) return { kind: "nameError", message: nameError };
-    const made = await createScopedSpaceAction(scopedSpaceQueryStore, state.name.trim());
+    const made = await createScopedSpaceAction(scopedSpaceQueryStore, state.name.trim(), state.admission);
     if (!made.ok) return { kind: "failed", message: text.errorMessage(made.errorCode) };
-    progress = { spaceId: made.spaceId, admission: DEFAULT_ADMISSION, iconSet: false };
+    progress = { spaceId: made.spaceId, iconSet: false };
     defaultChannelsErrorCode = made.defaultChannelsErrorCode;
-  }
-
-  let admissionError: string | null = null;
-  if (state.admission !== progress.admission) {
-    const set = await setScopedJoinPolicyAction(progress.spaceId, state.admission);
-    if (set.ok) {
-      progress = { ...progress, admission: state.admission };
-    } else {
-      admissionError = form.admissionSaveFailed(text.errorMessage(set.errorCode));
-    }
   }
 
   let iconError: string | null = null;
@@ -197,5 +166,5 @@ export async function attemptCreateSpace(
       iconError = form.iconSaveFailed(text.errorMessage(set.errorCode));
     }
   }
-  return { kind: "created", progress, defaultChannelsErrorCode, admissionError, iconError };
+  return { kind: "created", progress, defaultChannelsErrorCode, iconError };
 }

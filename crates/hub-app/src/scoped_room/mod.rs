@@ -698,8 +698,9 @@ use hub_core::{
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
         RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType, RoomIconId,
-        RoomScopedControlAction, RoomScopedGenesisIdBody, RoomSpaceCreatedAction,
-        RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomScopedControlAction, RoomScopedGenesisIdBody, RoomScopedJoinPolicy,
+        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomSpaceJoinPolicySetAction,
+        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
         RoomTargetInviteCancellationAction, RoomTargetInviteExt, default_room_target_invite_expiry,
         derive_room_scoped_room_id,
     },
@@ -1780,6 +1781,19 @@ impl ScopedRoomUseCases {
         name: &str,
         now_ms: u64,
     ) -> Result<ScopedSpaceCreated, ScopedRoomError> {
+        self.create_space_with_policy(device, name, RoomScopedJoinPolicy::INVITE_ONLY, now_ms)
+    }
+
+    /// The first durable state includes the chosen policy. Invite-only is the
+    /// genesis rule. Other modes use the existing signed policy action in the
+    /// same admission batch, before any reader or channel sees the Space.
+    pub fn create_space_with_policy(
+        &self,
+        device: &DeviceKeyBundle,
+        name: &str,
+        policy: RoomScopedJoinPolicy,
+        now_ms: u64,
+    ) -> Result<ScopedSpaceCreated, ScopedRoomError> {
         let mut entropy = OsEntropy;
         let identity = self
             .app
@@ -1829,6 +1843,25 @@ impl ScopedRoomUseCases {
             now_ms,
         )?;
         let operation_id = signed.unsigned.operation_id;
+        let mut batch = vec![signed];
+        if policy != RoomScopedJoinPolicy::INVITE_ONLY {
+            let control =
+                RoomScopedControlAction::space_join_policy_set(&RoomSpaceJoinPolicySetAction {
+                    version: WireVersion::new(),
+                    policy,
+                    ext: Default::default(),
+                })?;
+            let signed = governance::sign(
+                &self.app,
+                device,
+                authoring::space_scope(room_id),
+                &local_authority,
+                &control,
+                &batch,
+                now_ms,
+            )?;
+            batch.push(signed);
+        }
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -1836,9 +1869,9 @@ impl ScopedRoomUseCases {
         // account's own Space list and is itself now a valid detail-query
         // target, so both scopes wake the desktop's query layer; nothing
         // else could possibly already be showing this room.
-        self.commit_one(
+        self.commit_operations(
             room_id,
-            signed,
+            batch,
             Vec::new(),
             &authorities,
             vec![

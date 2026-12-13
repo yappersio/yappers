@@ -351,7 +351,7 @@ async function assertMessageStaysHidden(page, spaceId, channelId, text, timeoutM
 // `src/bridge/scoped*Bridge.ts` counterparts.
 
 async function scopedCreateSpace(page, name) {
-  return invoke(page, "scoped_create_space", { name });
+  return invoke(page, "scoped_create_space", { name, joinPolicy: "approval" });
 }
 
 async function scopedCreateChannel(page, spaceId, name) {

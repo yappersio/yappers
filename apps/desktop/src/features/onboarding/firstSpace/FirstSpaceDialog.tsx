@@ -189,7 +189,6 @@ export function FirstSpaceDialog({
       dispatch({
         kind: "created",
         progress: attempt.progress,
-        admissionError: attempt.admissionError,
         iconError: attempt.iconError,
       });
       if (attempt.defaultChannelsErrorCode !== null) {
@@ -201,7 +200,7 @@ export function FirstSpaceDialog({
           ),
         });
       }
-      const stepError = attempt.admissionError ?? attempt.iconError;
+      const stepError = attempt.iconError;
       if (stepError !== null) {
         announceMessage(stepError);
         return;

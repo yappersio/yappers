@@ -34,8 +34,6 @@ export const createFormsMessages = {
         return "Toute personne avec le lien peut rejoindre.";
     }
   },
-  admissionSaveFailed: (reason: string) =>
-    `Ce choix n'a pas été enregistré. ${reason} Réessaie, ou change-le dans les réglages du Space.`,
 
   // Create Space: the optional icon.
   iconLabel: "Icône du Space",

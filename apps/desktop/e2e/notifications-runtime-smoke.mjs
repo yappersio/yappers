@@ -666,7 +666,7 @@ try {
   await step(2, async () => {
     await home(A);
     await home(B);
-    space = await invoke(A, "scoped_create_space", { name: "Notifications runtime" });
+    space = await invoke(A, "scoped_create_space", { name: "Notifications runtime", joinPolicy: "approval" });
     channel = await invoke(A, "scoped_create_channel", {
       spaceId: space.spaceId,
       name: "general",

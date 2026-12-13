@@ -2097,19 +2097,41 @@ impl DesktopState {
         &self,
         name: String,
     ) -> Result<ScopedCreateSpaceResponse, DesktopStateError> {
+        self.create_space_with_channels(name, "invite_only".to_owned(), &[])
+            .await
+    }
+
+    /// Create the Space with its policy before attempting the starter channels.
+    async fn create_space_with_channels(
+        &self,
+        name: String,
+        join_policy: String,
+        channels: &[(&str, ScopedChannelType)],
+    ) -> Result<ScopedCreateSpaceResponse, DesktopStateError> {
+        let policy = super::scoped_space_settings::parse_join_policy_wire_string(&join_policy)?;
         let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let result = self
-            .app
-            .scoped_rooms()
-            .create_space(device.signing_device(), &name, now);
+        let result = self.app.scoped_rooms().create_space_with_policy(
+            device.signing_device(),
+            &name,
+            policy,
+            now,
+        );
         let created = result.map_err(map_scoped_room_error)?;
+        let space_id = encode_id(created.room_id.as_bytes());
+        let default_channels_error =
+            parse_scoped_channel_access_choice(&ScopedChannelAccessChoice::Open)
+                .and_then(|access| {
+                    self.author_channels_in_order(&device, created.room_id, &access, channels)
+                })
+                .err()
+                .map(CommandError::from);
         Ok(ScopedCreateSpaceResponse {
-            space_id: encode_id(created.room_id.as_bytes()),
+            space_id,
             genesis_operation_id: encode_id(created.genesis_operation_id.as_bytes()),
-            default_channels_error: None,
+            default_channels_error,
         })
     }
 
@@ -2121,37 +2143,10 @@ impl DesktopState {
     pub async fn scoped_create_space_with_default_channels(
         &self,
         name: String,
+        join_policy: String,
     ) -> Result<ScopedCreateSpaceResponse, DesktopStateError> {
-        self.create_space_with_channels(name, &DEFAULT_CHANNELS)
+        self.create_space_with_channels(name, join_policy, &DEFAULT_CHANNELS)
             .await
-    }
-
-    /// The Space, its join policy, then `channels` in order
-    /// ([`Self::create_channels_in_order`]). A new Space asks to join
-    /// (`APPROVAL`): anyone holding its code or link asks, and a member
-    /// holding `invite` lets them in, so every new Space can be shared by a
-    /// code from its invite dialog (owner 2026-12-04). A Space with no
-    /// policy record reads `INVITE_ONLY`, which takes no code at all; the
-    /// owner may still choose it in Space settings. A policy that cannot be
-    /// set leaves the Space invite-only and never fails the command.
-    async fn create_space_with_channels(
-        &self,
-        name: String,
-        channels: &[(&str, ScopedChannelType)],
-    ) -> Result<ScopedCreateSpaceResponse, DesktopStateError> {
-        let mut created = self.scoped_create_space(name).await?;
-        if let Err(error) = self
-            .scoped_set_join_policy(created.space_id.clone(), "approval".to_owned())
-            .await
-        {
-            tracing::warn!(?error, "a new Space kept the invite-only join policy");
-        }
-        created.default_channels_error = self
-            .create_channels_in_order(&created.space_id, channels)
-            .await
-            .err()
-            .map(CommandError::from);
-        Ok(created)
     }
 
     /// ADR 0055 plan slice S7b1a.
@@ -2282,22 +2277,6 @@ impl DesktopState {
         Ok(ScopedCreateChannelResponse {
             channel_id: encode_id(channel_id.as_bytes()),
         })
-    }
-
-    /// Creates `channels` in order, each open to every member (plan slice
-    /// T15), under one unlock and one hold of `self.operations`.
-    async fn create_channels_in_order(
-        &self,
-        space_id: &str,
-        channels: &[(&str, ScopedChannelType)],
-    ) -> Result<(), DesktopStateError> {
-        let room_id = parse_scoped_room_id(space_id)?;
-        let access = parse_scoped_channel_access_choice(&ScopedChannelAccessChoice::Open)?;
-        let device = self
-            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
-            .await?;
-
-        self.author_channels_in_order(&device, room_id, &access, channels)
     }
 
     /// Authors `channels`, stopping at the first that fails. Every new
@@ -3816,6 +3795,19 @@ mod tests {
             .collect()
     }
 
+    #[tokio::test]
+    async fn initial_space_state_has_the_requested_join_policy_before_channels() {
+        let (_directory, state) = ready_state().await;
+        for mode in ["invite_only", "approval", "open"] {
+            let made = state
+                .create_space_with_channels(mode.to_owned(), mode.to_owned(), &[])
+                .await
+                .unwrap();
+            let policy = state.scoped_join_policy(made.space_id).await.unwrap();
+            assert_eq!(serde_json::to_value(policy).unwrap()["policy"], mode);
+        }
+    }
+
     /// Plan slice T15: a new Space lists `general-chat` (text), then
     /// `general-voice` (voice), both open to every member; the text channel
     /// takes a message at once, and the response reports no failure.
@@ -3824,7 +3816,10 @@ mod tests {
         let (_directory, state) = ready_state().await;
 
         let created = state
-            .scoped_create_space_with_default_channels("Fresh Space".to_owned())
+            .scoped_create_space_with_default_channels(
+                "Fresh Space".to_owned(),
+                "approval".to_owned(),
+            )
             .await
             .unwrap();
         let created = serde_json::to_value(created).unwrap();
@@ -3873,7 +3868,10 @@ mod tests {
         let (_directory, state) = ready_state().await;
         for round in 0..8 {
             let created = state
-                .scoped_create_space_with_default_channels(format!("Space {round}"))
+                .scoped_create_space_with_default_channels(
+                    format!("Space {round}"),
+                    "approval".to_owned(),
+                )
                 .await
                 .unwrap();
             assert!(created.default_channels_error.is_none(), "Space {round}");
@@ -3951,6 +3949,7 @@ mod tests {
         let created = state
             .create_space_with_channels(
                 "Half a start".to_owned(),
+                "approval".to_owned(),
                 &[
                     ("general-chat", ScopedChannelType::Text),
                     (too_long.as_str(), ScopedChannelType::Voice),

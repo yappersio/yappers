@@ -191,10 +191,10 @@ describe("createScopedSpaceAction", () => {
     });
     const store = createScopedSpaceQueryStore();
 
-    const result = await createScopedSpaceAction(store, "New Space");
+    const result = await createScopedSpaceAction(store, "New Space", "approval");
 
     expect(result).toEqual({ ok: true, spaceId: SPACE_ID, defaultChannelsErrorCode: null });
-    expect(scopedCreateSpace).toHaveBeenCalledWith("New Space");
+    expect(scopedCreateSpace).toHaveBeenCalledWith("New Space", "approval");
     expect(scopedListSpaces).toHaveBeenCalledTimes(1);
     const entry = store.getState().entries[SCOPED_SPACE_LIST_KEY];
     expect(entry?.kind === "spaceList" ? entry.spaces[0]?.spaceId : null).toBe(SPACE_ID);
@@ -208,7 +208,7 @@ describe("createScopedSpaceAction", () => {
     });
     vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [], syncing: [] });
 
-    const result = await createScopedSpaceAction(createScopedSpaceQueryStore(), "New Space");
+    const result = await createScopedSpaceAction(createScopedSpaceQueryStore(), "New Space", "approval");
 
     expect(result).toEqual({
       ok: true,

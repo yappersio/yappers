@@ -755,8 +755,8 @@ export async function scopedRemoveSyncingSpace(
   );
 }
 
-export async function scopedCreateSpace(name: string): Promise<ScopedCreateSpaceResponse> {
-  return invoke<unknown>("scoped_create_space", { name }).then(parseScopedCreateSpaceResponse);
+export async function scopedCreateSpace(name: string, joinPolicy: import("./scopedJoinBridge").ScopedJoinPolicy): Promise<ScopedCreateSpaceResponse> {
+  return invoke<unknown>("scoped_create_space", { name, joinPolicy }).then(parseScopedCreateSpaceResponse);
 }
 
 export async function scopedSpaceChannels(spaceId: string): Promise<ScopedSpaceChannelsResponse> {

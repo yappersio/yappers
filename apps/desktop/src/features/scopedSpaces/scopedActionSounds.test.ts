@@ -157,7 +157,7 @@ describe("creating", () => {
       inviteOperationId: "i".repeat(64),
     } as never);
 
-    expect((await createScopedSpaceAction(store, "Tokyo")).ok).toBe(true);
+    expect((await createScopedSpaceAction(store, "Tokyo", "approval")).ok).toBe(true);
     expect(heard()).toEqual(["created"]);
     expect((await createScopedChannelAction(store, SPACE_ID, "general", { kind: "open" }, "text", null)).ok).toBe(true);
     expect((await createScopedCategoryAction(store, SPACE_ID, "Trips")).ok).toBe(true);
@@ -173,7 +173,7 @@ describe("creating", () => {
     vi.mocked(scopedCreateCategory).mockRejectedValue(REFUSED);
     vi.mocked(scopedDefineRole).mockRejectedValue(REFUSED);
     vi.mocked(scopedCreateInviteLink).mockRejectedValue(REFUSED);
-    await createScopedSpaceAction(store, "Tokyo");
+    await createScopedSpaceAction(store, "Tokyo", "approval");
     await createScopedChannelAction(store, SPACE_ID, "general", { kind: "open" }, "text", null);
     await createScopedCategoryAction(store, SPACE_ID, "Trips");
     await defineScopedRoleAction(store, SPACE_ID, "Mods", [], { color: null, badge: null, hoist: false });

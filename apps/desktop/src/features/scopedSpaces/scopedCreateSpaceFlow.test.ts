@@ -21,11 +21,9 @@ import {
 } from "./scopedCreateSpaceFlow";
 import { createScopedSpaceAction } from "./scopedSpaceActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
-import { setScopedJoinPolicyAction } from "./scopedSpaceSettingsActions";
 import { spaceIconSpec } from "./spaceIconPhoto";
 
 vi.mock("./scopedSpaceActions", () => ({ createScopedSpaceAction: vi.fn() }));
-vi.mock("./scopedSpaceSettingsActions", () => ({ setScopedJoinPolicyAction: vi.fn() }));
 vi.mock("./scopedAvatarActions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./scopedAvatarActions")>()),
   setScopedSpaceAvatarAction: vi.fn(),
@@ -35,7 +33,6 @@ const SPACE_ID = "a".repeat(64);
 const TEXT = enCatalog.scopedSpaces;
 const FORM = enCatalog.createForms;
 const create = vi.mocked(createScopedSpaceAction);
-const setPolicy = vi.mocked(setScopedJoinPolicyAction);
 const setAvatar = vi.mocked(setScopedSpaceAvatarAction);
 
 const ICON: SpaceIconChoice = {
@@ -58,7 +55,6 @@ beforeEach(() => {
     spaceId: SPACE_ID,
     defaultChannelsErrorCode: null,
   });
-  setPolicy.mockReset().mockResolvedValue({ ok: true });
   setAvatar.mockReset().mockResolvedValue({ ok: true });
 });
 
@@ -95,9 +91,9 @@ describe("the form's steps", () => {
     const failed = stateAfter([{ kind: "nameError", message: "No." }]);
     expect(stateAfter([{ kind: "name", value: "H" }], failed).nameError).toBeNull();
     // The icon failed to save after the Space was made; choosing another, or none, clears it.
-    const owed: CreateSpaceProgress = { spaceId: SPACE_ID, admission: "invite_only", iconSet: false };
+    const owed: CreateSpaceProgress = { spaceId: SPACE_ID, iconSet: false };
     const failedIcon = stateAfter(
-      [{ kind: "created", progress: owed, admissionError: null, iconError: "Big." }],
+      [{ kind: "created", progress: owed, iconError: "Big." }],
       filled({ icon: ICON }),
     );
     expect(failedIcon.iconError).toBe("Big.");
@@ -105,12 +101,12 @@ describe("the form's steps", () => {
     expect(stateAfter([{ kind: "iconRemoved" }], failedIcon).iconError).toBeNull();
   });
 
-  const progress: CreateSpaceProgress = { spaceId: SPACE_ID, admission: "invite_only", iconSet: false };
+  const progress: CreateSpaceProgress = { spaceId: SPACE_ID, iconSet: false };
 
   it("locks the name once the Space exists, and shows what its steps left owed", () => {
     const state = stateAfter(
       [
-        { kind: "created", progress, admissionError: "Admission.", iconError: "Icon." },
+        { kind: "created", progress, iconError: "Icon." },
         { kind: "name", value: "Other" },
       ],
       filled({ icon: ICON, nameError: "Old." }),
@@ -119,22 +115,18 @@ describe("the form's steps", () => {
       name: "  Sunday Hikes ",
       created: progress,
       nameError: null,
-      admissionError: "Admission.",
       iconError: "Icon.",
     });
   });
 
-  it("changes the admission again after a step failed, clearing its error", () => {
-    const failed = stateAfter([
-      { kind: "created", progress, admissionError: "Admission.", iconError: null },
-    ]);
-    const changed = stateAfter([{ kind: "admission", value: "approval" }], failed);
-    expect(changed).toMatchObject({ admission: "approval", admissionError: null });
+  it("locks the policy after creation while retrying an icon", () => {
+    const made = stateAfter([{ kind: "created", progress, iconError: "Icon." }]);
+    expect(stateAfter([{ kind: "admission", value: "open" }], made)).toBe(made);
   });
 
   it("swaps or drops an icon that failed to save, but keeps one that is set", () => {
     const failed = stateAfter(
-      [{ kind: "created", progress, admissionError: null, iconError: "Icon." }],
+      [{ kind: "created", progress, iconError: "Icon." }],
       filled({ icon: ICON }),
     );
     expect(stateAfter([{ kind: "iconRemoved" }], failed)).toMatchObject({
@@ -142,7 +134,7 @@ describe("the form's steps", () => {
       iconError: null,
     });
     const set = stateAfter(
-      [{ kind: "created", progress: { ...progress, iconSet: true }, admissionError: null, iconError: null }],
+      [{ kind: "created", progress: { ...progress, iconSet: true }, iconError: null }],
       filled({ icon: ICON }),
     );
     expect(stateAfter([{ kind: "iconRemoved" }], set).icon).toBe(ICON);
@@ -168,29 +160,20 @@ describe("attemptCreateSpace", () => {
     const attempt = await attemptCreateSpace(filled(), enCatalog);
 
     expect(create).toHaveBeenCalledTimes(1);
-    expect(create).toHaveBeenCalledWith(scopedSpaceQueryStore, "Sunday Hikes");
-    expect(setPolicy).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledWith(scopedSpaceQueryStore, "Sunday Hikes", "approval");
     expect(setAvatar).not.toHaveBeenCalled();
     expect(attempt).toEqual({
       kind: "created",
-      progress: { spaceId: SPACE_ID, admission: "approval", iconSet: false },
+      progress: { spaceId: SPACE_ID, iconSet: false },
       defaultChannelsErrorCode: null,
-      admissionError: null,
       iconError: null,
     });
   });
 
-  it.each(["invite_only", "open"] as const)("sets the join policy to %s right after the Space", async (admission) => {
+  it.each(SCOPED_ADMISSIONS)("creates the Space with %s in a single call", async (admission) => {
     const attempt = await attemptCreateSpace(filled({ admission }), enCatalog);
-
-    expect(setPolicy).toHaveBeenCalledTimes(1);
-    expect(setPolicy).toHaveBeenCalledWith(SPACE_ID, admission);
-    expect(create.mock.invocationCallOrder[0]).toBeLessThan(setPolicy.mock.invocationCallOrder[0]);
-    expect(attempt).toMatchObject({
-      kind: "created",
-      progress: { spaceId: SPACE_ID, admission, iconSet: false },
-      admissionError: null,
-    });
+    expect(create).toHaveBeenCalledExactlyOnceWith(scopedSpaceQueryStore, "Sunday Hikes", admission);
+    expect(attempt.kind).toBe("created");
   });
 
   it("sets the icon after the policy, through the Space settings' own avatar action", async () => {
@@ -198,17 +181,14 @@ describe("attemptCreateSpace", () => {
 
     expect(setAvatar).toHaveBeenCalledTimes(1);
     expect(setAvatar).toHaveBeenCalledWith(scopedSpaceQueryStore, SPACE_ID, "AQID");
-    expect(setPolicy.mock.invocationCallOrder[0]).toBeLessThan(setAvatar.mock.invocationCallOrder[0]);
     expect(attempt).toMatchObject({
-      progress: { admission: "open", iconSet: true },
-      admissionError: null,
+      progress: { iconSet: true },
       iconError: null,
     });
   });
 
   it("sets the icon on the default admission too, without a policy command", async () => {
     await attemptCreateSpace(filled({ icon: ICON }), enCatalog);
-    expect(setPolicy).not.toHaveBeenCalled();
     expect(setAvatar).toHaveBeenCalledWith(scopedSpaceQueryStore, SPACE_ID, "AQID");
   });
 
@@ -217,7 +197,6 @@ describe("attemptCreateSpace", () => {
     await expect(
       attemptCreateSpace(filled({ admission: "open", icon: ICON }), enCatalog),
     ).resolves.toEqual({ kind: "failed", message: TEXT.errorMessage("scoped_storage_unavailable") });
-    expect(setPolicy).not.toHaveBeenCalled();
     expect(setAvatar).not.toHaveBeenCalled();
   });
 
@@ -227,7 +206,6 @@ describe("attemptCreateSpace", () => {
     expect(first).toMatchObject({
       kind: "created",
       defaultChannelsErrorCode: "scoped_internal",
-      progress: { admission: "invite_only" },
     });
     // The next press has the Space already: it neither makes one nor reports the channels again.
     const again = await attemptCreateSpace(
@@ -238,56 +216,34 @@ describe("attemptCreateSpace", () => {
     expect(again).toMatchObject({ kind: "created", defaultChannelsErrorCode: null });
   });
 
-  it("shows a failed policy at the admission cards, still sets the icon, and keeps the Space", async () => {
-    setPolicy.mockResolvedValue({ ok: false, errorCode: "scoped_not_member" });
-    const attempt = await attemptCreateSpace(filled({ admission: "open", icon: ICON }), enCatalog);
-
-    expect(attempt).toEqual({
-      kind: "created",
-      progress: { spaceId: SPACE_ID, admission: "approval", iconSet: true },
-      defaultChannelsErrorCode: null,
-      admissionError: FORM.admissionSaveFailed(TEXT.errorMessage("scoped_not_member")),
-      iconError: null,
-    });
-  });
-
   it("shows a failed icon at the icon field, keeping the admission that was set", async () => {
     setAvatar.mockResolvedValue({ ok: false, errorCode: "scoped_invalid_input" });
     const attempt = await attemptCreateSpace(filled({ admission: "invite_only", icon: ICON }), enCatalog);
 
     expect(attempt).toEqual({
       kind: "created",
-      progress: { spaceId: SPACE_ID, admission: "invite_only", iconSet: false },
+      progress: { spaceId: SPACE_ID, iconSet: false },
       defaultChannelsErrorCode: null,
-      admissionError: null,
       iconError: FORM.iconSaveFailed(TEXT.errorMessage("scoped_invalid_input")),
     });
   });
 
-  it("repeats only the step that is still owed", async () => {
-    const owed: CreateSpaceProgress = { spaceId: SPACE_ID, admission: "invite_only", iconSet: true };
-    const attempt = await attemptCreateSpace(
-      filled({ admission: "open", icon: ICON, created: owed }),
-      enCatalog,
-    );
-
+  it("retries the icon without creating the Space again", async () => {
+    const created = { spaceId: SPACE_ID, iconSet: false };
+    await attemptCreateSpace(filled({ icon: ICON, created }), enCatalog);
     expect(create).not.toHaveBeenCalled();
-    expect(setAvatar).not.toHaveBeenCalled();
-    expect(setPolicy).toHaveBeenCalledTimes(1);
-    expect(setPolicy).toHaveBeenCalledWith(SPACE_ID, "open");
-    expect(attempt).toMatchObject({ progress: { admission: "open", iconSet: true }, admissionError: null });
+    expect(setAvatar).toHaveBeenCalledOnce();
   });
 
   it("does nothing more once every step is done", async () => {
-    const done: CreateSpaceProgress = { spaceId: SPACE_ID, admission: "approval", iconSet: true };
+    const done: CreateSpaceProgress = { spaceId: SPACE_ID, iconSet: true };
     const attempt = await attemptCreateSpace(
       filled({ admission: "approval", icon: ICON, created: done }),
       enCatalog,
     );
     expect(create).not.toHaveBeenCalled();
-    expect(setPolicy).not.toHaveBeenCalled();
     expect(setAvatar).not.toHaveBeenCalled();
-    expect(attempt).toMatchObject({ kind: "created", admissionError: null, iconError: null });
+    expect(attempt).toMatchObject({ kind: "created", iconError: null });
   });
 });
 

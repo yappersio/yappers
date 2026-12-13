@@ -312,7 +312,7 @@ export function createRegressionFixture({ prefix, executable, chromium, log }) {
     return (await snapshot(a)).account.contacts.find((item) => item.state === "accepted");
   }
   async function createSpace(owner, name) {
-    const created = await invoke(owner, "scoped_create_space", { name });
+    const created = await invoke(owner, "scoped_create_space", { name, joinPolicy: "approval" });
     const channels = await wait(async () => {
       const value = await invoke(owner, "scoped_space_channels", { spaceId: created.spaceId });
       return value.channels.length > 0 ? value : null;

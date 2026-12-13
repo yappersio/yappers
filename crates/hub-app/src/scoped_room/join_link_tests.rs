@@ -176,8 +176,8 @@ pub(super) fn owner_creates_space_with_history_and_join_link(
     owner_creates_space_with_history_and_link(owner, policy, PLAIN_LINK, base_ms)
 }
 
-/// Creates a Space, a channel and one pre-join message as `owner`, sets the
-/// Space's join policy, and creates a join link with `options` naming
+/// Creates a Space with its policy, a channel and one pre-join message
+/// as `owner`, and creates a join link with `options` naming
 /// `owner`'s own endpoint ([`loopback_endpoint_hint`]) -- unlike
 /// `session_runtime_tests.rs`'s own `owner_creates_space_with_history_and_invite`,
 /// the requester's account is never named anywhere here: a join link carries
@@ -192,9 +192,13 @@ fn owner_creates_space_with_history_and_link(
     let space = owner
         .app
         .scoped_rooms()
-        .create_space(&owner.device, "Space", base_ms)
+        .create_space_with_policy(&owner.device, "Space", policy, base_ms)
         .expect("create space");
     let room_id = space.room_id;
+    assert_eq!(
+        owner.app.scoped_rooms().join_policy(room_id).unwrap(),
+        policy
+    );
     let channel_id = owner
         .app
         .scoped_rooms()
@@ -216,11 +220,6 @@ fn owner_creates_space_with_history_and_link(
             base_ms + 30,
         )
         .expect("owner sends text before the link is ever used");
-    owner
-        .app
-        .scoped_rooms()
-        .set_join_policy(&owner.device, room_id, policy, base_ms + 40)
-        .expect("owner sets the join policy");
     let link = owner
         .app
         .scoped_rooms()

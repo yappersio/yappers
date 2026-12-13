@@ -453,7 +453,9 @@ fn join_policy_wire_string(policy: RoomScopedJoinPolicy) -> &'static str {
     }
 }
 
-fn parse_join_policy_wire_string(value: &str) -> Result<RoomScopedJoinPolicy, DesktopStateError> {
+pub(super) fn parse_join_policy_wire_string(
+    value: &str,
+) -> Result<RoomScopedJoinPolicy, DesktopStateError> {
     match value {
         "invite_only" => Ok(RoomScopedJoinPolicy::INVITE_ONLY),
         "approval" => Ok(RoomScopedJoinPolicy::APPROVAL),

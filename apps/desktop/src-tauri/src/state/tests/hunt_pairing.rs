@@ -199,7 +199,10 @@ async fn the_last_device_after_removing_its_only_sibling_still_owns_spaces_and_p
             .await
             .expect("the second device pairs");
         owner
-            .scoped_create_space_with_default_channels("before removal".to_owned())
+            .scoped_create_space_with_default_channels(
+                "before removal".to_owned(),
+                "approval".to_owned(),
+            )
             .await
             .expect("a Space is created with two devices");
 
@@ -221,7 +224,10 @@ async fn the_last_device_after_removing_its_only_sibling_still_owns_spaces_and_p
         assert!(active[0].is_local, "the one left is this device");
 
         owner
-            .scoped_create_space_with_default_channels("after removal".to_owned())
+            .scoped_create_space_with_default_channels(
+                "after removal".to_owned(),
+                "approval".to_owned(),
+            )
             .await
             .expect("the last device still creates Spaces");
         let (_snapshot, handle, session_id) = owner

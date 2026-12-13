@@ -160,7 +160,7 @@ async function ensureReady(client) {
   return app;
 }
 async function offlineSpace(owner, name) {
-  const created = await invoke(owner, "scoped_create_space", { name });
+  const created = await invoke(owner, "scoped_create_space", { name, joinPolicy: "approval" });
   const channels = await wait(async () => {
     const value = await invoke(owner, "scoped_space_channels", { spaceId: created.spaceId });
     return value.channels.length > 0 ? value : null;
@@ -265,7 +265,6 @@ try {
       joinPolicy: "open",
     });
     space = created.spaceId;
-    await invoke(A, "scoped_set_join_policy", { spaceId: space, policy: "open" });
     await wait(async () => {
       const policy = await invoke(A, "scoped_join_policy", { spaceId: space });
       return policy.policy === "open";

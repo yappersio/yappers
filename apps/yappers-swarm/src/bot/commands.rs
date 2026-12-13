@@ -1914,20 +1914,17 @@ async fn react_dm(bot: &Bot, a: &Args<'_>) -> CmdResult {
 async fn create_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
     let created = to_json(
         &bot.state
-            .scoped_create_space_with_default_channels(a.str("name")?)
+            .scoped_create_space_with_default_channels(
+                a.str("name")?,
+                a.opt_str("joinPolicy")
+                    .unwrap_or_else(|| "approval".to_owned()),
+            )
             .await?,
     )?;
     let space = created["spaceId"].as_str().unwrap_or_default().to_owned();
     if let Some(policy) = a.opt_str("historyPolicy") {
         bot.state
             .scoped_set_history_policy(space.clone(), policy)
-            .await?;
-    }
-    if let Some(policy) = a.opt_str("joinPolicy")
-        && policy != "invite_only"
-    {
-        bot.state
-            .scoped_set_join_policy(space.clone(), policy)
             .await?;
     }
     for name in a.strings("extraChannels") {

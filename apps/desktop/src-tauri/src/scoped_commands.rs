@@ -71,10 +71,11 @@ pub async fn scoped_remove_syncing_space(
 #[tauri::command]
 pub async fn scoped_create_space(
     name: String,
+    join_policy: String,
     state: Active,
 ) -> Result<ScopedCreateSpaceResponse, CommandError> {
     state
-        .scoped_create_space_with_default_channels(name)
+        .scoped_create_space_with_default_channels(name, join_policy)
         .await
         .map_err(Into::into)
 }

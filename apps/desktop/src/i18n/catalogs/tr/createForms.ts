@@ -30,8 +30,6 @@ export const createFormsMessages: MessageCatalog["createForms"] = {
         return "Bağlantıya sahip herkes katılabilir.";
     }
   },
-  admissionSaveFailed: (reason: string) =>
-    `Bu seçim kaydedilemedi. ${reason} Tekrar dene ya da Space ayarlarından değiştir.`,
 
   iconLabel: "Space simgesi",
   iconHint: "PNG ya da JPEG, en fazla 512 KB. Space'teki herkes görür.",

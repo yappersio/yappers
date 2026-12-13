@@ -132,7 +132,7 @@ export function FirstSpaceDetails({
           legend={form.admissionLegend}
           value={state.admission}
           debounceMs={0}
-          message={state.admissionError === null ? undefined : <span role="alert">{state.admissionError}</span>}
+          disabled={busy || state.created !== null}
           onValueChange={(value) => {
             const next = SCOPED_ADMISSIONS.find((candidate) => candidate === value);
             if (next !== undefined) onAdmissionChange(next);

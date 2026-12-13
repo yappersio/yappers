@@ -34,8 +34,6 @@ export const createFormsMessages = {
         return "Cualquiera con el enlace puede unirse.";
     }
   },
-  admissionSaveFailed: (reason: string) =>
-    `Esta elección no se guardó. ${reason} Inténtalo de nuevo o cámbiala en los ajustes del Space.`,
 
   // Create Space: the optional icon.
   iconLabel: "Icono del Space",

@@ -177,7 +177,10 @@ mod tests {
         state.create_account().await.unwrap();
         let created = serde_json::to_value(
             state
-                .scoped_create_space_with_default_channels("Dashboard".to_owned())
+                .scoped_create_space_with_default_channels(
+                    "Dashboard".to_owned(),
+                    "approval".to_owned(),
+                )
                 .await
                 .unwrap(),
         )

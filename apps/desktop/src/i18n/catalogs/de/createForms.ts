@@ -34,8 +34,6 @@ export const createFormsMessages = {
         return "Jeder mit dem Link kann beitreten.";
     }
   },
-  admissionSaveFailed: (reason: string) =>
-    `Diese Wahl wurde nicht gespeichert. ${reason} Versuche es erneut oder ändere sie in den Einstellungen des Space.`,
 
   // Create Space: the optional icon.
   iconLabel: "Space-Symbol",

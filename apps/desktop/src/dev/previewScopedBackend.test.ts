@@ -537,9 +537,18 @@ describe("preview scoped backend messages", () => {
 });
 
 describe("preview scoped backend writes", () => {
+  it.each(["invite_only", "approval", "open"] as const)("creates with %s before any settings write", async (policy) => {
+    installScenario("default");
+    const { spaceId } = await scopedCreateSpace("Hikes", policy);
+    expect(await scopedJoinPolicy(spaceId)).toEqual({ policy });
+    const link = scopedCreateJoinLink(spaceId, { expiresInMs: null, maxUses: null, requiresApproval: false });
+    if (policy === "invite_only") await expect(link).rejects.toBeDefined();
+    else expect((await link).linkText).toBeTruthy();
+  });
+
   it("creates Spaces, channels and categories and moves channels between them", async () => {
     installScenario("default");
-    const created = await scopedCreateSpace("Board Games");
+    const created = await scopedCreateSpace("Board Games", "approval");
     expect((await scopedListSpaces()).spaces.map((space) => space.spaceId)).toContain(
       created.spaceId,
     );

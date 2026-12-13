@@ -34,8 +34,6 @@ export const createFormsMessages = {
         return "Anyone with the link can join.";
     }
   },
-  admissionSaveFailed: (reason: string) =>
-    `This choice wasn't saved. ${reason} Try again, or change it in the Space's settings.`,
 
   // Create Space: the optional icon.
   iconLabel: "Space icon",

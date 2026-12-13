@@ -297,7 +297,9 @@ export function spaceHandlers(context) {
     },
     scoped_create_space(args) {
       assertName(args.name);
+      if (!["invite_only", "approval", "open"].includes(args.joinPolicy)) refuse("scoped_invalid_input");
       const space = newSpace(args.name);
+      space.joinPolicy = args.joinPolicy;
       // Plan slice T15: the two channels the backend makes right after a
       // new Space, in that order, whatever the language.
       space.channels.push(

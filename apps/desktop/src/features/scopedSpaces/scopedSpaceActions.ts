@@ -40,11 +40,12 @@ export type ScopedActionResult = { ok: true } | { ok: false; errorCode: string }
 export async function createScopedSpaceAction(
   store: ScopedSpaceQueryStore,
   name: string,
+  joinPolicy: import("../../bridge/scopedJoinBridge").ScopedJoinPolicy,
 ): Promise<
   { ok: true; spaceId: string; defaultChannelsErrorCode: string | null } | { ok: false; errorCode: string }
 > {
   try {
-    const response = await scopedCreateSpace(name);
+    const response = await scopedCreateSpace(name, joinPolicy);
     await fetchScopedSpaceList(store);
     uiSound("created");
     return {
