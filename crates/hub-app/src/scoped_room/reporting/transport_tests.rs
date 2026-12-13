@@ -217,7 +217,7 @@ mod reporting_exchange_gate_tests {
         let local = AccountId::from_bytes([1; 32]);
         let peer = AccountId::from_bytes([2; 32]);
         for n in 0..=REPORT_WORK_BACKLOG {
-            queue.set_report_access(local, peer, true, n % 2 == 0, true);
+            queue.set_report_access(local, peer, true, n.is_multiple_of(2), true);
             let payload = Arc::new(());
             captures.push(Arc::downgrade(&payload));
             let ran = ran.clone();

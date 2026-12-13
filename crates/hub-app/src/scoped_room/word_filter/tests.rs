@@ -243,7 +243,7 @@ fn a_sixteen_kib_message_against_a_full_filter_stays_fast() {
     let mut terms: Vec<FilterTerm<'_>> = entries
         .iter()
         .enumerate()
-        .map(|(index, text)| term(text, index % 2 == 0))
+        .map(|(index, text)| term(text, index.is_multiple_of(2)))
         .collect();
     for list in [
         RoomWordFilterPresetList::ENGLISH,

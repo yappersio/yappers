@@ -347,7 +347,7 @@ fn interest_overflow_keeps_the_most_specific_entries_and_never_disables_wakes() 
         .map(|n| WakeChannel {
             room: message(3).0,
             channel: RoomChannelId::from_bytes(id(n, 2)),
-            all: n % 2 == 0,
+            all: n.is_multiple_of(2),
         })
         .collect();
     let muted: Vec<_> = (0..hub_core::sibling_wake::MAX_WAKE_MUTED_SPACES as u32 + 2)

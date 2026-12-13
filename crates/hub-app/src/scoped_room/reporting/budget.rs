@@ -86,7 +86,7 @@ mod tests {
         let mut cache = BoundedSet::<u64, u64, 4>::default();
         for n in 0..1000 {
             cache.insert(n, n);
-            if n % 2 == 0 {
+            if n.is_multiple_of(2) {
                 assert_eq!(cache.remove(&n), Some(n));
                 cache.insert(n, n + 1);
             }

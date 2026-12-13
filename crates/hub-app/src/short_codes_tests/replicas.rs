@@ -99,7 +99,7 @@ async fn a_shown_code_resolves_without_mixing_two_complete_replica_publications(
     let right = SimulatedRelay::new(Health::Up);
     for index in 0..SHORT_CODE_MAX_CHUNKS {
         if let Some(packet) = new.holds(&today_keys(&code).record_seed(index as u8)) {
-            if index % 2 == 0 {
+            if index.is_multiple_of(2) {
                 left.store(&packet);
             } else {
                 right.store(&packet);
