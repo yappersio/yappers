@@ -1,10 +1,14 @@
 import { windowAttention } from "../../../app/notifications/windowAttention";
 import { APP_LOCKED_ATTRIBUTE } from "../../../features/lock/lockDom";
 
+// Only a background lock needs this gate. A visible, unfocused window
+// must otherwise keep laying out normally (for example on a second screen).
+let awaitingFocus = false;
+
 /** The lock keeps the shell mounted at full size. An observer delivery
  * behind that cover says nothing about which panels should be visible. */
 export function surfaceCovered(): boolean {
-  return document.hidden || document.documentElement.hasAttribute(APP_LOCKED_ATTRIBUTE);
+  return awaitingFocus || document.hidden || document.documentElement.hasAttribute(APP_LOCKED_ATTRIBUTE);
 }
 
 // The page and native window can return at the same size. One subscription
@@ -14,10 +18,19 @@ let detach: (() => void) | undefined;
 
 function listen(): () => void {
   const visible = () => {
+    // Focus may already have returned when a paused page resumes.
+    if (awaitingFocus && windowAttention.attended()) awaitingFocus = false;
     if (surfaceCovered()) return;
     for (const listener of [...listeners]) listener();
   };
-  const lock = new MutationObserver(visible);
+  const lock = new MutationObserver((changes) => {
+    // A paused WebView can deliver lock and unlock together. Check the
+    // mutation records even if the attribute has already been removed.
+    if (changes.some((change) => change.attributeName === APP_LOCKED_ATTRIBUTE)) {
+      awaitingFocus = true;
+    }
+    visible();
+  });
   lock.observe(document.documentElement, {
     attributes: true,
     attributeFilter: [APP_LOCKED_ATTRIBUTE, "class", "data-hub-material", "hidden"],
@@ -30,6 +43,7 @@ function listen(): () => void {
   return () => {
     lock.disconnect();
     stopAttention();
+    awaitingFocus = false;
     document.removeEventListener("visibilitychange", visible);
     document.removeEventListener("resume", visible);
     window.removeEventListener("pageshow", visible);
@@ -52,8 +66,8 @@ export function hasSurfaceBox(node: HTMLElement): boolean {
 }
 
 /** A size delivery during concealment must not replace a good layout.
- * Reacquire the current targets on return, including same-size replacements.
- * Resize callbacks never disconnect or re-observe their own targets. */
+ * Reacquire the live targets on the first usable delivery after return.
+ * Only the return signal itself can re-arm the root observer. */
 export function watchSurfaceLayout(
   root: HTMLElement,
   targets: () => Iterable<Element | null>,
@@ -61,13 +75,9 @@ export function watchSurfaceLayout(
   restorePaint?: () => void,
 ) {
   let live = true;
-  const update = () => {
-    if (live && !surfaceCovered() && hasSurfaceBox(root)) measure();
-  };
-  const resize = new ResizeObserver(update);
+  let pendingRestore = false;
   const observed = new Set<Element>();
-  const refresh = () => {
-    if (!live) return;
+  const syncTargets = () => {
     const next = new Set<Element>([root]);
     for (const node of targets()) if (node) next.add(node);
     for (const node of observed) if (!next.has(node)) {
@@ -78,15 +88,30 @@ export function watchSurfaceLayout(
       resize.observe(node);
       observed.add(node);
     }
+  };
+  const update = () => {
+    if (!live || surfaceCovered() || !hasSurfaceBox(root)) return;
+    if (pendingRestore) {
+      pendingRestore = false;
+      syncTargets();
+      restorePaint?.();
+    }
+    measure();
+  };
+  const resize = new ResizeObserver(update);
+  const refresh = () => {
+    if (!live) return;
+    if (!pendingRestore) syncTargets();
     update();
   };
   const restore = () => {
     if (!live || surfaceCovered()) return;
-    restorePaint?.();
+    pendingRestore = true;
     // Unlock can precede the host's final layout by one delivery. Ask for
     // one fresh observation even if the final size equals the previous one.
-    if (observed.delete(root)) resize.unobserve(root);
-    refresh();
+    resize.unobserve(root);
+    resize.observe(root);
+    update();
   };
   const stop = followSurfaceVisibility(restore);
   if (restorePaint) root.addEventListener("contextrestored", restore, true);

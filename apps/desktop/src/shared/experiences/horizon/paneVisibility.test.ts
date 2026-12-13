@@ -13,7 +13,8 @@ const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
 const cleanups: Array<() => void> = [];
 
 function fixture() {
-  const mutations = new Map<object, Map<() => void, string[]>>();
+  type MutationDelivery = (records: Partial<MutationRecord>[]) => void;
+  const mutations = new Map<object, Map<MutationDelivery, string[]>>();
   class Box extends EventTarget {
     attributes = new Map<string, string>();
     parentElement: Box | null = null;
@@ -29,7 +30,7 @@ function fixture() {
     setAttribute(key: string, value: string) { this.attributes.set(key, value); this.change(key); }
     removeAttribute(key: string) { this.attributes.delete(key); this.change(key); }
     change(key: string) {
-      for (const [fn, filter] of mutations.get(this) ?? []) if (filter.includes(key)) fn();
+      for (const [fn, filter] of mutations.get(this) ?? []) if (filter.includes(key)) fn([{ attributeName: key }]);
     }
   }
   const html = new Box(0, 1220), shell = new Box(0, 1220), title = new Box(0, 1220);
@@ -64,7 +65,7 @@ function fixture() {
     disconnect() {}
   });
   vi.stubGlobal("MutationObserver", class {
-    constructor(private deliver: () => void) {}
+    constructor(private deliver: MutationDelivery) {}
     observe(node: object, options: MutationObserverInit) {
       if (!mutations.has(node)) mutations.set(node, new Map());
       mutations.get(node)!.set(this.deliver, options.attributeFilter ?? []);
@@ -78,6 +79,7 @@ function fixture() {
     borderTopLeftRadius: "18px",
   }));
   let focus = () => {};
+  const attended = vi.spyOn(windowAttention, "attended").mockReturnValue(true);
   vi.spyOn(windowAttention, "onAttended").mockImplementation((listener) => {
     focus = listener;
     return () => { focus = () => {}; };
@@ -103,7 +105,9 @@ function fixture() {
       expect(groups.nav.style.width).toBe(`${width}px`);
     }
   };
-  return { doc, win, html, shell, world, nav, stage, rail, sheet, cell, pill, slots, resize, publish, stop, expectAll, focus: () => focus() };
+  return { doc, win, html, shell, world, nav, stage, rail, sheet, cell, pill, slots, resize, publish, stop, expectAll,
+    blur: () => attended.mockReturnValue(false),
+    focus: () => { attended.mockReturnValue(true); focus(); } };
 }
 
 afterEach(() => {
@@ -115,6 +119,34 @@ afterEach(() => {
 });
 
 describe("Horizon pane lifetime", () => {
+  it("keeps both slots through a background lock and repaints only after the paused world has a box", async () => {
+    const f = fixture();
+    await flush();
+    f.expectAll(285);
+    const canvases = f.world.querySelectorAll();
+    for (const canvas of canvases) frostShown.set(canvas, "painted");
+    f.blur();
+    f.doc.hidden = true;
+    f.doc.dispatchEvent(new Event("visibilitychange"));
+    const unlock = coverApp(f.doc);
+    f.world.width = f.nav.width = f.cell.width = 0;
+    f.resize();
+    unlock();
+    f.doc.hidden = false;
+    f.doc.dispatchEvent(new Event("visibilitychange"));
+    f.focus();
+    await flush();
+    f.expectAll(285);
+    expect(canvases.every((canvas) => frostShown.has(canvas))).toBe(true);
+    f.world.width = 1220;
+    f.nav.width = 300;
+    f.cell.width = 320;
+    f.resize();
+    expect(canvases.some((canvas) => frostShown.has(canvas))).toBe(false);
+    await flush();
+    f.expectAll(300);
+  });
+
   it("retains both slots while locked and repaints at unlock without another resize", async () => {
     const f = fixture();
     await flush();
