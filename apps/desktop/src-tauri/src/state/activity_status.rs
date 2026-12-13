@@ -42,7 +42,7 @@ use super::{DesktopState, DesktopStateError, now_ms};
 const ACTIVITY_SETTINGS_FILE: &str = "activity-settings.json";
 
 /// Bound class: local preference list; adding one is the only way in, and
-/// removing one frees it. The UI offers the catalog (about ninety entries).
+/// removing one frees it. The UI offers the catalog and custom apps.
 pub(crate) const MAX_ACTIVITY_HIDDEN_APPS: usize = 256;
 /// Bound class: local preference list; see [`MAX_ACTIVITY_HIDDEN_APPS`].
 pub(crate) const MAX_ACTIVITY_CUSTOM_APPS: usize = 64;
@@ -305,16 +305,22 @@ fn catalog_matches(entry: &CatalogEntry, running: &BTreeSet<String>) -> bool {
         .any(|candidate| running.contains(&normalize_name(candidate)))
 }
 
-/// What this device should show now, from one sample (pure): music first
-/// when it is on and has a title, else the first catalog entry in catalog
-/// order, else this device's own entries in their order. Hidden entries are
-/// skipped. `None` means nothing shareable is running.
+/// Games take precedence over music, then other apps. Within each kind,
+/// the bundled catalog and then custom entries break ties in list order.
 pub(crate) fn choose_activity(
     process_names: &[String],
     music: Option<&MusicNow>,
     settings: &ActivitySettings,
     now_ms: u64,
 ) -> Option<DetectedActivity> {
+    let running: BTreeSet<String> = process_names
+        .iter()
+        .map(|name| normalize_name(name))
+        .filter(|name| !name.is_empty())
+        .collect();
+    if let Some(game) = matching_process(ActivityKind::Playing, &running, settings, now_ms) {
+        return Some(game);
+    }
     if settings.share_music
         && let Some(music) = music.filter(|music| is_allowed_music_source(&music.source))
     {
@@ -339,20 +345,20 @@ pub(crate) fn choose_activity(
             });
         }
     }
-    let running: BTreeSet<String> = process_names
-        .iter()
-        .map(|name| normalize_name(name))
-        .filter(|name| !name.is_empty())
-        .collect();
+    matching_process(ActivityKind::Using, &running, settings, now_ms)
+}
+
+fn matching_process(
+    kind: ActivityKind,
+    running: &BTreeSet<String>,
+    settings: &ActivitySettings,
+    now_ms: u64,
+) -> Option<DetectedActivity> {
     for entry in &CATALOG.entries {
-        if settings
-            .hidden_apps
-            .iter()
-            .any(|hidden| hidden == &entry.id)
-        {
+        if entry.kind != kind || settings.hidden_apps.contains(&entry.id) {
             continue;
         }
-        if catalog_matches(entry, &running) {
+        if catalog_matches(entry, running) {
             return Some(DetectedActivity {
                 key: entry.id.clone(),
                 name: entry.name.clone(),
@@ -362,11 +368,11 @@ pub(crate) fn choose_activity(
         }
     }
     for entry in &settings.custom_apps {
-        let key = custom_key(entry);
-        if settings.hidden_apps.iter().any(|hidden| hidden == &key) {
+        if entry.kind != kind || !running.contains(&normalize_name(&entry.executable)) {
             continue;
         }
-        if running.contains(&normalize_name(&entry.executable)) {
+        let key = custom_key(entry);
+        if !settings.hidden_apps.contains(&key) {
             return Some(DetectedActivity {
                 key,
                 name: entry.name.trim().to_owned(),
@@ -1075,7 +1081,7 @@ mod tests {
         assert_eq!(found.name, "Counter-Strike 2");
         assert_eq!(found.kind, ActivityKind::Playing);
 
-        // Catalog order decides when two entries are running.
+        // Process enumeration order cannot elevate an app over a game.
         let found = choose_activity(
             &["code".to_owned(), "dota2".to_owned()],
             None,
@@ -1128,27 +1134,67 @@ mod tests {
     }
 
     #[test]
-    fn music_wins_when_it_is_on_and_a_title_exists() {
+    fn a_browser_requires_a_custom_entry() {
+        let processes = ["Chrome.exe".to_owned()];
+        let mut settings = settings();
+        assert!(choose_activity(&processes, None, &settings, 1).is_none());
+        settings.custom_apps.push(CustomActivity {
+            name: "Chrome".to_owned(),
+            kind: ActivityKind::Using,
+            executable: "chrome".to_owned(),
+        });
+        let found = choose_activity(&processes, None, &settings, 1).unwrap();
+        assert_eq!(found.key, "custom:chrome");
+    }
+
+    #[test]
+    fn games_win_over_music_and_music_wins_over_apps() {
         let music = MusicNow {
             title: "Song".to_owned(),
             source: "Spotify.exe".to_owned(),
             position_ms: Some(90_000),
         };
-        let found = choose_activity(
-            &["cs2.exe".to_owned()],
-            Some(&music),
-            &settings(),
-            1_800_000_000_000,
-        )
-        .unwrap();
+        let mut settings = settings();
+        settings.custom_apps = vec![
+            CustomActivity {
+                name: "Editor".to_owned(),
+                kind: ActivityKind::Using,
+                executable: "editor".to_owned(),
+            },
+            CustomActivity {
+                name: "My Game".to_owned(),
+                kind: ActivityKind::Playing,
+                executable: "mygame".to_owned(),
+            },
+        ];
+        let processes = ["editor", "code", "mygame", "cs2.exe"].map(str::to_owned);
+        let now = 1_800_000_000_000;
+        let pick = |settings: &ActivitySettings| {
+            choose_activity(&processes, Some(&music), settings, now).unwrap()
+        };
+        assert_eq!(pick(&settings).key, "game.cs2");
+        settings.hidden_apps.push("game.cs2".to_owned());
+        assert_eq!(pick(&settings).key, "custom:mygame");
+        settings.hidden_apps.push("custom:mygame".to_owned());
+        let found = pick(&settings);
         assert_eq!(found.kind, ActivityKind::Listening);
         assert_eq!(found.name, "Song");
-        assert_eq!(found.started_at_ms, Some(1_800_000_000_000 - 90_000));
+        assert_eq!(found.started_at_ms, Some(now - 90_000));
 
-        let mut off = settings();
-        off.share_music = false;
-        let found = choose_activity(&["cs2.exe".to_owned()], Some(&music), &off, 1).unwrap();
-        assert_eq!(found.key, "game.cs2");
+        let blank = MusicNow {
+            title: " ".to_owned(),
+            ..music.clone()
+        };
+        assert_eq!(
+            choose_activity(&processes, Some(&blank), &settings, now)
+                .unwrap()
+                .key,
+            "app.vscode"
+        );
+        settings.share_music = false;
+        assert_eq!(pick(&settings).key, "app.vscode");
+        settings.hidden_apps.push("app.vscode".to_owned());
+        assert_eq!(pick(&settings).key, "custom:editor");
     }
 
     #[test]
