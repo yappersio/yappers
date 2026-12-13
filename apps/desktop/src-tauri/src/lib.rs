@@ -66,13 +66,13 @@ mod commands;
 #[cfg(feature = "gui")]
 mod community_catalog;
 #[cfg(feature = "gui")]
-mod data_export;
-#[cfg(feature = "gui")]
 mod composer_attachment_commands;
 #[cfg(feature = "gui")]
 mod connection_privacy_commands;
 mod content_signals;
 mod crash_capture;
+#[cfg(feature = "gui")]
+mod data_export;
 #[cfg(feature = "gui")]
 mod deadhand_commands;
 mod discord_template;

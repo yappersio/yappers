@@ -5,13 +5,13 @@
 //! thread and waits for it, so Rust calls it only from the blocking pool.
 
 use std::{
+    collections::BTreeMap,
     ffi::{CStr, CString, c_char},
     sync::{Arc, Mutex, PoisonError, atomic::AtomicU8, atomic::Ordering},
 };
 
 use super::{Bounds, OpenAnswer, OpenSpec, native_view};
 use crate::webxdc::runner::{CONTENT_RULE_LIST, RULES_FAILED, RULES_INSTALLED};
-use std::collections::BTreeMap;
 
 unsafe extern "C" {
     fn hub_ios_webxdc_open(

@@ -168,7 +168,7 @@ pub(crate) fn network_block() -> &'static str {
     view::NETWORK_BLOCK
 }
 
-/// The one view and the state the host reads. The lock guards only scalars and
+/// One session and the state the host reads. The lock guards only scalars and
 /// lists; the native view stays on the UI thread.
 #[derive(Default)]
 pub(crate) struct RunnerSlot {
@@ -615,9 +615,13 @@ impl RunnerSlot {
         visible: bool,
     ) -> Result<(bool, bool), String> {
         #[cfg(mobile)]
-        return view::set_visible(app, &self.host, visible).await;
+        {
+            view::set_visible(app, &self.host, visible).await
+        }
         #[cfg(desktop)]
-        view::set_visible(app, visible).await
+        {
+            view::set_visible(app, visible).await
+        }
     }
 
     /// Deliver every stored update after the view's last delivered serial for

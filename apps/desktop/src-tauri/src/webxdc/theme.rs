@@ -303,7 +303,10 @@ mod tests {
 
     #[test]
     fn themed_controls_leave_content_colors_to_the_yapp() {
-        let kit = YAPPERS_THEME_CSS.split_once("@layer yappers-kit {").unwrap().1;
+        let kit = YAPPERS_THEME_CSS
+            .split_once("@layer yappers-kit {")
+            .unwrap()
+            .1;
         assert!(kit.contains(".yp-button[aria-pressed="));
         assert!(!kit.contains("!important"));
         assert!(!kit.contains("filter:"));

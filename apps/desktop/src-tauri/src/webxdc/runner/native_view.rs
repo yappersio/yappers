@@ -11,7 +11,7 @@ use tauri::http::{Request, Response};
 use super::{Bounds, HostState, ViewIpc, ViewRequest, push_unique, record};
 use crate::webxdc::{archive, bridge, js};
 
-/// Whether a view is the one app view or the engine self-test's throwaway.
+/// Whether a view belongs to a session or the exclusive engine self-test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ViewKind {
     App,
@@ -104,7 +104,7 @@ pub(super) fn generation_for_host(host: &Arc<Mutex<HostState>>) -> Option<u64> {
         .map(|view| view.generation)
 }
 
-/// The view's archive and host, while `generation` is still the current view.
+/// The view's archive and host, while `generation` is still registered.
 fn view_of(generation: u64) -> Option<(Arc<archive::XdcArchive>, Arc<Mutex<HostState>>)> {
     views()
         .iter()
