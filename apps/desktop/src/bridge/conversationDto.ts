@@ -15,7 +15,7 @@ const MESSAGE_KEYS = ["direction", "peerAccountId", "deliveryId", "packetId", "c
 /** Keys the host sends only when they apply (#142 pins, mention marker, #182 friend copy, a poll,
  * a GIF reference that does not validate, a sticker, the forwarded label, a link preview). */
 const OPTIONAL_MESSAGE_KEYS = ["mentionsMe", "pinned", "pinnedAtMs", "pinnedByMe", "friendCopy",
-  "poll", "gifInvalid", "sticker", "forwarded", "linkPreview", "videoPosters"];
+  "poll", "gifInvalid", "sticker", "forwarded", "aiSentBy", "linkPreview", "videoPosters"];
 
 export function parseConversationPage(value: unknown): ConversationPageResponse {
   const page = record(value, "Conversation page");
@@ -88,6 +88,7 @@ function parseMessage(value: unknown): ConversationMessageSnapshot {
   if (message.pinnedByMe !== undefined) assertBoolean(message.pinnedByMe, "Pin author");
   if (message.friendCopy !== undefined) assertBoolean(message.friendCopy, "Friend copy mark");
   if (message.forwarded !== undefined) assertBoolean(message.forwarded, "Forwarded mark");
+  if (message.aiSentBy !== undefined) parseAiSentBy(message.aiSentBy);
   const poll = message.poll === undefined || message.poll === null ? null : parseScopedPoll(message.poll);
   if (message.gifInvalid !== undefined) assertBoolean(message.gifInvalid, "GIF invalid mark");
   const gif = message.gif === null ? null : parseGif(message.gif);
@@ -150,4 +151,13 @@ function parseReply(value: unknown): ConversationReplySnapshot {
     throw new BridgeValidationError("Reply availability is invalid");
   }
   return reply as unknown as ConversationReplySnapshot;
+}
+
+/** The author's AI agent wrote this DM through their bot; the author signed the mark. */
+function parseAiSentBy(value: unknown): void {
+  const mark = record(value, "AI sent mark");
+  exactKeys(mark, ["bot", "botName"], "AI sent mark");
+  if (typeof mark.bot !== "string" || typeof mark.botName !== "string") {
+    throw new BridgeValidationError("AI sent mark is invalid");
+  }
 }

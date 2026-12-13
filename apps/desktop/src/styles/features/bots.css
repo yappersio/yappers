@@ -120,3 +120,21 @@
   justify-content: flex-start;
   padding: var(--hub-space-2) 0;
 }
+
+.my-bots-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.my-bots-chips > li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
