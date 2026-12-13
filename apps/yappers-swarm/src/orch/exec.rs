@@ -1813,6 +1813,7 @@ impl Exec {
         match result {
             Ok((joined_at, approval, device)) => {
                 record.joined_at = Some(joined_at);
+                record.queued = false;
                 record.approval_requested = approval;
                 drop(ledger);
                 if let Some(space_id) = self.space_id(&space.id) {
@@ -1940,6 +1941,29 @@ impl Exec {
                     return Ok((redeemed.answer.finished_ms, requested, redeemed.device));
                 }
                 Some("requestPending") => requested = true,
+                Some("queued") => {
+                    // The app retries this join in the background. Do not
+                    // turn a queued reply into a refusal or another dial.
+                    {
+                        let mut ledger = ledger::lock(&self.ledger);
+                        let record = ledger
+                            .spaces
+                            .get_mut(&space.id)
+                            .and_then(|space| space.members.get_mut(&member.account))
+                            .ok_or("member record missing")?;
+                        record.queued = true;
+                        record.approval_requested = requested;
+                    }
+                    let (device, _, _) = self
+                        .qualified_device(
+                            &member.account,
+                            0,
+                            Self::secs(self.config.timeouts.request_arrival_s),
+                            Probe::Space(&space_id),
+                        )
+                        .await;
+                    return Ok((now_ms(), requested, device.ok_or("queued_join_pending")?));
+                }
                 other => return Err(format!("redeem_join_link answered {other:?}")),
             }
             if Instant::now() >= deadline {

@@ -69,6 +69,7 @@ pub struct MemberRecord {
     pub membership_operation_id: Option<String>,
     pub history: BTreeMap<String, super::history::ChannelHistory>,
     pub approval_requested: bool,
+    pub queued: bool,
     pub error: Option<String>,
 }
 

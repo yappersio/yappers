@@ -113,10 +113,35 @@ pub fn record(member: &mut super::ledger::MemberRecord, evidence: &Value) -> Res
     let history = channels(evidence)?;
     let membership = evidence["membershipOperationId"]
         .as_str()
+        .filter(|id| !id.is_empty())
         .ok_or("missing membership")?;
     member.membership_operation_id = Some(membership.to_owned());
     member.history = history;
+    // Only an explicitly queued redemption can finish asynchronously.
+    // The device's governance reader requires a current local membership.
+    if member.queued && member.joined_at.is_none() {
+        member.joined_at = Some(crate::now_ms());
+        member.error = None;
+        member.queued = false;
+    }
     Ok(())
+}
+
+#[test]
+fn queued_join_requires_membership_evidence_and_cannot_admit_a_stranger() {
+    use super::ledger::MemberRecord;
+    let mut member = MemberRecord {
+        queued: true,
+        ..MemberRecord::default()
+    };
+    assert!(record(&mut member, &serde_json::json!({"channels":{}})).is_err());
+    assert_eq!(member.joined_at, None);
+    let signed = serde_json::json!({"membershipOperationId":"52c58143","channels":{}});
+    record(&mut member, &signed).unwrap();
+    assert!(member.joined_at.is_some());
+    let mut stranger = MemberRecord::default();
+    record(&mut stranger, &signed).unwrap();
+    assert_eq!(stranger.joined_at, None);
 }
 
 /// Refreshes auxiliary fetch/moderation expectations; each final read is still judged
