@@ -86,11 +86,11 @@ async fn resolve<T, F: std::future::Future<Output = Result<T, DnsError>>>(
     fallback: DnsResolver,
     query: impl Fn(DnsResolver, Duration) -> F,
 ) -> Result<T, DnsError> {
-    if let Some(primary) = system {
-        match query(primary, Duration::from_secs(1)).await {
-            result @ (Ok(_) | Err(DnsError::NxDomain { .. })) => return result,
-            Err(_) => {}
-        }
+    if let Some(primary) = system
+        && let result @ (Ok(_) | Err(DnsError::NxDomain { .. })) =
+            query(primary, Duration::from_secs(1)).await
+    {
+        return result;
     }
     query(fallback, DNS_TIMEOUT).await
 }
