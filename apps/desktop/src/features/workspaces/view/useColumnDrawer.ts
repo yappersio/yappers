@@ -18,18 +18,16 @@ const EDGE_GAP_PX = 4;
 
 /**
  * Places the reveal zone (a fixed element in the body) over the Canvas's left edge, so the
- * pointer finds it at the window's edge in every look; it follows resizes. It measures in the next
- * frame, after the fold's own layout, never forcing one in the commit. The zone itself passes
+ * pointer finds it at the window's edge in every look. Measure on attachment
+ * and window resize only. The zone itself passes
  * pointer events through; moving within its reach only flips `data-near`, which fades the button
  * in without re-rendering React.
  */
 function placeEdge(zone: HTMLElement | null): (() => void) | undefined {
   if (zone === null) return undefined;
-  let frame = 0;
   let near = false;
   const reach = { left: 0, right: 0 };
   const place = () => {
-    frame = 0;
     const route = document.querySelector<HTMLElement>(".workspace-route");
     if (route === null) return;
     const rect = route.getBoundingClientRect();
@@ -40,19 +38,17 @@ function placeEdge(zone: HTMLElement | null): (() => void) | undefined {
     Object.assign(zone.style, { left: `${left}px`, top: `${rect.top}px`,
       width: `${right - left}px`, height: `${rect.height}px` });
   };
-  const schedule = () => { if (frame === 0) frame = requestAnimationFrame(place); };
   const pointer = (event: globalThis.PointerEvent) => {
     const next = event.clientX >= reach.left && event.clientX <= reach.right;
     if (next === near) return;
     near = next;
     zone.toggleAttribute("data-near", next);
   };
-  schedule();
-  window.addEventListener("resize", schedule, { passive: true });
+  place();
+  window.addEventListener("resize", place, { passive: true });
   window.addEventListener("pointermove", pointer, { passive: true });
   return () => {
-    cancelAnimationFrame(frame);
-    window.removeEventListener("resize", schedule);
+    window.removeEventListener("resize", place);
     window.removeEventListener("pointermove", pointer);
   };
 }
@@ -62,7 +58,8 @@ function columnElement(): HTMLElement | null {
 }
 
 function reducedMotion(): boolean {
-  return document.documentElement.dataset.hubMotion === "reduced";
+  return document.documentElement.dataset.hubMotion === "reduced" ||
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 /**
@@ -76,14 +73,11 @@ function slide(entering: boolean): Animation | null {
   if (duration === 0) return null;
   const hidden = { transform: "translateX(-100%)", opacity: 0 };
   const shown = { transform: "none", opacity: 1 };
-  column.style.willChange = "transform, opacity";
   const animation = column.animate(entering ? [hidden, shown] : [shown, hidden], {
     duration,
     easing: getComputedStyle(column).getPropertyValue("--hub-ease-standard").trim() || "ease-out",
     fill: entering ? "none" : "forwards",
   });
-  const settle = () => { column.style.willChange = ""; };
-  animation.finished.then(settle, settle);
   return animation;
 }
 
@@ -100,7 +94,8 @@ export function useColumnDrawer(workspace: Workspace): ColumnDrawer {
   const [collapsed, setCollapsed] = useState(() =>
     hasWindows && workspace.navCollapsed === true);
   const entering = useRef(false);
-  const leaving = useRef<Animation | null>(null);
+  const motion = useRef<Animation | null>(null);
+  useLayoutEffect(() => () => { motion.current?.cancel(); motion.current = null; }, [workspace.id]);
 
   // A Canvas with no panels is never folded; the account's choice resumes when a panel returns.
   useEffect(() => {
@@ -127,29 +122,30 @@ export function useColumnDrawer(workspace: Workspace): ColumnDrawer {
       setCollapsed(true);
       workspaceStore.setNavCollapsed(workspace.id, true);
     };
+    motion.current?.cancel();
     const exit = slide(false);
+    motion.current = exit;
     if (exit === null) {
       commit();
       return;
     }
-    // The windows take their new frames in one frame of their own, after the slide.
-    void exit.finished.then(() => requestAnimationFrame(() => {
-      leaving.current = exit;
-      commit();
-    }), () => undefined);
+    void exit.finished.then(() => {
+      if (motion.current === exit) commit();
+    }, () => undefined);
   }, [collapsed, hasWindows, workspace.id]);
 
   // The column is in the layout once unfolded and slides in from there; folded, it drops the
   // slide's kept end pose in the commit that hides it.
   useLayoutEffect(() => {
     if (collapsed) {
-      leaving.current?.cancel();
-      leaving.current = null;
+      motion.current?.cancel();
+      motion.current = null;
       return;
     }
     if (!entering.current) return;
     entering.current = false;
-    slide(true);
+    motion.current?.cancel();
+    motion.current = slide(true);
   }, [collapsed]);
 
   return { collapsed, open, close, edgeRef: placeEdge };

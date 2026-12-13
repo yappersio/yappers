@@ -75,8 +75,8 @@ export function useWorkspaceRectMotion({ stage, workspaceId, projection, movingI
     for (const frame of measured) {
       if (!frame.changed) continue;
       const duration = frame.directResize || stageChanged ? 0 : 250;
-      const content = animateWorkspaceRect(frame.content, frame.from, frame.target, false, duration, frame.moving, frame.contentSettings);
-      const material = animateWorkspaceRect(frame.material, frame.from, frame.target, true, duration, frame.moving, frame.materialSettings);
+      const content = animateWorkspaceRect(frame.content, frame.from, frame.target, duration, frame.moving, frame.contentSettings);
+      const material = animateWorkspaceRect(frame.material, frame.from, frame.target, duration, frame.moving, frame.materialSettings);
       owners.current.set(frame.id, { content: frame.content, material: frame.material, target: { ...frame.target }, moving: frame.moving, resizing: frame.directResize,
         dispose: () => { content(); material(); } });
     }
