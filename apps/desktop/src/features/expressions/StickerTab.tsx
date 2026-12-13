@@ -84,7 +84,7 @@ export function StickerTab({
   const document = usePersonalStickers((state) => state.document);
   const toggleFavourite = usePersonalStickers((state) => state.toggleFavourite);
   const [query, setQuery] = useState("");
-  const [pack, setPack] = useState<ScopedExpressionsList | null>(null);
+  const [pack, setPack] = useState<{ spaceId: string; value: ScopedExpressionsList } | null>(null);
   const [choosingPack, setChoosingPack] = useState(false);
   const [adding, setAdding] = useState(false);
   const [importingPack, setImportingPack] = useState<"link" | "file" | null>(null);
@@ -106,7 +106,7 @@ export function StickerTab({
     let live = true;
     scopedExpressionsList(spaceId)
       .then((value) => {
-        if (live) setPack(value);
+        if (live) setPack({ spaceId, value });
       })
       .catch(() => {
         if (live) setPack(null);
@@ -131,7 +131,7 @@ export function StickerTab({
   const favourites = document.stickers.filter(
     (sticker) => document.favourites.includes(sticker.id) && matches(sticker.title, sticker.keywords),
   );
-  const spaceItems = (pack?.items ?? []).filter((item) =>
+  const spaceItems = (pack && pack.spaceId === spaceId ? pack.value.items : []).filter((item) =>
     item.title.toLocaleLowerCase(locale).includes(search),
   );
   const builtinPacks = BUILTIN_STICKER_PACKS.map((builtin) => ({
@@ -155,19 +155,20 @@ export function StickerTab({
   // Every pack as one section of the list, in tab order: favourites first (there is no recent
   // list yet), then the bundled packs, the person's own and the Space's.
   const sections: StickerSection[] = [];
-  if (favourites.length > 0) {
+  const spaceTiles = spaceStickerSections(spaceId, spaceItems, document.favourites, toggleFavourite, onPick);
+  if (favourites.length > 0 || spaceTiles.favourites.length > 0) {
     sections.push({
       id: "favourites",
       title: text.sticker.favourites,
       icon: "favourites",
-      tiles: favourites.map((sticker) => ({
+      tiles: [...favourites.map((sticker): StickerTileDef => ({
         key: `favourite:${sticker.id}`,
         title: sticker.title,
         source: { kind: "personal", stickerId: sticker.id },
         favourite: true,
         onFavourite: () => toggleFavourite(sticker.id),
         onPick: () => void onPick?.({ kind: "personal", stickerId: sticker.id, title: sticker.title }),
-      })),
+      })), ...spaceTiles.favourites],
     });
   }
   for (const { pack: builtin, stickers } of builtinPacks) {
@@ -209,15 +210,7 @@ export function StickerTab({
       id: "space",
       title: text.sticker.space.pack,
       icon: { kind: "space", spaceId: space.spaceId, packItem: spaceItems[0].createOperationId },
-      tiles: spaceItems.map((item) => ({
-        key: item.createOperationId,
-        title: item.title,
-        source: { kind: "space", spaceId: space.spaceId, packItem: item.createOperationId },
-        favourite: document.favourites.includes(spaceStickerKey(space.spaceId, item.messageId)),
-        onFavourite: () => toggleFavourite(spaceStickerKey(space.spaceId, item.messageId)),
-        onPick: () =>
-          void onPick?.({ kind: "space", packItem: item.createOperationId, title: item.title }),
-      })),
+      tiles: spaceTiles.tiles,
     });
   }
 
@@ -304,6 +297,27 @@ interface StickerTileDef {
   favourite?: boolean;
   onFavourite?(): void;
   onPick(): void;
+}
+
+/** Both sections share the live item's send and favourite actions. */
+export function spaceStickerSections(
+  spaceId: string | undefined,
+  items: readonly Pick<ScopedExpressionsList["items"][number], "messageId" | "createOperationId" | "title">[],
+  favourites: readonly string[],
+  toggle: (key: string) => void,
+  pick?: (sticker: PickedSticker) => void | Promise<void>,
+) {
+  const tiles: StickerTileDef[] = spaceId === undefined ? [] : items.map((item) => {
+    const key = spaceStickerKey(spaceId, item.messageId);
+    return {
+      key, title: item.title,
+      source: { kind: "space", spaceId, packItem: item.createOperationId },
+      favourite: favourites.includes(key),
+      onFavourite: () => toggle(key),
+      onPick: () => void pick?.({ kind: "space", packItem: item.createOperationId, title: item.title }),
+    };
+  });
+  return { tiles, favourites: tiles.filter(tile => tile.favourite).map(tile => ({ ...tile, key: `favourite:${tile.key}` })) };
 }
 
 /** One pack: a tab in the pack row and a section of the list. */

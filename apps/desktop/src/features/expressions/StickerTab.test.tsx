@@ -8,7 +8,7 @@ import { STICKER_GUIDE_URL } from "../../shared/links/externalLinks";
 import type { Confirm, ConfirmRequest, ConfirmResult } from "../../shared/ui/overlay/useConfirm";
 import { createLinkOpener } from "../messageBody/linkOpen";
 import { AddPackDialog } from "./AddPackDialog";
-import { StickerTab } from "./StickerTab";
+import { spaceStickerSections, StickerTab } from "./StickerTab";
 
 function render(): string {
   return renderToStaticMarkup(
@@ -21,6 +21,19 @@ function render(): string {
 }
 
 describe("StickerTab", () => {
+  it("shares favourite actions with accessible Space tiles only", () => {
+    const pick = vi.fn(), toggle = vi.fn();
+    const items = [{ messageId: "msg", createOperationId: "op", title: "Dove" }];
+    const favourite = ["space:room:msg"];
+    const result = spaceStickerSections("room", items, favourite, toggle, pick);
+    expect(result.favourites.map(tile => tile.title)).toEqual(["Dove"]);
+    result.favourites[0]!.onPick();
+    expect(pick).toHaveBeenCalledWith({ kind: "space", packItem: "op", title: "Dove" });
+    result.favourites[0]!.onFavourite?.();
+    expect(toggle).toHaveBeenCalledWith("space:room:msg");
+    expect(spaceStickerSections("other", items, favourite, toggle, pick).favourites).toEqual([]);
+    expect(spaceStickerSections("room", [], favourite, toggle, pick).favourites).toEqual([]);
+  });
   it("offers adding and managing stickers, with the built-in packs before any of the person's own", () => {
     const html = render();
     expect(html).toContain("Add sticker");
