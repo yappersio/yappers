@@ -591,6 +591,49 @@ async fn exclusive_source_resizes_and_recovers_without_a_second_duplication() {
     assert_eq!(platform.sink(0).video(frame(true)), FrameVerdict::Taken);
 }
 
+#[tokio::test]
+async fn live_targets_restore_thirty_fps_on_the_original_exclusive_capture() {
+    let platform = Arc::new(FakePlatform {
+        exclusive: true,
+        ..Default::default()
+    });
+    let link = Arc::new(FakeLink::default());
+    let share = started(&platform, &link, p1080_30(), false).await;
+    for (resolution, height, fps, bitrate_bps) in [
+        (ResolutionDto::P720, 720, 15, 1_800_000),
+        (ResolutionDto::P1080, 1080, 30, 2_520_000),
+    ] {
+        share.observe(&SharerEventDto::Targets {
+            encoding: 0,
+            bitrate_bps,
+            fps,
+            resolution,
+        });
+        timeout(Duration::from_secs(5), async {
+            while share.settings().stream.height != height {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the new pipeline committed");
+        assert_eq!(
+            lock(&share.state).config.rate,
+            RateTargets { bitrate_bps, fps }
+        );
+    }
+    assert_eq!(platform.next.load(Ordering::Acquire), 1);
+    assert_eq!(
+        entries(&platform.log),
+        [
+            "start 1 1662x1080 of 3024x1964 at 30 fps",
+            "rate 1 1800000 15",
+            "resize 720 15",
+            "rate 1 2520000 30",
+            "resize 1080 30",
+        ]
+    );
+}
+
 /// R07: targets for a smaller preset that come while the capture starts
 /// over at it start it over once.
 #[tokio::test]
