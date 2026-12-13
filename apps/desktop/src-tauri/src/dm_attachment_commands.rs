@@ -95,6 +95,10 @@ pub fn remove_dm_attachment_selection_file(
 /// caption, answering the DM delivered as `reply_to` when given; emits the
 /// new revision as `send_direct_message` does.
 #[tauri::command]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tauri injects AppHandle and Active alongside six top-level fields from dmAttachmentsBridge.ts. Grouping those fields would change the JavaScript payload."
+)]
 pub async fn dm_send_attachments(
     peer_account_id: String,
     text: Option<String>,
