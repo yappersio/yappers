@@ -50,6 +50,16 @@ const EXPECTED: [&str; 6] = [
     "scoped_action_changed",
 ];
 
+// These lookups precede the write. Only the final failure is a finding.
+const PENDING_OBJECT: &[&str] = &[
+    "scoped_not_found",
+    "scoped_message_not_found",
+    "scoped_unknown_message",
+    "scoped_thread_not_found",
+    "webxdc_unknown_instance",
+    "scoped_poll_not_found",
+];
+
 fn finding(category: &str, hard: bool, device: Option<&str>, detail: String) -> Finding {
     Finding {
         category: category.to_owned(),
@@ -679,7 +689,13 @@ impl Busy {
                     Outcome::Failed(_) => false,
                 }
             }
-            BusyKind::ThreadReply { tag, text, .. } => {
+            BusyKind::ThreadReply { space, tag, text } => {
+                if !self
+                    .member(exec, space, &account, Duration::from_secs(30))
+                    .await
+                {
+                    return self.count(&kind_name, false);
+                }
                 let Some((space_id, channel, anchor)) =
                     self.wait_for(|state| state.threads.get(tag).cloned()).await
                 else {
@@ -1153,23 +1169,9 @@ impl Busy {
     async fn retry_unknown(&self, exec: &Exec, device: &str, cmd: &str, args: Value) -> bool {
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
-            let unknown = |code: &str| {
-                code.contains("unknown") || code.contains("not_found") || code.contains("missing")
-            };
+            let unknown = |code: &str| PENDING_OBJECT.contains(&code);
             let outcome = self
-                .cmd_expect(
-                    exec,
-                    device,
-                    cmd,
-                    args.clone(),
-                    &[
-                        "scoped_message_not_found",
-                        "scoped_unknown_message",
-                        "scoped_thread_not_found",
-                        "webxdc_unknown_instance",
-                        "scoped_poll_not_found",
-                    ],
-                )
+                .cmd_expect(exec, device, cmd, args.clone(), PENDING_OBJECT)
                 .await;
             match outcome {
                 Outcome::Ok(_) => return true,
@@ -2712,6 +2714,14 @@ impl Busy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_thread_is_retryable_but_a_denial_is_not() {
+        assert!(PENDING_OBJECT.contains(&"scoped_not_found"));
+        assert!(PENDING_OBJECT.contains(&"scoped_thread_not_found"));
+        assert!(!PENDING_OBJECT.contains(&"scoped_no_channel_access"));
+        assert!(!PENDING_OBJECT.contains(&"scoped_rejected"));
+    }
 
     #[test]
     fn planned_restarts_spare_busy_calls_shares_and_watches() {
