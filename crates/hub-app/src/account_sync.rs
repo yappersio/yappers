@@ -311,6 +311,47 @@ impl AccountSyncUseCases {
         coordinate_background: bool,
         progress: &PassProgress,
     ) -> Result<AccountSyncReport, AccountSyncError> {
+        let mut attempts = 0;
+        let report = retry_sync_pass(async || {
+            attempts += 1;
+            Box::pin(self.sync_peer_attempt(
+                node,
+                destination.clone(),
+                peer_device_id,
+                peer_device_generation,
+                entropy,
+                coordinate_background,
+                progress,
+            ))
+            .await
+        })
+        .await?;
+        // A restored account can learn labels even on the deferred or
+        // unchanged-catalog path, which skips checkpoint maintenance.
+        if node.identity().kind() == hub_store::LocalIdentityKind::Restored
+            && (attempts > 1
+                || report.manifest_refreshed
+                || report.documents.iter().any(|document| {
+                    Some(document.document_id) == report.account_core_document_id
+                        && document.sync.applied_changes > 0
+                }))
+        {
+            self.app.refresh_restored_devices(report.account_id);
+        }
+        Ok(report)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn sync_peer_attempt<E: EntropySource>(
+        &self,
+        node: &LocalDeviceNode,
+        destination: IrohEndpointAddr,
+        peer_device_id: DeviceId,
+        peer_device_generation: u32,
+        entropy: &mut E,
+        coordinate_background: bool,
+        progress: &PassProgress,
+    ) -> Result<AccountSyncReport, AccountSyncError> {
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _timer = crate::scoped_room::metrics::Timer::start(
             crate::scoped_room::metrics::Phase::AccountSyncPass,
@@ -497,7 +538,10 @@ impl AccountSyncUseCases {
         match reserved {
             Ok(()) => {}
             Err(hub_store::RelationshipStoreError::Store(error)) => return Err(error.into()),
-            Err(error @ hub_store::RelationshipStoreError::RetirementCasConflict) => {
+            Err(
+                error @ (hub_store::RelationshipStoreError::RetirementCasConflict
+                | hub_store::RelationshipStoreError::PublicationCasConflict),
+            ) => {
                 return Err(AccountSyncError::DeviceSync(Box::new(
                     DeviceSyncNetworkError::RelationshipRegistry(Box::new(error.into())),
                 )));
@@ -2086,6 +2130,33 @@ mod background_tests {
 mod offline_sibling_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn restore_write_between_catalog_read_and_reservation_restarts_from_fresh_evidence() {
+        let mut reads = 0;
+        let result = retry_sync_pass(async || {
+            reads += 1;
+            if reads == 1 {
+                return Err(AccountSyncError::from(
+                    DeviceSyncNetworkError::RelationshipRegistry(Box::new(
+                        hub_store::RelationshipStoreError::RetirementCasConflict.into(),
+                    )),
+                ));
+            }
+            Ok(reads)
+        })
+        .await;
+        assert!(matches!(result, Ok(2)));
+
+        let mut attempts = 0;
+        let result = retry_sync_pass(async || {
+            attempts += 1;
+            Err::<(), _>(AccountSyncError::PeerNotActive)
+        })
+        .await;
+        assert!(matches!(result, Err(AccountSyncError::PeerNotActive)));
+        assert_eq!(attempts, 1);
+    }
+
     fn store_adoption(
         error: hub_store::AcceptedContactManifestAdoptionError,
     ) -> AcceptedContactHubCardAdoptionError {
@@ -2598,7 +2669,29 @@ fn is_remote_peer_governance_failure(error: &PeerGovernanceError) -> bool {
     )
 }
 
+// A restore import, inbound push or a second sibling can change the
+// account CAS between the evidence read and the reservation/commit. Reopen
+// the pass, including its catalog, authority, frontiers and admission proof.
+// Committed documents are merged by heads. Never reuse the losing proof.
+async fn retry_sync_pass<T>(
+    mut attempt: impl AsyncFnMut() -> Result<T, AccountSyncError>,
+) -> Result<T, AccountSyncError> {
+    for delay in [20, 80, 240] {
+        match attempt().await {
+            Err(error) if error.concurrent_write() => {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            result => return result,
+        }
+    }
+    attempt().await
+}
+
 impl AccountSyncError {
+    pub(crate) fn concurrent_write(&self) -> bool {
+        matches!(self, Self::DeviceSync(error) if relationship_failures::is_conflict(error))
+    }
+
     /// The exact variant's diagnostics code, where it says more than its failure class.
     pub(crate) fn as_code(&self) -> Option<&'static str> {
         Some(match self {

@@ -925,6 +925,13 @@ async fn sync_routes(
                     report.last_peer_governance_failure = sync.last_contact_skip;
                 }
             }
+            PassEnd::Finished(Err(error)) if error.concurrent_write() => {
+                // Do not mark a reachable sibling failed or idle while a
+                // restore is still publishing the same account.
+                report.deferred = report.deferred.saturating_add(1);
+                report.changed_routes = report.changed_routes.saturating_add(1);
+                tracing::debug!(?error, "account sync: concurrent write, retrying next pass");
+            }
             PassEnd::Finished(Err(error)) => {
                 let class = classify_sync_failure(&error);
                 let detail = failure_detail(class, &error);

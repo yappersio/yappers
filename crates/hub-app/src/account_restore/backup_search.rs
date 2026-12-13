@@ -550,6 +550,9 @@ impl HubApp {
             .unwrap_or_else(PoisonError::into_inner) = adoption
             .preferences
             .map(|preferences| (adoption.ciphertext_hash, preferences));
+        if let Ok(Some(identity)) = self.store().local_identity() {
+            self.refresh_restored_devices(identity.account_id());
+        }
         // A backup installed: the restore's history asks wait for no other one.
         self.note_restored_history(std::collections::BTreeMap::new());
         // RS-2: the search stays open for its window; a higher version found later installs too.

@@ -126,8 +126,8 @@ pub(crate) fn fingerprint(
     *digest.finalize().as_bytes()
 }
 
-/// Local I/O and raced projections retry the pass; rejected peer data stays isolated.
-pub(crate) fn is_local_failure(error: &crate::sync::DeviceSyncNetworkError) -> bool {
+/// Only conflicts can be fixed by preparing a new merge against current evidence.
+pub(super) fn is_conflict(error: &crate::sync::DeviceSyncNetworkError) -> bool {
     use crate::sync::{
         DeviceSyncNetworkError, RelationshipDocumentRegistryError, RelationshipSyncSessionError,
     };
@@ -146,13 +146,18 @@ pub(crate) fn is_local_failure(error: &crate::sync::DeviceSyncNetworkError) -> b
         },
         _ => None,
     };
-    if matches!(
+    matches!(
         registry,
         Some(RelationshipDocumentRegistryError::RelationshipStore(
             hub_store::RelationshipStoreError::RetirementCasConflict
                 | hub_store::RelationshipStoreError::PublicationCasConflict
         ))
-    ) {
+    )
+}
+
+/// Local I/O and raced projections retry the pass; rejected peer data stays isolated.
+pub(crate) fn is_local_failure(error: &crate::sync::DeviceSyncNetworkError) -> bool {
+    if is_conflict(error) {
         return true;
     }
     let mut cause: &(dyn std::error::Error + 'static) = error;

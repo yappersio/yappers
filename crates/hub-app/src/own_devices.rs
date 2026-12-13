@@ -194,6 +194,20 @@ impl HubApp {
         self.own_devices.observe(account, features);
     }
 
+    /// Refresh the local label cache from signed declarations before the
+    /// Devices page re-reads the governance-backed device list.
+    pub(crate) fn refresh_restored_devices(&self, account: AccountId) {
+        crate::run_store_work(|| {
+            if let Ok(prepared) = self.prepare_rebuilt_account_view(account) {
+                self.observe_own_device_declarations(account, prepared.base.device_features());
+                let _ = self.publish_state_invalidation(
+                    account,
+                    [crate::StateInvalidationScope::AccountProjection],
+                );
+            }
+        });
+    }
+
     fn own_device_last_seen(
         &self,
         identity: hub_store::LocalIdentity,
