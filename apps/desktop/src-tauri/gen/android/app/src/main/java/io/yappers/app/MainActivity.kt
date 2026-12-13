@@ -72,9 +72,9 @@ class MainActivity : TauriActivity() {
     microphone = AndroidMicrophonePermission(this)
     networkMonitor = AndroidNetworkMonitor(this, changed = {
       runOnUiThread { activeWebView?.evaluateJavascript("window.dispatchEvent(new Event('hub:mobile-network'))", null) }
-    }, routed = {
+    }, routed = { servers ->
       // Straight to Rust on the callback thread: the webview may be paused.
-      try { nativeNetworkChanged() } catch (_: UnsatisfiedLinkError) { /* Normal startup failed; no endpoint runs. */ }
+      try { nativeNetworkChanged(servers) } catch (_: UnsatisfiedLinkError) { /* Normal startup failed; no endpoint runs. */ }
     }).also { it.start() }
     acceptNotificationIntent(intent)
     acceptOpenIntent(intent)
@@ -263,7 +263,7 @@ class MainActivity : TauriActivity() {
   private var pendingAnswer: Pair<String, Boolean>? = null
   private external fun nativeAcceptCall(callId: String, video: Boolean)
   /** A new default network or new addresses on it (`android_network.rs`). */
-  private external fun nativeNetworkChanged()
+  private external fun nativeNetworkChanged(servers: String)
 
   private fun acceptNotificationIntent(source: Intent) {
     if (source.action == ColdPushNotifications.OPEN_NEWEST) {

@@ -392,6 +392,8 @@ impl EndpointConfig {
         // until the swarm names peers.
         #[cfg(feature = "swarm-hooks")]
         let builder = builder.hooks(crate::swarm_hooks::DenyHook);
+        #[cfg(target_os = "android")]
+        let builder = builder.dns_resolver(crate::android_dns::resolver());
         let endpoint = builder.bind().await?;
         #[cfg(feature = "swarm-hooks")]
         crate::swarm_hooks::install_endpoint_hints(&endpoint, self.mode);

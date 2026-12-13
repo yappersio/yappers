@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use tauri::{
     AppHandle, Manager,
-    tao::platform::android::prelude::{JNIEnv, JObject},
+    tao::platform::android::prelude::{JNIEnv, JObject, jni::objects::JString},
 };
 use tokio::{sync::Notify, time::Instant};
 
@@ -57,9 +57,16 @@ async fn tell_bursts() {
 /// on ConnectivityManager's callback thread. It only notes the change; the worker tells it.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_yappers_app_MainActivity_nativeNetworkChanged(
-    _env: JNIEnv<'_>,
+    mut env: JNIEnv<'_>,
     _this: JObject<'_>,
+    servers: JString<'_>,
 ) {
+    // This callback already has a valid JNI frame. Endpoint creation can
+    // race startup, so retain the snapshot even before the account opens.
+    let Ok(servers) = env.get_string(&servers).map(String::from) else {
+        return;
+    };
+    hub_net::set_android_dns(&servers);
     let Some(state) = APP
         .get()
         .and_then(|app| crate::account_host::current(app.app_handle()))

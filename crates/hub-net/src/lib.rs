@@ -4,7 +4,12 @@
 //! registration. Product authorization and state remain outside this crate.
 
 mod address_policy;
+#[cfg(any(target_os = "android", test))]
+mod android_dns;
 mod authenticated_peer;
+#[cfg(target_os = "android")]
+pub use android_dns::set_android_dns;
+
 mod blob_gc;
 mod blob_pool;
 mod blob_protocol;
