@@ -2585,61 +2585,58 @@ impl Life {
                 exec.command_timeout(),
                 Retry::Always,
             )
+            .await?
+            .answer
+            .result["code"]
+            .as_str()
+            .ok_or("friend_code_missing")?
+            .to_owned();
+        let display = self
+            .account(&action.actor)
+            .map(|account| account.display_name.clone())
+            .unwrap_or_default();
+        let requested = self
+            .act(
+                exec,
+                "life_blocked_request",
+                &action.id,
+                &action.actor,
+                None,
+                "request_friend",
+                json!({
+                    "kind": "permanent",
+                    "code": code,
+                    "displayName": display,
+                    "expectedAccountId": target,
+                }),
+                exec.command_timeout(),
+                Retry::Optional,
+            )
             .await
-            .ok()
-            .and_then(|done| done.answer.result["code"].as_str().map(str::to_owned));
-        let refused = if let Some(code) = code {
-            let display = self
-                .account(&action.actor)
-                .map(|account| account.display_name.clone())
-                .unwrap_or_default();
-            let requested = self
-                .act(
-                    exec,
-                    "life_blocked_request",
-                    &action.id,
-                    &action.actor,
-                    None,
-                    "request_friend",
-                    json!({
-                        "kind": "permanent",
-                        "code": code,
-                        "displayName": display,
-                        "expectedAccountId": target,
-                    }),
-                    exec.command_timeout(),
-                    Retry::Optional,
-                )
-                .await;
-            if requested.is_ok() {
-                // The request is kept, pending, even though the blocker does
-                // not list it while the block stands. The plan accepts it
-                // after the unblock.
-                self.lock().pending.insert(
-                    ledger::pending_key(&action.actor, &action.peer),
-                    PendingRecord {
-                        requester: action.actor.clone(),
-                        target: action.peer.clone(),
-                        method: "permanent".to_owned(),
-                        requested_at: now_ms(),
-                        message_nonce: None,
-                        ignored: false,
-                    },
-                );
-            }
-            if requested.is_err() {
-                Some(true)
-            } else {
-                match self
-                    .blocker_lists_request(exec, &action.peer, &action.actor, &code_device)
-                    .await
-                {
-                    Some(listed) => Some(!listed),
-                    None => return Err("contacts_unreadable".to_owned()),
-                }
-            }
+            .map(|_| ());
+
+        let refused = if blocked_request_sent(requested)? {
+            // The request is kept, pending, even though the blocker does
+            // not list it while the block stands. The plan accepts it
+            // after the unblock.
+            self.lock().pending.insert(
+                ledger::pending_key(&action.actor, &action.peer),
+                PendingRecord {
+                    requester: action.actor.clone(),
+                    target: action.peer.clone(),
+                    method: "permanent".to_owned(),
+                    requested_at: now_ms(),
+                    message_nonce: None,
+                    ignored: false,
+                },
+            );
+
+            !self
+                .blocker_lists_request(exec, &action.peer, &action.actor, &code_device)
+                .await
+                .ok_or("contacts_unreadable")?
         } else {
-            None
+            true
         };
         if let Some(block) = self
             .lock()
@@ -2648,7 +2645,7 @@ impl Life {
             .rev()
             .find(|block| block.blocker == action.peer && block.blocked == action.actor)
         {
-            block.friend_request_refused = refused;
+            block.friend_request_refused = Some(refused);
         }
         Ok(None)
     }
@@ -3931,6 +3928,21 @@ fn expected_life_skip(detail: &str) -> bool {
     ) || detail.contains("link share skipped")
 }
 
+fn blocked_request_sent(result: Result<(), String>) -> Result<bool, String> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(error)
+            if matches!(
+                error.as_str(),
+                "timeout" | "bot_offline" | "bot_exited" | "harness"
+            ) || error.contains("network_unavailable") =>
+        {
+            Err(error)
+        }
+        Err(_) => Ok(false),
+    }
+}
+
 fn block_observation_s(arrival: u64) -> u64 {
     arrival.min(30)
 }
@@ -4123,6 +4135,23 @@ mod tests {
         local_ms_with, selected_channel, share_message_kind,
     };
     use std::collections::BTreeMap;
+
+    #[test]
+    fn failed_request_transport_never_proves_a_block() {
+        for error in [
+            "timeout",
+            "bot_offline",
+            "bot_exited",
+            "network_unavailable",
+        ] {
+            assert!(super::blocked_request_sent(Err(error.to_owned())).is_err());
+        }
+        assert_eq!(super::blocked_request_sent(Ok(())), Ok(true));
+        assert_eq!(
+            super::blocked_request_sent(Err("contact_blocked".to_owned())),
+            Ok(false)
+        );
+    }
 
     #[test]
     fn blocked_request_gets_the_full_observation_window_after_sending() {
