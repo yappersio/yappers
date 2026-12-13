@@ -9,6 +9,7 @@ import { loadCatalog } from "../../i18n/catalogs/loadCatalog";
 import { supportedLocales, type Locale } from "../../i18n/locale";
 import type { ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { byRole, parseMarkup, textContent } from "../../test/markup";
+import { webxdcStore, type WebxdcRunner } from "../webxdc/webxdcStore";
 import { loadYappIcon, resetYappIcons } from "../webxdc/yappIcon";
 
 import { StorageYappsGroup, sortStorageYapps, yappRowBytes } from "./StorageYappsGroup";
@@ -164,6 +165,19 @@ describe("the Yapps storage group", () => {
     expect(seen.deletes).toEqual([{ instances: ["1".repeat(32)] }]);
     expect(seen.toasts).toEqual(["Yapp data deleted, 2 KB freed."]);
     expect(changed).toBe(1);
+  });
+
+  it("removes only the affected bubble after the host closes it to delete storage", async () => {
+    const sessions = ROWS.map((row) => ({ instance: { instance: row.instance } }) as WebxdcRunner);
+    webxdcStore.setState({ minimized: sessions });
+    try {
+      draw();
+      seen.clicks.get("Delete data of Checklist")!();
+      await settle();
+      expect(webxdcStore.getState().minimized).toEqual(sessions.filter((item) => item.instance.instance !== "1".repeat(32)));
+    } finally {
+      webxdcStore.setState({ minimized: [] });
+    }
   });
 
   it("tells a host and a DM that their shared state stays", async () => {

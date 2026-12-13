@@ -18,6 +18,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { forgetYappSessions } from "../webxdc/webxdcStore";
 import { WebxdcAppIcon } from "../webxdc/WebxdcCard";
 import { SettingsGroup } from "./SettingsPage";
 
@@ -84,6 +85,7 @@ export function StorageYappsGroup({ yapps, cleanup, epoch, isCurrent, onChanged 
       const instances = target === "all" ? deletable.map((row) => row.instance) : [target.instance];
       const result = await storageYappDelete({ instances });
       if (!isCurrent()) return;
+      forgetYappSessions(instances);
       await onChanged();
       if (!isCurrent()) return;
       if (result.cleared === 0 && result.failed === 0) {

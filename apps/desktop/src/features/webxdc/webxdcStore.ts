@@ -371,6 +371,17 @@ export function minimizeYapp(): void {
   webxdcStore.setState({ runner: null, minimized: [...minimized, runner] });
 }
 
+/** The host closes these native views before removing their storage. */
+export function forgetYappSessions(instances: readonly string[]): void {
+  const { minimized, runner } = webxdcStore.getState();
+  const gone = new Set(instances);
+  const kept = minimized.filter((item) => !gone.has(item.instance.instance));
+  const current = runner && gone.has(runner.instance.instance) ? null : runner;
+  if (current !== runner || kept.length !== minimized.length) {
+    webxdcStore.setState({ runner: current, minimized: kept });
+  }
+}
+
 export function dismissBubble(instance: string): void {
   const { minimized } = webxdcStore.getState();
   if (minimized.some((item) => item.instance.instance === instance)) {

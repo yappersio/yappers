@@ -18,8 +18,7 @@ import { catalogSourceOf, forgetCatalogSource } from "./catalogSources";
 import { webxdcDisplayName } from "./WebxdcCard";
 import { WebxdcPermissionSwitch } from "./WebxdcPermissionSwitch";
 import { SaveYappButton } from "./SaveYappAction";
-import { closeWebxdcRunner } from "./webxdcRunner";
-import { closeWebxdcInfo, refreshWebxdcChat, useWebxdcStore, webxdcInfoInstance } from "./webxdcStore";
+import { closeWebxdcInfo, forgetYappSessions, refreshWebxdcChat, useWebxdcStore, webxdcInfoInstance } from "./webxdcStore";
 
 function Row({ label, children, numeric = false }: { label: string; children: string; numeric?: boolean }) {
   return (
@@ -61,7 +60,7 @@ export function WebxdcInfoDialog({ accountId, selfName }: { accountId: string; s
     if (result.status !== "confirmed") return;
     forgetCatalogSource(instance!.instance);
     closeWebxdcInfo();
-    await closeWebxdcRunner();
+    forgetYappSessions([instance!.instance]);
     await refreshWebxdcChat(info!.chat, instance!);
     toast.show({ tone: "positive", title: text.toastRemoved });
   }
