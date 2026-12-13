@@ -431,13 +431,13 @@ impl HubApp {
                     ..
                 })
             )
-            || !self
+            || self
                 .store()
                 .account_views()
                 .current_view(report.account_id)
                 .ok()
                 .flatten()
-                .is_some_and(|view| view.profile().is_some())
+                .is_none_or(|view| view.profile().is_none())
         {
             return;
         }
