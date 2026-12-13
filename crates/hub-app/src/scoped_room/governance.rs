@@ -963,7 +963,7 @@ fn stored_frontier(
             return Ok(None);
         };
         let maxima = value.get(8..).unwrap_or_default();
-        if maxima.is_empty() || maxima.len() % 32 != 0 {
+        if maxima.is_empty() || !maxima.len().is_multiple_of(32) {
             return Ok(None);
         }
         let operations = maxima

@@ -98,7 +98,7 @@ impl HubApp {
             {
                 break;
             }
-            let result = if (first + turn) % 2 == 0 {
+            let result = if (first + turn).is_multiple_of(2) {
                 self.complete_mailbox_turn(
                     endpoint,
                     &catalog,

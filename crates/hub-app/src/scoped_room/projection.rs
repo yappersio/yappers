@@ -3758,7 +3758,11 @@ fn account_prefix_floor(query: &str) -> Option<AccountId> {
     let mut bytes = [0_u8; 32];
     for (index, digit) in query.bytes().enumerate() {
         let nibble = char::from(digit).to_digit(16)? as u8;
-        bytes[index / 2] |= if index % 2 == 0 { nibble << 4 } else { nibble };
+        bytes[index / 2] |= if index.is_multiple_of(2) {
+            nibble << 4
+        } else {
+            nibble
+        };
     }
     Some(AccountId::from_bytes(bytes))
 }
