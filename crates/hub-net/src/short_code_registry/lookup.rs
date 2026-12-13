@@ -44,6 +44,10 @@ impl ShortCodeLookup<'_> {
 pub enum ShortCodeLookupError {
     #[error("no record stands under this code")]
     NotFound,
+    /// A signed retirement is final across record days. The caller reports
+    /// it as not found without trying an earlier day's live ticket.
+    #[error("the publisher retired this short code")]
+    RetiredShortCode,
     #[error(transparent)]
     Registry(#[from] ShortCodeRegistryError),
     #[error(transparent)]
@@ -69,17 +73,19 @@ pub(super) async fn single<R: ShortCodeRegistry + ?Sized>(
                 .ok_or(ShortCodeLookupError::NotFound)?,
         );
     }
-    settle(code.open(&chunks, now))
+    settle(&code, code.open(&chunks, now))
 }
 
-/// A lookup's answer: a retirement that won reads as no record.
+/// Only short codes have other record days a resolver could try.
 fn settle(
+    code: &ShortCodeLookup<'_>,
     ticket: Result<OpenedShortTicket, ShortCodeLookupError>,
 ) -> Result<OpenedShortTicket, ShortCodeLookupError> {
     match ticket {
-        Ok(opened) if opened.kind == ShortTicketKind::Retired => {
-            Err(ShortCodeLookupError::NotFound)
-        }
+        Ok(opened) if opened.kind == ShortTicketKind::Retired => Err(match code {
+            ShortCodeLookup::Short(_) => ShortCodeLookupError::RetiredShortCode,
+            ShortCodeLookup::Permanent(_) => ShortCodeLookupError::NotFound,
+        }),
         other => other,
     }
 }
@@ -251,5 +257,5 @@ pub(super) async fn replicas(
             grace.get_or_insert_with(|| Instant::now() + RESOLVE_GRACE);
         }
     }
-    settle(best.map_or(Err(failure), |best| best.ticket))
+    settle(&code, best.map_or(Err(failure), |best| best.ticket))
 }

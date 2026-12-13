@@ -81,7 +81,9 @@ impl From<ShortCodeRegistryError> for ShortCodeUseError {
 impl From<ShortCodeLookupError> for ShortCodeUseError {
     fn from(error: ShortCodeLookupError) -> Self {
         match error {
-            ShortCodeLookupError::NotFound => Self::NotFound,
+            ShortCodeLookupError::NotFound | ShortCodeLookupError::RetiredShortCode => {
+                Self::NotFound
+            }
             ShortCodeLookupError::Registry(error) => error.into(),
             ShortCodeLookupError::Ticket(error) => error.into(),
         }

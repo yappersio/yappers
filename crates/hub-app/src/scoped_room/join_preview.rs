@@ -499,8 +499,7 @@ async fn resolve_code(
     // Parsing normalizes the spelling. Only requesting a record day
     // derives a root. A bot's pasted code and the join box's grouped
     // spelling should hit the same preview entry.
-    let short = ShortCode::parse(input).ok();
-    let key = if let Some(code) = &short {
+    let key = if let Ok(code) = ShortCode::parse(input) {
         let key = code.display();
         if key != input
             && let Some(kept) = network.cache.code(&key)
@@ -517,16 +516,7 @@ async fn resolve_code(
         return Err(ScopedJoinPreviewStatus::Unreachable);
     };
     let short_codes = app.short_codes();
-    let resolving = async {
-        match short {
-            Some(code) => {
-                short_codes
-                    .resolve_current_short(registry, code, now_ms)
-                    .await
-            }
-            None => short_codes.resolve(registry, input, now_ms).await,
-        }
-    };
+    let resolving = short_codes.resolve(registry, &key, now_ms);
     let resolved = match tokio::time::timeout(CODE_RESOLVE_DEADLINE, resolving).await {
         Ok(Ok(ResolvedShortCode::SpaceInvite { link_text }))
         | Ok(Ok(ResolvedShortCode::SpaceJoin { link_text })) => Ok(link_text),

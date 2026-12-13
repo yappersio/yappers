@@ -39,9 +39,9 @@
 //! the code's 32-byte record root for one UTC day ([`ShortCode::records`])
 //! is Argon2id over the code text, salted with that day, and the record
 //! signing seeds and the seal key are BLAKE3 derivations of that root. A
-//! resolver computes one root, today's ([`short_code_record_day`]), so a
-//! lookup pays the memory-hard cost once while every offline guess at a
-//! captured record pays it again.
+//! resolver computes today's root ([`short_code_record_day`]) and, if the
+//! records are absent, yesterday's. Each uncached day costs one memory-hard
+//! step, which every offline guess at a captured record also pays.
 //!
 //! ### Record days (REL-19, RT-10)
 //!

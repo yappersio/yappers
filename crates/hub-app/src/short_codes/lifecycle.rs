@@ -504,25 +504,20 @@ impl ShortCodes<'_> {
     ) -> Result<bool, ShortCodeUseError> {
         let ticket_now = self.ticket_now(now_ms);
         let answer = match code {
-            RetiredCode::Lookup(code) => {
-                registry
-                    .resolve_ticket(ShortCodeLookup::Permanent(code), ticket_now)
-                    .await
-            }
+            RetiredCode::Lookup(code) => registry
+                .resolve_ticket(ShortCodeLookup::Permanent(code), ticket_now)
+                .await
+                .map_err(ShortCodeUseError::from),
             RetiredCode::Short { chars, .. } => {
-                let records = short_records_today(parse_short(*chars)?, ticket_now).await?;
-                registry
-                    .resolve_ticket(ShortCodeLookup::Short(&records), ticket_now)
-                    .await
+                // A ticket published only yesterday still needs retiring today.
+                resolve_short_ticket(registry, parse_short(*chars)?, ticket_now).await
             }
         };
-        Ok(matches!(
-            answer,
-            Ok(_)
-                | Err(ShortCodeLookupError::Registry(
-                    ShortCodeRegistryError::Unreachable
-                ))
-        ))
+        match answer {
+            Ok(_) | Err(ShortCodeUseError::Unreachable) => Ok(true),
+            Err(error @ ShortCodeUseError::BindingUnavailable) => Err(error),
+            Err(_) => Ok(false),
+        }
     }
 
     /// Whether the registry still answers `code` with the ticket this device

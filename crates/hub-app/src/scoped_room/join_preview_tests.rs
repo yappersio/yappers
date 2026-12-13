@@ -757,13 +757,16 @@ async fn bot_inputs_resolve_to_the_same_room_kind_and_signed_link() {
             hub_crypto::forget_record_root_for_test(&short);
             let prior = hub_crypto::record_root_computations_for_test(&short);
             let normalized = ScopedJoinPreviewer::join_input(&input);
-            let preview = preview_dialing(
-                &bot,
-                &*dialer,
-                Some(&registry),
-                &cache,
+            let preview = preview_join(
+                &bot.app,
+                Some(PreviewNetwork {
+                    dialer: &*dialer,
+                    registry: Some(&registry),
+                    cache: &cache,
+                    dial: ScopedPreviewDial::Unasked,
+                }),
                 &normalized,
-                ScopedPreviewDial::Unasked,
+                now + 30,
             )
             .await;
             let resolved = preview.link.expect("a resolved Space link");
@@ -837,11 +840,12 @@ fn a_space_code_syntax_check_computes_no_record_root() {
 /// Count the record days requested by this preview alone, independently
 /// of other tests warming or evicting entries in the process root cache.
 #[derive(Default)]
-struct MissingRecords {
+struct PreviewRecords {
+    registry: MemoryShortCodeRegistry,
     days: Mutex<Vec<u32>>,
 }
 
-impl ShortCodeRegistry for MissingRecords {
+impl ShortCodeRegistry for PreviewRecords {
     fn publish<'a>(
         &'a self,
         _: &'a [u8; 32],
@@ -860,22 +864,102 @@ impl ShortCodeRegistry for MissingRecords {
     fn resolve_ticket<'a>(
         &'a self,
         code: ShortCodeLookup<'a>,
-        _: u64,
+        now_ms: u64,
     ) -> ShortCodeRegistryFuture<'a, Result<hub_crypto::OpenedShortTicket, ShortCodeLookupError>>
     {
-        let ShortCodeLookup::Short(records) = code else {
-            panic!("expected a typed short code");
-        };
-        self.days.lock().unwrap().push(records.day());
-        Box::pin(async { Err(ShortCodeLookupError::NotFound) })
+        if let ShortCodeLookup::Short(records) = &code {
+            self.days.lock().unwrap().push(records.day());
+        }
+        self.registry.resolve_ticket(code, now_ms)
     }
 }
 
-/// An unpublished short code costs one root, even on a miss. A cached
-/// answer must cost zero even when its underlying root was evicted.
+impl PreviewRecords {
+    /// Check a cold lookup, then the same code spelled differently. Evict only
+    /// this fixture's roots both times so a warm process cache cannot hide a
+    /// second lookup. The per-code counter and the registry must both agree.
+    async fn check_preview(
+        &self,
+        account: &TestAccount,
+        code: &str,
+        at: u64,
+        dial: ScopedPreviewDial,
+        days: &[u32],
+    ) -> ScopedJoinPreview {
+        let network = MemoryNetwork::new();
+        let dialer = network.dialer(endpoint_id_of(0x62));
+        let cache = ScopedJoinPreviewCache::default();
+        self.days.lock().unwrap().clear();
+        let before = hub_crypto::record_root_computations_for_test(code);
+        let mut first = None;
+        for spelling in [code.to_owned(), code.to_lowercase().replace('-', " ")] {
+            hub_crypto::forget_record_root_for_test(code);
+            let preview = preview_join(
+                &account.app,
+                Some(PreviewNetwork {
+                    dialer: &*dialer,
+                    registry: Some(self),
+                    cache: &cache,
+                    dial,
+                }),
+                &spelling,
+                at,
+            )
+            .await;
+            assert_eq!(self.days.lock().unwrap().as_slice(), days);
+            assert_eq!(
+                hub_crypto::record_root_computations_for_test(code) - before,
+                days.len() as u64,
+                "one root per requested day, none for the cached spelling"
+            );
+            if let Some(previous) = &first {
+                assert_eq!(&preview, previous);
+            } else {
+                first = Some(preview);
+            }
+        }
+        first.unwrap()
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_short_code_preview_parses_once_and_a_cached_answer_parses_none() {
     let now = test_now_ms();
+    let owner = TestAccount::create("same-day-owner");
+    let invitee = TestAccount::create("same-day-invitee");
+    let room = book_club(&owner, now);
+    let (link, _) = invite_link(&owner, room, invitee.account_id(), now + 10);
+    let records = PreviewRecords::default();
+    let shared = owner
+        .app
+        .short_codes()
+        .create_space_code(
+            &records.registry,
+            &link,
+            Some(now + ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS),
+            None,
+            now + 20,
+        )
+        .await
+        .unwrap();
+    let preview = records
+        .check_preview(
+            &invitee,
+            &shared.short.unwrap().code,
+            now + 20,
+            ScopedPreviewDial::UserAsked,
+            &[hub_crypto::short_code_record_day(now + 20)],
+        )
+        .await;
+    assert_eq!(preview.link.unwrap().link_text, link);
+}
+
+/// A miss costs today's and yesterday's roots. A cached negative answer
+/// costs neither, even when both underlying roots have been evicted.
+#[tokio::test(start_paused = true)]
+async fn a_missing_short_code_checks_two_days_and_a_cached_miss_checks_none() {
+    let now = test_now_ms();
+    let today = hub_crypto::short_code_record_day(now);
     let invitee = TestAccount::create("pm3-short-preview");
     let mut entropy = hub_crypto::OsEntropy;
     let publisher = hub_crypto::ShortCodePublisher::generate(&mut entropy).unwrap();
@@ -888,40 +972,74 @@ async fn a_short_code_preview_parses_once_and_a_cached_answer_parses_none() {
     )
     .unwrap()
     .display();
-    // No record was published: the resolve reads NotFound, which the preview
-    // keeps as an invalid code.
-    let network = MemoryNetwork::new();
-    let dialer = network.dialer(endpoint_id_of(0x62));
     for dial in [ScopedPreviewDial::UserAsked, ScopedPreviewDial::Unasked] {
-        let registry = MissingRecords::default();
-        let cache = ScopedJoinPreviewCache::default();
-        let before = hub_crypto::record_root_computations_for_test(&code);
-        for _ in 0..2 {
-            hub_crypto::forget_record_root_for_test(&code);
-            let preview = preview_join(
-                &invitee.app,
-                Some(PreviewNetwork {
-                    dialer: &*dialer,
-                    registry: Some(&registry),
-                    cache: &cache,
-                    dial,
-                }),
-                &code,
-                now,
-            )
+        let preview = PreviewRecords::default()
+            .check_preview(&invitee, &code, now, dial, &[today, today - 1])
             .await;
-            assert_eq!(preview.status, ScopedJoinPreviewStatus::Invalid);
-            assert_eq!(
-                *registry.days.lock().unwrap(),
-                [hub_crypto::short_code_record_day(now)]
-            );
-            assert_eq!(
-                hub_crypto::record_root_computations_for_test(&code),
-                before + 1,
-                "one root on the first lookup and none on the cached answer"
-            );
-        }
+        assert_eq!(preview.status, ScopedJoinPreviewStatus::Invalid);
+        assert!(preview.link.is_none());
     }
+}
+
+/// Only the first day is published synchronously. The issuer goes offline
+/// before the republisher can write the next day's records.
+#[tokio::test(start_paused = true)]
+async fn a_short_code_preview_resolves_yesterdays_only_ticket_after_midnight() {
+    use hub_core::time::UTC_DAY_MS;
+
+    let now = test_now_ms();
+    let owner = TestAccount::create("rollover-owner");
+    let invitee = TestAccount::create("rollover-invitee");
+    let room_id = book_club(&owner, now);
+    let (link, _) = invite_link(&owner, room_id, invitee.account_id(), now + 10);
+    let records = PreviewRecords::default();
+    let codes = owner.app.short_codes();
+    let midnight = (now / UTC_DAY_MS + 1) * UTC_DAY_MS;
+    let published = midnight - UTC_DAY_MS / 24;
+    let after = midnight + 60_000;
+    let shared = codes
+        .create_space_code(
+            &records.registry,
+            &link,
+            Some(now + ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS),
+            None,
+            published,
+        )
+        .await
+        .unwrap();
+    let code = shared.short.unwrap().code;
+    let day = hub_crypto::short_code_record_day(published);
+    // The same signed invite must resolve even with no answering peer.
+    for dial in [ScopedPreviewDial::UserAsked, ScopedPreviewDial::Unasked] {
+        let preview = records
+            .check_preview(&invitee, &code, after, dial, &[day + 1, day])
+            .await;
+        let resolved = preview.link.expect("the signed invite is still live");
+        assert_eq!(resolved.room_id, room_id);
+        assert_eq!(resolved.link_text, link);
+    }
+
+    // Revocation today must cover the ticket that is still live yesterday,
+    // even before the previous day's retirement is republished.
+    assert!(codes.revoke_space_code(&shared.code).unwrap());
+    assert_eq!(
+        codes
+            .retire_pending(&records.registry, after)
+            .await
+            .unwrap(),
+        2
+    );
+    let retired = records
+        .check_preview(
+            &invitee,
+            &code,
+            after,
+            ScopedPreviewDial::UserAsked,
+            &[day + 1],
+        )
+        .await;
+    assert_eq!(retired.status, ScopedJoinPreviewStatus::Invalid);
+    assert!(retired.link.is_none());
 }
 
 /// An asking endpoint is answered at most `PREVIEWS_PER_PEER` times a
