@@ -229,6 +229,7 @@ fn newer_known(app: &HubApp) -> Option<u64> {
 pub(crate) struct SearchState {
     status: Mutex<Option<RestoreBackupSearchStatus>>,
     contacting: Mutex<Option<(DeviceId, u32)>>,
+    synced: std::sync::OnceLock<(DeviceId, u32)>,
     poke: tokio::sync::Notify,
     cancel: Mutex<Option<CancellationToken>>,
     /// The installed copy's preferences, with the ciphertext hash they belong to, until an
@@ -414,9 +415,48 @@ impl HubApp {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = device;
     }
 
+    /// A live sibling may have replicated the account without having a
+    /// sealed export. A handshake alone is not recovery. Require a clean
+    /// document pass and a current profile before releasing the foreground.
+    pub(crate) fn note_restored_sibling_sync(&self, report: &crate::AccountSyncReport) {
+        let search = &self.account_restore.search;
+        if search.synced.get().is_some()
+            || report.disposition == crate::AccountSyncDisposition::PartiallyConverged
+            || report.skipped_contacts != 0
+            || report.account_core_document_id.is_none()
+            || !matches!(
+                self.restore_backup_search_status(),
+                Some(RestoreBackupSearchStatus::Searching {
+                    foreground: true,
+                    ..
+                })
+            )
+            || !self
+                .store()
+                .account_views()
+                .current_view(report.account_id)
+                .ok()
+                .flatten()
+                .is_some_and(|view| view.profile().is_some())
+        {
+            return;
+        }
+        if search
+            .synced
+            .set((report.peer_device_id, report.peer_device_generation))
+            .is_ok()
+        {
+            let _ = self.publish_state_invalidation(
+                report.account_id,
+                [crate::StateInvalidationScope::AccountProjection],
+            );
+        }
+    }
+
     /// The label can arrive after the very first dial, with the account core.
-    pub fn restore_backup_device(&self) -> Option<(DeviceId, Option<String>)> {
-        let key = (*self
+    pub fn restore_backup_device(&self) -> Option<(DeviceId, Option<String>, bool)> {
+        let synced = self.account_restore.search.synced.get().copied();
+        let key = synced.or(*self
             .account_restore
             .search
             .contacting
@@ -429,7 +469,7 @@ impl HubApp {
                 unix_now_ms_saturating(),
             )
             .and_then(|seen| seen.name);
-        Some((key.0, label))
+        Some((key.0, label, synced.is_some()))
     }
 
     /// The search's progress; `None` when this device has none.
@@ -1279,7 +1319,9 @@ fn queue_friend_asks(
     // install (or the person) decides, and no full copy is downloaded every minute. After an
     // install only the rendezvous path looks for a higher copy, so the open search window does
     // not re-download every friend's copy for days.
-    if !direct_friend_asks_allowed(pending_version(app), installed_version) {
+    if app.account_restore.search.synced.get().is_some()
+        || !direct_friend_asks_allowed(pending_version(app), installed_version)
+    {
         return;
     }
     let now = Instant::now();
@@ -1686,6 +1728,10 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 let (Some((candidate, holder)), Some(app)) = (direct.pop_front(), app.upgrade()) else {
                     continue;
                 };
+                if app.account_restore.search.synced.get().is_some() {
+                    direct.clear();
+                    continue;
+                }
                 let endpoint = search.endpoint.clone();
                 let identity = search.identity;
                 let task = retrieves.spawn(async move {

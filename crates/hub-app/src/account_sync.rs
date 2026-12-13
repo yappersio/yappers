@@ -338,6 +338,9 @@ impl AccountSyncUseCases {
         {
             self.app.refresh_restored_devices(report.account_id);
         }
+        if node.identity().kind() == hub_store::LocalIdentityKind::Restored {
+            crate::run_store_work(|| self.app.note_restored_sibling_sync(&report));
+        }
         Ok(report)
     }
 

@@ -13,7 +13,7 @@ export function restoreStepHolds(status: RestoreBackupSearch | null, continuedVe
   if (status === null) return false;
   switch (status.kind) {
     case "searching":
-      return status.foreground;
+      return status.foreground && !status.deviceSynced;
     case "found":
     case "needs_unlock":
       return true;
@@ -103,7 +103,7 @@ export function askOffersItself(available: boolean, dismissed: boolean, status: 
     case "none":
       return true;
     case "searching":
-      return !status.deviceName;
+      return !status.deviceName && !status.deviceSynced;
     case "ended":
       return !status.installed;
     default:
@@ -145,7 +145,7 @@ export function searchSummary(status: RestoreBackupSearch | null): SearchSummary
   if (status === null) return null;
   switch (status.kind) {
     case "searching":
-      return "searching";
+      return status.deviceSynced ? null : "searching";
     case "found":
     case "asking":
       return "restoring";

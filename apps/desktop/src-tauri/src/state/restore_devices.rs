@@ -31,6 +31,7 @@ pub enum RestoreBackupSearchResponse {
     None,
     Searching {
         device_name: Option<String>,
+        device_synced: bool,
         until_ms: u64,
         foreground: bool,
     },
@@ -192,13 +193,17 @@ impl DesktopState {
             Some(RestoreBackupSearchStatus::Searching {
                 until_ms,
                 foreground,
-            }) => RestoreBackupSearchResponse::Searching {
-                device_name: self.app.restore_backup_device().map(|(id, name)| {
-                    name.unwrap_or_else(|| encode_id(id.as_bytes()).chars().take(8).collect())
-                }),
-                until_ms,
-                foreground,
-            },
+            }) => {
+                let device = self.app.restore_backup_device();
+                RestoreBackupSearchResponse::Searching {
+                    device_synced: device.as_ref().is_some_and(|(_, _, synced)| *synced),
+                    device_name: device.map(|(id, name, _)| {
+                        name.unwrap_or_else(|| encode_id(id.as_bytes()).chars().take(8).collect())
+                    }),
+                    until_ms,
+                    foreground,
+                }
+            }
             Some(RestoreBackupSearchStatus::Found { version }) => {
                 RestoreBackupSearchResponse::Found {
                     version: version.to_string(),

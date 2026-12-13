@@ -176,6 +176,11 @@ function RestoreOwnerBody({
       source: { type: "status", key: `backup-found:${next.version}`, route: "/settings/privacy?tab=security" }, ext: {},
     });
     if (phaseRef.current === "idle" && !startedEmptyRef.current && restoreStepHolds(next, continuedVersion(accountId))) setPhase("backup");
+    if (next.kind === "searching" && next.deviceSynced && phaseRef.current === "backup") {
+      // A device sync has no export preferences to install. Keep the
+      // backup listener alive in case a verified copy follows.
+      await toDevices();
+    }
     if (next.kind === "installed" && !completed.current) {
       completed.current = true;
       try {
@@ -435,7 +440,7 @@ function RestoreOwnerBody({
     return <AskFriendDialog status={status} friends={contacts.filter((contact) => contact.state === "accepted")}
       onAsk={askFriend} onUnlock={unlockAsked} onDone={finishAsk} onClose={closeAsk} />;
   }
-  if (!startedEmpty && phase === "backup" && status !== null) {
+  if (!startedEmpty && phase === "backup" && status !== null && !(status.kind === "searching" && status.deviceSynced)) {
     return <BackupStep status={status} onAsk={available ? openRestoreAsk : undefined} onSkip={async () => {
       // Skipping is the person's "start fresh": a later backup may replace the old copies.
       const text = messages.devices.restore;

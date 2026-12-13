@@ -11,6 +11,10 @@ it("does not offer a friend while the restored account is connecting to its own 
   const searching = { kind: "searching", foreground: true, untilMs: 100, deviceName: "My MacBook" } as const;
   expect(restoreStepHolds(searching)).toBe(true);
   expect(askOffersItself(true, false, searching)).toBe(false);
+  const synced = { ...searching, deviceSynced: true };
+  expect(restoreStepHolds(synced)).toBe(false);
+  expect(askOffersItself(true, false, synced)).toBe(false);
+  expect(searchSummary(synced)).toBeNull();
   expect(askOffersItself(true, false, { ...searching, deviceName: null })).toBe(true);
 });
 
