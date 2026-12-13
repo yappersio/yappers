@@ -138,6 +138,14 @@ pub(super) fn is_conflict(error: &crate::sync::DeviceSyncNetworkError) -> bool {
         {
             return true;
         }
+        // The local account document can race its inbound sibling pass in
+        // exactly the same way as a relationship document or the remote CAS.
+        DeviceSyncNetworkError::Session(error) => {
+            return matches!(
+                error.as_ref(),
+                crate::sync::DocumentSyncSessionError::PeerStateChanged { .. }
+            );
+        }
         DeviceSyncNetworkError::RelationshipRegistry(error) => Some(error.as_ref()),
         DeviceSyncNetworkError::RelationshipSession(error) => match error.as_ref() {
             RelationshipSyncSessionError::PeerStateChanged { .. } => return true,

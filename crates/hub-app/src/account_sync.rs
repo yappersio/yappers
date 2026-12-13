@@ -2129,6 +2129,24 @@ mod offline_sibling_tests {
     use super::*;
 
     #[test]
+    fn sibling_document_revision_races_reopen_the_pass_but_expired_sessions_do_not() {
+        use crate::sync::DocumentSyncSessionError;
+        let raced = AccountSyncError::from(DeviceSyncNetworkError::from(
+            DocumentSyncSessionError::PeerStateChanged {
+                expected: Some(5),
+                actual: Some(6),
+            },
+        ));
+        assert_eq!(raced.retry_delay(0), Some(Duration::from_millis(20)));
+        assert_eq!(raced.retry_delay(3), None);
+        assert!(raced.concurrent_write());
+        let expired = AccountSyncError::from(DeviceSyncNetworkError::from(
+            DocumentSyncSessionError::SessionExpired,
+        ));
+        assert!(!expired.concurrent_write());
+    }
+
+    #[test]
     fn restore_reservation_conflicts_get_three_retries_but_inactive_peers_get_none() {
         for conflict in [
             hub_store::RelationshipStoreError::RetirementCasConflict,
