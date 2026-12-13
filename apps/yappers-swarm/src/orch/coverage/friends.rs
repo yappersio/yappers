@@ -13,25 +13,34 @@ async fn contact(exec: &Exec, device: &str, peer: &str) -> Result<Option<Value>,
         .find(|c| c["accountId"] == peer)
         .cloned())
 }
+fn contact_is(result: &Value, peer: &str, state: &str) -> bool {
+    result["contacts"].as_array().is_some_and(|contacts| {
+        contacts
+            .iter()
+            .any(|c| c["accountId"] == peer && c["state"] == state)
+    })
+}
+
+#[test]
+fn a_pending_sibling_contact_or_another_acceptance_cannot_pass_the_fixture() {
+    let contacts = json!({"contacts":[{"accountId":"a0","state":"pending"},{"accountId":"other","state":"accepted"}]});
+    assert!(!contact_is(&contacts, "a0", "accepted"));
+    assert!(contact_is(&contacts, "other", "accepted"));
+}
+
 pub(super) async fn wait_contact(
     exec: &Exec,
     device: &str,
     peer: &str,
     state: &str,
 ) -> Result<(), String> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        if contact(exec, device, peer)
-            .await?
-            .is_some_and(|c| c["state"] == state)
-        {
-            return Ok(());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(format!("contact never became {state}"));
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
+    // Siblings may need a new document pass. Use the rank's convergence
+    // budget just like the other assertions on these same contacts.
+    poll(exec, device, "contacts", json!({}), |v| {
+        contact_is(v, peer, state)
+    })
+    .await
+    .map(|_| ())
 }
 /// Waits until `device` holds no contact row for `peer`, as after an unblock: lifting a block
 /// restores no friendship (`FriendPrivateDecisionAuthoring::unblock`).
