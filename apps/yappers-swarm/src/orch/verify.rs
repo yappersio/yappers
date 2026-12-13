@@ -238,6 +238,10 @@ fn pin(item: &ItemRecord) -> Option<bool> {
     }
 }
 
+fn expects_live_account(ledger: &Ledger, device: &str) -> bool {
+    !(ledger.life && ledger.life_removed_devices.contains(device))
+}
+
 /// The accounts each account should list as accepted friends at the end.
 fn expected_friends(ledger: &Ledger) -> BTreeMap<String, BTreeSet<String>> {
     let mut friends: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -588,10 +592,9 @@ pub fn verify(
 
         // Devices. A device removed during the run still lists itself active
         // in its own stale snapshot; only the account's remaining devices
-        // can show the removal. The removed device's messages and contacts
-        // are checked below as usual.
-        let removed_in_life = ledger.life && ledger.life_removed_devices.contains(&device.id);
-        if !removed_in_life {
+        // can show the removal or the final account-wide friend set.
+        let live_account = expects_live_account(ledger, &device.id);
+        if live_account {
             result.check("devices");
             let listed: BTreeSet<String> = snapshot_account["devices"]["items"]
                 .as_array()
@@ -637,7 +640,9 @@ pub fn verify(
         }
 
         // Friends.
-        result.check("friends");
+        if live_account {
+            result.check("friends");
+        }
         let contacts = snapshot_account["contacts"]
             .as_array()
             .cloned()
@@ -657,7 +662,7 @@ pub fn verify(
         } else {
             friends.get(account).cloned().unwrap_or_default()
         };
-        if accepted != expected {
+        if live_account && accepted != expected {
             result.find(
                 "friends_mismatch",
                 true,
@@ -2592,6 +2597,16 @@ mod life_dm_file_tests {
             to: Some(to.to_owned()),
             ..ItemRecord::default()
         }
+    }
+
+    #[test]
+    fn a_revoked_snapshot_is_not_a_live_account_projection() {
+        let mut ledger = ledger();
+        ledger.life_removed_devices.insert("a00-d2".into());
+        assert!(!expects_live_account(&ledger, "a00-d2"));
+        assert!(expects_live_account(&ledger, "a00-d1"));
+        ledger.life = false;
+        assert!(expects_live_account(&ledger, "a00-d2"));
     }
 
     #[test]
