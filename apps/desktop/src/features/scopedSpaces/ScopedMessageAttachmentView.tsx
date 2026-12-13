@@ -9,7 +9,8 @@ import { attachmentSafetyKey, cachedAttachmentSafety, invalidateAttachmentSafety
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
-import { displayFileName } from "../../shared/files/fileKind";
+import { detectFileKind, displayFileName } from "../../shared/files/fileKind";
+import { LocalVideoAction } from "../../shared/ui/viewer/LocalVideoAction";
 import { attachmentMetadataSnapshot, newcomerRiskyFile, NEWCOMER_HOLD_MS, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { getThemePack } from "../../shared/theme/packRegistry";
@@ -328,7 +329,10 @@ export function ScopedMessageAttachmentView({
       );
       break;
     case "available":
-      action = (
+      action = detectFileKind(attachment.fileName, attachment.mediaType).kind === "video" ? (
+        <LocalVideoAction source={viewerSource} onOpen={() => setViewer("open")}
+          mismatch={safety?.mismatch === true} savedTo={entry?.savedTo ?? null} />
+      ) : (
         <HubIconButton
           label={exporting ? text.attachmentSaving : text.attachmentSave}
           size="md"

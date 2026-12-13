@@ -18,6 +18,13 @@ const SPACE_ID = "a".repeat(64);
 const CHANNEL_ID = "b".repeat(64);
 const CREATE_OPERATION_ID = "c".repeat(64);
 
+it("offers Open on a local MOV even without a poster", () => {
+  const html = render("available", { fileName: "clip.mov", mediaType: "video/quicktime" });
+  expect(byRole(html, "button", "Open")).not.toBeNull();
+  expect(byRole(html, "button", "Download")).toBeNull();
+  expect(html).not.toContain("<img");
+});
+
 beforeEach(() => {
   vi.mocked(previewScopedAttachment).mockReset();
 });

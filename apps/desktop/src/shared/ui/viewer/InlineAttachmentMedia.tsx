@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties,
   type ReactNode } from "react";
 import { Pause, Play } from "lucide-react";
+import { useObjectUrl } from "../photo/useObjectUrl";
 import { canAutomaticallyDownloadPhoto, subscribeAutoDownloadPolicy } from "../../files/autoDownloadPolicy";
 
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -138,8 +139,10 @@ export function InlineAttachmentBody({ source, kind, preview, poster, requested,
           className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-placeholder"
           data-poster={poster != null ? "" : undefined}
         >
+          <FileTypeIcon icon="video" />
           {poster != null && (
-            <img src={poster.url} alt="" aria-hidden="true" decoding="async" data-scope="inline-attachment" data-part="poster"
+            <span aria-hidden="true" data-scope="inline-attachment" data-part="poster"
+              style={{ backgroundImage: `url("${poster.url}")` }}
               className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-poster" />
           )}
           {poster?.duration != null && (
@@ -354,7 +357,8 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
 
   // A video that is on this device shows its first frame before Play; a remote one is never
   // fetched for a poster.
-  const [poster, setPoster] = useState<VideoPoster | null>(() => cachedVideoPoster(identity) ?? null);
+  const [poster, setPoster] = useState(() => cachedVideoPoster(identity) ?? null);
+  const posterUrl = useObjectUrl(poster?.blob ?? null);
   useEffect(() => {
     const known = cachedVideoPoster(identity);
     if (known !== undefined) {
@@ -370,9 +374,9 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity, kind, visible, available]);
 
-  // The sender's own poster comes first; the frame drawn from a local copy stays its fallback.
+  // Prefer the locally decoded frame once available.
   const senderPoster = useSenderPoster(posterFile, kind === "video" && visible && observed.current, trustedSender);
-  const shownPoster = senderPoster === null ? poster : { ...senderPoster, duration: poster?.duration ?? null };
+  const shownPoster = poster && posterUrl ? { ...poster, url: posterUrl } : senderPoster;
 
   const shown = visible && observed.current ? preview : null;
   const audioUrl = shown?.kind === "audio" ? shown.url : undefined;
@@ -401,7 +405,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
 
   const playable = available || downloadable;
   const sized = !inGrid && presentation === "image" && imageSize !== null;
-  if (presentation === "file" || (failed && presentation !== "text")) return <>{children({ variant: "row" })}</>;
+  if (presentation === "file" || (failed && presentation !== "text" && presentation !== "video")) return <>{children({ variant: "row" })}</>;
   if (presentation === "text") {
     return (
       <InlineTextPreview source={source} available={available} downloadable={downloadable} download={download}>
@@ -461,8 +465,8 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
       style={sized ? frameStyle(imageSize) : undefined}
       className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-root"
     >
-      <InlineAttachmentBody source={source} kind={presentation} preview={shown} poster={shownPoster} requested={requested}
-        playable={playable} onPlay={play} onFailed={fail} onOpen={onOpen} onMeasured={measured}
+      <InlineAttachmentBody source={source} kind={presentation} preview={shown} poster={failed ? null : shownPoster} requested={requested}
+        playable={playable && !failed} onPlay={play} onFailed={fail} onOpen={onOpen} onMeasured={measured}
         band={children({ variant: "band" })} />
     </div>
   );

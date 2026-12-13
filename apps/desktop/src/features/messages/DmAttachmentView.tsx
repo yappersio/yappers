@@ -8,7 +8,8 @@ import { loadStoredAttachmentImage } from "../../shared/ui/viewer/attachmentImag
 import { attachmentSafetyKey, cachedAttachmentSafety, invalidateAttachmentSafety } from "../../bridge/attachmentSafetyBridge";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
-import { displayFileName } from "../../shared/files/fileKind";
+import { detectFileKind, displayFileName } from "../../shared/files/fileKind";
+import { LocalVideoAction } from "../../shared/ui/viewer/LocalVideoAction";
 import { attachmentMetadataSnapshot, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { getThemePack } from "../../shared/theme/packRegistry";
@@ -223,7 +224,10 @@ export function DmAttachmentView({
   let action: ReactNode;
   switch (shown.state) {
     case "available":
-      action = (
+      action = detectFileKind(attachment.fileName, attachment.mediaType).kind === "video" ? (
+        <LocalVideoAction source={viewerSource} onOpen={() => setViewer("open")}
+          mismatch={safety?.mismatch === true} savedTo={entry?.savedTo ?? null} />
+      ) : (
         <HubIconButton
           label={saving ? text.saving : text.save}
           size="md"

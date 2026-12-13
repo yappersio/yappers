@@ -1,7 +1,7 @@
 // A video's first frame as its poster in the message column, so the tile is a picture before
 // anyone presses Play. Only for a video already on this device and inside the inline budget: the
 // bytes are read from the local file (never fetched for this), decoded off screen, one frame is
-// drawn to a canvas, and the result is a small JPEG data URL kept per attachment.
+// drawn to a canvas, and the result is a small JPEG Blob. The app permits blob: images only for local previews.
 
 import { previewBlobType } from "../../files/fileKind";
 import { INLINE_ATTACHMENT_MAX_BYTES } from "./inlineAttachmentPreview";
@@ -21,10 +21,11 @@ export interface VideoPoster {
   duration: number | null;
 }
 
-const posters = new Map<string, VideoPoster | null>();
+type LocalPoster = Omit<VideoPoster, "url"> & { blob: Blob };
+const posters = new Map<string, LocalPoster>();
 
-/** The poster already taken for `identity`; undefined before one was tried, null when it failed. */
-export function cachedVideoPoster(identity: string): VideoPoster | null | undefined {
+/** Cache successful frames only. A failed read can be temporary. */
+export function cachedVideoPoster(identity: string): LocalPoster | undefined {
   return posters.get(identity);
 }
 
@@ -34,7 +35,7 @@ export function videoPosterEligible(source: Pick<ViewerSource, "sizeBytes">, ava
 }
 
 /** Reads the local file and draws its first frame; null when it cannot be decoded in time. */
-export async function takeVideoPoster(identity: string, source: ViewerSource, live: () => boolean): Promise<VideoPoster | null> {
+export async function takeVideoPoster(identity: string, source: ViewerSource, live: () => boolean): Promise<LocalPoster | null> {
   const known = posters.get(identity);
   if (known !== undefined) return known;
   let objectUrl: string | null = null;
@@ -88,17 +89,22 @@ function firstFrame(url: string, timeoutMs: number, preload: "auto" | "metadata"
       canvas.height = Math.max(1, Math.round(height * scale));
       const context = canvas.getContext("2d");
       if (context === null) return finish(null);
-      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      try {
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      } catch {
+        return finish(null);
+      }
       finish({ canvas, width, height, duration: Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null });
     }, { once: true });
     video.src = url;
   });
 }
 
-async function frameOf(url: string): Promise<VideoPoster | null> {
+async function frameOf(url: string): Promise<LocalPoster | null> {
   const frame = await firstFrame(url, POSTER_TIMEOUT_MS, "auto");
-  return frame === null ? null
-    : { url: frame.canvas.toDataURL("image/jpeg", 0.8), width: frame.width, height: frame.height, duration: frame.duration };
+  if (!frame) return null;
+  const blob = await new Promise<Blob | null>((resolve) => frame.canvas.toBlob(resolve, "image/jpeg", 0.8));
+  return blob?.size ? { blob, width: frame.width, height: frame.height, duration: frame.duration } : null;
 }
 
 /** The sender's poster of a video: a JPEG of at most 480 px and 48 KiB (`hub_core::video_poster`). */

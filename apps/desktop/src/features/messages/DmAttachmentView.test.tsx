@@ -65,6 +65,13 @@ function session(entry: DmTransfer | undefined) {
   vi.mocked(useDmTransfer).mockReturnValue(entry);
 }
 
+it("offers Open on a local MOV even without a poster", () => {
+  const html = render({ ...attachment("available"), fileName: "clip.mov", mediaType: "video/quicktime" });
+  expect(byRole(html, "button", "Open")).not.toBeNull();
+  expect(byRole(html, "button", "Download")).toBeNull();
+  expect(html).not.toContain("<img");
+});
+
 beforeEach(() => {
   vi.mocked(previewDmAttachment).mockReset();
   session(undefined);

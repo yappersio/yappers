@@ -30,6 +30,8 @@ describe.each(["en", "tr"] as const)("InlineAttachmentBody (%s)", (locale) => {
   it("draws a local video's first frame and its length behind Play, and keeps Play", () => {
     const html = render({ poster: { url: "data:image/jpeg;base64,safe", width: 640, height: 360, duration: 75 } });
     expect(hasPart(html, "inline-attachment", "poster")).toBe(true);
+    expect(html).not.toContain("<img");
+    expect(render({ playable: false })).toContain("<svg");
     expect(html).toContain("1:15");
     expect(byRole(html, "button", locale === "en" ? "Play" : "Oynat")).not.toBeNull();
     expect(hasPart(render(), "inline-attachment", "poster")).toBe(false);

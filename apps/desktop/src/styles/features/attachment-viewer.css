@@ -696,6 +696,9 @@
 }
 .hub-scope-inline-attachment.hub-part-placeholder > svg { inline-size: 32px; block-size: 32px; }
 .hub-scope-inline-attachment.hub-part-body[data-kind="video"] > .hub-part-placeholder {
+  display: flex;
+  justify-content: center;
+  gap: var(--hub-space-2);
   background: var(--hub-surface-reading-solid);
 }
 .hub-scope-inline-attachment.hub-part-play .hub-scope-icon-button.hub-part-root {
@@ -1106,10 +1109,10 @@
 .hub-scope-inline-attachment.hub-part-poster {
   position: absolute;
   inset: 0;
-  inline-size: 100%;
-  block-size: 100%;
-  object-fit: cover;
+  background-size: cover;
+  background-position: center;
 }
+.hub-scope-inline-attachment.hub-part-placeholder[data-poster] > svg { position: absolute; inset-inline-start: 15%; }
 .hub-scope-inline-attachment.hub-part-placeholder[data-poster] > .hub-part-play { position: relative; }
 .hub-scope-inline-attachment.hub-part-duration {
   position: absolute;
