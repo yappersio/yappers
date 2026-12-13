@@ -7,12 +7,14 @@ import { Plus, Radio, Unlink } from "lucide-react";
 
 import { botOwnerBots, botOwnerConfirm, botOwnerControl, botOwnerEnterCode, botOwnerUnpair, type BotOwnerBots } from "../../bridge/botOwnerBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
+import { localBotControl } from "../../bridge/localBotBridge";
 import { inviteToGroup, listGroups } from "../../bridge/groupsBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { scopedCreateInviteLink } from "../../bridge/scopedInvitesBridge";
 import { scopedListSpaces } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { BotBadge } from "../people/BotBadge";
+import { LocalBotsSection } from "./LocalBotsSection";
 import { SettingsGroup, SettingsLoading, SettingsPage, SettingsRow } from "../settings/SettingsPage";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -29,7 +31,7 @@ import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 
 type RoomOption = BotRoomChoice;
 
-type RoomDialog = { bot: string; name: string; mode: "join" | "mirror" } | null;
+type RoomDialog = { bot: string; name: string; mode: "join" | "mirror"; local?: boolean } | null;
 
 export function MyBotsSection() {
   const { messages, locale } = useI18n();
@@ -149,8 +151,9 @@ export function MyBotsSection() {
           setDialogError(commandErrorMessage(locale, "bot_add_pending_approval"));
           return;
         }
-        const linkText = invite.linkText;
-        await botOwnerControl(dialog.bot, { kind: "join_space", invite: linkText, mode });
+        const command = { kind: "join_space", invite: invite.linkText, mode } as const;
+        if (dialog.local) await localBotControl(dialog.name, command);
+        else await botOwnerControl(dialog.bot, command);
         toast.show({ tone: "positive", title: text.joined(chosen.name) });
       } else {
         await botOwnerControl(dialog.bot, { kind: "mirror_set", space: room, on: mirrorOn });
@@ -281,6 +284,16 @@ export function MyBotsSection() {
           <p data-type="caption">{text.noRooms}</p>
         )}
       </SettingsGroup>
+
+      <LocalBotsSection
+        hasRooms={rooms.length > 0}
+        onJoin={(name, account) => {
+          setDialog({ bot: account, name, mode: "join", local: true });
+          setDialogError(null);
+          setRoom(rooms[0]?.id ?? null);
+          setMode("standard");
+        }}
+      />
 
       {dialog !== null && (
         <HubDialog

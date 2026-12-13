@@ -102,6 +102,19 @@
   justify-content: flex-end;
 }
 
+.my-bots-output {
+  margin: 0;
+  min-width: 0;
+  max-height: 45vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+  color: var(--hub-text-primary);
+  font: var(--hub-type-body);
+  font-family: var(--hub-font-mono);
+}
+
 .hub-scope-space-settings-members.hub-part-add-bot {
   display: flex;
   justify-content: flex-start;
