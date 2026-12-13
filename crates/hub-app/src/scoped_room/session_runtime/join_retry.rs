@@ -1,11 +1,51 @@
-use super::{ScopedJoinError, ScopedJoinLinkRedemptionError, ScopedSessionError};
+use super::{
+    ScopedInviteRedemptionError, ScopedJoinError, ScopedJoinLinkRedemptionError, ScopedSessionError,
+};
 use crate::scoped_room::sync::ScopedSyncError;
 use hub_core::room_scoped_session::RoomScopedCloseCode;
 use hub_net::ScopedLinkError;
 use std::{future::Future, time::Duration};
 
+// Both invitation types cross the same dial, handshake and join boundaries.
+enum Phase<'a> {
+    DialFailed(&'a ScopedLinkError),
+    HandshakeFailed(&'a ScopedSessionError),
+    JoinRefused(&'a ScopedJoinError),
+    Other,
+}
+
 impl ScopedJoinLinkRedemptionError {
+    fn phase(&self) -> Phase<'_> {
+        match self {
+            Self::DialFailed(e) => Phase::DialFailed(e),
+            Self::HandshakeFailed(e) => Phase::HandshakeFailed(e),
+            Self::JoinRefused(e) => Phase::JoinRefused(e),
+            _ => Phase::Other,
+        }
+    }
+
     pub fn is_transient(&self) -> bool {
+        self.phase().is_transient()
+    }
+}
+
+impl ScopedInviteRedemptionError {
+    fn phase(&self) -> Phase<'_> {
+        match self {
+            Self::DialFailed(e) => Phase::DialFailed(e),
+            Self::HandshakeFailed(e) => Phase::HandshakeFailed(e),
+            Self::JoinRefused(e) => Phase::JoinRefused(e),
+            _ => Phase::Other,
+        }
+    }
+
+    pub fn is_transient(&self) -> bool {
+        self.phase().is_transient()
+    }
+}
+
+impl Phase<'_> {
+    fn is_transient(&self) -> bool {
         matches!(
             self,
             Self::DialFailed(
@@ -21,7 +61,7 @@ impl ScopedJoinLinkRedemptionError {
     /// The inbound-accept cap can close the connection before a framed retry hint exists.
     fn connection_busy(&self) -> bool {
         use hub_net::GenericFrameIoError;
-        match self {
+        match *self {
             Self::DialFailed(link)
             | Self::HandshakeFailed(ScopedSessionError::Link(link))
             | Self::JoinRefused(ScopedJoinError::Sync(ScopedSyncError::Link(link))) => match link {
@@ -58,7 +98,7 @@ impl ScopedJoinLinkRedemptionError {
     }
 
     fn busy_delay(&self) -> Option<Duration> {
-        let (ms, handshake) = match self {
+        let (ms, handshake) = match *self {
             Self::HandshakeFailed(ScopedSessionError::AuthorityBusy { retry_after_ms }) => {
                 (*retry_after_ms, true)
             }
@@ -91,15 +131,29 @@ fn connection_busy(error: &iroh::endpoint::ConnectionError) -> bool {
 }
 
 pub(super) async fn retry<T, F: Future<Output = Result<T, ScopedJoinLinkRedemptionError>>>(
-    mut attempt: impl FnMut() -> F,
+    attempt: impl FnMut() -> F,
 ) -> Result<T, ScopedJoinLinkRedemptionError> {
+    retry_phase(attempt, ScopedJoinLinkRedemptionError::phase).await
+}
+
+pub(super) async fn retry_invite<T, F: Future<Output = Result<T, ScopedInviteRedemptionError>>>(
+    attempt: impl FnMut() -> F,
+) -> Result<T, ScopedInviteRedemptionError> {
+    retry_phase(attempt, ScopedInviteRedemptionError::phase).await
+}
+
+async fn retry_phase<T, E, F: Future<Output = Result<T, E>>>(
+    mut attempt: impl FnMut() -> F,
+    phase: fn(&E) -> Phase<'_>,
+) -> Result<T, E> {
     let mut delays = [500, 1_000, 2_000].into_iter();
     loop {
         match attempt().await {
-            Err(error) if error.is_transient() => match delays.next() {
+            Err(error) if phase(&error).is_transient() => match delays.next() {
                 Some(ms) => {
                     tokio::time::sleep(
-                        Duration::from_millis(ms).max(error.busy_delay().unwrap_or_default()),
+                        Duration::from_millis(ms)
+                            .max(phase(&error).busy_delay().unwrap_or_default()),
                     )
                     .await
                 }
@@ -116,6 +170,44 @@ mod tests {
     use crate::scoped_room::join::ScopedJoinError;
     use hub_net::GenericFrameIoError;
     use iroh::endpoint::{ApplicationClose, ConnectionError, ReadError};
+
+    #[tokio::test(start_paused = true)]
+    async fn authenticated_join_can_finish_after_a_slow_dial() {
+        let limit = super::super::SCOPED_SESSION_ESTABLISH_DEADLINE;
+        let allowance = super::super::AuthorityAllowance::default();
+        let result = allowance
+            .bound(limit, async {
+                tokio::time::sleep(limit - Duration::from_secs(1)).await;
+                allowance.grant_join_exchange();
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            })
+            .await;
+        assert!(result.is_some());
+        assert_eq!(
+            allowance.granted(),
+            crate::scoped_room::join::SCOPED_JOIN_FRAME_READ_TIMEOUT
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ticket_redemption_retries_busy_after_a_lost_ack_but_never_denial() {
+        let busy = || {
+            ScopedInviteRedemptionError::JoinRefused(ScopedJoinError::ClosedByPeer {
+                code: RoomScopedCloseCode::BUSY.code(),
+                retry_after_ms: Some(1_000),
+            })
+        };
+        assert!(busy().is_transient());
+        let mut attempts = [Err(busy()), Ok(())].into_iter();
+        let start = tokio::time::Instant::now();
+        retry_invite(|| std::future::ready(attempts.next().unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(start.elapsed(), Duration::from_secs(1));
+        let denied = ScopedInviteRedemptionError::JoinRefused(ScopedJoinError::Unauthorized);
+        assert!(!denied.is_transient());
+        assert!(!ScopedInviteRedemptionError::IssuerMismatch.is_transient());
+    }
 
     fn closed(reason: &[u8], code: u32) -> ScopedJoinLinkRedemptionError {
         ScopedJoinError::Frame(GenericFrameIoError::Io(std::io::Error::other(

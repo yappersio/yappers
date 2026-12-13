@@ -222,8 +222,8 @@
 //! dial needs no discovery at all -- never
 //! [`super::ScopedRoomUseCases::peer_active_endpoint_ids`], which needs an
 //! authority this side does not have yet (that is exactly the gap a
-//! redemption exists to close), and bounds the whole dial-handshake-join
-//! sequence by [`SCOPED_SESSION_ESTABLISH_DEADLINE`]. It then calls
+//! redemption exists to close). Once authenticated, the join gets a final
+//! frame allowance for the issuer to seal and acknowledge the join. It calls
 //! [`super::establish_and_join_scoped_session`] with the ticket
 //! attached, rather than [`spawn_scoped_sync`] directly, since this side is
 //! not yet a member and must run the S11b2 join exchange first -- the same
@@ -492,8 +492,7 @@ const SHORT_BUSY: Duration =
 /// runtime's loop gets back around to the first) without ever needing the
 /// caller to block on a full channel in practice.
 const COMMAND_CHANNEL_CAPACITY: usize = 8;
-/// Bound on one outbound attempt's dial and S11a handshake -- and, for an
-/// invite or join-link redemption, the join exchange that follows (ADR 0055
+/// Base deadline for one outbound dial, handshake and possible join (ADR 0055
 /// plan slice S27c; see the module doc's "Reconnect discipline"). Scoped
 /// dials used to share the legacy recovery flow's 125 s
 /// total deadline, so one dead peer could stall a room's dialing for two
@@ -1087,8 +1086,7 @@ pub enum ScopedInviteRedemptionError {
     /// violation; or the issuer's own typed close).
     #[error("the issuer refused the join: {0}")]
     JoinRefused(#[from] ScopedJoinError),
-    /// The dial, handshake and join together did not finish within
-    /// [`SCOPED_SESSION_ESTABLISH_DEADLINE`].
+    /// The dial, handshake and join exceeded the deadline including allowances.
     #[error("redeeming the invite exceeded its establishment deadline")]
     TimedOut,
     /// The local system clock is unavailable or out of range (see
@@ -7426,7 +7424,17 @@ async fn redemption_attempt_outcome(
     device: Arc<DeviceKeyBundle>,
     ticket: ScopedInviteTicket,
 ) -> OutboundAttemptOutcome {
-    OutboundAttemptOutcome::Redemption(run_redemption_attempt(app, dialer, device, ticket).await)
+    OutboundAttemptOutcome::Redemption(
+        join_retry::retry_invite(|| {
+            run_redemption_attempt(
+                Arc::clone(&app),
+                Arc::clone(&dialer),
+                Arc::clone(&device),
+                ticket.clone(),
+            )
+        })
+        .await,
+    )
 }
 
 /// The ticket's own issuer account id: whoever authored the
@@ -7442,11 +7450,9 @@ fn invite_issuer_account_id(ticket: &ScopedInviteTicket) -> AccountId {
 /// One caller-driven [`ScopedRoomSessionRuntime::redeem_invite`] attempt --
 /// see the module doc's "Invite redemption" for the overall shape, and
 /// [`run_outbound_attempt_toward`], which this mirrors closely: resolve an
-/// endpoint, then run a dial/handshake/join sequence bounded by
-/// [`SCOPED_SESSION_ESTABLISH_DEADLINE`] -- the join exchange included,
-/// since for a first-time invitee it is as much a part of establishing this
-/// session as the handshake is: there is no ordinary sync loop to hand off
-/// to until it completes.
+/// endpoint and bound the dial and handshake by [`SCOPED_SESSION_ESTABLISH_DEADLINE`].
+/// Give the authenticated exchange an extra frame interval so a slow dial cannot
+/// consume the issuer's time to seal and echo an accepted membership.
 ///
 /// Two differences from `run_outbound_attempt`, both structural rather than
 /// incidental:
@@ -7554,6 +7560,7 @@ async fn redeem_over_dial(
         issuer = %crate::latency_trace::Short(issuer_account_id.as_bytes()),
         "invite redemption: the issuer answered; join exchange starts"
     );
+    allowance.grant_join_exchange();
     establish_and_join_scoped_session(
         Arc::clone(app),
         link,
@@ -7732,6 +7739,7 @@ async fn redeem_join_link_over_dial(
         link.close(u32::from(RoomScopedCloseCode::UNAUTHORIZED.code()), b"");
         return Err(ScopedJoinLinkRedemptionError::IssuerBlocked);
     }
+    allowance.grant_join_exchange();
     let outcome =
         establish_and_redeem_join_link(Arc::clone(app), link, session, device, ask, now_ms).await?;
     Ok(JoinLinkRedemptionOutcome {
@@ -7959,6 +7967,12 @@ async fn run_inbound_accept_inner(
             );
         }
         return None;
+    }
+    if matches!(
+        session.visibility,
+        ScopedSessionVisibility::Invitee | ScopedSessionVisibility::Requester
+    ) {
+        allowance.grant_join_exchange();
     }
     // ADR 0055 plan slice S25b2, owner decision 23: a `Requester` peer runs
     // the join-link exchange instead of `establish_and_join_scoped_session`

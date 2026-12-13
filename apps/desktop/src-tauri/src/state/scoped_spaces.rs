@@ -1985,6 +1985,7 @@ fn map_scoped_invite_redemption_network_error(
 fn scoped_invite_redemption_error_kind(error: &ScopedInviteRedemptionError) -> ScopedErrorKind {
     use ScopedInviteRedemptionError as E;
     match error {
+        E::JoinRefused(_) if error.is_transient() => ScopedErrorKind::NetworkUnavailable,
         E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
         E::ActionAdmissionUnavailable => ScopedErrorKind::ActionChanged,
         E::DialFailed(hub_net::ScopedLinkError::PeerLacksProtocol(_)) => {
@@ -3348,6 +3349,27 @@ impl DesktopState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn invite_busy_is_temporary_but_denial_is_rejected() {
+        use hub_app::{ScopedInviteRedemptionError, ScopedJoinError};
+        let kind = |error| {
+            super::scoped_invite_redemption_error_kind(&ScopedInviteRedemptionError::JoinRefused(
+                error,
+            ))
+        };
+        assert!(matches!(
+            kind(ScopedJoinError::ClosedByPeer {
+                code: hub_core::room_scoped_session::RoomScopedCloseCode::BUSY.code(),
+                retry_after_ms: Some(1_000),
+            }),
+            super::ScopedErrorKind::NetworkUnavailable
+        ));
+        assert!(matches!(
+            kind(ScopedJoinError::Unauthorized),
+            super::ScopedErrorKind::Rejected
+        ));
+    }
+
     #[test]
     fn utf16_reference_spans_become_byte_spans() {
         let channel = "a".repeat(64);

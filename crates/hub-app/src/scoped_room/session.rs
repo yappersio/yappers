@@ -401,6 +401,17 @@ impl AuthorityAllowance {
         self.0.fetch_add(millis, Ordering::Relaxed);
     }
 
+    /// Called once after authentication, only on a join. Sealing and
+    /// acknowledging membership needs a frame window even if the handshake
+    /// used nearly the whole base deadline. This never extends a Hello.
+    pub(super) fn grant_join_exchange(&self) {
+        let extra = super::join::SCOPED_JOIN_FRAME_READ_TIMEOUT;
+        self.0.fetch_add(
+            u64::try_from(extra.as_millis()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
     /// Everything granted so far.
     pub(super) fn granted(&self) -> Duration {
         Duration::from_millis(self.0.load(Ordering::Relaxed))
