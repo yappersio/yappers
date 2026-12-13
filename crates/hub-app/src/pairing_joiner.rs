@@ -585,7 +585,7 @@ impl PendingDevicePairing {
     /// Test-only: an approver that confirms the comparison out of band
     /// (`pairing_comparison::confirmed_for_test`) runs no comparison exchange, so this joiner
     /// takes the comparison as confirmed too. Set before the approver connects.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn auto_match_comparisons_for_test(&self) {
         self.comparison_service.auto_match_comparisons_for_test();
     }

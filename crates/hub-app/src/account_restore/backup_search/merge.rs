@@ -190,7 +190,7 @@ fn union_preview(preview: &mut AccountBackupMergePreview, other: AccountBackupMe
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use hub_core::{
@@ -214,7 +214,6 @@ mod tests {
 
     /// M19: a merge that fails after a partial write must keep the reviewed copy, so the person
     /// can retry it instead of getting "nothing is pending".
-    #[cfg(windows)]
     #[tokio::test]
     async fn a_failed_merge_keeps_the_reviewed_copy_for_a_retry() {
         let directory = tempfile::tempdir().unwrap();

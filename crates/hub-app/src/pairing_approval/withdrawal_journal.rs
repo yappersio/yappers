@@ -90,7 +90,7 @@ impl HubApp {
     }
 
     /// Test-only: whether an unfinished approval's record waits.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn pairing_withdrawal_pending(&self) -> bool {
         self.pairing_withdrawal_path(JOURNAL_FILE).exists()
     }
