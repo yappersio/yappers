@@ -39,6 +39,8 @@ impl std::error::Error for AccountError {}
 pub enum YappSource {
     Catalog { id: String },
     Package { path: PathBuf },
+    /// A bundle the caller holds and already checked ([`AccountCall::CheckYapp`]).
+    Bundle { file_name: String, bytes: Vec<u8> },
 }
 
 /// Which files a mirror fetches; history is kept in every mode.
@@ -105,6 +107,8 @@ pub enum AccountCall {
         space: String,
         channel: String,
         id: String,
+        /// Messages on each side of it (1: the message and its neighbours).
+        radius: usize,
     },
     Reactors {
         space: String,
@@ -230,6 +234,47 @@ pub enum AccountCall {
     SendDirect {
         account: String,
         text: String,
+    },
+    /// A direct message with files (by path, already checked by the caller) to a friend;
+    /// answers `{"delivery_id": ...}`.
+    SendDirectFiles {
+        account: String,
+        text: String,
+        files: Vec<PathBuf>,
+    },
+    /// The app's message search in one channel: `{"results": [message DTO]}`, newest first.
+    Search {
+        space: String,
+        channel: String,
+        query: String,
+        limit: usize,
+    },
+    /// The Yapps this account may post: `{"official": [..], "yapps": [..]}`, each
+    /// `{"id", "name", "description", "fileName"}` (`id`: `official:<file>` or `bot:<hash>`).
+    YappLibrary,
+    /// One Yapp of [`AccountCall::YappLibrary`] by its id: `{"fileName", "bytes": base64}`.
+    YappBundle {
+        id: String,
+    },
+    /// Checks a `.xdc` as the app checks an imported Yapp (archive, manifest, sizes):
+    /// `{"id": <bundle hash>, "name"}`, or a refusal.
+    CheckYapp {
+        file_name: String,
+        bytes: Vec<u8>,
+    },
+    /// Sends a checked Yapp bundle as a fresh DM instance to a friend:
+    /// `{"instance", "delivery_id"}`.
+    SendDirectYapp {
+        account: String,
+        file_name: String,
+        bytes: Vec<u8>,
+    },
+    /// The newest `limit` messages of the DM with the friend `account`, newest first:
+    /// `{"messages": [{"id", "outgoing", "text", "createdAtMs", "attachments": [{"name",
+    /// "bytes", "mediaType"}], "aiSent": {"bot", "botName"} | null}]}`.
+    DirectMessages {
+        account: String,
+        limit: usize,
     },
     /// Resolves a Space code to the signed link before the host claims its room.
     ResolveJoin {

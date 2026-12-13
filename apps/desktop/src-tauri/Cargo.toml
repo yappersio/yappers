@@ -123,9 +123,10 @@ tauri-plugin-single-instance = { version = "=2.4.3", features = ["deep-link"], o
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies.hub-bot-host]
 # The bot host shared with yappers-server: a bot account's script, events, kv store and log
 # (`headless_account.rs`, the app's local bots). Desktop only; every platform has the owner's
-# side (the `hub-bot-host` entry above, without `host`).
+# side (the `hub-bot-host` entry above, without `host`). `mcp`: a local bot's MCP server for
+# an AI agent on this machine (`local_mcp.rs`), the same engine as yappers-server's.
 workspace = true
-features = ["host"]
+features = ["host", "mcp"]
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 tauri-plugin-deep-link = { version = "=2.4.9", optional = true }

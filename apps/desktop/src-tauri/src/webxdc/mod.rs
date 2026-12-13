@@ -1469,6 +1469,37 @@ fn validate_self_name(name: &str) -> Result<(), CommandError> {
     }
 }
 
+/// A checked Yapp's manifest name, icon hash and bundle hash.
+pub(crate) type CheckedYapp = (String, Option<[u8; 32]>, [u8; 32]);
+
+/// A Yapp checked as the app checks one it imports and one it opens (the archive, its
+/// manifest, its sizes, and the host version it asks for): its manifest name, icon hash and
+/// bundle hash. A bot's AI agent's `create_yapp` and `send_yapp` go through this.
+pub(crate) fn checked_yapp(file_name: &str, bundle: &[u8]) -> Result<CheckedYapp, CommandError> {
+    let summary = yapp_summary(file_name, bundle)?;
+    let initial = js::InitialData::new(
+        String::new(),
+        String::new(),
+        "dm".to_owned(),
+        false,
+        Default::default(),
+    );
+    match archive::XdcArchive::load(bundle, initial) {
+        Ok(_) => {}
+        Err(archive::XdcError::NeedsNewerApp) => {
+            return Err(CommandError::from_code("webxdc_needs_newer_app"));
+        }
+        Err(_) => return Err(CommandError::from_code("webxdc_invalid_bundle")),
+    }
+    let full = archive::XdcArchive::summary(bundle)
+        .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
+    Ok((
+        clip_manifest_name(summary.name),
+        full.icon_hash,
+        full.bundle_hash,
+    ))
+}
+
 /// Harness only: the manifest name, icon hash and plaintext hash a probe's
 /// send carries, from the same reader.
 #[cfg(feature = "swarm-hooks")]

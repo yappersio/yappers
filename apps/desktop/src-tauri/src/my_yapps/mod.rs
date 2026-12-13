@@ -527,6 +527,48 @@ pub(crate) fn bundle(
     })
 }
 
+/// For a bot's AI agent (`local_mcp.rs`, `headless_account.rs`): the official Yapps and the
+/// ones this account kept, as `{"id", "name", "description", "fileName"}` rows.
+pub(crate) fn library(state: &crate::state::DesktopState) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    let official = official()
+        .iter()
+        .map(|(yapp, _)| {
+            serde_json::json!({"id": yapp.id, "name": yapp.name,
+                "description": yapp.description, "fileName": yapp.file_name})
+        })
+        .collect();
+    let kept = store_of(state)
+        .list()
+        .into_iter()
+        .map(|yapp| {
+            serde_json::json!({"id": yapp.id, "name": yapp.name,
+                "description": yapp.description, "fileName": yapp.file_name})
+        })
+        .collect();
+    (official, kept)
+}
+
+/// The file name and bytes of an official or kept Yapp by its id (bundle hash).
+pub(crate) fn named_bundle(state: &crate::state::DesktopState, id: &str) -> Option<(String, Vec<u8>)> {
+    if let Some((yapp, bytes)) = official().iter().find(|(yapp, _)| yapp.id == id) {
+        return Some((yapp.file_name.clone(), bytes.to_vec()));
+    }
+    store_of(state)
+        .get(id)
+        .ok()
+        .flatten()
+        .map(|(yapp, bytes)| (yapp.file_name, bytes))
+}
+
+/// Keeps a Yapp an AI agent made for this account, checked as an added file is.
+pub(crate) fn keep_made(
+    state: &crate::state::DesktopState,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<MyYapp, CommandError> {
+    keep(state, file_name, bytes, None, MyYappSource::File, None)
+}
+
 /// The bundle of an official Yapp or one this account kept, by bundle hash (lowercase hex);
 /// `None` when this device holds no such Yapp.
 pub(crate) fn held_bundle(state: &crate::state::DesktopState, id: &str) -> Option<Vec<u8>> {

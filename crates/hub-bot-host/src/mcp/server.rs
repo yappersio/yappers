@@ -293,6 +293,91 @@ pub async fn serve_http(listener: tokio::net::TcpListener, lookup: Lookup) {
     }
 }
 
+/// The MCP HTTP listener of one host's bots (yappers-server's daemon, the desktop app's local
+/// bots): bound only while at least one bot has MCP on, so a host without AI bots opens no
+/// port (review 2026-11-30). The owner of the listener calls [`Self::reconcile`] after anything
+/// that may change whether it is wanted.
+#[derive(Default)]
+pub struct Listener {
+    task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    status: Mutex<ListenerStatus>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ListenerStatus {
+    /// No bot has MCP on (or the host turned HTTP off).
+    #[default]
+    Off,
+    Listening(std::net::SocketAddr),
+    /// Wanted, but not running: why.
+    Down(String),
+}
+
+impl Listener {
+    /// Binds `address` when `wanted` and none runs (port 0 picks a free one; the answer is
+    /// where it listens); stops it when not `wanted` or without an address. A failed bind
+    /// leaves the status `Down` with why.
+    pub async fn reconcile(
+        &self,
+        wanted: bool,
+        address: Option<std::net::SocketAddr>,
+        lookup: impl FnOnce() -> Lookup,
+    ) -> Result<Option<std::net::SocketAddr>, String> {
+        let mut held = self.task.lock().await;
+        let running = held.as_ref().is_some_and(|task| !task.is_finished());
+        match (wanted, address) {
+            (true, Some(address)) if !running => {
+                let listener = match tokio::net::TcpListener::bind(address).await {
+                    Ok(listener) => listener,
+                    Err(error) => {
+                        let error = format!("cannot bind {address}: {error}");
+                        self.set_status(ListenerStatus::Down(error.clone()));
+                        return Err(error);
+                    }
+                };
+                let bound = listener.local_addr().map_err(|e| e.to_string())?;
+                tracing::info!(address = %bound, "MCP over HTTP listening");
+                *held = Some(tokio::spawn(serve_http(listener, lookup())));
+                self.set_status(ListenerStatus::Listening(bound));
+                Ok(Some(bound))
+            }
+            (true, Some(_)) => Ok(match self.status() {
+                ListenerStatus::Listening(bound) => Some(bound),
+                _ => None,
+            }),
+            _ => {
+                if let Some(task) = held.take() {
+                    task.abort();
+                    // The listener is dropped with the task: the port is free once this returns.
+                    let _ = task.await;
+                    tracing::info!("MCP over HTTP stopped");
+                }
+                if !matches!(self.status(), ListenerStatus::Down(_)) || !wanted {
+                    self.set_status(ListenerStatus::Off);
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// Records why a wanted listener is not running (an address the host refused).
+    pub fn set_down(&self, error: String) {
+        self.set_status(ListenerStatus::Down(error));
+    }
+
+    fn set_status(&self, status: ListenerStatus) {
+        *self.status.lock().unwrap_or_else(PoisonError::into_inner) = status;
+    }
+
+    #[must_use]
+    pub fn status(&self) -> ListenerStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

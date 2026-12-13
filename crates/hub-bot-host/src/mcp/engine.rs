@@ -16,6 +16,8 @@
 //! human; every tool class has a rate limit and a day budget; every call is audited (sealed,
 //! no member content).
 use super::access::{Access, Settings};
+use super::owner_dms::OwnerDms;
+use super::scope::{Actor, Perm, Place, Target};
 use crate::ai_consent::AiConsent;
 use crate::events::{Routed, now_ms};
 use crate::host::BotHost;
@@ -64,6 +66,16 @@ const STORAGE_PRUNE_DAYS: u64 = 30;
 const MAX_ARGS_BYTES: usize = 256 * 1024;
 const MAX_STRING: usize = 8 * 1024;
 const MAX_TEXT_CHARS: usize = 4_000;
+/// `send_file`'s inline bytes: decoded, and as base64 (inside the call's own size bound).
+const MAX_FILE_DATA: usize = 180 * 1024;
+const MAX_FILE_DATA_B64: usize = MAX_FILE_DATA.div_ceil(3) * 4;
+const MAX_FILE_NAME_BYTES: usize = 255;
+/// `create_yapp`: at most this many files, this many bytes in one file and in all.
+const MAX_YAPP_FILES: usize = 24;
+const MAX_YAPP_FILE_BYTES: usize = 64 * 1024;
+const MAX_YAPP_BYTES: usize = 192 * 1024;
+/// The file types a created Yapp may hold.
+const YAPP_EXTENSIONS: [&str; 7] = ["html", "js", "css", "json", "svg", "txt", "md"];
 const MAX_REASON_CHARS: usize = 200;
 const APPROVAL_TTL_MS: u64 = 10 * 60 * 1000;
 const APPROVAL_RESULT_MS: u64 = 60 * 60 * 1000;
@@ -76,6 +88,10 @@ const MAX_RUNS_REMEMBERED: usize = 4_096;
 const MAX_COMMAND_CHARS: usize = 2_000;
 const RING: usize = 1_000;
 const MAX_WAIT_S: u64 = 25;
+/// The most channels one `search_messages` looks through.
+const MAX_SEARCH_CHANNELS: usize = 50;
+/// How often a waiting `wait_events` looks at the bot's DMs.
+const DM_POLL: Duration = Duration::from_secs(2);
 const IDEMPOTENCY_MS: u64 = DAY_MS;
 const MAX_IDEMPOTENCY: usize = 4_096;
 /// The serialized size of one remembered result (ids and status only).
@@ -138,6 +154,16 @@ enum Needs {
     Permission(&'static str),
     /// At least one consented Space and the running script registered commands.
     Commands,
+    /// The tool's permission reaches some DM.
+    Dms,
+    /// The tool's permission reaches a consented Space or a DM.
+    Reach,
+    /// The owner of a desktop local bot lets the AI read or answer some of their DMs.
+    Owner,
+    /// Someone may wake the agent, in a Space it may read or a DM.
+    Events,
+    /// Some Yapp permission is granted.
+    YappList,
 }
 
 /// One built-in tool.
@@ -153,6 +179,8 @@ pub struct Tool {
     pub approval: bool,
     pub read_only: bool,
     pub idempotent: bool,
+    /// The permission whose scope decides the call ([`super::scope`]).
+    pub perm: Perm,
 }
 
 const fn tool(name: &'static str, class: Class, needs: Needs, description: &'static str) -> Tool {
@@ -161,6 +189,11 @@ const fn tool(name: &'static str, class: Class, needs: Needs, description: &'sta
         class,
         description,
         needs,
+        perm: if matches!(class, Class::Read | Class::Events) {
+            Perm::Read
+        } else {
+            Perm::Send
+        },
         destructive: false,
         approval: false,
         read_only: matches!(class, Class::Read | Class::Events),
@@ -182,6 +215,11 @@ const fn own_content(mut tool: Tool) -> Tool {
 
 const fn idempotent(mut tool: Tool) -> Tool {
     tool.idempotent = true;
+    tool
+}
+
+const fn granted_by(mut tool: Tool, perm: Perm) -> Tool {
+    tool.perm = perm;
     tool
 }
 
@@ -228,7 +266,8 @@ flags, role ids. Pass `after` from the previous page.",
         Class::Read,
         Needs::AnySpace,
         "The newest messages of a channel (or of a thread, by its anchor message id), newest \
-first, within the history window.",
+first, within the history window; with `around` (a message id), the page around that message. \
+Only messages whose authors the owner's read scope covers are shown.",
     ),
     tool(
         "get_message",
@@ -239,12 +278,22 @@ first, within the history window.",
     tool(
         "wait_events",
         Class::Events,
-        Needs::AnySpace,
+        Needs::Events,
         "New events (messages, edits, deletions, reactions, members joining or leaving, \
 commands) in the Spaces and channels the AI may use. Returns at once when events are queued, \
 else waits up to `timeout_s` (at most 25). Pass the returned `cursor` next time; events are \
 delivered at least once, so a repeated `seq` is the same event. A `gap` says events were \
-missed: catch up with read_messages.",
+missed: catch up with read_messages. Only the people the owner lets wake you do (by default the \
+owner, and in a Space only when they @mention the bot); a DM to the bot from them is an event too \
+(`dm_message`). Use read_messages and search_messages for context.",
+    ),
+    tool(
+        "search_messages",
+        Class::Read,
+        Needs::AnySpace,
+        "Search a Space's messages you may read: `text` (words), optional `channel`, `author` \
+(account id), `after_ms`/`before_ms`; newest first, at most `limit` (50), within the history \
+window.",
     ),
     tool(
         "send_message",
@@ -351,6 +400,84 @@ stay; a removed file is fetched again when needed. Needs the owner's approval by
 `file` from storage_list) or of all the Space's files on to members who ask for it. Nothing is \
 deleted and it can be undone. Needs the owner's approval by default.",
     ))),
+    granted_by(tool(
+        "send_file",
+        Class::Write,
+        Needs::Reach,
+        "Send one file as the bot into a channel (`space`, `channel`, optional `thread`) or into \
+the bot's DM with one of its friends (`account`, while the owner allows DMs), with an optional \
+caption `text`. The file is `path`, an absolute path on the bot's machine inside a folder the \
+owner picked for this bot, or `data` (base64, at most 180 KiB) with a file `name`. The app's \
+attachment limits apply.",
+    ), Perm::SendFile),
+    tool(
+        "list_dms",
+        Class::Read,
+        Needs::Dms,
+        "The bot's friends: account id and display name. The bot can DM only them.",
+    ),
+    tool(
+        "read_dm",
+        Class::Read,
+        Needs::Dms,
+        "The newest messages of the bot's DM with one friend (`account`), newest first, within \
+the history window; `outgoing` ones are the bot's.",
+    ),
+    tool(
+        "send_dm",
+        Class::Write,
+        Needs::Dms,
+        "Send a text DM as the bot to one of its friends (`account`). The friend sees the bot's \
+BOT and AI badges.",
+    ),
+    granted_by(tool(
+        "list_user_dms",
+        Class::Read,
+        Needs::Owner,
+        "The bot owner's own friends whose DMs the owner lets you read (`can_read`) or answer \
+for them (`can_reply`).",
+    ), Perm::OwnerRead),
+    granted_by(tool(
+        "read_user_dm",
+        Class::Read,
+        Needs::Owner,
+        "Read only: the newest messages of the bot owner's own DM with one friend they allowed \
+(`account`), newest first, within the history window; `outgoing` ones are the owner's.",
+    ), Perm::OwnerRead),
+    granted_by(tool(
+        "send_user_dm",
+        Class::Write,
+        Needs::Owner,
+        "Reply for the bot owner: send a text DM as the owner to one friend they allowed \
+(`account`). It is never silent: the friend sees it marked \"sent by <bot> for <owner>\" with \
+the AI badge. When the owner asks to approve each reply, it answers `pending_approval`; check \
+`approval_status` later and do not send it again.",
+    ), Perm::OwnerReply),
+    granted_by(tool(
+        "list_yapps",
+        Class::Read,
+        Needs::YappList,
+        "The Yapps you may post: the official ones shipped with the app (`official:<file>`), the \
+bot's own kept ones (`bot:<id>`) and, on the desktop app, the owner's My Yapps (`mine:<id>`).",
+    ), Perm::Yapps),
+    granted_by(tool(
+        "send_yapp",
+        Class::Write,
+        Needs::Reach,
+        "Post a Yapp from list_yapps (`yapp`) into a channel (`space`, `channel`) or a DM with one \
+of the bot's friends (`account`): a fresh copy, its own session.",
+    ), Perm::Yapps),
+    granted_by(tool(
+        "create_yapp",
+        Class::Write,
+        Needs::Reach,
+        "Make a small web app into a Yapp: `name`, optional `description`, and `files` (path -> \
+text; `index.html` required; html, js, css, json, svg, txt, md; at most 24 files and 192 KiB). \
+The host writes manifest.toml, packages the .xdc and checks it as an imported Yapp; a Yapp \
+runs offline (no network). Then it posts it into `space`/`channel` or the DM `account`, or with \
+`save: true` keeps it in the owner's My Yapps. Waits for the owner's approval by default \
+(`pending_approval`).",
+    ), Perm::CreateYapp),
     tool(
         "run_command",
         Class::Write,
@@ -438,6 +565,8 @@ pub struct Session {
     pub transport: String,
     /// Where this client stands in the bot's event ring.
     events: Arc<Mutex<EventCursor>>,
+    /// The newest DM this client was told about, per friend.
+    dm_seen: Arc<Mutex<BTreeMap<String, u64>>>,
 }
 
 /// One session's place in the event ring. Delivered events are numbered by what this client
@@ -501,6 +630,7 @@ impl Session {
             nonce,
             transport: transport.into(),
             events: Arc::default(),
+            dm_seen: Arc::default(),
         }
     }
 
@@ -734,6 +864,9 @@ impl SpaceView {
         match tool.needs {
             Needs::Always | Needs::AnySpace | Needs::Commands => true,
             Needs::Permission(permission) => self.has(permission),
+            Needs::Reach => self.has("send_message"),
+            Needs::Events => true,
+            Needs::Dms | Needs::Owner | Needs::YappList => false,
         }
     }
 }
@@ -765,6 +898,8 @@ pub struct McpEngine {
     runs: Mutex<BTreeMap<String, u64>>,
     /// When this engine started: `runs` knows nothing older.
     started_ms: u64,
+    /// A desktop local bot's reach into the app's own account ([`Self::attach_owner_dms`]).
+    owner_dms: Mutex<Option<Arc<dyn OwnerDms>>>,
     me: Weak<Self>,
 }
 
@@ -917,6 +1052,249 @@ fn bounded(value: &Value) -> bool {
         Value::Object(map) => map.values().all(bounded),
         _ => true,
     }
+}
+
+/// Whether the AI may see the private channel `channel` of `space`: all channels, one granted
+/// by id, or one a permission names.
+fn private_granted(settings: &Settings, space: &str, channel: &str) -> bool {
+    settings.all_channels
+        || settings.extra_channels.iter().any(|c| c == channel)
+        || Perm::ALL
+            .iter()
+            .any(|perm| settings.grants.get(*perm).names_channel(space, channel))
+}
+
+/// The accepted friends of a friend list (`state` absent counts as accepted), by account.
+fn friends_of(listed: &Value) -> BTreeMap<String, String> {
+    listed["friends"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|friend| friend["state"].is_null() || friend["state"] == "accepted")
+        .filter_map(|friend| {
+            Some((
+                friend["account"].as_str()?.to_owned(),
+                friend["name"].as_str().unwrap_or_default().to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// The app's refusal of an owner DM call: its code only.
+fn app_refused(error: crate::account::AccountError) -> Fail {
+    Fail::new(&sanitize(&error.code, 64), "the app refused this")
+}
+
+/// Where a Yapp tool posts.
+enum YappTarget {
+    Channel(String, String),
+    Dm(String),
+}
+
+/// A Yapp's file name stem from its name: letters, digits, `-` and `_`.
+fn yapp_stem(name: &str) -> String {
+    let stem: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .chars()
+        .take(48)
+        .collect();
+    if stem.is_empty() { "yapp".to_owned() } else { stem }
+}
+
+/// The agent's files for `create_yapp`, checked: plain relative paths of allowed types,
+/// `index.html` among them, no `manifest.toml` (the host writes it), within the bounds, and
+/// nothing that reaches the network (a Yapp runs offline: the host's CSP blocks it anyway,
+/// and an app that tries is refused here with the reason).
+fn yapp_files(value: &Value) -> Result<BTreeMap<String, String>, Fail> {
+    let files = value
+        .as_object()
+        .ok_or_else(|| Fail::invalid("files is an object: path -> text"))?;
+    if files.is_empty() || files.len() > MAX_YAPP_FILES {
+        return Err(Fail::invalid(format!("files holds 1 to {MAX_YAPP_FILES} files")));
+    }
+    let mut out = BTreeMap::new();
+    let mut total = 0;
+    for (path, text) in files {
+        let text = text
+            .as_str()
+            .ok_or_else(|| Fail::invalid("every file is text"))?;
+        let plain = !path.is_empty()
+            && path.len() <= 100
+            && !path.starts_with('/')
+            && path.split('/').all(|part| {
+                !part.is_empty()
+                    && part != "."
+                    && part != ".."
+                    && part
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            });
+        let extension = path.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+        if !plain
+            || !extension
+                .as_deref()
+                .is_some_and(|ext| YAPP_EXTENSIONS.contains(&ext))
+        {
+            return Err(Fail::invalid(format!(
+                "{path}: a file is a plain relative path ending in .{}",
+                YAPP_EXTENSIONS.join(", .")
+            )));
+        }
+        if path.eq_ignore_ascii_case("manifest.toml") {
+            return Err(Fail::invalid("the host writes manifest.toml"));
+        }
+        let lower = text.to_ascii_lowercase();
+        if let Some(found) = ["http://", "https://", "ws://", "wss://", "=\"//", "='//", "url(//"]
+            .iter()
+            .find(|needle| lower.contains(*needle))
+        {
+            return Err(Fail::invalid(format!(
+                "{path}: a Yapp runs offline, so it names no network address ({found})"
+            )));
+        }
+        total += text.len();
+        out.insert(path.clone(), text.to_owned());
+    }
+    if total > MAX_YAPP_BYTES {
+        return Err(Fail::invalid(format!(
+            "the files are at most {} KiB together",
+            MAX_YAPP_BYTES / 1024
+        )));
+    }
+    if !out.contains_key("index.html") {
+        return Err(Fail::invalid("files needs an index.html"));
+    }
+    Ok(out)
+}
+
+/// A `.xdc` (a zip) of `files` with the host's `manifest.toml`.
+pub fn package_yapp(
+    name: &str,
+    description: Option<&str>,
+    files: &BTreeMap<String, String>,
+) -> Result<Vec<u8>, Fail> {
+    use std::io::Write;
+    let quoted = |text: &str| {
+        let cleaned: String = text.chars().filter(|c| !c.is_control()).collect();
+        format!(
+            "\"{}\"",
+            cleaned.replace('\\', "\\\\").replace('"', "\\\"")
+        )
+    };
+    let mut manifest = format!("name = {}\n", quoted(name));
+    if let Some(description) = description.filter(|text| !text.is_empty()) {
+        manifest.push_str(&format!("description = {}\n", quoted(description)));
+    }
+    let failed = |e: zip::result::ZipError| Fail::new("internal", e.to_string());
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    writer.start_file("manifest.toml", options).map_err(failed)?;
+    writer
+        .write_all(manifest.as_bytes())
+        .map_err(|e| Fail::new("internal", e.to_string()))?;
+    for (path, text) in files {
+        writer.start_file(path.as_str(), options).map_err(failed)?;
+        writer
+            .write_all(text.as_bytes())
+            .map_err(|e| Fail::new("internal", e.to_string()))?;
+    }
+    Ok(writer.finish().map_err(failed)?.into_inner())
+}
+
+/// A folder `send_file` wrote the agent's bytes into, removed when dropped.
+struct Outbox(std::path::PathBuf);
+
+impl Drop for Outbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A file name the agent gave with `data`: one plain name, no folder, no control character.
+fn file_name(name: &str) -> Result<String, Fail> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.len() > MAX_FILE_NAME_BYTES
+        || name == "."
+        || name == ".."
+        || name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+    {
+        return Err(Fail::invalid(
+            "name is one file name (no folder), at most 255 bytes",
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+/// `path` when it names a file inside one of `folders` (the folders the owner picked for the
+/// bot), also after every link is followed, and no larger than one attachment. A path outside
+/// is refused before the file system is asked, so nothing is learnt about it.
+pub fn granted_file(path: &str, folders: &[String]) -> Result<std::path::PathBuf, Fail> {
+    use std::path::{Component, Path};
+    let outside = || {
+        Fail::new(
+            "forbidden",
+            "this path is outside the folders the owner picked for this bot",
+        )
+    };
+    if folders.is_empty() {
+        return Err(Fail::new(
+            "forbidden",
+            "the owner picked no folder for this bot's files; send the bytes as data instead",
+        ));
+    }
+    let asked = Path::new(path);
+    if !asked.is_absolute()
+        || asked
+            .components()
+            .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+    {
+        return Err(Fail::invalid(
+            "path is absolute, without . or .. parts",
+        ));
+    }
+    let bases: Vec<(std::path::PathBuf, Option<std::path::PathBuf>)> = folders
+        .iter()
+        .map(|folder| {
+            let folder = std::path::PathBuf::from(folder);
+            let canonical = folder.canonicalize().ok();
+            (folder, canonical)
+        })
+        .collect();
+    if !bases.iter().any(|(folder, canonical)| {
+        asked.starts_with(folder) || canonical.as_ref().is_some_and(|c| asked.starts_with(c))
+    }) {
+        return Err(outside());
+    }
+    let resolved = asked
+        .canonicalize()
+        .map_err(|_| Fail::new("not_found", "no such file"))?;
+    if !bases
+        .iter()
+        .filter_map(|(_, canonical)| canonical.as_ref())
+        .any(|canonical| resolved.starts_with(canonical))
+    {
+        return Err(outside());
+    }
+    let meta = std::fs::metadata(&resolved).map_err(|_| Fail::new("not_found", "no such file"))?;
+    if !meta.is_file() {
+        return Err(Fail::invalid("path is not a file"));
+    }
+    if meta.len() == 0 || meta.len() > hub_core::content::CONTENT_MAX_PLAINTEXT_BYTES {
+        return Err(Fail::invalid(
+            "the file is empty or larger than one attachment",
+        ));
+    }
+    Ok(resolved)
 }
 
 fn properties(fields: &[(&str, Value)], required: &[&str]) -> Value {
@@ -1106,6 +1484,10 @@ pub fn input_schema(name: &str) -> Value {
             &[
                 space(),
                 channel(),
+                (
+                    "around",
+                    hex("Optional: a message id; the page around it instead of the newest."),
+                ),
                 (
                     "thread",
                     hex("A thread's anchor message id, to read the thread."),
@@ -1298,6 +1680,86 @@ pub fn input_schema(name: &str) -> Value {
             ],
             &["space", "channel", "message_id", "command"],
         ),
+        "send_file" => properties(
+            &[
+                ("space", hex("The Space id (with `channel`).")),
+                ("channel", hex("The channel id (with `space`).")),
+                ("thread", hex("Optional: the thread's anchor message id.")),
+                ("account", hex("Or: the friend whose DM with the bot gets the file.")),
+                (
+                    "path",
+                    text_field(
+                        "An absolute path on the bot's machine, inside a folder the owner picked for this bot.",
+                        4_096,
+                    ),
+                ),
+                (
+                    "data",
+                    json!({"type": "string", "description": "Or: the file's bytes, base64 (at most 180 KiB).", "maxLength": MAX_FILE_DATA_B64}),
+                ),
+                ("name", text_field("The file name, with `data` (at most 255 bytes).", 255)),
+                ("text", text_field("An optional caption.", MAX_TEXT_CHARS)),
+                key(),
+            ],
+            &[],
+        ),
+        "list_dms" | "list_user_dms" | "list_yapps" => properties(&[], &[]),
+        "search_messages" => properties(
+            &[
+                space(),
+                ("text", text_field("Words to find.", 200)),
+                ("channel", hex("Optional: only this channel.")),
+                ("author", hex("Optional: only this author's messages.")),
+                ("after_ms", json!({"type": "integer", "minimum": 0})),
+                ("before_ms", json!({"type": "integer", "minimum": 0})),
+                ("limit", json!({"type": "integer", "minimum": 1, "maximum": 50})),
+            ],
+            &["space", "text"],
+        ),
+        "send_yapp" => properties(
+            &[
+                ("yapp", text_field("A Yapp from list_yapps: official:<file>, bot:<id> or mine:<id>.", 200)),
+                ("space", hex("The Space id (with `channel`).")),
+                ("channel", hex("The channel id (with `space`).")),
+                ("account", hex("Or: the friend whose DM with the bot gets it.")),
+                key(),
+            ],
+            &["yapp"],
+        ),
+        "create_yapp" => properties(
+            &[
+                ("name", text_field("The Yapp's name (at most 80 characters).", 80)),
+                ("description", text_field("Optional: one line about it.", 500)),
+                (
+                    "files",
+                    json!({"type": "object", "description": "File path -> text content. index.html is required.",
+                        "additionalProperties": {"type": "string", "maxLength": MAX_YAPP_FILE_BYTES}}),
+                ),
+                ("space", hex("Post into this Space (with `channel`).")),
+                ("channel", hex("The channel id (with `space`).")),
+                ("account", hex("Or: the friend whose DM with the bot gets it.")),
+                ("save", json!({"type": "boolean", "description": "Keep it in the owner's My Yapps instead of posting."})),
+            ],
+            &["name", "files"],
+        ),
+        "read_dm" | "read_user_dm" => properties(
+            &[
+                ("account", hex("The friend's account id.")),
+                (
+                    "limit",
+                    json!({"type": "integer", "minimum": 1, "maximum": 100}),
+                ),
+            ],
+            &["account"],
+        ),
+        "send_dm" | "send_user_dm" => properties(
+            &[
+                ("account", hex("The friend's account id.")),
+                ("text", text_field("The message.", MAX_TEXT_CHARS)),
+                key(),
+            ],
+            &["account", "text"],
+        ),
         "approval_status" => properties(
             &[(
                 "approval_id",
@@ -1326,6 +1788,7 @@ impl McpEngine {
             ring_changed: tokio::sync::Notify::new(),
             runs: Mutex::new(BTreeMap::new()),
             started_ms: now_ms(),
+            owner_dms: Mutex::new(None),
             me: me.clone(),
         })
     }
@@ -1367,6 +1830,306 @@ impl McpEngine {
     #[must_use]
     pub fn host(&self) -> &Arc<BotHost> {
         &self.host
+    }
+
+    /// Makes this the engine of a desktop local bot: the account open in the app gets the
+    /// approval notices, decides in the app, and may grant its own DMs
+    /// ([`super::access::OwnerGrant`]).
+    pub fn attach_owner_dms(&self, owner_dms: Arc<dyn OwnerDms>) {
+        *lock(&self.owner_dms) = Some(owner_dms);
+    }
+
+    fn owner_dms(&self) -> Option<Arc<dyn OwnerDms>> {
+        lock(&self.owner_dms).clone()
+    }
+
+    /// The bot's owners and, on the desktop, the account open in the app: the `Owner` target.
+    fn owners_now(&self) -> Vec<String> {
+        let mut owners = (self.owners)();
+        if let Some(account) = self.owner_dms().and_then(|dms| dms.owner())
+            && !owners.contains(&account)
+        {
+            owners.push(account);
+        }
+        owners
+    }
+
+    /// Whether the owner's DM grants stand now: a local bot, and the account that made them is
+    /// the one open in the app.
+    fn owner_live(&self, settings: &Settings) -> bool {
+        !settings.owner_account.is_empty()
+            && self
+                .owner_dms()
+                .and_then(|dms| dms.owner())
+                .is_some_and(|owner| owner == settings.owner_account)
+    }
+
+    /// The one decision for a call ([`super::scope::allows`]).
+    fn allow(&self, settings: &Settings, perm: Perm, place: &Place, actor: &Actor) -> bool {
+        if matches!(perm, Perm::OwnerRead | Perm::OwnerReply) && !self.owner_live(settings) {
+            return false;
+        }
+        super::scope::allows(
+            settings.grants.get(perm),
+            place,
+            actor,
+            &self.owners_now(),
+            settings.private(),
+        )
+    }
+
+    /// Whether `perm` is granted anywhere a tool of it could act (for `tools/list`).
+    fn offered(&self, settings: &Settings, perm: Perm) -> bool {
+        let scope = settings.grants.get(perm);
+        scope.any()
+            && (!matches!(perm, Perm::OwnerRead | Perm::OwnerReply) || self.owner_live(settings))
+    }
+
+    /// `space` as the bot sees it, when its consent stands and `perm` can reach into it;
+    /// otherwise invisible (`not_found`).
+    async fn space_as(&self, perm: Perm, space: &str) -> Result<SpaceView, Fail> {
+        let view = self.space(space).await?;
+        if !self.access.settings().grants.get(perm).reaches_space(space) {
+            return Err(Fail::new("not_found", "no such Space in this bot's AI access"));
+        }
+        Ok(view)
+    }
+
+    /// A Space-wide action (members, moderation, storage) under `perm`.
+    fn space_wide(&self, settings: &Settings, perm: Perm, space: &str) -> Result<(), Fail> {
+        if self.allow(settings, perm, &Place::Space(space.to_owned()), &Actor::none()) {
+            Ok(())
+        } else {
+            Err(Fail::new(
+                "forbidden",
+                "the bot's owner has not allowed this in this Space",
+            ))
+        }
+    }
+
+    /// The channel under `perm`: it exists and is visible ([`Self::channel`]); a send must be
+    /// granted for the channel itself, a read for the channel or for some of its authors (the
+    /// messages are then filtered one by one). Answers whether the channel is private.
+    async fn channel_as(
+        &self,
+        perm: Perm,
+        space: &str,
+        channel: &str,
+        settings: &Settings,
+    ) -> Result<bool, Fail> {
+        let private = self.channel(space, channel, settings).await?;
+        let place = Place::Channel {
+            space: space.to_owned(),
+            channel: channel.to_owned(),
+            private,
+        };
+        let scope = settings.grants.get(perm);
+        let by_author = perm == Perm::Read
+            && scope.include.iter().any(|target| match target {
+                Target::Person { .. } | Target::Owner => true,
+                Target::Role { space: s, .. } => s == space,
+                _ => false,
+            });
+        if self.allow(settings, perm, &place, &Actor::none()) || by_author {
+            Ok(private)
+        } else {
+            Err(Fail::new(
+                "forbidden",
+                "the bot's owner has not allowed this in this channel",
+            ))
+        }
+    }
+
+    /// The messages of `dtos` the read scope covers, presented newest first.
+    async fn presented(
+        &self,
+        session: &Session,
+        settings: &Settings,
+        space: &str,
+        channel: &str,
+        private: bool,
+        dtos: Vec<&Value>,
+    ) -> Vec<Value> {
+        let (kept, names) = self.readable(settings, space, channel, private, dtos).await;
+        let own = self.host.account().account_id();
+        let mut messages: Vec<Value> = kept
+            .iter()
+            .map(|dto| {
+                let author = dto["authorAccountId"].as_str().unwrap_or_default();
+                self.present(
+                    session,
+                    dto,
+                    names.get(author).map_or("", String::as_str),
+                    own.as_deref(),
+                )
+            })
+            .collect();
+        messages.sort_by_key(|m| std::cmp::Reverse(m["created_at_ms"].as_u64().unwrap_or(0)));
+        messages
+    }
+
+    /// `search_messages`: the app's own search in each channel asked (or every visible one),
+    /// then the read scope, the history window, the author and the time window.
+    async fn search_messages(
+        &self,
+        session: &Session,
+        tool: &Tool,
+        args: &Value,
+        settings: &Settings,
+    ) -> Result<Value, Fail> {
+        let space = self.space_as(tool.perm, id(args, "space")?).await?;
+        let query = string(args, "text")?.trim().to_owned();
+        if query.is_empty() || query.chars().count() > 200 {
+            return Err(Fail::invalid("text is 1-200 characters"));
+        }
+        let author = match optional(args, "author") {
+            Some(_) => Some(id(args, "author")?.to_owned()),
+            None => None,
+        };
+        let after = args["after_ms"].as_u64().unwrap_or(0);
+        let before = args["before_ms"].as_u64().unwrap_or(u64::MAX);
+        let wanted = limit(args, 20, 50);
+        let channels: Vec<(String, bool)> = match optional(args, "channel") {
+            Some(_) => {
+                let channel = id(args, "channel")?;
+                let private = self
+                    .channel_as(tool.perm, &space.id, channel, settings)
+                    .await?;
+                vec![(channel.to_owned(), private)]
+            }
+            None => {
+                let mut visible = Vec::new();
+                for (channel, _, private) in self.granted_channels(&space.id, settings).await? {
+                    if self
+                        .channel_as(tool.perm, &space.id, &channel, settings)
+                        .await
+                        .is_ok()
+                    {
+                        visible.push((channel, private));
+                    }
+                }
+                visible
+            }
+        };
+        let start = Self::window_start(settings).max(after);
+        let mut found = Vec::new();
+        for (channel, private) in channels.into_iter().take(MAX_SEARCH_CHANNELS) {
+            let page = self
+                .host
+                .call(crate::account::AccountCall::Search {
+                    space: space.id.clone(),
+                    channel: channel.clone(),
+                    query: query.clone(),
+                    limit: wanted,
+                })
+                .await?;
+            let dtos: Vec<&Value> = page["results"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| {
+                    let at = m["createdAtMs"].as_u64().unwrap_or(0);
+                    at >= start
+                        && at < before
+                        && author
+                            .as_deref()
+                            .is_none_or(|author| m["authorAccountId"].as_str() == Some(author))
+                })
+                .collect();
+            for mut message in self
+                .presented(session, settings, &space.id, &channel, private, dtos)
+                .await
+            {
+                message["channel"] = json!(channel);
+                found.push(message);
+            }
+        }
+        found.sort_by_key(|m| std::cmp::Reverse(m["created_at_ms"].as_u64().unwrap_or(0)));
+        found.truncate(wanted);
+        Ok(json!({"messages": found, "history_days": settings.history_days}))
+    }
+
+    /// Members of `space` by account: display name and role ids.
+    async fn members(
+        &self,
+        space: &str,
+        accounts: Vec<String>,
+    ) -> BTreeMap<String, (String, Vec<String>)> {
+        if accounts.is_empty() {
+            return BTreeMap::new();
+        }
+        self.host
+            .call(crate::account::AccountCall::MembersById {
+                space: space.to_owned(),
+                accounts,
+            })
+            .await
+            .ok()
+            .map(|found| {
+                found["members"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| {
+                        Some((
+                            m["accountId"].as_str()?.to_owned(),
+                            (
+                                m["displayName"].as_str().unwrap_or_default().to_owned(),
+                                m["roleIds"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|r| r.as_str().map(str::to_owned))
+                                    .collect(),
+                            ),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Of a channel's message DTOs, those whose authors `perm`'s scope covers here, with the
+    /// authors' names.
+    async fn readable<'a>(
+        &self,
+        settings: &Settings,
+        space: &str,
+        channel: &str,
+        private: bool,
+        dtos: Vec<&'a Value>,
+    ) -> (Vec<&'a Value>, BTreeMap<String, String>) {
+        let authors: Vec<String> = dtos
+            .iter()
+            .filter_map(|m| m["authorAccountId"].as_str().map(str::to_owned))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let members = self.members(space, authors).await;
+        let place = Place::Channel {
+            space: space.to_owned(),
+            channel: channel.to_owned(),
+            private,
+        };
+        let kept = dtos
+            .into_iter()
+            .filter(|dto| {
+                let author = dto["authorAccountId"].as_str().unwrap_or_default();
+                let actor = Actor {
+                    account: Some(author.to_owned()),
+                    roles: members
+                        .get(author)
+                        .map(|(_, roles)| roles.clone())
+                        .unwrap_or_default(),
+                };
+                self.allow(settings, Perm::Read, &place, &actor)
+            })
+            .collect();
+        let names = members
+            .into_iter()
+            .map(|(account, (name, _))| (account, name))
+            .collect();
+        (kept, names)
     }
 
     #[must_use]
@@ -1430,6 +2193,7 @@ impl McpEngine {
 
     /// The Spaces the bot is in, each with its consent checked now: only consented ones.
     async fn consented_spaces(&self) -> Vec<SpaceView> {
+        let settings = self.access.settings();
         let Ok(listed) = self.host.call(crate::account::AccountCall::Spaces).await else {
             return Vec::new();
         };
@@ -1438,7 +2202,12 @@ impl McpEngine {
             let Some(view) = Self::view(row) else {
                 continue;
             };
-            if self.host.ai_consent(&view.id).await == AiConsent::Allowed {
+            // Waking alone reads nothing: it does not show a Space.
+            let reached = Perm::ALL
+                .iter()
+                .filter(|perm| **perm != Perm::Wake)
+                .any(|perm| settings.grants.get(*perm).reaches_space(&view.id));
+            if reached && self.host.ai_consent(&view.id).await == AiConsent::Allowed {
                 views.push(view);
             }
         }
@@ -1501,7 +2270,7 @@ impl McpEngine {
             .filter_map(|row| {
                 let id = row["channelId"].as_str()?.to_owned();
                 let private = row["isPrivate"] == true;
-                (!private || settings.all_channels || settings.extra_channels.contains(&id)).then(
+                (!private || private_granted(settings, space, &id)).then(
                     || {
                         (
                             id,
@@ -1548,7 +2317,9 @@ impl McpEngine {
         Ok(channels)
     }
 
-    async fn channel(&self, space: &str, channel: &str, settings: &Settings) -> Result<(), Fail> {
+    /// The channel exists and the AI may see it: a private one only when the settings grant it
+    /// or some permission names it ([`Target::Channel`]). Answers whether it is private.
+    async fn channel(&self, space: &str, channel: &str, settings: &Settings) -> Result<bool, Fail> {
         let listed = self
             .host
             .call(crate::account::AccountCall::Channels {
@@ -1561,14 +2332,12 @@ impl McpEngine {
             .flatten()
             .find(|row| row["channelId"].as_str() == Some(channel))
             .ok_or_else(|| Fail::new("not_found", "no such channel"))?;
-        if row["isPrivate"] == true
-            && !settings.all_channels
-            && !settings.extra_channels.iter().any(|c| c == channel)
-        {
+        let private = row["isPrivate"] == true;
+        if private && !private_granted(settings, space, channel) {
             // The same answer as a missing channel: an ungranted private channel stays unseen.
             return Err(Fail::new("not_found", "no such channel"));
         }
-        Ok(())
+        Ok(private)
     }
 
     /// The tools offered now, each with where it is usable.
@@ -1576,6 +2345,7 @@ impl McpEngine {
         if !self.access.enabled() {
             return Vec::new();
         }
+        let settings = self.access.settings();
         let spaces = self.consented_spaces().await;
         // Owner and Admin commands are typed: the AI never sees or runs them.
         let commands: Vec<_> = self
@@ -1584,23 +2354,61 @@ impl McpEngine {
             .into_iter()
             .filter(|command| !command.admin)
             .collect();
+        // Where a tool can act: a consented Space its permission reaches (and the bot's own
+        // permission allows), or a DM its permission reaches.
+        let in_space = |tool: &Tool| {
+            spaces.iter().any(|space| {
+                space.usable(tool) && settings.grants.get(tool.perm).reaches_space(&space.id)
+            })
+        };
+        let in_dms = |tool: &Tool| {
+            self.offered(&settings, tool.perm) && settings.grants.get(tool.perm).reaches_dms()
+        };
+        let reply_waits =
+            self.offered(&settings, Perm::OwnerReply) && settings.owner_reply_ask_first;
+        let create_waits =
+            self.offered(&settings, Perm::CreateYapp) && settings.create_yapp_ask_first;
         let any_destructive = TOOLS
             .iter()
-            .any(|tool| tool.approval && spaces.iter().any(|space| space.usable(tool)))
-            || (!spaces.is_empty() && commands.iter().any(|command| command.destructive));
+            .any(|tool| tool.approval && in_space(tool))
+            || (!spaces.is_empty() && commands.iter().any(|command| command.destructive))
+            || reply_waits
+            || create_waits;
+        let wake = settings.grants.get(Perm::Wake).any()
+            && (!spaces.is_empty() || settings.grants.read.reaches_dms());
         TOOLS
             .iter()
             .filter(|tool| match (tool.needs, tool.name) {
                 (_, "approval_status") => any_destructive,
                 (Needs::Always, _) => true,
-                (Needs::AnySpace, _) => !spaces.is_empty(),
-                (Needs::Commands, _) => !spaces.is_empty() && !commands.is_empty(),
-                (Needs::Permission(_), _) => spaces.iter().any(|space| space.usable(tool)),
+                (Needs::AnySpace, _) => in_space(tool),
+                (Needs::Commands, _) => in_space(tool) && !commands.is_empty(),
+                (Needs::Permission(_), _) => in_space(tool),
+                (Needs::Reach, _) => in_space(tool) || in_dms(tool),
+                (Needs::Dms, "list_dms") => {
+                    in_dms(tool) || in_dms(find_tool("send_dm").unwrap_or(tool))
+                }
+                (Needs::Dms, _) => in_dms(tool),
+                (Needs::Owner, "list_user_dms") => {
+                    self.offered(&settings, Perm::OwnerRead)
+                        || self.offered(&settings, Perm::OwnerReply)
+                }
+                (Needs::Owner, _) => self.offered(&settings, tool.perm),
+                (Needs::Events, _) => wake,
+                (Needs::YappList, _) => {
+                    self.offered(&settings, Perm::Yapps)
+                        || self.offered(&settings, Perm::CreateYapp)
+                }
             })
             .map(|tool| {
                 let usable = spaces.iter().filter(|space| space.usable(tool)).count();
                 let where_ = match tool.needs {
-                    Needs::Always => String::new(),
+                    Needs::Always
+                    | Needs::Dms
+                    | Needs::Reach
+                    | Needs::Owner
+                    | Needs::Events
+                    | Needs::YappList => String::new(),
                     _ => format!(
                         " Usable now in {usable} Space{} (see list_spaces).",
                         if usable == 1 { "" } else { "s" }
@@ -1705,8 +2513,36 @@ impl McpEngine {
         if !args.is_object() {
             return Err(Fail::invalid("arguments must be an object"));
         }
+        // `send_file`'s base64 `data` is the one string longer than the usual bound.
+        let mut rest = args.clone();
+        // A created Yapp's file texts are larger than the usual string bound.
+        let files_fit = if tool.name == "create_yapp" {
+            match rest.as_object_mut().and_then(|map| map.remove("files")) {
+                Some(Value::Object(files)) => {
+                    files.len() <= MAX_YAPP_FILES
+                        && files.iter().all(|(path, text)| {
+                            path.len() <= 100
+                                && text.as_str().is_some_and(|text| text.len() <= MAX_YAPP_FILE_BYTES)
+                        })
+                }
+                Some(_) => false,
+                None => true,
+            }
+        } else {
+            true
+        };
+        let data_fits = files_fit && if tool.name == "send_file" {
+            match rest.as_object_mut().and_then(|map| map.remove("data")) {
+                Some(Value::String(data)) => data.len() <= MAX_FILE_DATA_B64,
+                Some(_) => false,
+                None => true,
+            }
+        } else {
+            true
+        };
         if serde_json::to_vec(args).map_or(true, |bytes| bytes.len() > MAX_ARGS_BYTES)
-            || !bounded(args)
+            || !data_fits
+            || !bounded(&rest)
             || !crate::protocol::safe_json(args, 0)
         {
             return Err(Fail::invalid(
@@ -1741,7 +2577,7 @@ impl McpEngine {
                 ));
             }
             // A replay answers only while access still stands as it did.
-            self.recheck(args).await?;
+            self.recheck(tool, args).await?;
             return Ok(result);
         }
         let result = self.run(session, tool, args, false).await?;
@@ -1751,11 +2587,18 @@ impl McpEngine {
 
     /// What a replayed write must still pass: MCP on (checked before), the Space's consent and
     /// the channel's grant, and the history window of the message it named.
-    async fn recheck(&self, args: &Value) -> Result<(), Fail> {
+    async fn recheck(&self, tool: &Tool, args: &Value) -> Result<(), Fail> {
         let settings = self.access.settings();
-        let space = self.space(id(args, "space")?).await?;
+        if tool.name == "send_user_dm" {
+            self.owner_access(&settings, Perm::OwnerReply, id(args, "account")?)?;
+            return Ok(());
+        }
+        if args.get("space").is_none() && args.get("account").is_some() {
+            return self.bot_dm(&settings, tool.perm, id(args, "account")?).await;
+        }
+        let space = self.space_as(tool.perm, id(args, "space")?).await?;
         if let Some(channel) = optional(args, "channel") {
-            self.channel(&space.id, channel, &settings).await?;
+            self.channel_as(tool.perm, &space.id, channel, &settings).await?;
             if let Some(message) = optional(args, "message_id") {
                 let dto = self.message_dto(&space.id, channel, message).await?;
                 if dto["createdAtMs"].as_u64().unwrap_or(0) < Self::window_start(&settings) {
@@ -1860,7 +2703,23 @@ impl McpEngine {
         approved: bool,
         gated: bool,
     ) -> Result<Option<Value>, Fail> {
-        if approved || !gated || !self.access.settings().approval_destructive {
+        self.hold_when(
+            tool,
+            args,
+            approved,
+            gated && self.access.settings().approval_destructive,
+        )
+    }
+
+    /// Holds the call for approval when `wait` (and it is not the approved run itself).
+    fn hold_when(
+        &self,
+        tool: &Tool,
+        args: &Value,
+        approved: bool,
+        wait: bool,
+    ) -> Result<Option<Value>, Fail> {
+        if approved || !wait {
             return Ok(None);
         }
         let now = now_ms();
@@ -1917,7 +2776,13 @@ impl McpEngine {
 
     /// A content-free direct message to each owner: what waits and how to decide.
     fn notify_owners(&self, tool: &Tool, args: &Value, id: &str) {
-        let owners = (self.owners)();
+        let local = self.owner_dms();
+        let mut owners = (self.owners)();
+        if let Some(account) = local.as_ref().and_then(|dms| dms.owner())
+            && !owners.contains(&account)
+        {
+            owners.push(account);
+        }
         if owners.is_empty() {
             return;
         }
@@ -1927,13 +2792,27 @@ impl McpEngine {
             .chars()
             .take(8)
             .collect();
-        let text = format!(
-            "AI action needs approval: {} in Space {space}… (bot {}). Approve with `yappers-server bot mcp approve {} {id}` or refuse with `bot mcp refuse`. Code: {}.",
-            tool.name,
-            self.host.name(),
-            self.host.name(),
-            &id[..4].to_ascii_uppercase()
-        );
+        let code = id[..4].to_ascii_uppercase();
+        let text = match (&local, space.is_empty()) {
+            (Some(_), true) => format!(
+                "AI action needs approval: {} (bot {}). Approve or refuse it in Yappers, My bots, {}. Code: {code}.",
+                tool.name,
+                self.host.name(),
+                self.host.name(),
+            ),
+            (Some(_), false) => format!(
+                "AI action needs approval: {} in Space {space}… (bot {}). Approve or refuse it in Yappers, My bots, {}. Code: {code}.",
+                tool.name,
+                self.host.name(),
+                self.host.name(),
+            ),
+            (None, _) => format!(
+                "AI action needs approval: {} in Space {space}… (bot {}). Approve with `yappers-server bot mcp approve {} {id}` or refuse with `bot mcp refuse`. Code: {code}.",
+                tool.name,
+                self.host.name(),
+                self.host.name(),
+            ),
+        };
         let host = Arc::clone(&self.host);
         tokio::spawn(async move {
             for owner in owners {
@@ -1974,6 +2853,10 @@ impl McpEngine {
                     if !approval.args[field].is_null() {
                         targets.insert(field.to_owned(), approval.args[field].clone());
                     }
+                }
+                // A reply for the owner shows the owner what would be sent in their name.
+                if approval.tool == "send_user_dm" {
+                    targets.insert("text".to_owned(), approval.args["text"].clone());
                 }
                 json!({
                     "approval_id": id,
@@ -2075,6 +2958,7 @@ impl McpEngine {
                 space: space.to_owned(),
                 channel: channel.to_owned(),
                 id: id.to_owned(),
+                radius: 1,
             })
             .await?;
         around["messages"]
@@ -2084,34 +2968,6 @@ impl McpEngine {
             .find(|m| m["createOperationId"].as_str() == Some(id))
             .cloned()
             .ok_or_else(|| Fail::new("not_found", "no such message"))
-    }
-
-    /// Display names of `accounts` in `space`.
-    async fn names(&self, space: &str, accounts: Vec<String>) -> BTreeMap<String, String> {
-        if accounts.is_empty() {
-            return BTreeMap::new();
-        }
-        self.host
-            .call(crate::account::AccountCall::MembersById {
-                space: space.to_owned(),
-                accounts,
-            })
-            .await
-            .ok()
-            .map(|found| {
-                found["members"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|m| {
-                        Some((
-                            m["accountId"].as_str()?.to_owned(),
-                            m["displayName"].as_str().unwrap_or_default().to_owned(),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 
     fn window_start(settings: &Settings) -> u64 {
@@ -2174,9 +3030,9 @@ impl McpEngine {
         approved: bool,
         settings: &Settings,
     ) -> Result<Value, Fail> {
-        let space = self.space(id(args, "space")?).await?;
+        let space = self.space_as(tool.perm, id(args, "space")?).await?;
         let channel = id(args, "channel")?;
-        self.channel(&space.id, channel, settings).await?;
+        self.channel_as(tool.perm, &space.id, channel, settings).await?;
         let asked = id(args, "message_id")?;
         let command = string(args, "command")?;
         if command.chars().count() > MAX_COMMAND_CHARS {
@@ -2378,6 +3234,14 @@ impl McpEngine {
                     "history_days": settings.history_days,
                     "channels": if settings.all_channels { "all" } else { "public" },
                     "approval_for_destructive": settings.approval_destructive,
+                    "file_folders": settings.file_folders.len(),
+                    "granted": Perm::ALL
+                        .iter()
+                        .filter(|perm| self.offered(&settings, **perm))
+                        .collect::<Vec<_>>(),
+                    "wake_mentions_only": settings.wake_mentions_only,
+                    "reply_for_owner_waits_for_approval": settings.owner_reply_ask_first,
+                    "create_yapp_waits_for_approval": settings.create_yapp_ask_first,
                 }))
             }
             "list_spaces" => {
@@ -2388,7 +3252,15 @@ impl McpEngine {
                     .map(|space| {
                         let usable: Vec<&str> = TOOLS
                             .iter()
-                            .filter(|tool| tool.needs != Needs::Always && space.usable(tool))
+                            .filter(|tool| {
+                                matches!(
+                                    tool.needs,
+                                    Needs::AnySpace
+                                        | Needs::Permission(_)
+                                        | Needs::Commands
+                                        | Needs::Reach
+                                ) && space.usable(tool)
+                            })
                             .filter(|tool| tool.needs != Needs::Commands || commands)
                             .filter(|tool| tool.name != "approval_status")
                             .map(|tool| tool.name)
@@ -2407,7 +3279,7 @@ impl McpEngine {
                 Ok(json!({"spaces": rows}))
             }
             "list_channels" => {
-                let space = self.space(id(args, "space")?).await?;
+                let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channels = self.granted_channels(&space.id, &settings).await?;
                 let can: Vec<&str> = ["send_message", "add_reactions", "create_threads"]
                     .into_iter()
@@ -2422,7 +3294,7 @@ impl McpEngine {
                 Ok(json!({"channels": rows}))
             }
             "list_members" => {
-                let space = self.space(id(args, "space")?).await?;
+                let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let after = match optional(args, "after") {
                     Some(_) => Some(id(args, "after")?.to_owned()),
                     None => None,
@@ -2453,7 +3325,7 @@ impl McpEngine {
                 Ok(json!({"members": members, "next": page["next"]}))
             }
             "my_permissions" => {
-                let space = self.space(id(args, "space")?).await?;
+                let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 Ok(json!({
                     "permissions": space.permissions,
                     "owner": space.owner,
@@ -2461,22 +3333,34 @@ impl McpEngine {
                 }))
             }
             "read_messages" => {
-                let space = self.space(id(args, "space")?).await?;
+                let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channel = id(args, "channel")?;
-                self.channel(&space.id, channel, &settings).await?;
-                let thread = match optional(args, "thread") {
-                    Some(_) => Some(id(args, "thread")?.to_owned()),
-                    None => None,
-                };
-                let page = self
-                    .host
-                    .call(crate::account::AccountCall::Messages {
-                        space: space.id.clone(),
-                        channel: channel.to_owned(),
-                        thread,
-                        limit: limit(args, 50, 100),
-                    })
+                let private = self
+                    .channel_as(tool.perm, &space.id, channel, &settings)
                     .await?;
+                let page = if optional(args, "around").is_some() {
+                    self.host
+                        .call(crate::account::AccountCall::MessageAround {
+                            space: space.id.clone(),
+                            channel: channel.to_owned(),
+                            id: id(args, "around")?.to_owned(),
+                            radius: limit(args, 20, 50),
+                        })
+                        .await?
+                } else {
+                    let thread = match optional(args, "thread") {
+                        Some(_) => Some(id(args, "thread")?.to_owned()),
+                        None => None,
+                    };
+                    self.host
+                        .call(crate::account::AccountCall::Messages {
+                            space: space.id.clone(),
+                            channel: channel.to_owned(),
+                            thread,
+                            limit: limit(args, 50, 100),
+                        })
+                        .await?
+                };
                 let start = Self::window_start(&settings);
                 let dtos: Vec<&Value> = page["messages"]
                     .as_array()
@@ -2484,34 +3368,17 @@ impl McpEngine {
                     .flatten()
                     .filter(|m| m["createdAtMs"].as_u64().unwrap_or(0) >= start)
                     .collect();
-                let authors: Vec<String> = dtos
-                    .iter()
-                    .filter_map(|m| m["authorAccountId"].as_str().map(str::to_owned))
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
-                let names = self.names(&space.id, authors).await;
-                let own = self.host.account().account_id();
-                let mut messages: Vec<Value> = dtos
-                    .iter()
-                    .map(|dto| {
-                        let author = dto["authorAccountId"].as_str().unwrap_or_default();
-                        self.present(
-                            session,
-                            dto,
-                            names.get(author).map_or("", String::as_str),
-                            own.as_deref(),
-                        )
-                    })
-                    .collect();
-                messages
-                    .sort_by_key(|m| std::cmp::Reverse(m["created_at_ms"].as_u64().unwrap_or(0)));
+                let messages = self
+                    .presented(session, &settings, &space.id, channel, private, dtos)
+                    .await;
                 Ok(json!({"messages": messages, "history_days": settings.history_days}))
             }
             "get_message" => {
-                let space = self.space(id(args, "space")?).await?;
+                let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channel = id(args, "channel")?;
-                self.channel(&space.id, channel, &settings).await?;
+                let private = self
+                    .channel_as(tool.perm, &space.id, channel, &settings)
+                    .await?;
                 let dto = self
                     .message_dto(&space.id, channel, id(args, "message_id")?)
                     .await?;
@@ -2521,24 +3388,19 @@ impl McpEngine {
                         "this message is older than the history window",
                     ));
                 }
-                let author = dto["authorAccountId"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                let names = self.names(&space.id, vec![author.clone()]).await;
-                let own = self.host.account().account_id();
-                Ok(json!({"message": self.present(
-                    session,
-                    &dto,
-                    names.get(&author).map_or("", String::as_str),
-                    own.as_deref()
-                )}))
+                let mut shown = self
+                    .presented(session, &settings, &space.id, channel, private, vec![&dto])
+                    .await;
+                let message = shown
+                    .pop()
+                    .ok_or_else(|| Fail::new("not_found", "no such message in your read scope"))?;
+                Ok(json!({ "message": message }))
             }
             "wait_events" => self.wait_events(session, args, &settings).await,
             "send_message" | "reply" => {
-                let space = self.space(id(args, "space")?).await?;
+                let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channel = id(args, "channel")?;
-                self.channel(&space.id, channel, &settings).await?;
+                self.channel_as(tool.perm, &space.id, channel, &settings).await?;
                 let text = message_text(args, "text")?;
                 let mut body = json!({"space": space.id, "channel": channel, "text": text});
                 if tool.name == "reply" {
@@ -2568,9 +3430,9 @@ impl McpEngine {
                 Ok(json!({"message_id": sent["message_id"]}))
             }
             "edit_own_message" | "delete_own_message" => {
-                let space = self.space(id(args, "space")?).await?;
+                let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channel = id(args, "channel")?;
-                self.channel(&space.id, channel, &settings).await?;
+                self.channel_as(tool.perm, &space.id, channel, &settings).await?;
                 let message = id(args, "message_id")?;
                 let dto = self.message_dto(&space.id, channel, message).await?;
                 if dto["authorAccountId"].as_str() != Some(self.own_id().await?.as_str()) {
@@ -2599,9 +3461,9 @@ impl McpEngine {
                     .await
             }
             "react" | "unreact" => {
-                let space = self.space(id(args, "space")?).await?;
+                let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channel = id(args, "channel")?;
-                self.channel(&space.id, channel, &settings).await?;
+                self.channel_as(tool.perm, &space.id, channel, &settings).await?;
                 Self::need(&space, "add_reactions")?;
                 let emoji = string(args, "emoji")?;
                 if emoji.chars().count() > 64 {
@@ -2616,9 +3478,9 @@ impl McpEngine {
                 Ok(json!({}))
             }
             "create_thread" => {
-                let space = self.space(id(args, "space")?).await?;
+                let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channel = id(args, "channel")?;
-                self.channel(&space.id, channel, &settings).await?;
+                self.channel_as(tool.perm, &space.id, channel, &settings).await?;
                 Self::need(&space, "create_threads")?;
                 let title = string(args, "title")?;
                 if title.chars().count() > 100 {
@@ -2632,9 +3494,9 @@ impl McpEngine {
                 Ok(json!({"thread": created["thread"]}))
             }
             "send_poll" => {
-                let space = self.space(id(args, "space")?).await?;
+                let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channel = id(args, "channel")?;
-                self.channel(&space.id, channel, &settings).await?;
+                self.channel_as(tool.perm, &space.id, channel, &settings).await?;
                 Self::need(&space, "send_message")?;
                 let answer = self
                     .host
@@ -2652,9 +3514,9 @@ impl McpEngine {
                 Ok(json!({"poll": answer["poll"], "message_id": answer["message_id"]}))
             }
             "delete_message" => {
-                let space = self.space(id(args, "space")?).await?;
+                let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channel = id(args, "channel")?;
-                self.channel(&space.id, channel, &settings).await?;
+                self.channel_as(tool.perm, &space.id, channel, &settings).await?;
                 let message = id(args, "message_id")?;
                 reason(args)?;
                 let dto = self.message_dto(&space.id, channel, message).await?;
@@ -2675,7 +3537,8 @@ impl McpEngine {
                 Ok(json!({}))
             }
             "timeout_member" | "kick_member" | "ban_member" => {
-                let space = self.space(id(args, "space")?).await?;
+                let space = self.space_as(tool.perm, id(args, "space")?).await?;
+                self.space_wide(&settings, tool.perm, &space.id)?;
                 let account = id(args, "account")?;
                 reason(args)?;
                 let (permission, kind) = match tool.name {
@@ -2701,7 +3564,7 @@ impl McpEngine {
             }
             "storage_usage" => self.storage_usage(session).await,
             "storage_list" => {
-                let space = self.space(id(args, "space")?).await?;
+                let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let kind = storage_kind(args)?;
                 let max = limit(args, 100, 200);
                 let snapshot = self
@@ -2745,7 +3608,8 @@ impl McpEngine {
                 }))
             }
             "storage_prune" => {
-                let space = self.space(id(args, "space")?).await?;
+                let space = self.space_as(tool.perm, id(args, "space")?).await?;
+                self.space_wide(&settings, tool.perm, &space.id)?;
                 let kind = storage_kind(args)?;
                 let days = match &args["older_than_days"] {
                     Value::Null => STORAGE_PRUNE_DAYS,
@@ -2801,7 +3665,8 @@ impl McpEngine {
                 }))
             }
             "storage_unshare" => {
-                let space = self.space(id(args, "space")?).await?;
+                let space = self.space_as(tool.perm, id(args, "space")?).await?;
+                self.space_wide(&settings, tool.perm, &space.id)?;
                 let scope = storage_scope(&space.id);
                 let unshared = flag(args, "unshared", true)?;
                 let file = match optional(args, "file") {
@@ -2872,9 +3737,515 @@ impl McpEngine {
                     .await?;
                 Ok(json!({"unshared": unshared, "target": target}))
             }
+            "send_file" => self.send_file(args, &settings).await,
+            "list_dms" => {
+                let friends = self.bot_friends().await?;
+                let rows: Vec<Value> = friends
+                    .iter()
+                    .filter_map(|(account, name)| {
+                        let place = Place::Dm(account.clone());
+                        let actor = Actor::account(account);
+                        let read = self.allow(&settings, Perm::Read, &place, &actor);
+                        let send = self.allow(&settings, Perm::Send, &place, &actor);
+                        (read || send).then(|| {
+                            json!({"account": account, "name": session.untrusted(name),
+                                "can_read": read, "can_send": send})
+                        })
+                    })
+                    .collect();
+                Ok(json!({"friends": rows}))
+            }
+            "read_dm" => {
+                let account = id(args, "account")?;
+                self.bot_dm(&settings, Perm::Read, account).await?;
+                let page = self
+                    .host
+                    .call(crate::account::AccountCall::DirectMessages {
+                        account: account.to_owned(),
+                        limit: limit(args, 50, 100),
+                    })
+                    .await?;
+                Ok(Self::dm_page(session, &page, &settings))
+            }
+            "send_dm" => {
+                let account = id(args, "account")?;
+                let text = message_text(args, "text")?;
+                if text.trim().is_empty() {
+                    return Err(Fail::invalid("text is empty"));
+                }
+                self.bot_dm(&settings, Perm::Send, account).await?;
+                self.host
+                    .call(crate::account::AccountCall::SendDirect {
+                        account: account.to_owned(),
+                        text,
+                    })
+                    .await?;
+                Ok(json!({"status": "sent"}))
+            }
+            "list_user_dms" => {
+                let owner_dms = self
+                    .owner_dms()
+                    .filter(|_| self.owner_live(&settings))
+                    .ok_or_else(|| Fail::new("forbidden", "the owner has not allowed this"))?;
+                let friends = friends_of(&owner_dms.friends().await.map_err(app_refused)?);
+                let rows: Vec<Value> = friends
+                    .iter()
+                    .filter_map(|(account, name)| {
+                        let place = Place::Dm(account.clone());
+                        let actor = Actor::account(account);
+                        let read = self.allow(&settings, Perm::OwnerRead, &place, &actor);
+                        let reply = self.allow(&settings, Perm::OwnerReply, &place, &actor);
+                        (read || reply).then(|| {
+                            json!({"account": account, "name": session.untrusted(name),
+                                "can_read": read, "can_reply": reply})
+                        })
+                    })
+                    .collect();
+                Ok(json!({"friends": rows}))
+            }
+            "read_user_dm" => {
+                let account = id(args, "account")?;
+                let owner_dms = self.owner_access(&settings, Perm::OwnerRead, account)?;
+                Self::owner_friend(&*owner_dms, account).await?;
+                let page = owner_dms
+                    .messages(account.to_owned(), limit(args, 50, 100))
+                    .await
+                    .map_err(app_refused)?;
+                Ok(Self::dm_page(session, &page, &settings))
+            }
+            "send_user_dm" => {
+                let account = id(args, "account")?;
+                let owner_dms = self.owner_access(&settings, Perm::OwnerReply, account)?;
+                let text = message_text(args, "text")?;
+                if text.trim().is_empty() {
+                    return Err(Fail::invalid("text is empty"));
+                }
+                Self::owner_friend(&*owner_dms, account).await?;
+                if let Some(pending) =
+                    self.hold_when(tool, args, approved, settings.owner_reply_ask_first)?
+                {
+                    return Ok(pending);
+                }
+                let bot = self.own_id().await?;
+                let name = self.display_name().await;
+                let sent = owner_dms
+                    .send(account.to_owned(), text, bot, name)
+                    .await
+                    .map_err(app_refused)?;
+                Ok(json!({"status": "sent", "delivery_id": sent["delivery_id"]}))
+            }
+            "search_messages" => self.search_messages(session, tool, args, &settings).await,
+            "list_yapps" => self.list_yapps(session).await,
+            "send_yapp" => self.send_yapp(args, &settings).await,
+            "create_yapp" => self.create_yapp(tool, args, approved, &settings).await,
             "approval_status" => self.approval_status(id(args, "approval_id")?),
             other => Err(Fail::invalid(format!("unknown tool {other}"))),
         }
+    }
+
+    /// The bot's accepted friends, by account: their names.
+    async fn bot_friends(&self) -> Result<BTreeMap<String, String>, Fail> {
+        let listed = self
+            .host
+            .call(crate::account::AccountCall::FriendList)
+            .await?;
+        Ok(friends_of(&listed))
+    }
+
+    /// The bot's DM with `account` under `perm`: granted for that DM, and an accepted friend
+    /// (anyone else is `not_found`).
+    async fn bot_dm(&self, settings: &Settings, perm: Perm, account: &str) -> Result<(), Fail> {
+        let place = Place::Dm(account.to_owned());
+        if !self.allow(settings, perm, &place, &Actor::account(account)) {
+            return Err(Fail::new(
+                "forbidden",
+                "the bot's owner has not allowed this in this DM",
+            ));
+        }
+        if self.bot_friends().await?.contains_key(account) {
+            Ok(())
+        } else {
+            Err(Fail::new("not_found", "no such friend of the bot"))
+        }
+    }
+
+    /// The owner's DMs, when `perm` (owner read or reply) covers the DM with `peer` now.
+    fn owner_access(
+        &self,
+        settings: &Settings,
+        perm: Perm,
+        peer: &str,
+    ) -> Result<Arc<dyn OwnerDms>, Fail> {
+        let refused = || {
+            Fail::new(
+                "forbidden",
+                "the owner has not allowed this for the AI, or another account is open in the app",
+            )
+        };
+        if !self.allow(settings, perm, &Place::Dm(peer.to_owned()), &Actor::account(peer)) {
+            return Err(refused());
+        }
+        self.owner_dms().ok_or_else(refused)
+    }
+
+    /// `account` is one of the owner's accepted friends.
+    async fn owner_friend(owner_dms: &dyn OwnerDms, account: &str) -> Result<(), Fail> {
+        let friends = friends_of(&owner_dms.friends().await.map_err(app_refused)?);
+        if friends.contains_key(account) {
+            Ok(())
+        } else {
+            Err(Fail::new("not_found", "no such friend of the owner"))
+        }
+    }
+
+    /// One DM page for the AI: within the history window, member text untrusted.
+    fn dm_page(session: &Session, page: &Value, settings: &Settings) -> Value {
+        let start = Self::window_start(settings);
+        let messages: Vec<Value> = page["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["createdAtMs"].as_u64().unwrap_or(0) >= start)
+            .map(|row| {
+                let attachments: Vec<Value> = row["attachments"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|file| {
+                        json!({
+                            "name": session.untrusted(file["name"].as_str().unwrap_or_default()),
+                            "bytes": file["bytes"].as_u64(),
+                            "media_type": file["mediaType"].as_str().filter(|mime| media_type(mime)),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "id": row["id"].as_str(),
+                    "outgoing": row["outgoing"] == true,
+                    "created_at_ms": row["createdAtMs"].as_u64(),
+                    "text": session.untrusted(row["text"].as_str().unwrap_or_default()),
+                    "attachments": attachments,
+                    "ai_sent_by": row["aiSent"]["botName"].as_str().map(|name| session.untrusted(name)),
+                })
+            })
+            .collect();
+        json!({"messages": messages, "history_days": settings.history_days})
+    }
+
+    /// The bot's display name for the "sent by" mark: its profile name, else its own name;
+    /// at most [`hub_core::direct_message::AI_SENT_BOT_NAME_BYTES`].
+    async fn display_name(&self) -> String {
+        let card = self
+            .host
+            .call(crate::account::AccountCall::BotCard)
+            .await
+            .unwrap_or_default();
+        let name = card["name"]
+            .as_str()
+            .map(|name| crate::text::clean(name, 64))
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| self.host.name().to_owned());
+        let mut cut = String::new();
+        for c in name.chars() {
+            if cut.len() + c.len_utf8() > hub_core::direct_message::AI_SENT_BOT_NAME_BYTES {
+                break;
+            }
+            cut.push(c);
+        }
+        cut
+    }
+
+    /// `send_file`: one file, from a granted folder or from the agent's bytes, into a channel
+    /// the AI may post in or a DM with one of the bot's friends.
+    async fn send_file(&self, args: &Value, settings: &Settings) -> Result<Value, Fail> {
+        let caption = match optional(args, "text") {
+            Some(_) => message_text(args, "text")?,
+            None => String::new(),
+        };
+        let to_dm = args.get("account").is_some();
+        let to_space = args.get("space").is_some() || args.get("channel").is_some();
+        if to_dm == to_space {
+            return Err(Fail::invalid(
+                "give either `space` and `channel`, or `account`",
+            ));
+        }
+        if to_dm {
+            let account = id(args, "account")?;
+            self.bot_dm(settings, Perm::SendFile, account).await?;
+            let (file, _outbox) = self.file_source(args, settings)?;
+            let sent = self
+                .host
+                .call(crate::account::AccountCall::SendDirectFiles {
+                    account: account.to_owned(),
+                    text: caption,
+                    files: vec![file],
+                })
+                .await?;
+            return Ok(json!({"status": "sent", "delivery_id": sent["delivery_id"]}));
+        }
+        let space = self.space_as(Perm::SendFile, id(args, "space")?).await?;
+        let channel = id(args, "channel")?;
+        self.channel_as(Perm::SendFile, &space.id, channel, settings)
+            .await?;
+        let thread = match optional(args, "thread") {
+            Some(_) => Some(id(args, "thread")?.to_owned()),
+            None => None,
+        };
+        Self::need(
+            &space,
+            if thread.is_some() {
+                "send_in_threads"
+            } else {
+                "send_message"
+            },
+        )?;
+        let (file, _outbox) = self.file_source(args, settings)?;
+        let sent = self
+            .host
+            .send_files(&space.id, channel, thread, caption, vec![file])
+            .await?;
+        Ok(json!({"message_id": sent["message_id"]}))
+    }
+
+    /// The file `send_file` sends: `path` inside a granted folder, or `data` written to a
+    /// fresh folder of the bot's own (removed when the returned guard drops).
+    fn file_source(
+        &self,
+        args: &Value,
+        settings: &Settings,
+    ) -> Result<(std::path::PathBuf, Option<Outbox>), Fail> {
+        match (optional(args, "path"), args.get("data")) {
+            (Some(path), None) => Ok((granted_file(path, &settings.file_folders)?, None)),
+            (None, Some(Value::String(data))) => {
+                let name = file_name(string(args, "name")?)?;
+                let bytes = data_encoding::BASE64
+                    .decode(data.trim().as_bytes())
+                    .or_else(|_| data_encoding::BASE64_NOPAD.decode(data.trim().as_bytes()))
+                    .map_err(|_| Fail::invalid("data is not base64"))?;
+                if bytes.is_empty() || bytes.len() > MAX_FILE_DATA {
+                    return Err(Fail::invalid(format!(
+                        "data is 1 byte to {} KiB; send a larger file by path",
+                        MAX_FILE_DATA / 1024
+                    )));
+                }
+                let folder = self
+                    .host
+                    .account()
+                    .data_dir()
+                    .join("mcp-outbox")
+                    .join(data_encoding::HEXLOWER.encode(
+                        &super::access::random(8).map_err(|e| Fail::new("internal", e.to_string()))?,
+                    ));
+                std::fs::create_dir_all(&folder)
+                    .map_err(|e| Fail::new("internal", e.to_string()))?;
+                let outbox = Outbox(folder.clone());
+                let file = folder.join(name);
+                crate::files::private_write(&file, &bytes).map_err(|e| Fail::new("internal", e))?;
+                Ok((file, Some(outbox)))
+            }
+            _ => Err(Fail::invalid("give either `path`, or `data` with `name`")),
+        }
+    }
+
+    /// Where a Yapp tool posts: a channel (with the bot's permission to send there) or a DM
+    /// with one of the bot's friends, granted by `perm`.
+    async fn yapp_target(
+        &self,
+        args: &Value,
+        settings: &Settings,
+        perm: Perm,
+    ) -> Result<YappTarget, Fail> {
+        let to_dm = args.get("account").is_some();
+        let to_space = args.get("space").is_some() || args.get("channel").is_some();
+        if to_dm == to_space {
+            return Err(Fail::invalid(
+                "give either `space` and `channel`, or `account`",
+            ));
+        }
+        if to_dm {
+            let account = id(args, "account")?;
+            self.bot_dm(settings, perm, account).await?;
+            return Ok(YappTarget::Dm(account.to_owned()));
+        }
+        let space = self.space_as(perm, id(args, "space")?).await?;
+        let channel = id(args, "channel")?;
+        self.channel_as(perm, &space.id, channel, settings).await?;
+        Self::need(&space, "send_message")?;
+        Ok(YappTarget::Channel(space.id, channel.to_owned()))
+    }
+
+    /// Posts a checked bundle where `target` says.
+    async fn post_yapp(
+        &self,
+        target: YappTarget,
+        file_name: String,
+        bytes: Vec<u8>,
+        title: Option<String>,
+    ) -> Result<Value, Fail> {
+        match target {
+            YappTarget::Channel(space, channel) => {
+                if self.host.is_room_pending(&space) {
+                    return Err(Fail::new(
+                        "forbidden",
+                        "this room is not verified for the bot yet",
+                    ));
+                }
+                let sent = self
+                    .host
+                    .call(crate::account::AccountCall::SendYapp {
+                        space,
+                        channel,
+                        yapp: crate::account::YappSource::Bundle { file_name, bytes },
+                        title,
+                    })
+                    .await?;
+                Ok(json!({"status": "sent", "instance": sent["instance"],
+                    "message_id": sent["message_id"]}))
+            }
+            YappTarget::Dm(account) => {
+                let sent = self
+                    .host
+                    .call(crate::account::AccountCall::SendDirectYapp {
+                        account,
+                        file_name,
+                        bytes,
+                    })
+                    .await?;
+                Ok(json!({"status": "sent", "instance": sent["instance"],
+                    "delivery_id": sent["delivery_id"]}))
+            }
+        }
+    }
+
+    /// `list_yapps`: the official Yapps, the bot's own and (desktop) the owner's My Yapps.
+    async fn list_yapps(&self, session: &Session) -> Result<Value, Fail> {
+        let row = |yapp: &Value| {
+            json!({
+                "yapp": yapp["id"],
+                "name": session.untrusted(yapp["name"].as_str().unwrap_or_default()),
+                "description": yapp["description"].as_str().map(|text| session.untrusted(text)),
+            })
+        };
+        let library = self
+            .host
+            .call(crate::account::AccountCall::YappLibrary)
+            .await?;
+        let mut rows: Vec<Value> = library["official"]
+            .as_array()
+            .into_iter()
+            .chain(library["yapps"].as_array())
+            .flatten()
+            .map(row)
+            .collect();
+        if let Some(owner_dms) = self.owner_dms()
+            && let Ok(mine) = owner_dms.my_yapps().await
+        {
+            rows.extend(mine["yapps"].as_array().into_iter().flatten().map(|yapp| {
+                let mut shown = row(yapp);
+                shown["yapp"] = json!(format!("mine:{}", yapp["id"].as_str().unwrap_or_default()));
+                shown
+            }));
+        }
+        Ok(json!({"yapps": rows}))
+    }
+
+    /// `send_yapp`: a fresh copy of a listed Yapp into a channel or DM.
+    async fn send_yapp(&self, args: &Value, settings: &Settings) -> Result<Value, Fail> {
+        let yapp = string(args, "yapp")?;
+        let target = self.yapp_target(args, settings, Perm::Yapps).await?;
+        let (file_name, bytes) = if let Some(id) = yapp.strip_prefix("mine:") {
+            let owner_dms = self
+                .owner_dms()
+                .ok_or_else(|| Fail::new("not_found", "no such Yapp"))?;
+            owner_dms
+                .my_yapp_bundle(id.to_owned())
+                .await
+                .map_err(app_refused)?
+        } else if yapp.starts_with("official:") || yapp.starts_with("bot:") {
+            let found = self
+                .host
+                .call(crate::account::AccountCall::YappBundle {
+                    id: yapp.to_owned(),
+                })
+                .await?;
+            let bytes = data_encoding::BASE64
+                .decode(found["bytes"].as_str().unwrap_or_default().as_bytes())
+                .map_err(|_| Fail::new("internal", "the Yapp's bytes are unreadable"))?;
+            (
+                found["fileName"].as_str().unwrap_or("yapp.xdc").to_owned(),
+                bytes,
+            )
+        } else {
+            return Err(Fail::invalid(
+                "yapp is official:<file>, bot:<id> or mine:<id> (see list_yapps)",
+            ));
+        };
+        self.post_yapp(target, file_name, bytes, None).await
+    }
+
+    /// `create_yapp`: checks the agent's files, writes the manifest, packages the `.xdc`, has
+    /// the app check it as an imported Yapp, waits for the owner when asked, then posts it or
+    /// keeps it in the owner's My Yapps.
+    async fn create_yapp(
+        &self,
+        tool: &Tool,
+        args: &Value,
+        approved: bool,
+        settings: &Settings,
+    ) -> Result<Value, Fail> {
+        let name = string(args, "name")?.trim().to_owned();
+        if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+            return Err(Fail::invalid("name is 1-80 characters"));
+        }
+        let description = match optional(args, "description") {
+            Some(text) if text.chars().count() <= 500 => Some(text.trim().to_owned()),
+            Some(_) => return Err(Fail::invalid("description is at most 500 characters")),
+            None => None,
+        };
+        let files = yapp_files(&args["files"])?;
+        let save = flag(args, "save", false)?;
+        let target = if save {
+            if !self.offered(settings, Perm::CreateYapp) || self.owner_dms().is_none() {
+                return Err(Fail::new(
+                    "forbidden",
+                    "keeping a Yapp needs the desktop app and the owner's Yapp switch",
+                ));
+            }
+            None
+        } else {
+            Some(self.yapp_target(args, settings, Perm::CreateYapp).await?)
+        };
+        let bundle = package_yapp(&name, description.as_deref(), &files)?;
+        let file_name = format!("{}.xdc", yapp_stem(&name));
+        let checked = self
+            .host
+            .call(crate::account::AccountCall::CheckYapp {
+                file_name: file_name.clone(),
+                bytes: bundle.clone(),
+            })
+            .await?;
+        if let Some(pending) = self.hold_when(tool, args, approved, settings.create_yapp_ask_first)? {
+            return Ok(pending);
+        }
+        let mut done = match target {
+            None => {
+                let owner_dms = self
+                    .owner_dms()
+                    .ok_or_else(|| Fail::new("forbidden", "no app account"))?;
+                let saved = owner_dms
+                    .save_yapp(file_name, bundle.clone())
+                    .await
+                    .map_err(app_refused)?;
+                json!({"status": "saved", "yapp": format!("mine:{}", saved["id"].as_str().unwrap_or_default())})
+            }
+            Some(target) => {
+                self.post_yapp(target, file_name, bundle.clone(), Some(name.clone()))
+                    .await?
+            }
+        };
+        done["bundle_hash"] = checked["id"].clone();
+        done["bytes"] = json!(bundle.len());
+        Ok(done)
     }
 
     /// Files and bytes of each consented Space, in total and by kind, from one read of the
@@ -3042,13 +4413,21 @@ impl McpEngine {
                 gap = json!({"reason": "evicted"});
             }
             let seq_end = picked.last().map_or(from, |(seq, _)| *seq);
-            let delivered = self.deliverable(session, picked, settings, count).await;
+            let mut delivered = self.deliverable(session, picked, settings, count).await;
+            let ring_delivered = !delivered.is_empty();
+            // DMs are read from the bot's conversations (no event ring holds them), and told
+            // once: the session remembers the newest it saw.
+            for mut dm in self.dm_events(session, settings).await {
+                dm["seq"] = json!((count + delivered.len() as u64 + 1).to_string());
+                delivered.push(dm);
+            }
             let count_end = count + delivered.len() as u64;
             {
                 let mut state = lock(&session.events);
-                if delivered.is_empty() {
-                    // Nothing for the client to acknowledge: filtered events are passed.
+                if !ring_delivered {
+                    // Nothing of the ring to acknowledge: filtered events are passed.
                     state.acked_seq = seq_end;
+                    state.acked_count = count_end;
                 } else {
                     state.pending = Some((count_end, seq_end));
                 }
@@ -3060,7 +4439,11 @@ impl McpEngine {
                     "gap": gap,
                 }));
             }
-            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+            // Woken by the ring, or every few seconds to look at the DMs again.
+            let next = (tokio::time::Instant::now() + DM_POLL).min(deadline);
+            if tokio::time::timeout_at(next, notified).await.is_err()
+                && tokio::time::Instant::now() >= deadline
+            {
                 return Ok(json!({
                     "events": [],
                     "cursor": count_end.to_string(),
@@ -3070,8 +4453,10 @@ impl McpEngine {
         }
     }
 
-    /// The events of `picked` the AI may see now: consented Spaces and granted channels only,
-    /// checked at delivery time.
+    /// The events of `picked` the AI may see now: consented Spaces and visible channels only,
+    /// whose actor the read scope covers and the wake scope lets wake the agent ("who may
+    /// wake me"); with `wake_mentions_only`, a message wakes only when it @mentions the bot,
+    /// and other events only when an owner acted. Checked at delivery time.
     async fn deliverable(
         &self,
         session: &Session,
@@ -3080,7 +4465,9 @@ impl McpEngine {
         delivered_before: u64,
     ) -> Vec<Value> {
         let mut consent: BTreeMap<String, bool> = BTreeMap::new();
-        let mut channels: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut channels: BTreeMap<String, BTreeMap<String, bool>> = BTreeMap::new();
+        let mut roles: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        let owners = self.owners_now();
         let mut out = Vec::new();
         for (_, routed) in picked {
             let space = routed.space.clone();
@@ -3091,28 +4478,139 @@ impl McpEngine {
             if consent.get(&space) != Some(&true) {
                 continue;
             }
-            if let Some(channel) = routed.event["channel"].as_str() {
+            let place = if let Some(channel) = routed.event["channel"].as_str() {
                 if !channels.contains_key(&space) {
-                    let granted = self
+                    let visible = self
                         .granted_channels(&space, settings)
                         .await
                         .unwrap_or_default()
                         .into_iter()
-                        .map(|(id, _, _)| id)
+                        .map(|(id, _, private)| (id, private))
                         .collect();
-                    channels.insert(space.clone(), granted);
+                    channels.insert(space.clone(), visible);
                 }
-                if !channels
-                    .get(&space)
-                    .is_some_and(|set| set.contains(channel))
-                {
+                let Some(private) = channels.get(&space).and_then(|set| set.get(channel)) else {
                     continue;
+                };
+                Place::Channel {
+                    space: space.clone(),
+                    channel: channel.to_owned(),
+                    private: *private,
                 }
+            } else {
+                Place::Space(space.clone())
+            };
+            let actor = match &routed.actor {
+                Some(account) => {
+                    let key = (space.clone(), account.clone());
+                    if !roles.contains_key(&key) {
+                        let found = self
+                            .members(&space, vec![account.clone()])
+                            .await
+                            .remove(account)
+                            .map(|(_, roles)| roles)
+                            .unwrap_or_default();
+                        roles.insert(key.clone(), found);
+                    }
+                    Actor {
+                        account: Some(account.clone()),
+                        roles: roles.get(&key).cloned().unwrap_or_default(),
+                    }
+                }
+                None => Actor::none(),
+            };
+            if !self.allow(settings, Perm::Read, &place, &actor)
+                || !self.allow(settings, Perm::Wake, &place, &actor)
+            {
+                continue;
+            }
+            let by_owner = actor
+                .account
+                .as_ref()
+                .is_some_and(|account| owners.contains(account));
+            let message = matches!(
+                routed.event["event"].as_str(),
+                Some("message_created" | "message_edited")
+            );
+            if settings.wake_mentions_only
+                && !by_owner
+                && !(message && routed.event["mentions_bot"] == true)
+            {
+                continue;
             }
             let mut event = session.untrust(&routed.event);
             event["seq"] = json!((delivered_before + out.len() as u64 + 1).to_string());
             event["space"] = json!(space);
             out.push(event);
+        }
+        out
+    }
+
+    /// New DMs to the bot from people who may wake the agent, since this session last looked:
+    /// `dm_message` events. The first look only sets where the session starts.
+    async fn dm_events(&self, session: &Session, settings: &Settings) -> Vec<Value> {
+        if !settings.grants.wake.reaches_dms() || !settings.grants.read.reaches_dms() {
+            return Vec::new();
+        }
+        let Ok(friends) = self.bot_friends().await else {
+            return Vec::new();
+        };
+        let start = Self::window_start(settings);
+        let mut out = Vec::new();
+        for account in friends.keys() {
+            let place = Place::Dm(account.clone());
+            let actor = Actor::account(account);
+            if !self.allow(settings, Perm::Read, &place, &actor)
+                || !self.allow(settings, Perm::Wake, &place, &actor)
+            {
+                continue;
+            }
+            let Ok(page) = self
+                .host
+                .call(crate::account::AccountCall::DirectMessages {
+                    account: account.clone(),
+                    limit: 20,
+                })
+                .await
+            else {
+                continue;
+            };
+            let newest = page["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| row["createdAtMs"].as_u64())
+                .max()
+                .unwrap_or(0);
+            let seen = lock(&session.dm_seen).get(account).copied();
+            let Some(seen) = seen else {
+                lock(&session.dm_seen).insert(account.clone(), newest.max(self.started_ms));
+                continue;
+            };
+            let mut fresh: Vec<&Value> = page["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| {
+                    row["outgoing"] != true
+                        && row["createdAtMs"]
+                            .as_u64()
+                            .is_some_and(|at| at > seen && at >= start)
+                })
+                .collect();
+            fresh.sort_by_key(|row| row["createdAtMs"].as_u64().unwrap_or(0));
+            for row in fresh {
+                out.push(json!({
+                    "event": "dm_message",
+                    "account": account,
+                    "message": {
+                        "id": row["id"],
+                        "text": session.untrusted(row["text"].as_str().unwrap_or_default()),
+                        "created_at_ms": row["createdAtMs"],
+                    },
+                }));
+            }
+            lock(&session.dm_seen).insert(account.clone(), newest.max(seen));
         }
         out
     }

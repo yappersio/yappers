@@ -93,6 +93,19 @@ pub enum McpAction {
         add_channels: Vec<String>,
         remove_channels: Vec<String>,
         approval: Option<bool>,
+        /// The bot's own DMs with its friends for the AI.
+        #[serde(default)]
+        dms: Option<bool>,
+        /// Folders `send_file` may take files from (absolute, canonical).
+        #[serde(default)]
+        add_folders: Vec<String>,
+        #[serde(default)]
+        remove_folders: Vec<String>,
+        /// `owner` or `everyone`.
+        #[serde(default)]
+        wake: Option<String>,
+        #[serde(default)]
+        wake_mentions_only: Option<bool>,
     },
     Approvals,
     Decide {

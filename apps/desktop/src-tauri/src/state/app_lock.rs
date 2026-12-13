@@ -413,6 +413,12 @@ impl DesktopState {
             .then(|| status.keys_sealed() || self.app_lock.locked())
     }
 
+    /// Whether the app lock is on now (an AI agent's local bot reaches none of this account's
+    /// DMs while it is, `local_mcp.rs`).
+    pub(crate) fn ui_locked(&self) -> bool {
+        self.app_locked() == Some(true)
+    }
+
     /// Locks the UI for a wipe: nothing stays on screen behind it.
     pub(super) fn lock_for_wipe(&self) {
         self.app_lock.set_locked(true);

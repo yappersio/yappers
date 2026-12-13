@@ -924,6 +924,8 @@ pub(crate) const PASSIVE: &[&str] = &[
     "activity_status",
     "activity_status_stop",
     "activity_status_tick",
+    // Ends every local bot's AI access, reading nothing.
+    "ai_stop_everywhere",
     "get_activity_settings",
     "set_activity_settings",
     "cancel_delivery",
@@ -967,6 +969,14 @@ pub(crate) const REFUSED_WHILE_CHATS_LOCKED: &[&str] = &[
     "local_bot_owner_approve",
     "local_bot_pair_code",
     "local_bot_delete",
+    "local_bot_mcp_status",
+    "local_bot_mcp_enable",
+    "local_bot_mcp_rotate",
+    "local_bot_mcp_disable",
+    "local_bot_mcp_set",
+    "local_bot_mcp_folder_pick",
+    "local_bot_mcp_decide",
+    "local_bot_mcp_audit",
 ];
 
 /// Whether `command` is refused now, `chats_locked` saying a chat is locked and the session
