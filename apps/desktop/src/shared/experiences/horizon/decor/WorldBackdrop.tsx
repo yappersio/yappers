@@ -22,24 +22,22 @@
 // slots swap, so the panels look as they do at rest all the way through (a
 // page switch never shows them bare, owner 2026-10-24). Panes follow their surfaces through a
 // ResizeObserver and the title strip's pills through a mutation observer,
-// measured in their callbacks, never in a commit. A measure taken while an
-// animation moves a surface reads the moving box, which no resize follows:
-// the panes measure again when that animation ends and when a portal settles,
-// so the glass never stays where the surface only passed through (owner,
-// 2026-10-03). Nothing animates where nothing shows (forced colours hide the
-// world).
+// coalesced outside the animation clock. Lock and page visibility changes
+// can leave every layout dimension intact. Keep the last visible layout
+// behind the cover and measure both slots again when the shell returns.
 
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import { useStore } from "zustand";
 
 import type { WorldBackdropProps } from "../../../theme/decorSlots";
+import { switchStatusStore } from "../../../theme/experienceSwitch";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { WorldHandle } from "../../../theme/themePack";
 import { portalStore } from "../../../ui/portal/portalStore";
 import { textures } from "../../../ui/portal/textureCache";
 import { windowSizeStore, type WindowSize } from "../../../ui/portal/worldBakeQueue";
 import { createWorldHandle, retireCanceledSpare } from "../../../ui/portal/worldSlots";
-import { GLASS_PANES, crossfadeWorld, slotView, type GlassPane } from "../portal/layers";
+import { GLASS_PANES, crossfadeWorld, slotView, type GlassPane, type SlotView } from "../portal/layers";
 import {
   bakeHorizonWorld,
   canvasPainted,
@@ -53,6 +51,7 @@ import {
   type FrostBox,
 } from "../world";
 import { Glint, Limb } from "./Limb";
+import { followSurfaceVisibility, surfaceCovered } from "../surfaceVisibility";
 import { createPaneMeasureSchedule, portalPoseHeld } from "../paneMeasureSchedule";
 
 /** Each glass pane's surfaces, found in the layout. */
@@ -87,9 +86,10 @@ function roundedPath(x: number, y: number, w: number, h: number, radius: number)
 }
 
 /** The panes' boxes in window CSS px (divided by the root zoom), read in an observer callback. */
-function measurePanes(root: HTMLElement, layout: Element): Record<GlassPane, PaneLayout> {
+function measurePanes(root: HTMLElement, layout: Element): Record<GlassPane, PaneLayout> | null {
   const box = root.getBoundingClientRect();
-  const zoom = box.width === 0 ? 1 : root.offsetWidth / box.width;
+  if (box.width < 1 || box.height < 1 || root.offsetWidth < 1 || getComputedStyle(root).visibility !== "visible") return null;
+  const zoom = root.offsetWidth / box.width;
   const rectOf = (element: Element) => {
     const rect = element.getBoundingClientRect();
     return {
@@ -140,13 +140,12 @@ function measurePanes(root: HTMLElement, layout: Element): Record<GlassPane, Pan
  * Places one slot's panes under their surfaces and paints each one's frost
  * of the slot's world (none with another material, or while it bakes).
  */
-function paintPanes(
-  slot: HTMLElement,
+export function paintPanes(
+  view: SlotView,
   panes: Record<GlassPane, PaneLayout> | null,
   glassKey: string | null,
   target: WindowSize & { dpr: number },
 ): void {
-  const view = slotView(slot);
   for (const name of GLASS_PANES) {
     const { group, frost } = view.panes[name];
     const layout = panes?.[name] ?? null;
@@ -288,8 +287,11 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     const current = handle.current;
     if (current === null) return;
     for (const slot of [current.slotA(), current.slotB()]) {
+      // The portal may have painted the destination itself before swapping slots.
+      const view = slotView(slot);
+      if (canvasShows(view.place, worldKey)) frost.current.glassKeys.set(slot, glassKey);
       const key = frost.current.glass ? (frost.current.glassKeys.get(slot) ?? null) : null;
-      paintPanes(slot, panes.current, key !== null && textures.has(key) ? key : null, frost.current.target);
+      paintPanes(view, panes.current, key !== null && textures.has(key) ? key : null, frost.current.target);
     }
   };
 
@@ -345,71 +347,13 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     if (frostReady) repaintFrost.current();
   }, [frostReady, glass]);
 
-  // Follow the surfaces: every pane's surface, the layout and the title strip's pills.
   useLayoutEffect(() => {
-    const element = root.current;
-    const layout = element?.closest('[data-scope="shell"][data-part="layout"]');
-    const shell = element?.closest('[data-scope="shell"][data-part="root"]');
-    if (element === null || element === undefined || layout === null || layout === undefined) return undefined;
-    let disposed = false;
-    const measure = () => {
-      panes.current = measurePanes(element, layout);
+    if (!root.current) return;
+    return watchHorizonPanes(root.current, (layout) => {
+      panes.current = layout;
       repaintFrost.current();
-    };
-    // A travel animates the content on these surfaces. Reading a posed box would place the
-    // pane where the surface only passes through.
-    const schedule = createPaneMeasureSchedule({
-      blocked: () => portalPoseHeld(portalStore.getState().phase),
-      enqueue: queueMicrotask,
-      measure,
     });
-    const soon = () => {
-      if (disposed) return;
-      observeAll();
-      schedule.request();
-    };
-    // Size deliveries request a measure without re-observing their targets; re-observation
-    // would trigger another initial delivery and turn this into a perpetual frame loop.
-    const resized = new ResizeObserver(schedule.request);
-    const observed = new Set<Element>();
-    const observeAll = () => {
-      const next = new Set<Element>([element]);
-      for (const pane of GLASS_PANES) {
-        for (const surface of layout.querySelectorAll(PANE_SURFACES[pane])) {
-          next.add(pane === "context" ? surface.parentElement ?? surface : surface);
-        }
-      }
-      for (const node of observed) if (!next.has(node)) { resized.unobserve(node); observed.delete(node); }
-      for (const node of next) if (!observed.has(node)) { observed.add(node); resized.observe(node); }
-    };
-    observeAll();
-    const titlebar = layout.querySelector('[data-scope="shell"][data-part="titlebar"]');
-    // The left drawer may finish without a size change.
-    const settledDrawer = (event: Event) => {
-      if (event.target instanceof Element && event.target.matches(PANE_SURFACES.nav)) schedule.request();
-    };
-    layout.addEventListener("transitionend", settledDrawer);
-    layout.addEventListener("transitioncancel", settledDrawer);
-    const changed = new MutationObserver(soon);
-    if (titlebar !== null) {
-      changed.observe(titlebar, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-quiet"] });
-    }
-    if (shell !== null && shell !== undefined) {
-      changed.observe(shell, { attributes: true, attributeFilter: ["data-context", "data-drawer", "data-width"] });
-    }
-    const settled = portalStore.subscribe((state, previous) => {
-      if (state.phase !== previous.phase) soon();
-    });
-    return () => {
-      disposed = true;
-      layout.removeEventListener("transitionend", settledDrawer);
-      layout.removeEventListener("transitioncancel", settledDrawer);
-      schedule.dispose();
-      resized.disconnect();
-      changed.disconnect();
-      settled();
-    };
-  }, []);
+  }, [look, dpr, forced, route, glass]);
 
   return (
     <div ref={root} data-scope="world" data-part="root" data-route={route} data-decor="" aria-hidden="true"
@@ -420,4 +364,84 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
       {!forced && <Glint key={size.width} width={size.width} layer="decor" />}
     </div>
   );
+}
+
+export function watchHorizonPanes(element: HTMLElement, publish: (panes: Record<GlassPane, PaneLayout>) => void) {
+  const layout = element.closest('[data-scope="shell"][data-part="layout"]');
+  const shell = element.closest('[data-scope="shell"][data-part="root"]');
+  if (!layout) return () => {};
+  let disposed = false;
+  const measure = () => {
+    const panes = measurePanes(element, layout);
+    if (panes) publish(panes);
+  };
+  // A travel animates the content on these surfaces. Reading a posed box would place the
+  // pane where the surface only passes through.
+  const schedule = createPaneMeasureSchedule({
+    blocked: () => !element.isConnected || surfaceCovered() || portalPoseHeld(portalStore.getState().phase),
+    enqueue: queueMicrotask,
+    measure,
+  });
+  const soon = () => {
+    if (disposed) return;
+    observeAll();
+    schedule.request();
+  };
+  // Size deliveries request a measure without re-observing their targets; re-observation
+  // would trigger another initial delivery and turn this into a perpetual frame loop.
+  const resized = new ResizeObserver(schedule.request);
+  const observed = new Set<Element>();
+  const observeAll = () => {
+    const next = new Set<Element>([element]);
+    for (const pane of GLASS_PANES) {
+      for (const surface of layout.querySelectorAll(PANE_SURFACES[pane])) {
+        next.add(pane === "context" ? surface.parentElement ?? surface : surface);
+      }
+    }
+    for (const node of observed) if (!next.has(node)) { resized.unobserve(node); observed.delete(node); }
+    for (const node of next) if (!observed.has(node)) { observed.add(node); resized.observe(node); }
+  };
+  soon();
+  const stopVisibility = followSurfaceVisibility(soon);
+  const titlebar = layout.querySelector('[data-scope="shell"][data-part="titlebar"]');
+  // The left drawer may finish without a size change.
+  const settledDrawer = (event: Event) => {
+    if (event.target instanceof Element && event.target.matches(PANE_SURFACES.nav)) schedule.request();
+  };
+  layout.addEventListener("transitionend", settledDrawer);
+  layout.addEventListener("transitioncancel", settledDrawer);
+  const changed = new MutationObserver(soon);
+  if (titlebar !== null) {
+    changed.observe(titlebar, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-quiet"] });
+  }
+  // Observe structural replacements even if the new node has the same dimensions.
+  changed.observe(layout, { childList: true, attributes: true, attributeFilter: ["hidden", "class"] });
+  if (shell) {
+    changed.observe(shell, { attributes: true, attributeFilter: [
+      "data-context", "data-drawer", "data-width", "data-route", "data-nav-collapsed", "hidden", "class",
+    ] });
+  }
+  const lookSettled = switchStatusStore.subscribe((state, previous) => {
+    if (state.phase === "idle" && previous.phase !== "idle") soon();
+  });
+  const restored = (event: Event) => {
+    if (event.target instanceof HTMLCanvasElement) frostShown.delete(event.target);
+    schedule.request();
+  };
+  element.addEventListener("contextrestored", restored, true);
+  const settled = portalStore.subscribe((state, previous) => {
+    if (state.phase !== previous.phase) soon();
+  });
+  return () => {
+    disposed = true;
+    layout.removeEventListener("transitionend", settledDrawer);
+    layout.removeEventListener("transitioncancel", settledDrawer);
+    element.removeEventListener("contextrestored", restored, true);
+    lookSettled();
+    stopVisibility();
+    schedule.dispose();
+    resized.disconnect();
+    changed.disconnect();
+    settled();
+  };
 }

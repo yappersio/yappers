@@ -1,0 +1,193 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { coverApp } from "../../../features/lock/lockDom";
+import { windowAttention } from "../../../app/notifications/windowAttention";
+import { switchStatusStore } from "../../theme/experienceSwitch";
+import { portalStore } from "../../ui/portal/portalStore";
+import { paintPanes, watchHorizonPanes } from "./decor/WorldBackdrop";
+import { GLASS_PANES, slotView } from "./portal/layers";
+
+const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
+const cleanups: Array<() => void> = [];
+
+function fixture() {
+  const mutations = new Map<object, Map<() => void, string[]>>();
+  class Box extends EventTarget {
+    attributes = new Map<string, string>();
+    parentElement: Box | null = null;
+    isConnected = true;
+    visible = true;
+    constructor(public left: number, public width: number) { super(); }
+    get offsetWidth() { return this.width; }
+    getBoundingClientRect() { return { left: this.left, top: 10, width: this.width, height: 600 }; }
+    getAttribute(key: string) { return this.attributes.get(key) ?? null; }
+    hasAttribute(key: string) { return this.attributes.has(key); }
+    setAttribute(key: string, value: string) { this.attributes.set(key, value); this.change(key); }
+    removeAttribute(key: string) { this.attributes.delete(key); this.change(key); }
+    change(key: string) {
+      for (const [fn, filter] of mutations.get(this) ?? []) if (filter.includes(key)) fn();
+    }
+  }
+  const html = new Box(0, 1220), shell = new Box(0, 1220), title = new Box(0, 1220);
+  const doc = Object.assign(new EventTarget(), { documentElement: html, hidden: false, getElementById: () => null });
+  const win = new EventTarget();
+  const rail = new Box(12, 52), nav = new Box(76, 285), stage = new Box(373, 503);
+  const sheet = new Box(888, 320), cell = new Box(888, 320), pill = new Box(960, 120);
+  sheet.parentElement = cell;
+  const find = (selector: string) => {
+    if (selector.includes("sysnav")) return rail;
+    if (selector.includes("titlebar")) return title;
+    if (selector.includes("status-pill")) return pill;
+    if (selector.includes('"nav"')) return nav;
+    if (selector.includes('"stage"')) return stage;
+    if (selector.includes('"context"')) return sheet;
+    return null;
+  };
+  const layout = Object.assign(new Box(0, 1220), {
+    querySelector: find,
+    querySelectorAll: (selector: string) => find(selector) ? [find(selector)] : [],
+  });
+  const world = Object.assign(new Box(0, 1220), {
+    closest: (selector: string) => selector.includes("layout") ? layout : shell,
+    ownerDocument: doc, querySelectorAll: () => [],
+  });
+  let resize = () => {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(deliver: () => void) { resize = deliver; }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  vi.stubGlobal("MutationObserver", class {
+    constructor(private deliver: () => void) {}
+    observe(node: object, options: MutationObserverInit) {
+      if (!mutations.has(node)) mutations.set(node, new Map());
+      mutations.get(node)!.set(this.deliver, options.attributeFilter ?? []);
+    }
+    disconnect() { for (const listeners of mutations.values()) listeners.delete(this.deliver); }
+  });
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("window", win);
+  vi.stubGlobal("getComputedStyle", (node: Box) => ({
+    visibility: !node.visible || html.hasAttribute("data-app-locked") ? "hidden" : "visible",
+    borderTopLeftRadius: "18px",
+  }));
+  let focus = () => {};
+  vi.spyOn(windowAttention, "onAttended").mockImplementation((listener) => {
+    focus = listener;
+    return () => { focus = () => {}; };
+  });
+  const slots = [0, 1].map(() => {
+    const groups = Object.fromEntries(GLASS_PANES.map((name) =>
+      [name, { hidden: true, style: {} as CSSStyleDeclaration, querySelector: () => ({ hidden: true }) }]));
+    const slot = { querySelector: (selector: string) => groups[/data-pane="(\w+)"/.exec(selector)?.[1] ?? ""] ?? {} };
+    return { groups, slot: slot as unknown as HTMLElement };
+  });
+  const publish = vi.fn((panes: Parameters<typeof paintPanes>[1]) => {
+    for (const { slot } of slots) paintPanes(slotView(slot), panes, null, { width: 1220, height: 600, dpr: 1 });
+  });
+  const stop = watchHorizonPanes(world as unknown as HTMLElement, publish);
+  cleanups.push(stop);
+  resize();
+  const expectAll = (width: number) => {
+    for (const { groups } of slots) {
+      for (const name of GLASS_PANES) expect(groups[name].hidden, name).toBe(false);
+      expect(groups.nav.style.width).toBe(`${width}px`);
+    }
+  };
+  return { doc, win, html, shell, world, nav, rail, sheet, cell, pill, resize, publish, stop, expectAll, focus: () => focus() };
+}
+
+afterEach(() => {
+  for (const stop of cleanups.splice(0)) stop();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  portalStore.setState({ phase: "idle" });
+  switchStatusStore.setState({ phase: "idle" });
+});
+
+describe("Horizon pane lifetime", () => {
+  it("retains both slots while locked and repaints at unlock without another resize", async () => {
+    const f = fixture();
+    await flush();
+    f.expectAll(285);
+    const unlock = coverApp(f.doc);
+    f.nav.width = 312;
+    f.resize();
+    await flush();
+    f.expectAll(285);
+    unlock();
+    await flush();
+    f.expectAll(312);
+  });
+
+  it("does not publish hidden or zero-size geometry and recovers on show or native focus", async () => {
+    const f = fixture();
+    await flush();
+    f.doc.hidden = true;
+    f.world.width = f.nav.width = 0;
+    f.resize();
+    await flush();
+    f.expectAll(285);
+    f.doc.hidden = false;
+    f.doc.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    f.expectAll(285);
+    f.world.width = 1220;
+    f.nav.width = 295;
+    f.focus();
+    await flush();
+    f.expectAll(295);
+  });
+
+  it("recovers from an initially hidden window and a look change at the same window size", async () => {
+    const f = fixture();
+    f.doc.hidden = true;
+    await flush();
+    expect(f.publish).not.toHaveBeenCalled();
+    f.doc.hidden = false;
+    f.doc.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    f.expectAll(285);
+    switchStatusStore.setState({ phase: "animating" });
+    f.nav.width = 260;
+    switchStatusStore.setState({ phase: "idle" });
+    await flush();
+    f.expectAll(260);
+  });
+
+  it("refreshes on wake and pageshow, and drops queued work after disposal", async () => {
+    const f = fixture();
+    await flush();
+    f.nav.width = 300;
+    f.doc.dispatchEvent(new Event("resume"));
+    await flush();
+    f.expectAll(300);
+    f.nav.width = 308;
+    f.win.dispatchEvent(new Event("pageshow"));
+    await flush();
+    f.expectAll(308);
+    f.publish.mockClear();
+    f.resize();
+    f.stop();
+    f.focus();
+    f.doc.dispatchEvent(new Event("resume"));
+    await flush();
+    expect(f.publish).not.toHaveBeenCalled();
+  });
+
+  it("waits for Space travel to settle if the window unlocks during a reveal", async () => {
+    const f = fixture();
+    await flush();
+    const unlock = coverApp(f.doc);
+    portalStore.setState({ phase: "reveal" });
+    f.nav.width = 30;
+    unlock();
+    await flush();
+    f.expectAll(285);
+    f.nav.width = 320;
+    portalStore.setState({ phase: "settle" });
+    await flush();
+    f.expectAll(320);
+  });
+});
