@@ -254,18 +254,18 @@ impl Life {
                 ..LifeActionRecord::default()
             });
         }
-        let result = match tokio::time::timeout(
-            Duration::from_secs(self.config.life.action_timeout_s.max(5)),
-            self.perform(exec, &action),
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => Err(format!(
-                "action timed out after {} s",
-                self.config.life.action_timeout_s
-            )),
-        };
+        let budget = action_budget_s(
+            &action.kind,
+            self.config.life.action_timeout_s,
+            self.config.timeouts.request_arrival_s,
+        );
+        let result =
+            match tokio::time::timeout(Duration::from_secs(budget), self.perform(exec, &action))
+                .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(format!("action timed out after {budget} s")),
+            };
         let at = now_ms();
         let (outcome, finding) = classify_life_result(&action.kind, action.required, &result);
         let mut ledger = self.lock();
@@ -2530,7 +2530,7 @@ impl Life {
                 .and_then(|block| block.device.clone())
         });
         let deadline = tokio::time::Instant::now()
-            + Duration::from_secs(self.config.timeouts.request_arrival_s.min(30));
+            + Duration::from_secs(block_observation_s(self.config.timeouts.request_arrival_s));
         loop {
             let device = if let Some(device) = &current {
                 Some(device.clone())
@@ -2552,7 +2552,7 @@ impl Life {
                 }
             }
             if tokio::time::Instant::now() >= deadline {
-                return Some(false);
+                return None;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -3931,6 +3931,20 @@ fn expected_life_skip(detail: &str) -> bool {
     ) || detail.contains("link share skipped")
 }
 
+fn block_observation_s(arrival: u64) -> u64 {
+    arrival.min(30)
+}
+
+// A negative probe must observe the entire delivery window after the send.
+fn action_budget_s(kind: &str, timeout: u64, arrival: u64) -> u64 {
+    let budget = timeout.max(5);
+    if kind == "blocked_friend_request" {
+        budget.saturating_add(block_observation_s(arrival))
+    } else {
+        budget
+    }
+}
+
 /// Turns one action result into its ledger outcome and the finding the oracle
 /// must show. The pure part is tested with the failing fixtures below.
 fn classify_life_result(
@@ -4109,6 +4123,13 @@ mod tests {
         local_ms_with, selected_channel, share_message_kind,
     };
     use std::collections::BTreeMap;
+
+    #[test]
+    fn blocked_request_gets_the_full_observation_window_after_sending() {
+        assert_eq!(super::action_budget_s("blocked_friend_request", 60, 90), 90);
+        assert_eq!(super::action_budget_s("blocked_friend_request", 60, 12), 72);
+        assert_eq!(super::action_budget_s("friend_request", 60, 90), 60);
+    }
 
     #[test]
     fn cross_host_life_timestamp_uses_the_offset() {
