@@ -34,7 +34,7 @@ export function SpacePeek({ item, anchor }: SpacePeekProps) {
   // The nub sits under the window's centre: the current window is 42 px, the others 36.
   const nub = LEAD + (current ? 42 : 36) / 2;
   useLayoutEffect(() => {
-    if (reduced || picture.current === null) return undefined;
+    if (reduced || matchMedia("(prefers-reduced-motion: reduce)").matches || picture.current === null) return undefined;
     const iris = peekIrisAnimation(picture.current, nub - PAD);
     return () => iris.cancel();
   }, [nub, reduced]);

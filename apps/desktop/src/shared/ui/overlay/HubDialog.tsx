@@ -176,6 +176,10 @@ function PortaledDialog(
   // and initial focus moves (one opening). Tab stays inside through the
   // stack's trap.
   const opened = useRef(false);
+  const entry = useRef<Animation | null>(null);
+  useLayoutEffect(() => {
+    if (closing) entry.current?.cancel();
+  }, [closing]);
   const propsRef = useRef(props);
   propsRef.current = props;
   const attachFrame = useCallback(
@@ -189,7 +193,18 @@ function PortaledDialog(
       const origin = morphFrom === undefined ? recentPress(element => !frame.contains(element)) : morphFrom;
       const box = origin instanceof Element ? origin.getBoundingClientRect() : origin;
       layerStack.refresh();
-      if (box) playMorph(content, box);
+      if (box) {
+        // Measure and animate the natural dialog, without a simultaneous CSS entrance.
+        content.dataset.morphEntry = "";
+        const animation = playMorph(content, box);
+        entry.current = animation;
+        const release = () => {
+          delete content.dataset.morphEntry;
+          entry.current = null;
+        };
+        if (animation) void animation.finished.then(release, release);
+        else release();
+      }
       const requested =
         initialFocus === "surface" ? content : initialFocus === "close"
           ? content.querySelector<HTMLElement>('[data-scope="dialog"][data-part="close"]')

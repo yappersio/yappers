@@ -1,16 +1,11 @@
-// The create-channel dialog's type-change motion (2026-11-29): the dialog keeps its own width
-// and measures the fields' block size so a type change grows or shrinks once, instead of a jump.
-// The app picker fades in after the size starts changing, and fades out before the size collapses.
-// Everything is instant under reduced motion. Pure phase decisions sit beside the two hooks so
-// the timing is testable without a DOM.
-
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+// Commit the channel layout once. Only the app picker's opacity changes over time.
+import { useEffect, useRef, useState } from "react";
 
 import type { ScopedChannelKind } from "./scopedCreateChannelFlow";
 
 export type AppPickerPhase = "entering" | "visible" | "leaving" | "gone";
 
-/** The size starts changing, then the picker fades in. */
+/** The picker fades in once the layout is ready. */
 export const APP_PICKER_ENTER_DELAY_MS = 80;
 /** The picker fades out, then the size collapses. */
 export const APP_PICKER_EXIT_MS = 140;
@@ -87,100 +82,4 @@ export function useAppPickerPhase(kind: ScopedChannelKind, canInstall: boolean):
   }, [canInstall, kind]);
 
   return effectiveAppPickerPhase(phase, kind, canInstall, preferredReducedMotion());
-}
-
-function cssMilliseconds(value: string): number | null {
-  const number = Number.parseFloat(value);
-  if (!Number.isFinite(number)) return null;
-  return value.trim().endsWith("ms") ? number : number * 1_000;
-}
-
-/** The look's own control and utility durations, halfway between them (~180-240 ms). */
-export function resizeDurationMs(control: string, utility: string): number {
-  const fast = cssMilliseconds(control);
-  const slow = cssMilliseconds(utility);
-  if (fast === null && slow === null) return 200;
-  if (fast === null) return slow ?? 200;
-  if (slow === null) return fast;
-  return Math.round((fast + slow) / 2);
-}
-
-/**
- * Animates the fields wrapper from its previous block size to its new one. The layout effect
- * catches a type or phase change before the frame paints, so the new content never flashes at
- * its natural height; a ResizeObserver catches the picker lists arriving later. A dialog type
- * change is a measured subtree (design-system 5.1 layout rule). Height is non-compositor; the
- * motion audit allows this one measured case.
- */
-export function useSmoothBlockSize(
-  ref: RefObject<HTMLElement | null>,
-  contentRef: RefObject<HTMLElement | null>,
-  revision: unknown,
-): void {
-  const last = useRef<number | null>(null);
-  const running = useRef<Animation | null>(null);
-
-  const animateTo = (node: HTMLElement, before: number, next: number) => {
-    if (preferredReducedMotion() || Math.abs(next - before) < 0.5) return;
-    const style = getComputedStyle(node);
-    const duration = resizeDurationMs(
-      style.getPropertyValue("--hub-motion-control"),
-      style.getPropertyValue("--hub-motion-utility"),
-    );
-    if (duration <= 0) return;
-    const easing = style.getPropertyValue("--hub-ease-settle").trim() || "ease-out";
-    node.style.overflow = "clip";
-    // Pin the old size before the animation's first frame, so async observers never paint the
-    // new natural height for one frame before the tween starts.
-    node.style.height = `${before}px`;
-    const animation = node.animate(
-      [{ height: `${before}px` }, { height: `${next}px` }],
-      { duration, easing },
-    );
-    running.current = animation;
-    void animation.finished.catch(() => {}).finally(() => {
-      if (running.current !== animation) return;
-      running.current = null;
-      node.style.height = "";
-      node.style.overflow = "";
-    });
-  };
-
-  // A type or phase change: measure and start the animation before the next paint.
-  useLayoutEffect(() => {
-    const node = ref.current;
-    const content = contentRef.current;
-    if (node === null || content === null) return;
-    running.current?.cancel();
-    running.current = null;
-    node.style.height = "";
-    node.style.overflow = "";
-    const next = content.getBoundingClientRect().height;
-    const before = last.current;
-    last.current = next;
-    if (before !== null) animateTo(node, before, next);
-  }, [contentRef, ref, revision]);
-
-  // Lists that arrive after the type change: the inner content is observed, never the wrapper
-  // whose height we animate, so changing the wrapper cannot loop the observer.
-  useLayoutEffect(() => {
-    const node = ref.current;
-    const content = contentRef.current;
-    if (node === null || content === null || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (running.current !== null) return;
-      const next = content.getBoundingClientRect().height;
-      const before = last.current;
-      last.current = next;
-      if (before !== null) animateTo(node, before, next);
-    });
-    observer.observe(content);
-    return () => {
-      observer.disconnect();
-      running.current?.cancel();
-      running.current = null;
-      node.style.height = "";
-      node.style.overflow = "";
-    };
-  }, [contentRef, ref]);
 }

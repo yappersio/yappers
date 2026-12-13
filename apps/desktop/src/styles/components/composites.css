@@ -1032,16 +1032,12 @@ button.hub-scope-message-group.hub-part-author:hover {
   gap: var(--hub-space-1);
 }
 
-/* The edit and feedback strips open above the input with a measured height (8.2 C). */
+/* The edit and feedback strips take their layout once and fade in (8.2 C). */
 .hub-scope-composer.hub-part-context,
 .hub-scope-composer.hub-part-feedback {
-  interpolate-size: allow-keywords;
   block-size: auto;
   overflow: clip;
-  transition:
-    block-size var(--hub-motion-control) var(--hub-ease-settle),
-    opacity var(--hub-motion-control) var(--hub-ease-standard),
-    visibility 0s linear 0s;
+  transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
 }
 
 .hub-scope-composer.hub-part-context[data-state="closed"],
@@ -1049,10 +1045,7 @@ button.hub-scope-message-group.hub-part-author:hover {
   block-size: 0;
   opacity: 0;
   visibility: hidden;
-  transition:
-    block-size var(--hub-motion-control) var(--hub-ease-settle),
-    opacity var(--hub-motion-micro) var(--hub-ease-standard),
-    visibility 0s linear var(--hub-motion-control);
+  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
 .hub-scope-composer.hub-part-context-body {

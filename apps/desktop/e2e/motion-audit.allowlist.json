@@ -1,30 +1,6 @@
 {
   "entries": [
     {
-      "key": "src/shared/experiences/sky/portal/layers.ts|waapi|clip-path|return picture.animate([{ clipPath: `circle(12% at ${at})` }, { clipPath: `circle(150% at ${at})` }], {",
-      "reason": "Sky's peek opens its popover picture as a circular iris from the card's nub. It is a one-shot, non-scrolling paint reveal inside a small popover; scaling it would change the concept's opening. Not a candidate for this batch's owner-reported stutters."
-    },
-    {
-      "key": "src/styles/components/composites.css|transition|block-size|.hub-scope-composer.hub-part-context, .hub-scope-composer.hub-part-feedback",
-      "reason": "The edit/feedback strip reserves and releases a measured layout row above the composer. A transform would overlap the input instead of revealing the strip; the one-shot height change is functional layout, not a page, scroll or tile transition."
-    },
-    {
-      "key": "src/styles/components/composites.css|transition|block-size|.hub-scope-composer.hub-part-context[data-state=\"closed\"], .hub-scope-composer.hub-part-feedback[data-state=\"closed\"]",
-      "reason": "The same composer strip's closing half. It keeps the height change paired with the opacity fade so the input returns to its place; a transform-only close would leave a gap or overlap."
-    },
-    {
-      "key": "src/styles/components/primitives.css|transition|block-size|.hub-scope-mailbox-signup-slot",
-      "reason": "The mailbox signup note reserves and releases one measured layout row under the mailbox status rows, exactly like the composer feedback strip. A transform would overlap the rows around it instead of revealing the note; the one-shot height change is functional layout, not a page, scroll or tile transition."
-    },
-    {
-      "key": "src/styles/components/primitives.css|transition|block-size|.hub-scope-mailbox-signup-slot[data-state=\"closed\"]",
-      "reason": "The same mailbox note's closing half. It keeps the height change paired with the opacity fade so the card around it returns to its place; a transform-only close would leave a gap or overlap."
-    },
-    {
-      "key": "src/styles/components/experience-picker.css|transition|height|.hub-scope-experience-picker .hub-part-day-night-body",
-      "reason": "Settings' day/night disclosure opens a measured list under the picker. A transform reveal would draw the list over the rows below; the height change is a one-shot disclosure, not a recurring animation."
-    },
-    {
       "key": "src/styles/components/primitives.css|transition|box-shadow|.hub-scope-button.hub-part-root::before",
       "reason": "The secondary button's resting edge and shadow fade between two paints on hover. No geometry moves and the button's press is already transform-only; converting the edge to a second pseudo-element would duplicate every variant's paint recipe for a hover-only fade."
     },
@@ -33,40 +9,8 @@
       "reason": "A dashboard Space tile's hover shadow fades; the tile's geometry and press are unchanged, and the shadow is painted on a tile that is already isolated. Converting it would need a new pseudo-element across every look's tile recipe."
     },
     {
-      "key": "src/styles/skins/shell-horizon.css|transition|clip-path|.hub-scope-shell.hub-part-nav[data-drawer]",
-      "reason": "The tablet nav drawer (below 900 px) unfolds from its own start edge beside Horizon's floating ornament instead of sliding in from the window's edge, which carried the panel across Horizon's floating ornament. A one-shot inset reveal of one panel on open and close, owner report 2026-11-23; a transform-only slide cannot avoid crossing the lane."
-    },
-    {
-      "key": "src/styles/skins/shell-horizon.css|transition|clip-path|.hub-scope-shell.hub-part-nav[data-drawer=\"closed\"]",
-      "reason": "The tablet nav drawer (below 900 px) unfolds from its own start edge beside Horizon's floating ornament instead of sliding in from the window's edge, which carried the panel across Horizon's floating ornament. A one-shot inset reveal of one panel on open and close, owner report 2026-11-23; a transform-only slide cannot avoid crossing the lane."
-    },
-    {
-      "key": "src/styles/skins/shell-relay.css|transition|clip-path|.hub-exp-relay [data-layout=\"relay\"] .hub-scope-shell.hub-part-nav[data-drawer]",
-      "reason": "The tablet nav drawer (below 900 px) unfolds from its own start edge beside Relay's door column instead of sliding in from the window's edge, which carried the panel across Relay's door column. A one-shot inset reveal of one panel on open and close, owner report 2026-11-23; a transform-only slide cannot avoid crossing the lane."
-    },
-    {
-      "key": "src/styles/skins/shell-relay.css|transition|clip-path|.hub-exp-relay [data-layout=\"relay\"] .hub-scope-shell.hub-part-nav[data-drawer=\"closed\"]",
-      "reason": "The tablet nav drawer (below 900 px) unfolds from its own start edge beside Relay's door column instead of sliding in from the window's edge, which carried the panel across Relay's door column. A one-shot inset reveal of one panel on open and close, owner report 2026-11-23; a transform-only slide cannot avoid crossing the lane."
-    },
-    {
-      "key": "src/features/scopedSpaces/scopedCreateChannelMotion.ts|waapi|height|const animation = node.animate(",
-      "reason": "Create channel measures the fields once per type change and animates their real block size so the dialog grows or shrinks smoothly instead of jumping; a transform cannot reveal or collapse the footer below it. One-shot measured subtree (design-system 5.1 and 6.30); reduced motion skips it."
-    },
-    {
-      "key": "src/styles/components/overlays.css|transition|width|.hub-scope-dialog.hub-part-content[data-create-channel]",
-      "reason": "Create channel's App room choice widens the dialog from 520 to 680 and back for the two-column picker. Width must change for the layout, and scaling the content would stretch the type cards and name field. One-shot 180-240 ms with the measured fields following in script; reduced motion disables it."
-    },
-    {
       "key": "src/styles/features/poke.css|keyframes|box-shadow|@keyframes hub-poke-glow",
       "reason": "The reduced-motion poke cue: one 400 ms inset edge glow on a received poke, rare and one-shot (poke has a per-friend cooldown). It replaces the shake for reduced-motion users; an overlay with opacity would need a positioned pseudo-element on the shell layout layer, which changes its containing block."
-    },
-    {
-      "key": "src/styles/features/webxdc.css|keyframes|max-block-size|@keyframes webxdc-pins-open",
-      "reason": "The pinned Yapps strip reserves a new layout row above the chat when it first appears. A transform would overlap the messages instead of pushing them down; it is a one-shot, short open on a small row, not a scroll or continuous animation."
-    },
-    {
-      "key": "src/styles/features/spaces-channel.css|keyframes|inline-size|@keyframes space-search-open",
-      "reason": "The channel header's search field grows once from the 40 px search button to its 260 px field, anchored at the header's end, revealing its input behind overflow clipping. A scaleX would squash the input text, caret and icon; it is a one-shot 200 ms open of a small absolutely placed field that moves no layout around it."
     }
   ]
 }

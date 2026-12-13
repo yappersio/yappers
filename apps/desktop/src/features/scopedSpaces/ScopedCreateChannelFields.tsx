@@ -1,5 +1,5 @@
 import { Blocks, Hash, Megaphone, MessagesSquare, Volume2 } from "lucide-react";
-import { useRef, type RefObject } from "react";
+import type { RefObject } from "react";
 
 import type { ScopedChannelGrantee } from "../../bridge/scopedChannelAccessBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
@@ -19,7 +19,7 @@ import {
   type CreateChannelState,
   type ScopedChannelKind,
 } from "./scopedCreateChannelFlow";
-import { useSmoothBlockSize, type AppPickerPhase } from "./scopedCreateChannelMotion";
+import type { AppPickerPhase } from "./scopedCreateChannelMotion";
 
 /**
  * The create-channel form's fields, presentational: the channel kind as
@@ -91,21 +91,12 @@ export function ScopedCreateChannelFields({
   const text = messages.scopedSpaces;
   const form = messages.createForms;
   const locked = state.createdChannelId !== null;
-  const root = useRef<HTMLDivElement>(null);
-  const content = useRef<HTMLDivElement>(null);
-  // Entering -> visible does not change the content; leaving -> gone removes it and collapses.
-  const appContent = appPhase === "gone" ? "off" : "on";
-  useSmoothBlockSize(
-    root,
-    content,
-    `${state.channelKind}:${appContent}:${canInstallApps}:${settingsOpen}:${state.nameError ?? ""}:${state.topicError ?? ""}:${appPick?.key ?? ""}`,
-  );
   return (
-    <div ref={root} data-scope="create-form" data-part="fields" data-channel-kind={state.channelKind}
+    <div data-scope="create-form" data-part="fields" data-channel-kind={state.channelKind}
       data-app-picker={appPhase} data-wide={wide ? "" : undefined}
       className="hub-has-scope hub-scope-create-form hub-has-part hub-part-fields"
     >
-      <div ref={content} data-scope="create-form" data-part="fields-inner"
+      <div data-scope="create-form" data-part="fields-inner"
         className="hub-has-scope hub-scope-create-form hub-has-part hub-part-fields-inner"
       >
       <div data-scope="create-channel" data-part="kinds"

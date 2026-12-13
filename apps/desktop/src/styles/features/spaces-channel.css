@@ -511,16 +511,8 @@
 }
 
 @keyframes space-search-open {
-  from {
-    opacity: 0;
-    inline-size: 40px;
-    transform: translateX(var(--hub-space-2));
-  }
-  to {
-    opacity: 1;
-    inline-size: 260px;
-    transform: none;
-  }
+  from { opacity: 0; transform: translateX(var(--hub-space-2)); }
+  to { opacity: 1; transform: none; }
 }
 
 /* ------------------------------------------------------------------ */

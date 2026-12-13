@@ -276,11 +276,8 @@
 .hub-scope-experience-picker .hub-part-day-night-body {
   height: 0;
   overflow: clip;
-  interpolate-size: allow-keywords;
   opacity: 0;
-  transition:
-    height var(--hub-motion-utility) var(--hub-ease-settle),
-    opacity var(--hub-motion-control) var(--hub-ease-standard);
+  transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
 }
 
 .hub-scope-experience-picker .hub-part-day-night-body[data-state="open"] {

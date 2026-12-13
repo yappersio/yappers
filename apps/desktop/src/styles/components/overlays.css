@@ -692,17 +692,7 @@
     transform var(--hub-motion-utility) var(--hub-ease-settle);
 }
 
-/* Create channel's App room change: the dialog's own width grows/shrinks once, halfway between
-   the look's control and utility durations, while the measured fields block follows in script.
-   The stable gutter keeps the body's scrollbar from appearing and disappearing mid-change. */
-.hub-scope-dialog.hub-part-content[data-create-channel] {
-  --hub-create-resize: calc((var(--hub-motion-control) + var(--hub-motion-utility)) / 2);
-  transition:
-    opacity var(--hub-motion-utility) var(--hub-ease-settle),
-    transform var(--hub-motion-utility) var(--hub-ease-settle),
-    width var(--hub-create-resize) var(--hub-ease-settle);
-}
-
+/* The picker fades inside the final dialog width. */
 .hub-scope-dialog.hub-part-content[data-create-channel] > .hub-part-body {
   scrollbar-gutter: stable;
 }
@@ -722,6 +712,12 @@
 .hub-scope-dialog.hub-part-content:is([data-status="initial"], [data-status="close"]) {
   opacity: 0;
   transform: translateY(var(--_travel)) scale(var(--_scale));
+}
+
+.hub-scope-dialog.hub-part-content[data-morph-entry]:not([data-status="close"]) {
+  opacity: 1;
+  transform: none;
+  transition: none;
 }
 
 .hub-scope-dialog.hub-part-content[data-status="close"] {
@@ -1014,6 +1010,7 @@
 }
 
 .hub-scope-sheet.hub-part-content[data-presentation="overlay"]:is([data-status="initial"], [data-status="close"]) {
+  opacity: 0;
   transform: translateX(var(--_from));
 }
 
@@ -1023,10 +1020,6 @@
 
 .hub-scope-sheet.hub-part-content[data-presentation="overlay"][data-origin="control"][data-side="start"] {
   --_from: calc(-1 * var(--hub-space-4));
-}
-
-.hub-scope-sheet.hub-part-content[data-presentation="overlay"]:is([data-status="initial"], [data-status="close"]) {
-  opacity: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

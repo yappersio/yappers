@@ -28,6 +28,10 @@ describe("the motion audit", () => {
     writeFileSync(report, renderReport(result), "utf8");
     expect(result.newKeys, `New animated properties:\n${result.newKeys.join("\n")}`).toEqual([]);
     expect(result.unusedKeys, `Stale allowlist:\n${result.unusedKeys.join("\n")}`).toEqual([]);
+    // #46: geometry, masks and blur must stay out of transitions even if
+    // someone adds a new exception to the general paint audit.
+    const layoutOrFilter = /\|(?:width|height|left|right|top|bottom|(?:min-|max-)?(?:inline|block)-size|(?:min-|max-)(?:width|height)|margin[^|]*|inset[^|]*|flex-basis|grid-template-[^|]+|filter|backdrop-filter|clip-path|all)\|/;
+    expect(result.occurrences.filter((row) => layoutOrFilter.test(row.key))).toEqual([]);
     for (const row of result.occurrences) {
       expect(row.reason?.trim().length ?? 0, `${row.key} needs a written reason`).toBeGreaterThan(20);
     }

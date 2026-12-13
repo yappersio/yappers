@@ -7,7 +7,6 @@ import {
   effectiveAppPickerPhase,
   initialAppPickerPhase,
   reducedMotionEnabled,
-  resizeDurationMs,
 } from "./scopedCreateChannelMotion";
 
 const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: "utf8"): string }>("node:fs");
@@ -45,22 +44,13 @@ it("switches instantly under reduced motion", () => {
   expect(effectiveAppPickerPhase("leaving", "text", true, false)).toBe("leaving");
 });
 
-it("takes the look's own mid-duration, inside 180-240 ms", () => {
-  expect(resizeDurationMs("140ms", "220ms")).toBe(180);
-  expect(resizeDurationMs("180ms", "260ms")).toBe(220);
-  expect(resizeDurationMs("0.18s", "0.26s")).toBe(220);
-  expect(resizeDurationMs("", "")).toBe(200);
-});
-
 it("lets the picker fade before the fields collapse, and keeps reduced motion instant", () => {
   expect(CREATE_FORMS).toMatch(
     /\.hub-scope-create-channel\.hub-part-app\[data-state="leaving"\][^}]*opacity:\s*0/s,
   );
   expect(CREATE_FORMS).toContain(":root[data-hub-motion=\"reduced\"] .hub-scope-create-channel.hub-part-app");
   expect(CREATE_FORMS).toContain("@media (prefers-reduced-motion: reduce)");
-  expect(OVERLAYS).toMatch(
-    /\.hub-scope-dialog\.hub-part-content\[data-create-channel\][^}]*transition:[^;]*width var\(--hub-create-resize\)/s,
-  );
+  expect(OVERLAYS).not.toMatch(/transition:[^;{}]*\bwidth\s/s);
   expect(OVERLAYS).toMatch(
     /:root\[data-hub-motion="reduced"\] \.hub-scope-dialog\.hub-part-content\[data-create-channel\][^}]*transition:\s*none/s,
   );

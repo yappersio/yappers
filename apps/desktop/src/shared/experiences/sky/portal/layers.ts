@@ -756,13 +756,10 @@ export function arrivalTintAnimation(tint: Element): Animation {
   });
 }
 
-/**
- * The peek's picture opening like an iris from under the card's nub (the
- * mockup's `.peek__win` clip-path, 12 % to 150 % over 520 ms).
- */
-export function peekIrisAnimation(picture: Element, nubX: number): Animation {
-  const at = `${Math.round(nubX * 10) / 10}px 0px`;
-  return picture.animate([{ clipPath: `circle(12% at ${at})` }, { clipPath: `circle(150% at ${at})` }], {
+/** The Space peek opens from the nub using the picture's own layer. */
+export function peekIrisAnimation(picture: HTMLElement, nubX: number): Animation {
+  picture.style.transformOrigin = `${nubX}px 0px`;
+  return picture.animate([{ opacity: 0, transform: "scale(0.9)" }, { opacity: 1, transform: "none" }], {
     duration: 520,
     easing: "cubic-bezier(0.22, 1, 0.36, 1)",
   });
