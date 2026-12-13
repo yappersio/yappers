@@ -114,9 +114,17 @@
     .hub-scope-shell.hub-part-nav:not([data-drawer]) > .hub-scope-shell.hub-part-nav-surface,
     .hub-scope-shell.hub-part-stage :is(.hub-scope-space-channel.hub-part-root,
       .hub-scope-shell.hub-part-stage-header),
+    .hub-scope-shell.hub-part-stage:not(.mobile-stage) :is(
+      .hub-scope-messages-conversation.hub-part-root,
+      .hub-scope-shell.hub-part-stage-content:has(> .hub-scope-people-stage.hub-part-body)),
     .hub-scope-shell.hub-part-context[data-state="docked"]
       > .hub-scope-sheet.hub-part-content[role="complementary"] {
       background: transparent;
+    }
+
+    /* The floating input has its own rim and fill above the scrolling history. */
+    [data-chat-surface] .hub-scope-composer.hub-part-bar {
+      background: var(--hub-composer-bg);
     }
 
     /* A compact drawer floats over the stage, beyond its resting world pane. */

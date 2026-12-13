@@ -12,8 +12,8 @@
 //      glass is baked (T2) and lives under the regions, which carry only their
 //      content; the back slot stands above the front one, unseen, so a travel
 //      or a place change fades the new world in as one layer;
-//   2. the glint, one small sprite turning about the pivot (ambient `decor`),
-//      so the light runs along the limb on the compositor.
+//   2. the glint moves above the front limb but below the glass, so its
+//      highlight cannot streak across the panels or the left rail.
 //
 // The world is painted imperatively: a slot that shows nothing yet is painted
 // in place; while a portal runs a new place goes to the back slot (the engine
@@ -86,7 +86,7 @@ function roundedPath(x: number, y: number, w: number, h: number, radius: number)
 }
 
 /** The panes' boxes in window CSS px (divided by the root zoom), read in an observer callback. */
-function measurePanes(root: HTMLElement, layout: Element): Record<GlassPane, PaneLayout> | null {
+function measurePanes(root: HTMLElement, layout: Element, shell: Element | null): Record<GlassPane, PaneLayout> | null {
   const box = root.getBoundingClientRect();
   if (box.width < 1 || box.height < 1 || root.offsetWidth < 1 || getComputedStyle(root).visibility !== "visible") return null;
   const zoom = root.offsetWidth / box.width;
@@ -108,10 +108,11 @@ function measurePanes(root: HTMLElement, layout: Element): Record<GlassPane, Pan
     // A dock moves only its sheet. The owning grid cell stays at rest.
     const bounds = pane === "context" ? surface?.parentElement : surface;
     const rect = bounds ? rectOf(bounds) : null;
-    /* A visibility-hidden surface (the closed nav drawer) keeps its box but paints nothing;
-       its baked glass must not stay behind at the edge of the window. */
+    // Both compact drawer states have their own opaque sheet. Canvas
+    // collapses the nav using a clip, which can leave a nonzero box.
     const shown =
       surface !== null &&
+      !(pane === "nav" && (surface.hasAttribute("data-drawer") || shell?.hasAttribute("data-nav-collapsed"))) &&
       rect !== null &&
       rect.w >= 1 &&
       rect.h >= 1 &&
@@ -119,6 +120,7 @@ function measurePanes(root: HTMLElement, layout: Element): Record<GlassPane, Pan
     panes[pane] = { box: shown ? { ...rect, radius: radiusOf(surface) } : null, clip: null };
   }
   const pills = [...layout.querySelectorAll(PANE_SURFACES.pills)]
+    .filter((pill) => getComputedStyle(pill).visibility === "visible")
     .map((pill) => ({ rect: rectOf(pill), radius: radiusOf(pill) }))
     .filter(({ rect }) => rect.w >= 1 && rect.h >= 1);
   if (pills.length === 0) {
@@ -372,7 +374,7 @@ export function watchHorizonPanes(element: HTMLElement, publish: (panes: Record<
   if (!layout) return () => {};
   let disposed = false;
   const measure = () => {
-    const panes = measurePanes(element, layout);
+    const panes = measurePanes(element, layout, shell);
     if (panes) publish(panes);
   };
   // A travel animates the content on these surfaces. Reading a posed box would place the
@@ -390,8 +392,28 @@ export function watchHorizonPanes(element: HTMLElement, publish: (panes: Record<
   // Size deliveries request a measure without re-observing their targets; re-observation
   // would trigger another initial delivery and turn this into a perpetual frame loop.
   const resized = new ResizeObserver(schedule.request);
+  const changed = new MutationObserver(soon);
+  const positions = new MutationObserver(schedule.request);
+  let rail: Element | null = null;
+  let titlebar: Element | null = null;
   const observed = new Set<Element>();
   const observeAll = () => {
+    // The vertical rail is positioned with a CSS variable. Its dimensions
+    // need not change when the orbit above the panels gets a new height.
+    const nextRail = layout.querySelector(PANE_SURFACES.ornament);
+    if (nextRail !== rail) {
+      positions.disconnect();
+      rail = nextRail;
+      if (rail) positions.observe(rail, { attributes: true, attributeFilter: ["style", "hidden"] });
+    }
+    const nextTitlebar = layout.querySelector('[data-scope="shell"][data-part="titlebar"]');
+    if (nextTitlebar !== titlebar) {
+      changed.disconnect();
+      titlebar = nextTitlebar;
+      if (titlebar) changed.observe(titlebar, {
+        subtree: true, childList: true, attributes: true, attributeFilter: ["data-quiet", "hidden"],
+      });
+    }
     const next = new Set<Element>([element]);
     for (const pane of GLASS_PANES) {
       for (const surface of layout.querySelectorAll(PANE_SURFACES[pane])) {
@@ -403,21 +425,11 @@ export function watchHorizonPanes(element: HTMLElement, publish: (panes: Record<
   };
   soon();
   const stopVisibility = followSurfaceVisibility(soon);
-  const titlebar = layout.querySelector('[data-scope="shell"][data-part="titlebar"]');
-  // The left drawer may finish without a size change.
-  const settledDrawer = (event: Event) => {
-    if (event.target instanceof Element && event.target.matches(PANE_SURFACES.nav)) schedule.request();
-  };
-  layout.addEventListener("transitionend", settledDrawer);
-  layout.addEventListener("transitioncancel", settledDrawer);
-  const changed = new MutationObserver(soon);
-  if (titlebar !== null) {
-    changed.observe(titlebar, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-quiet"] });
-  }
+  const structure = new MutationObserver(soon);
   // Observe structural replacements even if the new node has the same dimensions.
-  changed.observe(layout, { childList: true, attributes: true, attributeFilter: ["hidden", "class"] });
+  structure.observe(layout, { childList: true, attributes: true, attributeFilter: ["hidden", "class"] });
   if (shell) {
-    changed.observe(shell, { attributes: true, attributeFilter: [
+    structure.observe(shell, { attributes: true, attributeFilter: [
       "data-context", "data-drawer", "data-width", "data-route", "data-nav-collapsed", "hidden", "class",
     ] });
   }
@@ -434,8 +446,8 @@ export function watchHorizonPanes(element: HTMLElement, publish: (panes: Record<
   });
   return () => {
     disposed = true;
-    layout.removeEventListener("transitionend", settledDrawer);
-    layout.removeEventListener("transitioncancel", settledDrawer);
+    structure.disconnect();
+    positions.disconnect();
     element.removeEventListener("contextrestored", restored, true);
     lookSettled();
     stopVisibility();

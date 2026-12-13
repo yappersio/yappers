@@ -326,10 +326,15 @@
     overflow: hidden;
   }
 
+  /* Keep the shared dimming layer above both slots on either side of a swap. */
+  .hub-scope-world.hub-part-root::after {
+    z-index: var(--hub-layer-local-tooltip);
+  }
+
   /* The destination slot waits unseen above the one on screen; a travel or a place change fades
      it in as one layer. */
   .hub-scope-world.hub-part-slot[data-world-slot="back"] {
-    z-index: var(--hub-layer-local-raised);
+    z-index: var(--hub-layer-local-overlay);
     opacity: 0;
   }
 
@@ -406,7 +411,7 @@
   /* The glint: a sprite at the apex, turned about the pivot (at rest where its loop starts). */
   .hub-scope-horizon-world.hub-part-glint {
     position: absolute;
-    z-index: var(--hub-layer-local-overlay);
+    z-index: var(--hub-layer-local-base);
     left: calc(50% - 10px);
     top: 40px;
     width: 170px;
@@ -440,8 +445,10 @@
   /* Glass (.glass): under each surface a group holding its frost and the pane (the smoked     */
   /* tint, the panel's shadow, the specular rim and the sheen).                               */
 
+  /* The travelling glint stays on the globe, behind all foreground glass. */
   .hub-scope-horizon-world.hub-part-glass {
     position: absolute;
+    z-index: var(--hub-layer-local-raised);
   }
 
   .hub-scope-horizon-world.hub-part-glass[hidden],

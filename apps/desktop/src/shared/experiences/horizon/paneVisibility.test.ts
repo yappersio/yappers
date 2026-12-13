@@ -95,7 +95,7 @@ function fixture() {
       expect(groups.nav.style.width).toBe(`${width}px`);
     }
   };
-  return { doc, win, html, shell, world, nav, rail, sheet, cell, pill, resize, publish, stop, expectAll, focus: () => focus() };
+  return { doc, win, html, shell, world, nav, rail, sheet, cell, pill, slots, resize, publish, stop, expectAll, focus: () => focus() };
 }
 
 afterEach(() => {
@@ -174,6 +174,40 @@ describe("Horizon pane lifetime", () => {
     f.doc.dispatchEvent(new Event("resume"));
     await flush();
     expect(f.publish).not.toHaveBeenCalled();
+  });
+
+  it("updates a repositioned rail, skips hidden pills and measures the dock cell instead of its translating sheet", async () => {
+    const f = fixture();
+    await flush();
+    f.rail.left = 22;
+    f.pill.visible = false;
+    f.sheet.left = 1170;
+    f.rail.change("style");
+    await flush();
+    for (const { groups } of f.slots) {
+      expect(groups.ornament.style.left).toBe("22px");
+      expect(groups.pills.hidden).toBe(true);
+      expect(groups.context.style.left).toBe("888px");
+    }
+  });
+
+  it("gives the compact drawer its own surface and removes the baked nav when folded", async () => {
+    const f = fixture();
+    await flush();
+    for (const mode of ["open", "closed"]) {
+      f.nav.setAttribute("data-drawer", mode);
+      f.shell.setAttribute("data-drawer", mode);
+      await flush();
+      for (const { groups } of f.slots) expect(groups.nav.hidden).toBe(true);
+    }
+    f.nav.removeAttribute("data-drawer");
+    f.shell.removeAttribute("data-drawer");
+    f.shell.setAttribute("data-nav-collapsed", "");
+    await flush();
+    for (const { groups } of f.slots) expect(groups.nav.hidden).toBe(true);
+    f.shell.removeAttribute("data-nav-collapsed");
+    await flush();
+    f.expectAll(285);
   });
 
   it("waits for Space travel to settle if the window unlocks during a reveal", async () => {
