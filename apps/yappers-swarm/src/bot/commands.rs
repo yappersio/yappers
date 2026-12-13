@@ -1271,6 +1271,14 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .await
                 .map_err(|code| CmdError::new(&code, "webxdc_fetch_dm_bundle"))
         }
+        "webxdc_fetch_channel_bundle" => swarm_hooks::coverage::webxdc_fetch_channel_bundle(
+            &bot.state,
+            &a.str("spaceId")?,
+            &a.str("channelId")?,
+            &a.str("operationId")?,
+        )
+        .await
+        .map_err(|code| CmdError::new(&code, "webxdc_fetch_channel_bundle")),
         "webxdc_fetch_room_bundle" => swarm_hooks::coverage::webxdc_fetch_room_bundle(
             &bot.state,
             &a.str("spaceId")?,
@@ -1372,6 +1380,9 @@ async fn dispatch_module(bot: &Arc<Bot>, cmd: &str, args: &Value) -> CmdResult {
         return result;
     }
     if let Some(result) = super::hosted::dispatch(bot, cmd, args).await {
+        return result;
+    }
+    if let Some(result) = super::local_ai::dispatch(bot, cmd, args).await {
         return result;
     }
     if let Some(result) = super::covers::dispatch(bot, cmd, args).await {

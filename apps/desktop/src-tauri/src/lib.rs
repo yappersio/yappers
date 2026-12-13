@@ -97,6 +97,8 @@ mod group_commands;
 #[cfg(desktop)]
 pub mod headless_account;
 #[cfg(desktop)]
+pub mod local_mcp;
+#[cfg(desktop)]
 mod headless_runtime;
 mod heap_trim;
 #[cfg(windows)]
@@ -688,6 +690,9 @@ pub fn run() {
                 &root,
                 hub_core::time::unix_now_ms_saturating(),
             ));
+            // Local bots with MCP on serve their AI agents while the app runs.
+            #[cfg(desktop)]
+            local_bot_commands::start_ai_bots(app.handle().clone());
             #[cfg(target_os = "ios")]
             {
                 install_ios_native_bridge(app);
@@ -1344,6 +1349,26 @@ pub fn run() {
             local_bot_commands::local_bot_pair_code,
             #[cfg(desktop)]
             local_bot_commands::local_bot_delete,
+            #[cfg(desktop)]
+            local_bot_commands::local_bot_mcp_status,
+            #[cfg(desktop)]
+            local_bot_commands::local_bot_mcp_enable,
+            #[cfg(desktop)]
+            local_bot_commands::local_bot_mcp_rotate,
+            #[cfg(desktop)]
+            local_bot_commands::local_bot_mcp_disable,
+            #[cfg(desktop)]
+            local_bot_commands::local_bot_mcp_set,
+            #[cfg(desktop)]
+            local_bot_commands::local_bot_mcp_folder_pick,
+            #[cfg(desktop)]
+            local_bot_commands::local_bot_mcp_directory,
+            #[cfg(desktop)]
+            local_bot_commands::local_bot_mcp_decide,
+            #[cfg(desktop)]
+            local_bot_commands::local_bot_mcp_audit,
+            #[cfg(desktop)]
+            local_bot_commands::ai_stop_everywhere,
             media_access::media_access_request,
             #[cfg(desktop)]
             screen_share_overlay::screen_share_overlay_show,

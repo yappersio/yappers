@@ -947,3 +947,21 @@ fn a_message_delivery_id_is_bound_to_its_author_and_salt() {
         None
     );
 }
+
+/// The golden vector of field 38, the signed AI-sent mark (`AiSentMark`): the bot's account id
+/// 0x04..04 and its name "Claude" in a DM's extension region, re-encoded byte for byte.
+#[test]
+fn an_ai_sent_dm_matches_its_golden_vector() {
+    use hub_core::direct_message::{AiSentBotName, AiSentMark};
+    let mut marked = message(None, "on my way");
+    marked.ext.ai_sent = Some(AiSentMark {
+        bot: hub_core::ids::AccountId::from_bytes([4; 32]),
+        bot_name: AiSentBotName::new("Claude".to_owned()).unwrap(),
+    });
+    let encoded = encode_canonical_body(&marked).unwrap();
+    assert_eq!(encoded, vector("message.ai_sent"));
+    assert_eq!(
+        decode_canonical_body::<DirectMessage>(&encoded).unwrap(),
+        marked
+    );
+}

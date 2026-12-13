@@ -380,6 +380,51 @@ pub async fn webxdc_fetch_dm_bundle(state: &DesktopState, instance: &str) -> Res
     Ok(json!({"fetched": true}))
 }
 
+/// Fetches a channel Yapp's bundle attachment (the message `operation` posted) as the
+/// viewer's open would, so its receiver can verify the bytes.
+pub async fn webxdc_fetch_channel_bundle(
+    state: &DesktopState,
+    space: &str,
+    channel: &str,
+    operation: &str,
+) -> Result<Value, String> {
+    let code = |error: crate::state::DesktopStateError| {
+        crate::command_error::CommandError::from(error)
+            .code()
+            .to_owned()
+    };
+    let record = state
+        .webxdc_channel_instance(space, channel, operation)
+        .await
+        .map_err(code)?
+        .ok_or_else(|| "webxdc_instance_missing".to_owned())?;
+    let hub_store::WebxdcPlace::Channel {
+        create_operation_id,
+        bundle_origin,
+        ..
+    } = record.place
+    else {
+        return Err("webxdc_instance_missing".to_owned());
+    };
+    let metadata = ReceivedAttachmentExpectedMetadata {
+        file_name: record.bundle.file_name.clone(),
+        media_type: record.bundle.media_type.clone(),
+        plaintext_bytes: record.bundle.plaintext_bytes,
+    };
+    let response = state
+        .scoped_fetch_attachment(
+            space.to_owned(),
+            channel.to_owned(),
+            crate::state::encode_id(create_operation_id.as_bytes()),
+            crate::state::encode_id(bundle_origin.as_bytes()),
+            ReceivedAttachmentFetchPurpose::Manual,
+            metadata,
+        )
+        .await
+        .map_err(code)?;
+    serde_json::to_value(response).map_err(|error| error.to_string())
+}
+
 /// Fetches an app room's pinned bundle attachment as the viewer's open
 /// would, so its receiver can verify the bytes.
 pub async fn webxdc_fetch_room_bundle(

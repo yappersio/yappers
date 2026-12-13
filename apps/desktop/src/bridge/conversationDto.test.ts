@@ -112,3 +112,14 @@ describe("the embedded link preview", () => {
     }
   });
 });
+
+describe("the AI sent mark", () => {
+  it("reads it when the host sends it and refuses a malformed one", () => {
+    const mark = { bot: "b".repeat(64), botName: "helper" };
+    const [parsed] = parseConversationPage(page([message({ aiSentBy: mark })])).messages;
+    expect(parsed.aiSentBy).toEqual(mark);
+    expect(parseConversationPage(page([message()])).messages[0].aiSentBy).toBeUndefined();
+    expect(() => parseConversationPage(page([message({ aiSentBy: { bot: "x" } })]))).toThrow();
+    expect(() => parseConversationPage(page([message({ aiSentBy: "yes" })]))).toThrow();
+  });
+});

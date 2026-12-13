@@ -8,7 +8,10 @@
 //!   presented token is compared in constant time. A rotation keeps the old token valid for
 //!   [`ROTATE_GRACE_MS`] so a client can be updated without downtime; `disable` ends both at once.
 //! - **The defaults** are the owner's decisions of 2026-11-29: a 7-day history window, public
-//!   channels only, owner approval before any destructive tool.
+//!   channels only, owner approval before any destructive tool. The bot's DMs, files from this
+//!   machine and the owner's own DMs stay off until switched on one by one (2026-12-13); a
+//!   desktop local bot starts with Space access off too ([`Settings::local`]).
+use super::scope::{Perm, Private, Scope, Target};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -35,6 +38,94 @@ pub struct Settings {
     pub extra_channels: Vec<String>,
     /// Every destructive tool waits for the owner's or the operator's approval.
     pub approval_destructive: bool,
+    /// What each permission is granted for ([`super::scope`]): one resolver decides every call.
+    #[serde(default = "Grants::server")]
+    pub grants: Grants,
+    /// In a Space, a whitelisted person's message wakes the agent only when it @mentions the
+    /// bot (the owner's always do; a DM always does).
+    #[serde(default = "on")]
+    pub wake_mentions_only: bool,
+    /// The folders `send_file` may take a file from by path (absolute, as the owner picked
+    /// them); none: only bytes the agent sends.
+    #[serde(default)]
+    pub file_folders: Vec<String>,
+    /// The account (lowercase hex) that granted `owner_read` and `owner_reply`; empty: none.
+    /// With another account open in the app, both grant nothing.
+    #[serde(default)]
+    pub owner_account: String,
+    /// Each reply for the owner waits for their approval in the app ("ask me first").
+    #[serde(default = "on")]
+    pub owner_reply_ask_first: bool,
+    /// Each Yapp the agent creates waits for the owner's approval.
+    #[serde(default = "on")]
+    pub create_yapp_ask_first: bool,
+}
+
+fn on() -> bool {
+    true
+}
+
+/// One scope per permission.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grants {
+    #[serde(default)]
+    pub read: Scope,
+    #[serde(default)]
+    pub wake: Scope,
+    #[serde(default)]
+    pub send: Scope,
+    #[serde(default)]
+    pub send_file: Scope,
+    #[serde(default)]
+    pub yapps: Scope,
+    #[serde(default)]
+    pub create_yapp: Scope,
+    #[serde(default)]
+    pub owner_read: Scope,
+    #[serde(default)]
+    pub owner_reply: Scope,
+}
+
+impl Grants {
+    #[must_use]
+    pub fn get(&self, perm: Perm) -> &Scope {
+        match perm {
+            Perm::Read => &self.read,
+            Perm::Wake => &self.wake,
+            Perm::Send => &self.send,
+            Perm::SendFile => &self.send_file,
+            Perm::Yapps => &self.yapps,
+            Perm::CreateYapp => &self.create_yapp,
+            Perm::OwnerRead => &self.owner_read,
+            Perm::OwnerReply => &self.owner_reply,
+        }
+    }
+
+    pub fn get_mut(&mut self, perm: Perm) -> &mut Scope {
+        match perm {
+            Perm::Read => &mut self.read,
+            Perm::Wake => &mut self.wake,
+            Perm::Send => &mut self.send,
+            Perm::SendFile => &mut self.send_file,
+            Perm::Yapps => &mut self.yapps,
+            Perm::CreateYapp => &mut self.create_yapp,
+            Perm::OwnerRead => &mut self.owner_read,
+            Perm::OwnerReply => &mut self.owner_reply,
+        }
+    }
+
+    /// A server bot's: its consented Spaces to read and act in (the consent card is the
+    /// switch there), woken by its owners only; no DMs, files, Yapps or owner DMs.
+    #[must_use]
+    pub fn server() -> Self {
+        let spaces = || Scope::of(vec![Target::AllSpaces]);
+        Self {
+            read: spaces(),
+            send: spaces(),
+            wake: Scope::of(vec![Target::Owner]),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for Settings {
@@ -44,6 +135,36 @@ impl Default for Settings {
             all_channels: false,
             extra_channels: Vec::new(),
             approval_destructive: true,
+            grants: Grants::server(),
+            wake_mentions_only: true,
+            file_folders: Vec::new(),
+            owner_account: String::new(),
+            owner_reply_ask_first: true,
+            create_yapp_ask_first: true,
+        }
+    }
+}
+
+impl Settings {
+    /// A desktop local bot's first settings: every permission off except being woken by its
+    /// owner ("owner only").
+    #[must_use]
+    pub fn local() -> Self {
+        Self {
+            grants: Grants {
+                wake: Scope::of(vec![Target::Owner]),
+                ..Grants::default()
+            },
+            ..Self::default()
+        }
+    }
+
+    /// The private-channel grants the scopes' Space targets honour.
+    #[must_use]
+    pub fn private(&self) -> Private<'_> {
+        Private {
+            all_channels: self.all_channels,
+            extra_channels: &self.extra_channels,
         }
     }
 }

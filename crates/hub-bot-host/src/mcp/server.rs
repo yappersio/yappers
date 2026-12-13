@@ -233,6 +233,21 @@ async fn handle(
                 let mut manager = LocalSessionManager::default();
                 manager.session_config.keep_alive = Some(SESSION_IDLE);
                 let sessions = Arc::new(manager);
+                // Turning MCP off ends every open session of the bot at once (review finding 6):
+                // a client that held one starts over, with a key that works.
+                let mut turned_off = engine.turned_off();
+                let closing = Arc::downgrade(&sessions);
+                tokio::spawn(async move {
+                    while turned_off.changed().await.is_ok() {
+                        let Some(sessions) = closing.upgrade() else {
+                            return;
+                        };
+                        let open: Vec<_> = sessions.sessions.write().await.drain().collect();
+                        for (_, handle) in open {
+                            let _ = handle.close().await;
+                        }
+                    }
+                });
                 let held = BotService {
                     engine: key,
                     service: StreamableHttpService::new(
@@ -290,6 +305,91 @@ pub async fn serve_http(listener: tokio::net::TcpListener, lookup: Lookup) {
         .is_ok_and(|address| address.ip().is_loopback());
     if let Err(error) = axum::serve(listener, router(lookup, loopback)).await {
         tracing::error!(%error, "the MCP HTTP listener stopped");
+    }
+}
+
+/// The MCP HTTP listener of one host's bots (yappers-server's daemon, the desktop app's local
+/// bots): bound only while at least one bot has MCP on, so a host without AI bots opens no
+/// port (review 2026-11-30). The owner of the listener calls [`Self::reconcile`] after anything
+/// that may change whether it is wanted.
+#[derive(Default)]
+pub struct Listener {
+    task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    status: Mutex<ListenerStatus>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ListenerStatus {
+    /// No bot has MCP on (or the host turned HTTP off).
+    #[default]
+    Off,
+    Listening(std::net::SocketAddr),
+    /// Wanted, but not running: why.
+    Down(String),
+}
+
+impl Listener {
+    /// Binds `address` when `wanted` and none runs (port 0 picks a free one; the answer is
+    /// where it listens); stops it when not `wanted` or without an address. A failed bind
+    /// leaves the status `Down` with why.
+    pub async fn reconcile(
+        &self,
+        wanted: bool,
+        address: Option<std::net::SocketAddr>,
+        lookup: impl FnOnce() -> Lookup,
+    ) -> Result<Option<std::net::SocketAddr>, String> {
+        let mut held = self.task.lock().await;
+        let running = held.as_ref().is_some_and(|task| !task.is_finished());
+        match (wanted, address) {
+            (true, Some(address)) if !running => {
+                let listener = match tokio::net::TcpListener::bind(address).await {
+                    Ok(listener) => listener,
+                    Err(error) => {
+                        let error = format!("cannot bind {address}: {error}");
+                        self.set_status(ListenerStatus::Down(error.clone()));
+                        return Err(error);
+                    }
+                };
+                let bound = listener.local_addr().map_err(|e| e.to_string())?;
+                tracing::info!(address = %bound, "MCP over HTTP listening");
+                *held = Some(tokio::spawn(serve_http(listener, lookup())));
+                self.set_status(ListenerStatus::Listening(bound));
+                Ok(Some(bound))
+            }
+            (true, Some(_)) => Ok(match self.status() {
+                ListenerStatus::Listening(bound) => Some(bound),
+                _ => None,
+            }),
+            _ => {
+                if let Some(task) = held.take() {
+                    task.abort();
+                    // The listener is dropped with the task: the port is free once this returns.
+                    let _ = task.await;
+                    tracing::info!("MCP over HTTP stopped");
+                }
+                if !matches!(self.status(), ListenerStatus::Down(_)) || !wanted {
+                    self.set_status(ListenerStatus::Off);
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// Records why a wanted listener is not running (an address the host refused).
+    pub fn set_down(&self, error: String) {
+        self.set_status(ListenerStatus::Down(error));
+    }
+
+    fn set_status(&self, status: ListenerStatus) {
+        *self.status.lock().unwrap_or_else(PoisonError::into_inner) = status;
+    }
+
+    #[must_use]
+    pub fn status(&self) -> ListenerStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -380,6 +480,72 @@ mod tests {
             status(address, "/bots/helper/mcp", &[("Authorization", &auth)]).await,
             401
         );
+        server.abort();
+    }
+
+    /// One HTTP request: its status and its `mcp-session-id` header, if any.
+    async fn exchange(
+        address: std::net::SocketAddr,
+        body: &str,
+        headers: &[(&str, &str)],
+    ) -> (u16, Option<String>) {
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut request = format!(
+            "POST /bots/helper/mcp HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str("\r\n");
+        request.push_str(body);
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).await.unwrap() == 0 {
+                break;
+            }
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8_lossy(&head).to_string();
+        let status = head[9..12].parse().unwrap();
+        let session = head.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("mcp-session-id")
+                .then(|| value.trim().to_owned())
+        });
+        (status, session)
+    }
+
+    /// Review finding 6: turning MCP off ends the bot's open HTTP sessions; a session opened
+    /// before is gone even for a client that later holds a new key.
+    #[tokio::test]
+    async fn turning_mcp_off_closes_every_open_http_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_fake, engine, token) = setup(dir.path(), true).await;
+        let held = Arc::clone(&engine);
+        let lookup: Lookup =
+            Arc::new(move |name: &str| (name == "helper").then(|| Arc::clone(&held)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(serve_http(listener, lookup));
+        let auth = format!("Bearer {token}");
+        let (status, session) = exchange(address, INITIALIZE, &[("Authorization", &auth)]).await;
+        assert_eq!(status, 200);
+        let session = session.expect("a session id");
+        engine.disable().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let token = engine.enable().await.unwrap();
+        let auth = format!("Bearer {token}");
+        let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+        let (status, _) = exchange(
+            address,
+            list,
+            &[("Authorization", &auth), ("mcp-session-id", &session)],
+        )
+        .await;
+        assert_eq!(status, 404, "the old session is closed");
         server.abort();
     }
 

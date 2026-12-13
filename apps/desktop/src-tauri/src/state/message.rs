@@ -191,6 +191,35 @@ struct ConversationMessageSnapshot {
     /// The video posters its sender embedded, when they passed every reader check; sent only then.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     video_posters: Vec<super::VideoPosterSnapshot>,
+    /// The author's AI agent wrote this DM through one of their bots (the signed mark); sent
+    /// only then. The row shows "sent by <bot> for <author>".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ai_sent_by: Option<AiSentSnapshot>,
+}
+
+/// The signed "sent by <bot> for <author>" mark of a DM, as the timeline shows it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSentSnapshot {
+    /// The bot's account id, lowercase hex.
+    bot: String,
+    /// The bot's name as the author's app called it, without control characters.
+    bot_name: String,
+}
+
+impl AiSentSnapshot {
+    fn of(mark: &hub_core::direct_message::AiSentMark) -> Self {
+        let name: String = mark
+            .bot_name
+            .as_str()
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        Self {
+            bot: encode_id(mark.bot.as_bytes()),
+            bot_name: name.trim().to_owned(),
+        }
+    }
 }
 
 /// #142: one page of a conversation's shared pinned list, newest change
@@ -687,6 +716,35 @@ impl DesktopState {
             None => draft,
         };
         self.send_packet_for_request(peer_account, draft, request_id)
+            .await
+    }
+
+    /// Sends `text` to `peer_account_id` for this device's user, written by their AI agent
+    /// through a local bot: the DM carries the signed AI-sent `mark` (its even field 38) and no
+    /// link preview, so the recipient sees "sent by <bot> for <user>" (docs/bots-ai-agent.md,
+    /// "Reply for me"). Only for the user's own friends, like every DM.
+    pub async fn send_direct_message_ai(
+        &self,
+        peer_account_id: String,
+        text: String,
+        mark: hub_core::direct_message::AiSentMark,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let draft = {
+            let _operation = self.operations.write().await;
+            let StartupAccount::Ready(identity) = self.ready_account()? else {
+                unreachable!("ready_account returned a non-ready account")
+            };
+            self.app
+                .message_history()
+                .direct_message(identity.account_id(), peer_account, &text, None)
+                .and_then(|draft| draft.into_ai_sent(mark))
+                .map_err(|error| match error {
+                    MessageHistoryError::Limit(_) => DesktopStateError::PacketPayloadTooLarge,
+                    _ => DesktopStateError::MessageHistory,
+                })?
+        };
+        self.send_packet_for_request(peer_account, draft, None)
             .await
     }
 
@@ -1518,6 +1576,7 @@ impl ConversationMessageSnapshot {
                 forwarded: false,
                 link_preview: None,
                 video_posters: Vec::new(),
+                ai_sent_by: None,
             };
         }
         Self {
@@ -1566,6 +1625,7 @@ impl ConversationMessageSnapshot {
                 .iter()
                 .map(super::VideoPosterSnapshot::from)
                 .collect(),
+            ai_sent_by: message.ai_sent.as_ref().map(AiSentSnapshot::of),
         }
     }
 }
@@ -1663,6 +1723,7 @@ mod tests {
             forwarded: false,
             link_preview: None,
             video_posters: Vec::new(),
+            ai_sent: None,
         }
     }
 

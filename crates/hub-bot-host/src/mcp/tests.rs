@@ -104,6 +104,8 @@ pub struct Fake {
     pub calls: Mutex<Vec<AccountCall>>,
     /// Whether the snapshot holds a file of a channel the Space does not list.
     pub ghost_file: std::sync::atomic::AtomicBool,
+    /// The member lookup fails (the account cannot say who holds which role).
+    pub fail_members: std::sync::atomic::AtomicBool,
     changes: tokio::sync::broadcast::Sender<hub_app::StateInvalidation>,
     packets: tokio::sync::broadcast::Sender<hub_app::bot_owner::BotOwnerPacket>,
     yapps: tokio::sync::broadcast::Sender<hub_app::webxdc::WebxdcUpdateNotice>,
@@ -158,11 +160,17 @@ impl Fake {
             asked_at: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             ghost_file: std::sync::atomic::AtomicBool::new(true),
+            fail_members: std::sync::atomic::AtomicBool::new(false),
             changes: tokio::sync::broadcast::channel(4).0,
             packets: tokio::sync::broadcast::channel(4).0,
             yapps: tokio::sync::broadcast::channel(4).0,
             interactions: tokio::sync::broadcast::channel(4).0,
         })
+    }
+
+    /// The account publishes a state change (a DM arrived, ...).
+    pub fn invalidate(&self, change: hub_app::StateInvalidation) {
+        let _ = self.changes.send(change);
     }
 
     pub fn called(&self, matches: impl Fn(&AccountCall) -> bool) -> usize {
@@ -186,6 +194,12 @@ impl Fake {
                 {"channelId": public(), "name": "general", "isPrivate": false},
                 {"channelId": private(), "name": "staff", "isPrivate": true},
             ]}),
+            AccountCall::MembersById { accounts, .. }
+                if self.fail_members.load(std::sync::atomic::Ordering::Relaxed)
+                    && !accounts.contains(&bot_id()) =>
+            {
+                return Err(AccountError::new("store_unavailable"));
+            }
             AccountCall::MembersById { accounts, .. } => {
                 let rows: Vec<Value> = accounts
                     .iter()
@@ -279,6 +293,51 @@ impl Fake {
                 json!({"messages": [message_dto(id, &author, text, at)]})
             }
             AccountCall::Send { .. } => json!({"message_id": hexid("5e")}),
+            // The bot's friends: the member (accepted) and a pending request.
+            AccountCall::FriendList => json!({"friends": [
+                {"account": member(), "state": "accepted", "name": INJECTION},
+                {"account": hexid("99"), "state": "pending", "name": "stranger"},
+            ]}),
+            AccountCall::DirectMessages { .. } => json!({"messages": [
+                {"id": hexid("d7"), "outgoing": false, "text": INJECTION, "createdAtMs": now - 1_000,
+                    "attachments": [{"name": "a.png", "bytes": 3, "mediaType": "image/png"}],
+                    "aiSent": null},
+                {"id": hexid("d8"), "outgoing": false, "text": "old dm",
+                    "createdAtMs": now - 30 * 86_400_000, "attachments": [], "aiSent": null},
+            ]}),
+            AccountCall::SendDirectFiles { files, .. } => {
+                assert!(files.iter().all(|file| file.is_file()), "the file exists while it is sent");
+                json!({"delivery_id": hexid("dd")})
+            }
+            AccountCall::BotCard => json!({"name": "Claude"}),
+            AccountCall::Roles { .. } => json!({"roles": [{"roleId": hexid("7a"), "name": "Mods"}]}),
+            AccountCall::Search { query, .. } => json!({"results": [
+                message_dto(&recent_message(), &member(), &format!("about {query}"), now - 2_000),
+                message_dto(&own_message(), &space_owner(), &format!("owner on {query}"), now - 3_000),
+                message_dto(&old_message(), &member(), &format!("old {query}"), now - 30 * 86_400_000),
+            ]}),
+            AccountCall::YappLibrary => json!({
+                "official": [{"id": "official:checklist.xdc", "name": "Checklist", "description": INJECTION, "fileName": "checklist.xdc"}],
+                "yapps": [],
+            }),
+            AccountCall::YappBundle { id } if id == "official:checklist.xdc" => {
+                json!({"fileName": "checklist.xdc", "bytes": data_encoding::BASE64.encode(b"PK-fake")})
+            }
+            AccountCall::YappBundle { .. } => return Err(AccountError::new("not_found")),
+            // The app's import check, as far as a test can: a zip with a manifest and an index.
+            AccountCall::CheckYapp { bytes, .. } => {
+                let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone()))
+                    .map_err(|_| AccountError::new("webxdc_invalid_bundle"))?;
+                let names: Vec<String> = (0..zip.len())
+                    .filter_map(|i| zip.by_index(i).ok().and_then(|f| f.name().ok().map(|n| n.into_owned())))
+                    .collect();
+                if !names.iter().any(|n| n == "manifest.toml") || !names.iter().any(|n| n == "index.html") {
+                    return Err(AccountError::new("webxdc_invalid_bundle"));
+                }
+                json!({"id": hexid("ab"), "name": "made"})
+            }
+            AccountCall::SendYapp { .. } => json!({"instance": hexid("1a")}),
+            AccountCall::SendDirectYapp { .. } => json!({"instance": hexid("1b"), "delivery_id": hexid("1c")}),
             // Files of the consented Space, of a Space the AI may not see, and of a DM.
             AccountCall::StorageSnapshot => {
                 json!({"partial": false, "files": self.snapshot_files()})
@@ -417,7 +476,7 @@ pub async fn setup(dir: &Path, consented: bool) -> (Arc<Fake>, Arc<McpEngine>, S
     (fake, engine, token)
 }
 
-async fn call(
+pub async fn call(
     engine: &McpEngine,
     session: &Session,
     tool: &str,
@@ -426,7 +485,7 @@ async fn call(
     engine.call_tool(session, tool, args).await.unwrap()
 }
 
-async fn names(engine: &McpEngine) -> Vec<&'static str> {
+pub async fn names(engine: &McpEngine) -> Vec<&'static str> {
     engine
         .list_tools()
         .await
@@ -954,6 +1013,11 @@ async fn own_message_tools_refuse_other_authors_and_idempotency_keys_dedupe() {
 async fn events_reach_the_ai_only_from_consented_spaces_and_granted_channels() {
     let dir = tempfile::tempdir().unwrap();
     let (_fake, engine, _) = setup(dir.path(), true).await;
+    // Everyone in the Space may wake the agent here: this test is about consent and channels.
+    let mut settings = engine.access().settings();
+    settings.grants.wake = super::scope::Scope::of(vec![super::scope::Target::AllSpaces]);
+    settings.wake_mentions_only = false;
+    engine.access().set_settings(settings).unwrap();
     let session = Session::new("test");
     let first = call(&engine, &session, "wait_events", json!({"timeout_s": 0}))
         .await

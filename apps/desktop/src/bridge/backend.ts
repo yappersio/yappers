@@ -587,6 +587,8 @@ export interface ConversationMessageSnapshot {
   friendCopy?: boolean;
   /** The author forwarded this DM from another chat. */
   forwarded?: boolean;
+  /** The author's AI agent wrote this DM through their bot `botName`; the author signed the mark. */
+  aiSentBy?: { bot: string; botName: string };
   /** The preview the sender embedded for a link in the text; absent when none. */
   linkPreview?: import("./scopedMessageDto").LinkPreview;
   /** The sender-made posters of this DM's videos, as pairs of its attachment indexes. */

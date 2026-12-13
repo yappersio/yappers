@@ -283,6 +283,10 @@ enum AiCommand {
 }
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "parsed once per CLI run; `Set` carries every access switch"
+)]
 enum McpCommand {
     /// Turn the bot's MCP server on: prints its access token once and shows the AI badge by
     /// the bot's name. The AI still reads no Space until a Space owner or Admin allows it
@@ -315,6 +319,21 @@ enum McpCommand {
         /// `on` (default): destructive tools wait for an owner's or the operator's approval.
         #[arg(long, value_parser = ["on", "off"])]
         approval: Option<String>,
+        /// `on`: the AI may list, read and send the bot's DMs with its friends; `off` (default).
+        #[arg(long, value_parser = ["on", "off"])]
+        dms: Option<String>,
+        /// A folder `send_file` may take files from by path (repeatable).
+        #[arg(long = "file-folder")]
+        add_folders: Vec<PathBuf>,
+        /// Take a file folder back (repeatable).
+        #[arg(long = "remove-file-folder")]
+        remove_folders: Vec<PathBuf>,
+        /// Who may wake the agent's `wait_events`: `owner` (default) or `everyone`.
+        #[arg(long, value_parser = ["owner", "everyone"])]
+        wake: Option<String>,
+        /// `on` (default): in a Space, only messages that @mention the bot wake the agent.
+        #[arg(long, value_parser = ["on", "off"])]
+        wake_mentions: Option<String>,
     },
     /// The MCP session over stdio, for an agent that launches it (needs `yappers-server run`).
     Stdio { bot: String },
@@ -1502,8 +1521,41 @@ or launch `yappers-server bot mcp stdio {bot}` instead (no token needed).\n\n{MC
             add_channels,
             remove_channels,
             approval,
+            dms,
+            add_folders,
+            remove_folders,
+            wake,
+            wake_mentions_only,
         } => {
             let mut settings = engine.access().settings();
+            use hub_bot_host::mcp::scope::{Scope, Target};
+            if let Some(dms) = dms {
+                // The bot's DMs with every friend, to read and to send in (scope `AllDms`).
+                for scope in [&mut settings.grants.read, &mut settings.grants.send] {
+                    scope.include.retain(|target| *target != Target::AllDms);
+                    if dms {
+                        scope.include.push(Target::AllDms);
+                    }
+                }
+            }
+            if let Some(wake) = wake {
+                settings.grants.wake = Scope::of(if wake == "everyone" {
+                    vec![Target::AllSpaces, Target::AllDms]
+                } else {
+                    vec![Target::Owner]
+                });
+            }
+            if let Some(mentions) = wake_mentions_only {
+                settings.wake_mentions_only = mentions;
+            }
+            for folder in add_folders {
+                if !settings.file_folders.contains(&folder) {
+                    settings.file_folders.push(folder);
+                }
+            }
+            settings
+                .file_folders
+                .retain(|folder| !remove_folders.contains(folder));
             if let Some(days) = history_days {
                 settings.history_days = (days > 0).then_some(days);
             }
@@ -1570,30 +1622,24 @@ fn mcp_listen_text() -> String {
     }
 }
 
-/// The MCP HTTP listener: bound only while at least one bot has MCP on (review 2026-11-30), so
-/// a server without AI bots opens no port. A bind that fails is retried every
-/// [`MCP_HTTP_RETRY`] and after every bot start or reload, and `bot mcp enable|status` say why
-/// it is down.
+/// The MCP HTTP listener: hub-bot-host's [`hub_bot_host::mcp::server::Listener`], bound only
+/// while at least one bot has MCP on (review 2026-11-30), so a server without AI bots opens no
+/// port. A bind that fails is retried every [`MCP_HTTP_RETRY`] and after every bot start or
+/// reload, and `bot mcp enable|status` say why it is down.
 #[derive(Default)]
-struct McpHttp {
-    task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
-    status: Mutex<McpHttpStatus>,
-}
+struct McpHttp(hub_bot_host::mcp::server::Listener);
 
 /// How often a wanted but unbound listener is tried again.
 const MCP_HTTP_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-enum McpHttpStatus {
-    /// No bot has MCP on (or `YAPPERS_SERVER_MCP_LISTEN=off`).
-    #[default]
-    Off,
-    Listening(std::net::SocketAddr),
-    /// Wanted, but not running: why.
-    Down(String),
+use hub_bot_host::mcp::server::ListenerStatus as McpHttpStatus;
+
+/// What `bot mcp enable|status` print about the listener.
+trait StatusText {
+    fn text(&self) -> String;
 }
 
-impl McpHttpStatus {
+impl StatusText for McpHttpStatus {
     fn text(&self) -> String {
         match self {
             Self::Off => {
@@ -1616,50 +1662,11 @@ impl McpHttp {
         address: Option<std::net::SocketAddr>,
         lookup: impl FnOnce() -> hub_bot_host::mcp::server::Lookup,
     ) -> Result<(), String> {
-        let mut held = self.task.lock().await;
-        let running = held.as_ref().is_some_and(|task| !task.is_finished());
-        match (wanted, address) {
-            (true, Some(address)) if !running => {
-                let listener = match tokio::net::TcpListener::bind(address).await {
-                    Ok(listener) => listener,
-                    Err(error) => {
-                        let error = format!("cannot bind {address}: {error}");
-                        self.set_status(McpHttpStatus::Down(error.clone()));
-                        return Err(error);
-                    }
-                };
-                tracing::info!(%address, "MCP over HTTP listening");
-                *held = Some(tokio::spawn(hub_bot_host::mcp::server::serve_http(
-                    listener,
-                    lookup(),
-                )));
-                self.set_status(McpHttpStatus::Listening(address));
-            }
-            (true, Some(_)) => {}
-            _ => {
-                if let Some(task) = held.take() {
-                    task.abort();
-                    // The listener is dropped with the task: the port is free once this returns.
-                    let _ = task.await;
-                    tracing::info!("MCP over HTTP stopped");
-                }
-                if !matches!(self.status(), McpHttpStatus::Down(_)) || !wanted {
-                    self.set_status(McpHttpStatus::Off);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn set_status(&self, status: McpHttpStatus) {
-        *self.status.lock().unwrap_or_else(PoisonError::into_inner) = status;
+        self.0.reconcile(wanted, address, lookup).await.map(|_| ())
     }
 
     fn status(&self) -> McpHttpStatus {
-        self.status
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.0.status()
     }
 
     /// Follows the bots: bound while any of them has MCP on.
@@ -1673,7 +1680,7 @@ impl McpHttp {
             Err(error) => {
                 if wanted {
                     tracing::error!(%error, "MCP over HTTP stays off");
-                    self.set_status(McpHttpStatus::Down(error));
+                    self.0.set_down(error);
                 }
                 None
             }
@@ -2327,7 +2334,34 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
                     add_channels,
                     remove_channels,
                     approval,
+                    dms,
+                    add_folders,
+                    remove_folders,
+                    wake,
+                    wake_mentions,
                 } => {
+                    // A folder is kept as the server will find it: absolute, links followed.
+                    let add_folders = add_folders
+                        .into_iter()
+                        .map(|folder| {
+                            folder
+                                .canonicalize()
+                                .ok()
+                                .filter(|folder| folder.is_dir())
+                                .map(|folder| folder.to_string_lossy().into_owned())
+                                .ok_or_else(|| format!("{} is not a folder", folder.display()))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let remove_folders = remove_folders
+                        .into_iter()
+                        .map(|folder| {
+                            folder
+                                .canonicalize()
+                                .unwrap_or(folder)
+                                .to_string_lossy()
+                                .into_owned()
+                        })
+                        .collect();
                     let history_days = history_days
                         .map(|text| match text.as_str() {
                             "unbounded" => Ok(0),
@@ -2348,6 +2382,11 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
                             add_channels,
                             remove_channels,
                             approval: approval.map(|state| state == "on"),
+                            dms: dms.map(|state| state == "on"),
+                            add_folders,
+                            remove_folders,
+                            wake,
+                            wake_mentions_only: wake_mentions.map(|state| state == "on"),
                         },
                     )
                 }
@@ -2937,6 +2976,11 @@ mod tests {
                     add_channels: vec!["c1".into(), "c2".into()],
                     remove_channels: vec![],
                     approval: None,
+                    dms: None,
+                    add_folders: vec![],
+                    remove_folders: vec![],
+                    wake: None,
+                    wake_mentions: None,
                 }
             }
         );

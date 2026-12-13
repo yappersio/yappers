@@ -16,6 +16,7 @@ mod app_room;
 mod ban_invites;
 mod bot_crons;
 mod bots_ai;
+mod bots_mcp_local;
 mod bots_e2e;
 mod calls;
 mod catch_up;
@@ -287,7 +288,7 @@ async fn poll(
                     | 64
                     | 69
                     | 70..=75
-                    | 78..=93,
+                    | 78..=94,
                 ]
             ) {
                 180
@@ -761,6 +762,9 @@ coverage_ranks! {
         .await
         .map_err(|_| "coverage rank 92 (yapp-crowd) timed out".to_owned())?,
     93 => cross_restore::run(exec).await,
+    94 => tokio::time::timeout(bots_mcp_local::TIMEOUT, bots_mcp_local::run(exec))
+        .await
+        .map_err(|_| "coverage rank 94 (bots-mcp-local) timed out".to_owned())?,
 }
 
 #[cfg(test)]

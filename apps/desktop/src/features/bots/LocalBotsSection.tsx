@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { commandErrorCode } from "../../bridge/commandErrors";
+import { aiStopEverywhere } from "../../bridge/localBotMcpBridge";
 import {
   localBotControl, localBotCreate, localBotDelete, localBotInstall, localBotList, localBotLogs,
   localBotOwnerApprove, localBotPairCode, localBotPendingOwners, localBotScriptPick,
@@ -16,6 +17,7 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
+import { LocalBotAiPanel } from "./LocalBotAiPanel";
 import { SettingsGroup, SettingsLoading, SettingsRow } from "../settings/SettingsPage";
 
 interface LocalProps {
@@ -34,7 +36,7 @@ export function localBotState(status: LocalBot["status"]) {
   return status.shouldRun ? "failed" : "stopped";
 }
 
-type Panel = { kind: "setup" } | { kind: "logs"; lines: string[] }
+type Panel = { kind: "setup" } | { kind: "ai" } | { kind: "logs"; lines: string[] }
   | { kind: "owners"; pending: PendingOwner[]; code: string | null };
 
 function DeviceBots({ hasRooms, onJoin }: LocalProps) {
@@ -135,6 +137,24 @@ function DeviceBots({ hasRooms, onJoin }: LocalProps) {
     setPanel({ kind: "owners", pending: await localBotPendingOwners(bot), code: null });
   }
 
+  async function stopEverywhere() {
+    const result = await confirm({
+      title: messages.bots.ai.stopAllTitle,
+      description: messages.bots.ai.stopAllBody,
+      confirmLabel: messages.bots.ai.stopAll,
+      tone: "danger",
+      action: async () => {
+        try {
+          await aiStopEverywhere();
+          return { ok: true };
+        } catch (failure) {
+          return { ok: false, message: commandErrorMessage(locale, commandErrorCode(failure)) };
+        }
+      },
+    });
+    if (result.status === "confirmed") toast.show({ tone: "positive", title: messages.bots.ai.stopAllDone });
+  }
+
   const feedback = error && <HubCallout tone="danger">{error}</HubCallout>;
   return (
     <SettingsGroup title={text.title} description={text.description}>
@@ -184,6 +204,10 @@ function DeviceBots({ hasRooms, onJoin }: LocalProps) {
         <div className="my-bots-actions">
           <HubButton type="button" variant="ghost" size="sm" disabled={busy}
             onClick={() => void run(refresh)}>{text.refresh}</HubButton>
+          {!!bots?.length && (
+            <HubButton type="button" variant="danger" size="sm" disabled={busy}
+              onClick={() => void run(stopEverywhere)}>{messages.bots.ai.stopAll}</HubButton>
+          )}
         </div>
       )}
       {current && (
@@ -197,9 +221,11 @@ function DeviceBots({ hasRooms, onJoin }: LocalProps) {
             <>
               <HubButton type="button" variant="ghost" disabled={busy}
                 onClick={() => manage(current.name)}>{messages.common.back}</HubButton>
-              <HubButton type="button" variant="secondary" disabled={busy}
-                onClick={() => void run(() => panel.kind === "logs"
-                  ? showLogs(current.name) : showOwners(current.name))}>{text.refresh}</HubButton>
+              {panel.kind !== "ai" && (
+                <HubButton type="button" variant="secondary" disabled={busy}
+                  onClick={() => void run(() => panel.kind === "logs"
+                    ? showLogs(current.name) : showOwners(current.name))}>{text.refresh}</HubButton>
+              )}
             </>
           )}>
           <div className="my-bots-room">
@@ -226,12 +252,15 @@ function DeviceBots({ hasRooms, onJoin }: LocalProps) {
                 </div>
                 <div className="my-bots-pair">
                   <HubButton type="button" variant="ghost" disabled={busy}
+                    onClick={() => setPanel({ kind: "ai" })}>{text.ai}</HubButton>
+                  <HubButton type="button" variant="ghost" disabled={busy}
                     onClick={() => void run(() => showLogs(current.name))}>{text.logs}</HubButton>
                   <HubButton type="button" variant="ghost" disabled={busy}
                     onClick={() => void run(() => showOwners(current.name))}>{text.owners}</HubButton>
                 </div>
               </>
             )}
+            {panel.kind === "ai" && <LocalBotAiPanel name={current.name} />}
             {panel.kind === "logs" && (panel.lines.length === 0
               ? <p data-type="body">{text.empty}</p>
               : <pre className="my-bots-output" data-user-text="" tabIndex={0}>{panel.lines.join("\n")}</pre>)}

@@ -45,6 +45,12 @@ clap.workspace = true
 mimalloc = { workspace = true, optional = true }
 hub-desktop = { path = "../desktop/src-tauri", features = ["swarm-hooks"], default-features = false }
 hub-bot-host = { workspace = true, features = ["host", "mcp"] }
+# The bots-mcp-local probe's MCP client: the official Rust SDK's client side over streamable HTTP
+# (the same pinned `rmcp` the bot MCP server uses; only its client features).
+rmcp = { version = "=3.12.0", default-features = false, features = [
+    "client",
+    "transport-streamable-http-client-reqwest",
+] }
 hub-mailbox = { path = "../hub-mailbox", features = ["swarm-hooks"] }
 hub-core.workspace = true
 hub-app.workspace = true

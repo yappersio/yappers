@@ -10,6 +10,7 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
+import { AiSentMarker } from "./AiSentMarker";
 import { FriendCopyMarker } from "./FriendCopyMarker";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
@@ -1520,10 +1521,13 @@ const DirectMessageRow = memo(function DirectMessageRow({
         }
         editing={editing}
         actionsOpen={menu !== null || pickerOpen || phonePicker !== null}
-        marker={message.pinned || message.forwarded === true ? (
+        marker={message.pinned || message.forwarded === true || message.aiSentBy ? (
           <>
             {message.pinned && <PinnedMarker label={text.pinnedMarker} />}
             {message.forwarded === true && <ForwardedMarker label={messages.forward.forwarded} />}
+            {message.aiSentBy && (
+              <AiSentMarker botName={message.aiSentBy.botName} person={own ? null : peerName} />
+            )}
           </>
         ) : undefined}
         reply={reply}

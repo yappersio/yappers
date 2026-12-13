@@ -1741,6 +1741,38 @@ impl BotHost {
         self.account.call(call).await.map_err(refused)
     }
 
+    /// Sends `files` (paths the caller already checked) as the bot into a channel, with an
+    /// optional caption: the MCP `send_file`, which needs no running script. A room not yet
+    /// verified for the bot is refused, as for a script's send.
+    pub(crate) async fn send_files(
+        &self,
+        space: &str,
+        channel: &str,
+        thread: Option<String>,
+        text: String,
+        files: Vec<PathBuf>,
+    ) -> Result<Value, Refusal> {
+        if self.is_room_pending(space) {
+            return Err(Refusal::new(
+                ErrorCode::Forbidden,
+                "this room is not verified for the bot yet",
+            ));
+        }
+        let sent = self
+            .call(AccountCall::Send {
+                space: space.to_owned(),
+                channel: channel.to_owned(),
+                thread,
+                text,
+                reply_to: None,
+                files,
+                sticker: None,
+                rich: ScopedBotRich::default(),
+            })
+            .await?;
+        Ok(json!({"message_id": sent["message_id"]}))
+    }
+
     /// The app's own id of the message created by `id`.
     async fn message_id(&self, space: &str, channel: &str, id: &str) -> Result<String, Refusal> {
         let around = self
@@ -1748,6 +1780,7 @@ impl BotHost {
                 space: space.to_owned(),
                 channel: channel.to_owned(),
                 id: id.to_owned(),
+                radius: 1,
             })
             .await?;
         around["messages"]
@@ -2172,6 +2205,7 @@ impl BotHost {
                         space: space.to_owned(),
                         channel: channel.to_owned(),
                         id: id.to_owned(),
+                        radius: 1,
                     })
                     .await?;
                 let dto = around["messages"]
@@ -2528,6 +2562,7 @@ impl BotHost {
                 space: space.to_owned(),
                 channel: channel.to_owned(),
                 id: card.to_owned(),
+                radius: 1,
             })
             .await
         else {

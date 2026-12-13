@@ -12,7 +12,7 @@
 //! - **Errors** are the desktop's stable command codes.
 use crate::headless_runtime;
 use crate::state::{
-    DesktopState, DesktopStateError, ScopedAttachmentSelectionRef, StickerSendInput,
+    DesktopState, DesktopStateError, DmAttachmentSelectionRef, ScopedAttachmentSelectionRef, StickerSendInput,
 };
 use hub_app::{ScopedBotRich, StateInvalidation};
 use hub_bot_host::account::{
@@ -615,10 +615,16 @@ impl HeadlessAccount {
         space_id: String,
         channel_id: String,
         create_operation_id: String,
+        radius: usize,
     ) -> Result<Value, AccountError> {
         value(
             self.state
-                .scoped_channel_messages_around(space_id, channel_id, create_operation_id, 1)
+                .scoped_channel_messages_around(
+                    space_id,
+                    channel_id,
+                    create_operation_id,
+                    radius.clamp(1, 50),
+                )
                 .await?,
         )
     }
@@ -793,6 +799,13 @@ impl HeadlessAccount {
                             .map_err(|error| AccountError::new(error.code()))?;
                     (format!("{id}.xdc"), id, bytes)
                 }
+            }
+            YappSource::Bundle { file_name, bytes } => {
+                let stem = file_name
+                    .strip_suffix(".xdc")
+                    .unwrap_or(&file_name)
+                    .to_owned();
+                (file_name, stem, bytes)
             }
             YappSource::Package { path } => {
                 let file_name = path
@@ -1280,6 +1293,168 @@ impl HeadlessAccount {
             .await?;
         Ok(())
     }
+
+    /// A DM with files by path (the caller checked them) and an optional caption.
+    pub async fn send_direct_files(
+        &self,
+        account_id: String,
+        text: String,
+        files: Vec<PathBuf>,
+    ) -> Result<Value, AccountError> {
+        let selection = value(
+            self.state
+                .register_dm_attachment_selection(account_id.clone(), files)?,
+        )?;
+        let token = selection["selectionToken"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let selection: DmAttachmentSelectionRef = serde_json::from_value(json!({
+            "selectionToken": selection["selectionToken"],
+            "generation": selection["generation"],
+        }))
+        .map_err(|_| AccountError::new("internal"))?;
+        let text = (!text.is_empty()).then_some(text);
+        match self
+            .state
+            .dm_send_attachments_labelled(
+                account_id.clone(),
+                text,
+                None,
+                selection,
+                false,
+                Vec::new(),
+            )
+            .await
+        {
+            Ok(sent) => Ok(json!({"delivery_id": value(sent)?["deliveryId"]})),
+            Err(error) => {
+                let _ = self
+                    .state
+                    .discard_dm_attachment_selection(account_id, token);
+                Err(error.into())
+            }
+        }
+    }
+
+    /// The newest `limit` messages of the DM with `account_id` ([`dm_rows`]).
+    pub async fn direct_messages(
+        &self,
+        account_id: String,
+        limit: usize,
+    ) -> Result<Value, AccountError> {
+        let page = value(self.state.conversation_page(account_id, None).await?)?;
+        Ok(json!({"messages": dm_rows(&page, limit)}))
+    }
+}
+
+/// A checked Yapp's manifest name, icon hash and bundle hash.
+type CheckedYapp = (String, Option<[u8; 32]>, [u8; 32]);
+
+/// A Yapp checked as the app checks an imported one (`webxdc::checked_yapp`); a build without
+/// the Yapp runtime cannot check one.
+fn check_yapp(file_name: &str, bytes: &[u8]) -> Result<CheckedYapp, AccountError> {
+    #[cfg(feature = "gui")]
+    {
+        crate::webxdc::checked_yapp(file_name, bytes)
+            .map_err(|error| AccountError::new(error.code()))
+    }
+    #[cfg(not(feature = "gui"))]
+    {
+        let _ = (file_name, bytes);
+        Err(AccountError::new("webxdc_unavailable"))
+    }
+}
+
+impl HeadlessAccount {
+    /// The Yapps this account may post: the official ones and the ones it kept.
+    fn yapp_library(&self) -> Value {
+        #[cfg(feature = "gui")]
+        {
+            let (official, kept) = crate::my_yapps::library(&self.state);
+            let prefixed = |rows: Vec<Value>, prefix: &str| -> Vec<Value> {
+                rows.into_iter()
+                    .map(|mut row| {
+                        row["id"] = json!(format!("{prefix}:{}", row["id"].as_str().unwrap_or_default()));
+                        row
+                    })
+                    .collect()
+            };
+            json!({"official": prefixed(official, "official"), "yapps": prefixed(kept, "bot")})
+        }
+        #[cfg(not(feature = "gui"))]
+        {
+            json!({"official": [], "yapps": []})
+        }
+    }
+
+    /// One Yapp of [`Self::yapp_library`] by its prefixed id.
+    fn yapp_bundle(&self, id: &str) -> Result<Value, AccountError> {
+        let hash = id
+            .strip_prefix("official:")
+            .or_else(|| id.strip_prefix("bot:"))
+            .ok_or_else(|| AccountError::new("not_found"))?;
+        #[cfg(feature = "gui")]
+        {
+            let (file_name, bytes) = crate::my_yapps::named_bundle(&self.state, hash)
+                .ok_or_else(|| AccountError::new("not_found"))?;
+            Ok(json!({"fileName": file_name, "bytes": data_encoding::BASE64.encode(&bytes)}))
+        }
+        #[cfg(not(feature = "gui"))]
+        {
+            let _ = hash;
+            Err(AccountError::new("webxdc_unavailable"))
+        }
+    }
+
+    /// A checked Yapp as a fresh DM instance to `account`.
+    async fn send_direct_yapp(
+        &self,
+        account: String,
+        file_name: String,
+        bytes: Vec<u8>,
+    ) -> Result<Value, AccountError> {
+        let (name, icon, hash) = check_yapp(&file_name, &bytes)?;
+        let (instance, delivery) = self
+            .state
+            .dm_send_app(account, file_name, bytes, name, icon, hash)
+            .await?;
+        Ok(json!({"instance": instance, "delivery_id": value(delivery)?["deliveryId"]}))
+    }
+}
+
+/// A conversation page as MCP's DM tools read it ([`AccountCall::DirectMessages`]): newest
+/// first, at most `limit`, unreadable rows left out.
+#[must_use]
+pub fn dm_rows(page: &Value, limit: usize) -> Vec<Value> {
+    let mut rows: Vec<Value> = page["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|message| message["unreadable"] != true)
+        .map(|message| {
+            let attachments: Vec<Value> = message["attachments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|file| {
+                    json!({"name": file["fileName"], "bytes": file["plaintextBytes"],
+                        "mediaType": file["mediaType"]})
+                })
+                .collect();
+            json!({
+                "id": message["deliveryId"],
+                "outgoing": message["direction"] == "outgoing",
+                "text": message["text"],
+                "createdAtMs": message["createdAtMs"],
+                "attachments": attachments,
+                "aiSent": message["aiSentBy"],
+            })
+        })
+        .collect();
+    rows.sort_by_key(|row| std::cmp::Reverse(row["createdAtMs"].as_u64().unwrap_or(0)));
+    rows.truncate(limit);
+    rows
 }
 
 impl BotAccount for HeadlessAccount {
@@ -1347,9 +1522,12 @@ impl BotAccount for HeadlessAccount {
                     thread,
                     limit,
                 } => self.messages(space, channel, thread, limit).await,
-                AccountCall::MessageAround { space, channel, id } => {
-                    self.message_around(space, channel, id).await
-                }
+                AccountCall::MessageAround {
+                    space,
+                    channel,
+                    id,
+                    radius,
+                } => self.message_around(space, channel, id, radius).await,
                 AccountCall::Reactors {
                     space,
                     channel,
@@ -1480,6 +1658,42 @@ impl BotAccount for HeadlessAccount {
                 AccountCall::SendDirect { account, text } => {
                     self.send_direct(account, text).await.map(|()| done)
                 }
+                AccountCall::SendDirectFiles {
+                    account,
+                    text,
+                    files,
+                } => self.send_direct_files(account, text, files).await,
+                AccountCall::DirectMessages { account, limit } => {
+                    self.direct_messages(account, limit).await
+                }
+                AccountCall::Search {
+                    space,
+                    channel,
+                    query,
+                    limit,
+                } => {
+                    let found = value(
+                        self.state
+                            .scoped_search_messages(space, channel, query, None, limit)
+                            .await?,
+                    )?;
+                    Ok(json!({ "results": found["results"] }))
+                }
+                AccountCall::Roles { space } => {
+                    value(self.state.scoped_space_roles(space).await?)
+                }
+                AccountCall::YappLibrary => Ok(self.yapp_library()),
+                AccountCall::YappBundle { id } => self.yapp_bundle(&id),
+                AccountCall::CheckYapp { file_name, bytes } => {
+                    check_yapp(&file_name, &bytes).map(|(name, _, hash)| {
+                        json!({"id": data_encoding::HEXLOWER.encode(&hash), "name": name})
+                    })
+                }
+                AccountCall::SendDirectYapp {
+                    account,
+                    file_name,
+                    bytes,
+                } => self.send_direct_yapp(account, file_name, bytes).await,
                 AccountCall::ResolveJoin { input } => self
                     .resolve_join(&input)
                     .await
