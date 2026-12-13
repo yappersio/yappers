@@ -106,7 +106,7 @@ pub(crate) use forward::{SharerSink, ViewerMessage, ViewerSink};
 pub(crate) use frame::FRAME_BATCH_MAX_BYTES;
 use frame::{Admission, FrameBatch, FrameHeader, PushGate};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub use native::{NativeChangeInput, NativeShareInput, NativeUpdateInput};
+pub use native::{NativeChangeInput, NativePreviewDto, NativeShareInput, NativeUpdateInput};
 #[cfg(target_os = "windows")]
 pub use native::{NativeSourcesInput, windows::NativeSourceDto};
 use sound::{SoundCapture, SoundSupport};

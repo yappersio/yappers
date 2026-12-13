@@ -1802,6 +1802,41 @@ export async function listNativeSources(surface: "monitor" | "window"): Promise<
   return array(list, "Native share sources").map(parseNativeSource);
 }
 
+/** Only the local publisher may request this bounded sample, by generation. */
+export type NativePreview = Pick<NativeSource, "surface" | "title" | "number" | "width" | "height"> & {
+  nv12: Uint8Array | null;
+};
+
+export const PREVIEW_WIDTH = 256;
+export const PREVIEW_HEIGHT = 144;
+const PREVIEW_BYTES = PREVIEW_WIDTH * PREVIEW_HEIGHT * 3 / 2;
+
+export async function getNativeSharePreview(generation: string): Promise<NativePreview> {
+  const context = "Native share preview";
+  assertGeneration(generation, context);
+  const source = record(await invoke<unknown>("screen_share_native_preview", { generation }), context);
+  exactKeys(source, ["surface", "title", "number", "width", "height", "nv12"], context);
+  assertClosedValue(source.surface, SURFACES, context);
+  assertRange(source.width, 1, 65_535, context);
+  assertRange(source.height, 1, 65_535, context);
+  if (source.number !== null) assertRange(source.number, 1, 64, context);
+  if (typeof source.title !== "string" || source.title.length > MAX_SOURCE_TITLE) {
+    throw new BridgeValidationError("Invalid native preview title");
+  }
+  let nv12: Uint8Array | null = null;
+  if (source.nv12 !== null) {
+    if (typeof source.nv12 !== "string" || source.nv12.length !== PREVIEW_BYTES * 4 / 3) {
+      throw new BridgeValidationError("Invalid native preview size");
+    }
+    const raw = atob(source.nv12);
+    if (raw.length !== PREVIEW_BYTES) throw new BridgeValidationError("Incomplete native preview");
+    nv12 = new Uint8Array(PREVIEW_BYTES);
+    for (let i = 0; i < raw.length; i++) nv12[i] = raw.charCodeAt(i);
+  }
+  return { surface: source.surface, title: source.title, number: source.number,
+    width: source.width, height: source.height, nv12 };
+}
+
 export interface NativeShareHandle {
   /** The share's number, as decimal text. */
   readonly generation: string;

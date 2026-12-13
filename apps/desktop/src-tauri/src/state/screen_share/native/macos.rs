@@ -215,6 +215,8 @@ fn picked_source(filter: &SCContentFilter) -> PickedSource {
     };
     let window = style == SCShareableContentStyle::Window;
     PickedSource {
+        title: String::new(),
+        number: None,
         surface: if window {
             SurfaceDto::Window
         } else {

@@ -141,6 +141,8 @@ pub(crate) struct Counts {
 #[derive(Default)]
 pub(crate) struct Control {
     stopped: AtomicBool,
+    preview_wanted: AtomicBool,
+    preview: Mutex<Option<(Instant, Vec<u8>)>>,
     #[cfg(test)]
     steps: AtomicU64,
     keyframe: AtomicBool,
@@ -153,6 +155,15 @@ pub(crate) struct Control {
 }
 
 impl Control {
+    fn take_preview(&self, now: Instant) -> Option<Vec<u8>> {
+        self.preview_wanted.store(true, Ordering::Release);
+        self.preview
+            .lock_unpoisoned()
+            .take()
+            .filter(|(at, _)| now.saturating_duration_since(*at) <= Duration::from_secs(2))
+            .map(|(_, bytes)| bytes)
+    }
+
     /// Includes idle ticks, when a static monitor needs no new coded frame.
     #[cfg(test)]
     pub(super) fn steps(&self) -> u64 {
@@ -193,6 +204,10 @@ impl WinCapture {
 }
 
 impl RunningCapture for WinCapture {
+    fn take_preview(&self) -> Option<Vec<u8>> {
+        self.control.take_preview(Instant::now())
+    }
+
     fn prepare_resize(&self, source: &PickedSource, config: CaptureConfig) -> Option<ResizeFuture> {
         let next = super::target_of(source)?;
         let same = match (self.target, next) {
@@ -300,12 +315,90 @@ fn adapter_of(target: Target) -> u32 {
     }
 }
 
+// One staging slot for the local tile. Never read a full game texture
+// back to the CPU or wait for a busy GPU. Failure affects only the tile.
+#[derive(Default)]
+struct Preview {
+    converter: Option<Converter>,
+    last: Option<Instant>,
+    pending: bool,
+    disabled: bool,
+}
+
+impl Preview {
+    fn submit(
+        &mut self,
+        gpu: &Gpu,
+        control: &Control,
+        texture: &ID3D11Texture2D,
+        rect: Rect,
+        rotation: Rotation,
+    ) {
+        if self.disabled
+            || self.pending
+            || !control.preview_wanted.load(Ordering::Acquire)
+            || self
+                .last
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        control.preview_wanted.store(false, Ordering::Release);
+        self.last = Some(Instant::now());
+        let result = (|| -> windows::core::Result<bool> {
+            if self.converter.is_none() {
+                self.converter = Some(Converter::new(gpu, 256, 144)?);
+            }
+            let Some(converter) = self.converter.as_mut() else {
+                return Ok(false);
+            };
+            if !converter.convert(gpu, texture, rect, rotation)? {
+                return Ok(false);
+            }
+            converter.submit(gpu, 0);
+            Ok(true)
+        })();
+        match result {
+            Ok(submitted) => self.pending = submitted,
+            Err(error) => self.disable(&error),
+        }
+    }
+
+    fn read(&mut self, gpu: &Gpu, control: &Control) {
+        if !self.pending {
+            return;
+        }
+        let (Some(converter), Some(at)) = (&self.converter, self.last) else {
+            return;
+        };
+        let mut picture = Nv12::default();
+        match converter.read(gpu, 0, false, &mut picture) {
+            Ok(false) => {}
+            Ok(true) => {
+                self.pending = false;
+                if let Ok(mut slot) = control.preview.try_lock() {
+                    *slot = Some((at, picture.data));
+                }
+            }
+            Err(error) => self.disable(&error),
+        }
+    }
+
+    fn disable(&mut self, error: &windows::core::Error) {
+        tracing::warn!(%error, "screen share: local preview unavailable");
+        self.disabled = true;
+        self.pending = false;
+        self.converter = None;
+    }
+}
+
 /// Everything a capture's thread holds.
 struct Setup {
     target: Target,
     config: CaptureConfig,
     gpu: Gpu,
     converter: Converter,
+    preview: Preview,
     encoder: Box<dyn Encode>,
     factory: EncoderFactory,
     requests: mpsc::Receiver<ResizeRequest>,
@@ -332,6 +425,7 @@ impl Setup {
             config,
             gpu,
             converter,
+            preview: Preview::default(),
             encoder,
             factory,
             requests,
@@ -460,6 +554,7 @@ impl Setup {
             #[cfg(test)]
             control.steps.fetch_add(1, Ordering::Relaxed);
             let started = Instant::now();
+            self.preview.read(&self.gpu, control);
             let late = started > deadline + Duration::from_micros(pump.interval_us());
             if let Some(next) = control.rate.lock_unpoisoned().take()
                 && next != rate
@@ -542,7 +637,7 @@ impl Setup {
                 keyframe,
                 repeat,
             };
-            match self.convert(&mut report.counters) {
+            match self.convert(&mut report.counters, control) {
                 Ok(false) => pump.missed(keyframe),
                 Ok(true) if textures => {
                     let at = Instant::now();
@@ -661,13 +756,23 @@ impl Setup {
 
     /// Crops, scales and converts the current picture on the GPU: `false`
     /// when there is no picture yet.
-    fn convert(&mut self, counters: &mut PipelineCounters) -> windows::core::Result<bool> {
+    fn convert(
+        &mut self,
+        counters: &mut PipelineCounters,
+        control: &Control,
+    ) -> windows::core::Result<bool> {
         let Some((texture, rect, rotation)) = self.sources.picture(&self.gpu)? else {
             return Ok(false);
         };
         let at = Instant::now();
-        self.converter
-            .convert(&self.gpu, &texture, rect, rotation)?;
+        if !self
+            .converter
+            .convert(&self.gpu, &texture, rect, rotation)?
+        {
+            return Ok(false);
+        }
+        self.preview
+            .submit(&self.gpu, control, &texture, rect, rotation);
         counters.time(Stage::Convert, micros_since(at));
         Ok(true)
     }
@@ -1038,6 +1143,7 @@ impl Sources {
         let wanted = holds_crop(self.way, window_has_picture, crop_has_picture);
         if !wanted {
             self.holding_since = None;
+            return false;
         }
         let held_for = self
             .holding_since
@@ -1045,7 +1151,7 @@ impl Sources {
             .elapsed();
         // A window capture that brings no picture for as long as a lost
         // duplication may stay unmade: no picture rather than an old one.
-        self.holding = wanted && held_for < LOST_FOR;
+        self.holding = held_for < LOST_FOR;
         self.holding
     }
 
@@ -1171,6 +1277,21 @@ impl Sources {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_demand_coalesces_and_never_returns_an_old_picture() {
+        let control = Control::default();
+        let now = Instant::now();
+        assert!(control.take_preview(now).is_none());
+        assert!(control.take_preview(now).is_none());
+        assert!(control.preview_wanted.swap(false, Ordering::Relaxed));
+        assert!(!control.preview_wanted.load(Ordering::Relaxed));
+        *control.preview.lock_unpoisoned() = Some((now, vec![42]));
+        assert_eq!(control.take_preview(now), Some(vec![42]));
+        assert_eq!(control.take_preview(now), None);
+        *control.preview.lock_unpoisoned() = Some((now, vec![43]));
+        assert_eq!(control.take_preview(now + Duration::from_secs(3)), None);
+    }
 
     #[test]
     fn a_picture_carries_its_presented_time_on_the_capture_clock() {

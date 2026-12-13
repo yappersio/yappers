@@ -8,8 +8,9 @@
 //! - `native_measure_region`: Desktop Duplication cropped to a region of the
 //!   primary monitor (`HUB_MEASURE_REGION=left,top,right,bottom`, default
 //!   1280x720 at the origin), the crop path a window share takes.
-//! - `native_measure_window`: the window whose handle is in
-//!   `HUB_MEASURE_WINDOW`, through the full capture.
+//! - `native_measure_window`: the animated game window whose handle is in
+//!   `HUB_MEASURE_WINDOW`. Resize and cover it during the run to exercise
+//!   both the monitor crop and Windows Graphics Capture.
 //! - `native_measure_live_resize`: run alone on an unlocked desktop. Measures
 //!   the pump through a live 1080p30 -> 720p15 -> 1080p30 change.
 //! - `native_measure_encoded`: the whole primary monitor through the full
@@ -131,19 +132,52 @@ fn native_measure_monitor() {
 #[test]
 #[ignore = "a measurement on this machine's screen"]
 fn native_measure_window() {
+    use super::RunningCapture;
+    use std::sync::atomic::Ordering::Relaxed;
     let Ok(window) = std::env::var("HUB_MEASURE_WINDOW") else {
         println!("HUB_MEASURE_WINDOW is not set");
         return;
     };
     let window: isize = window.parse().unwrap();
-    let client = sources::geometry(window).map_or(Rect::new(0, 0, 1280, 720), |each| each.client);
-    run(
+    let client = sources::geometry(window).expect("live game window").client;
+    let sink = Arc::new(Encoded::default());
+    let capture = capture::start(
         Target::Window(window),
-        (
+        config((
             client.width().unsigned_abs().max(2),
             client.height().unsigned_abs().max(2),
-        ),
-    );
+        )),
+        Arc::clone(&sink) as Arc<dyn CaptureSink>,
+        Box::new(|gpu, config| {
+            Ok(Box::new(super::encoder::MfEncoder::new(config, gpu)?) as Box<dyn Encode>)
+        }),
+    )
+    .unwrap();
+    let mut last = None;
+    let mut changes = 0;
+    let _ = capture.take_preview();
+    for second in 1..=SECONDS {
+        std::thread::sleep(Duration::from_secs(1));
+        let counts = capture.control().take_counts();
+        let sample = capture.take_preview();
+        if let Some(bytes) = sample {
+            assert_eq!(bytes.len(), 256 * 144 * 3 / 2);
+            if bytes.iter().take(256 * 144).any(|y| *y > 20) {
+                if last.as_ref().is_some_and(|previous| previous != &bytes) {
+                    changes += 1;
+                }
+                last = Some(bytes);
+            }
+        }
+        println!(
+            "{{\"s\":{second},\"fresh\":{},\"cropped\":{},\"sent\":{},\"changes\":{changes}}}",
+            counts.captured, counts.cropped, counts.sent
+        );
+    }
+    assert!(changes > 0, "no changing non-black game pictures");
+    assert!(sink.frames.load(Relaxed) > 0);
+    assert!(sink.keyframes.load(Relaxed) > 0);
+    assert_eq!(sink.keyframes_without_sets.load(Relaxed), 0);
 }
 
 #[test]
@@ -183,9 +217,11 @@ fn native_measure_region() {
             && let Ok(Some(texture)) = duplicator.picture(&gpu)
         {
             let began = Instant::now();
-            converter
-                .convert(&gpu, &texture, region, monitor.rotation)
-                .unwrap();
+            assert!(
+                converter
+                    .convert(&gpu, &texture, region, monitor.rotation)
+                    .unwrap()
+            );
             // The measurement reads at once: the cost of one whole read.
             converter.submit(&gpu, 0);
             converter.read(&gpu, 0, true, &mut picture).unwrap();
@@ -299,6 +335,8 @@ async fn native_measure_live_resize() {
     let monitor = sources::monitors().first().unwrap().monitor;
     let target = Target::Monitor(monitor);
     let source = PickedSource {
+        title: String::new(),
+        number: None,
         surface: SurfaceDto::Monitor,
         width: monitor.desktop.width().unsigned_abs(),
         height: monitor.desktop.height().unsigned_abs(),

@@ -225,6 +225,8 @@ impl CapturePlatform for Gated {
 
 fn source(width: u32, height: u32) -> PickedSource {
     PickedSource {
+        title: String::new(),
+        number: None,
         surface: SurfaceDto::Monitor,
         width,
         height,
@@ -279,6 +281,29 @@ async fn started(
 }
 
 // -- The capture's lifecycle --
+
+#[tokio::test]
+async fn preview_names_only_the_committed_source_and_stops_with_the_share() {
+    let platform = Arc::new(FakePlatform::default());
+    let link = Arc::new(FakeLink::default());
+    let share = started(&platform, &link, p1080_30(), false).await;
+    let game = PickedSource {
+        surface: SurfaceDto::Window,
+        title: "Godot".into(),
+        ..source(1_200, 800)
+    };
+    link.refuse.store(true, Ordering::Release);
+    assert!(share.change_source(Some(game.clone())).await.is_err());
+    assert_eq!(share.preview().unwrap().surface, SurfaceDto::Monitor);
+    link.refuse.store(false, Ordering::Release);
+    share.change_source(Some(game)).await.unwrap();
+    let preview = share.preview().unwrap();
+    assert_eq!(preview.title, "Godot");
+    assert_eq!(preview.surface, SurfaceDto::Window);
+    assert!(preview.nv12.is_none());
+    share.close();
+    assert!(share.preview().is_err());
+}
 
 #[tokio::test]
 async fn a_share_captures_the_picked_source_fitted_into_its_quality() {

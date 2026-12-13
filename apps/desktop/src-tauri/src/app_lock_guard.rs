@@ -550,6 +550,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "screen_share_arm_capture",
     "screen_share_cancel_pick_native",
     "screen_share_change_source_native",
+    "screen_share_native_preview",
     "screen_share_native_sources",
     "screen_share_open_capture_settings",
     "screen_share_push_frames",

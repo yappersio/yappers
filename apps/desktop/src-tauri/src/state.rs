@@ -492,7 +492,7 @@ pub use screen_share::{
     TrackDto, WatchWantInput,
 };
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub use screen_share::{NativeChangeInput, NativeShareInput, NativeUpdateInput};
+pub use screen_share::{NativeChangeInput, NativePreviewDto, NativeShareInput, NativeUpdateInput};
 #[cfg(target_os = "windows")]
 pub use screen_share::{NativeSourceDto, NativeSourcesInput};
 pub use short_codes::{

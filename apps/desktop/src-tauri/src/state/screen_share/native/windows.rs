@@ -119,7 +119,7 @@ pub enum NativeSourceSurfaceDto {
 }
 
 /// A listed source, and who a listed window was when it was listed.
-type Listed = HashMap<String, (Target, Option<sources::WindowIdentity>)>;
+type Listed = HashMap<String, (Target, Option<sources::WindowIdentity>, String)>;
 
 /// The sources of the latest listing, by id.
 fn listed() -> &'static Mutex<Listed> {
@@ -175,7 +175,10 @@ pub(crate) fn list_sources(surface: SurfaceDto) -> Vec<NativeSourceDto> {
             .into_iter()
             .map(|each| {
                 let id = monitor_id(each.monitor);
-                found.insert(id.clone(), (Target::Monitor(each.monitor), None));
+                found.insert(
+                    id.clone(),
+                    (Target::Monitor(each.monitor), None, String::new()),
+                );
                 let desktop = each.monitor.desktop;
                 NativeSourceDto {
                     thumbnail: thumbnail(&id, || sources::monitor_thumbnail(desktop)),
@@ -195,7 +198,11 @@ pub(crate) fn list_sources(surface: SurfaceDto) -> Vec<NativeSourceDto> {
                 let id = window_id(each.window);
                 found.insert(
                     id.clone(),
-                    (Target::Window(each.window), sources::identity(each.window)),
+                    (
+                        Target::Window(each.window),
+                        sources::identity(each.window),
+                        each.title.clone(),
+                    ),
                 );
                 let window = each.window;
                 NativeSourceDto {
@@ -212,7 +219,7 @@ pub(crate) fn list_sources(surface: SurfaceDto) -> Vec<NativeSourceDto> {
             .collect(),
     };
     let mut kept = listed().lock_unpoisoned();
-    kept.retain(|_, (target, _)| {
+    kept.retain(|_, (target, _, _)| {
         !matches!(
             (surface, target),
             (SurfaceDto::Monitor, Target::Monitor(_)) | (SurfaceDto::Window, Target::Window(_))
@@ -228,8 +235,8 @@ pub(crate) fn list_sources(surface: SurfaceDto) -> Vec<NativeSourceDto> {
 /// The source `id` names, if the latest listing of `surface`'s kind had it
 /// and it can still be shared.
 pub(crate) fn chosen_source(surface: SurfaceDto, id: &str) -> Option<PickedSource> {
-    let (target, listed_as) = listed().lock_unpoisoned().get(id)?.clone();
-    let (width, height, bounds) = match (surface, target) {
+    let (target, listed_as, title) = listed().lock_unpoisoned().get(id)?.clone();
+    let (width, height, bounds, number) = match (surface, target) {
         (SurfaceDto::Monitor, Target::Monitor(monitor)) => {
             let now = sources::monitors().into_iter().find(|each| {
                 each.monitor.adapter == monitor.adapter && each.monitor.output == monitor.output
@@ -243,14 +250,24 @@ pub(crate) fn chosen_source(surface: SurfaceDto, id: &str) -> Option<PickedSourc
                 height: desktop.height().max(1).unsigned_abs(),
                 scale_milli: None,
             };
-            (desktop.width(), desktop.height(), Some(bounds))
+            (
+                desktop.width(),
+                desktop.height(),
+                Some(bounds),
+                Some(now.number),
+            )
         }
         (SurfaceDto::Window, Target::Window(window)) => {
             if !sources::still_listable(window) || sources::identity(window) != listed_as {
                 return None;
             }
             let geometry = sources::geometry(window)?;
-            (geometry.client.width(), geometry.client.height(), None)
+            (
+                geometry.client.width(),
+                geometry.client.height(),
+                None,
+                None,
+            )
         }
         _ => return None,
     };
@@ -259,6 +276,8 @@ pub(crate) fn chosen_source(surface: SurfaceDto, id: &str) -> Option<PickedSourc
     }
     Some(PickedSource {
         surface,
+        title,
+        number,
         width: width.unsigned_abs(),
         height: height.unsigned_abs(),
         monitor: bounds,

@@ -509,6 +509,7 @@ permissions = [
   "allow-screen-share-change-source-native",
   "allow-screen-share-control-prepare",
   "allow-screen-share-disarm-capture",
+  "allow-screen-share-native-preview",
   "allow-screen-share-native-sources",
   "allow-screen-share-open-capture-settings",
   "allow-screen-share-open-frames",

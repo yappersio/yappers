@@ -5,6 +5,7 @@ import { encodeFrameBatch, encodeFrameMessage, type FrameHeader } from "./screen
 import {
   DEFAULT_WATCH_WANT,
   closeScreenShareFrames,
+  getNativeSharePreview,
   getScreenShareSettings,
   getScreenShareState,
   MAX_HELD_MESSAGES,
@@ -44,6 +45,16 @@ function channel(index: number): { id: number; send(message: unknown): void } {
 
 const SHARER: StreamPeer = { accountId: "a".repeat(64), deviceId: "b".repeat(64) };
 const GENERATION = "18446744073709551615";
+
+it("reads only the active native publication and rejects malformed sample sizes", async () => {
+  const source = { surface: "window", title: "Godot", number: null, width: 800, height: 600, nv12: null };
+  vi.mocked(invoke).mockResolvedValueOnce(source);
+  await expect(getNativeSharePreview(GENERATION)).resolves.toEqual(source);
+  expect(invoke).toHaveBeenCalledWith("screen_share_native_preview", { generation: GENERATION });
+  vi.mocked(invoke).mockResolvedValueOnce({ ...source, nv12: "AAAA" });
+  await expect(getNativeSharePreview(GENERATION)).rejects.toThrow();
+  await expect(getNativeSharePreview("0")).rejects.toThrow();
+});
 const ENCODER = {
   encodings: [
     { id: 0, codecString: "avc1.640028", hardwareAsked: true, hardwareSupported: true },

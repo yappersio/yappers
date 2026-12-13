@@ -36,8 +36,8 @@ use crate::command_error::CommandError;
 #[cfg(target_os = "macos")]
 use crate::state::DesktopStateError;
 use crate::state::{
-    NativeChangeInput, NativeShareInput, NativeUpdateInput, ScreenShareStartedResponse,
-    SharerEventDto, SharerSink,
+    NativeChangeInput, NativePreviewDto, NativeShareInput, NativeUpdateInput,
+    ScreenShareStartedResponse, SharerEventDto, SharerSink,
 };
 
 /// Privacy & Security > Screen Recording in System Settings.
@@ -55,6 +55,16 @@ pub async fn screen_share_start_native(
     state
         .screen_share_start_native(request, sink)
         .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn screen_share_native_preview(
+    generation: String,
+    state: Active,
+) -> Result<NativePreviewDto, CommandError> {
+    state
+        .screen_share_native_preview(&generation)
         .map_err(Into::into)
 }
 

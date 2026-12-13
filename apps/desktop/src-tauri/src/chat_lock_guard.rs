@@ -1310,6 +1310,7 @@ pub(crate) const FREE: &[&str] = &[
     "screen_share_change_source_native",
     "screen_share_control_prepare",
     "screen_share_disarm_capture",
+    "screen_share_native_preview",
     "screen_share_native_sources",
     "screen_share_open_capture_settings",
     "screen_share_overlay_control",

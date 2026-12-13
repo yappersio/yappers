@@ -609,6 +609,23 @@ pub(crate) struct WindowSource {
     pending: Option<Direct3D11CaptureFrame>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowFrame {
+    Empty,
+    Resize,
+    Ready,
+}
+
+fn window_frame(pool: SizeInt32, content: SizeInt32) -> WindowFrame {
+    if content.Width <= 0 || content.Height <= 0 {
+        WindowFrame::Empty
+    } else if content.Width != pool.Width || content.Height != pool.Height {
+        WindowFrame::Resize
+    } else {
+        WindowFrame::Ready
+    }
+}
+
 impl WindowSource {
     /// The capture of `window` on `gpu`'s device.
     pub(crate) fn new(gpu: &Gpu, window: HWND) -> Result<Self> {
@@ -678,9 +695,31 @@ impl WindowSource {
             return Ok(Polled::default());
         };
         let content = frame.ContentSize()?;
-        if content.Width <= 0 || content.Height <= 0 {
-            frame.Close()?;
-            return Ok(Polled::default());
+        match window_frame(self.size, content) {
+            WindowFrame::Empty => {
+                frame.Close()?;
+                return Ok(Polled::default());
+            }
+            WindowFrame::Resize => {
+                // This surface is still the old pool's size. Release it
+                // before Recreate and never copy its clipped or unused area.
+                frame.Close()?;
+                self.pool
+                    .Recreate(
+                        &self.device,
+                        DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                        2,
+                        content,
+                    )
+                    .inspect_err(|error| {
+                        tracing::warn!(%error, width = content.Width, height = content.Height,
+                        "screen share: frame pool recreation failed");
+                    })?;
+                self.size = content;
+                self.last = None;
+                return Ok(Polled::default());
+            }
+            WindowFrame::Ready => {}
         }
         let presented_100ns = frame.SystemRelativeTime().ok().map(|time| time.Duration);
         // SAFETY: the frame's surface is a D3D11 texture of this device.
@@ -693,16 +732,6 @@ impl WindowSource {
         gpu.keep(&texture, &mut self.last)?;
         drop(texture);
         frame.Close()?;
-        if content.Width != self.size.Width || content.Height != self.size.Height {
-            // The window changed size: the pool follows it.
-            self.pool.Recreate(
-                &self.device,
-                DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                2,
-                content,
-            ).inspect_err(|error| tracing::warn!(%error, width = content.Width, height = content.Height, "screen share: frame pool recreation failed"))?;
-            self.size = content;
-        }
         Ok(Polled {
             fresh: true,
             presented_100ns,
@@ -946,12 +975,14 @@ impl Converter {
         texture: &ID3D11Texture2D,
         rect: Rect,
         rotation: Rotation,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let size = texture_size(texture);
         let bounds = Rect::new(0, 0, size.0 as i32, size.1 as i32);
         let source = rect.clamped(bounds);
         if source.is_empty() {
-            return Ok(());
+            // Geometry can lead a swapchain resize. No output slot was
+            // written, so the caller must not send its old contents.
+            return Ok(false);
         }
         let upright = if rotation.swaps_sides() {
             (source.height(), source.width())
@@ -993,7 +1024,7 @@ impl Converter {
             ));
         }
         let Some((_, input_view)) = processor.input_view.as_ref() else {
-            return Ok(());
+            return Ok(false);
         };
         let target = win32(Rect::new(0, 0, width as i32, height as i32));
         let stream = D3D11_VIDEO_PROCESSOR_STREAM {
@@ -1043,7 +1074,7 @@ impl Converter {
         drop(std::mem::ManuallyDrop::into_inner(stream.pInputSurface));
         blitted?;
         self.current = slot;
-        Ok(())
+        Ok(true)
     }
 
     /// The picture converted last, on the GPU.
@@ -1110,6 +1141,21 @@ pub(crate) fn access_lost(error: &windows::core::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_resize_drops_the_old_pool_frame_and_ignores_minimized_sizes() {
+        let size = |width, height| SizeInt32 {
+            Width: width,
+            Height: height,
+        };
+        let old = size(1280, 720);
+        let fullscreen = size(1920, 1080);
+        assert_eq!(window_frame(old, size(0, 720)), WindowFrame::Empty);
+        assert_eq!(window_frame(old, size(1280, 0)), WindowFrame::Empty);
+        assert_eq!(window_frame(old, fullscreen), WindowFrame::Resize);
+        assert_eq!(window_frame(fullscreen, fullscreen), WindowFrame::Ready);
+        assert_eq!(window_frame(fullscreen, old), WindowFrame::Resize);
+    }
 
     #[test]
     fn a_picture_is_letterboxed_into_the_output_keeping_its_aspect() {

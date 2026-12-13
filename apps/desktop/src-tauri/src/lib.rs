@@ -1381,6 +1381,8 @@ pub fn run() {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             screen_share_native_commands::screen_share_start_native,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
+            screen_share_native_commands::screen_share_native_preview,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             screen_share_native_commands::screen_share_change_source_native,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             screen_share_native_commands::screen_share_cancel_pick_native,

@@ -102,7 +102,7 @@ pub(super) use plan::{CaptureConfig, RateTargets};
 pub(super) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
 /// What the person shares: one of the Go Live modal's cards.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SurfaceDto {
     Monitor,
@@ -156,6 +156,9 @@ pub(crate) struct MonitorBounds {
 #[derive(Clone)]
 pub(super) struct PickedSource {
     pub(super) surface: SurfaceDto,
+    /// Local picker labels only. Never put these in stream metadata or logs.
+    pub(super) title: String,
+    pub(super) number: Option<u32>,
     /// Its size in pixels.
     pub(super) width: u32,
     pub(super) height: u32,
@@ -164,6 +167,18 @@ pub(super) struct PickedSource {
     /// The platform's own description of it (macOS: the content filter;
     /// Windows: the monitor or the window).
     pub(super) content: Arc<dyn Any + Send + Sync>,
+}
+
+/// A local tile sample. The system picker can withhold the source name.
+#[derive(serde::Serialize)]
+pub struct NativePreviewDto {
+    surface: SurfaceDto,
+    title: String,
+    number: Option<u32>,
+    width: u32,
+    height: u32,
+    // One 256 x 144 studio-range BT.709 image, never an encoded video frame.
+    nv12: Option<String>,
 }
 
 impl std::fmt::Debug for PickedSource {
@@ -300,6 +315,12 @@ type ResizeFuture = BoxFuture<Result<PreparedResize, CaptureFailure>>;
 
 /// A running capture. Dropping it stops it, without waiting for its threads.
 pub(super) trait RunningCapture: Send {
+    /// Take the last thumbnail and request another one. Captures without
+    /// a CPU-readable preview keep their source card.
+    fn take_preview(&self) -> Option<Vec<u8>> {
+        None
+    }
+
     /// Exclusive sources can stage a new output pipeline without reopening
     /// the source. Other sources use a new capture and a new serial.
     fn prepare_resize(
@@ -587,6 +608,25 @@ impl NativeShare {
         let source = lock(&share.state).source.clone();
         share.run(&source, config).await?;
         Ok(share)
+    }
+
+    fn preview(&self) -> Result<NativePreviewDto, DesktopStateError> {
+        let (source, pixels) = {
+            let state = lock(&self.state);
+            let capture = state.capture.as_ref().ok_or_else(not_live)?;
+            (state.source.clone(), capture.take_preview())
+        };
+        if self.is_closed() {
+            return Err(not_live());
+        }
+        Ok(NativePreviewDto {
+            surface: source.surface,
+            title: source.title,
+            number: source.number,
+            width: source.width,
+            height: source.height,
+            nv12: pixels.map(|bytes| data_encoding::BASE64.encode(&bytes)),
+        })
     }
 
     /// The shared monitor's place on the desktop; `None` for a window.
@@ -1090,6 +1130,23 @@ impl DesktopScreenShare {
 }
 
 impl DesktopState {
+    /// Only the active local native publication may supply a preview.
+    pub(crate) fn screen_share_native_preview(
+        &self,
+        generation: &str,
+    ) -> Result<NativePreviewDto, DesktopStateError> {
+        self.require_app_unlocked()?;
+        let share = {
+            let publish = lock(&self.screen_share.publish);
+            let slot = publish
+                .get(&TrackKind::SCREEN)
+                .filter(|slot| slot.generation().to_string() == generation)
+                .ok_or_else(not_live)?;
+            Arc::clone(&slot.native.as_ref().ok_or_else(not_live)?.share)
+        };
+        share.preview()
+    }
+
     /// Goes live with a native capture (see the module doc), telling `sink`
     /// what the share tells its sharer. Refused while the app is locked,
     /// while this device is live, and where there is no native capture.
