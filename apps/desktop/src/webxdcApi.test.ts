@@ -10,6 +10,7 @@ type ChatMessage = {
 
 type Page = {
   webxdc: {
+    yappers: Record<string, unknown>;
     setUpdateListener: (
       callback: (update: Delivered) => void,
       serial?: number,
@@ -27,10 +28,11 @@ type Page = {
 };
 
 /** The page, and every bridge message it posted (parsed). */
-function load(): { page: Page; posted: unknown[] } {
+function load(linkVideo = false): { page: Page; posted: unknown[] } {
   const posted: unknown[] = [];
   const window = {
     __WEBXDC_INITIAL__: {
+      linkVideo,
       selfAddr: "a".repeat(64),
       selfName: "me",
       context: "dm",
@@ -45,6 +47,36 @@ function load(): { page: Page; posted: unknown[] } {
   new Function("window", source)(window);
   return { page: window as unknown as Page, posted };
 }
+
+it("only declared Yapps can use playback and old loads cannot deliver state", () => {
+  expect(load().page.webxdc.yappers).not.toHaveProperty("linkVideo");
+  const { page, posted } = load(true);
+  const api = (page.webxdc.yappers as unknown as { linkVideo: {
+    load(url: string): number; play(): void; pause(): void; seek(n: number): void;
+    setRate(n: number): void; close(): void; onState(fn: () => void): () => void;
+  } }).linkVideo;
+  const receive = (page as unknown as { __webxdcVideo(event: object): void }).__webxdcVideo;
+  const seen = vi.fn();
+  const stop = api.onState(seen);
+  const first = api.load("https://example.org/first.mp4");
+  const id = api.load("https://example.org/film.webm");
+  api.seek(60);
+  api.play();
+  expect(posted).toHaveLength(1);
+  receive({ type: "ready" });
+  api.pause();
+  api.setRate(1.5);
+  expect(posted.slice(1)).toEqual(["load", "seek", "play", "pause", "rate"].map((action) =>
+    expect.objectContaining({ type: "link-video", id, command: expect.objectContaining({ action }) })));
+  expect(() => api.seek(Infinity)).toThrow();
+  expect(() => api.setRate(-1)).toThrow();
+  receive({ type: "state", id: first });
+  receive({ type: "state", id });
+  stop();
+  receive({ type: "state", id });
+  expect(seen).toHaveBeenCalledOnce();
+  api.close();
+});
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 

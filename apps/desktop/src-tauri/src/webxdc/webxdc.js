@@ -977,8 +977,26 @@
     };
   }
 
+  // Only one source is active. Startup may precede the pane listener, so keep
+  // the most recent load and bounded controls until the native host is ready.
+  var videoId = 0, videoReady = false, videoQueue = [], videoListeners = new Set();
+  function videoCommand(command) {
+    var message = { type: "link-video", id: videoId, command: command };
+    if (videoReady) post(message);
+    else if (videoQueue.length < 16) videoQueue.push(message);
+  }
+  function videoEvent(event) {
+    if (!initial.linkVideo || !event) return;
+    if (event.type === "ready") {
+      videoReady = true;
+      videoQueue.splice(0).forEach(post);
+    } else if (event.type === "state" && event.id === videoId) {
+      Object.freeze(event);
+      videoListeners.forEach(function (fn) { try { fn(event); } catch (_) {} });
+    }
+  }
   var exportState = null;
-  api.yappers = Object.freeze({
+  var extensions = {
     api: initial.api,
     context: initial.context,
     canWrite: Boolean(initial.canWrite),
@@ -1013,7 +1031,39 @@
       return theme;
     },
     onThemeChange: onThemeChange
-  });
+  };
+  if (initial.linkVideo === true) {
+    extensions.linkVideo = Object.freeze({
+      load: function (url) {
+        if (typeof url !== "string" || !url || byteLength(url) > 2048) throw new TypeError("invalid_video_url");
+        videoId = (videoId + 1) >>> 0;
+        videoQueue = [];
+        videoCommand({ action: "load", url: url });
+        return videoId;
+      },
+      play: function () { videoCommand({ action: "play" }); },
+      pause: function () { videoCommand({ action: "pause" }); },
+      seek: function (position) {
+        if (!Number.isFinite(position) || position < 0 || position > 604800) throw new RangeError("invalid_position");
+        videoCommand({ action: "seek", position: position });
+      },
+      setRate: function (rate) {
+        if (!Number.isFinite(rate) || rate < 0.25 || rate > 4) throw new RangeError("invalid_rate");
+        videoCommand({ action: "rate", rate: rate });
+      },
+      close: function () {
+        videoQueue = [];
+        if (videoReady) videoCommand({ action: "close" });
+        videoId = (videoId + 1) >>> 0;
+      },
+      onState: function (fn) {
+        if (typeof fn !== "function") throw new TypeError("invalid_listener");
+        videoListeners.add(fn);
+        return function () { videoListeners.delete(fn); };
+      }
+    });
+  }
+  api.yappers = Object.freeze(extensions);
 
   // The host's Compact press: post the app's export as `export-state` pieces of at most
   // `pieceChars` characters, or one `missing` piece when there is none or it throws.
@@ -1122,6 +1172,7 @@
   };
   // Every Yapp gets the hook, locked before its own code runs, so a Yapp that opted out of the
   // theme cannot plant its own and read the host's look: for it the hook does nothing.
+  importHooks.__webxdcVideo = videoEvent;
   importHooks.__webxdcTheme = themed ? receiveTheme : function () {};
   Object.keys(importHooks).forEach(function (name) {
     try {
@@ -1134,4 +1185,5 @@
       window[name] = importHooks[name];
     }
   });
+  if (initial.linkVideo === true) post({ type: "link-video", id: 0, command: { action: "connect" } });
 })();

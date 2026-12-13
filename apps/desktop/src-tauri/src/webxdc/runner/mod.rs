@@ -346,6 +346,7 @@ impl RunnerSlot {
         {
             let mut bridge_state = lock_bridge(&bridge);
             bridge_state.storage = prepared.local.clone();
+            bridge_state.link_video = archive.link_video();
         }
         let key = Arc::new(prepared.key);
         let drain_state = Arc::clone(&state);
@@ -558,6 +559,24 @@ impl RunnerSlot {
     pub(crate) fn abandon_pending(&self) {
         let host = lock_host(&self.host);
         lock_bridge(&host.bridge).abandon_pending();
+    }
+
+    pub(crate) fn video_session(&self, instance: &str, session: &str, attach: bool) -> bool {
+        let host = lock_host(&self.host);
+        let Some(meta) = host.meta.as_ref() else {
+            return false;
+        };
+        if meta.instance != instance || meta.state.app_ui_locked() {
+            return false;
+        }
+        let mut bridge = lock_bridge(&host.bridge);
+        if !bridge.link_video {
+            return false;
+        }
+        if attach {
+            bridge.video_session = Some(session.to_owned());
+        }
+        bridge.video_session.as_deref() == Some(session)
     }
 
     /// Keep the phone picker reserved through decoding and script delivery.

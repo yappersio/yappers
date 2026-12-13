@@ -71,7 +71,7 @@ impl XdcArchive {
     /// Parse and verify a `.xdc` zip. The directory is checked completely before
     /// any entry is inflated. A manifest that requires a newer host refuses the
     /// archive before a view exists.
-    pub(crate) fn load(bytes: &[u8], initial: js::InitialData) -> Result<Self, XdcError> {
+    pub(crate) fn load(bytes: &[u8], mut initial: js::InitialData) -> Result<Self, XdcError> {
         let entries = parse_entries(bytes)?;
         let manifest = parse_manifest(&entries);
         if manifest
@@ -80,11 +80,16 @@ impl XdcArchive {
         {
             return Err(XdcError::NeedsNewerApp);
         }
+        initial.link_video = manifest.as_ref().is_some_and(|m| m.metadata.link_video);
         Ok(Self {
             entries,
             manifest,
             initial,
         })
+    }
+
+    pub(crate) fn link_video(&self) -> bool {
+        self.initial.link_video
     }
 
     /// The manifest line the host chrome shows, read as plain clipped text.
@@ -260,6 +265,8 @@ pub(crate) struct ManifestMetadata {
     /// The `[yappers] permissions` this host knows, in the order the manifest names them, each
     /// once. An id this host does not know is dropped here and shown nowhere.
     pub(crate) permissions: Vec<YappPermission>,
+    /// Only a literal true opts into the host's constrained video player.
+    pub(crate) link_video: bool,
     /// `[yappers] theme`: `"app"` the full kit, `"none"` nothing, anything else the base layer.
     #[serde(skip)]
     pub(crate) theme: ThemeMode,
@@ -356,6 +363,7 @@ fn manifest_metadata(table: &toml::Table, entries: &BTreeMap<String, Vec<u8>>) -
         icon: None,
         l10n: BTreeMap::new(),
         permissions: manifest_permissions(table.get("permissions")),
+        link_video: table.get("link_video").and_then(toml::Value::as_bool) == Some(true),
         theme: match table.get("theme").and_then(toml::Value::as_str) {
             Some("app") => ThemeMode::App,
             Some("none") => ThemeMode::None,
@@ -1870,6 +1878,19 @@ mod tests {
             ("manifest.toml", manifest.as_bytes(), None),
         ]);
         assert_eq!(archive.manifest_name().as_deref(), Some("Plain"));
+    }
+
+    #[test]
+    fn link_video_requires_an_explicit_boolean_in_yappers() {
+        for value in [
+            "",
+            "link_video = true",
+            "[yappers]\nlink_video = \"true\"",
+            "[yappers]\nlink_video = false",
+        ] {
+            assert!(!metadata_of(&format!("name = \"test\"\n{value}")).link_video);
+        }
+        assert!(metadata_of("name = \"test\"\n[yappers]\nlink_video = true").link_video);
     }
 
     fn metadata_of(manifest: &str) -> ManifestMetadata {

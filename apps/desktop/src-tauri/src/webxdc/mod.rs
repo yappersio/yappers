@@ -16,6 +16,7 @@ pub(crate) mod reminders;
 mod runner;
 pub(crate) mod setup;
 pub(crate) mod theme;
+mod video;
 
 /// Android's mini app view host (`WebxdcRunnerPlugin.kt`).
 #[cfg(target_os = "android")]
@@ -279,6 +280,28 @@ pub(crate) fn replay_open_view(
             tracing::warn!(%error, "the mini app tail could not be delivered");
         }
     });
+}
+
+/// Only the host pane can attach a session or return a typed playback observation.
+#[tauri::command]
+pub(crate) async fn webxdc_video_event(
+    app: AppHandle,
+    instance: String,
+    session: String,
+    event: video::Event,
+) -> Result<(), CommandError> {
+    let attach = matches!(event, video::Event::Ready {});
+    if session.len() != 32
+        || !session.bytes().all(|b| b.is_ascii_hexdigit())
+        || !status_slot()
+            .runner
+            .video_session(&instance, &session, attach)
+    {
+        return Err(CommandError::from_code("webxdc_not_open"));
+    }
+    runner::evaluate_in_view(&app, instance, event.script())
+        .await
+        .map_err(|_| CommandError::from_code("webxdc_not_open"))
 }
 
 #[tauri::command]

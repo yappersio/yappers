@@ -43,6 +43,7 @@ pub(crate) struct InitialData {
     /// `webxdc.notifications` exists only for a Yapp whose manifest asks for it; this is its
     /// permission when the view opened (every call is checked again by the host).
     pub(crate) notifications: Option<crate::yapp_notify::PermissionState>,
+    pub(crate) link_video: bool,
     /// The app's look for a Yapp that asked for the Yappers theme (`theme.rs`); none otherwise.
     pub(crate) theme: Option<super::theme::YappTheme>,
 }
@@ -68,6 +69,7 @@ impl InitialData {
             local,
             storage_quota_bytes: WEBXDC_STORAGE_QUOTA_BYTES,
             notifications: None,
+            link_video: false,
             theme: None,
         }
     }

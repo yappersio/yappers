@@ -85,6 +85,7 @@ export interface WebxdcManifest {
   storageQuotaBytes: number | null;
   /** The `[yappers] permissions` this build knows; an unknown one is dropped and shown nowhere. */
   permissions: YappPermission[];
+  linkVideo: boolean;
 }
 
 /** A permission a Yapp may ask for (`YappPermission` in the host); the set only grows. */
@@ -92,7 +93,7 @@ export type YappPermission = "notifications";
 const YAPP_PERMISSIONS: ReadonlySet<string> = new Set<YappPermission>(["notifications"]);
 
 const MANIFEST_KEYS = [
-  "description", "author", "homepage", "categories", "l10n", "storageQuotaBytes", "permissions",
+  "description", "author", "homepage", "categories", "l10n", "storageQuotaBytes", "permissions", "linkVideo",
 ] as const;
 const LOCALIZED_KEYS = ["name", "description"] as const;
 const MANIFEST_CATEGORIES = new Set(["games", "productivity", "social", "tools", "fun"]);
@@ -116,6 +117,7 @@ function httpsText(value: string | null): string | null {
 export function parseWebxdcManifest(value: unknown): WebxdcManifest {
   const dto = record(value, "Yapp manifest");
   exactKeys(dto, MANIFEST_KEYS, "Yapp manifest");
+  assertBoolean(dto.linkVideo, "Yapp link video");
   const categories = array(dto.categories, "Yapp manifest categories");
   if (categories.length > 5 || !categories.every((category) => typeof category === "string" && MANIFEST_CATEGORIES.has(category))) {
     throw new BridgeValidationError("Yapp manifest categories are invalid");
@@ -140,6 +142,7 @@ export function parseWebxdcManifest(value: unknown): WebxdcManifest {
     categories: categories as string[],
     l10n: localized,
     storageQuotaBytes: quotaBytes(dto.storageQuotaBytes),
+    linkVideo: dto.linkVideo,
     permissions: [...new Set(array(dto.permissions, "Yapp manifest permissions")
       .filter((id): id is YappPermission => typeof id === "string" && YAPP_PERMISSIONS.has(id)))],
   };

@@ -766,6 +766,7 @@ pub fn run() {
             webxdc::webxdc_open,
             webxdc::webxdc_close,
             webxdc::webxdc_set_visible,
+            webxdc::webxdc_video_event,
             webxdc::webxdc_set_bounds,
             webxdc::webxdc_import_answer,
             my_yapps::my_yapps_list,

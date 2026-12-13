@@ -23,7 +23,7 @@ const bridge = vi.hoisted(() => ({
 vi.mock("../../bridge/webxdcBridge", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../bridge/webxdcBridge")>()),
   webxdcManifest: async () => ({
-    description: null, author: null, homepage: null, categories: [], l10n: {}, storageQuotaBytes: null,
+    description: null, author: null, homepage: null, categories: [], l10n: {}, storageQuotaBytes: null, linkVideo: false,
     permissions: bridge.permissions,
   }),
   webxdcPermissions: async () => ({ notifications: bridge.state }),

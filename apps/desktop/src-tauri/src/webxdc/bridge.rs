@@ -196,6 +196,10 @@ enum BridgeMessage {
         index: usize,
         received: u64,
     },
+    LinkVideo {
+        id: u32,
+        command: super::video::Command,
+    },
     /// Standard webxdc `importFiles`: the system picker, filtered as asked.
     ImportFiles {
         id: String,
@@ -391,6 +395,10 @@ pub(crate) struct BridgeState {
     /// `webxdc.host.call` requests waiting for the bot's answer.
     host_calls: usize,
     notify_limiter: RateLimiter,
+    pub(crate) link_video: bool,
+    pub(crate) video_session: Option<String>,
+    video_limiter: RateLimiter,
+    video_load_limiter: RateLimiter,
 }
 
 impl BridgeState {
@@ -640,6 +648,7 @@ pub(crate) fn handle(scope: &BridgeScope, request: Request<String>) {
             | "realtime-leave"
             | "replay"
             | "send-to-chat"
+            | "link-video"
             | "import-files"
             | "import-ack"
             | "host-call"
@@ -683,6 +692,7 @@ fn has_only_fields(value: &Value, kind: &str) -> bool {
         "replay" => &["type", "after"],
         "send-to-chat" => &["type", "id", "text", "name", "size", "data"],
         "import-ack" => &["type", "id", "index", "received"],
+        "link-video" => &["type", "id", "command"],
         "import-files" => &["type", "id", "mimeTypes", "extensions", "multiple"],
         "host-call" => &["type", "id", "method", "params"],
         "export-state" => &["type", "seq", "last", "data", "missing"],
@@ -702,6 +712,7 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
         BridgeMessage::ImportFiles { .. }
             | BridgeMessage::SendToChat { .. }
             | BridgeMessage::HostCall { .. }
+            | BridgeMessage::LinkVideo { .. }
     ) && shown(scope);
     let mut bridge = lock_bridge(&scope.bridge);
     bridge.messages += 1;
@@ -1094,6 +1105,45 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 serde_json::to_value(listed).unwrap_or(Value::Null)
             });
             answer_notify(scope, &id, answer);
+            Applied::Nothing
+        }
+        BridgeMessage::LinkVideo { id, command } => {
+            use super::video::{Command, Event, Request};
+            if !bridge.link_video
+                || !visible
+                || scope.state.chat_lock_blocks(scope.lock)
+                || !command.valid()
+            {
+                bridge.drop_message("video-refused");
+                return Applied::Nothing;
+            }
+            let (Some(session), Some(app)) = (bridge.video_session.clone(), scope.app.as_ref())
+            else {
+                return Applied::Nothing;
+            };
+            if !bridge.video_limiter.take(now, 16.0, 8.0, 1.0)
+                || (matches!(command, Command::Load { .. })
+                    && !bridge.video_load_limiter.take(now, 3.0, 0.5, 1.0))
+            {
+                bridge.rate_limited += 1;
+                return Applied::Nothing;
+            }
+            drop(bridge);
+            if matches!(command, Command::Connect {}) {
+                answer_view(app, &scope.instance, Event::Ready {}.script());
+            } else {
+                crate::account_events::emit_account(
+                    app,
+                    scope.state.event_session_id(),
+                    "webxdc-link-video",
+                    Request {
+                        instance: scope.instance.clone(),
+                        session,
+                        id,
+                        command,
+                    },
+                );
+            }
             Applied::Nothing
         }
         BridgeMessage::ImportAck {
@@ -2637,6 +2687,18 @@ mod tests {
             extensions: vec![".txt".to_owned()],
             multiple: false,
         }
+    }
+
+    #[test]
+    fn forged_video_commands_require_the_archive_capability() {
+        let (scope, _directory) = scope(bridge(), true);
+        let _shown = ShownForTest::set(true);
+        let message = BridgeMessage::LinkVideo {
+            id: 1,
+            command: super::super::video::Command::Play {},
+        };
+        apply_at(&scope, message, Instant::now());
+        assert_eq!(lock_bridge(&scope.bridge).last_dropped, "video-refused");
     }
 
     #[test]
