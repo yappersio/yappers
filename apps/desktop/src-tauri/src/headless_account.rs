@@ -263,11 +263,23 @@ impl HeadlessAccount {
                     .iter()
                     .filter_map(|scope| match scope {
                         hub_app::StateInvalidationScope::Space { room_id } => Some(*room_id),
+                        hub_app::StateInvalidationScope::SpaceMember {
+                            room_id,
+                            account_id,
+                        } if *account_id == invalidation.account_id => Some(*room_id),
                         _ => None,
                     })
                     .collect();
                 for room_id in rooms {
                     state.accept_space_onboarding_as_bot(room_id).await;
+                    if invalidation.scopes.as_slice().contains(
+                        &hub_app::StateInvalidationScope::SpaceMember {
+                            room_id,
+                            account_id: invalidation.account_id,
+                        },
+                    ) {
+                        state.announce_joined_bot(room_id).await;
+                    }
                 }
             }
         });
@@ -337,6 +349,18 @@ impl HeadlessAccount {
                 BOT_JOIN_HISTORY.to_owned(),
             )
             .await?;
+        // A request can be visible to approvers before the signed member
+        // card is available. Use the configured profile for unnamed requests.
+        let display_name = if resolved.kind == ScopedJoinLinkKind::Join && display_name.is_none() {
+            value(self.state.snapshot()?)?["account"]["profile"]["displayName"]
+                .as_str()
+                .filter(|name| {
+                    hub_core::room_scoped_session::typed_join_link_text(Some(name), None).is_ok()
+                })
+                .map(str::to_owned)
+        } else {
+            display_name
+        };
         match resolved.kind {
             ScopedJoinLinkKind::Invite => Ok(self
                 .state

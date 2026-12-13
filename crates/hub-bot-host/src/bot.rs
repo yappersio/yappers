@@ -362,12 +362,28 @@ impl Bot {
         }
         *lock(&bot.events) = Some(tokio::spawn(Arc::clone(&host).run_events()));
         let weak = Arc::downgrade(&bot);
+        // Subscribe before exposing the bot. A role can land while SetMirror
+        // is awaiting the account, including when no script is running.
+        let mut changes = host.account().subscribe();
+        let own = host.account().account_id();
         *lock(&bot.mirror_task) = Some(tokio::spawn(async move {
             loop {
                 let Some(bot) = weak.upgrade() else { return };
                 bot.apply_mirrors().await;
                 drop(bot);
-                tokio::time::sleep(MIRROR_RETRY).await;
+                let retry = tokio::time::sleep(MIRROR_RETRY);
+                tokio::pin!(retry);
+                loop {
+                    tokio::select! {
+                        _ = &mut retry => break,
+                        change = changes.recv() => match change {
+                            Ok(change) if crate::host::touches_spaces(&change, own.as_deref()) => break,
+                            Ok(_) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                        }
+                    }
+                }
             }
         }));
         bot.apply_running();
@@ -407,7 +423,9 @@ impl Bot {
             {
                 continue;
             }
-            if !lock(&self.settings).mirrors.contains_key(&space) {
+            if !lock(&self.settings).mirrors.contains_key(&space)
+                || lock(&self.active_mirrors).contains(&space)
+            {
                 continue;
             }
             if self.enable_mirror(&space, limit).await.is_ok() {
@@ -1982,6 +2000,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mirrors = Arc::new(HostMirrors::default());
         let (bot, account) = open_host_bot(&root.path().join("bots"), "b", false, &mirrors);
+        // Let the startup reconciliation finish before the failed request.
+        tokio::task::yield_now().await;
         account
             .fail_mirror
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1998,7 +2018,26 @@ mod tests {
         account
             .fail_mirror
             .store(false, std::sync::atomic::Ordering::Relaxed);
-        bot.apply_mirrors().await;
+        let account_id = hub_core::ids::AccountId::from_bytes([1; 32]);
+        let room_id = hub_core::ids::RoomId::from_bytes([2; 32]);
+        account
+            .changes
+            .send(hub_app::StateInvalidation {
+                sequence: 1,
+                account_id,
+                scopes: hub_app::BoundedInvalidationScopes::try_from_scopes([
+                    hub_app::StateInvalidationScope::SpaceRoles { room_id },
+                ])
+                .unwrap(),
+            })
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !lock(&bot.active_mirrors).contains("s1") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the permission event must wake the mirror without a command or timer");
         let status = bot
             .execute(ControlCommand::Status, &Origin::Local)
             .await

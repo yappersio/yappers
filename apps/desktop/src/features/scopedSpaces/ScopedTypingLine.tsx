@@ -1,5 +1,8 @@
-import { Fragment, memo, useMemo, useRef } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef } from "react";
 
+import { scopedRequestMemberCards, SCOPED_MEMBER_CARDS_PER_REQUEST } from "../../bridge/scopedSpacesBridge";
+import { useScopedAuthorMembers } from "./scopedAuthorMembers";
+import { scopedMemberNames } from "./scopedTimelineAdapter";
 import { BrandBird } from "../../shared/ui/brand/BrandBird";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -36,11 +39,24 @@ export const ScopedTypingLine = memo(function ScopedTypingLine({
   const words = messages.presence.typing;
   const naming = useScopedNaming(spaceId);
   const accountIds = useScopedChannelTypers(spaceId, channelId, thread);
+  // A typer need not be a friend, a recent author or on the visible roster page.
+  const unknown = useMemo(() => shownTypers(accountIds, naming)
+    .filter((typer) => !typer.known).map((typer) => typer.accountId), [accountIds, naming]);
+  const rows = useScopedAuthorMembers(naming.localAccountId, spaceId, null, unknown);
+  const wanted = unknown.join("\n");
+  useEffect(() => {
+    if (!wanted) return;
+    const ids = wanted.split("\n");
+    for (let i = 0; i < ids.length; i += SCOPED_MEMBER_CARDS_PER_REQUEST) {
+      void scopedRequestMemberCards(spaceId, ids.slice(i, i + SCOPED_MEMBER_CARDS_PER_REQUEST)).catch(() => undefined);
+    }
+  }, [spaceId, wanted]);
   const remembered = useRef(new Map<string, string>());
   const segments = useMemo(() => {
-    const typers = rememberTyperNames(shownTypers(accountIds, naming), remembered.current);
+    const memberNames = new Map([...scopedMemberNames(rows ?? []), ...naming.memberNames]);
+    const typers = rememberTyperNames(shownTypers(accountIds, { ...naming, memberNames }), remembered.current);
     return typingSegments(typers, words);
-  }, [accountIds, naming, words]);
+  }, [accountIds, naming, rows, words]);
   return <ScopedTypingLineView segments={segments} />;
 });
 

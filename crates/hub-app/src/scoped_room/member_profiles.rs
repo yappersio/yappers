@@ -1217,23 +1217,28 @@ impl ScopedRoomUseCases {
             }
         };
         for room_id in rooms {
-            let Ok(topic) = derive_room_scope_id(&authoring::space_scope(room_id)) else {
-                continue;
-            };
-            let queues = self
-                .app
-                .scoped_room_runtime
-                .voice_presence()
-                .session_queues(room_id, &topic, None, None);
-            if queues.is_empty() {
-                continue;
-            }
-            let Some(card) = local_card(&self.app, room_id, device) else {
-                continue;
-            };
-            for (_, queue) in queues {
-                send_frames(&queue, card_frames(topic, vec![card.clone()]));
-            }
+            self.announce_member_profile_in(room_id, device);
+        }
+    }
+
+    /// Share the current signed profile with sessions reading this Space.
+    pub fn announce_member_profile_in(&self, room_id: RoomId, device: &DeviceKeyBundle) {
+        let Ok(topic) = derive_room_scope_id(&authoring::space_scope(room_id)) else {
+            return;
+        };
+        let queues = self
+            .app
+            .scoped_room_runtime
+            .voice_presence()
+            .session_queues(room_id, &topic, None, None);
+        if queues.is_empty() {
+            return;
+        }
+        let Some(card) = local_card(&self.app, room_id, device) else {
+            return;
+        };
+        for (_, queue) in queues {
+            send_frames(&queue, card_frames(topic, vec![card.clone()]));
         }
     }
 }

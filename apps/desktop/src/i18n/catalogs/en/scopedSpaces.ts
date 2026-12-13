@@ -663,6 +663,8 @@ export const scopedSpacesMessages = {
   mirrorEnable: "Enable mirror",
   mirrorHelp: "Keeps this Space's history and files here for members. Yappers must stay running.",
   mirrorNotSaved: "The mirror setting wasn't saved. Try again.",
+  grantBotMirror: "Allow this bot to mirror the Space",
+  mirrorRole: "Mirror Space",
   mirrorSpacePermissionDescription: "Can keep a full copy of this Space and share it with members.",
   mirrorNotPermitted: "Your role doesn't allow mirroring this Space.",
   mirrorRevoked: "Mirroring stopped: your role no longer allows it.",

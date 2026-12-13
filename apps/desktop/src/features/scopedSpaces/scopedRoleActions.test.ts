@@ -21,6 +21,7 @@ import {
   appointScopedAdminAction,
   declineScopedOwnershipOfferAction,
   defineScopedRoleAction,
+  grantBotMirror,
   deleteScopedRoleAction,
   offerScopedOwnershipAction,
   removeScopedAdminAction,
@@ -107,6 +108,25 @@ beforeEach(() => {
   vi.mocked(scopedSpaceRoles).mockResolvedValue({ roles: [MODERATORS], offers: [] });
   vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [MEMBER], next: null, total: 1, bots: 0 });
   vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [], syncing: [] });
+});
+
+describe("grantBotMirror", () => {
+  it("creates a dedicated mirror role even if a broader one has the same name", async () => {
+    vi.mocked(scopedSpaceRoles).mockResolvedValue({ roles: [{ ...MODERATORS, name: "Mirror Space",
+      permissions: ["mirror_space", "kick"] }], offers: [] });
+    vi.mocked(scopedDefineRole).mockResolvedValue({ roleId: OPERATION_ID });
+    const store = createScopedSpaceQueryStore();
+    const result = await grantBotMirror(store, SPACE_ID, ACCOUNT_ID, "Mirror Space");
+    expect(result.ok).toBe(true);
+    expect(scopedDefineRole).toHaveBeenCalledWith(SPACE_ID, "Mirror Space", ["mirror_space"], PLAIN);
+    expect(scopedAssignRole).toHaveBeenCalledExactlyOnceWith(SPACE_ID, OPERATION_ID, ACCOUNT_ID);
+  });
+  it("reuses an existing mirror-only role regardless of language", async () => {
+    vi.mocked(scopedSpaceRoles).mockResolvedValue({ roles: [{ ...MODERATORS, name: "Yansıt", permissions: ["mirror_space"] }], offers: [] });
+    await grantBotMirror(createScopedSpaceQueryStore(), SPACE_ID, ACCOUNT_ID, "Mirror Space");
+    expect(scopedDefineRole).not.toHaveBeenCalled();
+    expect(scopedAssignRole).toHaveBeenCalledWith(SPACE_ID, ROLE_ID, ACCOUNT_ID);
+  });
 });
 
 describe("defineScopedRoleAction", () => {

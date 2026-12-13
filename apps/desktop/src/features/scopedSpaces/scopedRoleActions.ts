@@ -30,6 +30,7 @@ import {
   scopedDeleteRole,
   scopedOfferOwnership,
   scopedRemoveAdmin,
+  scopedSpaceRoles,
   scopedUnassignRole,
   scopedUpdateRole,
   type ScopedPermission,
@@ -95,6 +96,25 @@ export async function deleteScopedRoleAction(
     ]);
     uiSound("deleted");
     return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+/** Read the current masks. A role's display name alone cannot authorize
+ * assigning all its permissions to a bot. */
+export async function grantBotMirror(
+  store: ScopedSpaceQueryStore, spaceId: string, accountId: string, roleName: string,
+): Promise<ScopedActionResult> {
+  const owner = store.getState().accountId;
+  try {
+    const { roles } = await scopedSpaceRoles(spaceId);
+    if (store.getState().accountId !== owner) return { ok: false, errorCode: "scoped_action_changed" };
+    const existing = roles.find(role => role.permissions.length === 1 && role.permissions[0] === "mirror_space");
+    const { roleId } = existing ?? await scopedDefineRole(spaceId, roleName, ["mirror_space"],
+      { color: null, badge: null, hoist: false });
+    if (store.getState().accountId !== owner) return { ok: false, errorCode: "scoped_action_changed" };
+    return await setScopedMemberRoleAction(store, spaceId, roleId, accountId, true);
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };
   }

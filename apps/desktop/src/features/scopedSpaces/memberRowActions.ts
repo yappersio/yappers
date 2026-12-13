@@ -14,7 +14,7 @@ import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import { memberRelationActions, type MemberRelation, type MemberRelationAction } from "./memberRelation";
 import type { MemberView } from "./memberSections";
 import type { ScopedModerationTarget } from "./scopedModerationActions";
-import { setScopedMemberRoleAction } from "./scopedRoleActions";
+import { grantBotMirror, setScopedMemberRoleAction } from "./scopedRoleActions";
 import type { ScopedActionResult } from "./scopedSpaceActions";
 import {
   canManageScopedMemberRoles,
@@ -109,6 +109,14 @@ export function memberRolesSubmenu(
   };
 }
 
+export function canGrantBotMirror(member: MemberView["member"], standing: ScopedLocalStanding,
+  roles: readonly ScopedRoleSummary[]): boolean {
+  return member.automated === true && !member.isLocal && !member.isOwner && !member.isAdmin &&
+    canManageScopedMemberRoles(standing, member) && standing.permissions.includes("mirror_space") &&
+    !roles.some(role => member.roleIds.includes(role.roleId) &&
+      (role.permissions.includes("mirror_space") || role.permissions.includes("manage_space")));
+}
+
 export function memberMenuItems(
   view: MemberView,
   context: MemberRowContext,
@@ -137,6 +145,19 @@ export function memberMenuItems(
     }
   }
   const allRoles = context.rolesEntry?.kind === "roles" ? context.rolesEntry.roles : [];
+  if (canGrantBotMirror(member, standing, allRoles)) {
+    items.push({
+      id: "grant-bot-mirror",
+      label: text.grantBotMirror,
+      icon: createElement(ShieldPlus, { "aria-hidden": true, size: 15 }),
+      onSelect: () => {
+        void grantBotMirror(scopedSpaceQueryStore, context.spaceId, accountId, text.mirrorRole).then(result => {
+          if (!result.ok) toast.show({ tone: "danger", title: text.memberRoleFailed(text.mirrorRole),
+            description: text.errorMessage(result.errorCode) });
+        });
+      },
+    });
+  }
   const runRoleToggle = async (
     role: ScopedRoleSummary,
     assign: boolean,

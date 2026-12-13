@@ -187,6 +187,25 @@ impl DesktopState {
         .await
     }
 
+    /// A join greeting may precede admission. Send the bot's signed card
+    /// to the joined Space again once its own membership has landed.
+    #[cfg(desktop)]
+    pub(crate) async fn announce_joined_bot(&self, room_id: RoomId) {
+        let scoped = self.app.scoped_rooms();
+        if let Ok(device) = self
+            .bind_device_for_read(
+                DesktopStateError::DeviceUnlock,
+                super::scoped_spaces::scoped_stale_binding,
+            )
+            .await
+            && scoped
+                .is_member(room_id, device.identity().account_id())
+                .unwrap_or(false)
+        {
+            scoped.announce_member_profile_in(room_id, device.signing_device());
+        }
+    }
+
     /// A bot is never held by onboarding: its host accepts for it, with no
     /// role, whenever the gate holds it in `room_id`. Best effort; a refusal
     /// is logged and retried on the next change.

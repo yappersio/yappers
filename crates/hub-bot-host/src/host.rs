@@ -2953,11 +2953,12 @@ fn schedule_refused(error: ScheduleError) -> Refusal {
 }
 
 /// Whether `change` may have changed the account's Space list.
-fn touches_spaces(change: &StateInvalidation, own: Option<&str>) -> bool {
+pub(crate) fn touches_spaces(change: &StateInvalidation, own: Option<&str>) -> bool {
     change.scopes.as_slice().iter().any(|scope| match scope {
         StateInvalidationScope::SpaceList
         | StateInvalidationScope::SpacesDashboard
         | StateInvalidationScope::Space { .. }
+        | StateInvalidationScope::SpaceRoles { .. }
         | StateInvalidationScope::SpaceDashboard { .. } => true,
         StateInvalidationScope::SpaceMember { account_id, .. } => {
             own == Some(

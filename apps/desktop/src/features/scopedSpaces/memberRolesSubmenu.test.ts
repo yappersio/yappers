@@ -4,7 +4,7 @@ import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import type { HubMenuCheckboxItem, HubMenuSubmenu } from "../../shared/ui/primitive/menuModel";
 
-import { memberRolesSubmenu } from "./memberRowActions";
+import { canGrantBotMirror, memberRolesSubmenu } from "./memberRowActions";
 
 const role = (roleId: string, permissions: ScopedRoleSummary["permissions"]): ScopedRoleSummary =>
   ({ roleId, name: `Role ${roleId}`, permissions, memberCount: 0 }) as ScopedRoleSummary;
@@ -18,6 +18,15 @@ const member = (over: Partial<ScopedSpaceMember> = {}): ScopedSpaceMember =>
 const MANAGER = { isOwner: false, permissions: ["manage_roles", "pin_messages"] as const };
 const submenu = (entry: ReturnType<typeof memberRolesSubmenu>) => entry as HubMenuSubmenu;
 const items = (entry: ReturnType<typeof memberRolesSubmenu>) => submenu(entry).items as HubMenuCheckboxItem[];
+
+it("offers the mirror grant only for a manageable bot that needs it", () => {
+  const bot = member({ automated: true });
+  const owner = { isOwner: true, permissions: ["manage_roles", "mirror_space"] as const };
+  expect(canGrantBotMirror(bot, owner, [])).toBe(true);
+  expect(canGrantBotMirror(member(), owner, [])).toBe(false);
+  expect(canGrantBotMirror(bot, MANAGER, [])).toBe(false);
+  expect(canGrantBotMirror({ ...bot, roleIds: ["r"] }, owner, [role("r", ["mirror_space"])])).toBe(false);
+});
 
 describe("memberRolesSubmenu", () => {
   it("lists every role as a checkable item, checked for the roles the member holds", () => {

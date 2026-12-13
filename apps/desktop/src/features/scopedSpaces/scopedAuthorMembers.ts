@@ -46,6 +46,7 @@ export function createScopedAuthorMembers({ query, read, photos }: Dependencies)
   const leases = new Map<string, Map<string, number>>();
   const queued = new Map<string, Set<string>>();
   const reading = new Map<string, Set<string>>();
+  const changedDuringRead = new Map<string, Set<string>>();
   /** Asked and no current member: not asked again until the Space changes. */
   const absent = new Map<string, Set<string>>();
   const inFlight = new Set<Promise<void>>();
@@ -58,7 +59,7 @@ export function createScopedAuthorMembers({ query, read, photos }: Dependencies)
   };
 
   function reset(accountId: string | null): void {
-    leases.clear(); queued.clear(); reading.clear(); absent.clear();
+    leases.clear(); queued.clear(); reading.clear(); changedDuringRead.clear(); absent.clear();
     store.setState({ accountId, rows: {} });
   }
 
@@ -72,7 +73,11 @@ export function createScopedAuthorMembers({ query, read, photos }: Dependencies)
   function ask(spaceId: string, accountIds: Iterable<string>, again = false): void {
     const wanted = setOf(queued, spaceId);
     for (const accountId of accountIds) {
-      if (reading.get(spaceId)?.has(accountId) || absent.get(spaceId)?.has(accountId)) continue;
+      if (reading.get(spaceId)?.has(accountId)) {
+        if (again) setOf(changedDuringRead, spaceId).add(accountId);
+        continue;
+      }
+      if (absent.get(spaceId)?.has(accountId)) continue;
       if (!again && held(spaceId, accountId)) continue;
       wanted.add(accountId);
     }
@@ -93,7 +98,7 @@ export function createScopedAuthorMembers({ query, read, photos }: Dependencies)
         batch.forEach((accountId) => busy.add(accountId));
         const run = read(spaceId, batch).then(
           (members) => {
-            if (store.getState().accountId !== owner) return;
+            if (store.getState().accountId !== owner || reading.get(spaceId) !== busy) return;
             const found = new Set(members.map((member) => member.accountId));
             const missing = setOf(absent, spaceId);
             for (const accountId of batch) if (!found.has(accountId)) missing.add(accountId);
@@ -108,11 +113,16 @@ export function createScopedAuthorMembers({ query, read, photos }: Dependencies)
           },
           () => {
             // Unread rows stay unnamed until the Space changes, so a failing read is not retried in a loop.
-            if (store.getState().accountId === owner) batch.forEach((accountId) => setOf(absent, spaceId).add(accountId));
+            if (reading.get(spaceId) === busy) batch.forEach((accountId) => setOf(absent, spaceId).add(accountId));
           },
         ).finally(() => {
-          batch.forEach((accountId) => reading.get(spaceId)?.delete(accountId));
           inFlight.delete(run);
+          if (reading.get(spaceId) !== busy) return;
+          batch.forEach((accountId) => busy.delete(accountId));
+          // A card may arrive after this read captured an unnamed row. Coalesce
+          // all changes during the read into one follow-up for the affected ids.
+          const changed = batch.filter((id) => changedDuringRead.get(spaceId)?.delete(id));
+          if (changed.length > 0) refresh(spaceId, changed);
         });
         inFlight.add(run);
       }

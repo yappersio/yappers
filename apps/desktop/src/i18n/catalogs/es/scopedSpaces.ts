@@ -691,6 +691,8 @@ export const scopedSpacesMessages = {
   mirrorEnable: "Activar espejo",
   mirrorHelp: "Mantiene aquí el historial y los archivos de este Space para los miembros. Yappers debe seguir en marcha.",
   mirrorNotSaved: "El ajuste de espejo no se guardó. Inténtalo de nuevo.",
+  grantBotMirror: "Permitir que este bot replique el Space",
+  mirrorRole: "Replicar Space",
   mirrorSpacePermissionDescription: "Puede guardar una copia completa de este Space y compartirla con los miembros.",
   mirrorNotPermitted: "Tu rol no permite hacer espejo de este Space.",
   mirrorRevoked: "El espejo se detuvo: tu rol ya no lo permite.",

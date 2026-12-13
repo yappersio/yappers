@@ -21,6 +21,19 @@ function setup(members: (spaceId: string, ids: readonly string[]) => ScopedSpace
 }
 
 describe("Author rows read by id", () => {
+  it("does not lose a bot card that arrives during the initial typer row read", async () => {
+    const { authors, read, rows } = setup(() => [member("bot", "Yappers")]);
+    let release!: (rows: ScopedSpaceMember[]) => void;
+    read.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    authors.lease("me", "space", ["bot"]);
+    await Promise.resolve();
+    authors.refresh("space", ["bot"]);
+    release([{ ...member("bot"), displayName: null }]);
+    await authors.settled();
+    expect(rows("space").bot?.displayName).toBe("Yappers");
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it("reads the authors of every window of a Space once, together", async () => {
     const { read, authors, rows } = setup();
     authors.lease("me", "space", ["a", "b"]);

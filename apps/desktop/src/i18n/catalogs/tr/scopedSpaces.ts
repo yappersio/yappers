@@ -633,6 +633,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   mirrorEnable: "Bu cihazı ayna yap",
   mirrorHelp: "Bu Space'in geçmişi ve dosyaları üyeler için burada tutulur. Yappers açık kalmalı.",
   mirrorNotSaved: "Ayna ayarı kaydedilmedi. Tekrar dene.",
+  grantBotMirror: "Bu botun Space’i yansıtmasına izin ver",
+  mirrorRole: "Space yansıtma",
   mirrorSpacePermissionDescription: "Bu Space'in tam kopyasını tutup üyelerle paylaşabilir.",
   mirrorNotPermitted: "Rolün bu Space'i aynalamaya izin vermiyor.",
   mirrorRevoked: "Aynalık durdu: rolün artık buna izin vermiyor.",

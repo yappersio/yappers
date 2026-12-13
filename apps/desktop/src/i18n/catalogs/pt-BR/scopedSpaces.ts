@@ -689,6 +689,8 @@ export const scopedSpacesMessages = {
   mirrorEnable: "Ativar espelho",
   mirrorHelp: "Mantém o histórico e os arquivos deste Space aqui para os membros. O Yappers precisa continuar em execução.",
   mirrorNotSaved: "A configuração de espelho não foi salva. Tente de novo.",
+  grantBotMirror: "Permitir que este bot espelhe o Space",
+  mirrorRole: "Espelhar Space",
   mirrorSpacePermissionDescription: "Pode manter uma cópia completa deste Space e compartilhá-la com os membros.",
   mirrorNotPermitted: "Seu cargo não permite espelhar este Space.",
   mirrorRevoked: "O espelhamento parou: seu cargo não permite mais.",
