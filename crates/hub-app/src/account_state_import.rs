@@ -1151,12 +1151,12 @@ fn accepted_backup_core_records(
     let Ok(catalog) = DocumentCatalog::new(owner, &descriptors) else {
         return BTreeSet::new();
     };
-    let mut chains = BTreeMap::new();
+    let mut chains: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for operation in verified {
         let body = &operation.unsigned.id_body;
         chains
             .entry((body.author_device_id, body.author_device_generation))
-            .or_insert_with(Vec::new)
+            .or_default()
             .push((*operation).clone());
     }
     let mut rotations = BTreeMap::new();

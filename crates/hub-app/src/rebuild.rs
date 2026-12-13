@@ -231,7 +231,7 @@ fn rebuild_account_from_store_with_checkpoint(
             device_id: body.author_device_id,
             device_generation: body.author_device_generation,
         };
-        let chain = loaded_chains.entry(selector).or_insert_with(Vec::new);
+        let chain = loaded_chains.entry(selector).or_default();
         loaded_source_operations = loaded_source_operations.saturating_add(1);
         if u64::try_from(loaded_source_operations).unwrap_or(u64::MAX)
             > limits.max_source_operations

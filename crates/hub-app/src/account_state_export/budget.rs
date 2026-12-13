@@ -226,7 +226,7 @@ fn account_carry(snapshot: &mut AccountStateExport) -> Result<(), AccountStateEx
                 .map(|head| head.operation_id),
         );
     }
-    let mut groups = BTreeMap::new();
+    let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for operation in operations {
         let body = &operation.unsigned.id_body;
         groups
@@ -235,7 +235,7 @@ fn account_carry(snapshot: &mut AccountStateExport) -> Result<(), AccountStateEx
                 body.author_device_id,
                 body.author_device_generation,
             ))
-            .or_insert_with(Vec::new)
+            .or_default()
             .push(operation);
     }
     let mut groups: Vec<_> = groups.into_values().collect();
