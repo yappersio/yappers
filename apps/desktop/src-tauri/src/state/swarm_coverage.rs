@@ -2,6 +2,28 @@
 use super::DesktopState;
 use hub_store::mailbox::receipt_intent::ReceiptPreference;
 
+/// Read the same LIVE announcements as the channel list, before a viewer
+/// has a dedicated media link to the publisher.
+pub(crate) fn live_screens(
+    state: &DesktopState,
+    space: &str,
+    channel: &str,
+) -> Result<Vec<hub_app::StreamPeer>, String> {
+    let room = super::scoped_spaces::parse_scoped_room_id(space).map_err(|_| "invalid Space ID")?;
+    let channel =
+        super::scoped_spaces::parse_scoped_channel_id(channel).map_err(|_| "invalid channel ID")?;
+    Ok(state
+        .app
+        .scoped_rooms()
+        .voice_streamers(room, channel)
+        .into_iter()
+        .map(|(account_id, device_id)| hub_app::StreamPeer {
+            account_id,
+            device_id,
+        })
+        .collect())
+}
+
 /// Lets the probe compare signed history without guessing join timing.
 pub fn history_evidence(state: &DesktopState, room: String) -> Result<serde_json::Value, String> {
     let room = super::scoped_spaces::parse_scoped_room_id(&room).map_err(|_| "invalid Space ID")?;

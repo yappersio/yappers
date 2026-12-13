@@ -1185,6 +1185,16 @@ impl ShareHub {
     /// Refuses `viewer`, waiting in the queue, as full, saying why in the
     /// log; it leaves the tree, so a watch it sends again is a new one.
     fn refuse_queued(&mut self, track: TrackKind, viewer: StreamPeer, reason: &str) {
+        #[cfg(feature = "swarm-hooks")]
+        if track.is_screen()
+            && let Some(sharer) = self.published.get(&track)
+        {
+            let (relayed, _) = self.path_of(viewer);
+            crate::swarm_hooks::note_screen_refusal(
+                viewer.device_id,
+                sharer.tree.has_room(relayed),
+            );
+        }
         super::log::refused(
             super::log::track_label(track.is_camera()),
             &super::log::short_peer(viewer),

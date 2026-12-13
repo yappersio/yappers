@@ -1102,16 +1102,21 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "video_stop" => swarm_hooks::video_stop(&bot.state)
             .await
             .map_err(|error| CmdError::new("video_stop", error)),
-        "video_watch" => swarm_hooks::video_watch(&bot.state, a.opt_str("sharer").as_deref())
-            .await
-            .map_err(|error| {
-                let code = if error == "video_no_stream" {
-                    "video_no_stream"
-                } else {
-                    "video_watch"
-                };
-                CmdError::new(code, error)
-            }),
+        "video_watch" => swarm_hooks::video_watch(
+            &bot.state,
+            a.opt_str("sharer").as_deref(),
+            a.opt_str("sharerDevice").as_deref(),
+            a.0["spaceId"].as_str().zip(a.0["channelId"].as_str()),
+        )
+        .await
+        .map_err(|error| {
+            let code = match error.as_str() {
+                "video_no_stream" => "video_no_stream",
+                "video_link_pending" => "video_link_pending",
+                _ => "video_watch",
+            };
+            CmdError::new(code, error)
+        }),
         "video_unwatch" => swarm_hooks::video_unwatch(&bot.state)
             .await
             .map_err(|error| CmdError::new("video_unwatch", error)),

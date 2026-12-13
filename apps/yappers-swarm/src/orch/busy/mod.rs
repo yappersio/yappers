@@ -60,6 +60,17 @@ const PENDING_OBJECT: &[&str] = &[
     "scoped_poll_not_found",
 ];
 
+fn watch_seconds(stats: &Value, elapsed: u64) -> u64 {
+    match (stats["startedMs"].as_u64(), stats["endedMs"].as_u64()) {
+        (Some(start), Some(end)) if end >= start => (end - start) / 1_000,
+        _ => elapsed,
+    }
+}
+
+fn full_with_room(tree: &Value, device: &str) -> bool {
+    tree["refusedWithRoom"][device].as_bool() != Some(false)
+}
+
 fn finding(category: &str, hard: bool, device: Option<&str>, detail: String) -> Finding {
     Finding {
         category: category.to_owned(),
@@ -185,8 +196,6 @@ pub struct TreeShape {
     pub direct: usize,
     /// Viewers feeding at least one other.
     pub relays: usize,
-    /// Viewers feeding nobody.
-    pub leaves: usize,
     pub depth: u64,
     pub max_children: usize,
 }
@@ -216,7 +225,6 @@ impl TreeShape {
                 .filter(|viewer| viewer["parentDeviceId"].is_null())
                 .count(),
             relays,
-            leaves: viewers.len() - relays,
             depth: viewers
                 .iter()
                 .filter_map(|viewer| viewer["depth"].as_u64())
@@ -1451,52 +1459,124 @@ impl Busy {
     }
 
     async fn watch(&self, exec: &Exec, device: &str, streamer: &str) -> bool {
-        if !lock(&self.state).voice.contains_key(device) {
+        let Some((space, channel)) = lock(&self.state)
+            .voice
+            .get(device)
+            .map(|stay| (stay.space.clone(), stay.channel))
+        else {
             return false;
-        }
+        };
+        let (Some(space_id), Some(channel_id)) = (
+            Self::space_id(exec, &space),
+            self.voice_channel(exec, &space, channel),
+        ) else {
+            return false;
+        };
         let Some(live_since) = self
             .wait_for(|state| state.streaming.get(streamer).copied())
             .await
         else {
             return false;
         };
-        let Some((sharer, _)) = self.ids(exec, streamer).await else {
+        let Some((sharer, sharer_device)) = self.ids(exec, streamer).await else {
             return false;
         };
-        let deadline = Instant::now() + Duration::from_secs(45);
-        loop {
+        let args = json!({"sharer": sharer, "sharerDevice": sharer_device,
+            "spaceId": space_id, "channelId": channel_id});
+        let deadline = Instant::now() + Duration::from_secs(exec.config.timeouts.request_arrival_s);
+        let mut seen_live = false;
+        while lock(&self.state).streaming.get(streamer) == Some(&live_since) {
             match self
-                .cmd(exec, device, "video_watch", json!({"sharer": sharer}))
+                .cmd_expect(
+                    exec,
+                    device,
+                    "video_watch",
+                    args.clone(),
+                    &["video_link_pending"],
+                )
                 .await
             {
                 Outcome::Ok(_) => {
-                    lock(&self.state)
-                        .watching
-                        .insert(device.to_owned(), (streamer.to_owned(), now_ms()));
-                    self.check_full(exec, device, streamer).await;
-                    return true;
-                }
-                Outcome::Failed(code) if code == "video_no_stream" => {
-                    if Instant::now() >= deadline {
-                        if lock(&self.state).streaming.contains_key(streamer) {
-                            self.push(finding(
-                                "busy_stream_not_shown",
-                                true,
-                                Some(device),
-                                format!(
-                                    "{streamer} has been live {} s in this device's voice channel, \
-                                     and this device still shows no stream to watch",
-                                    (now_ms() - live_since) / 1_000
-                                ),
-                            ));
-                        }
-                        return false;
+                    let since = now_ms();
+                    seen_live = true;
+                    if !self
+                        .retry_early_watch(exec, device, streamer, since, deadline)
+                        .await
+                    {
+                        lock(&self.state)
+                            .watching
+                            .insert(device.to_owned(), (streamer.to_owned(), since));
+                        return true;
                     }
-                    tokio::time::sleep(Duration::from_secs(3)).await;
                 }
+                Outcome::Failed(code) if code == "video_link_pending" => seen_live = true,
+                Outcome::Failed(code) if code == "video_no_stream" => {}
                 Outcome::Failed(_) => return false,
             }
+            if Instant::now() >= deadline {
+                if lock(&self.state).streaming.get(streamer) == Some(&live_since) {
+                    let (category, problem) = if seen_live {
+                        (
+                            "busy_video_link_unavailable",
+                            "no media link reached the live publisher",
+                        )
+                    } else {
+                        (
+                            "busy_stream_not_shown",
+                            "the channel still shows no LIVE announcement",
+                        )
+                    };
+                    self.push(finding(
+                        category,
+                        true,
+                        Some(device),
+                        format!(
+                            "{streamer} has been live {} s and {problem}",
+                            now_ms().saturating_sub(live_since) / 1_000
+                        ),
+                    ));
+                }
+                return false;
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
         }
+        false
+    }
+
+    // Subscribe can succeed before admission. Retry only an ended attempt
+    // with no media. Keep its evidence, and never restart an active watch.
+    async fn retry_early_watch(
+        &self,
+        exec: &Exec,
+        device: &str,
+        streamer: &str,
+        since: u64,
+        deadline: Instant,
+    ) -> bool {
+        let until = deadline.min(Instant::now() + Duration::from_secs(30));
+        while Instant::now() < until {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let Outcome::Ok(stats) = self.cmd(exec, device, "video_stats", json!({})).await else {
+                return false;
+            };
+            let watch = &stats["watch"];
+            if watch["frames"].as_u64() != Some(0) {
+                return false;
+            }
+            if let Some(reason) = watch["ended"].as_str() {
+                if !matches!(reason, "Unavailable" | "LinkLost") || Instant::now() >= until {
+                    return false;
+                }
+                lock(&self.records).watches.push(WatchRecord {
+                    device: device.to_owned(),
+                    streamer: streamer.to_owned(),
+                    seconds: watch_seconds(watch, now_ms().saturating_sub(since) / 1_000),
+                    stats: watch.clone(),
+                });
+                return true;
+            }
+        }
+        false
     }
 
     async fn unwatch(&self, exec: &Exec, device: &str) -> bool {
@@ -1508,11 +1588,19 @@ impl Busy {
             return false;
         };
         let stats = answer["watch"].clone();
-        let seconds = (now_ms() - since) / 1_000;
+        let seconds = watch_seconds(&stats, now_ms().saturating_sub(since) / 1_000);
         let frames = stats["frames"].as_u64().unwrap_or(0);
         let still_live = lock(&self.state).streaming.contains_key(&streamer);
         let ended = stats["ended"].as_str().map(str::to_owned);
-        if seconds >= 30 && frames == 0 {
+        if ended.as_deref() == Some("Full") && frames == 0 {
+            self.check_full(exec, device, &streamer).await;
+        } else if seconds < 30
+            && frames == 0
+            && matches!(ended.as_deref(), Some("Unavailable" | "LinkLost"))
+        {
+            self.push(finding("busy_video_link_unavailable", true, Some(device),
+                format!("the watch of {streamer} ended before the first frame after {seconds} s: {stats}")));
+        } else if seconds >= 30 && frames == 0 {
             self.push(finding(
                 "busy_video_no_frames",
                 true,
@@ -1558,30 +1646,24 @@ impl Busy {
         true
     }
 
-    /// A watch the share turned away as full, while its tree still had a
-    /// viewer feeding nobody (a relay with room), is a finding.
+    /// Judge a refusal against the capacity the publisher recorded when it
+    /// refused this device, even if the scheduled unwatch comes minutes later.
     async fn check_full(&self, exec: &Exec, device: &str, streamer: &str) {
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        let Outcome::Ok(stats) = self.cmd(exec, device, "video_stats", json!({})).await else {
-            return;
-        };
-        if stats["watch"]["ended"] != "Full" {
-            return;
-        }
-        lock(&self.state).watching.remove(device);
         let tree = match self.cmd(exec, streamer, "video_tree", json!({})).await {
             Outcome::Ok(tree) => tree,
             Outcome::Failed(_) => Value::Null,
         };
-        let shape = TreeShape::of(&tree);
+        let unexpected = lock(&self.state)
+            .ids
+            .get(device)
+            .is_none_or(|(_, id)| full_with_room(&tree, id));
         self.push(finding(
             "busy_party_full",
-            shape.leaves > 0,
+            unexpected,
             Some(device),
             format!(
-                "{streamer}'s stream refused this viewer as full with {} viewers in its tree, \
-                 {} of them feeding nobody (relay room left); tree depth {}",
-                shape.viewers, shape.leaves, shape.depth
+                "{streamer} refused the watch as full, no-capacity confirmed: {}",
+                !unexpected
             ),
         ));
     }
@@ -2716,6 +2798,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_early_refusal_does_not_count_as_minutes_of_silent_video() {
+        let full = json!({"startedMs": 1000,"endedMs": 16000,"ended":"Full","frames":0});
+        assert_eq!(watch_seconds(&full, 200), 15);
+        assert_eq!(watch_seconds(&json!({"frames":0}), 200), 200);
+        assert!(!full_with_room(
+            &json!({"refusedWithRoom":{"abc":false}}),
+            "abc"
+        ));
+        assert!(full_with_room(
+            &json!({"refusedWithRoom":{"abc":true}}),
+            "abc"
+        ));
+        assert!(
+            full_with_room(&json!({}), "abc"),
+            "missing evidence cannot excuse a refusal"
+        );
+    }
+
+    #[test]
     fn missing_thread_is_retryable_but_a_denial_is_not() {
         assert!(PENDING_OBJECT.contains(&"scoped_not_found"));
         assert!(PENDING_OBJECT.contains(&"scoped_thread_not_found"));
@@ -2738,7 +2839,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tree_shape_counts_relays_leaves_and_depth() {
+    fn a_tree_shape_counts_relays_and_depth() {
         let tree = json!({"viewers": [
             {"deviceId": "a", "parentDeviceId": null, "depth": 1},
             {"deviceId": "b", "parentDeviceId": null, "depth": 1},
@@ -2752,7 +2853,6 @@ mod tests {
                 viewers: 5,
                 direct: 2,
                 relays: 2,
-                leaves: 3,
                 depth: 3,
                 max_children: 2,
             }

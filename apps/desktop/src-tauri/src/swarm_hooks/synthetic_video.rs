@@ -29,7 +29,8 @@ use std::{
 
 use hub_app::{
     EncodedVideoFrame, PushOutcome, ShareBestFor, ShareFrameRate, ShareQuality, ShareResolution,
-    ShareSettings, SharerEvent, StreamSettings, TrackKind, VideoDecoders, ViewerEvent, WatchAsk,
+    ShareSettings, SharerEvent, StreamPeer, StreamSettings, TrackKind, VideoDecoders, ViewerEvent,
+    WatchAsk,
 };
 use hub_core::{sync::LockExt, wire::AudioCodecProfile};
 use serde_json::{Value, json};
@@ -565,6 +566,7 @@ struct WatchStats {
     latencies_ms: VecDeque<u64>,
     notices: u64,
     ended: Option<String>,
+    ended_at: Option<u64>,
     sharer: String,
     width: u64,
     height: u64,
@@ -636,6 +638,7 @@ pub async fn video_start(
     {
         return Ok(json!({ "alreadyLive": true, "share": stats }));
     }
+    hub_app::swarm_hooks::reset_screen_refusals();
     let fps = fps.clamp(1, 15);
     let share = state.app().screen_share();
     let session = share
@@ -815,6 +818,7 @@ fn watch_json(watching: &Watching) -> Value {
         "serving": stats.serving,
         "notices": stats.notices,
         "ended": stats.ended,
+        "endedMs": stats.ended_at,
         "width": stats.width,
         "height": stats.height,
     })
@@ -844,7 +848,8 @@ pub fn video_tree(state: &DesktopState) -> Value {
                 .collect()
         })
         .unwrap_or_default();
-    json!({ "live": share.live.contains_key(&TrackKind::SCREEN), "viewers": viewers })
+    json!({ "live": share.live.contains_key(&TrackKind::SCREEN), "viewers": viewers,
+        "refusedWithRoom": hub_app::swarm_hooks::screen_refusals() })
 }
 
 /// Who streams in this device's call now: `[{accountId, deviceId}]`.
@@ -867,11 +872,24 @@ pub fn video_streams(state: &DesktopState) -> Value {
     json!({ "streams": streams })
 }
 
+fn select_streamer(
+    peers: impl IntoIterator<Item = StreamPeer>,
+    account: Option<&str>,
+    device: Option<&str>,
+) -> Option<StreamPeer> {
+    peers.into_iter().find(|peer| {
+        account.is_none_or(|id| encode_id(peer.account_id.as_bytes()) == id)
+            && device.is_none_or(|id| encode_id(peer.device_id.as_bytes()) == id)
+    })
+}
+
 /// Watches the screen of `sharer_account` (or the first screen live in the
 /// call), counting what arrives.
 pub async fn video_watch(
     state: &DesktopState,
     sharer_account: Option<&str>,
+    sharer_device: Option<&str>,
+    channel: Option<(&str, &str)>,
 ) -> Result<Value, String> {
     if let Some(current) = with_video(|video| video.watching.as_ref().map(watch_json))
         && current["ended"].is_null()
@@ -879,16 +897,24 @@ pub async fn video_watch(
         return Ok(json!({ "alreadyWatching": true, "watch": current }));
     }
     let share = state.app().screen_share();
-    let peer = share
-        .state()
-        .streams
-        .keys()
-        .filter(|(_, track)| *track == TrackKind::SCREEN)
-        .map(|(peer, _)| *peer)
-        .find(|peer| {
-            sharer_account.is_none_or(|wanted| encode_id(peer.account_id.as_bytes()) == wanted)
-        })
-        .ok_or_else(|| "video_no_stream".to_owned())?;
+    let peer = match channel {
+        Some((space, channel)) => select_streamer(
+            crate::state::swarm_coverage::live_screens(state, space, channel)?,
+            sharer_account,
+            sharer_device,
+        ),
+        None => select_streamer(
+            share
+                .state()
+                .streams
+                .keys()
+                .filter(|(_, track)| *track == TrackKind::SCREEN)
+                .map(|(peer, _)| *peer),
+            sharer_account,
+            sharer_device,
+        ),
+    }
+    .ok_or_else(|| "video_no_stream".to_owned())?;
     let session = share
         .watch(
             peer,
@@ -897,7 +923,10 @@ pub async fn video_watch(
             WatchAsk::MAIN,
         )
         .await
-        .map_err(|error| format!("screen_share_watch: {error:?}"))?;
+        .map_err(|error| match error {
+            hub_app::ScreenShareError::SharerUnreachable => "video_link_pending".to_owned(),
+            _ => format!("screen_share_watch: {error:?}"),
+        })?;
     let stats = Arc::new(Mutex::new(WatchStats {
         sharer: encode_id(peer.account_id.as_bytes()),
         ..WatchStats::default()
@@ -963,6 +992,7 @@ pub async fn video_watch(
                     }
                     ViewerEvent::Ended(end) => {
                         stats.ended = Some(format!("{end:?}"));
+                        stats.ended_at = Some(now_ms());
                         break;
                     }
                     _ => {}
@@ -975,10 +1005,11 @@ pub async fn video_watch(
                     last_report = Instant::now();
                 }
             }
-            stats
-                .lock_unpoisoned()
-                .ended
-                .get_or_insert_with(|| "channel_closed".to_owned());
+            let mut stats = stats.lock_unpoisoned();
+            if stats.ended.is_none() {
+                stats.ended = Some("channel_closed".to_owned());
+                stats.ended_at = Some(now_ms());
+            }
         });
     }
     let watching = Watching {
@@ -1022,6 +1053,29 @@ pub fn video_stats() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_badge_can_start_a_watch_before_any_link_announces_the_stream() {
+        use hub_core::ids::{AccountId, DeviceId};
+        let first = StreamPeer {
+            account_id: AccountId::from_bytes([1; 32]),
+            device_id: DeviceId::from_bytes([2; 32]),
+        };
+        let second = StreamPeer {
+            device_id: DeviceId::from_bytes([3; 32]),
+            ..first
+        };
+        let account = encode_id(first.account_id.as_bytes());
+        let device = encode_id(second.device_id.as_bytes());
+        assert_eq!(
+            select_streamer([first, second], Some(&account), Some(&device)),
+            Some(second)
+        );
+        assert_eq!(
+            select_streamer([first], Some(&account), Some(&device)),
+            None
+        );
+    }
 
     /// Reads Exp-Golomb and fixed fields back, as a decoder's parser would.
     struct Reader<'a> {

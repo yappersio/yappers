@@ -67,6 +67,35 @@ pub const ALL: u8 = SKIP_PACING
     | SKIP_CREATION_LIMITS;
 
 static MODIFIED_CLIENT: AtomicU8 = AtomicU8::new(0);
+/// The publisher's actual room at refusal time. A leaf may have no upload
+/// budget or no picture yet, so the shape alone cannot establish capacity.
+static SCREEN_REFUSALS: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+
+pub(crate) fn note_screen_refusal(device: hub_core::ids::DeviceId, room: bool) {
+    let mut refusals = SCREEN_REFUSALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if refusals.len() >= 1024 {
+        refusals.pop_first();
+    }
+    refusals.insert(sync_trace_hex(device.as_bytes()), room);
+}
+
+pub fn reset_screen_refusals() {
+    SCREEN_REFUSALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
+#[must_use]
+pub fn screen_refusals() -> BTreeMap<String, bool> {
+    SCREEN_REFUSALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 /// Signed relationship events authored by this process. Probes use it as a
 /// work counter independent of wall time.
 static RELATIONSHIP_EVENTS: AtomicU64 = AtomicU64::new(0);
