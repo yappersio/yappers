@@ -9,7 +9,13 @@
 
 use hub_core::limits::ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS;
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
-use hub_net::{MemoryNetwork, short_code_registry::MemoryShortCodeRegistry};
+use hub_net::{
+    MemoryNetwork,
+    short_code_registry::{
+        MemoryShortCodeRegistry, ShortCodeLookup, ShortCodeLookupError, ShortCodePublishReport,
+        ShortCodeRegistryError, ShortCodeRegistryFuture,
+    },
+};
 
 use crate::{InitialVaultProtector, ScopedInviteTicket, UnlockedLocalDevice};
 
@@ -734,17 +740,22 @@ async fn bot_inputs_resolve_to_the_same_room_kind_and_signed_link() {
             .await
             .unwrap();
         let short = shared.short.unwrap().code;
+        // Publishing the fixture can warm the crypto cache. Clear this
+        // unique code before each spelling so only the preview can reuse it.
         let permanent = shared.code.encode();
         let body = permanent.strip_prefix("YAPPERS:").unwrap();
-        for input in [
-            link.clone(),
-            short.clone(),
-            permanent.clone(),
-            format!("https://yapp.contact/space#{short}"),
-            format!("https://yapp.contact/space#{body}"),
-            format!("https://yapp.contact/space#{link}"),
-            short.to_lowercase().replace('-', " "),
+        for (input, roots) in [
+            (short.clone(), 1),
+            // The bot host passes the resolved signed link into redemption.
+            (link.clone(), 0),
+            (permanent.clone(), 0),
+            (format!("https://yapp.contact/space#{short}"), 0),
+            (format!("https://yapp.contact/space#{body}"), 0),
+            (format!("https://yapp.contact/space#{link}"), 0),
+            (short.to_lowercase().replace('-', " "), 0),
         ] {
+            hub_crypto::forget_record_root_for_test(&short);
+            let prior = hub_crypto::record_root_computations_for_test(&short);
             let normalized = ScopedJoinPreviewer::join_input(&input);
             let preview = preview_dialing(
                 &bot,
@@ -759,6 +770,10 @@ async fn bot_inputs_resolve_to_the_same_room_kind_and_signed_link() {
             assert_eq!(resolved.kind, kind);
             assert_eq!(resolved.room_id, room);
             assert_eq!(resolved.link_text, link);
+            assert_eq!(
+                hub_crypto::record_root_computations_for_test(&short),
+                prior + roots
+            );
         }
     }
 }
@@ -804,8 +819,7 @@ async fn a_space_code_previews_as_its_link() {
     assert_eq!(down.link, None);
 }
 
-/// PM-3: answering whether an input is a Space code is a syntax check, not
-/// a parse that would compute the short code's record root.
+/// PM-3: recognizing a Space code must not derive any record keys.
 #[test]
 fn a_space_code_syntax_check_computes_no_record_root() {
     const CODE: &str = "9PZ4R-T2MWB";
@@ -820,8 +834,45 @@ fn a_space_code_syntax_check_computes_no_record_root() {
     );
 }
 
-/// PM-3: a typed short code is parsed once for the resolve a preview makes,
-/// and a cached preview answer does not parse it again.
+/// Count the record days requested by this preview alone, independently
+/// of other tests warming or evicting entries in the process root cache.
+#[derive(Default)]
+struct MissingRecords {
+    days: Mutex<Vec<u32>>,
+}
+
+impl ShortCodeRegistry for MissingRecords {
+    fn publish<'a>(
+        &'a self,
+        _: &'a [u8; 32],
+        _: &'a [u8],
+    ) -> ShortCodeRegistryFuture<'a, Result<ShortCodePublishReport, ShortCodeRegistryError>> {
+        unreachable!("a preview never publishes")
+    }
+
+    fn resolve<'a>(
+        &'a self,
+        _: &'a [u8; 32],
+    ) -> ShortCodeRegistryFuture<'a, Result<Option<Vec<u8>>, ShortCodeRegistryError>> {
+        unreachable!("the registry answers complete tickets")
+    }
+
+    fn resolve_ticket<'a>(
+        &'a self,
+        code: ShortCodeLookup<'a>,
+        _: u64,
+    ) -> ShortCodeRegistryFuture<'a, Result<hub_crypto::OpenedShortTicket, ShortCodeLookupError>>
+    {
+        let ShortCodeLookup::Short(records) = code else {
+            panic!("expected a typed short code");
+        };
+        self.days.lock().unwrap().push(records.day());
+        Box::pin(async { Err(ShortCodeLookupError::NotFound) })
+    }
+}
+
+/// An unpublished short code costs one root, even on a miss. A cached
+/// answer must cost zero even when its underlying root was evicted.
 #[tokio::test(start_paused = true)]
 async fn a_short_code_preview_parses_once_and_a_cached_answer_parses_none() {
     let now = test_now_ms();
@@ -839,27 +890,38 @@ async fn a_short_code_preview_parses_once_and_a_cached_answer_parses_none() {
     .display();
     // No record was published: the resolve reads NotFound, which the preview
     // keeps as an invalid code.
-    let registry = MemoryShortCodeRegistry::default();
     let network = MemoryNetwork::new();
     let dialer = network.dialer(endpoint_id_of(0x62));
-    let cache = ScopedJoinPreviewCache::default();
-    // Forget only this code's cached roots, so the counts below are the preview's.
-    hub_crypto::forget_record_root_for_test(&code);
-    let before = hub_crypto::record_root_computations_for_test(&code);
-    let preview = preview_over(&invitee, &*dialer, Some(&registry), &cache, &code).await;
-    assert_eq!(preview.status, ScopedJoinPreviewStatus::Invalid);
-    assert_eq!(
-        hub_crypto::record_root_computations_for_test(&code),
-        before + 1,
-        "the preview's resolve pays the memory-hard step once"
-    );
-    let kept = preview_over(&invitee, &*dialer, Some(&registry), &cache, &code).await;
-    assert_eq!(kept.status, preview.status, "the answer is kept");
-    assert_eq!(
-        hub_crypto::record_root_computations_for_test(&code),
-        before + 1,
-        "a cached preview answer parses nothing"
-    );
+    for dial in [ScopedPreviewDial::UserAsked, ScopedPreviewDial::Unasked] {
+        let registry = MissingRecords::default();
+        let cache = ScopedJoinPreviewCache::default();
+        let before = hub_crypto::record_root_computations_for_test(&code);
+        for _ in 0..2 {
+            hub_crypto::forget_record_root_for_test(&code);
+            let preview = preview_join(
+                &invitee.app,
+                Some(PreviewNetwork {
+                    dialer: &*dialer,
+                    registry: Some(&registry),
+                    cache: &cache,
+                    dial,
+                }),
+                &code,
+                now,
+            )
+            .await;
+            assert_eq!(preview.status, ScopedJoinPreviewStatus::Invalid);
+            assert_eq!(
+                *registry.days.lock().unwrap(),
+                [hub_crypto::short_code_record_day(now)]
+            );
+            assert_eq!(
+                hub_crypto::record_root_computations_for_test(&code),
+                before + 1,
+                "one root on the first lookup and none on the cached answer"
+            );
+        }
+    }
 }
 
 /// An asking endpoint is answered at most `PREVIEWS_PER_PEER` times a

@@ -496,14 +496,37 @@ async fn resolve_code(
     if let Some(kept) = network.cache.code(input) {
         return kept;
     }
-    if !is_space_code(input) {
+    // Parsing normalizes the spelling. Only requesting a record day
+    // derives a root. A bot's pasted code and the join box's grouped
+    // spelling should hit the same preview entry.
+    let short = ShortCode::parse(input).ok();
+    let key = if let Some(code) = &short {
+        let key = code.display();
+        if key != input
+            && let Some(kept) = network.cache.code(&key)
+        {
+            return kept;
+        }
+        key
+    } else if PermanentCode::is_code_text(input) {
+        input.to_owned()
+    } else {
         return Err(ScopedJoinPreviewStatus::Invalid);
-    }
+    };
     let Some(registry) = network.registry else {
         return Err(ScopedJoinPreviewStatus::Unreachable);
     };
     let short_codes = app.short_codes();
-    let resolving = short_codes.resolve(registry, input, now_ms);
+    let resolving = async {
+        match short {
+            Some(code) => {
+                short_codes
+                    .resolve_current_short(registry, code, now_ms)
+                    .await
+            }
+            None => short_codes.resolve(registry, input, now_ms).await,
+        }
+    };
     let resolved = match tokio::time::timeout(CODE_RESOLVE_DEADLINE, resolving).await {
         Ok(Ok(ResolvedShortCode::SpaceInvite { link_text }))
         | Ok(Ok(ResolvedShortCode::SpaceJoin { link_text })) => Ok(link_text),
@@ -513,13 +536,11 @@ async fn resolve_code(
         Ok(Err(error)) => Err(code_error_status(error)),
         Err(_elapsed) => Err(ScopedJoinPreviewStatus::Unreachable),
     };
-    network.cache.keep_code(input.to_owned(), resolved.clone());
+    network.cache.keep_code(key, resolved.clone());
     resolved
 }
 
-/// Whether `input` reads as a code: a typed short code or a lookup code,
-/// without parsing either: a short code's parse would pay its memory-hard
-/// record-root step just to answer yes or no.
+/// Whether `input` reads as a code, without requesting any record keys.
 fn is_space_code(input: &str) -> bool {
     ShortCode::is_code_text(input) || PermanentCode::is_code_text(input)
 }

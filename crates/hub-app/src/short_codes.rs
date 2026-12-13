@@ -2006,6 +2006,18 @@ impl<'app> ShortCodes<'app> {
         Ok(changed)
     }
 
+    /// A Space preview only needs today's ticket. Probing yesterday to
+    /// diagnose an absent ticket would cost a second memory-hard root.
+    pub(crate) async fn resolve_current_short(
+        &self,
+        registry: &dyn ShortCodeRegistry,
+        code: ShortCode,
+        now_ms: u64,
+    ) -> Result<ResolvedShortCode, ShortCodeUseError> {
+        let opened = current_short_ticket(registry, code, self.ticket_now(now_ms)).await?;
+        Self::resolved_ticket(opened)
+    }
+
     /// Resolves the code `input` names -- a short code as typed, or a
     /// permanent code -- into what it stands for, as of `now_ms`: the
     /// records it names fetched from `registry`, opened and checked against
@@ -2026,6 +2038,12 @@ impl<'app> ShortCodes<'app> {
         } else {
             resolve_short_ticket(registry, ShortCode::parse(input)?, now_ms).await?
         };
+        Self::resolved_ticket(opened)
+    }
+
+    fn resolved_ticket(
+        opened: hub_crypto::OpenedShortTicket,
+    ) -> Result<ResolvedShortCode, ShortCodeUseError> {
         match opened.kind {
             ShortTicketKind::FriendInvite => {
                 let invite = discovery_invite(&opened.ticket)?;
@@ -2673,6 +2691,17 @@ async fn short_records_for_day(
         .map_err(ShortCodeUseError::from)
 }
 
+async fn current_short_ticket(
+    registry: &dyn ShortCodeRegistry,
+    code: ShortCode,
+    now_ms: u64,
+) -> Result<hub_crypto::OpenedShortTicket, ShortCodeUseError> {
+    let records = short_records_today(code, now_ms).await?;
+    Ok(registry
+        .resolve_ticket(ShortCodeLookup::Short(&records), now_ms)
+        .await?)
+}
+
 /// Opens the ticket a short code names as of `now_ms`: the records of today's record day, and
 /// when there are none, those of the day before, which a ticket that ended a moment ago, or
 /// one only its first day was written for, still holds. A ticket found there is past its end,
@@ -2685,12 +2714,9 @@ pub(crate) async fn resolve_short_ticket(
     now_ms: u64,
 ) -> Result<hub_crypto::OpenedShortTicket, ShortCodeUseError> {
     let today = short_code_record_day(now_ms);
-    let records = short_records_for_day(code.clone(), today).await?;
-    let first = registry
-        .resolve_ticket(ShortCodeLookup::Short(&records), now_ms)
-        .await;
-    if !matches!(first, Err(ShortCodeLookupError::NotFound)) || today == 0 {
-        return first.map_err(ShortCodeUseError::from);
+    let first = current_short_ticket(registry, code.clone(), now_ms).await;
+    if !matches!(first, Err(ShortCodeUseError::NotFound)) || today == 0 {
+        return first;
     }
     let yesterday = short_records_for_day(code, today - 1).await?;
     match registry
