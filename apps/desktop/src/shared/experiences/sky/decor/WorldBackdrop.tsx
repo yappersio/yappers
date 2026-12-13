@@ -25,7 +25,7 @@ import { anatomyProps } from "../../../ui/anatomy";
 // the ambient policy pauses every loop in place, and no loop runs where
 // nothing shows (forced colours hide the world).
 
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import { useStore } from "zustand";
 
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
@@ -35,6 +35,7 @@ import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { WorldHandle } from "../../../theme/themePack";
 import { usePlaceArt } from "../../../ui/art/usePlaceArt";
 import { useAmbientLoop, type AmbientLayer } from "../../../ui/motion/ambientPolicy";
+import { watchSurfaceLayout } from "../../../ui/portal/surfaceVisibility";
 import { portalStore } from "../../../ui/portal/portalStore";
 import { textures } from "../../../ui/portal/textureCache";
 import { windowSizeStore, worldKey } from "../../../ui/portal/worldBakeQueue";
@@ -82,7 +83,7 @@ function pillPath(x: number, y: number, w: number, h: number): string {
  * gap changes width, without resizing itself) and when a pill comes, goes
  * or turns quiet.
  */
-function useGlassClip(layer: RefObject<HTMLDivElement | null>) {
+function useGlassClip(layer: RefObject<HTMLDivElement | null>, paint: () => void) {
   useLayoutEffect(() => {
     const element = layer.current;
     const bar = element
@@ -94,7 +95,8 @@ function useGlassClip(layer: RefObject<HTMLDivElement | null>) {
     let written = "";
     const measure = () => {
       const box = element.getBoundingClientRect();
-      const scale = box.width === 0 ? 1 : element.offsetWidth / box.width;
+      if (!box.width || !box.height || !bar.clientWidth || !bar.clientHeight) return;
+      const scale = element.offsetWidth / box.width;
       const path = [...bar.querySelectorAll<HTMLElement>(GLASS_PILLS)]
         .map((pill) => {
           const rect = pill.getBoundingClientRect();
@@ -107,26 +109,17 @@ function useGlassClip(layer: RefObject<HTMLDivElement | null>) {
       written = clip;
       element.style.clipPath = clip;
     };
-    const resized = new ResizeObserver(measure);
-    resized.observe(element);
-    resized.observe(bar);
-    for (const child of bar.children) resized.observe(child);
-    for (const list of bar.querySelectorAll('[data-scope="switcher"][data-part="list"]')) resized.observe(list);
-    const observed = new Set<Element>();
-    const refresh = () => {
-      const pills = new Set(bar.querySelectorAll(GLASS_PILLS));
-      for (const pill of observed) if (!pills.has(pill)) { resized.unobserve(pill); observed.delete(pill); }
-      for (const pill of pills) if (!observed.has(pill)) { resized.observe(pill); observed.add(pill); }
-      measure();
-    };
-    const changed = new MutationObserver(refresh);
-    refresh();
+    const watcher = watchSurfaceLayout(element, () => [
+      bar, ...bar.children, ...bar.querySelectorAll('[data-scope="switcher"][data-part="list"]'),
+      ...bar.querySelectorAll(GLASS_PILLS),
+    ], measure, () => {
+      written = "";
+      paint();
+    });
+    const changed = new MutationObserver(watcher.refresh);
     changed.observe(bar, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-quiet"] });
-    return () => {
-      resized.disconnect();
-      changed.disconnect();
-    };
-  }, [layer]);
+    return () => { watcher.dispose(); changed.disconnect(); };
+  }, [layer, paint]);
 }
 
 /** One ambient loop, mounted only where it can be seen (so no loop animates a hidden element). */
@@ -202,11 +195,12 @@ function GlassLayer({ place, look, dpr, loops }: { place: PlaceRef; look: LookId
     () => textures.has(glassKey),
     () => false,
   );
-  useEffect(() => {
+  const paint = useCallback(() => {
     if (!ready || canvas.current === null) return;
     paintGlass(canvas.current, glassKey, textures, size);
   }, [glassKey, ready, size]);
-  useGlassClip(layer);
+  useEffect(paint, [paint]);
+  useGlassClip(layer, paint);
   return (
     <div ref={layer} data-scope="world" data-part="glass" className="hub-has-scope hub-scope-world hub-has-part hub-part-glass">
       <div ref={drift} data-scope="world" data-part="world-layer" className="hub-has-scope hub-scope-world hub-has-part hub-part-world-layer">

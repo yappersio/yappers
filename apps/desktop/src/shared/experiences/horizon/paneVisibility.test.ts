@@ -6,6 +6,7 @@ import { switchStatusStore } from "../../theme/experienceSwitch";
 import { portalStore } from "../../ui/portal/portalStore";
 import { paintPanes, watchHorizonPanes } from "./decor/WorldBackdrop";
 import { followArtworkBox } from "../../ui/portal/surfaceVisibility";
+import { frostShown } from "./world";
 import { GLASS_PANES, slotView } from "./portal/layers";
 
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
@@ -50,9 +51,10 @@ function fixture() {
     querySelector: find,
     querySelectorAll: (selector: string) => find(selector) ? [find(selector)] : [],
   });
+  const canvases: HTMLCanvasElement[] = [];
   const world = Object.assign(new Box(0, 1220), {
     closest: (selector: string) => selector.includes("layout") ? layout : shell,
-    ownerDocument: doc, querySelectorAll: () => [],
+    ownerDocument: doc, querySelectorAll: () => canvases,
   });
   let resize = () => {};
   vi.stubGlobal("ResizeObserver", class {
@@ -81,8 +83,11 @@ function fixture() {
     return () => { focus = () => {}; };
   });
   const slots = [0, 1].map(() => {
-    const groups = Object.fromEntries(GLASS_PANES.map((name) =>
-      [name, { hidden: true, style: {} as CSSStyleDeclaration, querySelector: () => ({ hidden: true }) }]));
+    const groups = Object.fromEntries(GLASS_PANES.map((name) => {
+      const frost = { hidden: true } as HTMLCanvasElement;
+      canvases.push(frost);
+      return [name, { hidden: true, style: {} as CSSStyleDeclaration, querySelector: () => frost }];
+    }));
     const slot = { querySelector: (selector: string) => groups[/data-pane="(\w+)"/.exec(selector)?.[1] ?? ""] ?? {} };
     return { groups, slot: slot as unknown as HTMLElement };
   });
@@ -141,6 +146,23 @@ describe("Horizon pane lifetime", () => {
     f.focus();
     await flush();
     f.expectAll(295);
+  });
+
+  it("invalidates both slots' same-size frost before the first measurement after unlock", async () => {
+    const f = fixture();
+    await flush();
+    const canvases = f.world.querySelectorAll();
+    expect(canvases).toHaveLength(GLASS_PANES.length * 2);
+    for (const canvas of canvases) frostShown.set(canvas, "before-lock");
+    const unlock = coverApp(f.doc);
+    f.resize();
+    await flush();
+    expect(canvases.every((canvas) => frostShown.has(canvas))).toBe(true);
+    unlock();
+    // The old cache must already be gone before paintPanes can skip a matching box.
+    expect(canvases.some((canvas) => frostShown.has(canvas))).toBe(false);
+    await flush();
+    f.expectAll(285);
   });
 
   it("retains the backdrop when the world returns before its panel content", async () => {

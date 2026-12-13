@@ -26,6 +26,7 @@ import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { WorldBackdropProps } from "../../../theme/decorSlots";
 import type { WorldHandle } from "../../../theme/themePack";
 import { ambientMode, registerAmbientLoop, type AmbientMode } from "../../../ui/motion/ambientPolicy";
+import { hasSurfaceBox, watchSurfaceLayout } from "../../../ui/portal/surfaceVisibility";
 import { portalStore } from "../../../ui/portal/portalStore";
 import { textures } from "../../../ui/portal/textureCache";
 import { sessionSheetWidth } from "../../../ui/overlay/sheetWidths";
@@ -125,18 +126,22 @@ function useGlassClip(root: RefObject<HTMLDivElement | null>, route: string, idl
     const element = root.current;
     const shell = element?.closest('[data-scope="shell"][data-part="layout"]') ?? null;
     if (element === null || shell === null || !idle) return undefined;
-    const panels = {
-      soft: GLASS_PANELS.soft.flatMap((selector) => [...shell.querySelectorAll<HTMLElement>(selector)]),
-      deep: GLASS_PANELS.deep.flatMap((selector) => [...shell.querySelectorAll<HTMLElement>(selector)]),
+    const panels = { soft: [] as HTMLElement[], deep: [] as HTMLElement[] };
+    const targets = () => {
+      for (const depth of ["soft", "deep"] as const) {
+        panels[depth] = GLASS_PANELS[depth].flatMap((selector) => [...shell.querySelectorAll<HTMLElement>(selector)]);
+      }
+      return [...panels.soft, ...panels.deep];
     };
     // An unchanged clip is not written again (a write re-rasters the full-window glass layer).
-    const written = { soft: "", deep: "" };
     const measure = () => {
+      if (!panels.deep.some(hasSurfaceBox)) return;
       const box = element.getBoundingClientRect();
-      const scale = box.width === 0 ? 1 : element.offsetWidth / box.width;
+      if (!box.width || !box.height) return;
+      const scale = element.offsetWidth / box.width;
       for (const depth of ["soft", "deep"] as const) {
         const path = panels[depth]
-          .filter((panel) => panel.isConnected && panel.offsetWidth > 0)
+          .filter(hasSurfaceBox)
           .map((panel) => {
             const rect = panel.getBoundingClientRect();
             const radius = Number.parseFloat(getComputedStyle(panel).borderTopLeftRadius) || 0;
@@ -150,16 +155,19 @@ function useGlassClip(root: RefObject<HTMLDivElement | null>, route: string, idl
           })
           .join("");
         const clip = path === "" ? "inset(100%)" : `path("${path}")`;
-        if (clip === written[depth]) continue;
-        written[depth] = clip;
-        element.style.setProperty(`--night-glass-clip-${depth}`, clip);
+        const property = `--night-glass-clip-${depth}`;
+        if (element.style.getPropertyValue(property) !== clip) element.style.setProperty(property, clip);
       }
     };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    for (const panel of [...panels.soft, ...panels.deep]) observer.observe(panel);
-    return () => observer.disconnect();
+    const watcher = watchSurfaceLayout(element, targets, measure, () => {
+      for (const slot of element.querySelectorAll<HTMLElement>("[data-world-slot]")) placeViewIn(slot)?.restoreGlass();
+    });
+    const changed = new MutationObserver(watcher.refresh);
+    changed.observe(shell, { childList: true });
+    if (shell.parentElement) changed.observe(shell.parentElement, {
+      attributes: true, attributeFilter: ["data-context", "data-drawer", "data-nav-collapsed"],
+    });
+    return () => { changed.disconnect(); watcher.dispose(); };
   }, [root, route, idle]);
 }
 
@@ -376,6 +384,7 @@ function useSettledBoxSize(ref: RefObject<HTMLElement | null>, cacheKey: string)
     const take = () => {
       const width = element.clientWidth;
       const height = element.clientHeight;
+      if (!width || !height) return;
       const next = { width, height };
       rememberBoxSize(cacheKey, next);
       setSize((current) =>

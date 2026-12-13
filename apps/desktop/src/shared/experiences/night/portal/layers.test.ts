@@ -83,6 +83,25 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("Night world pixels", () => {
+  it("redraws both glass copies on return without reviving a retired world", async () => {
+    const doc = recordedDocument();
+    vi.stubGlobal("document", doc);
+    const slot = doc.createElement("div") as unknown as HTMLElement;
+    const key = placeTextureKey(request());
+    const glass = [`${key}|glass-soft`, `${key}|glass-deep`];
+    for (const name of [key, ...glass]) textures.put(name, bitmap(), { worldGroup: key });
+    const clone = vi.spyOn(textures, "cloneForRenderer").mockImplementation(async () => bitmap());
+    const shown = buildPlace(slot, request(), { life: false });
+    expect(await shown.ready).toBe(true);
+    await drain();
+    clone.mockClear();
+    shown.restoreGlass();
+    await drain();
+    expect(clone.mock.calls.map(([key]) => key)).toEqual(glass);
+    clearPlace(slot);
+    shown.restoreGlass();
+    expect(clone).toHaveBeenCalledTimes(2);
+  });
   it.each([false, true])("A→pending local B→A retires B pins/backing unless newer same-key preparation claimed it (claimed: %s)", async (claimed) => {
     const doc = recordedDocument();
     vi.stubGlobal("document", doc);

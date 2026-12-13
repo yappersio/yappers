@@ -412,6 +412,8 @@ export interface PlaceView {
   readonly art: HTMLElement;
   /** A world's glass copies (the art of each glass wrapper), drifting with it. */
   readonly glass: readonly HTMLElement[];
+  /** Redraw this slot’s glass after the WebView resumes at the same size. */
+  restoreGlass(): void;
   readonly beacons: readonly HTMLElement[];
   readonly trails: readonly { element: HTMLElement; trail: Trail }[];
   /** Resolves once the picture shows (false when it could not be painted). */
@@ -616,7 +618,16 @@ export function buildPlace(container: HTMLElement, request: PlaceRequest, option
     return shown;
   });
   ready.catch(() => false);
-  const view: PlaceView = { key: placeTextureKey(request), request, root, art: artBox, glass, beacons, trails, ready };
+  const view: PlaceView = {
+    key, request, root, art: artBox, glass, beacons, trails, ready,
+    restoreGlass() {
+      if (!current()) return;
+      for (const [depth, glassCanvas] of glassCanvases) {
+        const glassKey = `${key}|glass-${depth}`;
+        if (textures.has(glassKey)) void showTexture(glassCanvas, glassKey, current).catch(() => false);
+      }
+    },
+  };
   views.set(container, view);
   viewPins.set(view, () => { for (const unpin of unpins) unpin(); });
   return view;
