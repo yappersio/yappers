@@ -744,7 +744,7 @@ impl DesktopState {
     /// failure and consumed only by a send; a staged file whose DM was never
     /// queued is released again. A caption longer than a DM with files may
     /// carry is `dm_attachment_text_too_long`, before any file is touched.
-    #[cfg(any(test, feature = "swarm-hooks"))]
+    #[cfg(any(all(test, windows), feature = "swarm-hooks"))]
     pub async fn dm_send_attachments(
         &self,
         peer_account_id: String,
@@ -763,7 +763,7 @@ impl DesktopState {
         .await
     }
 
-    /// [`Self::dm_send_attachments`], labelled forwarded from another chat when `forwarded`
+    /// Sends DM attachments, labelled forwarded from another chat when `forwarded`
     /// (the DM's even field 32, display only). `video_posters` are the posters the webview drew
     /// for the selection's videos (`hub_core::video_poster`): each good one goes out as one more
     /// file of the DM, named by index in its extension region; any other is left out.
@@ -819,7 +819,7 @@ impl DesktopState {
         result
     }
 
-    /// The staging and sending half of [`Self::dm_send_attachments`]. Stages
+    /// The staging and sending half of [`Self::dm_send_attachments_labelled`]. Stages
     /// with no lock held -- a large file makes it slow -- and frames the DM
     /// under `operations`, then queues the typed draft through `send_packet_for_request`,
     /// which takes what it needs itself.
@@ -962,7 +962,7 @@ impl DesktopState {
     /// sent in the conversation reused or a new one encrypted from memory,
     /// and the marker in the DM's extension. A failed send releases only a
     /// copy it staged itself.
-    #[cfg(any(test, feature = "swarm-hooks"))]
+    #[cfg(any(all(test, windows), feature = "swarm-hooks"))]
     pub async fn dm_send_sticker(
         &self,
         peer_account_id: String,
@@ -975,7 +975,7 @@ impl DesktopState {
             .await
     }
 
-    /// [`Self::dm_send_sticker`], labelled forwarded from another chat when `forwarded` (the
+    /// Sends a DM sticker, labelled forwarded from another chat when `forwarded` (the
     /// DM's even field 32, display only).
     pub async fn dm_send_sticker_labelled(
         &self,
