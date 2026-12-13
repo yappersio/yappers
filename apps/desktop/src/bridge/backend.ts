@@ -952,7 +952,7 @@ export interface BackupMergeResult {
 /** #32: the trusted-friend backup search after a restore from the recovery words. */
 export type RestoreBackupSearch =
   | { kind: "none" }
-  | { kind: "searching"; untilMs: number; foreground: boolean }
+  | { kind: "searching"; untilMs: number; foreground: boolean; deviceName?: string | null }
   | { kind: "found"; version: string }
   | { kind: "needs_unlock" }
   | {

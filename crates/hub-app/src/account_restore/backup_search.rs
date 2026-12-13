@@ -45,7 +45,7 @@ use std::{
 
 use hub_core::{
     account_state_export::ExportPreferences,
-    ids::{AccountId, IrohEndpointId},
+    ids::{AccountId, DeviceId, IrohEndpointId},
     restore_locator::RESTORE_LOCATOR_MAX_LIFETIME_MS,
     time::unix_now_ms_saturating,
 };
@@ -228,6 +228,7 @@ fn newer_known(app: &HubApp) -> Option<u64> {
 #[derive(Default)]
 pub(crate) struct SearchState {
     status: Mutex<Option<RestoreBackupSearchStatus>>,
+    contacting: Mutex<Option<(DeviceId, u32)>>,
     poke: tokio::sync::Notify,
     cancel: Mutex<Option<CancellationToken>>,
     /// The installed copy's preferences, with the ciphertext hash they belong to, until an
@@ -378,6 +379,14 @@ impl HubApp {
             return;
         }
         let started_empty = self.account_restore.start_empty.requested();
+        let located = self
+            .account_restore
+            .sibling
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|locator| (locator.device_id, locator.device_generation));
+        self.note_restore_device(located);
         // Owner decision 2026-12-05: this restore asks each restored friend for its history once.
         self.arm_restore_history_asks(now_ms, false);
         let _ = write_window(
@@ -394,6 +403,33 @@ impl HubApp {
             foreground: !started_empty,
         }));
         self.account_restore.search.poke.notify_one();
+    }
+
+    fn note_restore_device(&self, device: Option<(DeviceId, u32)>) {
+        *self
+            .account_restore
+            .search
+            .contacting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = device;
+    }
+
+    /// The label can arrive after the very first dial, with the account core.
+    pub fn restore_backup_device(&self) -> Option<(DeviceId, Option<String>)> {
+        let key = (*self
+            .account_restore
+            .search
+            .contacting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
+        let label = self
+            .own_device_seen(
+                key,
+                crate::DeviceAuthorityStatus::Active,
+                unix_now_ms_saturating(),
+            )
+            .and_then(|seen| seen.name);
+        Some((key.0, label))
     }
 
     /// The search's progress; `None` when this device has none.
@@ -419,7 +455,9 @@ impl HubApp {
                 self.store()
                     .own_account_backup_versions()
                     .state(identity.account_id())
-                    .is_ok_and(|state| state.adopted_floor.is_some())
+                    .is_ok_and(|state| {
+                        restored_version(identity.device_id(), state.adopted_floor).is_some()
+                    })
             });
         open_window(self, now_ms).map(|window| {
             journal_status(self, window.skipped).unwrap_or(RestoreBackupSearchStatus::Searching {
@@ -540,7 +578,7 @@ impl HubApp {
     fn installed_restore_backup(&self, adoption: crate::AccountBackupAdoption) {
         tracing::info!(
             version = adoption.version.counter,
-            "restore: installed the trusted friends' backup"
+            "restore: installed the verified backup"
         );
         *self
             .account_restore
@@ -1409,6 +1447,94 @@ async fn or_cancel<T>(cancel: &CancellationToken, future: impl Future<Output = T
     }
 }
 
+// The floor also advances when this fresh device seals its own empty
+// version. Only a different author's copy fulfilled the search.
+fn restored_version(
+    local: DeviceId,
+    floor: Option<hub_core::account_backup::AccountBackupVersion>,
+) -> Option<u64> {
+    floor
+        .filter(|version| version.author_device_id != local)
+        .map(|version| version.counter)
+}
+
+fn sibling_targets(
+    mut devices: Vec<crate::AccountDevice>,
+    located: Option<(DeviceId, u32)>,
+) -> Vec<crate::AccountDevice> {
+    devices
+        .retain(|device| !device.is_local && device.status == crate::DeviceAuthorityStatus::Active);
+    devices.sort_by_key(|device| Some((device.device_id, device.device_generation)) != located);
+    devices
+}
+
+/// The locator is a routing hint. Only active siblings of this account
+/// can be targets. Use the normal sync route (direct/LAN/discovery) and
+/// supplement it with the locator relay only for the matching endpoint.
+async fn ask_own_devices(app: &Arc<HubApp>, search: &Search) {
+    let identity = search.identity;
+    let account = identity.account_id();
+    let sync = app.account_sync();
+    let Ok(list) = crate::run_store_work(|| app.devices().list_readonly()) else {
+        return;
+    };
+    if list.account_id != account {
+        return;
+    }
+    let located = app
+        .account_restore
+        .sibling
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .map(|locator| (locator.device_id, locator.device_generation));
+    for peer in sibling_targets(list.devices, located) {
+        if pending_version(app).is_some() || !app.restore_backup_search_open(identity) {
+            break;
+        }
+        let key = (peer.device_id, peer.device_generation);
+        let Ok(mut address) = crate::run_store_work(|| sync.destination(key.0, key.1)) else {
+            continue;
+        };
+        let endpoint_id = IrohEndpointId::from_bytes(*address.id.as_bytes());
+        if endpoint_id == identity.iroh_endpoint_id() {
+            continue;
+        }
+        if let Some(hint) = app.sibling_dial_hint(key.0, key.1, endpoint_id) {
+            for relay in hint.relay_urls() {
+                address = address.with_relay_url(relay.clone());
+            }
+        }
+        let Some(address) = friends::dialable_candidate(app, &search.endpoint, address) else {
+            continue;
+        };
+        let Some(root) = SearchRoot::open(app, identity).await else {
+            return;
+        };
+        app.note_restore_device(Some(key));
+        let _ = app.publish_state_invalidation(
+            account,
+            [crate::StateInvalidationScope::AccountProjection],
+        );
+        tracing::info!(device = ?key.0, "restore: asking an own device for the backup");
+        let result = tokio::time::timeout(
+            RETRIEVE_TIMEOUT,
+            crate::account_backup_buddies::retrieve_backup_for_restore(
+                app,
+                &search.endpoint,
+                address,
+                root.session().root(),
+                identity.iroh_endpoint_id(),
+            ),
+        )
+        .await;
+        root.release();
+        if result.is_ok_and(|outcome| retrieve_found_copy(outcome, pending_version(app))) {
+            break;
+        }
+    }
+}
+
 async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     // A normal endpoint can start while its restore completion service is
     // still retrying the mailbox. Keep its handler ready until Ready opens the search.
@@ -1425,13 +1551,45 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     };
     let deadline = Instant::now()
         + Duration::from_millis(window.until_ms.saturating_sub(unix_now_ms_saturating()));
+    let mut installed_version = app.upgrade().and_then(|live| {
+        live.store()
+            .own_account_backup_versions()
+            .state(search.identity.account_id())
+            .ok()
+            .and_then(|state| restored_version(search.identity.device_id(), state.adopted_floor))
+    });
+    // The normal endpoint is up now. Before advertising to friends or
+    // draining offers, try the sibling locator and the other active devices.
+    // A rebind must not fetch the same backup again after adoption.
+    if let Some(live) = app.upgrade() {
+        if pending_version(&live).is_none()
+            && matches!(
+                live.restore_backup_search_status(),
+                Some(RestoreBackupSearchStatus::Searching { .. })
+            )
+            && installed_version.is_none()
+        {
+            let completed = or_cancel(&cancel, ask_own_devices(&live, &search)).await;
+            live.note_restore_device(None);
+            if completed.is_none() {
+                return;
+            }
+            if pending_version(&live).is_none() {
+                let _ = live.publish_state_invalidation(
+                    search.identity.account_id(),
+                    [crate::StateInvalidationScope::AccountProjection],
+                );
+            }
+        } else {
+            live.note_restore_device(None);
+        }
+    }
     // A copy may have arrived before Ready, or been staged by the person.
     // Use the same adoption path (and verification) as a newly retrieved copy.
-    let mut installed = false;
-    // RS-2: the version this search installed; only a higher one is installed after it.
-    let mut installed_version = None;
+    let mut installed = installed_version.is_some();
     if let Some(app) = app.upgrade()
-        && let Some(status) = journal_status(&app, window.skipped)
+        && let Some(current) = open_window(&app, unix_now_ms_saturating())
+        && let Some(status) = journal_status(&app, current.skipped)
     {
         // After a skip, or for a copy below the anchor (RT-12), the person decides.
         let waits = matches!(status, RestoreBackupSearchStatus::ConfirmInstall { .. });
@@ -1763,6 +1921,42 @@ impl Relinks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_post_restore_seal_does_not_count_as_an_installed_copy() {
+        let local = DeviceId::from_bytes([1; 32]);
+        let other = DeviceId::from_bytes([2; 32]);
+        let version = hub_core::account_backup::AccountBackupVersion {
+            counter: 1,
+            author_device_id: local,
+        };
+        assert_eq!(restored_version(local, Some(version)), None);
+        assert_eq!(restored_version(other, Some(version)), Some(1));
+    }
+
+    #[test]
+    fn the_located_active_sibling_is_first_and_revoked_or_local_devices_are_never_dialed() {
+        let device = |byte, status, is_local| crate::AccountDevice {
+            device_id: DeviceId::from_bytes([byte; 32]),
+            device_generation: 1,
+            status,
+            is_local,
+            iroh_endpoint_id: Some(IrohEndpointId::from_bytes([byte; 32])),
+        };
+        use crate::DeviceAuthorityStatus::{Active, Revoked};
+        let located = device(4, Active, false);
+        let other = device(3, Active, false);
+        let candidates = sibling_targets(
+            vec![
+                device(1, Active, true),
+                device(2, Revoked, false),
+                other,
+                located,
+            ],
+            Some((located.device_id, 1)),
+        );
+        assert_eq!(candidates, vec![located, other]);
+    }
 
     /// A holder whose retrieve kept nothing is released for a later hint, even when another
     /// holder's copy already waits in the journal: only this holder's own verified copy counts

@@ -101,8 +101,9 @@ export function askOffersItself(available: boolean, dismissed: boolean, status: 
   if (!available || dismissed || status === null) return false;
   switch (status.kind) {
     case "none":
-    case "searching":
       return true;
+    case "searching":
+      return !status.deviceName;
     case "ended":
       return !status.installed;
     default:

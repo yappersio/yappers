@@ -502,11 +502,12 @@ function BackupStep({ status, onAsk, onSkip, onContinue, onUnlock }: {
   const text = messages.devices.restore;
   const [unlocking, setUnlocking] = useState(false);
   const installed = status.kind === "installed" ? status : null;
+  const device = status.kind === "searching" ? status.deviceName : null;
   const footer = installed !== null
     ? <HubButton variant="primary" onClick={onContinue}>{text.continue}</HubButton>
     : <>
       <HubButton variant="secondary" onClick={onSkip}>{text.continueWithoutBackup}</HubButton>
-      {onAsk !== undefined && (status.kind === "searching" || status.kind === "asking") && (
+      {!device && onAsk !== undefined && (status.kind === "searching" || status.kind === "asking") && (
         <HubButton variant="primary" onClick={onAsk}>{text.askFriend}</HubButton>
       )}
       {status.kind === "needs_unlock" && (
@@ -522,10 +523,10 @@ function BackupStep({ status, onAsk, onSkip, onContinue, onUnlock }: {
       title={text.title}
       closeLabel={messages.common.close}
       step={installed !== null ? text.installed : status.kind === "found" ? text.found
-        : status.kind === "needs_unlock" ? text.needsUnlock : text.searching}
+        : status.kind === "needs_unlock" ? text.needsUnlock : device ? text.connectingDevice(device) : text.searching}
       result={installed === null ? null
         : text.installedDetail(installed.contacts, installed.spaces, installed.contactsWaiting, installed.contactsFailed)}
-      tip={installed === null ? { label: messages.common.details, children: text.searchingDetail } : undefined}
+      tip={installed === null && !device ? { label: messages.common.details, children: text.searchingDetail } : undefined}
       footer={footer}
     />
   );

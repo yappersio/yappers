@@ -235,6 +235,7 @@ export const deviceMessages = {
   // unused-device strip.
   restore: {
     title: "Restoring your account",
+    connectingDevice: (name: string) => `Connecting to your device ${name}…`,
     searching: "Finding your backup",
     searchingDetail:
       "Trusted friends hold an encrypted copy. This can take a few minutes.",

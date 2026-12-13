@@ -385,20 +385,20 @@ fn serve_retrieve(
     owner: AccountId,
     request: &BackupBuddyRequest,
 ) -> Result<Answer, BackupExchangeError> {
-    // A device never serves its own account's copy to a claimant of that account.
-    let held = if owner == local {
-        hub_store::HeldBackupFiles::default()
-    } else {
-        app.store()
-            .backup_buddies()
-            .held_files(owner)
-            .map_err(|_| BackupExchangeError::State)?
-    };
+    // Admission already verified the owner's root signature, bound to
+    // both endpoints, its expiry and replay nonce. For a sibling the
+    // owner's row is our own sealed backup, kept under (local, local).
+    let held = app
+        .store()
+        .backup_buddies()
+        .held_files(owner)
+        .map_err(|_| BackupExchangeError::State)?;
     tracing::info!(
         ?owner,
         held = held.chained.is_some(),
         other = held.other.is_some(),
-        "backup buddies: a restored device of a friend asked for its backup"
+        sibling = owner == local,
+        "backup buddies: a restored device asked for its backup"
     );
     let (mut answer, files) = held_answer(&held, owner, local, &request.nonce);
     answer.file_len = files.first().map_or(0, |file| file.len() as u32);
@@ -915,7 +915,7 @@ pub(crate) async fn retrieve_backup_for_restore(
     let attempt = async {
         let copies = fetch_held_copies(endpoint, candidate, root, claimant).await?;
         if copies.is_empty() {
-            tracing::info!("restore: a friend's device holds no copy of this account's backup");
+            tracing::info!("restore: the device holds no copy of this account's backup");
             return Ok::<_, BackupExchangeError>(RetrieveOutcome::NotHeld);
         }
         // #64: a copy this very device sealed after its restore is no recovery.
@@ -930,7 +930,7 @@ pub(crate) async fn retrieve_backup_for_restore(
             if own_device == Some(held.backup_version.author_device_id) {
                 tracing::info!(
                     version = held.backup_version.counter,
-                    "restore: a friend holds this device's own post-restore copy; not offered"
+                    "restore: the holder has this device's own post-restore copy; not offered"
                 );
                 continue;
             }
@@ -942,7 +942,7 @@ pub(crate) async fn retrieve_backup_for_restore(
                 version = held.backup_version.counter,
                 bytes = file.len(),
                 kept,
-                "restore: a friend's device answered with a verified backup copy"
+                "restore: the device answered with a verified backup copy"
             );
             outcome = match (outcome, kept) {
                 (_, true) | (RetrieveOutcome::Kept, _) => RetrieveOutcome::Kept,
@@ -954,7 +954,7 @@ pub(crate) async fn retrieve_backup_for_restore(
     match attempt.await {
         Ok(outcome) => outcome,
         Err(error) => {
-            tracing::info!(%error, "restore: asking a friend's device for the backup failed");
+            tracing::info!(%error, "restore: asking a device for the backup failed");
             RetrieveOutcome::Failed
         }
     }

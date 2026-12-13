@@ -229,6 +229,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   // #32/#34: geri yükleme adımı (yedek araması, sonra kullanmadığın cihazlar) ve kullanılmayan cihaz şeridi.
   restore: {
     title: "Hesabın geri yükleniyor",
+    connectingDevice: (name: string) => `${name} adlı cihazına bağlanılıyor…`,
     searching: "Yedeğin aranıyor",
     searchingDetail:
       "Güvendiğin arkadaşlar şifreli bir kopya saklar. Birkaç dakika sürebilir.",

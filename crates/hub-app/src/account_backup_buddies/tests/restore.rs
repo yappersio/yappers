@@ -5,6 +5,47 @@ use hub_core::{
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sibling_serves_its_own_sealed_copy_only_to_the_signed_endpoint() {
+    let (source, _source_dir) = account();
+    let (target, _target_dir) = fresh_sibling(&source);
+    let from = bounded(BuddyServer::start(source.clone())).await;
+    let to = bounded(BuddyServer::start(target.clone())).await;
+    let backup = source
+        .export_account_state(Some(&root(&source)), preferences(), &mut OsEntropy)
+        .unwrap();
+    source
+        .keep_own_backup_for_buddies(backup.bytes(), now_ms())
+        .unwrap();
+    let signer = root(&target);
+    let endpoint = to.node.endpoint();
+    let address = from.node.endpoint().addr();
+    let claimant = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
+    let wrong = protocol::fetch_held_copies(
+        endpoint,
+        address.clone(),
+        signer.root(),
+        IrohEndpointId::from_bytes([9; 32]),
+    )
+    .await;
+    assert!(wrong.is_err());
+    let copies = bounded(protocol::fetch_held_copies(
+        endpoint,
+        address,
+        signer.root(),
+        claimant,
+    ))
+    .await
+    .unwrap();
+    assert!(
+        copies
+            .iter()
+            .any(|(_, bytes)| bytes.as_slice() == backup.bytes())
+    );
+    to.shutdown().await;
+    from.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn file_restore_recovers_the_peers_acceptance_and_sends_a_dm() {
     restored_friendship(false).await;
 }

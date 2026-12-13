@@ -7,6 +7,13 @@ import {
   restorePollMs, restoreStepHolds, searchOpen, searchSummary, unusedDevices,
 } from "./restoreModel";
 
+it("does not offer a friend while the restored account is connecting to its own computer", () => {
+  const searching = { kind: "searching", foreground: true, untilMs: 100, deviceName: "My MacBook" } as const;
+  expect(restoreStepHolds(searching)).toBe(true);
+  expect(askOffersItself(true, false, searching)).toBe(false);
+  expect(askOffersItself(true, false, { ...searching, deviceName: null })).toBe(true);
+});
+
 function device(id: string, extra: Partial<DeviceSnapshot> = {}): DeviceSnapshot {
   return { deviceId: id, deviceGeneration: 1, status: "active", isLocal: false, irohEndpointId: null, name: null, platform: null,
     addedAtMs: null, lastActiveAtMs: null, unused: false, inactive: false, ...extra };

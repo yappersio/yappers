@@ -30,6 +30,7 @@ use super::{DesktopState, DesktopStateError, encode_id};
 pub enum RestoreBackupSearchResponse {
     None,
     Searching {
+        device_name: Option<String>,
         until_ms: u64,
         foreground: bool,
     },
@@ -192,6 +193,9 @@ impl DesktopState {
                 until_ms,
                 foreground,
             }) => RestoreBackupSearchResponse::Searching {
+                device_name: self.app.restore_backup_device().map(|(id, name)| {
+                    name.unwrap_or_else(|| encode_id(id.as_bytes()).chars().take(8).collect())
+                }),
                 until_ms,
                 foreground,
             },
