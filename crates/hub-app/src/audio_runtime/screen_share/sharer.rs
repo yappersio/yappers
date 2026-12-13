@@ -2058,13 +2058,13 @@ impl ShareHub {
                 let link = self.link_of(*child);
                 let queue = link
                     .and_then(|link| link.mux.as_ref())
-                    .is_some_and(|mux| mux.take_congested());
+                    .is_some_and(|mux| mux.take_congested(track));
                 let reading = link.map(|link| link_reading(link.carrier.stats()));
-                (*child, queue || lagging.contains(child), reading)
+                (*child, queue, reading)
             })
             .collect();
-        let mut congested = 0;
-        for (child, behind, reading) in &readings {
+        let mut pressure = VideoPressure::default();
+        for (child, queued, reading) in &readings {
             let lossy = reading.is_some_and(|reading| {
                 let sample = self
                     .published
@@ -2077,11 +2077,14 @@ impl ShareHub {
                 });
                 lossy
             });
-            if *behind || lossy {
-                congested += 1;
-            }
+            pressure.observe(
+                *queued,
+                lossy,
+                lagging.contains(child),
+                reading.is_some_and(|r| r.relayed),
+            );
         }
-        let majority = !children.is_empty() && congested * 2 >= children.len();
+        let notice = pressure.cause(children.len());
         let may_climb = self.published.get(&track).is_some_and(|sharer| {
             sharer.queue.is_empty()
                 && sharer.rate.bitrate_after_climb().is_none_or(|next| {
@@ -2096,13 +2099,19 @@ impl ShareHub {
         let delivered = self.last_delivered_bps;
         let change = self
             .with_publication(track, |_, sharer| {
-                sharer.rate.tick(majority, may_climb, now, delivered)
+                sharer
+                    .rate
+                    .tick(notice.is_some(), may_climb, now, delivered)
             })
             .flatten();
         match change {
             Some(RateChange::Down) => {
-                if let Some(sharer) = self.published.get(&track) {
-                    sharer.emit(SharerEvent::Notice(SharerNotice::SlowUpload));
+                if let (Some(sharer), Some(cause)) = (self.published.get(&track), notice) {
+                    let target = sharer.targets();
+                    tracing::info!(?cause, ?pressure, viewers = children.len(),
+                        bitrate = target.bitrate_bps, fps = target.fps, resolution = ?target.resolution,
+                        "video: quality reduced");
+                    sharer.emit(SharerEvent::Notice(cause));
                 }
                 self.apply_bitrate(track);
             }
@@ -2163,6 +2172,43 @@ impl ShareHub {
     }
 }
 
+/// Count a child once even when both the viewer and the sender see trouble.
+/// A viewer skip alone does not establish a transport bottleneck.
+#[derive(Debug, Default)]
+struct VideoPressure {
+    affected: usize,
+    queued: usize,
+    loss: usize,
+    viewer_skips: usize,
+    pressured_paths: usize,
+    pressured_relays: usize,
+}
+
+impl VideoPressure {
+    fn observe(&mut self, queued: bool, loss: bool, skipped: bool, relay: bool) {
+        self.affected += usize::from(queued || loss || skipped);
+        self.queued += usize::from(queued);
+        self.loss += usize::from(loss);
+        self.viewer_skips += usize::from(skipped);
+        if queued || loss {
+            self.pressured_paths += 1;
+            self.pressured_relays += usize::from(relay);
+        }
+    }
+
+    fn cause(&self, children: usize) -> Option<SharerNotice> {
+        if children == 0 || self.affected * 2 < children {
+            None
+        } else if self.pressured_paths == 0 {
+            Some(SharerNotice::ViewerSkips)
+        } else if self.pressured_relays == self.pressured_paths {
+            Some(SharerNotice::RelayPressure)
+        } else {
+            Some(SharerNotice::PathPressure)
+        }
+    }
+}
+
 /// One own child's link as the `video: sharer report` shows it.
 fn child_link(reading: LinkReading) -> ChildLink {
     ChildLink {
@@ -2218,6 +2264,21 @@ fn link_reading(stats: VoiceLinkStats) -> LinkReading {
 
 #[cfg(test)]
 mod capacity_tests {
+    #[test]
+    fn video_pressure_requires_evidence_and_names_the_observed_side() {
+        use super::{SharerNotice, VideoPressure};
+        let mut pressure = VideoPressure::default();
+        pressure.observe(false, false, false, true);
+        assert_eq!(pressure.cause(1), None);
+        pressure.observe(false, false, true, true);
+        assert_eq!(pressure.cause(2), Some(SharerNotice::ViewerSkips));
+        pressure.observe(true, true, true, true);
+        assert_eq!(pressure.cause(3), Some(SharerNotice::RelayPressure));
+        assert_eq!(pressure.cause(5), None);
+        pressure.observe(false, true, false, false);
+        assert_eq!(pressure.cause(4), Some(SharerNotice::PathPressure));
+    }
+
     use tokio::time::Instant;
 
     use super::{Capacity, Reserved, camera_capacity, root_capacity};

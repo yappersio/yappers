@@ -163,8 +163,14 @@ export const screenShareMessages = {
   shareEnded: (reason: Exclude<ShareEndedReason, "stopped" | "call_left">): string => commandErrorMessage("de", "screen_share_ended_" + reason, "screenShare.shareEnded"),
   shareNotice: (notice: ShareNotice): string => {
     switch (notice) {
-      case "slow_upload":
-        return "Deine Verbindung ist langsam: Qualität verringert";
+      case "capture_limited":
+        return "Auf diesem Gerät stockt die Aufnahme oder Kodierung.";
+      case "viewer_skips":
+        return "Ein Zuschauer meldet übersprungene Bilder. Qualität reduziert.";
+      case "path_pressure":
+        return "Der Videoübertragungsweg ist überlastet. Qualität reduziert.";
+      case "relay_pressure":
+        return "Der Weg über das Relay ist überlastet. Qualität reduziert.";
       case "relay_budget":
         return "Relay-Limit: Qualität verringert";
     }

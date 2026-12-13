@@ -112,7 +112,7 @@ export const SHARE_BEST_FOR = ["motion", "text"] as const;
 export type ShareBestFor = (typeof SHARE_BEST_FOR)[number];
 
 /** What the sharer is told when the share lowers its quality. */
-export const SHARE_NOTICES = ["slow_upload", "relay_budget"] as const;
+export const SHARE_NOTICES = ["capture_limited", "viewer_skips", "path_pressure", "relay_pressure", "relay_budget"] as const;
 export type ShareNotice = (typeof SHARE_NOTICES)[number];
 
 /** Why a share ended. */

@@ -142,8 +142,11 @@ describe("what a watch that ended tells", () => {
 });
 
 describe("the refusals", () => {
-  it("keeps the words for a slow upload and for the relay budget, for the badge's tooltip", () => {
-    expect(text.shareNotice("slow_upload")).toBe("Your connection is slow: quality lowered");
+  it("describes the observed side without diagnosing the user's Internet connection", () => {
+    expect(text.shareNotice("capture_limited")).toContain("Capture or encoding");
+    expect(text.shareNotice("viewer_skips")).toContain("viewer");
+    expect(text.shareNotice("path_pressure")).toContain("video path");
+    expect(text.shareNotice("relay_pressure")).toContain("relay path");
     expect(text.shareNotice("relay_budget")).toBe("Relay limit: quality lowered");
   });
 
@@ -199,7 +202,7 @@ describe("the notice desk", () => {
 
   it("raises no toast for a lowered quality, however often it comes", () => {
     const { notices, shown } = desk();
-    for (const [seq, kind] of [[1, "slow_upload"], [2, "slow_upload"], [3, "relay_budget"]] as const) {
+    for (const [seq, kind] of [[1, "path_pressure"], [2, "path_pressure"], [3, "relay_budget"]] as const) {
       notices.observe({ ...SHARE_IDLE, notice: { kind, seq } }, []);
     }
     expect(shown).toEqual([]);
@@ -216,7 +219,7 @@ describe("the notice desk", () => {
     notices.observe(
       {
         ...SHARE_IDLE,
-        notice: { kind: "slow_upload", seq: 4 },
+        notice: { kind: "path_pressure", seq: 4 },
         ended: { reason: "source_closed" },
       },
       [ended("full", 2)],

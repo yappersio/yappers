@@ -1130,7 +1130,7 @@ pub enum SharerEventDto {
     },
     /// Encode the next frame of `encoding` as a keyframe.
     KeyframeWanted { encoding: u8 },
-    /// `slow_upload` or `relay_budget`: the quality was lowered.
+    /// The measured reason for a screen-share quality warning.
     Notice { notice: SharerNoticeDto },
     /// Who asks to draw on this screen, oldest first, and who draws now.
     Drawers {
@@ -1213,7 +1213,10 @@ pub enum CaptureEndDto {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SharerNoticeDto {
-    SlowUpload,
+    CaptureLimited,
+    ViewerSkips,
+    PathPressure,
+    RelayPressure,
     RelayBudget,
 }
 
@@ -1326,7 +1329,9 @@ impl SharerEventDto {
             SharerEvent::KeyframeWanted { encoding } => Self::KeyframeWanted { encoding },
             SharerEvent::Notice(notice) => Self::Notice {
                 notice: match notice {
-                    SharerNotice::SlowUpload => SharerNoticeDto::SlowUpload,
+                    SharerNotice::ViewerSkips => SharerNoticeDto::ViewerSkips,
+                    SharerNotice::PathPressure => SharerNoticeDto::PathPressure,
+                    SharerNotice::RelayPressure => SharerNoticeDto::RelayPressure,
                     SharerNotice::RelayBudget => SharerNoticeDto::RelayBudget,
                 },
             },
@@ -2106,8 +2111,16 @@ mod tests {
                 json!({ "type": "notice", "notice": "relay_budget" }),
             ),
             (
-                SharerEvent::Notice(SharerNotice::SlowUpload),
-                json!({ "type": "notice", "notice": "slow_upload" }),
+                SharerEvent::Notice(SharerNotice::ViewerSkips),
+                json!({ "type": "notice", "notice": "viewer_skips" }),
+            ),
+            (
+                SharerEvent::Notice(SharerNotice::PathPressure),
+                json!({ "type": "notice", "notice": "path_pressure" }),
+            ),
+            (
+                SharerEvent::Notice(SharerNotice::RelayPressure),
+                json!({ "type": "notice", "notice": "relay_pressure" }),
             ),
             (
                 SharerEvent::Viewers(vec![peer(5)]),

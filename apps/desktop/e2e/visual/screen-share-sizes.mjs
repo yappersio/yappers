@@ -81,7 +81,7 @@ const CASES = [
     id: "own-share-notice-slow", scenario: "screen-share-live",
     after: (page) => page.evaluate(() => {
       const share = window.__HUB_PREVIEW__.backend.screenShare;
-      share.sharerNotice("slow_upload");
+      share.sharerNotice("path_pressure");
       share.sharerNotice("relay_budget");
     }),
   },

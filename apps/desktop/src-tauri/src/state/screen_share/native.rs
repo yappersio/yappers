@@ -280,6 +280,8 @@ pub(super) struct NativeStats {
 pub(super) trait CaptureSink: Send + Sync {
     fn video(&self, frame: NativeFrame) -> FrameVerdict;
     fn ended(&self, end: CaptureEnd);
+    #[cfg(target_os = "windows")]
+    fn capture_limited(&self) {}
     /// The capture's numbers of the last stats window.
     #[cfg(target_os = "windows")]
     fn stats(&self, _stats: NativeStats) {}
@@ -339,6 +341,7 @@ pub(super) trait ShareLink: Send + Sync {
     fn capture_ended(&self, end: CaptureEnd);
     /// The share's sound looks blocked: the webview hears it.
     fn sound_blocked(&self);
+    fn capture_limited(&self) {}
     /// The capture's numbers: the webview's Stats show them.
     #[cfg(target_os = "windows")]
     fn stats(&self, _stats: NativeStats) {}
@@ -426,6 +429,13 @@ impl SerialSink {
 }
 
 impl CaptureSink for SerialSink {
+    #[cfg(target_os = "windows")]
+    fn capture_limited(&self) {
+        if let Some(share) = self.current() {
+            share.link.capture_limited();
+        }
+    }
+
     fn video(&self, frame: NativeFrame) -> FrameVerdict {
         match self.current() {
             Some(share) => share.link.push_video(frame),
@@ -839,7 +849,10 @@ impl NativeShare {
                 let resized = share
                     .restart(|plan| plan.resolution = resolution, None)
                     .await;
-                if let Err(error) = resized {
+                if let Err(error) = resized
+                    && !share.is_closed()
+                {
+                    share.link.capture_limited();
                     tracing::warn!(
                         ?error,
                         ?resolution,
@@ -931,6 +944,14 @@ impl DesktopLink {
 }
 
 impl ShareLink for DesktopLink {
+    fn capture_limited(&self) {
+        if self.with_slot(|_| ()).is_some() {
+            let _ = (self.sink)(SharerEventDto::Notice {
+                notice: super::dto::SharerNoticeDto::CaptureLimited,
+            });
+        }
+    }
+
     fn push_video(&self, frame: NativeFrame) -> FrameVerdict {
         let pushed = self.with_slot(|publish| {
             let generation = publish

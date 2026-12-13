@@ -438,10 +438,10 @@ describe("sharing", () => {
     const { backend } = installScenario("screen-share-voice");
     const { seen } = await share();
     await settle(0);
-    backend.screenShare.sharerNotice("slow_upload");
+    backend.screenShare.sharerNotice("path_pressure");
     backend.screenShare.sharerNotice("relay_budget");
     await settle(0);
-    expect(seen.notices).toEqual(["slow_upload", "relay_budget"]);
+    expect(seen.notices).toEqual(["path_pressure", "relay_budget"]);
   });
 
   it("stops without a word, and a stopped share is over for the streamers list", async () => {

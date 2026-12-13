@@ -153,10 +153,16 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   shareEnded: (
     reason: "listen_standing" | "app_locked" | "source_closed" | "encoder_failed" | "capture_failed",
   ) => commandErrorMessage("tr", "screen_share_ended_" + reason, "screenShare.shareEnded"),
-  shareNotice: (notice: "slow_upload" | "relay_budget"): string => {
+  shareNotice: (notice: "capture_limited" | "viewer_skips" | "path_pressure" | "relay_pressure" | "relay_budget"): string => {
     switch (notice) {
-      case "slow_upload":
-        return "Bağlantın yavaş: kalite düşürüldü";
+      case "capture_limited":
+        return "Bu cihazda ekran yakalama veya kodlama aksıyor.";
+      case "viewer_skips":
+        return "Bir izleyici atlanan kareler bildirdi. Kalite düşürüldü.";
+      case "path_pressure":
+        return "Video aktarımında yoğunluk var. Kalite düşürüldü.";
+      case "relay_pressure":
+        return "Aktarma yolunda yoğunluk var. Kalite düşürüldü.";
       case "relay_budget":
         return "Sunucu sınırı: kalite düşürüldü";
     }

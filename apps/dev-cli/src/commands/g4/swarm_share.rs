@@ -111,7 +111,9 @@ const fn share_end_name(end: ShareEnd) -> &'static str {
 
 const fn notice_name(notice: SharerNotice) -> &'static str {
     match notice {
-        SharerNotice::SlowUpload => "slow-upload",
+        SharerNotice::PathPressure => "path-pressure",
+        SharerNotice::RelayPressure => "relay-pressure",
+        SharerNotice::ViewerSkips => "viewer-skips",
         SharerNotice::RelayBudget => "relay-budget",
     }
 }

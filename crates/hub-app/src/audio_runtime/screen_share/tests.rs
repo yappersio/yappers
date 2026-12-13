@@ -3066,7 +3066,7 @@ async fn a_link_that_cannot_keep_up_skips_to_a_keyframe_and_the_encoder_slows() 
     // keyframe, and the only viewer's lag lowers the quality.
     sharer.end_to(&viewer).set_flow(Flow::Blocked);
     until_encoder(&encoder, |encoder| {
-        encoder.noticed(SharerNotice::SlowUpload)
+        encoder.noticed(SharerNotice::PathPressure)
     })
     .await;
     assert!(encoder.bitrate().is_some_and(|bitrate| bitrate < 2_500_000));

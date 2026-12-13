@@ -7,9 +7,8 @@
 //! Re-checked each second. The encoder follows the majority of the sharer's
 //! own children: it moves down only when at least half of them, or the only
 //! one, could not keep up that second -- its queue filled or dropped frames,
-//! it reported skipped frames, or its link lost packets or saw its round
-//! trip grow past its quickest (a queue building on the path, see
-//! [`LinkSample`]). Down, in order: the bitrate a step at a time to half the
+//! it reported skipped frames, or the link lost packets. RTT helps decide
+//! whether a climb fits the congestion window. Down, in order: the bitrate a step at a time to half the
 //! preset's target (its floor), at most one change every two seconds; then
 //! what the content gives up first ([`ShareBestFor`], as WebRTC's
 //! degradation preference): smooth motion keeps its frame rate and goes one
@@ -119,11 +118,6 @@ pub(super) const LOSS_PERCENT: u64 = 2;
 pub(super) const PACKET_BYTES: u64 = 1_200;
 /// Less sent than this since the last reading tells no loss from noise.
 pub(super) const LOSS_MIN_SENT_BYTES: u64 = 32 * 1_024;
-/// A round trip this far past the link's quickest means a queue is building on the path.
-const RTT_GROWTH: Duration = Duration::from_millis(100);
-/// How fast the quickest round trip follows a path that stays slower: this share of the
-/// difference each reading, so a slower path becomes the floor within half a minute.
-const RTT_FLOOR_RISE_DIVISOR: u32 = 16;
 /// The room a congestion window must leave over the bitrate for a climb, in percent.
 const WINDOW_ROOM_PERCENT: u64 = 125;
 
@@ -561,48 +555,30 @@ impl LinkReading {
     }
 }
 
-/// A child's link as the sharer last read it: the counters its next reading is measured
-/// against, and the quickest round trip of its path, which follows a path that stays slower
-/// and starts again on a new path.
+/// Compare only consecutive readings on the same path. A new connection's
+/// cumulative counters include traffic from before this viewer joined.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct LinkSample {
-    relayed: bool,
+    relayed: Option<bool>,
     lost_packets: u64,
     sent_bytes: u64,
-    floor_rtt: Option<Duration>,
 }
 
 impl LinkSample {
-    /// Reads `reading` against this sample: whether the link is congested -- it lost more than
-    /// [`LOSS_PERCENT`] of what it sent, or its round trip grew [`RTT_GROWTH`] past its quickest
-    /// -- and the sample the next reading is measured against.
+    /// Whether this interval's measured loss exceeds the video budget.
     pub(super) fn read(self, reading: LinkReading) -> (bool, Self) {
         let sent = reading.sent_bytes.saturating_sub(self.sent_bytes);
         let lost = reading.lost_packets.saturating_sub(self.lost_packets);
-        let lossy = sent >= LOSS_MIN_SENT_BYTES
+        let lossy = self.relayed == Some(reading.relayed)
+            && sent >= LOSS_MIN_SENT_BYTES
             && lost.saturating_mul(PACKET_BYTES).saturating_mul(100)
                 > sent.saturating_mul(LOSS_PERCENT);
-        let floor = if reading.relayed == self.relayed {
-            self.floor_rtt
-        } else {
-            None
-        };
-        let queued = reading
-            .rtt
-            .zip(floor)
-            .is_some_and(|(rtt, floor)| rtt >= floor + RTT_GROWTH);
-        let floor_rtt = match (floor, reading.rtt) {
-            (Some(floor), Some(rtt)) if rtt < floor => Some(rtt),
-            (Some(floor), Some(rtt)) => Some(floor + (rtt - floor) / RTT_FLOOR_RISE_DIVISOR),
-            (floor, rtt) => floor.or(rtt),
-        };
         let next = Self {
-            relayed: reading.relayed,
+            relayed: Some(reading.relayed),
             lost_packets: reading.lost_packets,
             sent_bytes: reading.sent_bytes,
-            floor_rtt,
         };
-        (lossy || queued, next)
+        (lossy, next)
     }
 }
 
@@ -957,7 +933,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_is_congested_by_its_losses_or_a_growing_round_trip() {
+    fn losses_lower_quality_but_round_trip_growth_alone_does_not() {
         let (congested, sample) = LinkSample::default().read(reading(40, 0, 0));
         assert!(!congested, "the first reading only sets the floor");
         // A second's camera at 1.5 Mbit/s with 1% loss: within the limit.
@@ -969,10 +945,10 @@ mod tests {
         // Too little sent to tell loss from noise.
         let (congested, sample) = sample.read(reading(42, 20, 380_000));
         assert!(!congested);
-        // The round trip 100 ms past its quickest: a queue builds.
-        let (congested, sample) = sample.read(reading(145, 20, 600_000));
-        assert!(congested);
-        // A new path starts its floor again.
+        // Long relay round trips alone do not show that frames were lost.
+        let (congested, sample) = sample.read(reading(964, 20, 600_000));
+        assert!(!congested);
+        // A new path starts its counters again.
         let relayed = LinkReading {
             relayed: true,
             ..reading(160, 20, 800_000)

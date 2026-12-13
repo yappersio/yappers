@@ -472,16 +472,16 @@ impl LinkMux {
 
     /// Whether the link could not keep up since the last check: it dropped
     /// frames, or more than half of its video bound waits.
-    pub(super) fn take_congested(&self) -> bool {
+    pub(super) fn take_congested(&self, track: TrackKind) -> bool {
         let mut state = self.queue.state();
-        let bound = state.lanes.values().map(|lane| lane.bound).sum::<usize>();
-        let queued = state.lanes.values().map(|lane| lane.bytes).sum::<usize>();
-        let dropped: u32 = state.lanes.values().map(|lane| lane.dropped).sum();
-        for lane in state.lanes.values_mut() {
-            lane.dropped = 0;
+        let mut congested = false;
+        for (key, lane) in &mut state.lanes {
+            if key.source == LaneSource::Own(track) {
+                let dropped = std::mem::take(&mut lane.dropped);
+                congested |= !lane.paused && (dropped > 0 || lane.bytes > lane.bound / 2);
+            }
         }
-        let paused = state.lanes.values().all(|lane| lane.paused);
-        (dropped > 0 || queued > bound / 2) && !paused
+        congested
     }
 
     /// The sound frames waiting on `lane`, oldest first.

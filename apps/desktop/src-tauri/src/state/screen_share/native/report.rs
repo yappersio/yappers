@@ -318,6 +318,12 @@ pub(crate) struct PipelineReport {
 }
 
 impl PipelineReport {
+    /// Idle pictures and single long frames are not local overload. Check
+    /// the median work per step against the actual requested frame period.
+    pub(crate) fn local_overrun(&self) -> bool {
+        u64::from(self.timings_us.step.p50) * u64::from(self.target_fps) > 1_000_000
+    }
+
     pub(crate) fn log(&self) {
         let report = serde_json::to_string(self).unwrap_or_default();
         tracing::info!(report = %report, "video: pipeline report");
@@ -338,6 +344,23 @@ mod tests {
             target_bps: 7_000_000,
             target_fps: 60,
             gpu_priority_raised: false,
+        }
+    }
+
+    #[test]
+    fn local_overrun_uses_the_live_cadence_and_ignores_isolated_spikes() {
+        let mut counters = PipelineCounters::default();
+        for micros in [6_000, 7_000, 50_000] {
+            counters.time(Stage::Step, micros);
+        }
+        assert!(!counters.take(10_000, shape()).local_overrun());
+        for fps in [15, 30] {
+            let mut settings = shape();
+            settings.target_fps = fps;
+            for _ in 0..100 {
+                counters.time(Stage::Step, 40_000);
+            }
+            assert_eq!(counters.take(10_000, settings).local_overrun(), fps == 30);
         }
     }
 

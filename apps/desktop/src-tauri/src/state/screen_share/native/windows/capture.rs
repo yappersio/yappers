@@ -585,7 +585,9 @@ impl Setup {
         report.counters.time(Stage::Step, micros_since(started));
         if window_at.elapsed() >= STATS_EVERY {
             sink.stats(self.stats(out.window, *steps, window_at.elapsed()));
-            report.log(self, false);
+            if report.log(self, false) {
+                sink.capture_limited();
+            }
             out.window = Counts::default();
             *steps = 0;
             *window_at = Instant::now();
@@ -788,7 +790,7 @@ impl Report {
     }
 
     /// Logs the window that ends now; the next one starts.
-    fn log(&mut self, setup: &Setup, final_report: bool) {
+    fn log(&mut self, setup: &Setup, final_report: bool) -> bool {
         let window_ms = u32::try_from(self.since.elapsed().as_millis()).unwrap_or(u32::MAX);
         let shape = PipelineShape {
             final_report,
@@ -807,8 +809,10 @@ impl Report {
             target_fps: setup.config.rate.fps,
             gpu_priority_raised: setup.gpu.priority_raised,
         };
-        self.counters.take(window_ms, shape).log();
+        let report = self.counters.take(window_ms, shape);
+        report.log();
         self.since = Instant::now();
+        report.local_overrun()
     }
 }
 

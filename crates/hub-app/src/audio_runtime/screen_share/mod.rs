@@ -215,8 +215,12 @@ pub struct EncoderTargets {
 /// Something the sharer shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SharerNotice {
-    /// "Your connection is slow: quality lowered".
-    SlowUpload,
+    /// At least one viewer explicitly reported skipped frames.
+    ViewerSkips,
+    /// The sending queue or measured packet loss indicates path pressure.
+    PathPressure,
+    /// The affected transport paths are relayed.
+    RelayPressure,
     /// "Relayed viewers are limited: quality lowered".
     RelayBudget,
 }

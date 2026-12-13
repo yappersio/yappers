@@ -716,11 +716,11 @@ describe("what the share tells its sharer", () => {
     await h.goLive();
     const viewer = { accountId: "a".repeat(64), deviceId: "b".repeat(64) };
     h.handlers().onViewers([viewer]);
-    h.handlers().onNotice("slow_upload");
+    h.handlers().onNotice("path_pressure");
     expect(h.controller.getState().viewers).toEqual([viewer]);
-    expect(h.controller.getState().notice).toEqual({ kind: "slow_upload", seq: 1 });
-    h.handlers().onNotice("slow_upload");
-    expect(h.controller.getState().notice).toEqual({ kind: "slow_upload", seq: 2 });
+    expect(h.controller.getState().notice).toEqual({ kind: "path_pressure", seq: 1 });
+    h.handlers().onNotice("path_pressure");
+    expect(h.controller.getState().notice).toEqual({ kind: "path_pressure", seq: 2 });
     h.handlers().onNotice("relay_budget");
     expect(h.controller.getState().notice).toEqual({ kind: "relay_budget", seq: 3 });
   });
@@ -754,7 +754,7 @@ describe("what the share tells its sharer", () => {
     await tick();
     const before = h.controller.getState();
     handlers.onTargets(targetsOf({ resolution: "p720" }));
-    handlers.onNotice("slow_upload");
+    handlers.onNotice("path_pressure");
     handlers.onViewers([{ accountId: "a".repeat(64), deviceId: "b".repeat(64) }]);
     handlers.onKeyframeWanted(0);
     expect(h.controller.getState()).toBe(before);

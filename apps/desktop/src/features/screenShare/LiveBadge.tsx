@@ -40,9 +40,9 @@ export function LiveBadge({
   const problem =
     healthCause === undefined || healthCause === null
       ? null
-      : healthCause === "slow_upload" || healthCause === "relay_budget"
-        ? text.shareNotice(healthCause)
-        : text.viewerNotice(healthCause);
+      : healthCause === "catching_up" || healthCause === "reconnecting"
+        ? text.viewerNotice(healthCause)
+        : text.shareNotice(healthCause);
   const liveName = label ?? text.liveBadgeLabel(name);
   const dot = (
     <span data-scope="live-badge" data-part="dot" aria-hidden="true"

@@ -2,7 +2,7 @@
 // repeats "weak connection" while a stream runs; the dot inside the badge is good, weak or bad,
 // and hovering it says what is wrong. Pure.
 //
-//   - The sharer's side: the share lowered its quality (a slow upload, the relay limit). The
+//   - The sharer's side: capture, viewer, path or relay budget trouble. The
 //     backend says it with each step down and never says it recovered, so the dot is weak for
 //     `SHARER_WEAK_MS` after the last one.
 //   - The viewer's side: the picture is catching up (weak) or the link is being made again (bad)

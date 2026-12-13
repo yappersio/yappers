@@ -35,7 +35,7 @@ export interface ScreenShareControls {
   /** A scripted streamer goes live again. */
   startStream(personKey: string): void;
   /** The share tells its sharer the quality was lowered. */
-  sharerNotice(kind: "slow_upload" | "relay_budget"): void;
+  sharerNotice(kind: import("../../src/bridge/screenShareBridge").ShareNotice): void;
   /** The watch tells its viewer the picture stalls. */
   viewerNotice(kind: "reconnecting" | "catching_up"): void;
   /** The watch ends for `reason`. */
