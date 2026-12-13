@@ -4,6 +4,7 @@ import { RegionHostsContext, ScenePlacementContext, type RegionHosts } from "../
 import { useOptionalDecor } from "../shared/theme/decorSlots";
 import { activeMobileMotion } from "../shared/theme/mobileKit";
 import { contentLayers } from "../shared/ui/motion/contentLayers";
+import { mobileSpaceSwitchActive } from "./mobileSpaceSwitch";
 import { mobileTabPaths } from "./useMobileLayer";
 
 type Entry = { key: string; outlet: ReactNode; location: React.ContextType<typeof UNSAFE_LocationContext>; hosts: RegionHosts };
@@ -56,7 +57,7 @@ export function MobileRouteDeck({ accountId }: { accountId: string }) {
       if (stage) {
         stage.scrollTop = scrolls.current.get(scrollKey) ?? 0;
         const reduced = document.documentElement.dataset.hubMotion === "reduced" || matchMedia("(prefers-reduced-motion: reduce)").matches;
-        if (previous.current && !reduced && !Shader) {
+        if (previous.current && !reduced && !Shader && !mobileSpaceSwitchActive()) {
           // The applied look's mobile motion: a tab settles in place, a page pushes or pops. A tab's
           // settle plays on its content only: its cards and paper are there at once, as at rest, so
           // a fade never shows the look's backdrop through them (contentLayers.ts).

@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { appliedAppearanceStore } from "../shared/theme/applyAppearance";
-import { playMobileSpaceSwitch } from "./mobileSpaceSwitch";
+import { mobileSpaceSwitchActive, playMobileSpaceSwitch } from "./mobileSpaceSwitch";
 
 const { release } = vi.hoisted(() => ({ release: vi.fn() }));
 vi.mock("../shared/ui/motion/ambientPolicy", () => ({ holdAmbient: () => release }));
@@ -36,4 +36,20 @@ it("removes the old look immediately and still navigates once", () => {
   vi.runAllTimers();
   expect(navigate).toHaveBeenCalledOnce();
   expect(release).toHaveBeenCalledOnce();
+});
+
+it("leaves one cover and only navigates to the most recent Space", () => {
+  vi.useFakeTimers();
+  const remove = vi.fn();
+  vi.stubGlobal("document", { createElement: () => ({ remove, setAttribute: vi.fn() }), body: { append: vi.fn() } });
+  vi.stubGlobal("window", { setTimeout, clearTimeout, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  const earlier = vi.fn(), latest = vi.fn();
+  playMobileSpaceSwitch({ label: "One" }, null, "/one", earlier);
+  playMobileSpaceSwitch({ label: "Two" }, null, "/two", latest);
+  expect(mobileSpaceSwitchActive()).toBe(true);
+  expect(remove).toHaveBeenCalledOnce();
+  vi.runAllTimers();
+  expect(earlier).not.toHaveBeenCalled();
+  expect(latest).toHaveBeenCalledOnce();
+  expect(mobileSpaceSwitchActive()).toBe(false);
 });

@@ -33,7 +33,7 @@
     -webkit-tap-highlight-color: transparent;
   }
   :root[data-mobile-runtime] .mobile-drawer[data-settling="true"],
-  :root[data-mobile-runtime] .mobile-drawer-scrim[data-settling="true"],
+  :root[data-mobile-runtime] .mobile-drawer-scrim[data-settling="true"] { will-change: transform, opacity; }
   :root[data-mobile-runtime] .mobile-menu-sheet[data-settling="true"] {
     transition: none;
     animation: none;

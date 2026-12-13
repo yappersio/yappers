@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { layerStack, useLayer } from "../shared/ui/overlay/layerStack";
 import { mobileDrawerOpeningPoint } from "./nativeMetrics";
-import { settleMobileSpring } from "./mobileSpring";
+import { clampMobileTravel, settleMobileSpring } from "./mobileSpring";
 
 export type MobileDrawerSide = "left" | "right";
 type Drag = {
@@ -18,6 +18,7 @@ export function useMobileDrawer(enabled = true) {
   const drag = useRef<Drag | null>(null);
   const frame = useRef(0);
   const suppressClick = useRef(false);
+  // Fractions survive orientation and width changes. Frame writes need no layout reads.
   const positions = useRef({ left: 0, right: 0 });
   const settling = useRef<Partial<Record<MobileDrawerSide, { stop(): void }>>>({});
   const release = useRef<{ side: MobileDrawerSide; velocity: number } | null>(null);
@@ -26,18 +27,15 @@ export function useMobileDrawer(enabled = true) {
   function paint(which: MobileDrawerSide, offset: number, width: number, moving: boolean) {
     const target = element(which);
     if (!target) return;
-    positions.current[which] = offset;
-    target.dataset.dragging = moving ? "true" : "false";
+    const progress = clampMobileTravel(0, 1, offset / Math.max(1, width));
+    positions.current[which] = progress;
     // While the release settles, the drawer stays exposed even at a momentary zero: only the
     // settle's own completion hides it, so the content never blinks out and back.
-    target.dataset.exposed = moving || target.dataset.settling === "true" || offset > 0 ? "true" : "false";
-    target.style.transform = `translate3d(${(which === "left" ? 1 : -1) * (offset - width)}px,0,0)`;
+    const exposed = moving || target.dataset.settling === "true" || progress > 0 ? "true" : "false";
+    if (target.dataset.exposed !== exposed) target.dataset.exposed = exposed;
+    target.style.transform = `translate3d(${(which === "left" ? 1 : -1) * (progress - 1) * 100}%,0,0)`;
     if (scrimRef.current) {
-      scrimRef.current.dataset.dragging = moving ? "true" : "false";
-      const leftWidth = leftRef.current?.getBoundingClientRect().width ?? width;
-      const rightWidth = rightRef.current?.getBoundingClientRect().width ?? width;
-      scrimRef.current.style.opacity = String(Math.max(0, Math.min(1,
-        Math.max(positions.current.left / Math.max(1, leftWidth), positions.current.right / Math.max(1, rightWidth)))));
+      scrimRef.current.style.opacity = String(Math.max(positions.current.left, positions.current.right));
     }
   }
 
@@ -48,7 +46,7 @@ export function useMobileDrawer(enabled = true) {
     const width = target.getBoundingClientRect().width;
     target.dataset.settling = "true";
     if (scrimRef.current) scrimRef.current.dataset.settling = "true";
-    settling.current[which] = settleMobileSpring(positions.current[which], open ? width : 0, velocity,
+    settling.current[which] = settleMobileSpring(positions.current[which] * width, open ? width : 0, velocity,
       offset => paint(which, offset, width, false), () => {
         target.dataset.settling = "false";
         if (!open) target.dataset.exposed = "false";
@@ -112,8 +110,8 @@ export function useMobileDrawer(enabled = true) {
       target.dataset.settling = "false";
       const other = current.side === "left" ? "right" : "left";
       const otherTarget = element(other);
-      if (otherTarget) paint(other, 0, otherTarget.getBoundingClientRect().width, false);
-      current.start = positions.current[current.side];
+      if (otherTarget) paint(other, 0, current.width, false);
+      current.start = positions.current[current.side] * current.width;
       current.captured = true;
       window.dispatchEvent(new Event("hub:mobile-swipe-start"));
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -124,9 +122,7 @@ export function useMobileDrawer(enabled = true) {
     current.time = event.timeStamp;
     const direction = current.side === "left" ? 1 : -1;
     const distance = current.start + dx * direction;
-    // Overshoot has resistance and springs back on release.
-    current.offset = distance < 0 ? -Math.sqrt(-distance) * 2 : distance > current.width
-      ? current.width + Math.sqrt(distance - current.width) * 2 : distance;
+    current.offset = clampMobileTravel(0, current.width, distance);
     event.preventDefault();
     if (!frame.current) frame.current = requestAnimationFrame(() => {
       frame.current = 0;
@@ -150,8 +146,7 @@ export function useMobileDrawer(enabled = true) {
       const finalDelta = event.clientX - current.lastX;
       if (Math.abs(finalDelta) > .5 && elapsed > 0 && elapsed <= 100) current.velocity = finalDelta / elapsed;
       const distance = current.start + (event.clientX - current.x) * direction;
-      current.offset = distance < 0 ? -Math.sqrt(-distance) * 2 : distance > current.width
-        ? current.width + Math.sqrt(distance - current.width) * 2 : distance;
+      current.offset = clampMobileTravel(0, current.width, distance);
       paint(current.side, current.offset, current.width, false);
     }
     const velocity = elapsed >= 0 && elapsed <= 100 ? current.velocity * direction : 0;

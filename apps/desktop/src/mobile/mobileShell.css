@@ -119,14 +119,12 @@
   .mobile-drawer { position: absolute; inset-block: 0; inline-size: min(336px, calc(100% - 48px)); display: flex; flex-direction: column;
     padding-block: var(--hub-mobile-safe-top, env(safe-area-inset-top)) var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom));
     background: var(--hub-surface-nav-solid); z-index: var(--hub-layer-local-overlay); visibility: hidden;
-    transition: transform var(--hub-motion-utility) var(--hub-ease-settle), visibility var(--hub-motion-instant) var(--hub-motion-utility); overflow: hidden; }
+    overflow: hidden; }
   .mobile-drawer-left { inset-inline-start: 0; flex-direction: row; transform: translate3d(-100%,0,0); border-inline-end: 1px solid var(--hub-line-strong); }
   .mobile-drawer-right { inset-inline-end: 0; transform: translate3d(100%,0,0); border-inline-start: 1px solid var(--hub-line-strong); }
-  .mobile-shell[data-drawer="left"] .mobile-drawer-left, .mobile-shell[data-drawer="right"] .mobile-drawer-right, .mobile-drawer[data-exposed="true"] { visibility: visible; transition-delay: var(--hub-motion-instant); }
-  .mobile-drawer[data-dragging="true"] { transition: none; }
-  .mobile-drawer-scrim { position: absolute; inset: 0; background: var(--hub-surface-scrim); opacity: 0; pointer-events: none; z-index: var(--hub-layer-local-raised); transition: opacity var(--hub-motion-utility) var(--hub-ease-settle); }
+  .mobile-shell[data-drawer="left"] .mobile-drawer-left, .mobile-shell[data-drawer="right"] .mobile-drawer-right, .mobile-drawer[data-exposed="true"] { visibility: visible; }
+  .mobile-drawer-scrim { position: absolute; inset: 0; background: var(--hub-surface-scrim); opacity: 0; pointer-events: none; z-index: var(--hub-layer-local-raised); }
   .mobile-shell:not([data-drawer="closed"]) .mobile-drawer-scrim { pointer-events: auto; }
-  .mobile-drawer-scrim[data-dragging="true"] { transition: none; }
   .mobile-dock { display: flex; flex-direction: column; align-items: center; gap: var(--hub-space-2); inline-size: 68px; flex: none; overflow-y: auto; padding: var(--hub-space-2); background: var(--m-dock-surface); }
   .mobile-dock-rule { inline-size: 32px; border-top: 1px solid var(--hub-line-strong); margin-block: var(--hub-space-1); }
   .mobile-dock-space { display: grid; place-items: center; inline-size: 48px; min-block-size: 48px; padding: 0; border: 0; border-radius: var(--hub-radius-control); background: transparent; }
@@ -164,6 +162,4 @@
   .mobile-routed-banner-close { display: grid; flex: none; place-items: center; inline-size: 48px; block-size: 48px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--hub-text-secondary); cursor: pointer; }
   .mobile-routed-banner :is(button):focus-visible { outline: var(--hub-focus-width) solid var(--hub-focus-ring); outline-offset: calc(-1 * var(--hub-focus-width)); }
   /* A pushed page enters once, through MobileRouteDeck's motion: no CSS entrance on the stage. */
-  @media (prefers-reduced-motion: reduce) { .mobile-drawer, .mobile-drawer-scrim { transition: none; } }
-  :root[data-hub-motion="reduced"] .mobile-drawer, :root[data-hub-motion="reduced"] .mobile-drawer-scrim { transition: none; }
 }
