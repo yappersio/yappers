@@ -5,6 +5,22 @@
  * reader can reopen it from the call strip, the nav footer's voice panel or a chat header.
  */
 import { useSyncExternalStore } from "react";
+import { WORKSPACE_MIN_HEIGHT, WORKSPACE_MIN_WIDTH, type WorkspaceRect } from "../model/types";
+
+/** Reserve a column or row before projecting rooms. Only tiny canvases require overlap. */
+export function callLayout(stage: WorkspaceRect, gap: number, shown: boolean) {
+  if (shown && stage.width >= 2 * WORKSPACE_MIN_WIDTH + gap) {
+    const width = Math.max(WORKSPACE_MIN_WIDTH, Math.min(520, Math.round(stage.width * .38)));
+    const rooms = { ...stage, width: stage.width - width - gap };
+    return { rooms, call: { ...stage, x: stage.x + rooms.width + gap, width } };
+  }
+  if (shown && stage.height >= 2 * WORKSPACE_MIN_HEIGHT + gap) {
+    const height = Math.max(WORKSPACE_MIN_HEIGHT, Math.min(420, Math.round(stage.height * .38)));
+    const rooms = { ...stage, height: stage.height - height - gap };
+    return { rooms, call: { ...stage, y: stage.y + rooms.height + gap, height } };
+  }
+  return { rooms: stage, call: null };
+}
 
 export interface CanvasCallPanelState {
   /** A desktop Canvas is mounted and owns the panel. */

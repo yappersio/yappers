@@ -5,12 +5,15 @@
     inset-block-start: 0;
     inset-inline-start: 0;
     transform-origin: 0 0;
-    /* Above unfocused tiled frames (1/2), below a focused tiled window (24/25) and every
-       floating window (30+). A raised panel takes a layer above all floating windows. */
-    z-index: var(--workspace-call-layer, 20);
+    z-index: var(--workspace-call-layer);
     box-sizing: border-box;
   }
   .workspace-call-panel[hidden] { display: none; }
+  .workspace-call-return {
+    position: absolute;
+    inset-block-end: var(--hub-space-2);
+    inset-inline-end: var(--hub-space-2);
+  }
   /* The material and frame fill the wrapper the gesture writes; they never own its geometry. */
   .workspace-call-panel > .workspace-material,
   .workspace-call-panel > .workspace-window {

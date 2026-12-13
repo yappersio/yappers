@@ -85,15 +85,12 @@ interface Drag {
   frame: number;
 }
 
-export function WorkspaceCallPanel({ accountId, bounds, hidden, raised, aboveLayer, onRaise, onHide }: {
+export function WorkspaceCallPanel({ accountId, bounds, slot, hidden, aboveLayer, onHide }: {
   accountId: string;
   bounds: WorkspaceRect;
   hidden: boolean;
-  /** The reader pressed or focused the panel: it moves above every floating window. */
-  raised: boolean;
-  /** The layer a raised panel takes, one step above the highest floating window. */
+  slot: WorkspaceRect | null;
   aboveLayer: number;
-  onRaise(): void;
   onHide(): void;
 }) {
   const { messages } = useI18n();
@@ -101,7 +98,7 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, raised, aboveLay
   const model = useCallStrip();
   const owner = useActiveCallOwner();
   const scoped = owner?.kind === "scoped" ? owner.channel : null;
-  const [rect, setRect] = useState(() => defaultRect(bounds));
+  const [rect, setRect] = useState(() => slot ?? defaultRect(bounds));
   const [compact, setCompact] = useState(false);
   const frame = useRef<HTMLDivElement | null>(null);
   const body = useRef<HTMLDivElement | null>(null);
@@ -118,7 +115,10 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, raised, aboveLay
   }, []);
 
   useLayoutEffect(() => { paint(rect); }, [paint, rect]);
-  useEffect(() => { setRect(value => clampRect(value, bounds)); }, [bounds.width, bounds.height, bounds.x, bounds.y]);
+  // Fit the reserved space before paint. The reader can still move or resize the panel.
+  useLayoutEffect(() => {
+    setRect(value => slot ?? clampRect(value, bounds));
+  }, [slot, bounds]);
 
   useLayoutEffect(() => {
     registerCanvasCallOpener(() => showCanvasCallPanel());
@@ -246,10 +246,9 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, raised, aboveLay
 
   const title = model?.name ?? (scoped !== null ? messages.voice.panelLabel : messages.calls.panelLabel);
   const status = model?.status ?? "";
-  const layerStyle = raised ? { "--workspace-call-layer": aboveLayer } as CSSProperties : undefined;
+  const layerStyle = { "--workspace-call-layer": aboveLayer } as CSSProperties;
   return <div ref={frame} className="workspace-call-panel" data-workspace-call-panel hidden={hidden}
     style={{ width: rect.width, height: rect.height, ...layerStyle }}
-    onPointerDownCapture={onRaise} onFocusCapture={onRaise}
     onKeyDown={event => { event.stopPropagation(); }}>
     <div className="workspace-material is-floating" aria-hidden="true" />
     <section className="workspace-window is-floating" role="region" aria-label={title}

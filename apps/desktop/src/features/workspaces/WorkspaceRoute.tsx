@@ -35,7 +35,9 @@ import { useWorkspaceGestures } from "./input/useWorkspaceGestures";
 import { useActiveCallOwner } from "../calls/useCallMedia";
 import { heldCallOwner } from "../calls/activeCallOwner";
 import { WorkspaceCallPanel } from "./view/WorkspaceCallPanel";
+import { PhoneCall } from "lucide-react";
 import {
+  callLayout,
   hideCanvasCallPanel,
   setCanvasCallPanelActive,
   showCanvasCallPanel,
@@ -66,7 +68,6 @@ export function WorkspaceRoute(props: Props) {
   const callKey = callOwner === null ? null
     : callOwner.kind === "dm" ? `dm:${callOwner.call.callId}` : `voice:${callOwner.channel.joinId}`;
   const callPanel = useCanvasCallPanel();
-  const [callPanelRaised, setCallPanelRaised] = useState(false);
   // The left column folds away for more room (#19, #110, #206); the choice belongs to this
   // Canvas in the account's layout document, and a Canvas with no panels never folds.
   const column = useColumnDrawer(workspace);
@@ -110,9 +111,12 @@ export function WorkspaceRoute(props: Props) {
   const confirm = useConfirm();
   const contextColumn = useContextColumn();
   const stage = useRef<HTMLDivElement | null>(null);
-  const [bounds, setBounds] = useState<WorkspaceRect>({ x: 0, y: 0, width: 1200, height: 800 });
+  const [stageBounds, setBounds] = useState<WorkspaceRect>({ x: 0, y: 0, width: 1200, height: 800 });
   const [stageMeasured, setStageMeasured] = useState(false);
   const [gap, setGap] = useState(8);
+  const showingCall = callOwner !== null && !callPanel.hidden && hasWindows;
+  const { rooms: bounds, call: callSlot } = useMemo(() => callLayout(stageBounds, gap, showingCall),
+    [stageBounds, gap, showingCall]);
   // The handlers the windows hold read the stage's size here, so a new size (the column folding,
   // a window resize) re-renders no window (#110).
   const geometry = useRef({ bounds, gap }); geometry.current = { bounds, gap };
@@ -159,10 +163,6 @@ export function WorkspaceRoute(props: Props) {
     if (callKey === null) hideCanvasCallPanel();
     else showCanvasCallPanel();
   }, [callKey, ready, workspace.id]);
-  // A shown panel or a new call starts raised; focusing another window lowers it again.
-  useEffect(() => {
-    setCallPanelRaised(callKey !== null && !callPanel.hidden);
-  }, [callKey, callPanel.hidden, workspace.id]);
   useEffect(() => { setMenu(null); setInspector(null); setAppearance(null); setPicker(null); setForm(null); setResizeMode(false); }, [workspace.id]);
   useEffect(() => {
     if (!state.error || !ready) return;
@@ -193,7 +193,6 @@ export function WorkspaceRoute(props: Props) {
 
   const focusWindow = useCallback((id: string, moveFocus = false) => {
     if (!isCurrentOwner(owner)) return;
-    setCallPanelRaised(false);
     const current = activeWorkspace.current;
     if (!current.windows[id]) return;
     if (current.focusedId !== id) workspaceStore.updateWorkspace(current.id, value => value.focusedId === id ? value : ({ ...value, focusedId: id }));
@@ -211,13 +210,12 @@ export function WorkspaceRoute(props: Props) {
     if (workspace.focusedId && gestures.presentation.floating[workspace.focusedId]) ids.push(workspace.focusedId);
     return new Map(ids.map((id, index) => [id, 30 + index * 3]));
   }, [gestures.presentation.floating, workspace.focusedId]);
-  // A raised call panel goes one step above the highest floating window.
+  // Focusing a newly added room must never lower an active call.
   const callPanelAboveLayer = useMemo(() => {
-    let layer = 30;
+    let layer = 82; // Moving windows occupy layers 80 and 81.
     for (const value of floatingLayers.values()) layer = Math.max(layer, value + 3);
     return layer;
   }, [floatingLayers]);
-  const raiseCallPanel = useCallback(() => setCallPanelRaised(true), []);
   useWorkspaceRectMotion({ stage, workspaceId: `${props.accountId}:${workspace.id}`, projection: gestures.projection, movingId: gestures.movingId,
     resizing: gestures.resizing, active: gestures.active, origins: origins.current.rects, pendingOrigin: pendingOrigin.current, stageKey: `${bounds.width}x${bounds.height}:${gap}` });
   const focusedSource = ready && workspace.focusedId && gestures.projection.visible.includes(workspace.focusedId) ? workspace.windows[workspace.focusedId]?.source ?? null : null;
@@ -496,8 +494,14 @@ export function WorkspaceRoute(props: Props) {
           data-focused={seam.focused ? "" : undefined}
           style={{ left: seam.x, top: seam.y, "--workspace-seam-length": `${seam.length}px` } as CSSProperties} />)}
         {ready && stageMeasured && callOwner !== null && !isMobileRuntime() && <WorkspaceCallPanel accountId={props.accountId}
-          bounds={bounds} hidden={callPanel.hidden} raised={callPanelRaised} aboveLayer={callPanelAboveLayer}
-          onRaise={raiseCallPanel} onHide={hideCanvasCallPanel} />}
+          bounds={stageBounds} slot={callSlot} hidden={callPanel.hidden} aboveLayer={callPanelAboveLayer}
+          onHide={hideCanvasCallPanel} />}
+        {ready && callOwner !== null && callPanel.hidden && (
+          <div className="workspace-call-return" style={{ zIndex: callPanelAboveLayer }}>
+            <HubButton size="sm" variant="secondary" icon={<PhoneCall size={14} aria-hidden="true" />}
+              onClick={() => { showCanvasCallPanel(); }}>{messages.calls.showCall}</HubButton>
+          </div>
+        )}
         {gestures.guide && <WorkspaceDropGuide rect={gestures.guide.rect} zone={gestures.guide.intent.zoneRect} label={dropLabel}
           kind={gestures.guide.intent.target.kind} edge={gestures.guide.intent.target.edge} />}
         {gestures.snap && (gestures.snap.x !== null || gestures.snap.y !== null) && <div className="workspace-snap-guides" aria-hidden="true">
