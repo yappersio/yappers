@@ -18,6 +18,7 @@ import { ConnectedPeers } from "./ConnectedPeers";
 import { CurrentDeviceRevocationNotice } from "./CurrentDeviceRevocation";
 import { useDeviceRevocation } from "./deviceRevocationState";
 import { deviceRevocationProjection } from "./deviceRevocationProjection";
+import { DeviceLedger } from "./DeviceLedger";
 import { DevicesNav } from "./DevicesNav";
 import { deviceStateCounts, deviceTargetKey, type DevicesProjection, type DeviceTarget } from "./deviceModel";
 import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
@@ -153,11 +154,13 @@ export function DevicesRoute({
   );
 
   const selectedTarget = selected?.target ?? null;
+  const mobile = isMobileRuntime();
+  const ledger = { accountId: projection.accountId, devices: projection.devices, selected: selectedTarget, onSelect: inspect };
 
   return (
     <>
-      <DevicesNav accountId={projection.accountId} devices={projection.devices} selected={selectedTarget} onSelect={inspect} />
-      {isMobileRuntime() && !revoked && !onlyThisDevice && <MobileHeaderTool>
+      {!mobile && <DevicesNav {...ledger} />}
+      {mobile && !revoked && !onlyThisDevice && <MobileHeaderTool>
         <HubIconButton label={projection.isAdmin ? messages.devices.pairDevice : messages.devices.enableAdmin}
           icon={projection.isAdmin ? <Link2 size={22} /> : <KeyRound size={22} />}
           data-focus-origin={projection.isAdmin ? "device-pair-trigger" : "device-admin-trigger"}
@@ -191,8 +194,11 @@ export function DevicesRoute({
           <span>{messages.devices.revokedCount(counts.revoked)}</span>
         </div>
 
-        {isMobileRuntime() && (
-          <DeviceRemovalNotice devices={projection.devices} onSelect={inspect} />
+        {mobile && (
+          <>
+            <DeviceRemovalNotice devices={projection.devices} onSelect={inspect} />
+            {!revoked && <DeviceLedger {...ledger} />}
+          </>
         )}
 
         {revoked ? <CurrentDeviceRevocationNotice /> : local === undefined ? (

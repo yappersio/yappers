@@ -7,7 +7,7 @@
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { SnapshotOwner } from "../../app/bootstrap/SnapshotOwner";
 import type { DeviceSnapshot } from "../../bridge/backend";
@@ -61,6 +61,19 @@ function render(element: ReactElement, locale: "en" | "tr" = "en") {
 }
 
 describe("DevicesRoute", () => {
+  it.each(["Android", "iPhone"])("renders the ledger in the %s page, outside the navigation drawer", (userAgent) => {
+    vi.stubGlobal("navigator", { userAgent });
+    try {
+      const devices = [device("local", 1, "active", true), device("mac", 1, "active", false, { name: "My MacBook" })];
+      const page = render(<DevicesRoute projection={projection({ devices })} />).split("<main")[1].split("</main>")[0];
+      expect(page).toContain("device-ledger-list");
+      expect(page).toContain("My MacBook");
+      expect(page).toContain("This device");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows the unavailable state and a Refresh action when the projection is null (F-05)", () => {
     const html = render(<DevicesRoute projection={null} />);
     expect(html).toContain("Devices aren&#x27;t available yet");
