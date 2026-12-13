@@ -31,6 +31,7 @@ import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkel
 import { HubStatusStage } from "../../shared/ui/overlay/HubStatusDialog";
 import { id8, TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
+import { useSendFollow } from "../composer/useSendFollow";
 import { visiblePendingRows } from "../../state/sendQueue";
 
 import { TimelineStartDivider } from "../../shared/ui/composite/timeline/TimelineParts";
@@ -318,25 +319,12 @@ export const ScopedChannelView = memo(function ScopedChannelView({
     [channelId, spaceId],
   );
   // A send or an explicit retry while older messages are shown follows the newest.
-  const [followToken, setFollowToken] = useState(0);
-  const showNewest = useCallback(() => {
-    jumpToNewest();
-    setFollowToken((token) => token + 1);
-  }, [jumpToNewest]);
+  const { followToken, showNewest } = useSendFollow(scopedSendQueue, scopedSendKey(spaceId, channelId), jumpToNewest);
   const retry = useCallback(() => {
     const latest = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
     if (latest?.kind === "messages" && latest.hasNewer === true) showNewest();
     else void loadScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId);
   }, [channelId, showNewest, spaceId]);
-  const pendingCount = pendingRows.length;
-  const seenPending = useRef(pendingCount);
-  const detachedRef = useRef(detached);
-  detachedRef.current = detached;
-  useLayoutEffect(() => {
-    const grew = pendingCount > seenPending.current;
-    seenPending.current = pendingCount;
-    if (grew && detachedRef.current) showNewest();
-  }, [pendingCount, showNewest]);
 
   // The reader's top row: a trim keeps clear of it, and stale rows there are read again. The
   // note outlives a hidden scene (its scroll position comes back with it).

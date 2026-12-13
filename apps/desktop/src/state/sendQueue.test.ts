@@ -54,6 +54,31 @@ function spaceQueue() {
 }
 
 describe("the channel send queue (MC3 finding F2)", () => {
+  it("follows local sends and retries for this timeline only, even at unchanged queue length", async () => {
+    const { queue, backend } = spaceQueue();
+    const follow = vi.fn();
+    const stop = queue.onLocalSend(KEY, follow);
+    queue.enqueue({ ...TARGET, channelId: "elsewhere" }, "unrelated");
+    expect(follow).not.toHaveBeenCalled();
+    const first = await queue.submit(TARGET, "one");
+    expect(follow).toHaveBeenCalledTimes(1);
+    await settle();
+    backend.calls.find((call) => call.text === "one")!.reject({ code: "scoped_access_denied" });
+    await settle();
+    queue.retry(first);
+    expect(follow).toHaveBeenCalledTimes(2);
+    await settle();
+    backend.calls.at(-1)!.resolve(sent(1));
+    await settle();
+    queue.settle(KEY, new Set(["m1"]));
+    expect(follow).toHaveBeenCalledTimes(2);
+    queue.enqueue(TARGET, "two");
+    expect(follow).toHaveBeenCalledTimes(3);
+    stop();
+    queue.enqueue(TARGET, "after unmount");
+    expect(follow).toHaveBeenCalledTimes(3);
+  });
+
   it("sends ten messages entered within 100 ms, all of them, one at a time, in order", async () => {
     vi.useFakeTimers();
     const { queue, backend, refresh } = spaceQueue();

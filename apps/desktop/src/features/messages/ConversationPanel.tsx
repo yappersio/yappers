@@ -29,6 +29,7 @@ import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { useSendFollow } from "../composer/useSendFollow";
 import { visiblePendingRows } from "../../state/sendQueue";
 import { dmCallLogStore, loadDmCallLog, useDmCallLog } from "./calls/dmCallLogStore";
 import { useDmPlaceholders } from "./dmPlaceholderStore";
@@ -264,6 +265,13 @@ export const ConversationPanel = memo(function ConversationPanel({
     () => void conversationQueryAdapter.loadNewer(accountId, contact.accountId),
     [accountId, contact.accountId],
   );
+  const jumpToNewest = useCallback(
+    () => void conversationQueryAdapter.returnToNewest(accountId, contact.accountId),
+    [accountId, contact.accountId],
+  );
+  const { followToken, showNewest: returnToNewest } = useSendFollow(
+    directSendQueue, directSendKey(accountId, contact.accountId), jumpToNewest,
+  );
   const retryHistory = () => {
     if (entry.window.mode === "archive") returnToNewest();
     else void conversationQueryAdapter.loadNewest(accountId, contact.accountId);
@@ -282,12 +290,6 @@ export const ConversationPanel = memo(function ConversationPanel({
     (deliveryId: string) => endDmHighlight(key, deliveryId),
     [key],
   );
-  const [followToken, setFollowToken] = useState(0);
-  const returnToNewest = () => {
-    setFollowToken((token) => token + 1);
-    void conversationQueryAdapter.returnToNewest(accountId, contact.accountId);
-  };
-
   const query = searchQuery.trim().toLocaleLowerCase(localeTag);
   // The pinned Yapps strip reads the pinned list again whenever a loaded message's pin changes.
   const pinsKey = useMemo(
@@ -449,7 +451,7 @@ export const ConversationPanel = memo(function ConversationPanel({
           peer={{ accountId: contact.accountId, name: peerName, friend: contact.state === "accepted",
             bot: contact.profile?.automated === true, ai: contact.profile?.aiOperated === true }}
           messages={filteredMessages}
-          pending={query.length > 0 ? [] : pending}
+          pending={query.length > 0 || entry.window.mode === "archive" ? [] : pending}
           rowKeys={sendAliases}
           nextBeforeSeq={query.length > 0 ? null : entry.nextBeforeSeq}
           readThroughSeq={entry.readThroughSeq}
@@ -469,7 +471,7 @@ export const ConversationPanel = memo(function ConversationPanel({
           placeholders={query.length > 0 ? [] : placeholders}
           onLoadNewer={entry.window.mode === "archive" ? loadNewer : undefined}
           newerStatus={entry.newestStrategy === "newer" ? "loading" : entry.errorCode ? "error" : "idle"}
-          onJumpToNewest={entry.window.mode === "archive" ? returnToNewest : undefined}
+          onJumpToNewest={entry.window.mode === "archive" ? jumpToNewest : undefined}
           followToken={followToken}
           highlightKey={highlightKey}
           onHighlightEnd={endHighlight}

@@ -622,6 +622,9 @@ export async function attachScopedChannelNewest(
       requestGeneration: generation,
       errorCode: null,
     });
+    // A send or notice while detached only marked the old window stale.
+    // Now that the tail is attached, let the usual coalesced refresh include it.
+    if ((latest.changedAt ?? 0) > readAt) await loadScopedChannelMessages(store, spaceId, channelId, limit);
   } catch (error) {
     if (!isLatestGeneration(store, key, generation)) return;
     const latest = messagesEntry(store, key);

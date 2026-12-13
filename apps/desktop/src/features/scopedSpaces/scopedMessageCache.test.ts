@@ -370,6 +370,28 @@ describe("FE-04: the rows one channel keeps stay bounded", () => {
     expect(entryOf(store).messages[0]?.messageId).toBe(id(2_000));
   });
 
+  it("includes a send confirmed while returning from a detached page", async () => {
+    const store = createScopedSpaceQueryStore();
+    const channel = fakeChannel(1_000);
+    await loadPages(store, 1);
+    await jumpToScopedMessage({
+      store, spaceId: SPACE_ID, channelId: CHANNEL_ID, target: { createOperationId: id(203) },
+      isCurrent: () => true,
+    });
+    const beforeSend = channel.page(null, PAGE);
+    let finish!: () => void;
+    vi.mocked(scopedChannelMessages).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve(beforeSend);
+    }));
+    const returning = messagesQuery.attachScopedChannelNewest(store, SPACE_ID, CHANNEL_ID);
+    channel.append();
+    await messagesQuery.loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    finish();
+    await returning;
+    expect(entryOf(store).hasNewer).toBe(false);
+    expect(entryOf(store).messages[0]?.messageId).toBe(id(1_001));
+  });
+
   it("far up, a change reads only the rows around the reader; the jump shows the newest", async () => {
     const store = createScopedSpaceQueryStore();
     const channel = fakeChannel(2_000);

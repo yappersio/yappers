@@ -115,6 +115,8 @@ export interface SendQueueDependencies<Target, Result> {
 
 export interface SendQueue<Target> {
   store: StoreApi<SendQueueState<Target>>;
+  /** A local submit or manual retry for this chat. Restored rows and delivery acknowledgements stay quiet. */
+  onLocalSend(key: string, listener: () => void): () => void;
   /** Queues `text` for `target` and starts sending; returns the row's local id. Only this session holds it. */
   enqueue(target: Target, text: string): string;
   /**
@@ -160,6 +162,7 @@ export function createSendQueue<Target, Result>(
   dependencies: SendQueueDependencies<Target, Result>,
 ): SendQueue<Target> {
   const store = createStore<SendQueueState<Target>>()(() => emptySendQueueState<Target>());
+  const localSends = new Set<(key: string) => void>();
   const draining = new Set<string>();
   // Transient retries a row has had, by local id; cleared once it is sent or fails.
   const transientRetries = new Map<string, number>();
@@ -333,11 +336,17 @@ export function createSendQueue<Target, Result>(
     }));
     if (keeping !== undefined) keepings.set(localId, keeping);
     void drain(key);
+    for (const notify of localSends) notify(key);
     return localId;
   }
 
   return {
     store,
+    onLocalSend(key, listener) {
+      const notify = (sent: string) => { if (sent === key) listener(); };
+      localSends.add(notify);
+      return () => { localSends.delete(notify); };
+    },
     enqueue(target, text) {
       return queue(target, text, null);
     },
@@ -401,6 +410,7 @@ export function createSendQueue<Target, Result>(
       keep((durability) => durability.mark(row.requestId ?? "", false, null), row);
       setStatus(localId, { state: "queued", errorCode: null, confirmationId: null });
       void drain(row.key);
+      for (const notify of localSends) notify(row.key);
     },
     discard(localId) {
       const pending = discards.get(localId);

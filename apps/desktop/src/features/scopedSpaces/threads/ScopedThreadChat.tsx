@@ -22,6 +22,7 @@ import { ScopedComposer } from "../ScopedComposer";
 import { scopedAuthor, scopedExcerpt, scopedLastEditable, scopedMemberNames } from "../scopedTimelineAdapter";
 
 import { recordInboxThreadRead } from "../../../app/notifications/inboxStore";
+import { useSendFollow } from "../../composer/useSendFollow";
 import { visiblePendingRows } from "../../../state/sendQueue";
 import {
   pendingScopedMessage,
@@ -102,6 +103,7 @@ export function ScopedThreadChat({
   // The thread's own sends the backend has not confirmed yet, until its page holds them.
   const scopeId = threadScopeId(channelId, anchor);
   const pendingRows = useScopedPendingRows(spaceId, scopeId);
+  const { followToken } = useSendFollow(scopedSendQueue, scopedSendKey(spaceId, scopeId));
   const sendStatus = useScopedSendStatus();
   const sendAliases = useScopedSendAliases();
   const pageIds = useMemo(() => new Set(view.messages.map((message) => message.messageId)), [view.messages]);
@@ -220,6 +222,7 @@ export function ScopedThreadChat({
         canReact={canReact}
         messages={view.messages}
         pending={pending}
+        followToken={followToken}
         rowKeys={sendAliases}
         hasOlder={view.hasOlder}
         olderStatus={view.olderStatus}
