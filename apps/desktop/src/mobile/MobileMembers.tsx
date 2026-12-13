@@ -143,7 +143,7 @@ function MobileMemberRow({ view, onOpen, statusOf, actionsOf, onHeld, selection 
     {selecting && <HubCheckbox checked={checked} disabled={!selectable} onCheckedChange={() => selection.onToggle(view.accountId)}
       label={<HubVisuallyHidden>{messages.scopedSpaces.selectMemberLabel(name)}</HubVisuallyHidden>} />}
     <button type="button" className="mobile-member-avatar" aria-label={messages.messages.openProfile(name)} onClick={tap}>
-      <HubAvatar seed={view.accountId} name={name} size="lg" standalone={false} presence={view.presence === "online" ? "online" : view.presence === "offline" ? "offline" : undefined} />
+      <HubAvatar seed={view.accountId} name={name} size="lg" standalone={false} presence={activity === null && view.presence !== "unknown" ? view.presence : null} />
     </button>
     <div className="mobile-member-copy">
     <span className="mobile-member-line">

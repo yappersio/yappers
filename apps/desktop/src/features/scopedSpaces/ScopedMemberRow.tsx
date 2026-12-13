@@ -40,7 +40,7 @@ export function opensContextMenu(key: string, shiftKey: boolean): boolean {
 
 /**
  * One member in the members panel (design-system 10.4; test 0.0.1 #131, #145):
- * the avatar with its presence dot, as tall as the two lines beside it, whose
+ * the avatar with a presence marker when no activity is shown, as tall as the two lines beside it, whose
  * tooltip says what presence proved with this device's path and round trip;
  * the name as the panel knows it; under it the member's pills (Owner or Admin,
  * the mirror mark, their roles, as many as fit, then "+N"), or with none the
@@ -202,7 +202,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
         <HubTooltip kind="description" content={statusLine}>
           <span data-scope="space-members" data-part="avatar" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-avatar">
             <HubAvatar seed={view.accountId} name={view.name} size="lg" standalone={false} />
-            {view.presence !== "unknown" && (
+            {activityLabel === null && view.presence !== "unknown" && (
               <span data-scope="space-members" data-part="presence" data-presence={view.presence} aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-presence" />
             )}
           </span>

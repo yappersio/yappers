@@ -55,7 +55,7 @@ export function ProfileSummary({
     <>
       <ProfileBannerArt accountId={accountId} banner={banner} />
       <div data-scope={scope} data-part="identity" className={part("identity")}>
-        <ProfileAvatar accountId={accountId} name={name} presence={presence} size="2xl" />
+        <ProfileAvatar accountId={accountId} name={name} presence={activityText.length > 0 ? null : presence} size="2xl" />
         <h3 id={titleId} data-scope={scope} data-part="name" data-type="space-title"
           data-user-text="" className={part("name")}
         >

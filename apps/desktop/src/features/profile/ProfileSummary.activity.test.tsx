@@ -31,8 +31,19 @@ describe("the profile card's activity line", () => {
     expect(html).toContain('data-part="activity"');
   });
 
+  it.each(["In Google Chrome", "Listening to Song", "Playing Counter-Strike 2"])(
+    "renders %s without an empty corner badge or app image",
+    (label) => {
+      const html = render(label);
+      expect(html).toContain(label);
+      expect(html).not.toContain('data-part="presence"');
+      expect(html).not.toContain("<img");
+    },
+  );
+
   it("draws nothing when nothing is shared", () => {
     const html = render(null);
     expect(html).not.toContain('data-part="activity"');
+    expect(html).toContain('data-part="presence"');
   });
 });
