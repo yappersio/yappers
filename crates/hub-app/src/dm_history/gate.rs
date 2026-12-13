@@ -188,8 +188,8 @@ mod tests {
     async fn all_directions_share_four_permits_and_higher_uncontended_dial_is_live() {
         let admission = SessionAdmission::default();
         let mut held = Vec::new();
-        for marker in 1..=4 {
-            let initiator = if marker % 2 == 0 {
+        for marker in 1_u8..=4 {
+            let initiator = if marker.is_multiple_of(2) {
                 device(9)
             } else {
                 device(marker)

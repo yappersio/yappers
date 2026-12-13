@@ -2464,7 +2464,13 @@ fn toggles_keep_one_state_and_readers_converge_in_any_order() {
     let mut revisions = Vec::new();
     for toggle in 0..10_u64 {
         // The clock runs backwards: the revision alone decides.
-        react(&owner, message, THUMBS_UP, toggle % 2 == 0, 9_000 - toggle);
+        react(
+            &owner,
+            message,
+            THUMBS_UP,
+            toggle.is_multiple_of(2),
+            9_000 - toggle,
+        );
         revisions.extend(records(&owner, room_id, channel_id));
     }
     react(&owner, message, HEART, true, 8_000);

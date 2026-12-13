@@ -120,7 +120,7 @@ fn equivocations_split_across_peers_stay_within_the_hostile_cap_after_the_merge(
         .iter()
         .cloned()
         .enumerate()
-        .partition(|(index, _)| index % 2 == 0);
+        .partition(|(index, _)| index.is_multiple_of(2));
     let admit = |holder: &TestAccount, operations: Vec<SignedRoomScopedOperation>| {
         for operation in operations {
             let operation_id = operation.unsigned.operation_id;

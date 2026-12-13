@@ -385,7 +385,7 @@ async fn idle_spaces_cost() {
     let build_started = std::time::Instant::now();
     for index in 0..spaces {
         rooms.push(join_space(&owner, &member, 1_000 + index as u64 * 100));
-        if (index + 1) % 50 == 0 {
+        if (index + 1).is_multiple_of(50) {
             eprintln!(
                 "IDLE setup: {}/{} Spaces, {:.1}s",
                 index + 1,

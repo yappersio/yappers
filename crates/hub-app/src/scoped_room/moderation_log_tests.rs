@@ -434,7 +434,7 @@ fn moderation_log_continuation_crosses_more_than_two_full_nonlog_scan_budgets() 
             )
             .unwrap();
         send(&owner, room, channel, "scan-only message", 2001 + index * 5);
-        if index % 275 == 0 || index == 1099 {
+        if index.is_multiple_of(275) || index == 1099 {
             let sent = send(
                 &member,
                 room,

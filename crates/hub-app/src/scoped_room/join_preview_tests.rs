@@ -1185,7 +1185,7 @@ async fn two_sources_never_hold_every_preview_slot() {
     let direct = numbered_source(1);
     let held: Vec<PreviewSlot> = (0..2 * PREVIEW_CONCURRENCY)
         .filter_map(|n| {
-            let source = if n % 2 == 0 { relayed } else { direct };
+            let source = if n.is_multiple_of(2) { relayed } else { direct };
             admission.try_admit(endpoint_id_of(0x20 + n as u8), source, now)
         })
         .collect();

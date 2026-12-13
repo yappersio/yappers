@@ -1817,7 +1817,7 @@ fn chain_positions_keep_the_most_recently_used_of_more_than_4096_chains() {
     positions.raise(chain(0), 7);
     for index in 1..=last {
         positions.raise(chain(index), u64::from(index));
-        if index % 1_000 == 0 {
+        if index.is_multiple_of(1_000) {
             assert_eq!(positions.get(&chain(0)), Some(7), "shown again");
         }
     }

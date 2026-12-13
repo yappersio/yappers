@@ -2400,7 +2400,7 @@ mod tests {
         let peer = AccountId::from_bytes([2; 32]);
         let mut newest_incoming = 0;
         for marker in 1..=50_u8 {
-            let direction = if marker % 5 == 0 {
+            let direction = if marker.is_multiple_of(5) {
                 LocalMessageDirection::Outgoing
             } else {
                 LocalMessageDirection::Incoming
