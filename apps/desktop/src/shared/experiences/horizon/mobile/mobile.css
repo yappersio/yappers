@@ -15,7 +15,17 @@
   }
 
   /* ---- the app bar: the limb along its foot, the sun at the crown, the glint ---- */
-  :root.hub-exp-horizon[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header { border-block-end: 0; z-index: 2; overflow: visible; contain: none; }
+  /* Confine the header to the page below the drawer scrim. Reserve the
+     limb's overhang at its source, before any banner, call strip or page. */
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-main { isolation: isolate; }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header {
+    border-block-end: 0;
+    margin-block-end: var(--mobile-header-after-space);
+    z-index: var(--hub-layer-local-overlay);
+    overflow: visible;
+    contain: none;
+  }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-global-call-strip { padding-block-start: 0; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-header { position: absolute; inset: 0; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-header-sun {
     position: absolute; inset-inline: 20%; inset-block-end: -22px; block-size: 44px;
@@ -34,9 +44,6 @@
     background: linear-gradient(90deg, transparent, var(--horizon-glint), transparent);
   }
 
-  :root.hub-exp-horizon[data-mobile-runtime]
-  .mobile-shell:not(:has(.mobile-global-call-strip [data-call-strip], .mobile-notice .call-starting))
-  .mobile-stage { margin-block-start: -12px; padding-block-start: 24px; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-header-art { overflow: visible; }
 
   /* Keep the collection strip clear of the limb, even without a call strip. */
@@ -53,11 +60,11 @@
   }
 
   /* ---- the tab bar: the globe rising, the current tab's beacon on it ---- */
-  :root.hub-exp-horizon[data-mobile-runtime] .mobile-navigation-bed { inset: 0 0 auto; block-size: 10px; overflow: hidden; }
-  :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-dock-bed { position: absolute; inset: 0; display: flex; flex-direction: column; }
-  :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-dock-limb { flex: none; display: block; inline-size: 100%; block-size: 12px; overflow: visible; }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-tabs.mobile-navigation { border-block-start: 0; }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-navigation-bed { block-size: 12px; }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-dock-bed { position: absolute; inset: 0; }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-dock-limb { display: block; inline-size: 100%; block-size: 100%; overflow: visible; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-dock-earth { fill: var(--hub-surface-nav-solid); fill-opacity: 1; }
-  :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-dock-ground { flex: 1; margin-block-start: -1px; background: var(--hub-surface-nav-solid); }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-navigation-marker { background: none; border-radius: 0; box-shadow: none; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-beacon { position: absolute; inset: 0; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-navigation-marker .mobile-horizon-beacon-halo {

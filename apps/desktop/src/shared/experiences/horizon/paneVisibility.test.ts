@@ -5,6 +5,7 @@ import { windowAttention } from "../../../app/notifications/windowAttention";
 import { switchStatusStore } from "../../theme/experienceSwitch";
 import { portalStore } from "../../ui/portal/portalStore";
 import { paintPanes, watchHorizonPanes } from "./decor/WorldBackdrop";
+import { followArtworkBox } from "./surfaceVisibility";
 import { GLASS_PANES, slotView } from "./portal/layers";
 
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
@@ -19,6 +20,8 @@ function fixture() {
     visible = true;
     constructor(public left: number, public width: number) { super(); }
     get offsetWidth() { return this.width; }
+    get clientWidth() { return this.width; }
+    clientHeight = 600;
     getBoundingClientRect() { return { left: this.left, top: 10, width: this.width, height: 600 }; }
     getAttribute(key: string) { return this.attributes.get(key) ?? null; }
     hasAttribute(key: string) { return this.attributes.has(key); }
@@ -208,6 +211,30 @@ describe("Horizon pane lifetime", () => {
     f.shell.removeAttribute("data-nav-collapsed");
     await flush();
     f.expectAll(285);
+  });
+
+  it("refreshes retained mobile artwork after its own box changes or becomes visible", async () => {
+    const f = fixture();
+    await flush();
+    const phone = f.sheet;
+    phone.width = 0;
+    const measured: number[] = [];
+    const stop = followArtworkBox(phone as unknown as HTMLElement, () => measured.push(phone.clientWidth));
+    cleanups.push(stop);
+    expect(measured).toEqual([]);
+    phone.width = 330;
+    f.cell.change("data-shown");
+    expect(measured).toEqual([330]);
+    const unlock = coverApp(f.doc);
+    phone.width = 345;
+    f.cell.change("data-shown");
+    expect(measured).toEqual([330]);
+    unlock();
+    phone.dispatchEvent(new Event("contextrestored"));
+    expect(measured).toEqual([330, 345, 345]);
+    stop();
+    f.cell.change("data-shown");
+    expect(measured).toHaveLength(3);
   });
 
   it("waits for Space travel to settle if the window unlocks during a reveal", async () => {
