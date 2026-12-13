@@ -16,9 +16,9 @@
 //!   when its selection lets go of it, a refused paste deletes its own, and the start of a run
 //!   deletes what an earlier run left ([`sweep_staged_files`]): no selection outlives a run.
 //! - A drop names files where they are, exactly as the picker's pick does, and copies nothing. A
-//!   native drop event grants its paths ([`DesktopState::grant_dropped_paths`], called from
+//!   native drop event grants its paths (`DesktopState::grant_dropped_paths`, called from
 //!   `lib.rs`); on Windows, a WebView2 File message grants the host-side paths of its real `File`
-//!   objects under the page's random drop id ([`DesktopState::grant_dropped_paths_for`]). The page
+//!   objects under the page's random drop id (`DesktopState::grant_dropped_paths_for`). The page
 //!   never names a path of its own: a granted path can be added once, by its grant, and a drop
 //!   that names one the window did not receive is refused. Each path must also be absolute, a
 //!   regular file within the content limit, and outside the app's own data directory (the
@@ -48,14 +48,16 @@ const PASTED_ATTACHMENT_DIRECTORY: &str = "pasted-attachments";
 const STAGING_FREE_SPACE_HEADROOM_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// How many dropped paths stay granted at once; the oldest is forgotten first.
-#[cfg_attr(target_os = "android", allow(dead_code))]
+#[cfg(any(test, feature = "runtime-e2e", all(desktop, feature = "gui")))]
 const DROPPED_PATHS_KEPT: usize = 64;
 
 /// How many keyed drops (a Windows WebView2 File message) stay granted at once; the oldest is
 /// forgotten first. One drop carries at most one message's files.
+#[cfg(any(test, all(windows, feature = "gui")))]
 const DROPPED_GRANTS_KEPT: usize = 8;
 
 /// The shape of a drop id the page makes for a WebView2 File message: 32 hex characters.
+#[cfg(any(test, all(windows, feature = "gui")))]
 pub(crate) fn valid_drop_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -69,12 +71,13 @@ pub(crate) fn valid_drop_id(id: &str) -> bool {
 #[derive(Default)]
 pub(super) struct DroppedPaths {
     kept: VecDeque<PathBuf>,
+    #[cfg(any(test, all(windows, feature = "gui")))]
     keyed: VecDeque<(String, Vec<PathBuf>)>,
 }
 
 impl DroppedPaths {
     /// Grants `paths`. A path dropped again is granted afresh, at the newest place.
-    #[cfg_attr(target_os = "android", allow(dead_code))]
+    #[cfg(any(test, feature = "runtime-e2e", all(desktop, feature = "gui")))]
     fn grant(&mut self, paths: &[PathBuf]) {
         for path in paths {
             self.kept.retain(|kept| kept != path);
@@ -86,7 +89,7 @@ impl DroppedPaths {
     }
 
     /// Grants `paths` under `drop_id`, replacing an older grant of the same id.
-    #[cfg_attr(target_os = "android", allow(dead_code))]
+    #[cfg(any(test, all(windows, feature = "gui")))]
     fn grant_keyed(&mut self, drop_id: &str, paths: &[PathBuf]) {
         self.keyed.retain(|(id, _)| id != drop_id);
         self.keyed.push_back((drop_id.to_owned(), paths.to_vec()));
@@ -105,6 +108,7 @@ impl DroppedPaths {
     }
 
     /// Uses up the grant named `drop_id`, if one is held.
+    #[cfg(any(test, all(windows, feature = "gui")))]
     fn take_grant(&mut self, drop_id: &str) -> Option<Vec<PathBuf>> {
         let at = self.keyed.iter().position(|(id, _)| id == drop_id)?;
         self.keyed.remove(at).map(|(_, paths)| paths)
@@ -452,7 +456,7 @@ impl DesktopState {
 
     /// Records the paths the operating system dropped on the window: the only ones a native drop
     /// may add to a selection. Called for every native drop event the window receives.
-    #[cfg_attr(target_os = "android", allow(dead_code))]
+    #[cfg(any(test, feature = "runtime-e2e", all(desktop, feature = "gui")))]
     pub fn grant_dropped_paths(&self, paths: &[PathBuf]) {
         // A poisoned lock grants nothing, and the drop then fails cleanly.
         if let Ok(mut granted) = self.dropped_paths.lock() {
@@ -462,7 +466,7 @@ impl DesktopState {
 
     /// Records a Windows WebView2 File message's paths under its page-made `drop_id`: only an add
     /// that names that id can use them, once. Answers whether the grant was held.
-    #[cfg_attr(target_os = "android", allow(dead_code))]
+    #[cfg(any(test, all(windows, feature = "gui")))]
     pub fn grant_dropped_paths_for(&self, drop_id: &str, paths: &[PathBuf]) -> bool {
         if !valid_drop_id(drop_id) || paths.is_empty() || paths.len() > ROOM_ATTACHMENT_REFS {
             return false;
@@ -499,6 +503,7 @@ impl DesktopState {
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
         let paths = match (drop_id, paths) {
+            #[cfg(any(test, all(windows, feature = "gui")))]
             (Some(drop_id), None) if valid_drop_id(&drop_id) => self
                 .dropped_paths
                 .lock()
@@ -935,9 +940,14 @@ mod tests {
         assert_eq!(staged_files(&state).len(), 1);
 
         let PasteProgress::Partial { upload } = state
-            .stage_pasted(piece(space(channel_id()), None, "cancel.png", 4, None), b"ab")
+            .stage_pasted(
+                piece(space(channel_id()), None, "cancel.png", 4, None),
+                b"ab",
+            )
             .unwrap()
-        else { panic!("partial upload expected"); };
+        else {
+            panic!("partial upload expected");
+        };
         let cancel = piece(space(channel_id()), None, "cancel.png", 4, Some(upload));
         assert!(state.stage_pasted(cancel, &[]).is_err());
         assert_eq!(staged_files(&state).len(), 1);

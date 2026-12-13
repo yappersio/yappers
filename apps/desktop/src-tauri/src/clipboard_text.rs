@@ -5,10 +5,6 @@
 //! the clipboard's Unicode text itself, bounded, on the person's press; other platforms answer
 //! `None` and the page uses the webview's clipboard. Nothing is stored or logged here.
 
-/// The most text one paste takes, in UTF-16 units: a bound on what a hostile clipboard owner
-/// can make the host copy into the page.
-const MAX_UNITS: usize = 1 << 20;
-
 /// The clipboard's text, or `None` when it holds none or this platform has no host path.
 #[tauri::command]
 pub async fn clipboard_read_text() -> Result<Option<String>, String> {
@@ -31,6 +27,8 @@ mod platform {
 
     /// `CF_UNICODETEXT`.
     const CF_UNICODETEXT: u32 = 13;
+    /// Bound the amount of clipboard text copied into the page, in UTF-16 units.
+    const MAX_UNITS: usize = 1 << 20;
 
     struct Clipboard;
 
@@ -62,12 +60,13 @@ mod platform {
             return None;
         }
         // Another process wrote this block: its text ends at the first NUL or the block's end.
-        let capacity =
-            (unsafe { GlobalSize(block) } / std::mem::size_of::<u16>()).min(super::MAX_UNITS);
+        let capacity = (unsafe { GlobalSize(block) } / std::mem::size_of::<u16>()).min(MAX_UNITS);
         let bytes = unsafe { std::slice::from_raw_parts(locked.cast::<u8>(), capacity * 2) };
-        let units: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
+        let (pairs, _) = bytes.as_chunks::<2>();
+        let units: Vec<u16> = pairs
+            .iter()
+            .copied()
+            .map(u16::from_ne_bytes)
             .take_while(|unit| *unit != 0)
             .collect();
         let text = String::from_utf16_lossy(&units);
