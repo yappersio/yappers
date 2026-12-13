@@ -39,7 +39,7 @@ use windows::Win32::{
 
 use super::super::{
     CaptureConfig, CaptureEnd, CaptureFailure, CaptureSink, FrameVerdict, NativeFrame, NativeStats,
-    NativeWay, RateTargets, RunningCapture,
+    NativeWay, PickedSource, PreparedResize, RateTargets, ResizeFuture, RunningCapture,
     report::{KeyframeCause, PipelineCounters, PipelineShape, Stage, WayUsed},
 };
 use super::encoder::Input;
@@ -120,7 +120,7 @@ pub(crate) trait Encode {
 
 /// Makes a capture's encoder on its thread, for its device and size.
 pub(crate) type EncoderFactory =
-    Box<dyn FnOnce(&Gpu, CaptureConfig) -> windows::core::Result<Box<dyn Encode>> + Send>;
+    Box<dyn Fn(&Gpu, CaptureConfig) -> windows::core::Result<Box<dyn Encode>> + Send>;
 
 /// What a capture counted since it was last read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -168,6 +168,13 @@ impl Control {
 /// A running native capture; dropping it stops its thread.
 pub(crate) struct WinCapture {
     control: Arc<Control>,
+    target: Target,
+    changes: mpsc::SyncSender<ResizeRequest>,
+}
+
+struct ResizeRequest {
+    config: CaptureConfig,
+    ready: tokio::sync::oneshot::Sender<Result<PreparedResize, CaptureFailure>>,
 }
 
 impl WinCapture {
@@ -178,6 +185,38 @@ impl WinCapture {
 }
 
 impl RunningCapture for WinCapture {
+    fn prepare_resize(&self, source: &PickedSource, config: CaptureConfig) -> Option<ResizeFuture> {
+        let next = super::target_of(source)?;
+        let same = match (self.target, next) {
+            (Target::Monitor(a), Target::Monitor(b)) => {
+                (a.adapter, a.output) == (b.adapter, b.output)
+            }
+            _ => self.target == next,
+        };
+        if !same {
+            return None;
+        }
+        let (ready, reply) = tokio::sync::oneshot::channel();
+        let control = Arc::clone(&self.control);
+        let sent = self
+            .changes
+            .try_send(ResizeRequest { config, ready })
+            .is_ok();
+        Some(Box::pin(async move {
+            if !sent {
+                return Err(CaptureFailure::Failed);
+            }
+            let apply = reply.await.map_err(|_| CaptureFailure::Failed)??;
+            let commit: PreparedResize = Box::new(move |rate| {
+                // The caller holds the settings lock and supplies its newest
+                // rate. An older queued 15 fps must not undo a 30 fps recovery.
+                *control.rate.lock_unpoisoned() = None;
+                apply(rate)
+            });
+            Ok(commit)
+        }))
+    }
+
     fn set_rate(&self, rate: RateTargets) {
         *self.control.rate.lock_unpoisoned() = Some(rate);
     }
@@ -204,6 +243,7 @@ pub(crate) fn start(
 ) -> Result<WinCapture, CaptureFailure> {
     let control = Arc::new(Control::default());
     let (ready, started) = mpsc::channel();
+    let (changes, requests) = mpsc::sync_channel(1);
     let shared = Arc::clone(&control);
     thread::Builder::new()
         .name("share-capture".into())
@@ -211,7 +251,7 @@ pub(crate) fn start(
             // Windows Graphics Capture and Media Foundation on this thread: COM's
             // multithreaded apartment, joined here rather than assumed.
             let _com = Mta::join();
-            let setup = Setup::new(target, config, encoder);
+            let setup = Setup::new(target, config, encoder, requests);
             match setup {
                 Ok(setup) => {
                     let _ = ready.send(Ok(()));
@@ -221,7 +261,7 @@ pub(crate) fn start(
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "screen share: the native capture did not start");
+                    tracing::warn!(%error, monitor = matches!(target, Target::Monitor(_)), width = config.width, height = config.height, fps = config.rate.fps, "screen share: the native capture did not start");
                     let _ = ready.send(Err(CaptureFailure::Failed));
                 }
             }
@@ -230,7 +270,11 @@ pub(crate) fn start(
     started
         .recv()
         .unwrap_or(Err(CaptureFailure::Failed))
-        .map(|()| WinCapture { control })
+        .map(|()| WinCapture {
+            control,
+            target,
+            changes,
+        })
 }
 
 /// The adapter a capture of `target` runs on: its monitor's, for a window
@@ -255,6 +299,8 @@ struct Setup {
     gpu: Gpu,
     converter: Converter,
     encoder: Box<dyn Encode>,
+    factory: EncoderFactory,
+    requests: mpsc::Receiver<ResizeRequest>,
     sources: Sources,
 }
 
@@ -262,11 +308,13 @@ impl Setup {
     fn new(
         target: Target,
         config: CaptureConfig,
-        encoder: EncoderFactory,
+        factory: EncoderFactory,
+        requests: mpsc::Receiver<ResizeRequest>,
     ) -> windows::core::Result<Self> {
-        let gpu = Gpu::on_adapter(adapter_of(target))?;
-        let converter = Converter::new(&gpu, u32::from(config.width), u32::from(config.height))?;
-        let encoder = encoder(&gpu, config)?;
+        let gpu = Gpu::on_adapter(adapter_of(target)).inspect_err(
+            |error| tracing::warn!(%error, "screen share: D3D adapter setup failed"),
+        )?;
+        let (converter, encoder) = Self::pipeline(&gpu, config, &factory)?;
         let mut sources = Sources::new(&gpu, target);
         // A monitor that cannot be duplicated, or a window that can be
         // captured neither way, does not start.
@@ -277,8 +325,75 @@ impl Setup {
             gpu,
             converter,
             encoder,
+            factory,
+            requests,
             sources,
         })
+    }
+
+    fn pipeline(
+        gpu: &Gpu,
+        config: CaptureConfig,
+        factory: &EncoderFactory,
+    ) -> windows::core::Result<(Converter, Box<dyn Encode>)> {
+        let converter = Converter::new(gpu, u32::from(config.width), u32::from(config.height))
+            .inspect_err(
+                |error| tracing::warn!(%error, "screen share: video converter setup failed"),
+            )?;
+        let encoder = factory(gpu, config)
+            .inspect_err(|error| tracing::warn!(%error, "screen share: encoder setup failed"))?;
+        Ok((converter, encoder))
+    }
+
+    // DXGI permits one duplication per output per process. Keep the GPU,
+    // source, last picture and timestamp epoch. Stage only the size-dependent
+    // objects, and switch at a frame boundary after the new Info is accepted.
+    fn resize(&mut self, request: ResizeRequest, control: &Control, report: &mut Report) -> bool {
+        let ResizeRequest { mut config, ready } = request;
+        if ready.is_closed() {
+            return false;
+        }
+        let Ok((converter, mut encoder)) = Self::pipeline(&self.gpu, config, &self.factory) else {
+            let _ = ready.send(Err(CaptureFailure::Failed));
+            return false;
+        };
+        let (commit, decision) = mpsc::channel();
+        if ready
+            .send(Ok(Box::new(move |rate| {
+                commit.send(rate).map_err(|_| CaptureFailure::Failed)
+            })))
+            .is_err()
+        {
+            return false;
+        }
+        // Only this dedicated video worker waits. Cancellation drops the
+        // sender. A lock or stop must also interrupt a pending negotiation.
+        let rate = loop {
+            if control.stopped.load(Ordering::Acquire) {
+                return false;
+            }
+            match decision.recv_timeout(Duration::from_millis(10)) {
+                Ok(rate) => break rate,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        };
+        report.log(self, false);
+        if rate != config.rate {
+            encoder.set_rate(rate);
+            config.rate = rate;
+        }
+        self.encoder = encoder;
+        self.converter = converter;
+        self.config = config;
+        tracing::info!(
+            width = config.width,
+            height = config.height,
+            fps = rate.fps,
+            bitrate = rate.bitrate_bps,
+            "screen share: output reconfigured on live source"
+        );
+        true
     }
 
     /// Steps until the capture is dropped (`None`) or ends on its own; its
@@ -320,12 +435,32 @@ impl Setup {
             if control.stopped.load(Ordering::Acquire) {
                 return None;
             }
+            if let Ok(request) = self.requests.try_recv() {
+                if self.resize(request, control, report) {
+                    rate = self.config.rate;
+                    pump = Pump::new(rate.fps);
+                    ring = ReadbackRing::new(READBACK_SLOTS);
+                    picture = Nv12::default();
+                    out.asked.clear();
+                    out.window = Counts::default();
+                    steps = 0;
+                    window_at = Instant::now();
+                }
+                deadline = Instant::now();
+                continue;
+            }
             let started = Instant::now();
             let late = started > deadline + Duration::from_micros(pump.interval_us());
             if let Some(next) = control.rate.lock_unpoisoned().take()
                 && next != rate
             {
                 rate = next;
+                tracing::info!(
+                    fps = rate.fps,
+                    bitrate = rate.bitrate_bps,
+                    "video: capture applying live target"
+                );
+                self.config.rate = next;
                 pump.set_fps(rate.fps);
                 self.encoder.set_rate(rate);
             }
@@ -728,12 +863,12 @@ impl Sources {
         match self.target {
             Target::Monitor(monitor) => {
                 let monitor = self.current_monitor(monitor);
-                self.duplicator = Some(Duplicator::new(gpu, monitor)?);
+                self.duplicator = Some(Duplicator::new(gpu, monitor).inspect_err(|error| tracing::warn!(%error, adapter = monitor.adapter, output = monitor.output, "screen share: DXGI monitor duplication setup failed"))?);
                 Ok(())
             }
             Target::Window(window) => {
                 // The window's own capture first: the crop takes over once it settled.
-                self.window = Some(WindowSource::new(gpu, HWND(window as *mut _))?);
+                self.window = Some(WindowSource::new(gpu, HWND(window as *mut _)).inspect_err(|error| tracing::warn!(%error, "screen share: Windows Graphics Capture setup failed"))?);
                 Ok(())
             }
         }

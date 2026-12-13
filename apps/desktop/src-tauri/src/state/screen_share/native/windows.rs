@@ -254,10 +254,13 @@ pub(crate) fn chosen_source(surface: SurfaceDto, id: &str) -> Option<PickedSourc
         }
         _ => return None,
     };
+    if width <= 0 || height <= 0 {
+        return None;
+    }
     Some(PickedSource {
         surface,
-        width: width.max(2).unsigned_abs(),
-        height: height.max(2).unsigned_abs(),
+        width: width.unsigned_abs(),
+        height: height.unsigned_abs(),
         monitor: bounds,
         content: Arc::new(target),
     })

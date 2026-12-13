@@ -33,14 +33,14 @@
 //! ## While live
 //!
 //! - The share's targets: a bitrate or a frame rate changes the running
-//!   encoder; a smaller size preset starts the capture over at that size.
+//!   encoder. Windows retains its capture source across size changes.
 //! - A keyframe request encodes the last captured picture again as a
 //!   keyframe, so a viewer who joins a still screen gets a picture at once:
 //!   ScreenCaptureKit delivers a picture only when the screen changes.
 //! - Change source shows the picker again. The new source's capture starts,
 //!   then the old one stops; its first frame is a keyframe. A cancelled picker
 //!   changes nothing.
-//! - A new quality starts the capture over the same way, and the viewers get
+//! - A new quality stages a new encoder or capture, and the viewers get
 //!   the new stream info. The sound turned on or off starts or stops the
 //!   sound capture only.
 //!
@@ -291,8 +291,22 @@ pub(super) trait CaptureSink: Send + Sync {
     }
 }
 
+/// Commit an encoder prepared on the capture thread. Dropping this
+/// without calling it keeps the current stream and its encoder intact.
+type PreparedResize = Box<dyn FnOnce(RateTargets) -> Result<(), CaptureFailure> + Send>;
+type ResizeFuture = BoxFuture<Result<PreparedResize, CaptureFailure>>;
+
 /// A running capture. Dropping it stops it, without waiting for its threads.
 pub(super) trait RunningCapture: Send {
+    /// Exclusive sources can stage a new output pipeline without reopening
+    /// the source. Other sources use a new capture and a new serial.
+    fn prepare_resize(
+        &self,
+        _source: &PickedSource,
+        _config: CaptureConfig,
+    ) -> Option<ResizeFuture> {
+        None
+    }
     /// Aims the encoder at `rate` from the next frame on.
     fn set_rate(&self, rate: RateTargets);
     /// Encodes the last captured picture again, as a keyframe.
@@ -364,12 +378,18 @@ struct Started {
     capture: Box<dyn RunningCapture>,
 }
 
+enum Replacement {
+    Capture(Started),
+    Resize(PreparedResize),
+}
+
 /// What a native share captures now.
 struct NativeState {
     source: PickedSource,
     quality: ShareQuality,
     /// The size preset the encoder works at: the quality's, or one below.
     resolution: ShareResolution,
+    requested_resolution: ShareResolution,
     rate: RateTargets,
     sound: bool,
     config: CaptureConfig,
@@ -543,6 +563,7 @@ impl NativeShare {
                 source,
                 quality,
                 resolution: quality.resolution,
+                requested_resolution: quality.resolution,
                 rate,
                 sound,
                 config,
@@ -585,7 +606,7 @@ impl NativeShare {
         config: CaptureConfig,
     ) -> Result<(), DesktopStateError> {
         let started = self.launch(source, config).await?;
-        self.commit(started, source, config, None)
+        self.commit(Replacement::Capture(started), source, config, None)
     }
 
     /// Starts a capture of `source` at `config`, which is not the current one
@@ -612,39 +633,56 @@ impl NativeShare {
         Ok(Started { serial, capture })
     }
 
-    /// Makes `started` the current capture, of `source` at `config` and, if
-    /// given, `plan`; the one it replaces stops. A share closed meanwhile
-    /// keeps nothing of it.
+    /// Publish a new capture or commit a staged resize only after the
+    /// share accepts the settings. No frame from a new size goes out early.
     fn commit(
         &self,
-        started: Started,
+        replacement: Replacement,
         source: &PickedSource,
-        config: CaptureConfig,
+        mut config: CaptureConfig,
         plan: Option<Plan>,
     ) -> Result<(), DesktopStateError> {
         let replaced = {
             let mut state = lock(&self.state);
             if self.closed.load(Ordering::Acquire) {
-                drop(state);
-                drop(started);
                 return Err(not_live());
             }
-            self.current.store(started.serial, Ordering::Release);
+            let staged_rate = config.rate;
+            if plan.is_some_and(|plan| plan.quality == state.quality) {
+                // A newer rate may have arrived during encoder setup.
+                config.rate = state.rate;
+            }
+            let replaced = match replacement {
+                Replacement::Capture(started) => {
+                    if staged_rate != config.rate {
+                        started.capture.set_rate(config.rate);
+                    }
+                    self.current.store(started.serial, Ordering::Release);
+                    state.capture.replace(started.capture)
+                }
+                Replacement::Resize(apply) => {
+                    apply(config.rate).map_err(CaptureFailure::error)?;
+                    None
+                }
+            };
             state.source = source.clone();
             state.config = config;
             if let Some(plan) = plan {
+                if state.quality != plan.quality {
+                    state.requested_resolution = plan.resolution;
+                }
                 state.quality = plan.quality;
                 state.resolution = plan.resolution;
                 state.rate = config.rate;
                 state.sound = plan.sound;
             }
-            state.capture.replace(started.capture)
+            replaced
         };
         drop(replaced);
         Ok(())
     }
 
-    /// Starts the capture over with `change` applied to what it captures now
+    /// Prepares the output with `change` applied to what it captures now
     /// -- and on `source`, if given. The share hears of a new stream before
     /// the new capture counts: refused, the new capture stops and the one
     /// running now goes on, as it does if the new one does not start.
@@ -670,15 +708,19 @@ impl NativeShare {
             )
         };
         let config = config_of(&source, plan.quality, plan.resolution, plan.rate)?;
-        let started = self.launch(&source, config).await?;
+        let resize = lock(&self.state)
+            .capture
+            .as_ref()
+            .and_then(|capture| capture.prepare_resize(&source, config));
+        let replacement = match resize {
+            Some(prepare) => Replacement::Resize(prepare.await.map_err(CaptureFailure::error)?),
+            None => Replacement::Capture(self.launch(&source, config).await?),
+        };
         let after = settings_of(plan.quality, &config, plan.sound);
-        if after != before
-            && let Err(error) = self.link.stream_changed(after).await
-        {
-            drop(started);
-            return Err(error);
+        if after != before {
+            self.link.stream_changed(after).await?;
         }
-        self.commit(started, &source, config, Some(plan))
+        self.commit(replacement, &source, config, Some(plan))
     }
 
     /// Shares `chosen`, the app's own picker's choice, or else shows the
@@ -766,7 +808,7 @@ impl NativeShare {
         }
     }
 
-    /// Aims the capture at `rate` at once; a new size preset starts it over.
+    /// Apply the live rate immediately and serialize size changes.
     fn target(self: &Arc<Self>, rate: RateTargets, resolution: ShareResolution) {
         let resize = {
             let mut state = lock(&self.state);
@@ -779,7 +821,8 @@ impl NativeShare {
             if let Some(capture) = state.capture.as_ref() {
                 capture.set_rate(rate);
             }
-            state.resolution != resolution
+            let previous = std::mem::replace(&mut state.requested_resolution, resolution);
+            previous != resolution || state.resolution != resolution
         };
         if resize && let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let share = Arc::clone(self);
@@ -787,14 +830,21 @@ impl NativeShare {
                 let _turn = share.changes.lock().await;
                 // Targets that came while another change ran may find the
                 // capture at that size already.
-                if lock(&share.state).resolution == resolution {
-                    return;
+                {
+                    let state = lock(&share.state);
+                    if state.resolution == resolution || state.requested_resolution != resolution {
+                        return;
+                    }
                 }
                 let resized = share
                     .restart(|plan| plan.resolution = resolution, None)
                     .await;
                 if let Err(error) = resized {
-                    tracing::debug!(?error, "screen share: the capture kept its size");
+                    tracing::warn!(
+                        ?error,
+                        ?resolution,
+                        "screen share: capture resize failed, previous size retained"
+                    );
                 }
             });
         }

@@ -318,7 +318,9 @@ impl Duplicator {
         // SAFETY: duplicating an output of the device's own adapter.
         let duplication = unsafe {
             let output: IDXGIOutput1 = gpu.adapter.EnumOutputs(monitor.output)?.cast()?;
-            output.DuplicateOutput(&gpu.device)?
+            output.DuplicateOutput(&gpu.device).inspect_err(|error| {
+                tracing::debug!(%error, adapter = monitor.adapter, output = monitor.output, "screen share: IDXGIOutput1::DuplicateOutput failed");
+            })?
         };
         Ok(Self {
             monitor,
@@ -620,6 +622,10 @@ impl WindowSource {
             (item, device)
         };
         let size = item.Size()?;
+        if size.Width <= 0 || size.Height <= 0 {
+            tracing::warn!("screen share: window has no capturable area");
+            return Err(windows::core::Error::empty());
+        }
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &device,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
@@ -672,6 +678,10 @@ impl WindowSource {
             return Ok(Polled::default());
         };
         let content = frame.ContentSize()?;
+        if content.Width <= 0 || content.Height <= 0 {
+            frame.Close()?;
+            return Ok(Polled::default());
+        }
         let presented_100ns = frame.SystemRelativeTime().ok().map(|time| time.Duration);
         // SAFETY: the frame's surface is a D3D11 texture of this device.
         let texture: ID3D11Texture2D = unsafe {
@@ -681,16 +691,17 @@ impl WindowSource {
                 .GetInterface()?
         };
         gpu.keep(&texture, &mut self.last)?;
+        drop(texture);
         frame.Close()?;
         if content.Width != self.size.Width || content.Height != self.size.Height {
             // The window changed size: the pool follows it.
-            self.size = content;
             self.pool.Recreate(
                 &self.device,
                 DirectXPixelFormat::B8G8R8A8UIntNormalized,
                 2,
                 content,
-            )?;
+            ).inspect_err(|error| tracing::warn!(%error, width = content.Width, height = content.Height, "screen share: frame pool recreation failed"))?;
+            self.size = content;
         }
         Ok(Polled {
             fresh: true,

@@ -25,6 +25,7 @@ fn entries(log: &Log) -> Vec<String> {
 /// start, its rate, its keyframes and its stop.
 #[derive(Default)]
 struct FakePlatform {
+    exclusive: bool,
     log: Log,
     picks: Mutex<VecDeque<Result<PickOutcome, CaptureFailure>>>,
     starts: Mutex<VecDeque<Result<(), CaptureFailure>>>,
@@ -49,11 +50,26 @@ impl FakePlatform {
 }
 
 struct FakeCapture {
+    exclusive: bool,
     number: u64,
     log: Log,
 }
 
 impl RunningCapture for FakeCapture {
+    fn prepare_resize(&self, _: &PickedSource, config: CaptureConfig) -> Option<ResizeFuture> {
+        if !self.exclusive {
+            return None;
+        }
+        let log = self.log.clone();
+        Some(Box::pin(async move {
+            let apply: PreparedResize = Box::new(move |rate| {
+                lock(&log).push(format!("resize {} {}", config.height, rate.fps));
+                Ok(())
+            });
+            Ok(apply)
+        }))
+    }
+
     fn set_rate(&self, rate: RateTargets) {
         lock(&self.log).push(format!(
             "rate {} {} {}",
@@ -100,6 +116,10 @@ impl CapturePlatform for FakePlatform {
         sink: Arc<dyn CaptureSink>,
     ) -> BoxFuture<Result<Box<dyn RunningCapture>, CaptureFailure>> {
         let number = self.next.fetch_add(1, Ordering::AcqRel) + 1;
+        let exclusive = self.exclusive;
+        if exclusive && number > 1 {
+            return Box::pin(async { Err(CaptureFailure::Failed) });
+        }
         lock(&self.log).push(format!(
             "start {number} {}x{} of {}x{} at {} fps",
             config.width, config.height, source.width, source.height, config.capture_fps,
@@ -108,7 +128,13 @@ impl CapturePlatform for FakePlatform {
         let answer = lock(&self.starts).pop_front().unwrap_or(Ok(()));
         let log = Arc::clone(&self.log);
         Box::pin(async move {
-            answer.map(|()| Box::new(FakeCapture { number, log }) as Box<dyn RunningCapture>)
+            answer.map(|()| {
+                Box::new(FakeCapture {
+                    number,
+                    log,
+                    exclusive,
+                }) as Box<dyn RunningCapture>
+            })
         })
     }
 }
@@ -531,6 +557,38 @@ async fn a_refused_stream_change_keeps_the_running_capture() {
     assert_eq!(settings.quality, p1080_30());
     assert_eq!(settings.stream.width, 1_662);
     assert!(!settings.stream.audio, "the refused sound did not stick");
+}
+
+#[tokio::test]
+async fn exclusive_source_resizes_and_recovers_without_a_second_duplication() {
+    let platform = Arc::new(FakePlatform {
+        exclusive: true,
+        ..Default::default()
+    });
+    let link = Arc::new(FakeLink::default());
+    let share = started(&platform, &link, p1080_30(), false).await;
+    let smaller = quality(ShareResolution::P720, ShareFrameRate::Fps30);
+    link.refuse.store(true, Ordering::Release);
+    assert!(share.update(smaller, false).await.is_err());
+    assert_eq!(share.settings().stream.height, 1080);
+    assert_eq!(
+        entries(&platform.log).len(),
+        1,
+        "refusal cancelled the staged pipeline"
+    );
+    link.refuse.store(false, Ordering::Release);
+    share.update(smaller, false).await.unwrap();
+    share.update(p1080_30(), false).await.unwrap();
+    assert_eq!(platform.next.load(Ordering::Acquire), 1);
+    assert_eq!(
+        entries(&platform.log),
+        [
+            "start 1 1662x1080 of 3024x1964 at 30 fps",
+            "resize 720 30",
+            "resize 1080 30"
+        ]
+    );
+    assert_eq!(platform.sink(0).video(frame(true)), FrameVerdict::Taken);
 }
 
 /// R07: targets for a smaller preset that come while the capture starts
