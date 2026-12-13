@@ -438,10 +438,10 @@ impl DesktopState {
         {
             let _ = Box::pin(self.webxdc_fetch_channel_carry(&record)).await;
         }
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
-            .await
-            .map_err(|_| WebxdcHostError::DeviceUnavailable)?;
+        let (device, binding) =
+            Box::pin(self.unlock_device_outside_operations(DesktopStateError::DeviceUnlock))
+                .await
+                .map_err(|_| WebxdcHostError::DeviceUnavailable)?;
         let operation = self.operations.read().await;
         if !self.device_binding_is_current(&binding, &device) {
             drop(operation);

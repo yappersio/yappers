@@ -1264,67 +1264,46 @@ pub(crate) async fn webxdc_open(
     {
         return Err(CommandError::from_code("chat_locked"));
     }
-    let mut input = Box::pin(open_input(
-        &app,
-        &state,
-        request.x,
-        request.y,
-        request.width,
-        request.height,
-        request.instance,
-        request.self_name,
-        None,
-        Some(expected_bundle_hash),
-    ))
-    .await?;
-    input.deployer_name = request.deployer_name;
-    Box::pin(open_impl(&app, &state, input)).await
+    let input = Box::pin(open_input(&state, request, expected_bundle_hash)).await?;
+    Box::pin(open_impl(&app, input)).await
 }
 
 /// Load the instance, its bundle and its update snapshot from the store.
-#[allow(clippy::too_many_arguments)]
 async fn open_input(
-    app: &AppHandle,
-    state: &Active,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    instance: String,
-    self_name: String,
-    probe: Option<String>,
-    expected_bundle_hash: Option<[u8; 32]>,
+    state: &crate::state::DesktopState,
+    request: WebxdcOpenRequest,
+    expected_bundle_hash: [u8; 32],
 ) -> Result<OpenInput, CommandError> {
-    let prepared = Box::pin(state.webxdc_storage_open(&instance, expected_bundle_hash))
-        .await
-        .map_err(|error| {
-            tracing::warn!(%error, "mini app instance could not be opened");
-            match error {
-                crate::state::webxdc::WebxdcHostError::BundleUnavailable => {
-                    CommandError::from_code("webxdc_bundle_missing")
+    let prepared =
+        Box::pin(state.webxdc_storage_open(&request.instance, Some(expected_bundle_hash)))
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "mini app instance could not be opened");
+                match error {
+                    crate::state::webxdc::WebxdcHostError::BundleUnavailable => {
+                        CommandError::from_code("webxdc_bundle_missing")
+                    }
+                    crate::state::webxdc::WebxdcHostError::BundleMismatch => {
+                        CommandError::from_code("webxdc_bundle_mismatch")
+                    }
+                    crate::state::webxdc::WebxdcHostError::BundleChanged => {
+                        CommandError::from_code("webxdc_bundle_changed")
+                    }
+                    crate::state::webxdc::WebxdcHostError::BundleTooLarge => {
+                        CommandError::from_code("webxdc_bundle_too_large")
+                    }
+                    crate::state::webxdc::WebxdcHostError::InstanceUnavailable => {
+                        CommandError::from_code("webxdc_instance_missing")
+                    }
+                    crate::state::webxdc::WebxdcHostError::WaitingForState => {
+                        CommandError::from_code("webxdc_waiting_for_state")
+                    }
+                    crate::state::webxdc::WebxdcHostError::NeedsNewerApp => {
+                        CommandError::from_code("webxdc_needs_newer_app")
+                    }
+                    _ => CommandError::from_code("webxdc_storage_unavailable"),
                 }
-                crate::state::webxdc::WebxdcHostError::BundleMismatch => {
-                    CommandError::from_code("webxdc_bundle_mismatch")
-                }
-                crate::state::webxdc::WebxdcHostError::BundleChanged => {
-                    CommandError::from_code("webxdc_bundle_changed")
-                }
-                crate::state::webxdc::WebxdcHostError::BundleTooLarge => {
-                    CommandError::from_code("webxdc_bundle_too_large")
-                }
-                crate::state::webxdc::WebxdcHostError::InstanceUnavailable => {
-                    CommandError::from_code("webxdc_instance_missing")
-                }
-                crate::state::webxdc::WebxdcHostError::WaitingForState => {
-                    CommandError::from_code("webxdc_waiting_for_state")
-                }
-                crate::state::webxdc::WebxdcHostError::NeedsNewerApp => {
-                    CommandError::from_code("webxdc_needs_newer_app")
-                }
-                _ => CommandError::from_code("webxdc_storage_unavailable"),
-            }
-        })?;
-    let _ = app;
+            })?;
     state.webxdc_mark_opened(&prepared.record);
     // A text channel's app runs as a group's (`webxdc.yappers.context`), an app room's as a room's.
     let context = match prepared.record.context() {
@@ -1333,19 +1312,19 @@ async fn open_input(
         hub_store::WebxdcContext::AppRoom => WebxdcContext::Room,
     };
     Ok(OpenInput {
-        x,
-        y,
-        width,
-        height,
+        x: request.x,
+        y: request.y,
+        width: request.width,
+        height: request.height,
         instance: prepared.record.instance_hex(),
-        self_name,
-        deployer_name: String::new(),
+        self_name: request.self_name,
+        deployer_name: request.deployer_name,
         is_host: state.webxdc_is_host(&prepared.record),
         deployer_is_bot: state.webxdc_deployer_is_bot(&prepared.record),
         context,
         can_write: prepared.can_write,
         batch: prepared,
-        probe,
+        probe: None,
     })
 }
 
@@ -1589,11 +1568,7 @@ pub(crate) struct OpenInput {
     pub(crate) probe: Option<String>,
 }
 
-async fn open_impl(
-    app: &AppHandle,
-    state: &Active,
-    input: OpenInput,
-) -> Result<WebxdcStatus, CommandError> {
+async fn open_impl(app: &AppHandle, input: OpenInput) -> Result<WebxdcStatus, CommandError> {
     let availability = runner::availability();
     if !availability.available {
         return Err(availability.open_error());
@@ -1610,7 +1585,6 @@ async fn open_impl(
         close_slot(app, &slot).await;
         return Err(CommandError::from_code("account_switching"));
     }
-    let _ = state;
     match &result {
         Ok(status) => {
             if let Some(instance) = status.instance.clone() {
@@ -1876,7 +1850,6 @@ pub(crate) async fn webxdc_e2e_open_hostile(
     prepared.bundle = HOSTILE_XDC.to_vec();
     open_impl(
         &app,
-        &state,
         OpenInput {
             x: request.x,
             y: request.y,
@@ -2327,6 +2300,40 @@ mod tests {
         ] {
             assert!(bytes < 16 * 1024, "{command} captured {bytes} bytes");
         }
+    }
+
+    #[tokio::test]
+    async fn open_preparation_fits_a_256_kib_thread_without_an_account() {
+        // Set up the store outside the measured stack. Exercise the real
+        // first poll down through the storage and device-binding checks.
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        let runtime = tokio::runtime::Handle::current();
+        let request = WebxdcOpenRequest {
+            x: 0.0,
+            y: 40.0,
+            width: 350.0,
+            height: 640.0,
+            instance: "1".repeat(32),
+            self_name: "Player".to_owned(),
+            deployer_name: String::new(),
+            expected_bundle_hash: "11".repeat(32),
+        };
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(256 * 1024)
+                .spawn_scoped(scope, || {
+                    let result =
+                        runtime.block_on(Box::pin(open_input(&state, request, [0x11; 32])));
+                    assert_eq!(
+                        result.err().map(|error| error.code()),
+                        Some("webxdc_storage_unavailable")
+                    );
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+        });
     }
 
     #[tokio::test]
