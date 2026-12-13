@@ -159,9 +159,9 @@
 //! announced to it. The core's timers, and that flush, run on the Space's
 //! task.
 //!
-//! A change of who is online, or of an offline account's last seen,
-//! publishes `StateInvalidationScope::SpacePresence` for the Space, at most
-//! once per [`INVALIDATION_INTERVAL_MS`]; a renewal never publishes.
+//! Changes to online status, mirror status, displayed activity or last seen
+//! publish `StateInvalidationScope::SpacePresence` for the Space at most
+//! once per [`INVALIDATION_INTERVAL_MS`]. Unchanged renewals stay quiet.
 //!
 //! ## Links
 //!
@@ -504,13 +504,26 @@ impl LocalPresence {
     }
 }
 
-/// What the book shows of one account: whether it is online, and its last
-/// seen while it is not. A renewal never changes it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Rank only current, visible activities from different devices. Within a
+/// kind the most recent report wins.
+fn activity_order(activity: &PresenceActivity, created_at_ms: u64) -> (u8, u64) {
+    let priority = match activity.kind {
+        PresenceActivity::PLAYING => 3,
+        PresenceActivity::LISTENING => 2,
+        PresenceActivity::USING => 1,
+        _ => 0,
+    };
+    (priority, created_at_ms)
+}
+
+/// What the book shows of one account. A renewal with no visible change
+/// needs no invalidation. Keep idle accounts small.
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Shown {
     online: bool,
     mirror: bool,
     last_seen_ms: Option<u64>,
+    activity: Option<Box<PresenceActivity>>,
 }
 
 #[path = "space_presence/online_count.rs"]
@@ -997,19 +1010,23 @@ impl RoomBook {
             .map(|seen| seen.last_seen_ms)
     }
 
-    /// The activity of `account_id`'s newest online state at `now_ms`, if it
-    /// carries one: an offline or hidden state never does.
+    /// The book holds only the latest state per device. A newer report
+    /// from a different device cannot mask an active game.
     fn activity_of(&self, account_id: AccountId, now_ms: u64) -> Option<PresenceActivity> {
         self.held
             .range(device_range(account_id))
-            .filter(|(_, held)| held.is_online(now_ms))
-            .max_by_key(|(_, held)| {
+            .filter_map(|(_, held)| {
+                let state = &held.state.unsigned;
+                let activity = state.displayed_activity()?;
+                held.is_online(now_ms).then_some((state, activity))
+            })
+            .max_by_key(|(state, activity)| {
                 (
-                    held.state.unsigned.created_at_ms,
-                    held.state.unsigned.sequence,
+                    activity_order(activity, state.created_at_ms),
+                    state.sequence,
                 )
             })
-            .and_then(|(_, held)| held.state.unsigned.displayed_activity().cloned())
+            .map(|(_, activity)| activity.clone())
     }
 
     /// What the book shows of `account_id` at `now_ms`.
@@ -1023,6 +1040,7 @@ impl RoomBook {
                 .range(device_range(account_id))
                 .any(|(_, held)| held.mirror(now_ms)),
             last_seen_ms,
+            activity: self.activity_of(account_id, now_ms).map(Box::new),
         }
     }
 
@@ -1039,8 +1057,9 @@ impl RoomBook {
         change: &mut RoomChange,
     ) {
         let shown = self.shown_of(account_id, now_ms);
-        let before = self.shown.get(&account_id).copied().unwrap_or_default();
         self.refresh_count(account_id, now_ms);
+        let empty = Shown::default();
+        let before = self.shown.get(&account_id).unwrap_or(&empty);
         if shown.online && !before.online {
             change.came_online.push(account_id);
         }
@@ -1051,12 +1070,15 @@ impl RoomBook {
                 .filter(|seen| !is_tombstone(seen));
             change.persist.extend(evidence.cloned());
         }
-        if shown == Shown::default() {
+        if before == &shown {
+            return;
+        }
+        change.changed = true;
+        if shown == empty {
             self.shown.remove(&account_id);
         } else {
             self.shown.insert(account_id, shown);
         }
-        change.changed |= before != shown;
     }
 
     /// Whether `unsigned` supersedes what the book holds for its device --
@@ -4726,6 +4748,9 @@ fn contact_evidence_sets(evidence: &[ContactPresenceEvidence]) -> ContactEvidenc
             .filter(|candidate| candidate.unsigned.flags.contains(PresenceFlags::HIDDEN))
             .collect();
         let mut visible = false;
+        // One device may report through several Spaces. Resolve its latest
+        // shared activity before comparing it with other devices.
+        let mut latest: Option<(u64, &PresenceActivity)> = None;
         for candidate in &candidates {
             let state = &candidate.unsigned;
             if state.flags.contains(PresenceFlags::HIDDEN)
@@ -4739,16 +4764,10 @@ fn contact_evidence_sets(evidence: &[ContactPresenceEvidence]) -> ContactEvidenc
             known.insert(peer);
             if candidate.online {
                 online.insert(peer);
-                if let Some(activity) = &candidate.activity {
-                    activities
-                        .entry(peer)
-                        .and_modify(|(at, held)| {
-                            if state.created_at_ms > *at {
-                                *at = state.created_at_ms;
-                                *held = activity.clone();
-                            }
-                        })
-                        .or_insert_with(|| (state.created_at_ms, activity.clone()));
+                if let Some(activity) = &candidate.activity
+                    && latest.is_none_or(|(at, _)| state.created_at_ms > at)
+                {
+                    latest = Some((state.created_at_ms, activity));
                 }
             }
             if let Some(at) = candidate.last_seen_ms {
@@ -4756,6 +4775,13 @@ fn contact_evidence_sets(evidence: &[ContactPresenceEvidence]) -> ContactEvidenc
                     .and_modify(|last| *last = (*last).max(at))
                     .or_insert(at);
             }
+        }
+        if let Some((at, activity)) = latest
+            && activities.get(&peer).is_none_or(|(other_at, other)| {
+                activity_order(activity, at) > activity_order(other, *other_at)
+            })
+        {
+            activities.insert(peer, (at, activity.clone()));
         }
         if !visible && !barriers.is_empty() {
             hidden.insert(peer);
@@ -4873,6 +4899,87 @@ mod tests {
             label: hub_core::bounded::BoundedString::new(label.to_owned()).unwrap(),
             started_at_ms: Some(NOW),
         }
+    }
+
+    #[test]
+    fn space_activity_tracks_live_devices_and_invalidates_only_visible_changes() {
+        let mut book = RoomBook::default();
+        let game = activity("Game");
+        let music = PresenceActivity {
+            kind: PresenceActivity::LISTENING,
+            ..activity("Song")
+        };
+        let editor = PresenceActivity {
+            kind: PresenceActivity::USING,
+            ..activity("Editor")
+        };
+        let mut update = |device,
+                          sequence,
+                          at,
+                          value: Option<&PresenceActivity>,
+                          changed,
+                          expected: &PresenceActivity| {
+            let mut report = state(1, device, 1, sequence, PresenceFlags::NONE, at);
+            report.unsigned.ext.activity = value.cloned();
+            let mut change = RoomChange::default();
+            assert!(book.admit(report, at, &mut change).is_some());
+            assert_eq!(change.changed, changed);
+            assert_eq!(book.activity_of(account(1), at).as_ref(), Some(expected));
+        };
+        update(1, 1, NOW, Some(&editor), true, &editor);
+        update(1, 2, NOW + 1, Some(&game), true, &game);
+        update(1, 3, NOW + 2, Some(&game), false, &game);
+        update(2, 1, NOW + 3, Some(&music), false, &game);
+        update(3, 1, NOW + 4, Some(&editor), false, &game);
+        update(1, 4, NOW + 5, None, true, &music);
+
+        let mut change = RoomChange::default();
+        book.expire(NOW + 3 + EXPIRY_MS, &mut change);
+        assert!(change.changed);
+        assert_eq!(
+            book.activity_of(account(1), NOW + 3 + EXPIRY_MS),
+            Some(editor)
+        );
+    }
+
+    #[test]
+    fn contact_activity_uses_the_latest_shared_report_per_device_before_ranking() {
+        let evidence = |device, tick: u8, kind, label| {
+            let at = NOW + u64::from(tick);
+            let mut report = state(1, device, 1, 1, PresenceFlags::NONE, at);
+            report.unsigned.room_id = RoomId::from_bytes([tick; 32]);
+            let value = PresenceActivity {
+                kind,
+                ..activity(label)
+            };
+            report.unsigned.ext.activity = Some(value.clone());
+            ContactPresenceEvidence {
+                unsigned: report.unsigned,
+                proof: None,
+                last_seen_ms: None,
+                online: true,
+                activity: Some(value),
+            }
+        };
+        let mut reports = vec![
+            evidence(3, 3, PresenceActivity::USING, "Editor"),
+            evidence(2, 2, PresenceActivity::LISTENING, "Song"),
+            evidence(1, 1, PresenceActivity::PLAYING, "Game"),
+        ];
+        let pick = |reports: &[ContactPresenceEvidence]| {
+            contact_evidence_sets(reports)
+                .4
+                .remove(&account(1))
+                .map(|(_, value)| value)
+        };
+        assert_eq!(pick(&reports), Some(activity("Game")));
+        reports.push(evidence(1, 4, PresenceActivity::USING, "Art"));
+        reports.reverse();
+        assert_eq!(pick(&reports).unwrap().kind, PresenceActivity::LISTENING);
+        reports.retain(|report| {
+            report.unsigned.device_id != DeviceId::from_bytes([2; DeviceId::BYTE_LEN])
+        });
+        assert_eq!(pick(&reports).unwrap().label.as_str(), "Art");
     }
 
     #[test]
