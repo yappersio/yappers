@@ -269,11 +269,17 @@ impl SearchState {
 impl HubApp {
     /// A5: keeps a verified copy a friend served during this restore for the merge after the
     /// install, whichever copy the journal keeps.
+    ///
+    /// 0.0.3 review H7: the copy is kept in the store, so a kill before its merge loses
+    /// nothing; only when that write fails does it wait in memory for this process.
     pub(crate) fn keep_found_restore_copy(&self, ciphertext_hash: [u8; 32], blob: Vec<u8>) {
-        self.account_restore
-            .search
-            .found()
-            .insert(ciphertext_hash, blob);
+        if let Err(error) = self.store().keep_found_restore_copy(ciphertext_hash, &blob) {
+            tracing::warn!(%error, "restore: a found copy waits in memory only");
+            self.account_restore
+                .search
+                .found()
+                .insert(ciphertext_hash, blob);
+        }
     }
 
     /// A5: merges every copy found during this restore other than `adopted` (the journal copy
@@ -286,29 +292,45 @@ impl HubApp {
         root: &RootVaultSession,
         adopted: Option<[u8; 32]>,
     ) -> usize {
-        let found = std::mem::take(&mut *self.account_restore.search.found());
+        let mut found = std::mem::take(&mut *self.account_restore.search.found());
+        match self.store().found_restore_copies() {
+            Ok(kept) => found.extend(kept),
+            Err(error) => tracing::warn!(%error, "restore: the found copies could not be read"),
+        }
         let mut merged = 0;
         for (ciphertext_hash, blob) in found {
-            if Some(ciphertext_hash) == adopted {
-                continue;
-            }
-            match self.merge_account_backup(root, &blob) {
-                Ok(adoption) => {
-                    merged += 1;
-                    tracing::info!(
-                        version = adoption.version.counter,
-                        contacts = adoption.contacts,
-                        spaces = adoption.spaces,
-                        "restore: merged another copy a friend held"
-                    );
+            let done = if Some(ciphertext_hash) == adopted {
+                // The journal copy itself was just installed.
+                true
+            } else {
+                match self.merge_account_backup(root, &blob) {
+                    Ok(adoption) => {
+                        merged += 1;
+                        tracing::info!(
+                            version = adoption.version.counter,
+                            contacts = adoption.contacts,
+                            spaces = adoption.spaces,
+                            "restore: merged another copy a friend held"
+                        );
+                        true
+                    }
+                    Err(error) if never_adoptable(&error) => {
+                        tracing::warn!(?error, "restore: a found copy cannot be merged here");
+                        true
+                    }
+                    Err(error) => {
+                        tracing::warn!(?error, "restore: a found copy was not merged yet");
+                        false
+                    }
                 }
-                Err(error) if never_adoptable(&error) => {
-                    tracing::warn!(?error, "restore: a found copy cannot be merged here");
+            };
+            // A copy leaves the store only after its own result was recorded.
+            if done {
+                if let Err(error) = self.store().drop_found_restore_copy(ciphertext_hash) {
+                    tracing::warn!(%error, "restore: a merged copy stays kept until next time");
                 }
-                Err(error) => {
-                    tracing::warn!(?error, "restore: a found copy was not merged yet");
-                    self.keep_found_restore_copy(ciphertext_hash, blob);
-                }
+            } else {
+                self.keep_found_restore_copy(ciphertext_hash, blob);
             }
         }
         merged
@@ -316,10 +338,21 @@ impl HubApp {
 
     fn has_found_restore_copies(&self) -> bool {
         !self.account_restore.search.found().is_empty()
+            || self.store().has_found_restore_copies().unwrap_or(false)
     }
 
     #[cfg(test)]
     pub(crate) fn has_found_restore_copies_for_test(&self) -> usize {
+        self.account_restore.search.found().len()
+            + self
+                .store()
+                .found_restore_copies()
+                .map_or(0, |copies| copies.len())
+    }
+
+    /// H7: the found copies only this process holds (none while the store takes them).
+    #[cfg(test)]
+    pub(crate) fn found_restore_copies_in_memory_for_test(&self) -> usize {
         self.account_restore.search.found().len()
     }
 }

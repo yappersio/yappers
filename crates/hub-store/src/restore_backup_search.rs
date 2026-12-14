@@ -20,6 +20,9 @@ use crate::{Store, StoreError, schema};
 const KEY: &[u8] = b"window";
 const HISTORY_ASKS_KEY: &[u8] = b"history-asks";
 const HISTORY_PART_PREFIX: &[u8] = b"history-part/";
+/// 0.0.3 review H7: verified copies a friend served during this restore that wait to be merged
+/// after the install, keyed by ciphertext hash; additive rows older builds never read.
+const FOUND_COPY_PREFIX: &[u8] = b"found-copy/";
 /// #65: beside the window, an additive row this build adds; older builds never read it.
 const ATTEMPT_KEY: &[u8] = b"attempt";
 const ATTEMPT_BYTES: usize = 10;
@@ -229,8 +232,30 @@ pub(crate) fn abandon_in_write(write: &redb::WriteTransaction) -> Result<(), Sto
     for key in history_part_keys(&table)? {
         table.remove(key.as_slice())?;
     }
+    for key in prefixed_keys(&table, FOUND_COPY_PREFIX)? {
+        table.remove(key.as_slice())?;
+    }
     table.remove(HISTORY_ASKS_KEY)?;
     Ok(())
+}
+
+fn prefixed_keys(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    prefix: &[u8],
+) -> Result<Vec<Vec<u8>>, StoreError> {
+    let mut keys = Vec::new();
+    for row in table.range(prefix..)? {
+        let (key, _) = row?;
+        if !key.value().starts_with(prefix) {
+            break;
+        }
+        keys.push(key.value().to_vec());
+    }
+    Ok(keys)
+}
+
+fn found_copy_key(ciphertext_hash: &[u8; 32]) -> Vec<u8> {
+    [FOUND_COPY_PREFIX, ciphertext_hash.as_slice()].concat()
 }
 
 impl Store {
@@ -365,6 +390,57 @@ impl Store {
         Ok(cleared)
     }
 
+    /// H7: keeps a verified copy a friend served during this restore until it is merged, in
+    /// one durable write, so a kill between receiving it and merging it loses nothing.
+    pub fn keep_found_restore_copy(
+        &self,
+        ciphertext_hash: [u8; 32],
+        blob: &[u8],
+    ) -> Result<(), StoreError> {
+        let write = crate::durable_write(&self.database())?;
+        write
+            .open_table(schema::RESTORE_BACKUP_SEARCH)?
+            .insert(found_copy_key(&ciphertext_hash).as_slice(), blob)?;
+        write.commit()?;
+        Ok(())
+    }
+
+    /// The found copies that wait to be merged, by ciphertext hash.
+    pub fn found_restore_copies(&self) -> Result<Vec<([u8; 32], Vec<u8>)>, StoreError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::RESTORE_BACKUP_SEARCH)?;
+        let mut copies = Vec::new();
+        for key in prefixed_keys(&table, FOUND_COPY_PREFIX)? {
+            let Some(hash) = key
+                .get(FOUND_COPY_PREFIX.len()..)
+                .and_then(|hash| <[u8; 32]>::try_from(hash).ok())
+            else {
+                continue;
+            };
+            if let Some(blob) = table.get(key.as_slice())? {
+                copies.push((hash, blob.value().to_vec()));
+            }
+        }
+        Ok(copies)
+    }
+
+    /// Drops the found copy `ciphertext_hash` once its merge was recorded (or it can never be).
+    pub fn drop_found_restore_copy(&self, ciphertext_hash: [u8; 32]) -> Result<(), StoreError> {
+        let write = crate::durable_write(&self.database())?;
+        write
+            .open_table(schema::RESTORE_BACKUP_SEARCH)?
+            .remove(found_copy_key(&ciphertext_hash).as_slice())?;
+        write.commit()?;
+        Ok(())
+    }
+
+    /// Whether any found copy waits to be merged.
+    pub fn has_found_restore_copies(&self) -> Result<bool, StoreError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::RESTORE_BACKUP_SEARCH)?;
+        Ok(!prefixed_keys(&table, FOUND_COPY_PREFIX)?.is_empty())
+    }
+
     /// Whether any history part waits for its import.
     pub fn has_staged_backup_history(&self) -> Result<bool, StoreError> {
         let read = self.database().begin_read()?;
@@ -413,6 +489,32 @@ mod tests {
         assert_eq!(store.restore_backup_search_window().unwrap(), None);
         store.stage_backup_history(&[]).unwrap();
         assert!(!store.has_staged_backup_history().unwrap());
+    }
+
+    /// H7: found copies survive a reopen beside the window and its history parts, and each
+    /// goes alone once merged.
+    #[test]
+    fn found_restore_copies_survive_a_reopen_and_go_one_by_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        store.stage_backup_history(&[vec![9]]).unwrap();
+        store.keep_found_restore_copy([1; 32], &[1, 1]).unwrap();
+        store.keep_found_restore_copy([2; 32], &[2, 2]).unwrap();
+        drop(store);
+        let store = Store::open(Some(directory.path())).unwrap();
+        assert_eq!(
+            store.found_restore_copies().unwrap(),
+            vec![([1; 32], vec![1, 1]), ([2; 32], vec![2, 2])]
+        );
+        assert_eq!(store.staged_backup_history().unwrap(), vec![vec![9]]);
+        store.drop_found_restore_copy([1; 32]).unwrap();
+        assert_eq!(
+            store.found_restore_copies().unwrap(),
+            vec![([2; 32], vec![2, 2])]
+        );
+        assert!(store.has_found_restore_copies().unwrap());
+        store.drop_found_restore_copy([2; 32]).unwrap();
+        assert!(!store.has_found_restore_copies().unwrap());
     }
 
     /// #65: the attempt is an additive row beside the window: it round-trips, leaves the
