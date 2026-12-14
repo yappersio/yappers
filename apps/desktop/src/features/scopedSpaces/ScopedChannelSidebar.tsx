@@ -233,7 +233,9 @@ function categorySection(list: HTMLElement, categoryId: string | null): HTMLElem
  * it and the skins read the Space's line colour from `--space-accent`, which
  * the experience's layout sets.
  */
-export function ScopedChannelSidebar({
+// A panel change in SpaceScene leaves the channel list alone. Voice, thread and
+// permission subscriptions still update independently of these stable props.
+export const ScopedChannelSidebar = memo(function ScopedChannelSidebar({
   accountId,
   spaceId,
   entry,
@@ -446,7 +448,7 @@ export function ScopedChannelSidebar({
       {categoryManagement.dialog}
     </div>
   );
-}
+});
 
 /**
  * One category of the list: its header (a disclosure, the "+" that creates a channel in it) and its
