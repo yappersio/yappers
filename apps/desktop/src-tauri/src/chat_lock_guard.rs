@@ -285,7 +285,6 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         TargetSpec::Field("spaceId", ROOM),
     ),
     ("scoped_group_info", TargetSpec::Field("groupId", ROOM)),
-    ("scoped_group_members", TargetSpec::Field("groupId", ROOM)),
     ("scoped_group_settings", TargetSpec::Field("groupId", ROOM)),
     ("scoped_group_action", TargetSpec::Field("groupId", ROOM)),
     ("scoped_group_invite", TargetSpec::Field("groupId", ROOM)),
@@ -302,10 +301,6 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
     ),
     (
         "scoped_deny_group_request",
-        TargetSpec::Field("groupId", ROOM),
-    ),
-    (
-        "scoped_group_approved_link_text",
         TargetSpec::Field("groupId", ROOM),
     ),
     ("scoped_voice_join", TargetSpec::Field("spaceId", ROOM)),
@@ -1448,7 +1443,6 @@ pub(crate) const FREE: &[&str] = &[
     "webxdc_set_bounds",
     "webxdc_set_visible",
     "webxdc_status",
-    "webxdc_instance",
     "webxdc_instances",
     "my_yapp_sessions",
 ];

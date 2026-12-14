@@ -67,18 +67,6 @@ pub async fn scoped_group_call_attention(
         .map_err(Into::into)
 }
 
-#[tauri::command]
-pub async fn scoped_group_members(
-    group_id: String,
-    after: Option<String>,
-    limit: usize,
-    state: Active,
-) -> Result<crate::state::ScopedSpaceMembersPageResponse, CommandError> {
-    state
-        .scoped_group_members(group_id, after, limit)
-        .await
-        .map_err(Into::into)
-}
 /// Once joined, the group's sound pack clips this device lacks are fetched in
 /// the background (soundboard, design 2.5).
 #[tauri::command]
@@ -181,19 +169,6 @@ pub async fn scoped_deny_group_request(
         .await
         .map_err(Into::into)
 }
-#[tauri::command]
-pub async fn scoped_group_approved_link_text(
-    group_id: String,
-    requested: String,
-    approved: String,
-    state: Active,
-) -> Result<crate::state::ScopedJoinLinkResponse, CommandError> {
-    state
-        .scoped_group_approved_link_text(group_id, requested, approved)
-        .await
-        .map_err(Into::into)
-}
-
 #[tauri::command]
 pub async fn scoped_groups_page(
     after: Option<String>,

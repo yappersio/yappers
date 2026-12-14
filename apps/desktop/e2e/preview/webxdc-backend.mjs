@@ -400,7 +400,6 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
     webxdc_platform_status: () => status(),
     webxdc_status: () => status(),
     webxdc_instances: ({ peerAccountId }) => instances.filter((item) => item.peerAccountId === peerAccountId),
-    webxdc_instance: ({ instance }) => find(instance),
     webxdc_manifest: ({ request }) => manifestOf(find(request.instance).bundleFileName),
     webxdc_icon: () => null,
     webxdc_permissions: ({ request }) => permissionsOf(request.bundleHash),
