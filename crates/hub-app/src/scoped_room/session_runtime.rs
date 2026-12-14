@@ -1188,10 +1188,11 @@ pub enum ScopedJoinLinkRedemptionError {
 /// the link's device was never reached. A typed refusal, a full Space, a
 /// blocked issuer, a broken link or a clock failure stays an error.
 fn join_link_unreachable(error: &ScopedJoinLinkRedemptionError) -> bool {
-    matches!(
-        error,
-        ScopedJoinLinkRedemptionError::DialFailed(_) | ScopedJoinLinkRedemptionError::TimedOut
-    )
+    match error {
+        ScopedJoinLinkRedemptionError::DialFailed(error) => join_retry::unreachable(error),
+        ScopedJoinLinkRedemptionError::TimedOut => true,
+        _ => false,
+    }
 }
 
 /// A caller-driven request sent into this runtime's own loop from outside
@@ -7710,8 +7711,9 @@ async fn dial_hint_then_id(
     };
     match hinted {
         Ok(link) => Ok(link),
-        Err(error @ ScopedLinkError::PeerLacksProtocol(_)) => Err(error),
-        Err(_) if bare != remote => dialer.dial(bare, ALPN_ROOM_SCOPED_SESSION).await,
+        Err(error) if bare != remote && join_retry::unreachable(&error) => {
+            dialer.dial(bare, ALPN_ROOM_SCOPED_SESSION).await
+        }
         Err(error) => Err(error),
     }
 }
@@ -7942,9 +7944,8 @@ async fn run_inbound_accept_inner(
         visibility = ?session.visibility,
         "inbound session: the dialer is classified"
     );
-    // Multi-account Seeder: an issuer pays the joiner's key seals, which is authoring, so a
-    // serving-only app answers an `Invitee` or a `Requester` with the typed `BUSY` and the
-    // joiner tries another member.
+    // This issuer cannot sign an acceptance or key seal. Waiting for a
+    // free slot on the same endpoint cannot make it an author.
     if app.serving_only()
         && matches!(
             session.visibility,
@@ -7958,12 +7959,16 @@ async fn run_inbound_accept_inner(
             reason = "serving_only",
             "scoped session runtime: this account is not in use here; refusing a join"
         );
-        if let Err(error) = sync::refuse_inbound_member_busy(&link).await {
+        pending.served(
+            RoomScopedCloseCode::UNAUTHORIZED,
+            b"issuer cannot authorize joins",
+        );
+        if let Err(error) = sync::refuse_inbound_unauthorized(&link).await {
             tracing::debug!(
                 account = ?local_account_id,
                 room = ?room_id,
                 ?error,
-                "scoped session runtime: refusing a join with BUSY failed"
+                "scoped session runtime: refusing a serving-only join failed"
             );
         }
         return None;

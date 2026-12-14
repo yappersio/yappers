@@ -1984,6 +1984,9 @@ fn map_scoped_invite_redemption_network_error(
 
 fn scoped_invite_redemption_error_kind(error: &ScopedInviteRedemptionError) -> ScopedErrorKind {
     use ScopedInviteRedemptionError as E;
+    if error.is_refusal() {
+        return ScopedErrorKind::Rejected;
+    }
     match error {
         E::JoinRefused(_) if error.is_transient() => ScopedErrorKind::NetworkUnavailable,
         E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
@@ -3368,6 +3371,25 @@ mod tests {
             kind(ScopedJoinError::Unauthorized),
             super::ScopedErrorKind::Rejected
         ));
+        let code = hub_core::room_scoped_session::RoomScopedCloseCode::UNAUTHORIZED.code();
+        assert_eq!(
+            kind(ScopedJoinError::ClosedByPeer {
+                code,
+                retry_after_ms: None
+            }),
+            super::ScopedErrorKind::Rejected
+        );
+        assert_eq!(
+            super::scoped_invite_redemption_error_kind(
+                &ScopedInviteRedemptionError::HandshakeFailed(
+                    hub_app::ScopedSessionError::ClosedByPeer {
+                        code,
+                        retry_after_ms: None
+                    }
+                )
+            ),
+            super::ScopedErrorKind::Rejected
+        );
     }
 
     #[test]

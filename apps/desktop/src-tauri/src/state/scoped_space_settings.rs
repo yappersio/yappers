@@ -612,18 +612,15 @@ fn scoped_join_link_redemption_error_kind(
     if error.is_transient() {
         return ScopedErrorKind::NetworkUnavailable;
     }
+    if error.is_refusal() {
+        return ScopedErrorKind::Rejected;
+    }
     match error {
         E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
         E::ActionAdmissionUnavailable => ScopedErrorKind::ActionChanged,
         E::DialFailed(hub_net::ScopedLinkError::PeerLacksProtocol(_)) => {
             ScopedErrorKind::PeerNeedsUpdate
         }
-        E::HandshakeFailed(hub_app::ScopedSessionError::ClosedByPeer { code, .. })
-            if *code != hub_core::room_scoped_session::RoomScopedCloseCode::BUSY.code() =>
-        {
-            ScopedErrorKind::Rejected
-        }
-        E::HandshakeFailed(hub_app::ScopedSessionError::Unauthorized) => ScopedErrorKind::Rejected,
         E::DialFailed(_) | E::HandshakeFailed(_) | E::TimedOut | E::RuntimeShuttingDown => {
             ScopedErrorKind::NetworkUnavailable
         }

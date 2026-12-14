@@ -466,14 +466,23 @@ async fn ask_again(client: &ScopedRoomSessionClient, join: &RoomScopedOutgoingJo
         Ok(ScopedJoinLinkRedemption::Joined(_)) => Asked::Joined,
         Ok(ScopedJoinLinkRedemption::RequestPending(_))
         | Ok(ScopedJoinLinkRedemption::Queued(_)) => Asked::AwaitingApproval,
-        Err(ScopedJoinLinkRedemptionError::JoinRefused(ScopedJoinError::LinkRefused(code))) => {
-            tracing::info!(room = ?room_id, code = code.code(), "scoped join: a pending request was refused");
-            asked_for_refusal(code)
-        }
         Err(error) => {
-            tracing::debug!(room = ?room_id, ?error, "scoped join: asking about a pending request failed");
-            Asked::Unchanged
+            let outcome = asked_for_error(&error);
+            tracing::debug!(room = ?room_id, ?error, ?outcome, "scoped join: asking about a pending request failed");
+            outcome
         }
+    }
+}
+
+fn asked_for_error(error: &ScopedJoinLinkRedemptionError) -> Asked {
+    use ScopedJoinLinkRedemptionError as E;
+    match error {
+        E::JoinRefused(ScopedJoinError::LinkRefused(code)) => asked_for_refusal(*code),
+        E::IssuerBlocked
+        | E::InvalidEndpointHint(_)
+        | E::DialFailed(hub_net::ScopedLinkError::PeerLacksProtocol(_)) => Asked::Declined,
+        _ if error.is_refusal() => Asked::Declined,
+        _ => Asked::Unchanged,
     }
 }
 
@@ -513,6 +522,38 @@ mod tests {
             waiting_for_member: false,
         }
     }
+    #[test]
+    fn a_serving_only_refusal_ends_a_previously_queued_join() {
+        use hub_core::room_scoped_session::RoomScopedCloseCode;
+        let (_dir, app) = fixture();
+        let queued = RoomScopedOutgoingJoin {
+            waiting_for_member: true,
+            ..row(1, 10)
+        };
+        app.store().put_outgoing_join(room(1), &queued).unwrap();
+        let refused = |code: RoomScopedCloseCode, delay| {
+            asked_for_error(
+                &ScopedJoinError::ClosedByPeer {
+                    code: code.code(),
+                    retry_after_ms: delay,
+                }
+                .into(),
+            )
+        };
+        assert_eq!(
+            refused(RoomScopedCloseCode::BUSY, Some(1_000)),
+            Asked::Unchanged
+        );
+        let outcome = refused(RoomScopedCloseCode::UNAUTHORIZED, None);
+        assert_eq!(outcome, Asked::Declined);
+        assert_eq!(
+            finish_ask(&app, room(1), &queued, outcome),
+            Some(Asked::Declined)
+        );
+        let saved = app.store().outgoing_join(room(1)).unwrap().unwrap();
+        assert!(saved.declined && !saved.waiting_for_member);
+    }
+
     #[test]
     fn p8_an_old_outcome_cannot_remove_or_decline_a_replacement_request() {
         let (_dir, app) = fixture();

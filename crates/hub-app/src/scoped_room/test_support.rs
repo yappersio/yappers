@@ -111,7 +111,7 @@ pub(super) fn finish_deferred_index(app: &Arc<HubApp>, room: RoomId) {
 
 /// A continuously runnable task can prevent a paused runtime from advancing
 /// even its own timeout. Wake it independently without driving simulated time.
-async fn finishes_in(
+pub(super) async fn finishes_in(
     limit: std::time::Duration,
     case: impl std::future::Future<Output = ()>,
 ) -> bool {

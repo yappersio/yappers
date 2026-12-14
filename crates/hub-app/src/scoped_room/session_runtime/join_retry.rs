@@ -27,6 +27,12 @@ impl ScopedJoinLinkRedemptionError {
     pub fn is_transient(&self) -> bool {
         self.phase().is_transient()
     }
+
+    /// An explicit authorization or protocol refusal, including a close
+    /// delivered by the transport before the peer's frame was read.
+    pub fn is_refusal(&self) -> bool {
+        self.phase().is_refusal()
+    }
 }
 
 impl ScopedInviteRedemptionError {
@@ -42,58 +48,86 @@ impl ScopedInviteRedemptionError {
     pub fn is_transient(&self) -> bool {
         self.phase().is_transient()
     }
+
+    /// An explicit authorization or protocol refusal, including a close
+    /// delivered by the transport before the peer's frame was read.
+    pub fn is_refusal(&self) -> bool {
+        self.phase().is_refusal()
+    }
+}
+
+/// Only failures to reach the issuer justify another address or an offline
+/// queue entry. A peer that explicitly closed the connection answered.
+pub(super) fn unreachable(error: &ScopedLinkError) -> bool {
+    matches!(
+        error,
+        ScopedLinkError::Connect(_)
+            | ScopedLinkError::Unreachable
+            | ScopedLinkError::Partitioned
+            | ScopedLinkError::ListenerClosed
+    )
 }
 
 impl Phase<'_> {
     fn is_transient(&self) -> bool {
-        matches!(
-            self,
-            Self::DialFailed(
-                ScopedLinkError::Connect(_)
-                    | ScopedLinkError::Unreachable
-                    | ScopedLinkError::Partitioned
-                    | ScopedLinkError::ListenerClosed
+        matches!(self, Self::DialFailed(error) if unreachable(error))
+            || self.busy_delay().is_some()
+            || self.connection_code() == Some(u64::from(RoomScopedCloseCode::BUSY.code()))
+    }
+
+    fn is_refusal(&self) -> bool {
+        let code = match *self {
+            Self::HandshakeFailed(
+                ScopedSessionError::Unauthorized
+                | ScopedSessionError::Protocol(_)
+                | ScopedSessionError::VersionMismatch,
             )
-        ) || self.busy_delay().is_some()
-            || self.connection_busy()
+            | Self::JoinRefused(ScopedJoinError::Unauthorized | ScopedJoinError::Protocol(_)) => {
+                return true;
+            }
+            Self::HandshakeFailed(ScopedSessionError::ClosedByPeer { code, .. })
+            | Self::JoinRefused(ScopedJoinError::ClosedByPeer { code, .. })
+            | Self::JoinRefused(ScopedJoinError::Sync(ScopedSyncError::ClosedByPeer {
+                code,
+                ..
+            })) => Some(u64::from(*code)),
+            _ => self.connection_code(),
+        };
+        code.is_some_and(|code| code != 0 && code != u64::from(RoomScopedCloseCode::BUSY.code()))
     }
 
     /// The inbound-accept cap can close the connection before a framed retry hint exists.
-    fn connection_busy(&self) -> bool {
+    fn connection_code(&self) -> Option<u64> {
         use hub_net::GenericFrameIoError;
         match *self {
             Self::DialFailed(link)
             | Self::HandshakeFailed(ScopedSessionError::Link(link))
             | Self::JoinRefused(ScopedJoinError::Sync(ScopedSyncError::Link(link))) => match link {
-                ScopedLinkError::Connection(error) => connection_busy(error),
-                ScopedLinkError::Closed { code } => {
-                    *code == u32::from(RoomScopedCloseCode::BUSY.code())
-                }
-                _ => false,
+                ScopedLinkError::Connection(error) => connection_code(error),
+                ScopedLinkError::Closed { code } => Some(u64::from(*code)),
+                _ => None,
             },
             Self::HandshakeFailed(ScopedSessionError::Frame(GenericFrameIoError::Io(error)))
             | Self::JoinRefused(ScopedJoinError::Frame(GenericFrameIoError::Io(error)))
             | Self::JoinRefused(ScopedJoinError::Sync(ScopedSyncError::Frame(
                 GenericFrameIoError::Io(error),
             ))) => {
-                let Some(inner) = error.get_ref() else {
-                    return false;
-                };
+                let inner = error.get_ref()?;
                 if let Some(iroh::endpoint::ReadError::ConnectionLost(error)) = inner.downcast_ref()
                 {
-                    return connection_busy(error);
+                    return connection_code(error);
                 }
                 if let Some(iroh::endpoint::WriteError::ConnectionLost(error)) =
                     inner.downcast_ref()
                 {
-                    return connection_busy(error);
+                    return connection_code(error);
                 }
-                inner.downcast_ref().is_some_and(connection_busy)
+                inner.downcast_ref().and_then(connection_code)
             }
             Self::JoinRefused(ScopedJoinError::Sync(ScopedSyncError::LinkClosed(close))) => {
-                close.code == u32::from(RoomScopedCloseCode::BUSY.code())
+                Some(u64::from(close.code))
             }
-            _ => false,
+            _ => None,
         }
     }
 
@@ -125,9 +159,13 @@ impl Phase<'_> {
     }
 }
 
-fn connection_busy(error: &iroh::endpoint::ConnectionError) -> bool {
-    matches!(error, iroh::endpoint::ConnectionError::ApplicationClosed(close)
-        if close.error_code == u32::from(RoomScopedCloseCode::BUSY.code()).into())
+fn connection_code(error: &iroh::endpoint::ConnectionError) -> Option<u64> {
+    match error {
+        iroh::endpoint::ConnectionError::ApplicationClosed(close) => {
+            Some(close.error_code.into_inner())
+        }
+        _ => None,
+    }
 }
 
 pub(super) async fn retry<T, F: Future<Output = Result<T, ScopedJoinLinkRedemptionError>>>(
@@ -207,6 +245,54 @@ mod tests {
         let denied = ScopedInviteRedemptionError::JoinRefused(ScopedJoinError::Unauthorized);
         assert!(!denied.is_transient());
         assert!(!ScopedInviteRedemptionError::IssuerMismatch.is_transient());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn permanent_ticket_refusals_preserve_the_original_error_without_backoff() {
+        for code in [
+            RoomScopedCloseCode::UNAUTHORIZED,
+            RoomScopedCloseCode::PROTOCOL,
+            RoomScopedCloseCode::VERSION,
+            RoomScopedCloseCode::LIMIT,
+        ] {
+            let start = tokio::time::Instant::now();
+            let mut calls = 0;
+            let result: Result<(), _> = retry_invite(|| {
+                calls += 1;
+                std::future::ready(Err(ScopedInviteRedemptionError::JoinRefused(
+                    ScopedJoinError::ClosedByPeer {
+                        code: code.code(),
+                        retry_after_ms: None,
+                    },
+                )))
+            })
+            .await;
+            assert!(
+                matches!(result, Err(ScopedInviteRedemptionError::JoinRefused(
+                ScopedJoinError::ClosedByPeer { code: got, retry_after_ms: None }
+            )) if got == code.code())
+            );
+            assert_eq!(calls, 1);
+            assert_eq!(start.elapsed(), Duration::ZERO);
+        }
+    }
+
+    #[test]
+    fn only_unreachable_dials_can_queue_or_try_the_bare_endpoint() {
+        for code in [
+            RoomScopedCloseCode::UNAUTHORIZED,
+            RoomScopedCloseCode::PROTOCOL,
+            RoomScopedCloseCode::BUSY,
+        ] {
+            let dial = ScopedLinkError::Closed {
+                code: u32::from(code.code()),
+            };
+            assert!(!unreachable(&dial));
+            assert!(!super::super::join_link_unreachable(&dial.into()));
+        }
+        assert!(super::super::join_link_unreachable(
+            &ScopedLinkError::Unreachable.into()
+        ));
     }
 
     fn closed(reason: &[u8], code: u32) -> ScopedJoinLinkRedemptionError {

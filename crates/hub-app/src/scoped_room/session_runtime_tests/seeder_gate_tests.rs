@@ -5,6 +5,15 @@
 use super::*;
 use crate::scoped_room::{ScopedRoomError, sweep::ScopedSweeps};
 
+// A continuously ready peer can keep a paused clock from advancing. Bound
+// setup, redemption and shutdown independently of the protocol's timers.
+async fn seeder_case(case: impl std::future::Future<Output = ()>) {
+    assert!(
+        crate::scoped_room::test_support::finishes_in(Duration::from_secs(20), case).await,
+        "serving-only test exceeded 20 seconds of wall time"
+    );
+}
+
 /// How many operations `account` authored in `room_id`'s Space scope and `channel_id`'s scope.
 fn own_operations(
     account: &TestAccount,
@@ -55,6 +64,10 @@ fn space_with_a_message(
 /// maintenance) do nothing; no own operation is added.
 #[tokio::test(start_paused = true)]
 async fn a_serving_only_app_authors_nothing() {
+    seeder_case(check_authoring()).await;
+}
+
+async fn check_authoring() {
     let base = test_now_ms();
     let owner = TestAccount::create("seeder-gate-1").await;
     let (room_id, channel_id) = space_with_a_message(&owner, base);
@@ -127,6 +140,10 @@ async fn a_serving_only_app_authors_nothing() {
 /// room watcher only records owed rotations (`sweep_tests`), and authors nothing here.
 #[tokio::test(start_paused = true)]
 async fn a_serving_only_app_starts_no_sweep() {
+    seeder_case(check_sweeps()).await;
+}
+
+async fn check_sweeps() {
     let base = test_now_ms();
     let owner = TestAccount::create("seeder-gate-2").await;
     let (room_id, channel_id) = space_with_a_message(&owner, base);
@@ -146,10 +163,13 @@ async fn a_serving_only_app_starts_no_sweep() {
     sweeps.shutdown().await;
 }
 
-/// A serving-only issuer answers an invitee's ticket join with the typed `BUSY` and pays no key
-/// seal: the redemption fails and the issuer's own operations stay as they were.
+/// Serving-only is a refusal to author. No retry or key seal is permitted.
 #[tokio::test(start_paused = true)]
 async fn a_serving_only_issuer_refuses_an_invitee_join() {
+    seeder_case(check_invitee_refusal()).await;
+}
+
+async fn check_invitee_refusal() {
     let base = test_now_ms();
     let owner = TestAccount::create("seeder-gate-3").await;
     let invitee = TestAccount::create("seeder-gate-3-invitee").await;
@@ -174,23 +194,31 @@ async fn a_serving_only_issuer_refuses_an_invitee_join() {
         network.listen(invitee.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
     );
 
+    let before_dials = network.link_counts().0;
     let redeemed = tokio::time::timeout(
-        Duration::from_secs(60),
+        Duration::from_secs(2),
         invitee_runtime.redeem_invite(ticket),
     )
     .await
     .expect("the redemption ends");
     assert!(
-        redeemed.is_err(),
-        "a serving-only issuer must not complete a join, got {redeemed:?}"
+        matches!(&redeemed, Err(ScopedInviteRedemptionError::JoinRefused(
+            crate::ScopedJoinError::ClosedByPeer { code, retry_after_ms: None }
+        )) if *code == RoomScopedCloseCode::UNAUTHORIZED.code()),
+        "a serving-only issuer must refuse the join without a retry hint, got {redeemed:?}"
     );
     settle().await;
+    assert_eq!(network.link_counts().0 - before_dials, 1, "one ticket dial");
     assert_eq!(
         own_operations(&owner, room_id, channel_id),
         before,
         "the issuer authors no acceptance or key seal"
     );
 
-    let _ = invitee_runtime.shutdown().await;
-    let _ = owner_runtime.shutdown().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        invitee_runtime.shutdown().await.expect("invitee shutdown");
+        owner_runtime.shutdown().await.expect("issuer shutdown");
+    })
+    .await
+    .expect("both runtimes stop after refusal");
 }
