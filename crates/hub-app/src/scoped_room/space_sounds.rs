@@ -41,6 +41,7 @@ use hub_core::{
     room_scoped_control::{
         RoomScopedControlAction, RoomSoundClipRef, RoomSoundEmoji, RoomSoundFormat, RoomSoundName,
         RoomSpaceSoundAddedAction, RoomSpaceSoundRemovedAction, RoomSpaceSoundUpdatedAction,
+        SpacePersonalSoundsSet,
     },
     room_scoped_session::{RoomScopedAttachmentPermitRefusal, RoomScopedSoundHaveEntry},
     wire::WireVersion,
@@ -328,6 +329,45 @@ impl ScopedRoomUseCases {
             self.commit_space_sound_operation(device, room_id, local_authority, &control, now_ms)?;
         self.release_space_sound_custody(room_id, &clip, now_ms);
         Ok(operation_id)
+    }
+
+    /// Sets whether `room_id`'s members may play their own "My sounds" in its
+    /// voice channels (`SPACE_PERSONAL_SOUNDS_SET`); the newest setting
+    /// stands. Needs `MANAGE_SOUNDS`, as the pack does
+    /// (`ScopedRejectReason::SoundPermissionDenied`). Returns the record's
+    /// own operation id.
+    pub fn set_space_personal_sounds(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        allowed: bool,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let local_authority = self.local_account_authority(room_id)?;
+        let state = governance::state(&self.app, room_id)?;
+        require_sound_manager(&state, room_id, local_authority.account_id())?;
+        let action = SpacePersonalSoundsSet {
+            version: WireVersion::new(),
+            allowed,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::space_personal_sounds_set(&action)?;
+        self.commit_space_sound_operation(device, room_id, local_authority, &control, now_ms)
+    }
+
+    /// Whether `room_id`'s members may play their own "My sounds" in its
+    /// voice channels. A Space that never set it, and one this device holds
+    /// no governance for, allows them: absent means allowed, so no existing
+    /// Space needs a record.
+    #[must_use]
+    pub fn space_personal_sounds_allowed(&self, room_id: RoomId) -> bool {
+        match governance::state(&self.app, room_id) {
+            Ok(state) => state.personal_sounds_allowed(),
+            Err(_) => true,
+        }
     }
 
     /// Signs `control` in `room_id`'s Space scope as the local account and

@@ -465,6 +465,23 @@ export async function scopedRemoveSpaceSound(spaceId: string, soundId: string): 
   return invoke<unknown>("scoped_remove_space_sound", { spaceId, soundId }).then(parseNothing);
 }
 
+/** Whether the Space's members may play their own "My sounds" in its calls: true unless the
+ *  Space turned them off. */
+export async function scopedSpacePersonalSounds(spaceId: string): Promise<boolean> {
+  assertScopedId(spaceId, "spaceId");
+  return invoke<unknown>("scoped_space_personal_sounds", { spaceId }).then((value) => {
+    assertBoolean(value, "Space personal sounds response");
+    return value;
+  });
+}
+
+/** Lets the Space's members play their own sounds in its calls, or stops them. */
+export async function scopedSetSpacePersonalSounds(spaceId: string, allowed: boolean): Promise<void> {
+  assertScopedId(spaceId, "spaceId");
+  assertBoolean(allowed, "allowed");
+  return invoke<unknown>("scoped_set_space_personal_sounds", { spaceId, allowed }).then(parseNothing);
+}
+
 /** Downloads the clip to this device. */
 export async function scopedFetchSpaceSound(spaceId: string, soundId: string): Promise<void> {
   assertScopedId(spaceId, "spaceId");

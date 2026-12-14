@@ -1,6 +1,7 @@
 //! Soundboard S4: a Space's sound pack on the desktop (2026-11-18 design,
 //! sections 2.3 to 2.5 and 6.4): listing, adding, renaming, removing and
-//! fetching a Space's sounds, and the pack prefetch a voice join starts. The
+//! fetching a Space's sounds, whether its members may play their own "My
+//! sounds", and the pack prefetch a voice join starts. The
 //! work lives in hub-app (`ScopedRoomUseCases`'s Space sound methods and
 //! `AccountAttachmentFetcher`'s Space sound fetches); this file parses the
 //! ids, holds the locks and the device the way the Space avatar's commands in
@@ -213,6 +214,40 @@ impl DesktopState {
         self.app
             .scoped_rooms()
             .remove_space_sound(device.signing_device(), room_id, sound_id, now)
+            .map_err(map_scoped_room_error)?;
+        Ok(())
+    }
+
+    /// Whether `space_id`'s members may play their own "My sounds" in its
+    /// voice channels: allowed unless the Space turned them off.
+    pub async fn scoped_space_personal_sounds(
+        &self,
+        space_id: String,
+    ) -> Result<bool, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let _operation = self.operations.write().await;
+        self.ready_account()?;
+        Ok(self
+            .app
+            .scoped_rooms()
+            .space_personal_sounds_allowed(room_id))
+    }
+
+    /// Sets whether `space_id`'s members may play their own "My sounds" in
+    /// its voice channels.
+    pub async fn scoped_set_space_personal_sounds(
+        &self,
+        space_id: String,
+        allowed: bool,
+    ) -> Result<(), DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let now = now_ms();
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        self.app
+            .scoped_rooms()
+            .set_space_personal_sounds(device.signing_device(), room_id, allowed, now)
             .map_err(map_scoped_room_error)?;
         Ok(())
     }

@@ -5774,6 +5774,13 @@ impl<'a> Ctx<'a> {
             ),
             Action::SpaceSoundUpdated(update) => self.sound_changed(node, update.sound_id),
             Action::SpaceSoundRemoved(removal) => self.sound_changed(node, removal.sound_id),
+            // "My sounds": who may change the pack decides whether members'
+            // own sounds play beside it.
+            Action::SpacePersonalSoundsSet(_) => self.require(
+                node,
+                RoomPermissions::MANAGE_SOUNDS,
+                Reason::SoundPermissionDenied,
+            ),
             Action::TargetInviteAccepted(acceptance) => {
                 let verdict = self.invite_response(node, acceptance.invite_operation_id)?;
                 if !verdict.is_effective() {

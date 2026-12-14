@@ -302,6 +302,8 @@ export const voiceMessages = {
     emptyPersonalHint: "Ajoutes-en un et joue-le dans chaque Space et chaque appel.",
     personalUnreachable: "Impossible de joindre l'appareil qui a ce son",
     personalRemoveDetail: "Il quitte Mes sons sur tous tes appareils.",
+    personalSwitch: "Les membres peuvent jouer leurs propres sons",
+    personalSwitchHint: "Les sons de Mes sons de chaque membre se jouent dans les salons vocaux de ce Space. Désactive-le pour n'autoriser que les sons de ce Space et le pack par défaut.",
     search: "Rechercher des sons",
     clearSearch: "Effacer la recherche",
     noMatches: "Aucun son ne correspond.",

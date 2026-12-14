@@ -152,6 +152,29 @@ pub async fn scoped_fetch_space_sound(
 }
 
 #[tauri::command]
+pub async fn scoped_space_personal_sounds(
+    space_id: String,
+    state: Active,
+) -> Result<bool, CommandError> {
+    state
+        .scoped_space_personal_sounds(space_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_set_space_personal_sounds(
+    space_id: String,
+    allowed: bool,
+    state: Active,
+) -> Result<(), CommandError> {
+    state
+        .scoped_set_space_personal_sounds(space_id, allowed)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn personal_sounds(state: Active) -> Result<Vec<PersonalSoundDto>, CommandError> {
     state.personal_sounds().await.map_err(Into::into)
 }

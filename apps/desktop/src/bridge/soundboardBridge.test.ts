@@ -11,6 +11,8 @@ import {
   scopedAddSpaceSound,
   scopedFetchSpaceSound,
   scopedRemoveSpaceSound,
+  scopedSetSpacePersonalSounds,
+  scopedSpacePersonalSounds,
   scopedSpaceSounds,
   scopedUpdateSpaceSound,
   SOUNDBOARD_PLAYED_EVENT,
@@ -130,6 +132,30 @@ describe("Space sound management", () => {
     expect(invoke).toHaveBeenLastCalledWith("scoped_fetch_space_sound", { spaceId: SPACE, soundId: SOUND });
     vi.mocked(invoke).mockResolvedValue({ unexpected: true });
     await expect(scopedRemoveSpaceSound(SPACE, SOUND)).rejects.toThrow();
+  });
+
+  it("reads and sets whether members may play their own sounds in a Space", async () => {
+    vi.mocked(invoke).mockResolvedValue(false);
+    await expect(scopedSpacePersonalSounds(SPACE)).resolves.toBe(false);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_space_personal_sounds", { spaceId: SPACE });
+    vi.mocked(invoke).mockResolvedValue(true);
+    await expect(scopedSpacePersonalSounds(SPACE)).resolves.toBe(true);
+    for (const bad of [null, undefined, "true", 1, { allowed: true }]) {
+      vi.mocked(invoke).mockResolvedValue(bad);
+      await expect(scopedSpacePersonalSounds(SPACE)).rejects.toThrow();
+    }
+    vi.mocked(invoke).mockResolvedValue(null);
+    await scopedSetSpacePersonalSounds(SPACE, false);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_set_space_personal_sounds", { spaceId: SPACE, allowed: false });
+    vi.mocked(invoke).mockResolvedValue({ unexpected: true });
+    await expect(scopedSetSpacePersonalSounds(SPACE, true)).rejects.toThrow();
+  });
+
+  it("refuses a bad Space id or flag before invoking", async () => {
+    await expect(scopedSpacePersonalSounds("abc")).rejects.toThrow();
+    await expect(scopedSetSpacePersonalSounds("abc", true)).rejects.toThrow();
+    await expect(scopedSetSpacePersonalSounds(SPACE, "yes" as never)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
   });
 });
 

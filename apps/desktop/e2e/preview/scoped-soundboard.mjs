@@ -98,6 +98,8 @@ function seedPersonal() {
 export function soundboardHandlers(context) {
   const packs = seedPacks();
   let personal = seedPersonal();
+  /** Whether each Space lets members play their own sounds; a Space not in it does. */
+  const personalAllowed = new Map();
   let settings = { muted: false, gainPercent: 100, peers: {} };
   let favourites = [
     { kind: "default", id: 1 },
@@ -173,6 +175,17 @@ export function soundboardHandlers(context) {
     },
     scoped_fetch_space_sound(args) {
       find(args.spaceId, args.soundId).available = true;
+      return null;
+    },
+    // "My sounds" per Space: allowed unless the Space turned them off.
+    scoped_space_personal_sounds({ spaceId: id }) {
+      context.memberSpace(id);
+      return personalAllowed.get(id) ?? true;
+    },
+    scoped_set_space_personal_sounds({ spaceId: id, allowed }) {
+      context.memberSpace(id);
+      if (typeof allowed !== "boolean") refuse("scoped_invalid_input");
+      personalAllowed.set(id, allowed);
       return null;
     },
     personal_sounds: () => personal.map((entry) => ({ ...entry })),

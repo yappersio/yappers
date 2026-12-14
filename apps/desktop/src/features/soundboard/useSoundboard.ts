@@ -16,7 +16,7 @@ import { useScopedSpaceQuery } from "../scopedSpaces/scopedSpaceQueryStore";
 import { useLocalAccountId } from "../scopedSpaces/useInviteFlow";
 import type { CallScope } from "../calls/callPeopleModel";
 import type { SoundboardScope, SoundTile } from "./soundboardModel";
-import { soundTileState, toggledFavourites } from "./soundboardModel";
+import { personalSoundsAllowed, soundTileState, toggledFavourites } from "./soundboardModel";
 import {
   DEFAULT_SOUNDBOARD_SETTINGS,
   fetchPersonalClip,
@@ -27,6 +27,7 @@ import {
   setSoundboardFavourites,
   setSoundboardSettings,
   soundboardStore,
+  useSoundboardStore,
   type SoundboardFailure,
 } from "./soundboardStore";
 
@@ -55,12 +56,14 @@ export function useSoundboardAccess(callScope: CallScope): SoundboardAccess {
   const accountId = useLocalAccountId();
   const list = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
   const groups = useGroups(accountId);
+  const allowedBySpace = useSoundboardStore((state) => state.personalAllowed);
   const spaceId = callScope.kind === "scoped" ? callScope.spaceId : null;
   return useMemo(() => {
     if (spaceId === null) {
       return { scope: { kind: "dm" }, group: false, use: true, manage: false, personalAllowed: true };
     }
     const scope: SoundboardScope = { kind: "space", spaceId };
+    const personalAllowed = personalSoundsAllowed(scope, allowedBySpace);
     const space = list?.kind === "spaceList" ? list.spaces.find((summary) => summary.spaceId === spaceId) : undefined;
     if (space !== undefined) {
       return {
@@ -68,15 +71,15 @@ export function useSoundboardAccess(callScope: CallScope): SoundboardAccess {
         group: false,
         use: space.permissions.includes("use_soundboard"),
         manage: scopedSpaceCapabilities(space).manageSounds,
-        personalAllowed: true,
+        personalAllowed,
       };
     }
     // A group's summary carries no permission list: its owner and Admins hold every permission;
     // anyone else may try, and the host decides.
     const group = groups.groups.find((candidate) => candidate.groupId === spaceId);
     const admin = group !== undefined && (group.isOwner || group.isAdmin);
-    return { scope, group: group !== undefined, use: true, manage: admin, personalAllowed: true };
-  }, [groups.groups, list, spaceId]);
+    return { scope, group: group !== undefined, use: true, manage: admin, personalAllowed };
+  }, [allowedBySpace, groups.groups, list, spaceId]);
 }
 
 /**

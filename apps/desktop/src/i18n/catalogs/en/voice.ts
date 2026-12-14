@@ -294,6 +294,8 @@ export const voiceMessages = {
     emptyPersonalHint: "Add one and play it in every Space and call.",
     personalUnreachable: "Couldn't reach the device that has this sound",
     personalRemoveDetail: "It leaves My sounds on all your devices.",
+    personalSwitch: "Members can play their own sounds",
+    personalSwitchHint: "Sounds from each member's My sounds play in this Space's voice channels. Turn off to allow only this Space's sounds and the default pack.",
     search: "Search sounds",
     clearSearch: "Clear search",
     noMatches: "No sounds match.",

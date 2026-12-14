@@ -41,6 +41,7 @@
 //! | `JOIN_LINK_REVOKED` | `JOIN_LINK(link)` | -- |
 //! | `SPACE_SOUND_ADDED` | `SOUND(own id)` | -- |
 //! | `SPACE_SOUND_UPDATED` / `_REMOVED` | `SOUND(sound)` | -- |
+//! | `SPACE_PERSONAL_SOUNDS_SET` | `SPACE_FIELD(personal sounds)` | -- |
 //! | `THREAD_CREATED` | `THREAD(own id)` | -- |
 //! | `THREAD_UPDATED` | `THREAD(thread)` | -- |
 //! | `FORUM_TAGS_SET` | `CHANNEL_FIELD(c, forum tags)` | -- |
@@ -356,6 +357,7 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         | Action::ChannelCreated(_)
         | Action::JoinLinkCreated(_)
         | Action::SpaceSoundAdded(_)
+        | Action::SpacePersonalSoundsSet(_)
         | Action::CategoryCreated(_)
         | Action::CategoryUpdated(_)
         | Action::CategoryArchived(_)
@@ -611,6 +613,9 @@ pub(crate) fn implied_subject_keys<'a>(
         Action::SpaceSoundAdded(_) => vec![SubjectKey::Sound(operation.unsigned.operation_id)],
         Action::SpaceSoundUpdated(update) => vec![SubjectKey::Sound(update.sound_id)],
         Action::SpaceSoundRemoved(removal) => vec![SubjectKey::Sound(removal.sound_id)],
+        Action::SpacePersonalSoundsSet(_) => {
+            vec![SubjectKey::SpaceField(SpaceField::PersonalSounds)]
+        }
         Action::ThreadCreated(_) => vec![SubjectKey::Thread(operation.unsigned.operation_id)],
         Action::ThreadUpdated(update) => vec![SubjectKey::Thread(update.thread_id)],
         Action::ForumTagsSet(_) => vec![field_of(ChannelField::ForumTags)?],

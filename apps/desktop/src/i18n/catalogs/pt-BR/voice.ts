@@ -306,6 +306,8 @@ export const voiceMessages = {
     emptyPersonalHint: "Adicione um e toque-o em todos os Spaces e chamadas.",
     personalUnreachable: "Não foi possível alcançar o dispositivo que tem este som",
     personalRemoveDetail: "Ele sai de Meus sons em todos os seus dispositivos.",
+    personalSwitch: "Membros podem tocar os próprios sons",
+    personalSwitchHint: "Os sons de Meus sons de cada membro tocam nos canais de voz deste Space. Desative para permitir apenas os sons deste Space e o pacote padrão.",
     search: "Buscar sons",
     clearSearch: "Limpar busca",
     noMatches: "Nenhum som corresponde.",

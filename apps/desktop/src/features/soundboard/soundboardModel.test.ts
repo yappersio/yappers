@@ -8,6 +8,7 @@ import {
   filterSoundTiles,
   PAD_COLUMNS,
   padSlots,
+  personalSoundsAllowed,
   personalTiles,
   secondsLeft,
   soundboardTabs,
@@ -214,6 +215,15 @@ describe("My sounds", () => {
 
   it("shows the library unavailable where the Space turned personal sounds off", () => {
     expect(soundTileState(personalTiles({ ...library, allowed: false }, [])[0]!, idle)).toBe("unavailable");
+  });
+
+  it("allows personal sounds in a direct call and in a Space unless it turned them off", () => {
+    const here = { kind: "space", spaceId: HERE } as const;
+    expect(personalSoundsAllowed({ kind: "dm" }, { [HERE]: false })).toBe(true);
+    expect(personalSoundsAllowed(here, {})).toBe(true);
+    expect(personalSoundsAllowed(here, { [ELSEWHERE]: false })).toBe(true);
+    expect(personalSoundsAllowed(here, { [HERE]: true })).toBe(true);
+    expect(personalSoundsAllowed(here, { [HERE]: false })).toBe(false);
   });
 
   it("resolves a starred personal sound of this account only, in any call", () => {

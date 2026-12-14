@@ -37,6 +37,16 @@ export interface PersonalLibrary {
   allowed: boolean;
 }
 
+/** Whether the call `scope` lets the person play their own sounds: a direct call always does, a
+ * Space (or group) unless it turned them off. A Space whose setting is not read yet allows them,
+ * as one that never set it does; the host checks again at play time. */
+export function personalSoundsAllowed(
+  scope: SoundboardScope,
+  allowedBySpace: Readonly<Record<string, boolean>>,
+): boolean {
+  return scope.kind === "dm" || (allowedBySpace[scope.spaceId] ?? true);
+}
+
 /** The library's tiles, in the order the sounds were added. */
 export function personalTiles(library: PersonalLibrary, favourites: readonly SoundRef[]): SoundTile[] {
   const starred = favouriteSet(favourites);

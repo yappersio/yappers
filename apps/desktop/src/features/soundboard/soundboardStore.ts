@@ -21,6 +21,7 @@ import {
   listenForSoundboardPlayed,
   personalSounds,
   scopedFetchSpaceSound,
+  scopedSpacePersonalSounds,
   scopedSpaceSounds,
   soundboardDefaultPack,
   soundboardFavourites,
@@ -55,6 +56,9 @@ export interface SoundboardState {
   favourites: readonly SoundRef[];
   defaultPack: { status: SoundboardLoad; sounds: readonly DefaultSound[] };
   spacePacks: Readonly<Record<string, SpacePackEntry>>;
+  /** Whether each Space read so far lets its members play their own sounds; a Space not in it
+   * allows them, as one that never set it does. */
+  personalAllowed: Readonly<Record<string, boolean>>;
   /** "My sounds": the account's own library. */
   personal: { status: SoundboardLoad; sounds: readonly PersonalSound[] };
   /** The last personal clip a call asked for that no device answered for, by hash. */
@@ -94,6 +98,7 @@ function initial(accountId: string, generation: number): SoundboardState {
     favourites: [],
     defaultPack: { status: "idle", sounds: [] },
     spacePacks: {},
+    personalAllowed: {},
     personal: { status: "idle", sounds: [] },
     unreachable: null,
     fetching: NO_FETCHING,
@@ -185,6 +190,14 @@ export async function loadSpacePack(spaceId: string): Promise<void> {
 
 function setSpacePack(spaceId: string, entry: SpacePackEntry): void {
   soundboardStore.setState((state) => ({ spacePacks: { ...state.spacePacks, [spaceId]: entry } }));
+}
+
+/** Reads (again) whether `spaceId` lets its members play their own sounds; a failed read keeps
+ * what was known. */
+export async function loadSpacePersonalSounds(spaceId: string): Promise<void> {
+  const result = await current(() => scopedSpacePersonalSounds(spaceId));
+  if (result === null || !result.ok) return;
+  soundboardStore.setState((state) => ({ personalAllowed: { ...state.personalAllowed, [spaceId]: result.value } }));
 }
 
 /** Reads (again) the account's own library; the sounds already shown stay while it reads. */

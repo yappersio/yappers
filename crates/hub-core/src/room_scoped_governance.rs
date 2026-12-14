@@ -140,6 +140,10 @@ pub enum SpaceField {
     /// 2026-11-29 covers: the Space's banner, written by `SPACE_UPDATED`'s
     /// `ext.banner`; an odd code, as a governance checkpoint commits it.
     Banner,
+    /// "My sounds": whether members may play their own sounds
+    /// (`SPACE_PERSONAL_SOUNDS_SET`). An even code: an older build ignores
+    /// it, and a Space without it allows them.
+    PersonalSounds,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
@@ -159,6 +163,7 @@ open_field!(
     GiphyRating = 11,
     AutoMod = 12,
     JoinGuard = 13,
+    PersonalSounds = 14,
     Onboarding = 15,
     Banner = 17,
 );

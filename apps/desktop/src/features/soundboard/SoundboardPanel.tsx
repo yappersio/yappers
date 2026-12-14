@@ -62,6 +62,7 @@ import {
   loadDefaultPack,
   loadPersonalSounds,
   loadSpacePack,
+  loadSpacePersonalSounds,
   soundboardStore,
   stopPreview,
   useSoundboardStore,
@@ -124,7 +125,11 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd, onAddPersonal
   }, []);
 
   useEffect(() => {
-    if (spaceId !== null) void loadSpacePack(spaceId);
+    if (spaceId !== null) {
+      void loadSpacePack(spaceId);
+      // Whether this Space lets the library play here may have changed since the last read.
+      void loadSpacePersonalSounds(spaceId);
+    }
     const pack = soundboardStore.getState().defaultPack.status;
     if (pack !== "ready" && pack !== "loading") void loadDefaultPack();
     // The library may have changed on another of the account's devices: read it each time.

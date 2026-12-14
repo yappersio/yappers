@@ -299,6 +299,8 @@ export const voiceMessages = {
     emptyPersonalHint: "Füge einen hinzu und spiele ihn in jedem Space und jedem Anruf.",
     personalUnreachable: "Das Gerät mit diesem Sound war nicht erreichbar",
     personalRemoveDetail: "Er verschwindet auf allen deinen Geräten aus Meine Sounds.",
+    personalSwitch: "Mitglieder können ihre eigenen Sounds abspielen",
+    personalSwitchHint: "Sounds aus „Meine Sounds“ der Mitglieder spielen in den Sprachkanälen dieses Space. Schalte es aus, um nur die Sounds dieses Space und das Standard-Paket zu erlauben.",
     search: "Sounds suchen",
     clearSearch: "Suche leeren",
     noMatches: "Keine Sounds passen.",

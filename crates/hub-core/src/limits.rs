@@ -675,6 +675,14 @@ pub const ROOM_SPACE_SOUND_UPDATED_ACTION_BYTES: usize =
     1 + 32 + (2 + ROOM_SOUND_NAME_BYTES) + (1 + 1 + ROOM_SOUND_EMOJI_BYTES);
 /// Exact canonical `SPACE_SOUND_REMOVED` body: V1 byte + 32-byte sound id.
 pub const ROOM_SPACE_SOUND_REMOVED_ACTION_BYTES: usize = 1 + 32;
+/// Exact canonical `SPACE_PERSONAL_SOUNDS_SET` body: V1 byte + the one-byte
+/// allowed flag.
+pub const SPACE_PERSONAL_SOUNDS_SET_ACTION_BYTES: usize = 1 + 1;
+const _: () = assert!(
+    SPACE_PERSONAL_SOUNDS_SET_ACTION_BYTES + SMALL_EXTENSION_BYTES
+        <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "the personal sounds setting must fit the scoped control body budget"
+);
 const _: () = assert!(
     ROOM_SOUND_NAME_BYTES == 128,
     "a sound name's length prefix must stay two Postcard varint bytes"

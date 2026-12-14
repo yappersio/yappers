@@ -875,6 +875,11 @@ impl Book {
                 state.automod_domain_pages.insert(page, version);
             }
         }
+        state.personal_sounds = current(ctx, space_field(SpaceField::PersonalSounds), |_| true)
+            .and_then(|node| match &graph.nodes[node].action {
+                Action::SpacePersonalSoundsSet(set) => Some(set.allowed),
+                _ => None,
+            });
 
         // Every open, effective acceptance of the heir's logical link is a
         // loss of the old owner's ownership, not only the link's least-id

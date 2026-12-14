@@ -295,6 +295,9 @@ pub struct GovernanceState {
     /// AutoMod's current settings and link-domain pages (2026-11-27).
     automod_settings: Option<GovernanceAutoModVersion>,
     automod_domain_pages: BTreeMap<u8, GovernanceAutoModVersion>,
+    /// "My sounds": what the current `SPACE_PERSONAL_SOUNDS_SET` says, `None`
+    /// while none has effect (members' own sounds are then allowed).
+    personal_sounds: Option<bool>,
     // What each record gives on its own.
     /// Every admitted incarnation-founding record, with effect or without,
     /// to its account.
@@ -459,6 +462,7 @@ impl GovernanceState {
             word_filter_pages: BTreeMap::new(),
             automod_settings: None,
             automod_domain_pages: BTreeMap::new(),
+            personal_sounds: None,
             founders: Sharded::default(),
             founder_accounts: Sharded::default(),
             created: Sharded::default(),
@@ -574,6 +578,7 @@ impl GovernanceState {
             automod_settings,
             automod_domain_pages,
             automod_versions,
+            personal_sounds,
             founders,
             founder_accounts,
             created,
@@ -3505,6 +3510,15 @@ impl GovernanceState {
     /// add stands, however many there are.
     pub fn space_sounds(&self) -> impl Iterator<Item = &ScopedSpaceSound> + '_ {
         self.space_sounds.values()
+    }
+
+    /// Whether members may play their own "My sounds" in the Space's voice
+    /// channels: what the current `SPACE_PERSONAL_SOUNDS_SET` says, and
+    /// allowed in a Space that never set it, so no existing Space needs a
+    /// record.
+    #[must_use]
+    pub fn personal_sounds_allowed(&self) -> bool {
+        self.personal_sounds.unwrap_or(true)
     }
 
     /// The sounds a call plays: the [`SPACE_SOUND_PACK_MAX`] live ones with

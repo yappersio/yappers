@@ -1265,6 +1265,8 @@ pub fn run() {
             soundboard_commands::scoped_update_space_sound,
             soundboard_commands::scoped_remove_space_sound,
             soundboard_commands::scoped_fetch_space_sound,
+            soundboard_commands::scoped_space_personal_sounds,
+            soundboard_commands::scoped_set_space_personal_sounds,
             soundboard_commands::personal_sounds,
             soundboard_commands::add_personal_sound,
             soundboard_commands::update_personal_sound,

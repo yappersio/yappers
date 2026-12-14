@@ -317,6 +317,8 @@ export const voiceMessages = {
     emptyPersonalHint: "Añade uno y reprodúcelo en todos los Spaces y llamadas.",
     personalUnreachable: "No se pudo contactar con el dispositivo que tiene este sonido",
     personalRemoveDetail: "Se quitará de Mis sonidos en todos tus dispositivos.",
+    personalSwitch: "Los miembros pueden reproducir sus propios sonidos",
+    personalSwitchHint: "Los sonidos de Mis sonidos de cada miembro suenan en los canales de voz de este Space. Desactívalo para permitir solo los sonidos de este Space y el pack predeterminado.",
     search: "Buscar sonidos",
     clearSearch: "Limpiar búsqueda",
     noMatches: "Ningún sonido coincide.",

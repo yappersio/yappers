@@ -1870,10 +1870,12 @@ pub(super) fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::SpaceJoinGuardSet(_)
             | DecodedRoomScopedControlAction::JoinLinkCreated(_)
             | DecodedRoomScopedControlAction::JoinLinkRevoked(_)
-            // Soundboard: a Space sound pack record changes no message.
+            // Soundboard: a Space sound pack record, and whether members may
+            // play their own sounds, change no message.
             | DecodedRoomScopedControlAction::SpaceSoundAdded(_)
             | DecodedRoomScopedControlAction::SpaceSoundUpdated(_)
             | DecodedRoomScopedControlAction::SpaceSoundRemoved(_)
+            | DecodedRoomScopedControlAction::SpacePersonalSoundsSet(_)
             // Threads: settings and tags change no message's standing.
             | DecodedRoomScopedControlAction::ThreadCreated(_)
             | DecodedRoomScopedControlAction::ThreadUpdated(_)

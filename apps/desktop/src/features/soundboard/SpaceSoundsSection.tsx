@@ -1,13 +1,20 @@
 // Space settings > Sounds (design 2026-11-18 soundboard.md 6.4), for a `manage_sounds` holder:
 // the pack's sounds (at most 48) with their emoji, name, length, size and who added them, each
 // with Edit and Remove; Add sound opens the upload dialog, and turns off at 48 with the reason.
-// Removing asks first, naming the sound. A group's settings and the call panel's Manage sounds
-// open the same section in a dialog (`SpaceSoundsDialog`).
+// Removing asks first, naming the sound. A switch under the head says whether members may play
+// their own sounds ("My sounds") in the Space's calls; it is on unless the Space turned it off.
+// A group's settings and the call panel's Manage sounds open the same section in a dialog
+// (`SpaceSoundsDialog`).
 
 import { AudioLines, Headphones, Pencil, Plus, Square, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { scopedRemoveSpaceSound, SPACE_SOUND_PACK_MAX, type SpaceSound } from "../../bridge/soundboardBridge";
+import {
+  scopedRemoveSpaceSound,
+  scopedSetSpacePersonalSounds,
+  SPACE_SOUND_PACK_MAX,
+  type SpaceSound,
+} from "../../bridge/soundboardBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast } from "../../shared/ui/overlay/toast";
@@ -15,14 +22,16 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
+import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { scopedAuthor } from "../scopedSpaces/scopedTimelineAdapter";
 import { useLocalAccountId } from "../scopedSpaces/useInviteFlow";
 import { useScopedNaming } from "../scopedSpaces/useScopedNaming";
 import { SoundUploadDialog } from "./SoundUploadDialog";
-import { soundRefKey } from "./soundboardModel";
+import { personalSoundsAllowed, soundRefKey } from "./soundboardModel";
 import {
   fetchSpaceSound,
   loadSpacePack,
+  loadSpacePersonalSounds,
   previewSound,
   soundboardFailure,
   soundboardStore,
@@ -45,8 +54,12 @@ export function SpaceSoundsSection({ spaceId }: { spaceId: string }) {
   const sounds = entry?.sounds ?? NO_SOUNDS;
   const [editing, setEditing] = useState<SpaceSound | "new" | null>(null);
   const previewing = useSoundboardStore((state) => state.previewing);
+  const personalAllowed = useSoundboardStore((state) =>
+    personalSoundsAllowed({ kind: "space", spaceId }, state.personalAllowed));
+  const [savingPersonal, setSavingPersonal] = useState(false);
   useEffect(() => {
     void loadSpacePack(spaceId);
+    void loadSpacePersonalSounds(spaceId);
   }, [spaceId]);
   // A preview from this list stops when the section closes.
   useEffect(() => () => {
@@ -74,6 +87,18 @@ export function SpaceSoundsSection({ spaceId }: { spaceId: string }) {
       }
     }
     failureToast(text, await previewSound({ kind: "space", spaceId, soundId: sound.soundId }));
+  }
+
+  /** Turns members' own sounds on or off here; the switch shows the value read back after. */
+  async function setPersonal(allowed: boolean) {
+    setSavingPersonal(true);
+    try {
+      await scopedSetSpacePersonalSounds(spaceId, allowed);
+    } catch (error) {
+      failureToast(text, soundboardFailure(error));
+    }
+    await loadSpacePersonalSounds(spaceId);
+    setSavingPersonal(false);
   }
 
   const full = sounds.length >= SPACE_SOUND_PACK_MAX;
@@ -159,6 +184,8 @@ export function SpaceSoundsSection({ spaceId }: { spaceId: string }) {
           <Plus size={16} aria-hidden="true" />{text.add}
         </HubButton>
       </div>
+      <HubSwitch label={text.personalSwitch} description={text.personalSwitchHint} checked={personalAllowed}
+        busy={savingPersonal} onCheckedChange={(allowed) => void setPersonal(allowed)} />
       {list}
       {editing !== null && (
         <SoundUploadDialog spaceId={spaceId} sound={editing === "new" ? null : editing}

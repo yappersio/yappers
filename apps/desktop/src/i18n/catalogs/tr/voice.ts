@@ -271,6 +271,8 @@ export const voiceMessages: MessageCatalog["voice"] = {
     emptyPersonalHint: "Bir tane ekle, her Space'te ve aramada çal.",
     personalUnreachable: "Bu sesi tutan cihaza ulaşılamadı",
     personalRemoveDetail: "Tüm cihazlarındaki Seslerim'den kaldırılır.",
+    personalSwitch: "Üyeler kendi seslerini çalabilir",
+    personalSwitchHint: "Üyelerin Seslerim'deki sesleri bu Space'in ses kanallarında çalar. Yalnızca bu Space'in seslerine ve varsayılan pakete izin vermek için kapat.",
     search: "Seslerde ara",
     clearSearch: "Aramayı temizle",
     noMatches: "Eşleşen ses yok.",

@@ -736,6 +736,7 @@ pub(super) fn action_kind(
         Action::SpaceSoundAdded(_) => "SpaceSoundAdded",
         Action::SpaceSoundUpdated(_) => "SpaceSoundUpdated",
         Action::SpaceSoundRemoved(_) => "SpaceSoundRemoved",
+        Action::SpacePersonalSoundsSet(_) => "SpacePersonalSoundsSet",
         Action::ThreadCreated(_) => "ThreadCreated",
         Action::ThreadUpdated(_) => "ThreadUpdated",
         Action::ForumTagsSet(_) => "ForumTagsSet",

@@ -525,6 +525,50 @@ async fn updating_a_sound_renames_it_and_keeps_its_clip() {
     );
 }
 
+/// "My sounds": a Space allows members' own sounds until a sound manager
+/// turns them off, and a member synced with the Space reads the same. A
+/// member without `MANAGE_SOUNDS` cannot change it.
+#[tokio::test]
+async fn a_sound_manager_turns_members_own_sounds_off_and_on() {
+    let owner = TestAccount::create("sound-owner-personal").await;
+    let member = TestAccount::create("sound-member-personal").await;
+    let room_id = setup_space_membership(&owner, &member, 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let member_rooms = member.app.scoped_rooms();
+    assert!(owner_rooms.space_personal_sounds_allowed(room_id));
+    assert!(member_rooms.space_personal_sounds_allowed(room_id));
+
+    let refused =
+        member
+            .app
+            .scoped_rooms()
+            .set_space_personal_sounds(member.device(), room_id, false, 1_100);
+    assert!(
+        matches!(
+            refused,
+            Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::SoundPermissionDenied
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert!(member_rooms.space_personal_sounds_allowed(room_id));
+
+    owner_rooms
+        .set_space_personal_sounds(owner.device(), room_id, false, 1_200)
+        .expect("the owner turns members' own sounds off");
+    assert!(!owner_rooms.space_personal_sounds_allowed(room_id));
+    sync_space_scope(&owner, &member, room_id);
+    assert!(!member_rooms.space_personal_sounds_allowed(room_id));
+
+    owner_rooms
+        .set_space_personal_sounds(owner.device(), room_id, true, 1_300)
+        .expect("the owner turns them back on");
+    sync_space_scope(&owner, &member, room_id);
+    assert!(owner_rooms.space_personal_sounds_allowed(room_id));
+    assert!(member_rooms.space_personal_sounds_allowed(room_id));
+}
+
 /// Removing a sound drops it from the pack; its clip stays held while
 /// another live sound names the same blob and is released with the last.
 #[tokio::test]
@@ -697,34 +741,34 @@ async fn space_sound_permits_go_to_members_for_live_custodied_sounds() {
     );
 }
 
-/// A full five-second source makes a five-second sound; a source longer
+/// A full eight-second source makes an eight-second sound; a source longer
 /// than a clip is refused before a full decode (the webview trims first, the
 /// host enforces the same bound, design 4.2), and a source over the 32 MiB
 /// cap is refused before it is decoded.
 #[tokio::test]
-async fn a_five_second_source_makes_a_sound_and_longer_or_oversized_ones_are_refused() {
+async fn an_eight_second_source_makes_a_sound_and_longer_or_oversized_ones_are_refused() {
     let owner = TestAccount::create("sound-owner-8").await;
     let room_id = setup_space(&owner, 1_000);
     let added = owner
         .add_sound(
             room_id,
             "Long",
-            tone_wav(5_000),
-            SoundClipTrim::new(0, 5_000),
+            tone_wav(8_000),
+            SoundClipTrim::new(0, 8_000),
             1_100,
         )
         .await
-        .expect("a five-second source makes a sound");
+        .expect("an eight-second source makes a sound");
     let pack = owner.app.scoped_rooms().space_sounds(room_id).unwrap();
     assert_eq!(pack[0].sound_id, added.sound_id);
-    assert_eq!(pack[0].duration_ms, 5_000);
+    assert_eq!(pack[0].duration_ms, 8_000);
 
     let longer = owner
         .add_sound(
             room_id,
             "Longer",
-            tone_wav(6_000),
-            SoundClipTrim::new(0, 5_000),
+            tone_wav(9_000),
+            SoundClipTrim::new(0, 8_000),
             1_150,
         )
         .await;
