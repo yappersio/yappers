@@ -389,16 +389,31 @@ impl ScopedSessionError {
 /// account, so the deadlines a caller nests around one handshake all
 /// stretch by the same grants.
 #[derive(Clone, Debug, Default)]
-pub(super) struct AuthorityAllowance(Arc<AtomicU64>);
+pub(super) struct AuthorityAllowance {
+    millis: Arc<AtomicU64>,
+    // A redemption may redial. Its outer clock earns at most one
+    // handshake's transfer allowance, even across work challenges.
+    redemption: Option<Arc<AtomicU64>>,
+}
 
 impl AuthorityAllowance {
+    pub(super) fn join_attempt(&self) -> Self {
+        Self {
+            redemption: Some(Arc::clone(&self.millis)),
+            ..Self::default()
+        }
+    }
+
     /// Adds the transfer allowance of one closure of `closure_bytes`
     /// declared canonical bytes; the contract bounds both how much one
     /// closure earns and how many one handshake moves (two).
     pub(super) fn grant(&self, closure_bytes: u32) {
         let allowance = room_scoped_authority_transfer_allowance(closure_bytes);
         let millis = u64::try_from(allowance.as_millis()).unwrap_or(u64::MAX);
-        self.0.fetch_add(millis, Ordering::Relaxed);
+        let before = self.millis.fetch_add(millis, Ordering::Relaxed);
+        if let Some(total) = &self.redemption {
+            total.fetch_max(before.saturating_add(millis), Ordering::Relaxed);
+        }
     }
 
     /// Called once after authentication, only on a join. Sealing and
@@ -406,7 +421,7 @@ impl AuthorityAllowance {
     /// used nearly the whole base deadline. This never extends a Hello.
     pub(super) fn grant_join_exchange(&self) {
         let extra = super::join::SCOPED_JOIN_FRAME_READ_TIMEOUT;
-        self.0.fetch_add(
+        self.millis.fetch_add(
             u64::try_from(extra.as_millis()).unwrap_or(u64::MAX),
             Ordering::Relaxed,
         );
@@ -414,7 +429,7 @@ impl AuthorityAllowance {
 
     /// Everything granted so far.
     pub(super) fn granted(&self) -> Duration {
-        Duration::from_millis(self.0.load(Ordering::Relaxed))
+        Duration::from_millis(self.millis.load(Ordering::Relaxed))
     }
 
     /// Runs `future` until `base` from now plus whatever this allowance is

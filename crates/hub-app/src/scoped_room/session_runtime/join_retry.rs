@@ -6,6 +6,22 @@ use hub_core::room_scoped_session::RoomScopedCloseCode;
 use hub_net::ScopedLinkError;
 use std::{future::Future, time::Duration};
 
+// One foreground command, including queue admission, all redials, work
+// challenges and reply delivery. The transfer contract adds only the
+// largest single handshake's declared authority exchange.
+const REDEMPTION_BUDGET: Duration = Duration::from_secs(60);
+
+pub(super) async fn bounded<T, E>(
+    transfer: &super::AuthorityAllowance,
+    command: impl Future<Output = Result<T, E>>,
+    timed_out: E,
+) -> Result<T, E> {
+    transfer
+        .bound(REDEMPTION_BUDGET, command)
+        .await
+        .unwrap_or(Err(timed_out))
+}
+
 // Both invitation types cross the same dial, handshake and join boundaries.
 enum Phase<'a> {
     DialFailed(&'a ScopedLinkError),
@@ -208,6 +224,61 @@ mod tests {
     use crate::scoped_room::join::ScopedJoinError;
     use hub_net::GenericFrameIoError;
     use iroh::endpoint::{ApplicationClose, ConnectionError, ReadError};
+
+    #[tokio::test(start_paused = true)]
+    async fn busy_redials_and_a_stalled_attempt_share_the_callers_deadline() {
+        let total = super::super::AuthorityAllowance::default();
+        let start = tokio::time::Instant::now();
+        let mut calls = 0;
+        let result: Result<(), _> = bounded(
+            &total,
+            retry_invite(|| {
+                calls += 1;
+                let stalled = calls == 2;
+                async move {
+                    if stalled {
+                        tokio::time::sleep(Duration::from_secs(90)).await;
+                    }
+                    Err(ScopedInviteRedemptionError::JoinRefused(
+                        ScopedJoinError::ClosedByPeer {
+                            code: RoomScopedCloseCode::BUSY.code(),
+                            retry_after_ms: Some(1_000),
+                        },
+                    ))
+                }
+            }),
+            ScopedInviteRedemptionError::TimedOut,
+        )
+        .await;
+        assert!(matches!(result, Err(ScopedInviteRedemptionError::TimedOut)));
+        assert_eq!(calls, 2);
+        assert_eq!(start.elapsed(), REDEMPTION_BUDGET);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repeating_the_same_authority_does_not_extend_the_total_each_time() {
+        let total = super::super::AuthorityAllowance::default();
+        let start = tokio::time::Instant::now();
+        let result: Result<(), _> = bounded(
+            &total,
+            async {
+                for _ in 0..4 {
+                    let attempt = total.join_attempt();
+                    attempt.grant(128 * 1024);
+                    attempt.grant(128 * 1024);
+                    attempt.grant_join_exchange();
+                }
+                std::future::pending().await
+            },
+            ScopedJoinLinkRedemptionError::TimedOut,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(ScopedJoinLinkRedemptionError::TimedOut)
+        ));
+        assert_eq!(start.elapsed(), REDEMPTION_BUDGET + Duration::from_secs(2));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn authenticated_join_can_finish_after_a_slow_dial() {

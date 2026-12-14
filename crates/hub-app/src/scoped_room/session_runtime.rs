@@ -1214,6 +1214,15 @@ struct OutboundInstallPause {
     release: Arc<Notify>,
 }
 
+struct LinkRedemption {
+    join_link: ScopedJoinLink,
+    display_name: Option<RoomScopedJoinLinkDisplayName>,
+    note: Option<RoomScopedJoinLinkNote>,
+    /// #35: when this device first asked, when it asks again.
+    pending_since_ms: Option<u64>,
+    transfer: AuthorityAllowance,
+}
+
 #[allow(clippy::large_enum_variant)]
 enum RuntimeCommand {
     AcquireServiceDemand {
@@ -1250,6 +1259,7 @@ enum RuntimeCommand {
     },
     RedeemInvite {
         ticket: ScopedInviteTicket,
+        transfer: AuthorityAllowance,
         reservation: crate::action_limits::ActionReservation,
         cancel: CancellationToken,
         reply: oneshot::Sender<Result<RoomId, ScopedInviteRedemptionError>>,
@@ -1260,13 +1270,9 @@ enum RuntimeCommand {
     /// only a room and an endpoint, so there is nothing to key an in-flight
     /// attempt by until the dial's own handshake authenticates a peer.
     RedeemJoinLink {
-        join_link: ScopedJoinLink,
+        request: LinkRedemption,
         reservation: crate::action_limits::ActionReservation,
         cancel: CancellationToken,
-        display_name: Option<RoomScopedJoinLinkDisplayName>,
-        note: Option<RoomScopedJoinLinkNote>,
-        /// #35: when this device first asked, when it asks again.
-        pending_since_ms: Option<u64>,
         reply: oneshot::Sender<Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError>>,
     },
     /// ADR 0055 plan slice S23c2a, owner decision 21: forward a requester's
@@ -1596,18 +1602,27 @@ impl ScopedRoomSessionClient {
         let cancel = CancellationToken::new();
         let _caller = crate::action_limits::ActionCancellation(cancel.clone());
         let (reply, reply_rx) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::RedeemInvite {
-                ticket,
-                reply,
-                reservation,
-                cancel,
-            })
-            .await
-            .map_err(|_send_error| ScopedInviteRedemptionError::RuntimeShuttingDown)?;
-        reply_rx
-            .await
-            .map_err(|_recv_error| ScopedInviteRedemptionError::RuntimeShuttingDown)?
+        let transfer = AuthorityAllowance::default();
+        join_retry::bounded(
+            &transfer,
+            async {
+                self.commands
+                    .send(RuntimeCommand::RedeemInvite {
+                        ticket,
+                        transfer: transfer.clone(),
+                        reply,
+                        reservation,
+                        cancel,
+                    })
+                    .await
+                    .map_err(|_| ScopedInviteRedemptionError::RuntimeShuttingDown)?;
+                reply_rx
+                    .await
+                    .map_err(|_| ScopedInviteRedemptionError::RuntimeShuttingDown)?
+            },
+            ScopedInviteRedemptionError::TimedOut,
+        )
+        .await
     }
 
     /// Redeems a [`ScopedJoinLink`] (ADR 0055 plan slice S25b2, owner
@@ -1716,21 +1731,32 @@ impl ScopedRoomSessionClient {
         let cancel = CancellationToken::new();
         let _caller = crate::action_limits::ActionCancellation(cancel.clone());
         let (reply, reply_rx) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::RedeemJoinLink {
-                join_link,
-                display_name,
-                note,
-                pending_since_ms,
-                reply,
-                reservation,
-                cancel,
-            })
-            .await
-            .map_err(|_send_error| ScopedJoinLinkRedemptionError::RuntimeShuttingDown)?;
-        reply_rx
-            .await
-            .map_err(|_recv_error| ScopedJoinLinkRedemptionError::RuntimeShuttingDown)?
+        let transfer = AuthorityAllowance::default();
+        join_retry::bounded(
+            &transfer,
+            async {
+                self.commands
+                    .send(RuntimeCommand::RedeemJoinLink {
+                        request: LinkRedemption {
+                            join_link,
+                            display_name,
+                            note,
+                            pending_since_ms,
+                            transfer: transfer.clone(),
+                        },
+                        reply,
+                        reservation,
+                        cancel,
+                    })
+                    .await
+                    .map_err(|_| ScopedJoinLinkRedemptionError::RuntimeShuttingDown)?;
+                reply_rx
+                    .await
+                    .map_err(|_| ScopedJoinLinkRedemptionError::RuntimeShuttingDown)?
+            },
+            ScopedJoinLinkRedemptionError::TimedOut,
+        )
+        .await
     }
 
     /// ADR 0055 plan slice S23c2a, owner decision 21: requests a one-use
@@ -3939,15 +3965,8 @@ async fn run(
                                 );
                                 let _ = reply.send(Err(error));
                             }
-                            // A task whose id was registered in
-                            // `join_link_replies` is always spawned by
-                            // `join_link_redemption_attempt_outcome`, which
-                            // only ever produces `JoinLinkRedemption` --
-                            // unreachable other than a panic (`attempt:
-                            // None`), which simply drops `reply` unanswered,
-                            // surfacing `RuntimeShuttingDown` to the waiting
-                            // caller exactly like every other never-answered
-                            // reply in this file.
+                            // A RedeemJoinLink task always produces JoinLinkRedemption.
+                            // A panic drops the reply, so the caller sees RuntimeShuttingDown.
                             Some(_) | None => {}
                         }
                     } else if let Some(key) = in_flight.remove(&task_id) {
@@ -4219,7 +4238,7 @@ async fn run(
                     Some(RuntimeCommand::ReconcileWork {reset,reply}) => {
                         let _=reply.send(reconcile_work);if reset {reconcile_work=(0,0);}
                     }
-                    Some(RuntimeCommand::RedeemInvite { ticket, reply, reservation, cancel }) => {
+                    Some(RuntimeCommand::RedeemInvite { ticket, transfer, reply, reservation, cancel }) => {
                         let issuer = invite_issuer_account_id(&ticket);
                         // Plan slice S40: a blocked issuer is never dialed.
                         if blocks::is_blocked(&app, issuer) {
@@ -4234,7 +4253,7 @@ async fn run(
                             let _slot = reservation;
                             tokio::select! { biased;
                                 _ = cancel.cancelled() => OutboundAttemptOutcome::Redemption(Err(ScopedInviteRedemptionError::RuntimeShuttingDown)),
-                                result = redemption_attempt_outcome(redeem_app, redeem_dialer, redeem_device, ticket) => result,
+                                result = redemption_attempt_outcome(redeem_app, redeem_dialer, redeem_device, ticket, transfer) => result,
                             }
                         });
                         in_flight.insert(abort_handle.id(), key);
@@ -4247,10 +4266,7 @@ async fn run(
                         );
                     }
                     Some(RuntimeCommand::RedeemJoinLink {
-                        join_link,
-                        display_name,
-                        note,
-                        pending_since_ms,
+                        request,
                         reply,
                         reservation,
                         cancel,
@@ -4262,7 +4278,7 @@ async fn run(
                             let _slot = reservation;
                             tokio::select! { biased;
                                 _ = cancel.cancelled() => OutboundAttemptOutcome::JoinLinkRedemption(Err(ScopedJoinLinkRedemptionError::RuntimeShuttingDown)),
-                                result = join_link_redemption_attempt_outcome(redeem_app, redeem_dialer, redeem_device, join_link, display_name, note, pending_since_ms) => result,
+                                result = run_join_link_redemption_attempt(redeem_app, redeem_dialer, redeem_device, request) => OutboundAttemptOutcome::JoinLinkRedemption(result),
                             }
                         });
                         join_link_replies.insert(abort_handle.id(), reply);
@@ -7424,6 +7440,7 @@ async fn redemption_attempt_outcome(
     dialer: Arc<dyn ScopedDialer>,
     device: Arc<DeviceKeyBundle>,
     ticket: ScopedInviteTicket,
+    transfer: AuthorityAllowance,
 ) -> OutboundAttemptOutcome {
     OutboundAttemptOutcome::Redemption(
         join_retry::retry_invite(|| {
@@ -7432,6 +7449,7 @@ async fn redemption_attempt_outcome(
                 Arc::clone(&dialer),
                 Arc::clone(&device),
                 ticket.clone(),
+                transfer.join_attempt(),
             )
         })
         .await,
@@ -7479,6 +7497,7 @@ async fn run_redemption_attempt(
     dialer: Arc<dyn ScopedDialer>,
     device: Arc<DeviceKeyBundle>,
     ticket: ScopedInviteTicket,
+    allowance: AuthorityAllowance,
 ) -> Result<ScopedSyncHandle, ScopedInviteRedemptionError> {
     let issuer_account_id = invite_issuer_account_id(&ticket);
     let remote = ticket
@@ -7494,7 +7513,6 @@ async fn run_redemption_attempt(
         "invite redemption: dialing the issuer's hint"
     );
     // Audit NET-02: the handshake's authority exchange stretches the deadline.
-    let allowance = AuthorityAllowance::default();
     allowance
         .bound(
             SCOPED_SESSION_ESTABLISH_DEADLINE,
@@ -7574,33 +7592,6 @@ async fn redeem_over_dial(
     .map_err(ScopedInviteRedemptionError::from)
 }
 
-/// Runs [`run_join_link_redemption_attempt`] and folds its result into the
-/// same [`OutboundAttemptOutcome`] [`ordinary_attempt_outcome`]/
-/// [`redemption_attempt_outcome`] produce -- see the latter's own doc for why
-/// this wrapping is what lets every attempt kind share one `JoinSet`.
-async fn join_link_redemption_attempt_outcome(
-    app: Arc<HubApp>,
-    dialer: Arc<dyn ScopedDialer>,
-    device: Arc<DeviceKeyBundle>,
-    join_link: ScopedJoinLink,
-    display_name: Option<RoomScopedJoinLinkDisplayName>,
-    note: Option<RoomScopedJoinLinkNote>,
-    pending_since_ms: Option<u64>,
-) -> OutboundAttemptOutcome {
-    OutboundAttemptOutcome::JoinLinkRedemption(
-        run_join_link_redemption_attempt(
-            app,
-            dialer,
-            device,
-            join_link,
-            display_name,
-            note,
-            pending_since_ms,
-        )
-        .await,
-    )
-}
-
 /// One caller-driven [`ScopedRoomSessionRuntime::redeem_join_link`] attempt
 /// (ADR 0055 plan slice S25b2, owner decision 23) -- mirrors
 /// [`run_redemption_attempt`] closely (dial the full address the link's own
@@ -7617,17 +7608,21 @@ async fn join_link_redemption_attempt_outcome(
 /// asks to join.
 ///
 /// 6e E2: a link device that answers `WorkRequired` is asked again, in a
-/// new session, with the work solved -- outside the deadline, which bounds
-/// each session alone -- at most [`JOIN_LINK_WORK_TRIES`] times in all.
+/// new session. Solving counts against the caller's overall deadline.
+/// At most [`JOIN_LINK_WORK_TRIES`] challenges are handled in all.
 async fn run_join_link_redemption_attempt(
     app: Arc<HubApp>,
     dialer: Arc<dyn ScopedDialer>,
     device: Arc<DeviceKeyBundle>,
-    join_link: ScopedJoinLink,
-    display_name: Option<RoomScopedJoinLinkDisplayName>,
-    note: Option<RoomScopedJoinLinkNote>,
-    pending_since_ms: Option<u64>,
+    request: LinkRedemption,
 ) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
+    let LinkRedemption {
+        join_link,
+        display_name,
+        note,
+        pending_since_ms,
+        transfer,
+    } = request;
     let remote = join_link.issuer_endpoint_hint().endpoint_addr()?;
     let mut work = None;
     for _ in 0..JOIN_LINK_WORK_TRIES {
@@ -7642,7 +7637,7 @@ async fn run_join_link_redemption_attempt(
             };
             // Audit NET-02: the handshake's authority exchange stretches the
             // deadline of the session it runs in.
-            let allowance = AuthorityAllowance::default();
+            let allowance = transfer.join_attempt();
             allowance
                 .bound(
                     SCOPED_SESSION_ESTABLISH_DEADLINE,
