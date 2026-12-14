@@ -10,5 +10,24 @@
 .workspace-voice { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 8px; gap: 8px; overflow: auto; }
 .workspace-recipient-button { width: 24px; height: 24px; padding: 3px; border: 0; border-radius: var(--hub-radius-control); color: var(--hub-text-secondary); background: transparent; cursor: pointer; }
 .workspace-recipient-button:hover { color: var(--hub-text-primary); background: var(--hub-surface-hover); }
+/* A whole Space in one window: its room tree, as the Space's sidebar draws it, beside the room.
+   The window is the container, so a narrow window folds the tree behind its Rooms button
+   whatever the canvas around it is. */
+.workspace-space { container-type: inline-size; height: 100%; min-height: 0; }
+.workspace-space-layout { position: relative; display: grid; grid-template-columns: minmax(176px, 232px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100%; min-height: 0; }
+.workspace-space-bar { display: none; }
+.workspace-space-tree { min-height: 0; overflow: auto; padding-block: var(--hub-space-2); border-inline-end: var(--hub-line-width) solid var(--hub-line-subtle); }
+.workspace-space-tree .hub-scope-channel-list.hub-part-root { padding-inline: var(--hub-space-2); }
+.workspace-space-room { min-width: 0; min-height: 0; height: 100%; }
+@container (max-width: 520px) {
+  .workspace-space-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .workspace-space-bar { display: flex; min-width: 0; padding: var(--hub-space-1) var(--hub-space-2); border-block-end: var(--hub-line-width) solid var(--hub-line-subtle); }
+  .workspace-space-bar > * { min-width: 0; max-width: 100%; }
+  .workspace-space-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .workspace-space-tree { display: none; }
+  /* Open, the tree lies over the room in the same cell, under the bar that names the room. */
+  .workspace-space[data-tree-open] .workspace-space-tree { display: block; grid-row: 2; grid-column: 1; z-index: var(--hub-layer-local-overlay); border-inline-end: 0; background: var(--hub-surface-overlay-solid); }
+  .workspace-space-room { grid-row: 2; grid-column: 1; }
+}
 
 }

@@ -7,11 +7,11 @@ import { scopedChannelCapabilities } from "../../scopedSpaces/scopedChannelPermi
 import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "../../scopedSpaces/scopedSpaceQueries";
 import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey, scopedMembersKey, scopedRolesKey, scopedChannelPermissionsKey } from "../../scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "../../scopedSpaces/scopedSpaceQueryStore";
-import type { WorkspaceSource } from "../model/types";
+import type { RoomSource } from "../model/types";
 import { scopedSourceIds, underlyingSource } from "./sourceModel";
 
 /** Metadata only: no full page shell, roster fetch or on-screen singleton ownership. */
-export function useWorkspaceScopedData(accountId: string, source: WorkspaceSource) {
+export function useWorkspaceScopedData(accountId: string, source: RoomSource) {
   const target = underlyingSource(source);
   const ids = scopedSourceIds(source) ?? { spaceId: "", channelId: "" };
   const { spaceId, channelId } = ids;

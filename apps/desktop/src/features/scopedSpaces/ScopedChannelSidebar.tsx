@@ -1,16 +1,21 @@
 import { Blocks, FolderPlus, Hash, LayoutGrid, Lock, Megaphone, MessagesSquare, Plus, RotateCcw, Settings } from "lucide-react";
 import {
+  createContext,
   Fragment,
   memo,
+  useContext,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type AnchorHTMLAttributes,
+  type ComponentProps,
   type DragEvent,
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
+  type ReactNode,
 } from "react";
 import { NavLink, useNavigate } from "react-router";
 
@@ -95,6 +100,17 @@ export interface ScopedSidebarVoice {
   live: Readonly<Record<string, ReadonlySet<string>>>;
   /** Watches `participant`'s stream in `channelId`, joining first; `openStage` shows the stage. */
   onWatch(channelId: string, participant: ScopedVoiceParticipant, openStage: () => void): void;
+}
+
+/**
+ * Where the list is a window's own room tree (a Space window on the Canvas), a text row picks
+ * its room there instead of opening the Space's channel route; without a provider rows navigate.
+ */
+export const ScopedChannelSelectContext = createContext<((channel: ScopedChannelSummary) => void) | null>(null);
+
+/** A text row's link where the row picks a room (`ScopedChannelSelectContext`): its own `aria-current`. */
+function SelectLink({ to, state: _state, children, ...rest }: ComponentProps<typeof NavLink>) {
+  return <a href={typeof to === "string" ? to : undefined} {...(rest as AnchorHTMLAttributes<HTMLAnchorElement>)}>{children as ReactNode}</a>;
 }
 
 const NOBODY: readonly ScopedVoiceParticipant[] = [];
@@ -844,6 +860,9 @@ const TextRow = memo(function TextRow({
     { ownIcon: custom, lockAtEnd: getThemePack(effective.experience).lockAtEnd === true },
   );
   const TypeIcon = useDecor("ChannelTypeIcon");
+  const select = useContext(ScopedChannelSelectContext);
+  // A row that picks its room marks the room shown, not the route (a NavLink would follow the route).
+  const RowLink = select === null ? NavLink : SelectLink;
   const Icon = glyph === "app" ? Blocks : glyph === "lock" ? Lock : glyph === "megaphone" ? Megaphone : channel.channelType === "forum" ? MessagesSquare : Hash;
   // The open channel is being read: its count is not shown, and the view marks it read.
   const unread = !active && channel.unreadCount > 0;
@@ -855,13 +874,17 @@ const TextRow = memo(function TextRow({
 
   const content = (
     <>
-      <NavLink
+      <RowLink
         to={buildSpaceChannelRoute(spaceId, channel.channelId)}
         state={productLocationState(accountId)}
         aria-current={active ? "page" : undefined}
         aria-haspopup={entries.length > 0 ? "menu" : undefined}
         data-scope="channel-row"
         data-part="link"
+        onClick={select === null ? undefined : (event: MouseEvent<HTMLAnchorElement>) => {
+          event.preventDefault();
+          select(channel);
+        }}
         onContextMenu={(event: MouseEvent<HTMLAnchorElement>) => {
           if (entries.length === 0) return;
           event.preventDefault();
@@ -906,7 +929,7 @@ const TextRow = memo(function TextRow({
           )}
           {unread && <ScopedUnreadCount count={channel.unreadCount} describe={text.unreadCount} />}
         </span>
-      </NavLink>
+      </RowLink>
       {/* Pixel's concept puts the channel's gear on the open row; the other skins leave it out. */}
       {!isMobileRuntime() && active && manage !== null && (
         <span data-scope="channel-row" data-part="tool" className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-tool">

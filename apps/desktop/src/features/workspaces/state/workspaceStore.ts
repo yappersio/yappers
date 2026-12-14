@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { dockWindow, insertWindow, removeWindow } from "../model/tree";
-import { MAX_WORKSPACES, MAX_WORKSPACE_TEMPLATES, sourceKey, type AddWindowOptions, type Workspace, type WorkspaceDocument, type WorkspaceSource } from "../model/types";
+import { gatherSpaceRooms, showSpaceRoom, spaceRoomOf, spaceWindowId } from "../model/spaceWindows";
+import { MAX_WORKSPACES, MAX_WORKSPACE_TEMPLATES, sourceKey, type AddWindowOptions, type SpaceRoom, type Workspace, type WorkspaceDocument, type WorkspaceSource } from "../model/types";
 import { createWorkspace, createWorkspaceDocument, parseWorkspace, parseWorkspaceDocument, validWorkspaceName, WORKSPACE_MAX_BYTES, workspaceStorageKey } from "./persistence";
 import { accountStorage } from "../../../shared/storage/scopedStorage";
 import type { Locale } from "../../../i18n/locale";
@@ -44,6 +45,13 @@ export function createWorkspaceStore(getStorage: () => WorkspaceStorage = () => 
       if (!workspace || !state.hydrated) return null;
       const existing = Object.values(workspace.windows).find(window => sourceKey(window.source) === sourceKey(source));
       if (existing) { store.updateWorkspace(id, current => ({ ...current, focusedId: existing.id })); return existing.id; }
+      // A room of a Space this canvas holds whole shows in that Space's window (`spaceWindows.ts`).
+      const room = spaceRoomOf(source), host = room === null ? null : spaceWindowId(workspace, room.spaceId);
+      if (room !== null && host !== null) { store.updateWorkspace(id, current => ({ ...showSpaceRoom(current, host, room.room), focusedId: host })); return host; }
+      if (source.kind === "space") {
+        const gathered = gatherSpaceRooms(workspace, source, options.title);
+        if (gathered !== null) return store.updateWorkspace(id, () => gathered.workspace) ? gathered.windowId : null;
+      }
       const windowId = uniqueId("window"), window = { id: windowId, source, ...(options.title === undefined ? {} : { title: options.title }) };
       const inserted = insertWindow(workspace, window, options);
       if (inserted === workspace) return null;
@@ -53,6 +61,8 @@ export function createWorkspaceStore(getStorage: () => WorkspaceStorage = () => 
         : dockWindow({ ...workspace, windows: inserted.windows }, windowId, options.dockEdge, options.bounds, options.gap);
       return !store.updateWorkspace(id, () => next) ? null : windowId;
     },
+    /** Space window `windowId` shows `room` (its tree's choice). */
+    showSpaceRoom(windowId: string, room: SpaceRoom, workspaceId = state.document.activeWorkspaceId) { return store.updateWorkspace(workspaceId, current => showSpaceRoom(current, windowId, room)); },
     closeWindow(windowId: string, workspaceId = state.document.activeWorkspaceId) { return store.updateWorkspace(workspaceId, current => removeWindow(current, windowId)); },
     renameWorkspace(id: string, name: string) { return validWorkspaceName(name) && store.updateWorkspace(id, current => current.name === name ? current : { ...current, name }); },
     /** Folds or unfolds the Canvas page's left column on this account's layout (#206). */

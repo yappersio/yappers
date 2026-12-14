@@ -10,7 +10,7 @@ import { scopedChannelMessagesKey, scopedModerationKey, scopedMembersKey, scoped
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "../../scopedSpaces/scopedSpaceQueryStore";
 import { jumpToScopedMessage, type ScopedJumpTarget } from "../../scopedSpaces/scopedSearchJump";
 import { scopedMemberNames } from "../../scopedSpaces/scopedTimelineAdapter";
-import type { ConversationSource, WorkspaceSource } from "../model/types";
+import type { ConversationSource, RoomSource } from "../model/types";
 import { sourceAvailability, underlyingSource, conversationSource } from "./sourceModel";
 import { useWorkspaceScopedData } from "./useWorkspaceScopedData";
 import { SourceUnavailable } from "./WorkspaceSourceContent";
@@ -21,7 +21,7 @@ import { showToolSource } from "./showToolSource";
 import { workspaceSourceCurrent } from "./sourceGuard";
 
 export interface WorkspaceSourceInspectorProps {
-  source: WorkspaceSource;
+  source: RoomSource;
   accountId: string;
   contacts: readonly ContactSnapshot[];
   onSnapshot(snapshot: AppSnapshot): void;

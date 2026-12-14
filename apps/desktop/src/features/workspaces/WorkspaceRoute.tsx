@@ -23,7 +23,7 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { MessagesAppearanceInspector, allocateAppearanceSessionId } from "../messages/appearance/MessagesAppearanceInspector";
 import { alignedWidthBoundary, applyPreset, cornerBoundaries, dockWindow, insertWindow, layoutGap, promoteWindow, resizeCorner, resizeSplit, restorePromotion, swapWindows, toggleFloating } from "./model/tree";
-import { MAX_WORKSPACES, MAX_WORKSPACE_WINDOWS, WORKSPACE_MIN_HEIGHT, WORKSPACE_MIN_WIDTH, sourceKey, type SplitGeometry, type Workspace, type WorkspaceCorner, type WorkspaceDirection, type WorkspaceDockEdge, type WorkspaceRect, type WorkspaceSource, type ConversationSource } from "./model/types";
+import { MAX_WORKSPACES, MAX_WORKSPACE_WINDOWS, WORKSPACE_MIN_HEIGHT, WORKSPACE_MIN_WIDTH, shownSource, sourceKey, type SpaceRoom, type SplitGeometry, type Workspace, type WorkspaceCorner, type WorkspaceDirection, type WorkspaceDockEdge, type WorkspaceRect, type WorkspaceSource, type ConversationSource } from "./model/types";
 import type { MessagesAppearanceTarget } from "../../state/layout/appearanceSchema";
 import { workspaceStore, useWorkspaceState } from "./state/workspaceStore";
 import { useWorkspaceShortcuts } from "./shortcuts/useWorkspaceShortcuts";
@@ -131,8 +131,10 @@ export function WorkspaceRoute(props: Props) {
   const [appearance, setAppearance] = useState<{ windowId: string; sessionId: number; trigger: HTMLElement | null } | null>(null);
   const layoutDocument = useUiLayoutStore(layout => layout.document);
   const appearanceTarget = useMemo<MessagesAppearanceTarget | null>(() => {
-    const source = appearance === null ? undefined : workspace.windows[appearance.windowId]?.source;
-    if (source === undefined) return null;
+    const windowSource = appearance === null ? undefined : workspace.windows[appearance.windowId]?.source;
+    // A Space window's chat appearance is its shown room's, as its own window would have it.
+    const source = windowSource === undefined ? null : shownSource(windowSource);
+    if (source === null) return null;
     if (source.kind !== "dm" && source.kind !== "group" && source.kind !== "channel") return null;
     return { scope: "chat", accountId: props.accountId, chatId: sourceKey(source) };
   }, [appearance, props.accountId, workspace.windows]);
@@ -218,10 +220,12 @@ export function WorkspaceRoute(props: Props) {
   }, [floatingLayers]);
   useWorkspaceRectMotion({ stage, workspaceId: `${props.accountId}:${workspace.id}`, projection: gestures.projection, movingId: gestures.movingId,
     resizing: gestures.resizing, active: gestures.active, origins: origins.current.rects, pendingOrigin: pendingOrigin.current, stageKey: `${bounds.width}x${bounds.height}:${gap}` });
-  const focusedSource = ready && workspace.focusedId && gestures.projection.visible.includes(workspace.focusedId) ? workspace.windows[workspace.focusedId]?.source ?? null : null;
+  const focusedWindowSource = ready && workspace.focusedId && gestures.projection.visible.includes(workspace.focusedId) ? workspace.windows[workspace.focusedId]?.source ?? null : null;
+  // A Space window stands for the room it shows: on screen, in notifications, as a voice window.
+  const focusedSource = focusedWindowSource === null ? null : shownSource(focusedWindowSource);
   useWorkspaceOnScreen(focusedSource);
   usePublishWorkspaceConversation(focusedSource);
-  usePublishVisibleVoiceWindows(ready ? gestures.projection.visible.flatMap(id => workspace.windows[id]?.source ?? []) : []);
+  usePublishVisibleVoiceWindows(ready ? gestures.projection.visible.flatMap(id => { const source = workspace.windows[id]?.source; const shown = source === undefined ? null : shownSource(source); return shown === null ? [] : [shown]; }) : []);
   const metadata = useMemo(() => new Map(catalogue.items.map(item => [sourceKey(item.source), item])), [catalogue.items]);
   const title = (id: string) => { const item = workspace.windows[id]; return item ? metadata.get(sourceKey(item.source))?.title ?? item.title ?? text.unavailable : text.unavailable; };
   const openPicker = useCallback((anchor: HTMLElement | null, direction: WorkspaceDirection = "auto", anchorId?: string, dockEdge?: WorkspaceDockEdge) => { if (!isCurrentOwner(owner)) return; setMenu(null); setPickerQuery(""); setPicker({ anchor, direction, anchorId, dockEdge }); }, [isCurrentOwner, owner]);
@@ -237,6 +241,9 @@ export function WorkspaceRoute(props: Props) {
     nextDirection.current = "auto"; setPicker(null); setMenu(null); focusWindow(id, true); return true;
   }, [focusWindow, text.limit, isCurrentOwner, owner]);
   const openConversationSource = useCallback((source: ConversationSource) => openSource(source), [openSource]);
+  const selectSpaceRoom = useCallback((id: string, room: SpaceRoom) => { if (isCurrentOwner(owner)) workspaceStore.showSpaceRoom(id, room, owner.workspaceId); }, [isCurrentOwner, owner]);
+  /** A window's subtitle: a Space window names the room it shows, any other its catalogue subtitle. */
+  const subtitle = (source: WorkspaceSource) => { const shown = source.kind === "space" ? shownSource(source) : null; return shown === null ? metadata.get(sourceKey(source))?.subtitle : metadata.get(sourceKey(shown))?.title; };
   const selectWorkspace = useCallback((id: string) => {
     if (!isCurrentOwner(owner)) return;
     gestures.cancel(); workspaceStore.selectWorkspace(id);
@@ -384,7 +391,7 @@ export function WorkspaceRoute(props: Props) {
     ...(state.document.order.length > 1 ? [{ id: "delete", label: text.deleteWorkspace, tone: "danger" as const, icon: <Trash2 size={16} />, onSelect: deleteWorkspace }] : []),
   ];
   function windowItems(id: string): HubMenuEntry[] {
-    const item = workspace.windows[id]; if (!item) return workspaceItems;
+    const item = workspace.windows[id]; if (!item) return workspaceItems; const view = shownSource(item.source);
     return [
       { id: "float", label: workspace.floating[id] ? text.tile : text.float, icon: <PanelTop size={16} />, onSelect: () => toggleWindowFloating(id) },
       { id: "promote", label: workspace.promoted?.id === id ? text.restore : text.promote, icon: <Columns3 size={16} />, onSelect: () => promote(id) },
@@ -400,9 +407,9 @@ export function WorkspaceRoute(props: Props) {
       { kind: "separator", id: "open-direction" },
       { id: "beside", label: text.openBeside, onSelect: () => openPicker(stage.current, "horizontal", id) },
       { id: "below", label: text.openBelow, onSelect: () => openPicker(stage.current, "vertical", id) },
-      ...(item.source.kind !== "dm" && item.source.kind !== "pins" && item.source.kind !== "files" ? [{ id: "members", label: text.members, onSelect: () => showInspector(id, "members", stage.current) }] : []),
-      ...(["group", "channel"].includes(item.source.kind) ? [{ id: "pins", label: text.pins, onSelect: () => showInspector(id, "pins", stage.current) }] : []),
-      ...(["dm", "group", "channel"].includes(item.source.kind) ? [{ id: "files", label: text.files, onSelect: () => showInspector(id, "files", stage.current) },
+      ...(view !== null && view.kind !== "dm" && view.kind !== "pins" && view.kind !== "files" ? [{ id: "members", label: text.members, onSelect: () => showInspector(id, "members", stage.current) }] : []),
+      ...(view !== null && ["group", "channel"].includes(view.kind) ? [{ id: "pins", label: text.pins, onSelect: () => showInspector(id, "pins", stage.current) }] : []),
+      ...(view !== null && ["dm", "group", "channel"].includes(view.kind) ? [{ id: "files", label: text.files, onSelect: () => showInspector(id, "files", stage.current) },
         { id: "appearance", label: messages.messages.appearanceOpen, icon: <Paintbrush size={16} />, onSelect: () => showAppearance(id, stage.current) }] : []),
       { kind: "separator", id: "close-separator" },
       { id: "close", label: text.close, icon: <X size={16} />, onSelect: () => closeWindow(id) },
@@ -436,6 +443,8 @@ export function WorkspaceRoute(props: Props) {
   const { reduced } = useAppearance();
   useCanvasStrip(strip, workspace.id, ready ? state.document.order.length : 0, reduced.motion);
 
+  const inspectorWindow = inspector === null ? undefined : workspace.windows[inspector.id];
+  const inspectorSource = inspectorWindow === undefined ? null : shownSource(inspectorWindow.source);
   if (isMobileRuntime()) return <p className="workspace-desktop-only">{text.desktopOnly}</p>;
   if (!ready) return null;
   // The parked windows and the arrange mode live in the column (or its rail), never over a window's
@@ -489,7 +498,7 @@ export function WorkspaceRoute(props: Props) {
       <div ref={stage} className={`workspace-stage${gestures.active ? " is-manipulating" : ""}`} style={{ cursor: gestures.cursor }} role="region" tabIndex={0} aria-label={`${text.workspaces}: ${workspace.name}`} aria-description={Object.keys(workspace.windows).length ? undefined : text.workspaceEmpty}
         onKeyDown={handleKeyboard}>
         {/* Keep mounted frames in identity order: moving keyed DOM nodes interrupts their native animations. */}
-        {Object.keys(gestures.presentation.windows).filter(id => gestures.projection.rects.has(id)).map(id => { const item = gestures.presentation.windows[id]; const rect = gestures.projection.rects.get(id); if (!item || !rect) return null; const meta = metadata.get(sourceKey(item.source)); return <WorkspaceWindow key={`${workspace.id}:${id}`} window={item} title={meta?.title ?? item.title ?? text.unavailable} subtitle={meta?.subtitle} focused={workspace.focusedId === id} floating={Boolean(gestures.presentation.floating[id])} floatingLayer={floatingLayers.get(id)} moving={gestures.movingId === id} hiddenCutSides={[...(paneEdges.hidden.get(id) ?? [])].join(" ")} {...props} text={text} onFocus={focusWindow} onMove={gestures.move} onPromote={promote} onToggleFloating={toggleWindowFloating} onClose={closeWindow} onMenu={showMenu} onOpenSource={openConversationSource} onMembers={showMembers} />; })}
+        {Object.keys(gestures.presentation.windows).filter(id => gestures.projection.rects.has(id)).map(id => { const item = gestures.presentation.windows[id]; const rect = gestures.projection.rects.get(id); if (!item || !rect) return null; const meta = metadata.get(sourceKey(item.source)); return <WorkspaceWindow key={`${workspace.id}:${id}`} window={item} title={meta?.title ?? item.title ?? text.unavailable} subtitle={subtitle(item.source)} focused={workspace.focusedId === id} floating={Boolean(gestures.presentation.floating[id])} floatingLayer={floatingLayers.get(id)} moving={gestures.movingId === id} hiddenCutSides={[...(paneEdges.hidden.get(id) ?? [])].join(" ")} {...props} text={text} onFocus={focusWindow} onMove={gestures.move} onPromote={promote} onToggleFloating={toggleWindowFloating} onClose={closeWindow} onMenu={showMenu} onOpenSource={openConversationSource} onSelectRoom={selectSpaceRoom} onMembers={showMembers} />; })}
         {!gestures.active && paneEdges.seams.map(seam => <span key={`${seam.axis}:${seam.x}:${seam.y}:${seam.length}`} className={`workspace-seam is-${seam.axis}`}
           data-focused={seam.focused ? "" : undefined}
           style={{ left: seam.x, top: seam.y, "--workspace-seam-length": `${seam.length}px` } as CSSProperties} />)}
@@ -530,7 +539,7 @@ export function WorkspaceRoute(props: Props) {
       <span className="workspace-sr" aria-live="polite">{announcement}</span>
     </main>
     {appearance && appearanceTarget && layoutDocument?.accountId === props.accountId && <ContextSlot title={messages.messages.appearanceTitle}><MessagesAppearanceInspector key={appearance.sessionId} document={layoutDocument} sessionId={appearance.sessionId} target={appearanceTarget} onClose={closeAppearance} /></ContextSlot>}
-    {inspector && workspace.windows[inspector.id] && <ContextSlot title={text[inspector.kind]}><WorkspaceSourceInspector source={workspace.windows[inspector.id].source} accountId={props.accountId} contacts={props.contacts} onSnapshot={props.onSnapshot} kind={inspector.kind} onClose={closeInspector} onOpenSource={openConversationSource} /></ContextSlot>}
+    {inspector && inspectorSource && <ContextSlot title={text[inspector.kind]}><WorkspaceSourceInspector source={inspectorSource} accountId={props.accountId} contacts={props.contacts} onSnapshot={props.onSnapshot} kind={inspector.kind} onClose={closeInspector} onOpenSource={openConversationSource} /></ContextSlot>}
     {menu && <HubContextMenuLayer label={menu.id ? title(menu.id) : workspace.name} items={menuItems} position={menu.position} anchor={menu.anchor} onClose={() => setMenu(null)} focusFallback={() => stage.current} />}
     <HubDialog open={picker !== null} onClose={() => setPicker(null)} title={text.add} closeLabel={text.cancel} size="sm" morphFrom={picker?.anchor}><div className="workspace-source-picker"><HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} autoFocus value={pickerQuery} aria-label={text.searchSources} placeholder={text.searchSources} onChange={event => setPickerQuery(event.target.value)} /><div className="workspace-source-list">{spaceRows()}{sourceRows(pickerMatches, true)}{pickerMatches.length === 0 && <p data-type="caption">{text.sourceEmpty}</p>}</div></div></HubDialog>
     <HubPromptDialog open={form !== null} onClose={() => setForm(null)} title={form?.kind === "save" ? text.save : text.rename} fieldLabel={text.name} value={workspace.name} maxLength={80} submitLabel={form?.kind === "save" ? text.save : text.rename} cancelLabel={text.cancel} morphFrom={form?.anchor} validate={value => value.trim().length ? null : text.emptyName} onSubmit={submitForm} />

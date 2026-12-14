@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useState, type CSSProperties } from "
 import { useStore } from "zustand";
 import { Mic, MicOff, Headphones, HeadphoneOff, PhoneOff } from "lucide-react";
 import { ShareScreenIconButton } from "../../calls/ScreenSharePanelSection";
-import type { WorkspaceSourceContentProps } from "./WorkspaceSourceContent";
+import type { RoomContentProps } from "./WorkspaceSourceContent";
 import { SourceUnavailable } from "./WorkspaceSourceContent";
 import { useWorkspaceScopedData } from "./useWorkspaceScopedData";
 import { sourceAvailability } from "./sourceModel";
@@ -27,7 +27,7 @@ import { useMediaEntryState } from "../../screenShare/useScreenShare";
 import { WatchedScreenStage } from "../../calls/StreamStage";
 import { showCanvasCallPanel } from "../state/canvasCallPanel";
 
-export function WorkspaceVoiceContent(props: WorkspaceSourceContentProps) {
+export function WorkspaceVoiceContent(props: RoomContentProps) {
   const data = useWorkspaceScopedData(props.accountId, props.source);
   const availability = sourceAvailability(props.source, { contacts: props.contacts, spaces: data.list?.kind === "spaceList" ? data.list.spaces : undefined, channels: data.channels?.kind === "channels" ? data.channels.channels : undefined });
   if (availability !== "ready") return <SourceUnavailable loading={availability === "loading"} />;
@@ -103,13 +103,13 @@ function VoiceBody({ accountId, spaceId, channelId, canStream }: { accountId: st
   </div>;
 }
 
-export function WorkspaceShareContent(props: WorkspaceSourceContentProps) {
+export function WorkspaceShareContent(props: RoomContentProps) {
   const data = useWorkspaceScopedData(props.accountId, props.source);
   const availability = sourceAvailability(props.source, { contacts: props.contacts, spaces: data.list?.kind === "spaceList" ? data.list.spaces : undefined, channels: data.channels?.kind === "channels" ? data.channels.channels : undefined });
   if (availability !== "ready") return <SourceUnavailable loading={availability === "loading"} />;
   return <ShareBody {...props} spaceId={data.spaceId} channelId={data.channelId} />;
 }
-function ShareBody({ accountId, source, contacts, spaceId, channelId }: WorkspaceSourceContentProps & { spaceId: string; channelId: string }) {
+function ShareBody({ accountId, source, contacts, spaceId, channelId }: RoomContentProps & { spaceId: string; channelId: string }) {
   const { messages } = useI18n();
   const localName = useCanonicalStore(state => state.loadState.kind === "ready" &&
     state.loadState.snapshot.account.state === "ready"

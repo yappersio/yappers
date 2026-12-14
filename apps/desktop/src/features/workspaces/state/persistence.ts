@@ -36,6 +36,12 @@ export function parseSource(input: unknown): WorkspaceSource | null {
   if (input.kind === "share" && id(input.spaceId) && id(input.channelId) && (input.streamId === undefined || id(input.streamId))) {
     return { kind: "share", spaceId: input.spaceId, channelId: input.channelId, ...(input.streamId === undefined ? {} : { streamId: input.streamId }) };
   }
+  if (input.kind === "space" && id(input.spaceId)) {
+    if (input.room === undefined) return { kind: "space", spaceId: input.spaceId };
+    const room = input.room;
+    if (!record(room) || (room.kind !== "channel" && room.kind !== "voice") || !id(room.channelId)) return null;
+    return { kind: "space", spaceId: input.spaceId, room: { kind: room.kind, channelId: room.channelId } };
+  }
   if (input.kind === "pins" || input.kind === "files") {
     // Nested inspectors must reference a conversation directly, never recursively nest.
     const nested = input.source;
