@@ -383,7 +383,8 @@ export function watchHorizonPanes(element: HTMLElement, publish: (panes: Record<
   // pane where the surface only passes through.
   const schedule = createPaneMeasureSchedule({
     blocked: () => !element.isConnected || surfaceCovered() || portalPoseHeld(portalStore.getState().phase),
-    enqueue: queueMicrotask,
+    // Wrapped: `queueMicrotask` called as a method of this object throws "Illegal invocation".
+    enqueue: (callback) => queueMicrotask(callback),
     measure,
   });
   const soon = () => watcher.refresh();
