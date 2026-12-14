@@ -140,8 +140,11 @@ describe("InviteDialogContent: two plain tabs", () => {
     [OPEN, "Anyone with a link", true]] as const)("shows the mode and valid actions for %s", (policy, label, links) => {
     const html = render({ policy, manage: true });
     expect(html).toContain(label);
-    expect(byRole(html, "button", "Joining")).not.toBeNull();
-    expect(byRole(render({ policy }), "button", "Joining")).toBeNull();
+    // The join settings are an icon button with its own name, after the row's text action.
+    expect(byRole(html, "button", "Joining settings")).not.toBeNull();
+    expect(byRole(html, "button", "Joining")).toBeNull();
+    expect(byRole(render({ policy }), "button", "Joining settings")).toBeNull();
+    expect(html).toContain('data-invite-part="join-settings"');
     expect(byRole(html, "button", "Create join link") !== null).toBe(links);
   });
 

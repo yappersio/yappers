@@ -701,6 +701,7 @@ export const scopedSpacesMessages = {
     }
   },
   joinLinkCreate: "Create join link",
+  joinSettingsOpen: "Joining settings",
   joinLinkCreating: "Creating join link…",
   joinLinkUnavailable: "Set the policy to allow links before creating one.",
   // Join links as records (6e E1): their own expiry, use limit and approval.

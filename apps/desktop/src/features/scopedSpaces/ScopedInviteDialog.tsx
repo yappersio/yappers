@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type Ref } from "react";
+import { Settings } from "lucide-react";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -6,7 +7,7 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { spaceShareLinkFor } from "../shortCodes/shortCode";
 import { ScopedJoiningSettings } from "./ScopedJoiningSettings";
@@ -344,16 +345,15 @@ function InviteAdmission({ spaceId, policy, onSettings }: {
     <div className="invite-admission">
       <span data-type="body">{policy.phase === "ready" ? text.joinPolicyLabel(policy.policy)
         : policy.phase === "loading" ? text.joinPolicyLoading : text.errorMessage(policy.errorCode)}</span>
-      {onSettings && <HubButton size="sm" variant="ghost" onClick={onSettings}>
-        {messages.spaceAdmin.sectionTitles.joining}
-      </HubButton>}
-      {policy.phase === "ready" && policy.policy !== "invite_only" && (
-        link?.ok ? <HubCopyField value={spaceShareLinkFor(link.linkText)} label={messages.spaceAdmin.joinLinkLabel}
-          copyLabel={text.copyLink} copiedLabel={text.copied} failedLabel={text.copyFailed} /> :
-          <HubButton size="sm" variant="secondary" disabled={busy} onClick={() => void create()}>
-            {busy ? text.joinLinkCreating : text.joinLinkCreate}
-          </HubButton>
+      {onSettings && <HubIconButton size="sm" label={text.joinSettingsOpen} icon={<Settings aria-hidden="true" />}
+        data-invite-part="join-settings" onClick={onSettings} />}
+      {policy.phase === "ready" && policy.policy !== "invite_only" && !link?.ok && (
+        <HubButton size="sm" variant="secondary" disabled={busy} onClick={() => void create()}>
+          {busy ? text.joinLinkCreating : text.joinLinkCreate}
+        </HubButton>
       )}
+      {link?.ok && <HubCopyField value={spaceShareLinkFor(link.linkText)} label={messages.spaceAdmin.joinLinkLabel}
+        copyLabel={text.copyLink} copiedLabel={text.copied} failedLabel={text.copyFailed} />}
       {link && !link.ok && <span role="alert">{text.errorMessage(link.errorCode)}</span>}
     </div>
   );

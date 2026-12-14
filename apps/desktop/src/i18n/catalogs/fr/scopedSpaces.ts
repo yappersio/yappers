@@ -735,6 +735,7 @@ export const scopedSpacesMessages = {
     }
   },
   joinLinkCreate: "Créer un lien d'adhésion",
+  joinSettingsOpen: "Paramètres d'adhésion",
   joinLinkCreating: "Création du lien d'adhésion…",
   joinLinkUnavailable: "Autorise les liens dans la politique avant d'en créer un.",
   // Join links as records (6e E1): their own expiry, use limit and approval.

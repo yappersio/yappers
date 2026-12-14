@@ -725,6 +725,7 @@ export const scopedSpacesMessages = {
     }
   },
   joinLinkCreate: "Beitrittslink erstellen",
+  joinSettingsOpen: "Beitrittseinstellungen",
   joinLinkCreating: "Beitrittslink wird erstellt…",
   joinLinkUnavailable: "Lege die Regel so fest, dass Links erlaubt sind, bevor du einen erstellst.",
   // Join links as records (6e E1): their own expiry, use limit and approval.

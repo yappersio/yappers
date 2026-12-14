@@ -729,6 +729,7 @@ export const scopedSpacesMessages = {
     }
   },
   joinLinkCreate: "Crear enlace para unirse",
+  joinSettingsOpen: "Ajustes para unirse",
   joinLinkCreating: "Creando enlace para unirse…",
   joinLinkUnavailable: "Configura la política para permitir enlaces antes de crear uno.",
   // Join links as records (6e E1): their own expiry, use limit and approval.

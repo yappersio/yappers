@@ -671,6 +671,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
     }
   },
   joinLinkCreate: "Katılma bağlantısı oluştur",
+  joinSettingsOpen: "Katılım ayarları",
   joinLinkCreating: "Katılma bağlantısı oluşturuluyor…",
   joinLinkUnavailable:
     "Önce katılım ayarında bağlantılara izin ver.",
