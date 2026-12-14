@@ -152,6 +152,8 @@ pub(super) struct Viewer {
     /// The publisher's newest frame, as its progress says.
     progress: Option<u64>,
     repair_asked: Option<Instant>,
+    /// A progress notice cannot extend an outage. Only a picture can.
+    repair_until: Option<Instant>,
     /// How many times a "full" since the last placement sent the watch
     /// again, and when the next goes out.
     full_retries: u8,
@@ -218,6 +220,7 @@ impl Viewer {
             highest_received: None,
             progress: None,
             repair_asked: None,
+            repair_until: None,
             full_retries: 0,
             rewatch_at: None,
             watch_sent: Instant::now(),
@@ -540,6 +543,7 @@ impl ShareHub {
         viewer.h264_level = ask.h264_level;
         if viewer.video && !video {
             viewer.video = false;
+            viewer.repair_until = None;
         } else if !viewer.video && video {
             viewer.video = true;
             // Decoding resumes at the keyframe the publisher sends.
@@ -734,6 +738,7 @@ impl ShareHub {
             // Deltas arriving after a lost keyframe do not restore the picture.
             if !viewer.video || frame.is_keyframe() || !viewer.reorder.waiting_for_keyframe() {
                 viewer.last_frame = Some(Instant::now());
+                viewer.repair_until = None;
             }
             viewer.highest_received = Some(frame.sequence());
         }
@@ -1328,6 +1333,7 @@ impl ShareHub {
             Some(encoding) if encoding != viewer.encoding => viewer.change_encoding(encoding),
             None => {
                 viewer.video = false;
+                viewer.repair_until = None;
                 let mut step = Reordered::default();
                 viewer.reorder.skip_to_keyframe(&mut step);
             }
@@ -1671,6 +1677,17 @@ impl ShareHub {
             .parent
             .filter(|_| behind && silent && fed && !asked_lately);
         let direct = stalled == Some(None) && !viewer.app_behind && viewer.track.is_screen();
+        if direct || matches!(stalled, Some(Some(_))) {
+            // One maximum admission window for this continuous stall.
+            // Paused watches and quiet publishers do not initiate repairs.
+            let until = viewer.repair_until.get_or_insert_with(|| {
+                now + super::sharer::ADMISSION_WAIT * u32::from(WATCH_ATTEMPTS)
+            });
+            if now >= *until {
+                let _ = self.stop_focused(WatchEnd::Unavailable);
+                return;
+            }
+        }
         if direct {
             // Require fresh publisher progress before another request.
             viewer.progress = None;

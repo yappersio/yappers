@@ -2060,6 +2060,27 @@ async fn a_viewer_placed_anew_counts_the_move_in_its_status() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn progress_without_a_picture_does_not_restart_the_repair_budget() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    sharer.end_to(&viewer).set_flow(Flow::Stalled);
+    let (_, _encoder) = go_live(&sharer, 1_000).await;
+    let mut watch = viewer.watch(&sharer).await;
+    let end = timeout(Duration::from_secs(40), ended(&mut watch))
+        .await
+        .expect("control progress alone must not renew every keyframe request");
+    assert_eq!(end, WatchEnd::Unavailable);
+    let requests = viewer
+        .end_to(&sharer)
+        .sent_controls()
+        .iter()
+        .filter(|control| matches!(control, StreamControl::KeyframeRequest { .. }))
+        .count();
+    assert!((1..=15).contains(&requests));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_direct_watch_recovers_when_every_initial_frame_was_lost() {
     let sharer = Node::new(0, relay(WIDE_UPLOAD));
     let viewer = Node::new(1, relay(WIDE_UPLOAD));
