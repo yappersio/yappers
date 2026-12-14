@@ -998,6 +998,16 @@ impl AccountNetworkRuntime {
     }
 
     #[must_use]
+    pub fn route_publication_snapshot(&self) -> Option<crate::RoutePublicationSnapshot> {
+        self.route_publication
+            .as_ref()?
+            .subscribe()
+            .borrow()
+            .as_ref()
+            .copied()
+    }
+
+    #[must_use]
     pub fn relationship_publication_snapshot(
         &self,
     ) -> Option<RelationshipPublicationRuntimeSnapshot> {

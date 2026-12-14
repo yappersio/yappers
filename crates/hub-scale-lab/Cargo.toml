@@ -27,6 +27,7 @@ tokio.workspace = true
 [dev-dependencies]
 hub-store = { workspace = true, features = ["test-support"] }
 hub-net = { workspace = true, features = ["swarm-hooks"] }
+hub-mailbox = { path = "../../apps/hub-mailbox" }
 postcard.workspace = true
 # The liveness tests run on a paused clock.
 tokio = { workspace = true, features = ["test-util"] }
