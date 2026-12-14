@@ -104,6 +104,8 @@ pub struct AccountNetworkSupervisor {
 
 /// A request for another refresh at `due`, given up when dropped.
 struct RefreshRetry {
+    // Read only by the test-only `refresh_retry_due`.
+    #[cfg_attr(not(test), allow(dead_code))]
     due: Instant,
     _stop: DropGuard,
 }

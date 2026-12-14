@@ -49,8 +49,10 @@ use crate::{
     ManifestRefreshRetryRoute, ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
     ManifestRefreshRetryRuntimeError, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
-    RelationshipPublicationRuntimeSnapshot, RoutePublicationRuntimeError,
+    RoutePublicationRuntimeError,
 };
+#[cfg(test)]
+use crate::RelationshipPublicationRuntimeSnapshot;
 
 #[path = "account_network_runtime/degradation.rs"]
 mod degradation;

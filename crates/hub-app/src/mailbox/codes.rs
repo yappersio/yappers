@@ -3,11 +3,13 @@ use hub_core::{
     bounded::BoundedBytes,
     codec::{CanonicalBytes, CanonicalWireError, decode_canonical_body},
     friend_code::{FriendCode, FriendCodeError},
-    friend_invite::{FriendInvite, FriendInviteError},
+    friend_invite::FriendInviteError,
     ids::AccountId,
     mailbox::{ids::StoreId, request::FriendDiscovery},
     wire::Ed25519PublicKey,
 };
+#[cfg(test)]
+use hub_core::friend_invite::FriendInvite;
 use hub_crypto::{
     CodeSubject, EntropySource, PermanentCode, ShortCodePublisher, ShortCodeRecords,
     ShortCodeSecret, ShortTicket, ShortTicketKind,
