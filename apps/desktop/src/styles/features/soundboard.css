@@ -49,10 +49,25 @@
   margin-inline-start: auto;
 }
 
-.soundboard-tab-body {
+/* A tab: the line saying whose sounds these are, then the search and the bank. */
+.soundboard-tab {
   display: grid;
   gap: var(--hub-space-2);
   padding-block-start: var(--hub-space-2);
+}
+
+.soundboard-tab-hint {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+}
+
+.soundboard-tab-body {
+  display: grid;
+  gap: var(--hub-space-2);
 }
 
 .soundboard-no-match {

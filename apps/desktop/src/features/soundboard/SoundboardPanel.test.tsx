@@ -42,13 +42,14 @@ const actions: SoundboardActions = {
 type Live = { playingKey?: string | null; coolingDown?: boolean; cooldownKey?: string | null; waitSeconds?: number };
 type Mark = { fromMs: number; untilMs: number };
 
-function Grid({ tiles, minPads, addable, live = {}, playMark = null, coolMark = null, onAdd }: {
+function Grid({ tiles, minPads, addable, live = {}, playMark = null, coolMark = null, addLabel, onAdd }: {
   tiles: readonly SoundTile[];
   minPads?: number;
   addable?: number;
   live?: Live;
   playMark?: Mark | null;
   coolMark?: Mark | null;
+  addLabel?: string;
   onAdd?(): void;
 }) {
   const { messages } = useI18n();
@@ -56,7 +57,7 @@ function Grid({ tiles, minPads, addable, live = {}, playMark = null, coolMark = 
     <PadGrid slots={padSlots(tiles, PAD_COLUMNS, { minPads, addable })}
       live={{ fetching: new Set(), playingKey: live.playingKey ?? null, coolingDown: live.coolingDown ?? false, previewingKey: null }}
       playMark={playMark} coolMark={coolMark} waitSeconds={live.waitSeconds ?? 0} cooldownKey={live.cooldownKey ?? null}
-      text={messages.voice.soundboard} actions={actions} onAdd={onAdd} />
+      text={messages.voice.soundboard} actions={actions} addLabel={addLabel} onAdd={onAdd} />
   );
 }
 
@@ -173,4 +174,39 @@ describe("the soundboard's pad bank", () => {
     expect(padButton(cells[0]!).attrs["aria-disabled"]).toBe("true");
     expect(padButton(cells[0]!).attrs["aria-description"]).toBe("Coming soon");
   });
+
+  it("names the add pads for the place a new sound goes to", () => {
+    const html = render(<Grid tiles={own} minPads={BANK} addable={45} addLabel="Add a sound to Tokyo Crew" onAdd={noop} />);
+    expect(padButton(pads(html)[3]!).attrs["aria-label"]).toBe("Add a sound to Tokyo Crew");
+  });
 });
+
+describe("the soundboard's ownership copy", () => {
+  function Copy({ place }: { place: string }) {
+    const { messages } = useI18n();
+    const text = messages.voice.soundboard;
+    return <p>{[text.sharedIn(place), text.addingTo(place), text.addTo(place), text.favouritesHint].join("|")}</p>;
+  }
+
+  it("says a Space's pack is shared with everyone in it, and where a new sound goes", () => {
+    const [shared, adding, add, favourites] = parseCopy(render(<Copy place="Tokyo Crew" />));
+    expect(shared).toBe("Shared with everyone in Tokyo Crew");
+    expect(adding).toBe("Adding to Tokyo Crew. Everyone there can play it.");
+    expect(add).toBe("Add a sound to Tokyo Crew");
+    expect(favourites).toBe("Your starred sounds. Only you see this list.");
+  });
+
+  it("names the place in Turkish without a case ending on it", () => {
+    const [shared, adding] = parseCopy(render(<Copy place="Tokyo Crew" />, "tr"));
+    expect(shared).toBe("Tokyo Crew içindeki herkesle paylaşılır");
+    expect(adding).toContain("Eklenecek yer: Tokyo Crew.");
+  });
+});
+
+function parseCopy(html: string): string[] {
+  return textOf(parseMarkup(html)).split("|");
+}
+
+function textOf(node: MarkupNode): string {
+  return node.tag === "#text" ? node.text ?? "" : node.children.map(textOf).join("");
+}

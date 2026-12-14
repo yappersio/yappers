@@ -9,6 +9,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useGroups } from "../groups/groupData";
+import { useGroupLabel } from "../groups/groupMembers";
 import { scopedSpaceCapabilities } from "../scopedSpaces/scopedSpaceCapabilities";
 import { SCOPED_SPACE_LIST_KEY } from "../scopedSpaces/scopedSpaceQueryRuntime";
 import { useScopedSpaceQuery } from "../scopedSpaces/scopedSpaceQueryStore";
@@ -70,6 +71,28 @@ export function useSoundboardAccess(callScope: CallScope): SoundboardAccess {
     const admin = group !== undefined && (group.isOwner || group.isAdmin);
     return { scope, group: group !== undefined, use: true, manage: admin };
   }, [groups.groups, list, spaceId]);
+}
+
+/**
+ * Where a pack's sounds live, as the soundboard names it: the Space's or the group's own name,
+ * else "this Space" or "this group". Everyone in that place hears and plays them; there is no
+ * personal pack.
+ */
+export function useSoundPlace(spaceId: string | null): { group: boolean; name: string } {
+  const { messages } = useI18n();
+  const text = messages.voice.soundboard;
+  const accountId = useLocalAccountId();
+  const list = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
+  const groups = useGroups(accountId);
+  const groupLabel = useGroupLabel();
+  return useMemo(() => {
+    const space = spaceId === null || list?.kind !== "spaceList" ? undefined
+      : list.spaces.find((summary) => summary.spaceId === spaceId);
+    if (space !== undefined) return { group: false, name: space.name.trim() || text.thisSpace };
+    const group = spaceId === null ? undefined : groups.groups.find((candidate) => candidate.groupId === spaceId);
+    if (group !== undefined) return { group: true, name: groupLabel(group) || text.thisGroup };
+    return { group: false, name: text.thisSpace };
+  }, [groupLabel, groups.groups, list, spaceId, text]);
 }
 
 export function failureToast(text: SoundboardText, failure: SoundboardFailure | null): void {

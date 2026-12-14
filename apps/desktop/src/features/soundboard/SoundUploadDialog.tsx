@@ -38,7 +38,7 @@ import {
   type TrimWindow,
 } from "./trimModel";
 import { encodeWav, sliceChannels, WAV_MAX_CHANNELS } from "./wavEncoder";
-import type { SoundboardText } from "./useSoundboard";
+import { useSoundPlace, type SoundboardText } from "./useSoundboard";
 
 /** How many bars the trim strip draws. */
 const STRIP_BARS = 72;
@@ -104,6 +104,7 @@ export function SoundUploadDialog({ spaceId, sound, onClose }: {
   const { messages } = useI18n();
   const text = messages.voice.soundboard;
   const adding = sound === null;
+  const place = useSoundPlace(spaceId);
   const [phase, setPhase] = useState<Phase>(adding ? "idle" : "ready");
   const [source, setSource] = useState<Source | null>(null);
   const [trim, setTrim] = useState<TrimWindow>({ startMs: 0, endMs: 0 });
@@ -211,6 +212,7 @@ export function SoundUploadDialog({ spaceId, sound, onClose }: {
 
   return (
     <HubDialog open onClose={onClose} title={adding ? text.addTitle : text.editTitle}
+      description={adding ? text.addingTo(place.name) : text.sharedIn(place.name)}
       closeLabel={messages.common.close} size="md" dismissLocked={phase === "saving"} busy={busy}
       feedback={error === null ? null : <p role="alert">{error}</p>}
       footer={

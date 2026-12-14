@@ -28,6 +28,7 @@ import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubSlider } from "../../shared/ui/primitive/HubSlider";
 import { HubTabs } from "../../shared/ui/primitive/HubTabs";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { VOLUME_STEP_PERCENT } from "../scopedSpaces/scopedVoicePeerVolumes";
 import { DEFAULT_SOUND_PACK } from "./defaultPack";
 import {
@@ -62,6 +63,7 @@ import {
 import {
   soundTileName,
   useSoundboardActions,
+  useSoundPlace,
   type SoundboardAccess,
   type SoundboardActions,
   type SoundboardText,
@@ -87,6 +89,7 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd }: {
   const text = messages.voice.soundboard;
   const actions = useSoundboardActions();
   const spaceId = access.scope.kind === "space" ? access.scope.spaceId : null;
+  const place = useSoundPlace(spaceId);
   const settings = useSoundboardStore((state) => state.settings);
   const favourites = useSoundboardStore((state) => state.favourites);
   const defaultPack = useSoundboardStore((state) => state.defaultPack);
@@ -153,7 +156,23 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd }: {
     favourites: text.tabFavourites,
   };
 
+  /** Whose sounds each tab holds: the place's own pack is shared with everyone in it. */
+  const hint: Record<SoundboardTab, string> = {
+    space: text.sharedIn(place.name),
+    default: text.defaultHint,
+    favourites: text.favouritesHint,
+  };
+
   function body(which: SoundboardTab): ReactNode {
+    return (
+      <div className="soundboard-tab">
+        <p className="soundboard-tab-hint" dir="auto">{hint[which]}</p>
+        {pack(which)}
+      </div>
+    );
+  }
+
+  function pack(which: SoundboardTab): ReactNode {
     const all = tiles[which];
     const load = loads[which];
     const adds = which === "space" && canAdd;
@@ -189,7 +208,7 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd }: {
           ? <p className="soundboard-no-match">{text.noMatches}</p>
           : <PadGrid slots={slots} live={live} playMark={playMark} coolMark={coolMark}
               waitSeconds={waitSeconds} cooldownKey={cooldown?.key ?? null} text={text} actions={actions}
-              onAdd={onAdd} />}
+              addLabel={text.addTo(place.name)} onAdd={onAdd} />}
       </div>
     );
   }
@@ -254,7 +273,7 @@ function useTicker(running: boolean): number {
 }
 
 /** The bank itself, presentational: the pads in `slots` with their live states. */
-export function PadGrid({ slots, live, playMark, coolMark, waitSeconds, cooldownKey, text, actions, onAdd }: {
+export function PadGrid({ slots, live, playMark, coolMark, waitSeconds, cooldownKey, text, actions, addLabel, onAdd }: {
   slots: readonly PadSlot[];
   live: {
     fetching: ReadonlySet<string>;
@@ -268,6 +287,8 @@ export function PadGrid({ slots, live, playMark, coolMark, waitSeconds, cooldown
   cooldownKey: string | null;
   text: SoundboardText;
   actions: SoundboardActions;
+  /** The add pads' name, saying where a new sound goes ("Add a sound to Tokyo Crew"). */
+  addLabel?: string;
   onAdd?(): void;
 }) {
   const [focus, setFocus] = useState(0);
@@ -308,12 +329,14 @@ export function PadGrid({ slots, live, playMark, coolMark, waitSeconds, cooldown
         if (slot.kind === "add") {
           return (
             <div key={slot.key} className="soundboard-pad" data-kind="add">
-              <button type="button" data-soundboard-pad="" className="soundboard-pad-main"
-                tabIndex={index === current ? 0 : -1} aria-label={text.add} aria-haspopup="dialog"
-                onFocus={() => setFocus(index)} onKeyDown={(event) => onKeyDown(event, index, null)}
-                onClick={onAdd}>
-                <span className="soundboard-pad-face" aria-hidden="true"><Plus size={22} /></span>
-              </button>
+              <HubTooltip kind="label" content={addLabel ?? text.add}>
+                <button type="button" data-soundboard-pad="" className="soundboard-pad-main"
+                  tabIndex={index === current ? 0 : -1} aria-label={addLabel ?? text.add} aria-haspopup="dialog"
+                  onFocus={() => setFocus(index)} onKeyDown={(event) => onKeyDown(event, index, null)}
+                  onClick={onAdd}>
+                  <span className="soundboard-pad-face" aria-hidden="true"><Plus size={22} /></span>
+                </button>
+              </HubTooltip>
             </div>
           );
         }

@@ -30,7 +30,7 @@ import {
   useSoundboardAccount,
   useSoundboardStore,
 } from "./soundboardStore";
-import { failureToast } from "./useSoundboard";
+import { failureToast, useSoundPlace } from "./useSoundboard";
 
 const NO_SOUNDS: readonly SpaceSound[] = [];
 
@@ -40,6 +40,7 @@ export function SpaceSoundsSection({ spaceId }: { spaceId: string }) {
   const confirm = useConfirm();
   useSoundboardAccount(useLocalAccountId());
   const naming = useScopedNaming(spaceId);
+  const place = useSoundPlace(spaceId);
   const entry = useSoundboardStore((state) => state.spacePacks[spaceId]);
   const sounds = entry?.sounds ?? NO_SOUNDS;
   const [editing, setEditing] = useState<SpaceSound | "new" | null>(null);
@@ -150,6 +151,7 @@ export function SpaceSoundsSection({ spaceId }: { spaceId: string }) {
       <div className="space-sounds-head">
         <span className="space-sounds-text">
           <b>{text.count(sounds.length, SPACE_SOUND_PACK_MAX)}</b>
+          <span dir="auto">{text.sharedIn(place.name)}</span>
           {full && <span>{text.packFull}</span>}
         </span>
         <HubButton size="sm" variant="secondary" data-sound-action="add" disabled={full || (entry?.status !== "ready" && sounds.length === 0)}
