@@ -201,6 +201,19 @@ describe("fetchScopedSpaceChannels", () => {
       channels: [channel],
       categories: [category],
     });
+      const previous = store.getState().entries[scopedChannelsKey(SPACE_ID)];
+      if (previous?.kind !== "channels") throw new Error("missing channel list");
+      vi.mocked(scopedSpaceChannels).mockResolvedValue({ channels: [{ ...channel }], categories: [{ ...category }] });
+      await fetchScopedSpaceChannels(store, SPACE_ID);
+      const refreshed = store.getState().entries[scopedChannelsKey(SPACE_ID)];
+      if (refreshed?.kind !== "channels") throw new Error("missing refreshed list");
+      expect(refreshed.channels).toBe(previous.channels);
+      expect(refreshed.categories).toBe(previous.categories);
+      vi.mocked(scopedSpaceChannels).mockResolvedValue({ channels: [{ ...channel, unreadCount: 1 }], categories: [] });
+      await fetchScopedSpaceChannels(store, SPACE_ID);
+      expect(store.getState().entries[scopedChannelsKey(SPACE_ID)]).toMatchObject({
+        channels: [{ unreadCount: 1 }], categories: [],
+      });
   });
 
   it("coalesces a burst: one fetch in flight, then one trailing fetch for everything asked meanwhile", async () => {

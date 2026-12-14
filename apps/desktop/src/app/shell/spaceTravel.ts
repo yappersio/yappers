@@ -313,8 +313,6 @@ export function useSpaceTravelRequest(): (target: SpaceTravelTarget, kind: Porta
       const space = spaces.find((candidate) => candidate.spaceId === target.spaceId);
       if (space === undefined) return null;
       if (spaceIdOfPath(pathname.current) === target.spaceId) return null;
-      const route =
-        target.channelId === undefined ? buildSpaceRoute(target.spaceId) : buildSpaceChannelRoute(target.spaceId, target.channelId);
       const codes = spaceCodes(spaces.map((item) => ({ id: item.spaceId, name: item.name })));
       const arrivalKey = spaceArrivalKey(target.spaceId);
       return {
@@ -323,6 +321,15 @@ export function useSpaceTravelRequest(): (target: SpaceTravelTarget, kind: Porta
         to: { place: placeOfSpace(target.spaceId), label: space.name, code: codes.get(target.spaceId), facts: reportedFacts(space) },
         arrivalKey,
         navigate: () => {
+          // The portal cover may have fetched the landing channel since
+          // preparation. Go there in one commit, without a second route
+          // render and channel-list refresh from the bare Space redirect.
+          const state = scopedSpaceQueryStore.getState();
+          const cached = state.accountId === accountId ? state.entries[scopedChannelsKey(target.spaceId)] : null;
+          const channelId = target.channelId ?? (cached?.kind === "channels" && cached.status === "ready"
+            ? landingChannel(target.spaceId, cached.channels) : null);
+          const route = channelId === null
+            ? buildSpaceRoute(target.spaceId) : buildSpaceChannelRoute(target.spaceId, channelId);
           pendingArrival = { key: arrivalKey, path: buildSpaceRoute(target.spaceId) };
           void navigateRef.current(route, { state: productLocationState(accountId) });
         },
