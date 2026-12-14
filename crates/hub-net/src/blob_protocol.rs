@@ -67,6 +67,18 @@ const MAX_BLOB_PREAUTH_PER_ADDRESS: usize = MAX_BLOB_PREAUTH_STREAMS / 2;
 const MAX_BLOB_PREAUTH_RELAYED: usize = MAX_BLOB_PREAUTH_STREAMS / 2;
 const MAX_BLOB_CONNECTIONS_PER_ADDRESS: usize = MAX_CONCURRENT_BLOB_CONNECTIONS / 4;
 const MAX_BLOB_CONNECTIONS_RELAYED: usize = MAX_CONCURRENT_BLOB_CONNECTIONS / 2;
+/// 0.0.3 review A2: peers the router does not know through the account (strangers and peers
+/// known only as Space members) hold at most three quarters of the connections and of the
+/// pre-auth streams; the account's own devices and friends keep the rest, and are not charged
+/// to the shared per-address bucket that every relayed stranger shares.
+const MAX_BLOB_UNKNOWN_CONNECTIONS: usize = MAX_CONCURRENT_BLOB_CONNECTIONS * 3 / 4;
+const MAX_BLOB_UNKNOWN_PREAUTH: usize = MAX_BLOB_PREAUTH_STREAMS * 3 / 4;
+const _: () = assert!(MAX_CONCURRENT_BLOB_CONNECTIONS - MAX_BLOB_UNKNOWN_CONNECTIONS >= 16);
+const _: () = assert!(MAX_BLOB_UNKNOWN_PREAUTH < MAX_BLOB_PREAUTH_STREAMS);
+
+/// How the router knows a peer, read when its connection arrives (A2).
+pub(crate) type BlobPeerStanding =
+    Arc<dyn Fn(&iroh::EndpointId) -> crate::PeerStanding + Send + Sync>;
 
 struct SourceBudget {
     connections: Arc<tokio::sync::Semaphore>,
@@ -519,6 +531,9 @@ pub struct BlobProtocol {
     sources: Arc<Mutex<BTreeMap<iroh::EndpointId, Weak<SourceBudget>>>>,
     address_connections: Arc<SourceAddressBudget>,
     address_preauth: Arc<SourceAddressBudget>,
+    unknown_connections: Arc<tokio::sync::Semaphore>,
+    unknown_preauth: Arc<tokio::sync::Semaphore>,
+    standing: Option<BlobPeerStanding>,
     limits: BlobStreamLimits,
     relay_pacer: Arc<RelayPacer>,
 }
@@ -549,12 +564,33 @@ impl BlobProtocol {
                 MAX_BLOB_PREAUTH_RELAYED,
                 usize::MAX,
             ),
+            unknown_connections: Arc::new(tokio::sync::Semaphore::new(
+                MAX_BLOB_UNKNOWN_CONNECTIONS,
+            )),
+            unknown_preauth: Arc::new(tokio::sync::Semaphore::new(MAX_BLOB_UNKNOWN_PREAUTH)),
+            standing: None,
             limits: BlobStreamLimits::DEFAULT,
             relay_pacer: Arc::new(RelayPacer::with_budget(
                 BlobStreamLimits::DEFAULT,
                 Some(crate::RelayBudget::global().clone()),
             )),
         }
+    }
+
+    /// The same handler reading each peer's standing from `standing` (the router's known peers),
+    /// so the account's own devices and friends keep a reserve (A2).
+    #[must_use]
+    pub(crate) fn with_peer_standing(mut self, standing: BlobPeerStanding) -> Self {
+        self.standing = Some(standing);
+        self
+    }
+
+    /// Whether `peer` is known through the account; without a standing source every peer
+    /// counts as unknown (the conservative choice).
+    fn known(&self, peer: &iroh::EndpointId) -> bool {
+        self.standing
+            .as_ref()
+            .is_some_and(|standing| standing(peer) == crate::PeerStanding::Account)
     }
 
     /// The same handler pacing relayed blobs by `budget` instead of the process one: an endpoint
@@ -602,9 +638,26 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
         // The address this connection arrived from, `None` while relayed; kept
         // for its pre-auth streams too.
         let direct_ip = selected_transport(&connection).direct_ip;
-        let Some(_address_connection) = self.address_connections.try_acquire(direct_ip) else {
-            connection.close(1_u8.into(), b"blob source address capacity");
-            return Ok(());
+        // A2: the account's own devices and friends are not charged to the shared address
+        // buckets or the unknown share; everyone else is.
+        let known = self.known(&connection.remote_id());
+        let _unknown_connection = if known {
+            None
+        } else {
+            let Ok(place) = Arc::clone(&self.unknown_connections).try_acquire_owned() else {
+                connection.close(1_u8.into(), b"blob connection capacity");
+                return Ok(());
+            };
+            Some(place)
+        };
+        let _address_connection = if known {
+            None
+        } else {
+            let Some(place) = self.address_connections.try_acquire(direct_ip) else {
+                connection.close(1_u8.into(), b"blob source address capacity");
+                return Ok(());
+            };
+            Some(place)
         };
         let source_capacity = {
             let mut sources = self
@@ -707,8 +760,20 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
             let (mut writer, mut reader) = pair;
             let preauth = Arc::clone(&self.preauth_capacity).try_acquire_owned();
             let source = Arc::clone(&source_capacity.preauth).try_acquire_owned();
-            let address = self.address_preauth.try_acquire(direct_ip);
-            let (Ok(preauth), Ok(source), Some(address)) = (preauth, source, address) else {
+            let (address, unknown) = if known {
+                (Some(None), Some(None))
+            } else {
+                (
+                    self.address_preauth.try_acquire(direct_ip).map(Some),
+                    Arc::clone(&self.unknown_preauth)
+                        .try_acquire_owned()
+                        .ok()
+                        .map(Some),
+                )
+            };
+            let (Ok(preauth), Ok(source), Some(address), Some(unknown)) =
+                (preauth, source, address, unknown)
+            else {
                 let _ = writer.reset(1_u8.into());
                 let _ = reader.stop(1_u8.into());
                 continue;
@@ -756,6 +821,7 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
                             drop(preauth);
                             drop(source);
                             drop(address);
+                            drop(unknown);
                             serving.fetch_add(1, Ordering::AcqRel);
                             // No time limit: the writer's stall and rate limits end
                             // a stream whose peer stops taking it.
@@ -922,6 +988,31 @@ mod tests {
                 .is_some(),
             "a different address still gets pre-auth slots"
         );
+    }
+
+    /// 0.0.3 review A2: relayed strangers and Space-only members shared one bucket with
+    /// relayed friends; they now hold at most three quarters of the connections and pre-auth
+    /// streams, and only a peer the router knows through the account skips those buckets.
+    #[test]
+    fn strangers_and_space_members_leave_a_reserve_for_friends() {
+        let friend = iroh::SecretKey::from_bytes(&[1; 32]).public();
+        let member = iroh::SecretKey::from_bytes(&[2; 32]).public();
+        let standing: BlobPeerStanding = Arc::new(move |peer: &iroh::EndpointId| {
+            if *peer == friend {
+                crate::PeerStanding::Account
+            } else if *peer == member {
+                crate::PeerStanding::SpaceMember
+            } else {
+                crate::PeerStanding::Stranger
+            }
+        });
+        let known = |peer: &iroh::EndpointId| standing(peer) == crate::PeerStanding::Account;
+        assert!(known(&friend));
+        assert!(
+            !known(&member),
+            "a Space-only member shares the unknown buckets"
+        );
+        assert!(!known(&iroh::SecretKey::from_bytes(&[3; 32]).public()));
     }
 
     #[tokio::test]

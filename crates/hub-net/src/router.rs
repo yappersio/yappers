@@ -511,6 +511,15 @@ impl HubRouterBuilder {
         if self.blobs_registered {
             return Err(HubRouterBuildError::DuplicateBlobProtocol);
         }
+        // A2: the provider reads each peer's standing from the router's current known peers.
+        let admission = Arc::clone(&self.admission);
+        let handler = handler.with_peer_standing(Arc::new(move |peer: &iroh::EndpointId| {
+            admission
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .known
+                .standing(peer)
+        }));
         let handler = NotesPeerSpeaks::new(self.local_endpoint_id, iroh_blobs::ALPN, handler);
         self.inner = self.inner.accept(iroh_blobs::ALPN, handler);
         self.blobs_registered = true;
