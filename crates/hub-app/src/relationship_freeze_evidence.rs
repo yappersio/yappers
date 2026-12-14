@@ -539,11 +539,14 @@ impl HubApp {
         let deadline = tokio::time::Instant::now() + wait;
         while !waiting.is_empty() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            waiting = crate::run_store_work(|| self.friends_resting_on_devices(local, removed))
-                .unwrap_or_else(|error| {
+            // 0.0.3 review S7: an unreadable check is unknown, not "nothing rests there any
+            // more": the friends still waiting stay waiting until a read says otherwise.
+            match crate::run_store_work(|| self.friends_resting_on_devices(local, removed)) {
+                Ok(resting) => waiting = resting,
+                Err(error) => {
                     tracing::warn!(%error, "devices: friendships unreadable before removal");
-                    Vec::new()
-                });
+                }
+            }
         }
         if !waiting.is_empty() {
             tracing::info!(
