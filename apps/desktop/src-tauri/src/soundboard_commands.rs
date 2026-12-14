@@ -9,7 +9,8 @@
 //!
 //! `soundboard-played` carries every play this device sends or hears, in any
 //! call ([`SoundboardPlayedEvent`]); a reader that falls behind loses the
-//! oldest.
+//! oldest. `soundboard-personal-clip` says how each personal clip a call asked
+//! for ended: fetched, or unreachable ([`PersonalClipEvent`]).
 
 use tauri::{AppHandle, Manager};
 use tokio::sync::broadcast::error::RecvError;
@@ -18,11 +19,12 @@ use crate::account_host::Active;
 use crate::command_error::CommandError;
 use crate::soundboard_pack::{DefaultSoundDto, default_clips, default_pack};
 use crate::state::{
-    DesktopState, SoundRefDto, SoundboardAddResultDto, SoundboardPlayedEvent, SoundboardPreviewDto,
-    SoundboardSettings, SpaceSoundDto,
+    DesktopState, PersonalClipEvent, PersonalSoundDto, SoundRefDto, SoundboardAddResultDto,
+    SoundboardPlayedEvent, SoundboardPreviewDto, SoundboardSettings, SpaceSoundDto,
 };
 
 pub(crate) const SOUNDBOARD_PLAYED_EVENT: &str = "soundboard-played";
+pub(crate) const SOUNDBOARD_PERSONAL_CLIP_EVENT: &str = "soundboard-personal-clip";
 
 /// Registers the default pack's clips with the account's app, then turns its
 /// plays into the `soundboard-played` event until the account closes.
@@ -32,6 +34,23 @@ pub(crate) fn spawn_events(
 ) {
     let state = std::sync::Arc::clone(runtime.state());
     let mut plays = state.subscribe_soundboard_played();
+    let mut clips = state.subscribe_personal_clips();
+    let clip_app = app.clone();
+    let clip_state = std::sync::Arc::clone(&state);
+    runtime.spawn("soundboard-personal-clips", async move {
+        loop {
+            match clips.recv().await {
+                Ok(outcome) => crate::account_events::emit_account(
+                    &clip_app,
+                    clip_state.event_session_id(),
+                    SOUNDBOARD_PERSONAL_CLIP_EVENT,
+                    &PersonalClipEvent::of(outcome),
+                ),
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return,
+            }
+        }
+    });
     runtime.spawn("soundboard-events", async move {
         let clips = default_clips(app.path().resource_dir().ok()).await;
         state.set_default_sound_clips(clips.clone());
@@ -128,6 +147,55 @@ pub async fn scoped_fetch_space_sound(
 ) -> Result<(), CommandError> {
     state
         .scoped_fetch_space_sound(space_id, sound_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn personal_sounds(state: Active) -> Result<Vec<PersonalSoundDto>, CommandError> {
+    state.personal_sounds().await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn add_personal_sound(
+    name: String,
+    emoji: Option<String>,
+    source_base64: String,
+    trim_start_ms: u16,
+    trim_end_ms: u16,
+    state: Active,
+) -> Result<PersonalSoundDto, CommandError> {
+    state
+        .add_personal_sound(name, emoji, source_base64, trim_start_ms, trim_end_ms)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn update_personal_sound(
+    clip_hash: String,
+    name: String,
+    emoji: Option<String>,
+    state: Active,
+) -> Result<(), CommandError> {
+    state
+        .update_personal_sound(clip_hash, name, emoji)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn remove_personal_sound(clip_hash: String, state: Active) -> Result<(), CommandError> {
+    state
+        .remove_personal_sound(clip_hash)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn fetch_personal_sound(clip_hash: String, state: Active) -> Result<(), CommandError> {
+    state
+        .fetch_personal_sound(clip_hash)
         .await
         .map_err(Into::into)
 }

@@ -120,8 +120,8 @@ impl SoundboardSettings {
     }
 }
 
-/// A sound a favourite or a play names: one of the default pack's, or a
-/// Space's.
+/// A sound a favourite or a play names: one of the default pack's, a
+/// Space's, or one of a person's own library ("My sounds"), by its clip.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SoundRefDto {
@@ -132,6 +132,11 @@ pub enum SoundRefDto {
     Space {
         space_id: String,
         sound_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Personal {
+        owner_account_id: String,
+        clip_hash: String,
     },
 }
 
@@ -144,6 +149,13 @@ impl SoundRefDto {
             Self::Space { space_id, sound_id } => {
                 parse_scoped_room_id(space_id).is_ok()
                     && parse_scoped_operation_id(sound_id).is_ok()
+            }
+            Self::Personal {
+                owner_account_id,
+                clip_hash,
+            } => {
+                parse_account_id(owner_account_id).is_ok()
+                    && super::super::personal_sounds::parse_clip_hash(clip_hash).is_ok()
             }
         }
     }

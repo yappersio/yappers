@@ -18,6 +18,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use hub_app::{LiveAudioMediaHandle, SoundboardPlayError, SoundboardPlayed};
 use hub_audio::{SoundClip, SoundClipTrim, decode_sound_clip, prepare_sound_clip};
+use hub_core::personal_sounds::PersonalSoundPlayRef;
 use hub_core::soundboard::{SoundPackRef, SoundRef};
 use serde::Serialize;
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -27,7 +28,8 @@ use super::super::scoped_spaces::{
     ScopedErrorKind, map_scoped_room_error, parse_scoped_operation_id, parse_scoped_room_id,
     scoped_invalid_input, sound_clip_error_kind,
 };
-use super::super::{DesktopState, DesktopStateError, encode_id};
+use super::super::personal_sounds::parse_clip_hash;
+use super::super::{DesktopState, DesktopStateError, encode_id, parse_account_id};
 use super::DesktopVoice;
 use super::soundboard::SoundRefDto;
 use crate::voice_audio::VoiceDeviceSelection;
@@ -43,8 +45,21 @@ pub(super) const PLAYED_EVENTS: usize = 32;
 pub struct SoundboardPlayedEvent {
     sender_account_id: String,
     sound: SoundRefDto,
+    /// A personal sound's name, emoji and length, which the play carries; `null` otherwise.
+    personal: Option<PersonalPlayedDto>,
     local: bool,
     muted: bool,
+    /// A personal sound whose clip this device is fetching: it did not play yet.
+    pending: bool,
+}
+
+/// What a personal sound's play says of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalPlayedDto {
+    name: String,
+    emoji: Option<String>,
+    duration_ms: u16,
 }
 
 impl SoundRefDto {
@@ -60,6 +75,7 @@ impl SoundRefDto {
                 SoundPackRef::space(parse_scoped_room_id(space_id).ok()?),
                 SoundRef::space(parse_scoped_operation_id(sound_id).ok()?),
             )),
+            Self::Personal { .. } => Some((SoundPackRef::PERSONAL, SoundRef::personal())),
         }
     }
 
@@ -78,11 +94,28 @@ impl SoundRefDto {
 }
 
 fn played_event(played: SoundboardPlayed) -> Option<SoundboardPlayedEvent> {
+    let sender_account_id = encode_id(played.sender_account_id.as_bytes());
+    let (sound, personal) = match &played.personal {
+        Some(personal) if played.pack.is_personal() => (
+            SoundRefDto::Personal {
+                owner_account_id: sender_account_id.clone(),
+                clip_hash: encode_id(&personal.clip.blob_hash),
+            },
+            Some(PersonalPlayedDto {
+                name: personal.name.as_str().to_owned(),
+                emoji: personal.emoji.as_ref().map(|emoji| emoji.as_str().to_owned()),
+                duration_ms: personal.clip.duration_ms,
+            }),
+        ),
+        _ => (SoundRefDto::from_wire(played.pack, played.sound)?, None),
+    };
     Some(SoundboardPlayedEvent {
-        sender_account_id: encode_id(played.sender_account_id.as_bytes()),
-        sound: SoundRefDto::from_wire(played.pack, played.sound)?,
+        sender_account_id,
+        sound,
+        personal,
         local: played.local,
         muted: played.muted,
+        pending: played.pending,
     })
 }
 
@@ -247,15 +280,62 @@ impl DesktopState {
     /// for a malformed sound, `soundboard_unavailable` without a call, and as
     /// [`map_soundboard_play_error`] says when the call refuses it.
     pub async fn soundboard_play(&self, sound: SoundRefDto) -> Result<(), DesktopStateError> {
-        let (pack, sound) = sound.to_wire().ok_or_else(scoped_invalid_input)?;
+        let (pack, wire_sound) = sound.to_wire().ok_or_else(scoped_invalid_input)?;
+        let personal = match &sound {
+            SoundRefDto::Personal { .. } => Some(self.own_personal_play(&sound)?),
+            _ => None,
+        };
         let media = self
             .soundboard_call_media()
             .await
             .ok_or_else(soundboard_unavailable)?;
         media
-            .play_sound(pack, sound)
+            .play_sound(pack, wire_sound, personal)
             .await
             .map_err(map_soundboard_play_error)
+    }
+
+    /// The reference a play of `sound`, one of the local account's own library, carries,
+    /// its clip decoded and ready. Someone else's sound, or one not in the library, is
+    /// refused; a clip not on this device is asked of the account's other devices and the
+    /// play is `soundboard_unavailable` until it is here.
+    fn own_personal_play(
+        &self,
+        sound: &SoundRefDto,
+    ) -> Result<PersonalSoundPlayRef, DesktopStateError> {
+        let SoundRefDto::Personal {
+            owner_account_id,
+            clip_hash,
+        } = sound
+        else {
+            return Err(scoped_invalid_input());
+        };
+        let owner = parse_account_id(owner_account_id)?;
+        let hash = parse_clip_hash(clip_hash)?;
+        let account = self
+            .app
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .map(|identity| identity.account_id())
+            .ok_or(DesktopStateError::StateUnavailable)?;
+        if owner != account {
+            return Err(scoped_invalid_input());
+        }
+        let library = self
+            .app
+            .personal_sound_library(account)
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::Internal))?;
+        let entry = library
+            .sound(&hash)
+            .ok_or(DesktopStateError::Scoped(ScopedErrorKind::SoundNotFound))?;
+        if !self.app.ready_personal_sound(&hash) {
+            self.app
+                .want_personal_sound(hash, entry.clip.bytes, account, None);
+            return Err(soundboard_unavailable());
+        }
+        Ok(PersonalSoundPlayRef::of(entry))
     }
 
     /// Plays `sound` on this device only (see the module doc's "Preview");
@@ -276,6 +356,15 @@ impl DesktopState {
                 .ok_or_else(soundboard_unavailable)?,
             SoundRefDto::Space { space_id, sound_id } => {
                 self.space_sound_preview_clip(&space_id, &sound_id).await?
+            }
+            SoundRefDto::Personal { clip_hash, .. } => {
+                let hash = parse_clip_hash(&clip_hash)?;
+                let bytes = self
+                    .app
+                    .personal_sound_files()
+                    .clip(&hash)
+                    .ok_or_else(soundboard_unavailable)?;
+                blocking_clip(move || decode_sound_clip(&bytes)).await?
             }
         };
         self.preview_clip(clip).await
@@ -436,8 +525,10 @@ mod tests {
             sender_account_id: AccountId::from_bytes([0x0c; 32]),
             pack: SoundPackRef::DEFAULT,
             sound: SoundRef::default_pack(2),
+            personal: None,
             local: false,
             muted: true,
+            pending: false,
         })
         .unwrap();
         assert_eq!(
@@ -445,8 +536,50 @@ mod tests {
             serde_json::json!({
                 "senderAccountId": "0c".repeat(32),
                 "sound": { "kind": "default", "id": 2 },
+                "personal": null,
                 "local": false,
                 "muted": true,
+                "pending": false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_personal_play_event_names_the_owner_clip_and_name() {
+        let personal = PersonalSoundPlayRef {
+            clip: hub_core::room_scoped_control::RoomSoundClipRef {
+                version: hub_core::wire::WireVersion::new(),
+                format: hub_core::room_scoped_control::RoomSoundFormat::OGG_OPUS,
+                blob_hash: [0x0d; 32],
+                bytes: 1_000,
+                duration_ms: 1_500,
+            },
+            name: hub_core::room_scoped_control::RoomSoundName::new("Gong".to_owned()).unwrap(),
+            emoji: None,
+        };
+        let event = played_event(SoundboardPlayed {
+            sender_account_id: AccountId::from_bytes([0x0c; 32]),
+            pack: SoundPackRef::PERSONAL,
+            sound: SoundRef::personal(),
+            personal: Some(personal),
+            local: false,
+            muted: false,
+            pending: true,
+        })
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            serde_json::json!({
+                "senderAccountId": "0c".repeat(32),
+                "sound": {
+                    "kind": "personal",
+                    "ownerAccountId": "0c".repeat(32),
+                    "clipHash": "0d".repeat(32),
+                },
+                "personal": { "name": "Gong", "emoji": null, "durationMs": 1_500 },
+                "local": false,
+                "muted": false,
+                "pending": true,
             })
         );
     }
