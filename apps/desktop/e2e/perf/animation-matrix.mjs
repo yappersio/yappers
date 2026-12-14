@@ -1,12 +1,13 @@
 // From apps/desktop after three alternating runs of each revision:
-// node e2e/perf/animation-matrix.mjs base fix
+// node e2e/perf/animation-matrix.mjs base fix [first-repetition]
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { summarize } from "./animation-summary.mjs";
 
 const root = "../../target/perf/";
-const [before = "base", after = "fix"] = process.argv.slice(2);
-const repeat = [1, 2, 3];
+const [before = "base", after = "fix", first = "1"] = process.argv.slice(2);
+assert.match(first, /^[1-9]\d*$/);
+const repeat = [0, 1, 2].map(offset => Number(first) + offset);
 const key = r => [r.look, r.scale, r.cpu, r.name].join("/");
 const order = (a, b) => a - b;
 const median = values => {
