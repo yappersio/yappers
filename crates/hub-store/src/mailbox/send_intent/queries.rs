@@ -74,6 +74,7 @@ impl MailboxRepository<'_> {
         )
     }
     /// Reads only materialized own-history secondary candidates in oldest-first order.
+    #[cfg(test)]
     pub fn oldest_sends(
         &self,
         account: AccountId,

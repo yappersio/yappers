@@ -89,6 +89,7 @@ pub fn verify_discovery(
     })
 }
 /// Parses only hubfriend1 current family, preserving Unsupported for feature-local handling.
+#[cfg(test)]
 pub fn parse_invite(
     local: AccountId,
     text: &str,

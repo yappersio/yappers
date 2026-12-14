@@ -275,6 +275,7 @@ pub fn decode_sound_clip(bytes: &[u8]) -> Result<SoundClip, SoundClipError> {
 }
 
 /// The OpusHead pre-skip of an Ogg Opus clip, without decoding its audio.
+#[cfg(test)]
 pub fn ogg_opus_pre_skip(bytes: &[u8]) -> Result<u16, SoundClipError> {
     let (head, _, _, serial) = demux_ogg(bytes)?;
     if serial != CLIP_OGG_SERIAL {

@@ -463,6 +463,7 @@ impl AccountNetworkSupervisor {
     /// When the supervisor next asks for a refresh by itself: after a failed
     /// route refresh, or for a retried optional subsystem.
     #[must_use]
+    #[cfg(test)]
     pub fn refresh_retry_due(&self) -> Option<Instant> {
         self.refresh_retry.as_ref().map(|retry| retry.due)
     }

@@ -605,7 +605,8 @@ pub(super) fn prepare_mirror_actor_detached(
     Ok(true)
 }
 
-#[allow(dead_code)] // Inactive mirror actor preparation; the bounded foundation stays available.
+// Inactive mirror actor preparation: only the proof tests drive it; the runtime does not.
+#[cfg(test)]
 pub(super) fn prepare_mirror_actor_held(
     app: &HubApp,
     held: &RoomLock<'_>,

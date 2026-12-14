@@ -351,7 +351,7 @@ pub(crate) fn reduce_covered_source_generation(
 }
 
 // Path-local integration fixtures reduce through this entry point without governance.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn reduce_source_generation_with_lookup_and_limits(
     account_id: AccountId,
     device_id: DeviceId,

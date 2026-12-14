@@ -2855,7 +2855,8 @@ impl ScopedRoomUseCases {
     /// custody proof. Caller must separately expand/corroborate all captured
     /// authority rows and use bounded prepared grants before enabling Mirror.
     /// No rebuilding, decrypt-worker entry, UI decoration or owner reacquisition.
-    #[allow(dead_code)] // Inactive held-actor mirror read foundation, retained with its proof tests.
+    // Inactive held-actor mirror read foundation, kept only for its proof tests.
+    #[cfg(test)]
     pub(super) fn mirror_message_view_held(
         &self,
         device: &DeviceKeyBundle,

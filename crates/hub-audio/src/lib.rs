@@ -51,7 +51,7 @@ pub use sound_clip::{
     NormalisedClip, SOUND_CLIP_FADE_MS, SOUND_CLIP_MAX_BYTES, SOUND_CLIP_MAX_MS,
     SOUND_CLIP_MAX_SOURCE_BYTES, SOUND_CLIP_MIN_MS, SOUND_CLIP_TARGET_LUFS,
     SOUND_CLIP_TRUE_PEAK_DBTP, SoundClip, SoundClipError, SoundClipTrim, decode_sound_clip,
-    encode_sound_clip, normalise, ogg_opus_pre_skip, prepare_sound_clip,
+    encode_sound_clip, normalise, prepare_sound_clip,
 };
 pub use sound_player::SoundPlayer;
 

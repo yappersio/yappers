@@ -210,6 +210,7 @@ impl ScopedRoomUseCases {
 
     /// When `account_id`'s timeout in `room_id` ends, if it is in timeout
     /// at `now_ms`: what the member list's badge shows.
+    #[cfg(test)]
     pub fn member_timed_out_until(
         &self,
         room_id: RoomId,

@@ -76,7 +76,8 @@ pub(super) struct LocalCompleteCachedMirror {
 }
 impl ScopedRoomUseCases {
     /// Blocking/off-owner work only. Binding is an untrusted discovery hint.
-    #[allow(dead_code)] // Inactive single-epoch mirror custody foundation, covered by proof tests.
+    // Inactive single-epoch mirror custody foundation, kept only for its proof tests.
+    #[cfg(test)]
     #[expect(
         clippy::too_many_arguments,
         reason = "The proof checks repository bytes against the captured source, content binding, setting and cancellation."
@@ -564,7 +565,9 @@ impl LocalCompleteCachedMirror {
         }
     }
     /// Owns actual LocalComplete TempTag until the final same-writer outcome.
-    #[allow(dead_code)] // Inactive mirror promotion foundation; runtime uses the policy-bound path.
+    // Inactive mirror promotion foundation, kept only for its proof tests; the runtime uses
+    // the policy-bound path.
+    #[cfg(test)]
     pub(super) fn promote(
         self,
         app: &Arc<crate::HubApp>,

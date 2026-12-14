@@ -1485,6 +1485,7 @@ impl<'store> OutboxRepository<'store> {
         self.transition_terminal(delivery_id, OutboxState::Expired, now_ms, false)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn dead_letter(
         &self,
         delivery_id: DeliveryId,

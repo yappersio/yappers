@@ -1008,6 +1008,7 @@ impl AccountNetworkRuntime {
     }
 
     #[must_use]
+    #[cfg(test)]
     pub fn relationship_publication_snapshot(
         &self,
     ) -> Option<RelationshipPublicationRuntimeSnapshot> {
@@ -1015,6 +1016,7 @@ impl AccountNetworkRuntime {
     }
 
     #[must_use]
+    #[cfg(test)]
     pub fn subscribe_relationship_publication(
         &self,
     ) -> tokio::sync::watch::Receiver<Option<RelationshipPublicationRuntimeSnapshot>> {

@@ -373,6 +373,7 @@ impl ScopedRoomUseCases {
     /// Yapps rescan (review 5.8): queues every update this device stores for `record` again
     /// and runs a pass, so an instance whose row was rebuilt judges its whole log anew. The
     /// store's dedupe makes it idempotent.
+    #[cfg(test)]
     pub fn rebuild_channel_app(
         &self,
         device: &DeviceKeyBundle,
