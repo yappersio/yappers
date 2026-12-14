@@ -125,7 +125,13 @@ export function HubDialog(props: HubDialogProps) {
   const { open, portal = true } = props;
   const frameRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLElement | null>(null);
-  const presence = useOverlayPresence(open && portal, frameRef);
+  // The backdrop and surface own the exit. A spinner or looping preview
+  // inside the dialog must never keep an invisible modal in the stack.
+  const exit = useCallback(() => {
+    const backdrop = frameRef.current?.querySelector<HTMLElement>(':scope > [data-part="backdrop"]');
+    return [...(backdrop?.getAnimations() ?? []), ...(contentRef.current?.getAnimations() ?? [])];
+  }, []);
+  const presence = useOverlayPresence(open && portal, frameRef, true, exit);
   if (!portal) return open ? <DialogSurface {...props} contentRef={contentRef} depth={0} status="open" /> : null;
   if (!presence.mounted) return null;
   return <PortaledDialog {...props} frameRef={frameRef} contentRef={contentRef} status={presence.status} />;
@@ -186,7 +192,10 @@ function PortaledDialog(
     (frame: HTMLDivElement | null) => {
       frameRef.current = frame;
       const content = contentRef.current;
-      if (frame === null || content === null || opened.current) { layerStack.refresh(); return; }
+      // The layer's own cleanup releases inertness. Ref replay or replacement
+      // alone must not unlock and immediately re-lock the entire app tree.
+      if (frame === null) return;
+      if (content === null || opened.current) { layerStack.refresh(); return; }
       opened.current = true;
       const { morphFrom, initialFocus, role } = propsRef.current;
       // Read the real, recent trigger during commit, before the modal makes its page inert.
