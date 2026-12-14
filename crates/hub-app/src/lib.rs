@@ -423,8 +423,8 @@ pub use content_reconcile::{
 pub use content_resource_policy::{
     ContentCustodyPreview, ContentCustodyReport, ContentResourceCondition, ContentResourceDecision,
     ContentResourceEvaluation, ContentResourcePolicyError, ContentResourceSignals,
-    ContentResourceUsage, enforce_content_custody,
-    evaluate_content_resource_policy, preview_content_custody, replace_content_resource_policy,
+    ContentResourceUsage, enforce_content_custody, evaluate_content_resource_policy,
+    preview_content_custody, replace_content_resource_policy,
 };
 pub use content_serve::ContentServePolicyRuntime;
 pub use deadhand::{

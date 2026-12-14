@@ -102,9 +102,6 @@ impl Default for UpdateConfig {
     }
 }
 
-impl UpdateConfig {
-}
-
 /// A downloaded and verified binary, still staged beside the installed one.
 ///
 /// Dropping it without [`install`] deletes the staged file.

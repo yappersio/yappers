@@ -31,8 +31,8 @@ pub use gate::{
 pub use live_codec::{LiveCodecError, LiveEncoder};
 pub use media::{
     FLAG_DISCONTINUOUS, FLAG_FEC, FLAG_RED, FRAME_DURATION_MS, FRAME_SAMPLES_PER_CHANNEL,
-    FRAME_TIMESTAMP_STEP_US, MAX_MEDIA_PAYLOAD_BYTES, MEDIA_HEADER_BYTES,
-    MediaBinding, MediaDatagram, MediaDatagramError, SAMPLE_RATE_HZ, decode_media_datagram,
+    FRAME_TIMESTAMP_STEP_US, MAX_MEDIA_PAYLOAD_BYTES, MEDIA_HEADER_BYTES, MediaBinding,
+    MediaDatagram, MediaDatagramError, SAMPLE_RATE_HZ, decode_media_datagram,
     encode_media_datagram,
 };
 pub use meter::{CaptureMeter, MeterReading, level_dbov};
