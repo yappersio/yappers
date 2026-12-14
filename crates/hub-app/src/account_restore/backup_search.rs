@@ -360,6 +360,32 @@ fn open_window(app: &HubApp, now_ms: u64) -> Option<SearchWindow> {
     read_window(app).filter(|window| window.until_ms > now_ms)
 }
 
+/// #65: this restore's attempt, when one was noted for the window it belongs to. A row of an
+/// earlier window, a missing row or one this build cannot read is no attempt.
+fn read_attempt(app: &HubApp, window: &SearchWindow) -> Option<hub_store::RestoreAttempt> {
+    app.store()
+        .restore_attempt()
+        .ok()
+        .flatten()
+        .filter(|attempt| attempt.opened_ms == window.opened_ms)
+}
+
+/// #65: whether this restore is settled: a sibling converged, a copy installed, or the person
+/// went on from the restore step.
+fn attempt_settled(app: &HubApp, window: &SearchWindow) -> bool {
+    read_attempt(app, window).is_some_and(|attempt| attempt.settled)
+}
+
+/// #65: whether the search may hold the person now, from its window alone: inside the foreground
+/// deadline, and neither skipped, started empty nor settled. A status cached by this process is
+/// held to the same deadline, so a warm resume a day later is no foreground restore.
+fn window_foreground(app: &HubApp, window: &SearchWindow, now_ms: u64) -> bool {
+    !window.skipped
+        && !window.started_empty
+        && now_ms < window.opened_ms.saturating_add(FOREGROUND_MS)
+        && !attempt_settled(app, window)
+}
+
 /// Keeps the words' root for the foreground window, then drops it.
 pub(crate) fn release_root_after_window(app: &Arc<HubApp>) {
     let weak = Arc::downgrade(app);
@@ -446,6 +472,8 @@ impl HubApp {
             .set((report.peer_device_id, report.peer_device_generation))
             .is_ok()
         {
+            // #65: the converged sibling settles this restore for good, past a restart.
+            self.settle_restore_attempt();
             let _ = self.publish_state_invalidation(
                 report.account_id,
                 [crate::StateInvalidationScope::AccountProjection],
@@ -474,6 +502,7 @@ impl HubApp {
 
     /// The search's progress; `None` when this device has none.
     pub fn restore_backup_search_status(&self) -> Option<RestoreBackupSearchStatus> {
+        let now_ms = unix_now_ms_saturating();
         if let Some(status) = self
             .account_restore
             .search
@@ -482,9 +511,19 @@ impl HubApp {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
         {
-            return Some(status);
+            // #65: a cached foreground ends at the window's deadline or once the restore settled.
+            return Some(match status {
+                RestoreBackupSearchStatus::Searching {
+                    until_ms,
+                    foreground: true,
+                } => RestoreBackupSearchStatus::Searching {
+                    until_ms,
+                    foreground: read_window(self)
+                        .is_some_and(|window| window_foreground(self, &window, now_ms)),
+                },
+                status => status,
+            });
         }
-        let now_ms = unix_now_ms_saturating();
         // RS-2: a search that installed a copy stays open, but no longer holds the person.
         let adopted = self
             .store()
@@ -500,10 +539,7 @@ impl HubApp {
         open_window(self, now_ms).map(|window| {
             journal_status(self, window.skipped).unwrap_or(RestoreBackupSearchStatus::Searching {
                 until_ms: window.until_ms,
-                foreground: !adopted
-                    && !window.skipped
-                    && !window.started_empty
-                    && now_ms < window.opened_ms.saturating_add(FOREGROUND_MS),
+                foreground: !adopted && window_foreground(self, &window, now_ms),
             })
         })
     }
@@ -562,6 +598,58 @@ impl HubApp {
                 [crate::StateInvalidationScope::AccountProjection],
             );
         }
+    }
+
+    /// #65: notes the source the person chose with the recovery words for this restore, and
+    /// with `settle`, that they went on from the restore step. Only this restore's attempt
+    /// row changes, never the window: no fresh start. Whether it was saved (no window: not).
+    pub fn note_restore_attempt(
+        &self,
+        source: Option<hub_store::RestoreAttemptSource>,
+        settle: bool,
+    ) -> bool {
+        let Some(window) = read_window(self) else {
+            return false;
+        };
+        let before = read_attempt(self, &window);
+        let mut attempt = before.unwrap_or(hub_store::RestoreAttempt {
+            opened_ms: window.opened_ms,
+            source: None,
+            settled: false,
+        });
+        attempt.source = source.or(attempt.source);
+        attempt.settled |= settle;
+        if before == Some(attempt) {
+            return true;
+        }
+        match self.store().write_restore_attempt(attempt) {
+            Ok(()) => {
+                if attempt.settled
+                    && before.is_none_or(|before| !before.settled)
+                    && let Ok(Some(identity)) = self.store().local_identity()
+                {
+                    let _ = self.publish_state_invalidation(
+                        identity.account_id(),
+                        [crate::StateInvalidationScope::AccountProjection],
+                    );
+                }
+                true
+            }
+            Err(error) => {
+                tracing::warn!(?error, "restore attempt was not saved");
+                false
+            }
+        }
+    }
+
+    /// #65: the source noted for this restore, while its window is kept.
+    pub fn restore_attempt_source(&self) -> Option<hub_store::RestoreAttemptSource> {
+        let window = read_window(self)?;
+        read_attempt(self, &window)?.source
+    }
+
+    fn settle_restore_attempt(&self) {
+        self.note_restore_attempt(None, true);
     }
 
     /// The person's "no" to a found copy: the search ends.
@@ -631,6 +719,8 @@ impl HubApp {
         }
         // A backup installed: the restore's history asks wait for no other one.
         self.note_restored_history(std::collections::BTreeMap::new());
+        // #65: a completed import settles this restore.
+        self.settle_restore_attempt();
         // RS-2: the search stays open for its window; a higher version found later installs too.
         self.account_restore.clear_credentials();
         self.set_search_status(Some(RestoreBackupSearchStatus::Installed {
@@ -2679,6 +2769,118 @@ mod tests {
         app.skip_restore_backup_search();
         let window = read_window(&app).unwrap();
         assert!(window.skipped && window.started_empty);
+    }
+
+    /// #65: a status this process cached stays foreground only until the window's deadline: a
+    /// warm resume a day after the restore holds nobody and offers no friend by itself.
+    #[test]
+    fn a_cached_foreground_ends_at_the_window_deadline() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let opened = unix_now_ms_saturating() - FOREGROUND_MS - 1;
+        app.open_restore_backup_search(opened);
+        assert_eq!(
+            app.restore_backup_search_status(),
+            Some(RestoreBackupSearchStatus::Searching {
+                until_ms: opened + SEARCH_WINDOW_MS,
+                foreground: false,
+            }),
+            "the cached status is held to the deadline"
+        );
+        assert!(
+            open_window(&app, unix_now_ms_saturating()).is_some(),
+            "still looking"
+        );
+    }
+
+    /// #65: the source chosen with the words and the settled restore are kept with this
+    /// restore's attempt, past a restart, and settling never sets the fresh-start bit.
+    #[test]
+    fn a_settled_restore_stays_settled_after_a_restart() {
+        use hub_store::RestoreAttemptSource;
+        let directory = tempfile::tempdir().unwrap();
+        let now = unix_now_ms_saturating();
+        let until_ms = now + SEARCH_WINDOW_MS;
+        {
+            let app = HubApp::open(Some(directory.path())).unwrap();
+            assert!(
+                !app.note_restore_attempt(Some(RestoreAttemptSource::Device), false),
+                "no window yet"
+            );
+            app.open_restore_backup_search(now);
+            assert!(app.note_restore_attempt(Some(RestoreAttemptSource::Device), false));
+            assert_eq!(
+                app.restore_attempt_source(),
+                Some(RestoreAttemptSource::Device)
+            );
+            assert_eq!(
+                app.restore_backup_search_status(),
+                Some(RestoreBackupSearchStatus::Searching {
+                    until_ms,
+                    foreground: true
+                })
+            );
+            // The sibling converged, a copy installed or the person went on.
+            app.settle_restore_attempt();
+            assert_eq!(
+                app.restore_backup_search_status(),
+                Some(RestoreBackupSearchStatus::Searching {
+                    until_ms,
+                    foreground: false
+                }),
+                "the cached status lets go at once"
+            );
+        }
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        assert_eq!(
+            app.restore_backup_search_status(),
+            Some(RestoreBackupSearchStatus::Searching {
+                until_ms,
+                foreground: false
+            }),
+            "settled after a restart, inside the foreground window"
+        );
+        assert_eq!(
+            app.restore_attempt_source(),
+            Some(RestoreAttemptSource::Device)
+        );
+        // A later note keeps the settled restore and its source.
+        assert!(app.note_restore_attempt(None, false));
+        assert_eq!(
+            app.restore_attempt_source(),
+            Some(RestoreAttemptSource::Device)
+        );
+        let window = read_window(&app).unwrap();
+        assert!(
+            !window.skipped && !chose_fresh_start(&app),
+            "no fresh start"
+        );
+        assert!(open_window(&app, now).is_some(), "the search keeps looking");
+    }
+
+    /// #65: an attempt noted for an earlier window says nothing of this one.
+    #[test]
+    fn an_attempt_of_an_earlier_window_is_ignored() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let now = unix_now_ms_saturating();
+        app.store()
+            .write_restore_attempt(hub_store::RestoreAttempt {
+                opened_ms: now - 1,
+                source: Some(hub_store::RestoreAttemptSource::File),
+                settled: true,
+            })
+            .unwrap();
+        app.open_restore_backup_search(now);
+        app.set_search_status(None);
+        assert_eq!(app.restore_attempt_source(), None);
+        assert_eq!(
+            app.restore_backup_search_status(),
+            Some(RestoreBackupSearchStatus::Searching {
+                until_ms: now + SEARCH_WINDOW_MS,
+                foreground: true,
+            })
+        );
     }
 
     /// The search's locator outlives its renewal: a friend that looks two hours after the last

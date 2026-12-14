@@ -952,9 +952,16 @@ export interface BackupMergeResult {
 }
 
 /** #32: the trusted-friend backup search after a restore from the recovery words. */
+/** #65: the source chosen with the recovery words (`features/recovery/recoverySource.ts`). */
+export type RestoreSource = "device" | "friend" | "file" | "empty";
+
 export type RestoreBackupSearch =
   | { kind: "none" }
-  | { kind: "searching"; untilMs: number; foreground: boolean; deviceName?: string | null; deviceSynced?: boolean }
+  | {
+      kind: "searching"; untilMs: number; foreground: boolean; deviceName?: string | null; deviceSynced?: boolean;
+      /** #65: the source noted with this device's restore. */
+      source?: RestoreSource | null;
+    }
   | { kind: "found"; version: string }
   | { kind: "needs_unlock" }
   | {
@@ -1039,6 +1046,15 @@ export function declineFriendBackup(): Promise<void> {
 /** #59: whether this account was restored from its recovery words on this device. */
 export function restoreBackupAvailable(): Promise<boolean> {
   return invoke<boolean>("restore_backup_available");
+}
+
+/**
+ * #65: keeps the source chosen with the recovery words with this device's restore, and with `settle`
+ * that the person went on from the restore step, so its prompts never offer themselves again. Never
+ * a fresh start. Whether it was saved (false before the restore's search opened).
+ */
+export function noteRestoreAttempt(source: RestoreSource | null, settle: boolean): Promise<boolean> {
+  return invoke<boolean>("note_restore_attempt", { source, settle });
 }
 
 export function skipRestoreBackupSearch(): Promise<void> {

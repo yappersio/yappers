@@ -1,6 +1,8 @@
 // #32/#34: the pure rules of the restore step and the unused-device strip.
 
-import type { BackupMergeReview, DeviceSnapshot, OwnDeviceReview, RestoreAskPhase, RestoreBackupSearch } from "../../bridge/backend";
+import type {
+  BackupMergeReview, DeviceSnapshot, OwnDeviceReview, RestoreAskPhase, RestoreBackupSearch, RestoreSource,
+} from "../../bridge/backend";
 import { friendCodeToLookUp } from "../people/friendCodePreview";
 import { parseInviteInput } from "../shortCodes/shortCode";
 
@@ -92,23 +94,45 @@ export function unusedDevices(devices: readonly DeviceSnapshot[]): DeviceSnapsho
     !device.isLocal && device.status !== "revoked" && device.unused === true && device.removal == null);
 }
 
+const deviceKey = (device: { deviceId: string; deviceGeneration: number }) => `${device.deviceId}:${device.deviceGeneration}`;
+
+/**
+ * #66: the review rows the live device list still names unused (same device and generation): the
+ * "Remove unused devices" notice warns only while one exists, from the same source as the strip.
+ */
+export function unusedReviewRows(review: readonly OwnDeviceReview[], live: readonly DeviceSnapshot[]): OwnDeviceReview[] {
+  const unused = new Set(unusedDevices(live).map(deviceKey));
+  return review.filter((device) => unused.has(deviceKey(device)));
+}
+
+/**
+ * #66: the review rows still on the account: a removed (revoked) or missing device goes, one whose
+ * removal failed stays for a retry. `null` (no live list yet) keeps every row.
+ */
+export function liveReviewRows(review: readonly OwnDeviceReview[], live: readonly DeviceSnapshot[] | null): OwnDeviceReview[] {
+  if (live === null) return [...review];
+  const rows = new Map(live.map((device) => [deviceKey(device), device]));
+  return review.filter((device) => {
+    const row = rows.get(deviceKey(device));
+    return row !== undefined && row.status !== "revoked";
+  });
+}
+
 /**
  * #59: whether "Get your backup from a trusted friend" opens by itself: on a device restored from
  * the recovery words, until the person dismissed or finished it, while no copy is found, installing
  * or installed.
+ *
+ * #65: only for an unresolved restore still in its foreground window (the backend ends it at its
+ * deadline and once the restore settled), and only when the source chosen with the words, now
+ * (`source`) or kept with the restore (`status.source`), permits it: none, or a friend.
  */
-export function askOffersItself(available: boolean, dismissed: boolean, status: RestoreBackupSearch | null): boolean {
-  if (!available || dismissed || status === null) return false;
-  switch (status.kind) {
-    case "none":
-      return true;
-    case "searching":
-      return !status.deviceName && !status.deviceSynced;
-    case "ended":
-      return !status.installed;
-    default:
-      return false;
-  }
+export function askOffersItself(available: boolean, dismissed: boolean, status: RestoreBackupSearch | null,
+  source: RestoreSource | null = null): boolean {
+  if (!available || dismissed || status === null || status.kind !== "searching") return false;
+  const kept = status.source ?? null;
+  if ((source !== null && source !== "friend") || (kept !== null && kept !== "friend")) return false;
+  return status.foreground && !status.deviceName && !status.deviceSynced;
 }
 
 /** Whether a restore's search is open: an ask of a friend then installs at once, else it only reviews. */

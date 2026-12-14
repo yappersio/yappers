@@ -13,6 +13,7 @@ use hub_app::{
     BackupMergeReview, OwnDeviceReview, RestoreAskPhase, RestoreBackupAskOutcome,
     RestoreBackupPreview, RestoreBackupSearchStatus,
 };
+use hub_store::RestoreAttemptSource;
 use serde::Serialize;
 
 use super::account_state_import::{
@@ -34,6 +35,8 @@ pub enum RestoreBackupSearchResponse {
         device_synced: bool,
         until_ms: u64,
         foreground: bool,
+        /// #65: the source noted for this restore ("device", "friend", "file", "empty").
+        source: Option<&'static str>,
     },
     Found {
         version: String,
@@ -180,6 +183,28 @@ pub(super) struct DeliveredRestorePreferences {
     settings_skipped: Vec<String>,
 }
 
+/// #65: the webview's name of a restore source.
+fn restore_source_name(source: RestoreAttemptSource) -> &'static str {
+    match source {
+        RestoreAttemptSource::Device => "device",
+        RestoreAttemptSource::Friend => "friend",
+        RestoreAttemptSource::File => "file",
+        RestoreAttemptSource::Empty => "empty",
+    }
+}
+
+/// #65: a restore source from the webview; any other name is none.
+fn restore_source(name: &str) -> Option<RestoreAttemptSource> {
+    [
+        RestoreAttemptSource::Device,
+        RestoreAttemptSource::Friend,
+        RestoreAttemptSource::File,
+        RestoreAttemptSource::Empty,
+    ]
+    .into_iter()
+    .find(|source| restore_source_name(*source) == name)
+}
+
 /// How long "I still use it" silences a device's unused flag.
 const KEEP_SILENCE_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 
@@ -202,6 +227,7 @@ impl DesktopState {
                     }),
                     until_ms,
                     foreground,
+                    source: self.app.restore_attempt_source().map(restore_source_name),
                 }
             }
             Some(RestoreBackupSearchStatus::Found { version }) => {
@@ -490,6 +516,20 @@ impl DesktopState {
             .is_some_and(|identity| identity.kind() == hub_store::LocalIdentityKind::Restored))
     }
 
+    /// #65: keeps the source chosen with the recovery words with this device's restore, and
+    /// with `settle`, that the person went on from the restore step: no prompt of this
+    /// restore offers itself again. Never a fresh start. Whether it was saved.
+    pub fn note_restore_attempt(
+        &self,
+        source: Option<&str>,
+        settle: bool,
+    ) -> Result<bool, DesktopStateError> {
+        self.require_app_unlocked()?;
+        Ok(self
+            .app
+            .note_restore_attempt(source.and_then(restore_source), settle))
+    }
+
     pub fn skip_restore_backup_search(&self) -> Result<(), DesktopStateError> {
         self.require_app_unlocked()?;
         self.app.skip_restore_backup_search();
@@ -558,5 +598,67 @@ impl DesktopState {
             .revision
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
             + 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #65: the source noted with the words comes back with the search, and settling the
+    /// restore lets go of its foreground without a fresh start.
+    #[tokio::test]
+    async fn a_noted_restore_source_and_settle_reach_the_search() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let now = hub_core::time::unix_now_ms_saturating();
+        assert!(
+            !state.note_restore_attempt(Some("device"), false).unwrap(),
+            "no restore"
+        );
+        state
+            .app
+            .store()
+            .write_restore_backup_search_window(hub_store::RestoreBackupSearchWindow {
+                opened_ms: now,
+                until_ms: now + 7 * 24 * 60 * 60 * 1_000,
+                skipped: false,
+                started_empty: false,
+            })
+            .unwrap();
+        assert!(matches!(
+            state.restore_backup_search().await.unwrap(),
+            RestoreBackupSearchResponse::Searching {
+                foreground: true,
+                source: None,
+                ..
+            }
+        ));
+        assert!(state.note_restore_attempt(Some("unknown"), false).unwrap());
+        assert!(state.note_restore_attempt(Some("device"), false).unwrap());
+        assert!(matches!(
+            state.restore_backup_search().await.unwrap(),
+            RestoreBackupSearchResponse::Searching {
+                foreground: true,
+                source: Some("device"),
+                ..
+            }
+        ));
+        assert!(state.note_restore_attempt(None, true).unwrap());
+        assert!(matches!(
+            state.restore_backup_search().await.unwrap(),
+            RestoreBackupSearchResponse::Searching {
+                foreground: false,
+                source: Some("device"),
+                ..
+            }
+        ));
+        let window = state
+            .app
+            .store()
+            .restore_backup_search_window()
+            .unwrap()
+            .unwrap();
+        assert!(!window.skipped, "settling is no fresh start");
     }
 }

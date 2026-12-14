@@ -25,17 +25,21 @@ export function UnusedDevicesStrip({ accountId, inline = false }: {
   const { messages } = useI18n();
   const text = messages.devices.restore;
   const navigate = useNavigate();
+  // #66: the same live source as the restore's "Remove unused devices" notice: this account's
+  // devices, by device and generation.
   const account = useCanonicalStore((state) =>
-    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready" ? state.loadState.snapshot.account : null);
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      && state.loadState.snapshot.account.accountId === accountId ? state.loadState.snapshot.account : null);
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set());
-  const unused = account === null ? [] : unusedDevices(account.devices.items).filter((device) => !kept.has(device.deviceId));
+  const key = (device: { deviceId: string; deviceGeneration: number }) => `${device.deviceId}:${device.deviceGeneration}`;
+  const unused = account === null ? [] : unusedDevices(account.devices.items).filter((device) => !kept.has(key(device)));
   const shown = unused.length > 0;
   useStageNotices(shown && !inline);
   useEffect(() => setKept(new Set()), [accountId]);
   if (!shown || account === null) return null;
 
   function keep() {
-    setKept((current) => new Set([...current, ...unused.map((device) => device.deviceId)]));
+    setKept((current) => new Set([...current, ...unused.map(key)]));
     for (const device of unused) void keepUnusedDevice(device.deviceId, device.deviceGeneration).catch(() => undefined);
   }
 

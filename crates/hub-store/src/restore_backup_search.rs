@@ -20,6 +20,9 @@ use crate::{Store, StoreError, schema};
 const KEY: &[u8] = b"window";
 const HISTORY_ASKS_KEY: &[u8] = b"history-asks";
 const HISTORY_PART_PREFIX: &[u8] = b"history-part/";
+/// #65: beside the window, an additive row this build adds; older builds never read it.
+const ATTEMPT_KEY: &[u8] = b"attempt";
+const ATTEMPT_BYTES: usize = 10;
 const ROW_BYTES: usize = 17;
 const SKIPPED: u8 = 1;
 const STARTED_EMPTY: u8 = 2;
@@ -57,6 +60,75 @@ impl RestoreBackupSearchWindow {
             until_ms: u64::from_be_bytes(row[8..16].try_into().ok()?),
             skipped: flags & SKIPPED != 0,
             started_empty: flags & STARTED_EMPTY != 0,
+        })
+    }
+}
+
+/// #65: the source the person chose with the recovery words for this device's restore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreAttemptSource {
+    /// Another signed-in device brings the account back.
+    Device,
+    /// A trusted friend's copy.
+    Friend,
+    /// A backup file.
+    File,
+    /// "Start empty".
+    Empty,
+}
+
+impl RestoreAttemptSource {
+    fn byte(source: Option<Self>) -> u8 {
+        match source {
+            None => 0,
+            Some(Self::Device) => 1,
+            Some(Self::Friend) => 2,
+            Some(Self::File) => 3,
+            Some(Self::Empty) => 4,
+        }
+    }
+
+    fn from_byte(byte: u8) -> Option<Option<Self>> {
+        Some(match byte {
+            0 => None,
+            1 => Some(Self::Device),
+            2 => Some(Self::Friend),
+            3 => Some(Self::File),
+            4 => Some(Self::Empty),
+            _ => return None,
+        })
+    }
+}
+
+/// #65: what one restore attempt decided, bound to its window by `opened_ms`: the source the
+/// person chose, and whether the restore is settled (a sibling converged, a copy installed or
+/// the person went on), so no prompt offers itself for it again. Never a fresh start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RestoreAttempt {
+    pub opened_ms: u64,
+    pub source: Option<RestoreAttemptSource>,
+    pub settled: bool,
+}
+
+impl RestoreAttempt {
+    fn encode(self) -> [u8; ATTEMPT_BYTES] {
+        let mut row = [0; ATTEMPT_BYTES];
+        row[..8].copy_from_slice(&self.opened_ms.to_be_bytes());
+        row[8] = RestoreAttemptSource::byte(self.source);
+        row[9] = u8::from(self.settled);
+        row
+    }
+
+    fn decode(row: &[u8]) -> Option<Self> {
+        let row = <&[u8; ATTEMPT_BYTES]>::try_from(row).ok()?;
+        Some(Self {
+            opened_ms: u64::from_be_bytes(row[..8].try_into().ok()?),
+            source: RestoreAttemptSource::from_byte(row[8])?,
+            settled: match row[9] {
+                0 => false,
+                1 => true,
+                _ => return None,
+            },
         })
     }
 }
@@ -173,6 +245,28 @@ impl Store {
         write
             .open_table(schema::RESTORE_BACKUP_SEARCH)?
             .insert(KEY, window.encode().as_slice())?;
+        write.commit()?;
+        Ok(())
+    }
+
+    /// #65: this device's restore attempt; `None` when none was noted.
+    pub fn restore_attempt(&self) -> Result<Option<RestoreAttempt>, StoreError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::RESTORE_BACKUP_SEARCH)?;
+        let Some(row) = table.get(ATTEMPT_KEY)? else {
+            return Ok(None);
+        };
+        RestoreAttempt::decode(row.value())
+            .map(Some)
+            .ok_or(StoreError::Corrupt("restore attempt"))
+    }
+
+    /// #65: replaces the restore attempt in one durable write.
+    pub fn write_restore_attempt(&self, attempt: RestoreAttempt) -> Result<(), StoreError> {
+        let write = crate::durable_write(&self.database())?;
+        write
+            .open_table(schema::RESTORE_BACKUP_SEARCH)?
+            .insert(ATTEMPT_KEY, attempt.encode().as_slice())?;
         write.commit()?;
         Ok(())
     }
@@ -307,6 +401,54 @@ mod tests {
         assert_eq!(store.restore_backup_search_window().unwrap(), None);
         store.stage_backup_history(&[]).unwrap();
         assert!(!store.has_staged_backup_history().unwrap());
+    }
+
+    /// #65: the attempt is an additive row beside the window: it round-trips, leaves the
+    /// window's own row as it was, and a torn row is corrupt, not absent.
+    #[test]
+    fn the_restore_attempt_round_trips_beside_an_unchanged_window() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let window = RestoreBackupSearchWindow {
+            opened_ms: 5,
+            until_ms: 9,
+            skipped: false,
+            started_empty: false,
+        };
+        store.write_restore_backup_search_window(window).unwrap();
+        assert_eq!(
+            store.restore_attempt().unwrap(),
+            None,
+            "absent in older data"
+        );
+        for source in [
+            None,
+            Some(RestoreAttemptSource::Device),
+            Some(RestoreAttemptSource::Friend),
+            Some(RestoreAttemptSource::File),
+            Some(RestoreAttemptSource::Empty),
+        ] {
+            let attempt = RestoreAttempt {
+                opened_ms: 5,
+                source,
+                settled: source.is_some(),
+            };
+            store.write_restore_attempt(attempt).unwrap();
+            assert_eq!(store.restore_attempt().unwrap(), Some(attempt));
+        }
+        assert_eq!(store.restore_backup_search_window().unwrap(), Some(window));
+        let write = crate::durable_write(&store.database()).unwrap();
+        write
+            .open_table(schema::RESTORE_BACKUP_SEARCH)
+            .unwrap()
+            .insert(ATTEMPT_KEY, [0_u8; 9].as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        assert!(matches!(
+            store.restore_attempt(),
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(store.restore_backup_search_window().unwrap(), Some(window));
     }
 
     #[test]

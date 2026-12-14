@@ -2097,6 +2097,19 @@ pub async fn restore_backup_available(state: Active) -> Result<bool, CommandErro
     state.restore_backup_available().map_err(Into::into)
 }
 
+/// #65: keeps the source chosen with the recovery words, and with `settle` that the person
+/// went on from the restore step, with this device's restore.
+#[tauri::command]
+pub async fn note_restore_attempt(
+    state: Active,
+    source: Option<String>,
+    settle: bool,
+) -> Result<bool, CommandError> {
+    state
+        .note_restore_attempt(source.as_deref(), settle)
+        .map_err(Into::into)
+}
+
 /// #32: "Continue without backup".
 #[tauri::command]
 pub fn skip_restore_backup_search(state: Active) -> Result<(), CommandError> {
@@ -2319,7 +2332,11 @@ mod tests {
         for (source, commands) in [
             (
                 include_str!("commands.rs"),
-                &["recovery_words_available", "restore_backup_available"][..],
+                &[
+                    "recovery_words_available",
+                    "restore_backup_available",
+                    "note_restore_attempt",
+                ][..],
             ),
             (
                 include_str!("salvage_commands.rs"),

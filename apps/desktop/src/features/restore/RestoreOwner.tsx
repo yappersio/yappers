@@ -38,7 +38,7 @@ import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import {
-  askFriendForRestoreBackup, confirmRestoreBackup, decideRestoreAnsweredFriends, declineFriendBackup, mergeFriendBackup, removeDevices,
+  askFriendForRestoreBackup, confirmRestoreBackup, decideRestoreAnsweredFriends, declineFriendBackup, mergeFriendBackup, noteRestoreAttempt, removeDevices,
   restoreAnsweredFriends, restoreBackupAvailable, restoreBackupSearch, restoreDeviceReview, skipRestoreBackupSearch, type BackupMergeResult,
   type BackupMergeReview, type ContactSnapshot, type DeviceSnapshot, type OwnDeviceReview, type RestoreAnsweredFriend, type RestoreBackupSearch,
 } from "../../bridge/backend";
@@ -67,10 +67,20 @@ import {
 } from "./restoreAskStore";
 import { startedEmptyRemembered, takeRecoverySource, type RecoverySource } from "../recovery/recoverySource";
 import {
-  askOffersItself, coalescedReads, mergeSummary, preselectedDevices, restorePollMs, restoreStepHolds, searchOpen,
-  type MergeSummary, type RestorePhase,
+  askOffersItself, coalescedReads, liveReviewRows, mergeSummary, preselectedDevices, restorePollMs, restoreStepHolds, searchOpen,
+  unusedDevices, unusedReviewRows, type MergeSummary, type RestorePhase,
 } from "./restoreModel";
 import { accountSessionStorage } from "../../shared/storage/scopedStorage";
+import type { ToastId } from "../../shared/ui/overlay/toast";
+
+/** #66: the account's live device list, or null while the snapshot is not this account's. */
+function liveDevicesOf(accountId: string): readonly DeviceSnapshot[] | null {
+  const state = canonicalStore.getState();
+  return state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+    && state.loadState.snapshot.account.accountId === accountId
+    ? state.loadState.snapshot.account.devices.items
+    : null;
+}
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 const NO_DEVICES: readonly DeviceSnapshot[] = [];
@@ -287,6 +297,18 @@ function RestoreOwnerBody({
     setStartedEmpty(startedEmptyRef.current);
   }, [accountId]);
 
+  // #65: the chosen source is kept with this device's restore once its search is open, so a later
+  // start knows it too (the in-memory choice is consumed above).
+  const sourceNoted = useRef(false);
+  useEffect(() => {
+    const source = chosenSource.current;
+    if (sourceNoted.current || source === undefined || source === null || status?.kind !== "searching") return;
+    if (status.source === source) { sourceNoted.current = true; return; }
+    sourceNoted.current = true;
+    noteRestoreAttempt(source, false).then((saved) => { if (!saved) sourceNoted.current = false; },
+      () => { sourceNoted.current = false; });
+  }, [status]);
+
   // #59: the ask offers itself once a first read shows no copy found or on its way.
   const offered = useRef(false);
   useEffect(() => {
@@ -301,7 +323,7 @@ function RestoreOwnerBody({
       openRestoreAsk();
       return;
     }
-    if (!askOffersItself(available, restoreAskDismissed(accountId), status)) return;
+    if (!askOffersItself(available, restoreAskDismissed(accountId), status, chosenSource.current)) return;
     offered.current = true;
     openRestoreAsk();
   }, [accountId, available, status]);
@@ -400,8 +422,34 @@ function RestoreOwnerBody({
     void toDevices();
   }
 
+  // #66: the "Remove unused devices" notice: its id, so it goes on Review, on the review's end, when
+  // the live list no longer names one of its devices unused, on an account switch and on unmount.
+  const reviewToast = useRef<ToastId | null>(null);
+  const reviewRows = useRef<OwnDeviceReview[]>([]);
+  function dismissReviewToast() {
+    if (reviewToast.current !== null) toast.dismiss(reviewToast.current);
+    reviewToast.current = null;
+    reviewRows.current = [];
+  }
+  const dismissReview = useRef(dismissReviewToast);
+  dismissReview.current = dismissReviewToast;
+  useEffect(() => () => dismissReview.current(), [accountId]);
+  // The same live source as the unused-devices strip: this account's devices, by device and generation.
+  const liveUnused = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      && state.loadState.snapshot.account.accountId === accountId
+      ? unusedDevices(state.loadState.snapshot.account.devices.items).map((device) => `${device.deviceId}:${device.deviceGeneration}`).join(",")
+      : null);
+  useEffect(() => {
+    if (reviewToast.current === null) return;
+    const live = liveDevicesOf(accountId);
+    if (live !== null && unusedReviewRows(reviewRows.current, live).length === 0) dismissReview.current();
+  }, [accountId, liveUnused]);
+
   async function toDevices() {
     finish();
+    // #65: the person went on from the restore step: no prompt of this restore offers itself again.
+    void noteRestoreAttempt(null, true).catch(() => undefined);
     if (reload.current || readSession(REVIEWED_KEY) === accountId) return;
     let others: OwnDeviceReview[];
     try {
@@ -410,9 +458,12 @@ function RestoreOwnerBody({
     } catch {
       return;
     }
-    if (others.length === 0) return;
+    const live = liveDevicesOf(accountId);
+    if (live === null || unusedReviewRows(others, live).length === 0) return;
     const text = messages.devices.restore;
-    toast.show({
+    dismissReviewToast();
+    reviewRows.current = others;
+    reviewToast.current = toast.show({
       tone: "info",
       title: text.reviewTitle,
       description: text.reviewLead,
@@ -421,14 +472,21 @@ function RestoreOwnerBody({
       action: {
         label: text.review,
         onAction() {
-          setDevices(others);
-          setPhase("devices");
+          dismissReview.current();
+          // The list as it is now, not as it was when the notice appeared.
+          void restoreDeviceReview().then((current) => {
+            const rows = liveReviewRows(current, liveDevicesOf(accountId));
+            if (rows.length === 0) return;
+            setDevices(rows);
+            setPhase("devices");
+          }, () => undefined);
         },
       },
     });
   }
   function finishDevices() {
     writeSession(REVIEWED_KEY, accountId);
+    dismissReviewToast();
     finish();
   }
   function finish() {
@@ -537,19 +595,24 @@ function BackupStep({ status, onAsk, onSkip, onContinue, onUnlock }: {
   );
 }
 
-function DevicesStep({ accountId, devices, onDone }: { accountId: string; devices: OwnDeviceReview[]; onDone(): void }) {
+function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: string; devices: OwnDeviceReview[]; onDone(): void }) {
   const { messages, localeTag } = useI18n();
   const password = useRootPassword(accountId);
   const text = messages.devices.restore;
   const confirm = useConfirm();
-  const projectionDevices = useCanonicalStore((state) =>
+  const liveDevices = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      && state.loadState.snapshot.account.accountId === accountId
       ? state.loadState.snapshot.account.devices.items
-      : NO_DEVICES);
+      : null);
+  const projectionDevices = liveDevices ?? NO_DEVICES;
   const removalIn = (list: readonly DeviceSnapshot[], device: OwnDeviceReview) =>
     list.find((row) =>
       row.deviceId === device.deviceId && row.deviceGeneration === device.deviceGeneration)?.removal ?? null;
   const removalOf = (device: OwnDeviceReview) => removalIn(projectionDevices, device);
+  // #66: a device removed meanwhile (here, on the Devices page or by a sibling) leaves the list; a
+  // failed removal stays for its retry.
+  const devices = liveReviewRows(reviewed, liveDevices);
   const [chosen, setChosen] = useState(() => {
     const initial = preselectedDevices(devices);
     for (const device of devices) if (removalOf(device) !== null) initial.delete(device.deviceId);
@@ -566,6 +629,11 @@ function DevicesStep({ accountId, devices, onDone }: { accountId: string; device
   };
   const failed = devices.filter((device) => removalOf(device) === "failed");
   const hasRemoval = devices.some((device) => removalOf(device) !== null);
+  const chosenCount = devices.filter((device) => chosen.has(device.deviceId)).length;
+  const resolved = devices.length === 0 && !busy;
+  const done = useRef(onDone);
+  done.current = onDone;
+  useEffect(() => { if (resolved) done.current(); }, [resolved]);
 
   async function runRemoval(targets: OwnDeviceReview[], closeWhenDone: boolean) {
     if (targets.length === 0) return;
@@ -619,9 +687,9 @@ function DevicesStep({ accountId, devices, onDone }: { accountId: string; device
             {messages.devices.retryRemoval(failed.length)}
           </HubButton>
         )}
-        {chosen.size > 0 && (
+        {chosenCount > 0 && (
           <HubButton variant="danger" state={Boolean(busy) ? "busy" : "idle"} disabled={busy} onClick={() => void remove()}>
-            {text.removeSelected(chosen.size)}
+            {text.removeSelected(chosenCount)}
           </HubButton>
         )}
       </>}>

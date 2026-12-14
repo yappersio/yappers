@@ -339,6 +339,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "mark_conversation_read",
     "merge_friend_backup",
     "move_data_aside_and_restart",
+    "note_restore_attempt",
     "pending_sends_put",
     "persist_backup_preferences",
     "pin_direct_message",

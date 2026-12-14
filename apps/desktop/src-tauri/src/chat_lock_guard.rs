@@ -1121,6 +1121,7 @@ pub(crate) const FREE: &[&str] = &[
     "mobile_audio_set_speaker",
     "mobile_audio_state",
     "move_data_aside_and_restart",
+    "note_restore_attempt",
     "permanent_friend_code",
     "persist_backup_preferences",
     "prepare_friend_invite",

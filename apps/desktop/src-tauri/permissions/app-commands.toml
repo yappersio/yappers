@@ -222,6 +222,7 @@ permissions = [
   "allow-my-yapps-remove",
   "allow-my-yapps-save-instance",
   "allow-my-yapps-update",
+  "allow-note-restore-attempt",
   "allow-pending-sends-discard",
   "allow-pending-sends-list",
   "allow-pending-sends-mark",

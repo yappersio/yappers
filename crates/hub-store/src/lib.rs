@@ -60,7 +60,9 @@ mod parked_backup_relationships;
 mod restore_backup_search;
 mod restored_ignores;
 pub use account_backup_friends::PendingBackupFriend;
-pub use restore_backup_search::{RestoreBackupSearchWindow, RestoreHistoryAsks};
+pub use restore_backup_search::{
+    RestoreAttempt, RestoreAttemptSource, RestoreBackupSearchWindow, RestoreHistoryAsks,
+};
 mod canonical_value;
 pub mod dm_history_share;
 pub mod reporting;

@@ -4,7 +4,7 @@ import type { BackupMergeReview, DeviceSnapshot, RestoreBackupSearch } from "../
 
 import {
   askCode, askOffersItself, askPhase, coalescedReads, mergeNames, mergeSummary, preselectedDevices, RESTORE_ASK_POLL_MS, RESTORE_STEP_POLL_MS,
-  restorePollMs, restoreStepHolds, searchOpen, searchSummary, unusedDevices,
+  liveReviewRows, restorePollMs, restoreStepHolds, searchOpen, searchSummary, unusedDevices, unusedReviewRows,
 } from "./restoreModel";
 
 it("does not offer a friend while the restored account is connecting to its own computer", () => {
@@ -56,6 +56,26 @@ describe("the restore step (#32/#34)", () => {
     expect(unusedDevices(devices).map((entry) => entry.deviceId)).toEqual(["old"]);
   });
 
+  it("warns of a review row only while the live list names it unused, by account device and generation (#66)", () => {
+    const review = (id: string, generation = 1) => ({ deviceId: id, deviceGeneration: generation, name: null, platform: null,
+      lastSeenMs: null, unused: true, inactive: false });
+    const rows = [review("old"), review("used"), review("again", 1)];
+    const live = [device("old", { unused: true }), device("used"), device("again", { unused: true, deviceGeneration: 2 })];
+    expect(unusedReviewRows(rows, live).map((entry) => entry.deviceId)).toEqual(["old"]);
+    expect(unusedReviewRows(rows, [device("old", { unused: true, status: "revoked" })])).toEqual([]);
+    expect(unusedReviewRows(rows, [device("old", { unused: true, removal: "publishing" })])).toEqual([]);
+    expect(unusedReviewRows(rows, [])).toEqual([]);
+  });
+
+  it("keeps the review rows still on the account and a failed removal for retry (#66)", () => {
+    const review = (id: string) => ({ deviceId: id, deviceGeneration: 1, name: null, platform: null, lastSeenMs: null,
+      unused: true, inactive: false });
+    const rows = [review("gone"), review("revoked"), review("failed"), review("kept")];
+    const live = [device("revoked", { status: "revoked" }), device("failed", { removal: "failed" }), device("kept")];
+    expect(liveReviewRows(rows, live).map((entry) => entry.deviceId)).toEqual(["failed", "kept"]);
+    expect(liveReviewRows(rows, null)).toEqual(rows);
+  });
+
   it("reads on its own only while the step shows a running search (G7-03)", () => {
     const searching = { kind: "searching", untilMs: 1, foreground: true } as const;
     expect(restorePollMs("backup", searching)).toBe(RESTORE_STEP_POLL_MS);
@@ -80,14 +100,26 @@ describe("the restore step (#32/#34)", () => {
   it("offers the ask by itself only on a restored device, until dismissed, while no copy is found (#59)", () => {
     const searching = { kind: "searching", untilMs: 1, foreground: true } as const;
     expect(askOffersItself(true, false, searching)).toBe(true);
-    expect(askOffersItself(true, false, { kind: "none" })).toBe(true);
-    expect(askOffersItself(true, false, { kind: "ended", installed: false })).toBe(true);
+    // #65: only an unresolved restore still in its foreground window offers the ask by itself.
+    expect(askOffersItself(true, false, { kind: "none" })).toBe(false);
+    expect(askOffersItself(true, false, { kind: "ended", installed: false })).toBe(false);
+    expect(askOffersItself(true, false, { ...searching, foreground: false })).toBe(false);
     expect(askOffersItself(false, false, searching)).toBe(false);
     expect(askOffersItself(true, true, searching)).toBe(false);
     expect(askOffersItself(true, false, null)).toBe(false);
     expect(askOffersItself(true, false, { kind: "ended", installed: true })).toBe(false);
     expect(askOffersItself(true, false, { kind: "found", version: "3" })).toBe(false);
     expect(askOffersItself(true, false, { kind: "asking", holderName: null, phase: "connecting" })).toBe(false);
+  });
+
+  it("offers the ask by itself only when the restore's source permits it, chosen now or kept with the restore (#65)", () => {
+    const searching = { kind: "searching", untilMs: 1, foreground: true } as const;
+    expect(askOffersItself(true, false, searching, "friend")).toBe(true);
+    expect(askOffersItself(true, false, { ...searching, source: "friend" })).toBe(true);
+    for (const source of ["device", "file", "empty"] as const) {
+      expect(askOffersItself(true, false, searching, source)).toBe(false);
+      expect(askOffersItself(true, false, { ...searching, source })).toBe(false);
+    }
   });
 
   it("shows the ask's phase from the search, else connecting (#59)", () => {
