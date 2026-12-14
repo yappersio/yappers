@@ -1643,6 +1643,14 @@ impl ScopedRoomSessionClient {
         note: Option<String>,
     ) -> Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError> {
         let asked_at_ms = current_time_ms();
+        // Capture the prior row before dialing. A refusal must never end a
+        // replacement request that appeared while this attempt was in flight.
+        let prior = self.app.upgrade().and_then(|app| {
+            app.store()
+                .outgoing_join(join_link.room_id())
+                .ok()
+                .flatten()
+        });
         let redemption = self
             .redeem_join_link_since(join_link.clone(), display_name.clone(), note.clone(), None)
             .await;
@@ -1663,6 +1671,9 @@ impl ScopedRoomSessionClient {
                 )
             {
                 return Ok(ScopedJoinLinkRedemption::Queued(join_link.room_id()));
+            }
+            if let (Err(error), Some(prior)) = (&redemption, prior) {
+                super::outgoing_join::note_refusal(&app, &join_link, &prior, error);
             }
             if let Ok(redemption) = &redemption {
                 super::outgoing_join::note_redeemed(

@@ -474,6 +474,22 @@ async fn ask_again(client: &ScopedRoomSessionClient, join: &RoomScopedOutgoingJo
     }
 }
 
+pub(super) fn note_refusal(
+    app: &Arc<HubApp>,
+    link: &ScopedJoinLink,
+    prior: &RoomScopedOutgoingJoin,
+    error: &ScopedJoinLinkRedemptionError,
+) {
+    if !prior.declined
+        && asked_for_error(error) == Asked::Declined
+        && ScopedJoinLink::parse(&prior.link)
+            .is_ok_and(|held| held.link_operation_id() == link.link_operation_id())
+        && finish_ask(app, link.room_id(), prior, Asked::Declined) == Some(Asked::Declined)
+    {
+        app.scoped_room_runtime.outgoing_join_wake().notify_one();
+    }
+}
+
 fn asked_for_error(error: &ScopedJoinLinkRedemptionError) -> Asked {
     use ScopedJoinLinkRedemptionError as E;
     match error {

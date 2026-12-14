@@ -169,6 +169,78 @@ async fn a_serving_only_issuer_refuses_an_invitee_join() {
     seeder_case(check_invitee_refusal()).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_serving_only_link_issuer_cannot_leave_a_requester_queued() {
+    seeder_case(check_requester_refusal()).await;
+}
+
+async fn check_requester_refusal() {
+    use crate::scoped_room::{ScopedJoinLinkOptions, ScopedJoinLinkRedemptionError};
+    let owner = TestAccount::create("seeder-link-owner").await;
+    let requester = TestAccount::create("seeder-link-requester").await;
+    let base = test_now_ms();
+    let rooms = owner.app.scoped_rooms();
+    let room = rooms
+        .create_space_with_policy(
+            &owner.device,
+            "Seeder",
+            hub_core::room_scoped_control::RoomScopedJoinPolicy::OPEN,
+            base,
+        )
+        .unwrap()
+        .room_id;
+    let link = rooms
+        .create_join_link(
+            &owner.device,
+            room,
+            ScopedJoinLinkOptions {
+                expires_in_ms: None,
+                max_uses: None,
+                requires_approval: false,
+            },
+            loopback_endpoint_hint(owner.endpoint_id()),
+            base + 1,
+        )
+        .unwrap();
+    owner.app.set_serving_only();
+    let network = MemoryNetwork::new();
+    let issuer = start_inbound_runtime(&owner, &network);
+    let client = start_inbound_runtime(&requester, &network);
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.redeem_join_link(link.clone(), None, None),
+    )
+    .await
+    .expect("link refusal must be immediate");
+    assert!(matches!(
+        result,
+        Err(ScopedJoinLinkRedemptionError::JoinRefused(
+            crate::ScopedJoinError::ClosedByPeer { code, retry_after_ms: None }
+        )) if code == RoomScopedCloseCode::UNAUTHORIZED.code()
+    ));
+    assert!(requester.app.store().outgoing_join(room).unwrap().is_none());
+    assert_eq!(network.link_counts().0, 1);
+    // Trying a queued link explicitly must also stop that exact pending row.
+    assert!(crate::scoped_room::outgoing_join::note_unreachable(
+        &requester.app,
+        &link,
+        None,
+        None,
+        test_now_ms()
+    ));
+    let refused = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.redeem_join_link(link, None, None),
+    )
+    .await
+    .expect("a previous offline queue cannot defer the refusal");
+    assert!(refused.unwrap_err().is_refusal());
+    let row = requester.app.store().outgoing_join(room).unwrap().unwrap();
+    assert!(row.declined && !row.waiting_for_member);
+    client.shutdown().await.unwrap();
+    issuer.shutdown().await.unwrap();
+}
+
 async fn check_invitee_refusal() {
     let base = test_now_ms();
     let owner = TestAccount::create("seeder-gate-3").await;
