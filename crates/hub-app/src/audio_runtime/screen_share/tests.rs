@@ -2192,6 +2192,51 @@ fn connect_raw(node: &Node, raw: &RawPeer) -> RawLink {
 }
 
 #[tokio::test(start_paused = true)]
+async fn stream_info_without_a_placement_cannot_keep_a_watch_waiting_forever() {
+    for displaced in [false, true] {
+        let viewer = Node::new(1, relay(WIDE_UPLOAD));
+        let sharer = RawPeer::new(0);
+        let mut link = connect_raw(&viewer, &sharer);
+        let mut watch = viewer
+            .runtime
+            .watch(sharer.peer, TRACK, both(), WatchAsk::MAIN)
+            .await
+            .unwrap();
+        assert!(matches!(
+            link.next_control().await,
+            StreamControl::Subscribe { .. }
+        ));
+        link.inbox
+            .deliver(info_control(TRACK, stream_info(79, false)));
+        if displaced {
+            link.inbox.deliver(parent_control(
+                TRACK,
+                StreamParent {
+                    generation: 79,
+                    parent: None,
+                    depth: 1,
+                },
+            ));
+            link.inbox.deliver(StreamControl::Refused {
+                track: TRACK,
+                reason: hub_core::video_media::StreamRefusal::FULL,
+            });
+        }
+        let end = timeout(Duration::from_secs(25), ended(&mut watch))
+            .await
+            .expect("metadata is not a placement and a silent retry must expire");
+        assert_eq!(end, WatchEnd::Unavailable);
+        let mut retries = 0;
+        while let Ok(control) = link.controls.try_recv() {
+            if matches!(control, StreamControl::Subscribe { .. }) {
+                retries += 1;
+            }
+        }
+        assert_eq!(retries, if displaced { 3 } else { 2 });
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_admission() {
     use hub_core::video_media::{ChildAction, StreamChild, StreamProgress};
     let viewer = Node::new(1, relay(WIDE_UPLOAD));

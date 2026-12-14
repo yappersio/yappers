@@ -946,6 +946,8 @@ impl ShareHub {
         if viewer.parent == Some(Some(peer)) {
             viewer.parent = None;
             viewer.depth = None;
+            viewer.watch_sent = Instant::now();
+            viewer.watch_attempts = 1;
             self.ask_reparent(peer, ReparentReason::PARENT_GONE);
         }
     }
@@ -1574,7 +1576,19 @@ impl ShareHub {
             // No reports for an absent route. Subscribe on the new link.
             return;
         }
-        let Some(generation) = viewer.generation() else {
+        if let Some(at) = viewer.rewatch_at {
+            if now >= at {
+                viewer.rewatch_at = None;
+                viewer.watch_sent = now;
+                viewer.watch_attempts = 1;
+                let watch = viewer.watch();
+                self.send_to(sharer, watch);
+            }
+            return;
+        }
+        // Info can arrive before admission. Only a committed parent (the
+        // publisher or a relay) answers the subscription, including a retry.
+        if viewer.parent.is_none() {
             if now.duration_since(viewer.watch_sent) < watch_retry_interval(parent_rtt) {
                 return;
             }
@@ -1587,15 +1601,10 @@ impl ShareHub {
             let watch = viewer.watch();
             self.send_to(sharer, watch);
             return;
-        };
-
-        if viewer.rewatch_at.is_some_and(|at| now >= at) {
-            // The watch goes out again; the next second reports as usual.
-            viewer.rewatch_at = None;
-            let watch = viewer.watch();
-            self.send_to(sharer, watch);
-            return;
         }
+        let Some(generation) = viewer.generation() else {
+            return;
+        };
         viewer.seconds.push_back(0);
         while viewer.seconds.len() > BITRATE_WINDOW + 1 {
             viewer.seconds.pop_front();
