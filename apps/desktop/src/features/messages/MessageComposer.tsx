@@ -35,7 +35,8 @@ import { useFileDrop } from "../composer/useFileDrop";
 import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
 import { holdsSentDraft } from "../composer/sentDraft";
-import { sentDrafts } from "../composer/textSend";
+import { useCompositionCut } from "../composer/compositionCut";
+import { textSends } from "../composer/textSend";
 import { directSendKey, directSendQueue, sendDirectFiles } from "./directSendQueue";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
 import type { WebxdcDraftTarget } from "../../bridge/webxdcBridge";
@@ -63,7 +64,15 @@ import { PollCreateDialog, type NewPoll } from "../messageBody/PollCreateDialog"
 import { sendDirectPoll } from "../../bridge/backend";
 import { appLockCovers } from "../lock/appLockStore";
 
-import { dmDrafts, keepDmDraft, clearDmDraft, discardDmDraft } from "./dmDrafts";
+import {
+  clearDmDraft,
+  discardDmDraft,
+  dmDraft,
+  dmDraftRevision,
+  dmDrafts,
+  dmSendKey,
+  keepDmDraft,
+} from "./dmDrafts";
 
 /**
  * The direct-message composer over P1E's `HubComposer` (design-system
@@ -134,11 +143,12 @@ export function MessageComposer({
       title: messages.scopedSpaces.pollCreateFailed,
       description: messages.scopedSpaces.errorMessage(code),
     });
-  // The sent-text guard's key (`composer/textSend.ts`, #63).
-  const sentKey = `dm:${key}`;
   const [draft, setDraftValue] = useState(() =>
-    mergeWebxdcDraftText(sentDrafts.restore(sentKey, dmDrafts.get(key)?.value ?? ""), openingAppDraft?.text ?? ""),
+    mergeWebxdcDraftText(dmDraft(key), openingAppDraft?.text ?? ""),
   );
+  // The draft revision `draft` belongs to: set with it by a send, so a write from an older render or
+  // callback is ignored (#63, `composer/textSend.ts`).
+  const [draftRevision, setDraftRevision] = useState(() => dmDraftRevision(key));
   const [draftKey, setDraftKey] = useState(key);
   // A note of this composer's own (the files the send would refuse), until the files change.
   const [notice, setNotice] = useState<string | null>(null);
@@ -154,7 +164,7 @@ export function MessageComposer({
   const currentKey = useRef(key);
   currentKey.current = key;
   function setDraft(value: string) {
-    keepDmDraft(key, value);
+    keepDmDraft(key, value, draftRevision);
     setDraftValue(value);
   }
   /**
@@ -173,7 +183,8 @@ export function MessageComposer({
     const pending = peekWebxdcDraft(appDraftTarget);
     openingAppDraftApplied.current = pending;
     setDraftKey(key);
-    setDraftValue(mergeWebxdcDraftText(sentDrafts.restore(sentKey, dmDrafts.get(key)?.value ?? ""), pending?.text ?? ""));
+    setDraftValue(mergeWebxdcDraftText(dmDraft(key), pending?.text ?? ""));
+    setDraftRevision(dmDraftRevision(key));
     setNotice(null);
   }
   useEffect(() => setNotice(null), [tray.selection]);
@@ -201,6 +212,7 @@ export function MessageComposer({
   }, [appDraftTarget, key, target]);
 
   const input = useRef<HTMLTextAreaElement | null>(null);
+  const composition = useCompositionCut(input);
   const root = useRef<HTMLDivElement | null>(null);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
@@ -408,20 +420,25 @@ export function MessageComposer({
     const submitted = draft;
     const answeredReply = reply;
     const here = () => mounted.current && currentKey.current === key;
-    void sentDrafts.send({
-      key: sentKey,
+    void textSends.send({
+      key: dmSendKey(key),
       submitted,
-      field: { update: (change) => { if (here()) setDraftValue(change); } },
-      kept: {
-        update: (change) => {
-          const next = change(dmDrafts.get(key)?.value ?? "");
-          if (next === "") discardDmDraft(key);
-          else keepDmDraft(key, next);
+      field: {
+        update: (change, revision) => {
+          if (!here()) return;
+          // An IME still composing here is composing the sent text; its commit does not come back.
+          composition.cut();
+          setDraftValue((current) => {
+            const next = change(current);
+            keepDmDraft(key, next, revision);
+            return next;
+          });
+          setDraftRevision(revision);
         },
       },
+      kept: { update: (change, revision) => keepDmDraft(key, change(dmDraft(key)), revision) },
       isCurrent: here,
       keep: () => directSendQueue.submit({ accountId, peerAccountId, ...answered }, submitted),
-      now: () => Date.now(),
     }).then(
       (outcome) => {
         if (outcome === "busy") return;
@@ -460,10 +477,10 @@ export function MessageComposer({
       <ChatComposer
         yappChat={{ kind: "dm", peerAccountId, name: peerName }}
         value={draft}
-        onValueChange={(change) => {
+        onValueChange={(next) => {
+          // The commit of a composition that was open when its text was sent is not input (#63).
+          if (!composition.accepts()) return;
           logoComposerInput();
-          // An IME or keyboard re-committing the text just sent is not the next message (#63).
-          const next = sentDrafts.input(sentKey, latestDraft.current, change);
           setDraft(next);
           typing.input(next);
           mention.follow(next);

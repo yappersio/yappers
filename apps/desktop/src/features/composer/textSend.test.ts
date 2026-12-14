@@ -1,24 +1,15 @@
 // Finding #63: after Enter the sent text stayed in the composer or came back, and Enter sent it again.
-// Each case drives the send flow both composers use (`ScopedComposer`, `MessageComposer`) with a
-// field and a kept draft as the components hold them, a keep that answers when the test says so,
-// and the input the keyboard (or an IME) delivers meanwhile.
+// Each case drives the send flow both composers use (`ScopedComposer`, `MessageComposer`): a field
+// and a kept draft that carry the revision they were written under, as the components hold them, a
+// keep that answers when the test says so, and the keyboard's or an IME's input meanwhile.
 
 import { describe, expect, it } from "vitest";
 
-import { createSentDrafts, SENT_ECHO_MS, type DraftSlot, type SentDrafts } from "./textSend";
+import { createCompositionCut } from "./compositionCut";
+import { createTextSends, type DraftSlot, type RevisedDraft, type TextSends } from "./textSend";
 
 const SENT = "kanka cozunurluk kısmıs ya";
 const KEY = "space:channel";
-
-function slot(initial: string): DraftSlot & { value: string } {
-  const held = {
-    value: initial,
-    update(change: (current: string) => string) {
-      held.value = change(held.value);
-    },
-  };
-  return held;
-}
 
 function deferred() {
   let resolve!: () => void;
@@ -27,36 +18,55 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-/** One composer: its field, its kept draft, a clock and the keyboard. */
-function composer() {
-  let clock = 1_000;
-  const sent: SentDrafts = createSentDrafts(() => clock);
+/** One composer: its field, its chat's kept draft, the keyboard and an IME. */
+function composer(sends: TextSends = createTextSends()) {
   let current = true;
-  const field = slot(SENT);
-  const kept = slot(SENT);
+  const composition = createCompositionCut();
+  // The kept draft refuses a write made under an older revision, as `keepDraft`/`keepDmDraft` do.
+  const store: { draft: RevisedDraft | undefined } = { draft: { value: SENT, revision: sends.current(KEY) } };
+  const write = (value: string, revision: number) => {
+    if (sends.accepts(KEY, revision)) store.draft = { value, revision };
+  };
+  const field = {
+    value: SENT,
+    revision: sends.current(KEY),
+    update(change: (current: string) => string, revision: number) {
+      composition.cut();
+      field.value = change(field.value);
+      field.revision = revision;
+      write(field.value, revision);
+    },
+  };
+  const kept: DraftSlot = {
+    update: (change, revision) => write(change(store.draft?.value ?? ""), revision),
+  };
   return {
-    sent,
+    sends,
     field,
-    kept,
-    tick(ms: number) { clock += ms; },
+    store,
+    composition,
+    /** A write of the kept draft, under the revision its writer saw. */
+    write,
     leave() { current = false; },
-    /** A keystroke or an IME commit: the field's change as the composer's onValueChange takes it. */
+    /** The composer mounting again for the chat: what its field starts with. */
+    remount() { return sends.restore(KEY, store.draft); },
+    /** A keystroke, a paste or an IME commit: the field's change as onValueChange takes it. */
     type(next: string) {
-      field.value = sent.input(KEY, field.value, next);
-      kept.value = field.value;
+      if (!composition.accepts()) return;
+      field.value = next;
+      write(next, field.revision);
     },
     /** Enter: what the composer submits, with a keep that answers when `ack` settles. */
     enter(ack: Promise<void> | (() => Promise<void>)) {
       const submitted = field.value;
       if (submitted.trim().length === 0) return Promise.resolve("empty" as const);
-      return sent.send({
+      return sends.send({
         key: KEY,
         submitted,
         field,
         kept,
         isCurrent: () => current,
         keep: () => (typeof ack === "function" ? ack() : ack),
-        now: () => clock,
       });
     },
   };
@@ -73,55 +83,82 @@ describe("a sent text never comes back (finding #63)", () => {
     ack.resolve();
     expect(await sending).toBe("sent");
     expect(view.field.value).toBe(" compresslemis");
-    expect(view.field.value.includes(SENT)).toBe(false);
+    expect(view.store.draft?.value).toBe(" compresslemis");
   });
 
   it("keeps only the new words when they were typed onto the sent text before it cleared", async () => {
     const view = composer();
     const ack = deferred();
-    // The keyboard's input landed in the same frame as Enter, onto the text the field still showed.
+    // The keyboard's input landed between Enter and the clear, onto the text the field still showed.
     view.field.value = `${SENT} compresslemis`;
-    const sending = view.sent.send({
-      key: KEY, submitted: SENT, field: view.field, kept: view.kept,
-      isCurrent: () => true, keep: () => ack.promise, now: () => 0,
+    const sending = view.sends.send({
+      key: KEY, submitted: SENT, field: view.field, kept: { update: () => undefined },
+      isCurrent: () => true, keep: () => ack.promise,
     });
     ack.resolve();
     await sending;
     expect(view.field.value).toBe("compresslemis");
   });
 
-  it("does not let a draft write of the pre-send text, landing while the send is kept, restore it", async () => {
+  it("ignores a draft write of the pre-send text that lands while the send is kept", async () => {
     const view = composer();
+    const before = view.field.revision;
     const ack = deferred();
     const sending = view.enter(ack.promise);
-    // An older render's draft write lands after the clear.
-    view.kept.value = SENT;
-    expect(view.sent.restore(KEY, view.kept.value)).toBe("");
+    // An older render's or callback's write, made under the revision before the send.
+    view.write(SENT, before);
+    expect(view.store.draft?.value).toBe("");
+    expect(view.remount()).toBe("");
     ack.resolve();
     await sending;
-    view.tick(SENT_ECHO_MS - 1);
-    expect(view.sent.restore(KEY, view.kept.value)).toBe("");
+    view.write(SENT, before);
+    expect(view.remount()).toBe("");
   });
 
-  it("drops an IME's composition end that re-commits the sent text after the clear", async () => {
+  it("does not restore a kept draft written before the send", () => {
+    const sends = createTextSends();
+    const stale: RevisedDraft = { value: SENT, revision: sends.current(KEY) };
+    void sends.send({
+      key: KEY, submitted: SENT, field: { update: () => undefined }, kept: { update: () => undefined },
+      isCurrent: () => false, keep: () => new Promise(() => undefined),
+    });
+    expect(sends.restore(KEY, stale)).toBe("");
+    expect(sends.restore(KEY, { value: "typed since", revision: sends.current(KEY) })).toBe("typed since");
+  });
+
+  it("drops an IME's commit of the composition that was open at the send, and counts typing after it", async () => {
     const view = composer();
+    view.composition.start();
     const ack = deferred();
     const sending = view.enter(ack.promise);
+    // The keyboard commits the composing word, then the whole line, into the cleared field.
+    view.type("ya");
+    view.composition.end();
     view.type(SENT);
     expect(view.field.value).toBe("");
+    view.composition.settle();
     ack.resolve();
     await sending;
-    view.tick(200);
-    view.type(`${SENT}\n`);
-    expect(view.field.value).toBe("");
-    // Enter on the empty field sends nothing.
     expect(await view.enter(Promise.resolve())).toBe("empty");
+    // A composition begun after the clear is typing.
+    view.composition.start();
+    view.type("yeni");
+    view.composition.end();
+    view.composition.settle();
+    expect(view.field.value).toBe("yeni");
+  });
+
+  it("keeps a whole paste that begins with the message just sent", async () => {
+    const view = composer();
+    await view.enter(Promise.resolve());
+    view.type(`${SENT} and the rest of the note`);
+    expect(view.field.value).toBe(`${SENT} and the rest of the note`);
+    expect(view.remount()).toBe(`${SENT} and the rest of the note`);
   });
 
   it("still lets the same words be typed again, key by key, as a new message", async () => {
     const view = composer();
     await view.enter(Promise.resolve());
-    view.tick(100);
     let typed = "";
     for (const character of SENT) {
       typed += character;
@@ -135,11 +172,10 @@ describe("a sent text never comes back (finding #63)", () => {
     const ack = deferred();
     const sending = view.enter(ack.promise);
     view.leave();
-    // The channel's composer mounts again and reads its kept draft.
-    expect(view.sent.restore(KEY, view.kept.value)).toBe("");
+    expect(view.remount()).toBe("");
     ack.resolve();
     await sending;
-    expect(view.kept.value).toBe("");
+    expect(view.remount()).toBe("");
   });
 
   it("gives the text back when the keep fails, in the field or in the kept draft of a channel left", async () => {
@@ -150,6 +186,7 @@ describe("a sent text never comes back (finding #63)", () => {
     failed.reject(new Error("store refused"));
     await expect(sending).rejects.toThrow("store refused");
     expect(here.field.value).toBe(`${SENT}\nnext`);
+    expect(here.remount()).toBe(`${SENT}\nnext`);
 
     const left = composer();
     const failedAway = deferred();
@@ -157,7 +194,7 @@ describe("a sent text never comes back (finding #63)", () => {
     left.leave();
     failedAway.reject(new Error("store refused"));
     await expect(away).rejects.toThrow("store refused");
-    expect(left.sent.restore(KEY, left.kept.value)).toBe(SENT);
+    expect(left.remount()).toBe(SENT);
   });
 
   it("sends once however slow the acknowledgement: Enter meanwhile has nothing to send, and a second send waits", async () => {
@@ -165,7 +202,6 @@ describe("a sent text never comes back (finding #63)", () => {
     const ack = deferred();
     const sends: string[] = [];
     const first = view.enter(ack.promise.then(() => { sends.push("first"); }));
-    view.tick(5_000);
     expect(view.field.value).toBe("");
     expect(await view.enter(Promise.resolve())).toBe("empty");
     view.type("another");

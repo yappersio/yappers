@@ -32,7 +32,8 @@ import type { ComposerContext, ComposerFeedback, ComposerSendState } from "../..
 import { insertDroppedText } from "../../shared/ui/composite/composerDropModel";
 import type { ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { sentDrafts } from "../composer/textSend";
+import { useCompositionCut } from "../composer/compositionCut";
+import { textSends, type RevisedDraft } from "../composer/textSend";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
 import { PollCreateDialog, type NewPoll } from "../messageBody/PollCreateDialog";
 import { isPerfDiagnostics, startPerfDiagnostics, usePerfReportDelivery } from "../composer/perfDiagnostics";
@@ -102,7 +103,7 @@ const COUNTER: ComposerCounter = { showFrom: MESSAGE_COUNTER_FROM, maxBytes: SCO
 
 /** Drafts per Space and channel for this session, oldest first (bounded). */
 const DRAFTS = 100;
-const drafts = new Map<string, string>();
+const drafts = new Map<string, RevisedDraft>();
 
 /** Activity pauses effects without removing state. Each visible lifetime owns its async work. */
 export function createScopedComposerLifetime() {
@@ -155,21 +156,28 @@ function draftKey(spaceId: string, channelId: string): string {
   return `${spaceId}:${channelId}`;
 }
 
-/** The draft of a channel's composer this session, if any. */
-export function scopedDraft(spaceId: string, channelId: string): string {
-  return drafts.get(draftKey(spaceId, channelId)) ?? "";
-}
-
-/** The conversation key the sent-text guard (`composer/textSend.ts`) knows a channel's composer by. */
+/** The conversation key a channel's sends and draft revisions go by (`composer/textSend.ts`). */
 function sentKey(spaceId: string, channelId: string): string {
   return `space:${draftKey(spaceId, channelId)}`;
 }
 
-function keepDraft(spaceId: string, channelId: string, value: string): void {
+/** The draft of a channel's composer this session, if any; one written before a send is not (#63). */
+export function scopedDraft(spaceId: string, channelId: string): string {
+  return textSends.restore(sentKey(spaceId, channelId), drafts.get(draftKey(spaceId, channelId)));
+}
+
+/** The chat's draft revision now, for a write that is current by construction. */
+function draftRevision(spaceId: string, channelId: string): number {
+  return textSends.current(sentKey(spaceId, channelId));
+}
+
+/** Keeps a channel's draft; a write made under a revision older than the chat's is ignored (#63). */
+function keepDraft(spaceId: string, channelId: string, value: string, revision: number): void {
+  if (!textSends.accepts(sentKey(spaceId, channelId), revision)) return;
   const key = draftKey(spaceId, channelId);
   drafts.delete(key);
   if (value.length === 0) return;
-  drafts.set(key, value);
+  drafts.set(key, { value, revision });
   if (drafts.size <= DRAFTS) return;
   const oldest = drafts.keys().next().value;
   if (oldest !== undefined) drafts.delete(oldest);
@@ -302,9 +310,10 @@ export function ScopedComposer({
   const openingAppDraft = peekWebxdcDraft(appDraftTarget);
   const openingAppDraftApplied = useRef(openingAppDraft);
   const [value, setValue] = useState(() =>
-    // A kept draft that is a text still being sent (or just sent) does not come back (#63).
-    mergeWebxdcDraftText(sentDrafts.restore(sentKey(spaceId, scopeId), scopedDraft(spaceId, scopeId)), openingAppDraft?.text ?? ""),
+    mergeWebxdcDraftText(scopedDraft(spaceId, scopeId), openingAppDraft?.text ?? ""),
   );
+  // The draft revision `value` belongs to: set with it by a send, so a write from an older render is ignored (#63).
+  const [fieldRevision, setFieldRevision] = useState(() => draftRevision(spaceId, scopeId));
   const [sendState, setSendState] = useState<ComposerSendState>("idle");
   const [feedback, setFeedback] = useState<ComposerFeedback | null>(null);
   const [selection, publishSelection] = useState<SpaceAttachmentSelection | null>(null);
@@ -345,6 +354,7 @@ export function ScopedComposer({
   // The input, for the focus, the caret and the suggestion list; the view's own ref gets it too.
   const input = useRef<HTMLTextAreaElement | null>(null);
   const mergedInput = useMergeRefs<HTMLTextAreaElement>([input, inputRef]);
+  const composition = useCompositionCut(input);
   const root = useRef<HTMLDivElement | null>(null);
 
   // The tray's selection is the backend's: when the composer goes (a channel switch), so does it.
@@ -368,8 +378,8 @@ export function ScopedComposer({
   // The draft outlives the composer (a channel switch, a Space round trip);
   // during an edit the draft is the stashed text.
   useEffect(() => {
-    keepDraft(spaceId, scopeId, editingId === null ? value : stash.current);
-  }, [editingId, scopeId, spaceId, value]);
+    keepDraft(spaceId, scopeId, editingId === null ? value : stash.current, fieldRevision);
+  }, [editingId, fieldRevision, scopeId, spaceId, value]);
 
   // A Yapp's sendToChat draft lands here: its text after what the reader
   // typed, and its file as the tray's selection. A file that would replace
@@ -384,7 +394,8 @@ export function ScopedComposer({
         if (incoming.text.length > 0 && incoming !== openingAppDraftApplied.current) {
           setValue((current) => {
             const next = mergeWebxdcDraftText(current, incoming.text);
-            keepDraft(spaceId, scopeId, next);
+            // Merged into the latest value, so it is the chat's current revision.
+            keepDraft(spaceId, scopeId, next, draftRevision(spaceId, scopeId));
             return next;
           });
         }
@@ -772,7 +783,7 @@ export function ScopedComposer({
       try {
         // The tour leaves the channel at once: the kept draft is emptied as well as the input.
         await startPerfDiagnostics(confirm, composerText.perfDiagnostics, messages.common.fileFilters.text, replyKey, () => {
-          keepDraft(spaceId, scopeId, "");
+          keepDraft(spaceId, scopeId, "", draftRevision(spaceId, scopeId));
           setValue((current) => (current === submitted ? "" : current));
         });
       } finally {
@@ -828,14 +839,22 @@ export function ScopedComposer({
       // draft at once and comes back only if it could not be kept, so a quit or a crash still never
       // loses it, a key typed during a slow keep never leaves the sent text behind, and Enter never
       // sends it twice (`composer/textSend.ts`). The next message can follow while this one sends.
-      const revision = lifetime.capture();
+      const visible = lifetime.capture();
       try {
-        const outcome = await sentDrafts.send({
+        const outcome = await textSends.send({
           key: sentKey(spaceId, scopeId),
           submitted,
-          field: { update: (change) => { if (lifetime.current(revision)) setValue(change); } },
-          kept: { update: (change) => keepDraft(spaceId, scopeId, change(scopedDraft(spaceId, scopeId))) },
-          isCurrent: () => lifetime.current(revision),
+          field: {
+            update: (change, draft) => {
+              if (!lifetime.current(visible)) return;
+              // An IME still composing here is composing the sent text; its commit does not come back.
+              composition.cut();
+              setValue(change);
+              setFieldRevision(draft);
+            },
+          },
+          kept: { update: (change, draft) => keepDraft(spaceId, scopeId, change(scopedDraft(spaceId, scopeId)), draft) },
+          isCurrent: () => lifetime.current(visible),
           keep: () => scopedSendQueue.submit({
             spaceId,
             channelId,
@@ -844,11 +863,10 @@ export function ScopedComposer({
             ...(mentions.length === 0 ? {} : { mentions }),
             ...(references.length === 0 ? {} : { references }),
           }, trimmed),
-          now: () => Date.now(),
         });
         if (outcome === "busy") return;
       } catch (error) {
-        if (lifetime.current(revision)) {
+        if (lifetime.current(visible)) {
           setFeedback({ tone: "danger", text: text.sendFailed(text.errorMessage(commandErrorCode(error))) });
         }
         return;
@@ -857,7 +875,7 @@ export function ScopedComposer({
         composerReplies.clear(replyKey);
       }
       pacing.noteSent();
-      if (!lifetime.current(revision)) return;
+      if (!lifetime.current(visible)) return;
       typing.stop();
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "queued" });
       return;
@@ -960,10 +978,10 @@ export function ScopedComposer({
       <ChatComposer
         yappChat={appsAllowed ? { kind: "channel", roomId: spaceId, channelId, name: channelName } : null}
         value={value}
-        onValueChange={(change) => {
+        onValueChange={(next) => {
+          // The commit of a composition that was open when its text was sent is not input (#63).
+          if (!composition.accepts()) return;
           logoComposerInput();
-          // An IME or keyboard re-committing the text just sent is not the next message (#63).
-          const next = sentDrafts.input(sentKey(spaceId, scopeId), latestValue.current, change);
           setValue(next);
           typing.input(next);
           wordFilter.typed();
