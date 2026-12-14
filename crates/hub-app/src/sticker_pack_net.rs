@@ -1012,7 +1012,11 @@ impl<D: StickerPackPeerDialer> NetworkStickerPackPeers<D> {
         let order = first
             .into_iter()
             .chain((0..self.peers.len()).filter(|index| Some(*index) != first));
-        let rounds = if kind != StickerPackItemKind::MANIFEST && !self.peers.is_empty() { 2 } else { 1 };
+        let rounds = if kind != StickerPackItemKind::MANIFEST && !self.peers.is_empty() {
+            2
+        } else {
+            1
+        };
         for round in 0..rounds {
             if round > 0 {
                 tokio::select! {

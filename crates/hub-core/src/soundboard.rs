@@ -24,11 +24,11 @@ use std::fmt;
 
 use crate::{
     codec::{CanonicalShapeError, extensions},
-    personal_sounds::PersonalSoundPlayRef,
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     limits::{
         SOUNDBOARD_PLAY_BYTES, SOUNDBOARD_PLAY_EXTENSION_BYTES, SOUNDBOARD_PLAY_UNSIGNED_BYTES,
     },
+    personal_sounds::PersonalSoundPlayRef,
     wire::{Ed25519Signature, WireVersion},
 };
 
@@ -646,7 +646,10 @@ mod tests {
         golden.extend([1, 1]);
         golden.extend(&tail);
         assert_eq!(bytes, golden);
-        assert_eq!(decode_canonical_body::<SoundboardPlayUnsigned>(&golden).unwrap(), play);
+        assert_eq!(
+            decode_canonical_body::<SoundboardPlayUnsigned>(&golden).unwrap(),
+            play
+        );
     }
 
     #[test]
@@ -661,11 +664,17 @@ mod tests {
 
         let mut missing = personal(space);
         missing.ext.personal = None;
-        assert_eq!(missing.validate_shape(), Err(SoundboardShapeError::InvalidPersonalSound));
+        assert_eq!(
+            missing.validate_shape(),
+            Err(SoundboardShapeError::InvalidPersonalSound)
+        );
 
         let mut stray = unsigned();
         stray.ext.personal = Some(personal_ref());
-        assert_eq!(stray.validate_shape(), Err(SoundboardShapeError::InvalidPersonalSound));
+        assert_eq!(
+            stray.validate_shape(),
+            Err(SoundboardShapeError::InvalidPersonalSound)
+        );
 
         let mut wrong_sound = personal(space);
         wrong_sound.sound = SoundRef::default_pack(1);
@@ -676,7 +685,10 @@ mod tests {
             code: 3,
             room_id: RoomId::from_bytes([1; 32]),
         };
-        assert_eq!(roomed.validate_shape(), Err(SoundboardShapeError::InvalidPack));
+        assert_eq!(
+            roomed.validate_shape(),
+            Err(SoundboardShapeError::InvalidPack)
+        );
     }
 
     /// A personal play with the longest name and emoji fits the play's bound and the voice
@@ -782,7 +794,9 @@ mod tests {
         };
         // Field 4 is not known yet: a full region of it (the region's two-byte length, the
         // field's tag and two-byte length, then the value).
-        play.ext.unknown.push(4, vec![0xaa; SOUNDBOARD_PLAY_EXTENSION_BYTES - 5]);
+        play.ext
+            .unknown
+            .push(4, vec![0xaa; SOUNDBOARD_PLAY_EXTENSION_BYTES - 5]);
         let bytes = encode_canonical_body(&play).expect("a maximal play fits its bound");
         assert!(bytes.len() <= SOUNDBOARD_PLAY_UNSIGNED_BYTES);
         assert!(decode_canonical_body::<SoundboardPlayUnsigned>(&bytes).is_ok());

@@ -851,9 +851,8 @@ async fn storage_refresh_drops_a_cleared_yapp_even_while_its_message_is_live() {
     let create = send_app(&owner, room_id, channel_id, 2_000).await;
     let record = instance(&owner, room_id, channel_id, create);
     with_local_data(&owner, &record, true);
-    let snapshot = || {
-        crate::storage_snapshot(&owner.app, &owner.device, owner.account_id(), 3_000).unwrap()
-    };
+    let snapshot =
+        || crate::storage_snapshot(&owner.app, &owner.device, owner.account_id(), 3_000).unwrap();
     let before = snapshot();
     assert_eq!(before.yapps.len(), 1);
     assert!(before.yapps[0].web_storage_bytes > 0);

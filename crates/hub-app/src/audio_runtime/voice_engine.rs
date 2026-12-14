@@ -184,7 +184,10 @@ struct Speaker {
 
 // About -48 dBFS RMS. Packet continuity alone also counts silence and DTX refreshes.
 fn decoded_speech(pcm: &[i16], source: PlayoutSource) -> bool {
-    if matches!(source, PlayoutSource::ComfortNoise | PlayoutSource::Concealed) {
+    if matches!(
+        source,
+        PlayoutSource::ComfortNoise | PlayoutSource::Concealed
+    ) {
         return false;
     }
     let energy: i64 = pcm.iter().map(|&s| i64::from(s) * i64::from(s)).sum();
@@ -521,7 +524,9 @@ impl VoiceEngine {
     }
 
     pub(super) fn audible_speakers(&self) -> impl Iterator<Item = VoiceSpeaker> + '_ {
-        self.speakers.iter().filter_map(|(key, speaker)| speaker.audible.then_some(*key))
+        self.speakers
+            .iter()
+            .filter_map(|(key, speaker)| speaker.audible.then_some(*key))
     }
 
     /// The accounts of every speaker in the session, a forwarded one included.

@@ -16,8 +16,8 @@ use super::{
     StickerPackPeerDialer,
 };
 use crate::{
-    PublishedSticker, StickerPackError, StickerPackPeers, copy_sticker_pack, sign_sticker_pack_manifest,
-    sticker_pack_ref,
+    PublishedSticker, StickerPackError, StickerPackPeers, copy_sticker_pack,
+    sign_sticker_pack_manifest, sticker_pack_ref,
 };
 
 struct Entropy(u8);
@@ -530,7 +530,10 @@ impl StickerPackPeerDialer for FakePeers {
 #[tokio::test]
 async fn a_missing_sticker_is_retried_once_then_fails() {
     let peers = NetworkStickerPackPeers::new(
-        FakePeers { holdings: HashMap::new(), asked: AtomicUsize::new(0) },
+        FakePeers {
+            holdings: HashMap::new(),
+            asked: AtomicUsize::new(0),
+        },
         vec![address(12)],
     );
     assert_eq!(

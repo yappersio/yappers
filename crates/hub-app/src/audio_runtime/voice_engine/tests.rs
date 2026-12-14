@@ -448,8 +448,14 @@ fn only_audible_decoded_voice_lights_the_remote_indicator() {
     assert!(decoded_speech(&tone, PlayoutSource::Packet));
     assert!(!decoded_speech(&tone, PlayoutSource::ComfortNoise));
     assert!(!decoded_speech(&tone, PlayoutSource::Concealed));
-    assert!(!decoded_speech(&[0; FRAME_SAMPLES_PER_CHANNEL], PlayoutSource::Packet));
-    assert!(!decoded_speech(&[40; FRAME_SAMPLES_PER_CHANNEL], PlayoutSource::Packet));
+    assert!(!decoded_speech(
+        &[0; FRAME_SAMPLES_PER_CHANNEL],
+        PlayoutSource::Packet
+    ));
+    assert!(!decoded_speech(
+        &[40; FRAME_SAMPLES_PER_CHANNEL],
+        PlayoutSource::Packet
+    ));
 }
 
 #[test]

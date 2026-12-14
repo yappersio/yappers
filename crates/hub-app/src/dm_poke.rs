@@ -1033,12 +1033,19 @@ pub(crate) async fn send(
                     retry_after_ms: retry_ms,
                 }));
             }
-            let (rows, partial) = app_job.scoped_rooms().contact_visible_presence(&[peer])
+            let (rows, partial) = app_job
+                .scoped_rooms()
+                .contact_visible_presence(&[peer])
                 .map_err(|_| DmPokeError::Authority)?;
             let direct = app_job.direct_contact_online_until(
-                identity.account_id(), peer, hub_core::time::unix_now_ms_saturating(),
+                identity.account_id(),
+                peer,
+                hub_core::time::unix_now_ms_saturating(),
             );
-            if !rows.iter().any(|row| row.account_id == peer && row.visibly_online(partial, direct)) {
+            if !rows
+                .iter()
+                .any(|row| row.account_id == peer && row.visibly_online(partial, direct))
+            {
                 return Ok(Err(DmPokeSendOutcome::NoLiveConnection));
             }
             let destinations =
