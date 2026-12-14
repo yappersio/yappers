@@ -28,6 +28,7 @@
     "test:visual:ci": "node e2e/visual/run.mjs --ci-artifact",
     "test:utility-inventory": "node e2e/utility/inventory-validator.mjs && node e2e/utility/inventory-mutation.mjs",
     "test:ui-shell": "npm run test:utility-inventory && node e2e/product-shell-smoke.mjs",
+    "smoke:workspace": "node e2e/workspace-runtime-smoke.mjs && node e2e/workspace-navigation-smoke.mjs && node e2e/workspace-floating-smoke.mjs && node e2e/workspace-layout-motion-smoke.mjs && node e2e/workspace-row-reorder-smoke.mjs && node e2e/workspace-guided-drop-smoke.mjs && node e2e/workspace-live-drag-smoke.mjs && node e2e/workspace-drag-morph-smoke.mjs",
     "test:webkit": "node e2e/preview/capture.mjs --browser webkit --scenario onboarding,default --route entry,home --look all --viewport 1440x900 --out webkit",
     "test:runtime": "node e2e/runtime-smoke.mjs",
     "test:runtime-harness": "node e2e/runtime/harness.test.mjs && node --test e2e/runtime/local-mailbox.test.mjs",
