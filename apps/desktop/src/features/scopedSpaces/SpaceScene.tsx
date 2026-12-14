@@ -139,9 +139,7 @@ import {
   fetchScopedChannelAccess,
   fetchScopedJoinRequests,
   fetchScopedSpaceChannels,
-  fetchScopedSpaceMembers,
   fetchScopedSpaceModeration,
-  fetchScopedSpaceRoles,
 } from "./scopedSpaceQueries";
 import {
   scopedChannelAccessKey,
@@ -606,11 +604,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   }, [cancelJumps, panel, spaceId]);
 
   // -- fetches while on screen (hidden scenes' effects pause) -----------------
-  useEffect(() => {
-    // Role labels need the members and the roles; Members is the default panel.
-    void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId);
-    void fetchScopedSpaceRoles(scopedSpaceQueryStore, spaceId);
-  }, [spaceId]);
   useEffect(() => {
     if (resolved === "members") void fetchScopedSpaceModeration(scopedSpaceQueryStore, spaceId);
     // The requests belong to whoever may invite (the backend lists them for `invite`).

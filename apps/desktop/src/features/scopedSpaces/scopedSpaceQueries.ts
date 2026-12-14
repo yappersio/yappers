@@ -13,7 +13,6 @@
 // `scopedSpaceQueryRuntime.ts`'s own doc for why this is not written as one
 // shared generic helper).
 
-import { shallow } from "zustand/shallow";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { scopedChannelAccess } from "../../bridge/scopedChannelAccessBridge";
 import { scopedPendingJoinRequests } from "../../bridge/scopedJoinBridge";
@@ -121,13 +120,8 @@ async function fetchChannelsOnce(store: ScopedSpaceQueryStore, spaceId: string):
       kind: "channels",
       spaceId,
       status: "ready",
-      // Navigation revalidates a prefetched list. Keep reader identities
-      // when the bridge returned the same ordered rows. Nested changes
-      // (including a new cover object) conservatively take the new data.
-      channels: channels.length === response.channels.length &&
-        channels.every((channel, i) => shallow(channel, response.channels[i])) ? channels : response.channels,
-      categories: categories.length === response.categories.length &&
-        categories.every((category, i) => shallow(category, response.categories[i])) ? categories : response.categories,
+      channels: response.channels,
+      categories: response.categories,
       requestGeneration: generation,
       errorCode: null,
     });

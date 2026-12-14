@@ -621,8 +621,7 @@ export const ShellFrame = memo(function ShellFrame({
     if (stageElement === null || contextElement === null || chrome === null) return;
     const box = parts.map((part) => part.closest<HTMLElement>('[data-scope="shell"][data-part="nav"]'))
       .find((part) => part?.isConnected) ?? null;
-    const navTargets = portalNavTargets(parts, box?.isConnected ? box : null,
-      getThemePack(appliedAppearanceStore.getState().effective.experience).navOrientation === "vertical");
+    const navTargets = portalNavTargets(parts, box?.isConnected ? box : null, pack.navOrientation === "vertical");
     setPortalRegions({ nav: navTargets, stage: stageElement, context: contextElement, chrome });
   }, [nav, pack]);
 
