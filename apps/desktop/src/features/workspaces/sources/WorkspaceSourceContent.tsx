@@ -71,7 +71,7 @@ export function WorkspaceSourceContent(props: WorkspaceSourceContentProps) {
       : source.kind === "channel" || source.kind === "group" ? <CanvasChatSurface accountId={props.accountId} chatId={sourceKey(source)}><ChannelContent {...props} /></CanvasChatSurface>
       : source.kind === "voice" || source.kind === "stage" ? <WorkspaceVoiceContent {...props} />
       : source.kind === "share" ? <WorkspaceShareContent {...props} />
-      : <WorkspaceSourceInspector {...props} source={source.source} kind={source.kind} />}
+      : <WorkspaceSourceInspector {...props} source={source.source} kind={source.kind} placement="window" />}
   </HubTimelinePolicyContext.Provider>;
 }
 

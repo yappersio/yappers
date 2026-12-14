@@ -27,6 +27,11 @@ export interface WorkspaceSourceInspectorProps {
   onSnapshot(snapshot: AppSnapshot): void;
   kind: "members" | "pins" | "files";
   onClose(): void;
+  /**
+   * `window`: the tool is a Canvas window's whole body (a Files or Pins source), not the context
+   * column's view of the focused window, so it never steps the column back or answers its Escape.
+   */
+  placement?: "column" | "window";
   /** Pins/Files can open/focus their real conversation before highlighting a result. */
   onOpenSource?(source: ConversationSource): boolean | void;
 }
@@ -35,7 +40,7 @@ export function WorkspaceSourceInspector(props: WorkspaceSourceInspectorProps) {
   if (target.kind === "dm") return <DirectTools {...props} peerId={target.peerId} />;
   return <ScopedTools {...props} />;
 }
-function DirectTools({ accountId, contacts, peerId, kind, onClose, onOpenSource }: WorkspaceSourceInspectorProps & { peerId: string }) {
+function DirectTools({ accountId, contacts, peerId, kind, onClose, onOpenSource, placement = "column" }: WorkspaceSourceInspectorProps & { peerId: string }) {
   const { messages } = useI18n();
   const generation = useRef(0);
   useEffect(() => () => { generation.current++; }, [accountId, peerId]);
@@ -52,9 +57,9 @@ function DirectTools({ accountId, contacts, peerId, kind, onClose, onOpenSource 
   if (contact?.state !== "accepted") return <SourceUnavailable blocked={contact?.state === "blocked"} />;
   if (kind === "members") return <WorkspaceProfileSummary accountId={accountId} peerId={peerId} contacts={contacts} />;
   if (kind === "pins") return <p className="workspace-source-state">{messages.workspaces.pinnedDirectUnavailable}</p>;
-  return <div className="workspace-source-tool"><DmSharedContent accountId={accountId} peerAccountId={peerId} peerName={contact.profile?.displayName ?? peerId.slice(0, 8)} onBack={onClose} onShowMessage={showMessage} /></div>;
+  return <div className="workspace-source-tool"><DmSharedContent accountId={accountId} peerAccountId={peerId} peerName={contact.profile?.displayName ?? peerId.slice(0, 8)} onBack={placement === "window" ? undefined : onClose} onShowMessage={showMessage} /></div>;
 }
-function ScopedTools({ source, accountId, contacts, onSnapshot, kind, onClose, onOpenSource }: WorkspaceSourceInspectorProps) {
+function ScopedTools({ source, accountId, contacts, onSnapshot, kind, onClose, onOpenSource, placement = "column" }: WorkspaceSourceInspectorProps) {
   const { messages } = useI18n();
   const data = useWorkspaceScopedData(accountId, source);
   const { spaceId, channelId, group, space, channel, members, roles, localName } = data;
@@ -87,5 +92,5 @@ function ScopedTools({ source, accountId, contacts, onSnapshot, kind, onClose, o
   }, [accountId, spaceId, channelId, source, onOpenSource]);
   const naming = useMemo(() => ({ localAccountId: accountId, localName, youLabel: messages.messages.authorYou, contacts, memberNames: scopedMemberNames(members?.kind === "members" ? members.members : []) }), [accountId, localName, messages.messages.authorYou, contacts, members]);
   if (availability !== "ready" || channel === null) return <SourceUnavailable loading={availability === "loading"} />;
-  return <div className="workspace-source-tool">{kind === "members" ? <ScopedMemberPanel spaceId={spaceId} isOwner={space?.isOwner ?? false} isAdmin={space?.isAdmin ?? false} permissions={data.permissions} entry={members} moderationEntry={moderation} rolesEntry={roles} contacts={contacts} onSnapshot={onSnapshot} onClose={onClose} /> : kind === "pins" ? <ScopedPinnedPanel spaceId={spaceId} channelId={channelId} channelName={group ? data.name : channel.name} pinnedCount={channel.pinnedCount} naming={naming} onClose={onClose} onJump={messageId => jump({ messageId })} /> : <ScopedSharedContent group={source.kind === "group"} spaceId={spaceId} channelId={channelId} channelName={group ? data.name : channel.name} naming={naming} signal={entry?.kind === "messages" ? entry.messages[0]?.createOperationId ?? null : null} onShow={createOperationId => jump({ createOperationId })} onBack={onClose} />}</div>;
+  return <div className="workspace-source-tool">{kind === "members" ? <ScopedMemberPanel spaceId={spaceId} isOwner={space?.isOwner ?? false} isAdmin={space?.isAdmin ?? false} permissions={data.permissions} entry={members} moderationEntry={moderation} rolesEntry={roles} contacts={contacts} onSnapshot={onSnapshot} onClose={onClose} /> : kind === "pins" ? <ScopedPinnedPanel spaceId={spaceId} channelId={channelId} channelName={group ? data.name : channel.name} pinnedCount={channel.pinnedCount} naming={naming} onClose={onClose} onJump={messageId => jump({ messageId })} /> : <ScopedSharedContent group={source.kind === "group"} spaceId={spaceId} channelId={channelId} channelName={group ? data.name : channel.name} naming={naming} signal={entry?.kind === "messages" ? entry.messages[0]?.createOperationId ?? null : null} onShow={createOperationId => jump({ createOperationId })} onBack={placement === "window" ? undefined : onClose} />}</div>;
 }

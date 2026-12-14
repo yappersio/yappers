@@ -61,8 +61,12 @@ export interface SharedContentPanelProps<Row extends SharedRow<unknown, unknown>
    * search and that kind's list, with no header, Back or tabs of the panel's own.
    */
   kind?: SharedContentKind;
-  /** Back to the column's own view (a DM's profile, a channel's members); Escape does the same. */
-  onBack(): void;
+  /**
+   * Back to the column's own view (a DM's profile, a channel's members); Escape does the same.
+   * Absent when the panel is a Canvas window of its own: it has no column view to go back to, so
+   * it shows no Back and takes no step of the context column's Escape.
+   */
+  onBack?(): void;
 }
 
 export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
@@ -81,7 +85,7 @@ export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
   const active = useStore(content.store, (state) => state.active);
   const query = useStore(content.store, (state) => state.query);
   useContextEscape(() => {
-    if (kind !== undefined) return false;
+    if (kind !== undefined || onBack === undefined) return false;
     onBack();
     return true;
   });
@@ -92,7 +96,7 @@ export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
   }, [content, kind]);
 
   const labels: Record<SharedContentKind, string> = { media: text.media, files: text.files, links: text.links };
-  const back = (
+  const back = onBack !== undefined && (
     <HubIconButton
       label={scope === "dm" ? text.backToProfile : scope === "group" ? text.backToChat : text.backToMembers}
       size="sm"
@@ -128,7 +132,7 @@ export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
           the panel and closes the sheet, Back moves to that row's start and this header steps
           aside (shared-content.css). */}
       <header data-scope="space-search" data-part="header" className="hub-has-scope hub-scope-space-search hub-has-part hub-part-header">
-        <ContextLeading>{back}</ContextLeading>
+        {back && <ContextLeading>{back}</ContextLeading>}
         {back}
         <h2 id={titleId} data-scope="space-search" data-part="title" data-type="panel-title" className="hub-has-scope hub-scope-space-search hub-has-part hub-part-title">
           {withUserText(title, titleName)}

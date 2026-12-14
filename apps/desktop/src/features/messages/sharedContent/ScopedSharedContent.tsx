@@ -111,8 +111,8 @@ export function ScopedSharedContent({
   signal: string | null;
   /** Loads the message with this create operation into the channel and highlights it. */
   onShow(createOperationId: string): Promise<ScopedJumpOutcome>;
-  /** Back to the column's own view. */
-  onBack(): void;
+  /** Back to the column's own view; absent in a Canvas window of its own (`SharedContentPanel`). */
+  onBack?(): void;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.sharedContent;
