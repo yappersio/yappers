@@ -1,15 +1,36 @@
 import { embedFor, VIDEO_WRAPPER_ORIGIN } from "../messageBody/embedModel";
 
-const answers = new WeakMap<object, boolean>();
+/** One person's answer for one Yapp (and one host for a direct file), in the mode it was given in. */
+interface VideoAnswer { allow: boolean; privateMode: boolean }
 
-export function answerVideoAccess(session: object, allow: boolean) {
-  answers.set(session, allow);
+// Keyed by the unlocked session: an answer never outlives app lock, restart or account switch.
+const answers = new WeakMap<object, Map<string, VideoAnswer>>();
+
+/**
+ * 0.0.3 review P1: an answer covers one Yapp bundle, and for a direct file only that host. Another
+ * Yapp, or the same Yapp naming another host, asks again.
+ */
+export function videoAccessKey(hash: string, source: VideoSource): string {
+  if (source.kind !== "direct") return hash;
+  return `${hash}\u0000${new URL(source.source).hostname}`;
 }
 
-export function videoAccess(session: object, privateMode: boolean, entryNotice: boolean): "ask" | "allow" | "deny" {
+export function answerVideoAccess(session: object, key: string, allow: boolean, privateMode: boolean) {
+  let byKey = answers.get(session);
+  if (!byKey) {
+    byKey = new Map();
+    answers.set(session, byKey);
+  }
+  byKey.set(key, { allow, privateMode });
+}
+
+export function videoAccess(session: object, key: string, privateMode: boolean, entryNotice: boolean): "ask" | "allow" | "deny" {
   if (!privateMode && entryNotice) return "allow";
-  const answer = answers.get(session);
-  return answer === undefined ? "ask" : answer ? "allow" : "deny";
+  const answer = answers.get(session)?.get(key);
+  if (answer === undefined) return "ask";
+  // An Allow given in Standard mode does not carry into Privacy mode: it asks again there.
+  if (privateMode && answer.allow && !answer.privateMode) return "ask";
+  return answer.allow ? "allow" : "deny";
 }
 
 export type VideoKind = "youtube" | "vimeo" | "twitch" | "clip" | "direct";

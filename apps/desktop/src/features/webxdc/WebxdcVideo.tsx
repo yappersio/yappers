@@ -6,7 +6,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { useCurrentSession } from "../../state/session/currentSession";
 import { loadConnectionPrivacy, useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStore";
 import { VIDEO_WRAPPER_ORIGIN } from "../messageBody/embedModel";
-import { videoObservation, videoSource, videoAccess, answerVideoAccess, wrapperUrl, type VideoSource, type VideoState } from "./videoSource";
+import { videoObservation, videoSource, videoAccess, videoAccessKey, answerVideoAccess, wrapperUrl, type VideoSource, type VideoState } from "./videoSource";
 import { webxdcTrust } from "./webxdcTrust";
 
 const empty = { position: 0, duration: 0, rate: 1, seekable: false, adjustable: false };
@@ -29,11 +29,13 @@ export function WebxdcVideo({ instance, hash }: { instance: string; hash: string
   const channel = useRef<ReturnType<typeof connectLinkVideo> | null>(null);
 
   const privateMode = error !== null || settings?.connectionPrivacy !== "standard" || settings.readFailed;
-  const access = session && load && (settings || error)
-    ? videoAccess(session, privateMode, webxdcTrust.hasVideoNotice(hash)) : null;
+  const accessKey = load ? videoAccessKey(hash, load.source) : null;
+  const access = session && load && accessKey !== null && (settings || error)
+    ? videoAccess(session, accessKey, privateMode, webxdcTrust.hasVideoNotice(hash)) : null;
+  const directHostName = load?.source.kind === "direct" ? new URL(load.source.source).hostname : null;
   function answer(allow: boolean) {
-    if (!session?.current()) return;
-    answerVideoAccess(session, allow);
+    if (!session?.current() || accessKey === null) return;
+    answerVideoAccess(session, accessKey, allow, privateMode);
     setDecision(allow);
   }
   function post(command: VideoControl) {
@@ -129,7 +131,7 @@ export function WebxdcVideo({ instance, hash }: { instance: string; hash: string
     <div data-scope="webxdc-pane" data-part="video" className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-video">
       {access === "ask" ? (
         <div className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-download">
-          <p data-type="caption">{text.videoNotice}</p>
+          <p data-type="caption">{directHostName !== null ? text.videoNoticeHost(directHostName) : text.videoNotice}</p>
           <HubButton size="sm" variant="primary" onClick={() => answer(true)}>{text.videoAllow}</HubButton>
           <HubButton size="sm" variant="secondary" onClick={() => answer(false)}>{messages.common.cancel}</HubButton>
         </div>

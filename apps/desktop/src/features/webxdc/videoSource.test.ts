@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { answerVideoAccess, videoAccess, videoObservation, videoSource, wrapperUrl } from "./videoSource";
+import { answerVideoAccess, videoAccess, videoAccessKey, videoObservation, videoSource, wrapperUrl } from "./videoSource";
 
 it.each([
   ["https://youtube.com/watch?v=dQw4w9WgXcQ&autoplay=1", "youtube", "dQw4w9WgXcQ"],
@@ -28,15 +28,34 @@ it("rejects unsafe sources, live channels and unrelated chat providers", () => {
 
 it("standard entry consent never grants the private session and switching sessions forgets it", () => {
   const session = {};
-  expect(videoAccess(session, false, true)).toBe("allow");
-  expect(videoAccess(session, false, false)).toBe("ask");
-  expect(videoAccess(session, true, true)).toBe("ask");
-  answerVideoAccess(session, true);
-  expect(videoAccess(session, true, true)).toBe("allow");
-  expect(videoAccess({}, true, true)).toBe("ask");
+  const key = videoAccessKey("bundle-a", { kind: "youtube", source: "abc" });
+  expect(videoAccess(session, key, false, true)).toBe("allow");
+  expect(videoAccess(session, key, false, false)).toBe("ask");
+  expect(videoAccess(session, key, true, true)).toBe("ask");
+  answerVideoAccess(session, key, true, true);
+  expect(videoAccess(session, key, true, true)).toBe("allow");
+  expect(videoAccess({}, key, true, true)).toBe("ask");
   const denied = {};
-  answerVideoAccess(denied, false);
-  expect(videoAccess(denied, true, true)).toBe("deny");
+  answerVideoAccess(denied, key, false, true);
+  expect(videoAccess(denied, key, true, true)).toBe("deny");
+});
+
+// 0.0.3 review P1: one Allow used to open video for every Yapp and every host for the session.
+it("an allow covers one Yapp, one direct host and only the mode it was given in", () => {
+  const session = {};
+  const direct = (href: string) => videoSource(href)!;
+  const friend = videoAccessKey("friend-bundle", direct("https://cdn.friend.example/watch.mp4"));
+  answerVideoAccess(session, friend, true, true);
+  expect(videoAccess(session, friend, true, false)).toBe("allow");
+  // Another Yapp naming the same host asks again.
+  expect(videoAccess(session, videoAccessKey("stranger-bundle", direct("https://cdn.friend.example/watch.mp4")), true, false)).toBe("ask");
+  // The same Yapp naming another host asks again.
+  expect(videoAccess(session, videoAccessKey("friend-bundle", direct("https://attacker.example/x.mp4")), true, false)).toBe("ask");
+  // An allow given in Standard mode asks again once Privacy mode is on.
+  const standard = {};
+  answerVideoAccess(standard, friend, true, false);
+  expect(videoAccess(standard, friend, false, false)).toBe("allow");
+  expect(videoAccess(standard, friend, true, false)).toBe("ask");
 });
 
 it("requires the exact frame and origin and only returns bounded playback facts", () => {
