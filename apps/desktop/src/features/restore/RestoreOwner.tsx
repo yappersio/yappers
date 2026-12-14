@@ -505,7 +505,13 @@ function RestoreOwnerBody({
       const answer = await confirm({ title: text.skipTitle, description: text.skipDescription,
         confirmLabel: text.continueWithoutBackup, tone: "danger" });
       if (answer.status !== "confirmed") return;
-      void skipRestoreBackupSearch().catch(() => undefined);
+      // U1: leave only once the choice is saved; a failed save keeps this step.
+      try {
+        await skipRestoreBackupSearch();
+      } catch (error) {
+        toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-skip" });
+        return;
+      }
       void toDevices();
     }}
       onContinue={() => {

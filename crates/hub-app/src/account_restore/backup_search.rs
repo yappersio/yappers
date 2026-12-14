@@ -579,17 +579,23 @@ impl HubApp {
 
     /// "Continue without backup": the person goes on and the words' root goes; the search keeps
     /// looking, and a copy it finds now waits for the person's confirmation.
-    pub fn skip_restore_backup_search(&self) {
+    ///
+    /// 0.0.3 review U1: whether the choice was saved. A failed save changes nothing -- the
+    /// credentials and the status stay -- so the person is told and can choose again, instead
+    /// of a restart bringing back the old choice. With no open search there is nothing to save.
+    pub fn skip_restore_backup_search(&self) -> bool {
         let Some(window) = open_window(self, unix_now_ms_saturating()) else {
-            return;
+            return true;
         };
-        let _ = write_window(
+        if !write_window(
             self,
             SearchWindow {
                 skipped: true,
                 ..window
             },
-        );
+        ) {
+            return false;
+        }
         self.account_restore.clear_credentials();
         self.set_search_status(Some(journal_status(self, true).unwrap_or(
             RestoreBackupSearchStatus::Searching {
@@ -597,6 +603,7 @@ impl HubApp {
                 foreground: false,
             },
         )));
+        true
     }
 
     /// #179: "Start empty" after Ready: an open search stops holding the person. It keeps

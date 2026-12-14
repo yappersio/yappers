@@ -530,10 +530,14 @@ impl DesktopState {
             .note_restore_attempt(source.and_then(restore_source), settle))
     }
 
+    /// U1: a skip that could not be saved is an error, so the restore screen stays.
     pub fn skip_restore_backup_search(&self) -> Result<(), DesktopStateError> {
         self.require_app_unlocked()?;
-        self.app.skip_restore_backup_search();
-        Ok(())
+        if self.app.skip_restore_backup_search() {
+            Ok(())
+        } else {
+            Err(DesktopStateError::StateUnavailable)
+        }
     }
 
     /// RT-2 (fix 3): the holders that answered the restore as friends and wait for the
