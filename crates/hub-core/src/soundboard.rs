@@ -780,8 +780,9 @@ mod tests {
             default_id: u16::MAX,
             space_id: RoomOperationId::from_bytes([10; 32]),
         };
-        // Field 4 is not known yet: a full region of it (tag, two-byte length, value).
-        play.ext.unknown.push(4, vec![0xaa; SOUNDBOARD_PLAY_EXTENSION_BYTES - 3]);
+        // Field 4 is not known yet: a full region of it (the region's two-byte length, the
+        // field's tag and two-byte length, then the value).
+        play.ext.unknown.push(4, vec![0xaa; SOUNDBOARD_PLAY_EXTENSION_BYTES - 5]);
         let bytes = encode_canonical_body(&play).expect("a maximal play fits its bound");
         assert!(bytes.len() <= SOUNDBOARD_PLAY_UNSIGNED_BYTES);
         assert!(decode_canonical_body::<SoundboardPlayUnsigned>(&bytes).is_ok());
