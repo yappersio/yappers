@@ -323,6 +323,11 @@ async fn relationship_turns_run_in_the_document_cpu_lane() {
         })
         .collect::<Vec<_>>();
     while lane.available_queued_for_test() != 0 {
+        // Once any admission expires, four queued jobs are impossible.
+        assert!(
+            std::time::Instant::now() < deadline && !waiting.iter().any(|job| job.is_finished()),
+            "the four test jobs did not fill the CPU queue before admission expired"
+        );
         tokio::task::yield_now().await;
     }
     assert!(matches!(

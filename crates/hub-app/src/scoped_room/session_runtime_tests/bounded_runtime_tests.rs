@@ -280,7 +280,11 @@ async fn completion_before_install_is_reaped_without_closing_the_next_session() 
     let client = runtime.clone();
     let peer = member.account_id();
     let attempt = tokio::spawn(async move { client.ensure_session_with(room, peer).await });
-    created.notified().await;
+    // The hook only fires for a successful dial. If it failed there is
+    // no next notification to wait for.
+    tokio::time::timeout(WAIT_FOR_HARD_BOUND, created.notified())
+        .await
+        .expect("the outbound attempt never reached the installation gate");
     assert_eq!(
         runtime.installed_session_count(room).await,
         0,
@@ -298,7 +302,12 @@ async fn completion_before_install_is_reaped_without_closing_the_next_session() 
     assert_eq!(work.1, 0);
     assert_eq!(runtime.installed_session_count(room).await, 0);
     release.notify_one();
-    assert!(!attempt.await.unwrap());
+    assert!(
+        !tokio::time::timeout(WAIT_FOR_HARD_BOUND, attempt)
+            .await
+            .expect("the released installation never completed")
+            .unwrap()
+    );
     settle().await;
     assert_eq!(
         runtime.installed_session_count(room).await,
@@ -1266,8 +1275,9 @@ async fn a_targeted_session_at_zero_fanout_serves_a_pending_permit_and_then_expi
             )
             .await
     });
-    request_started
+    tokio::time::timeout(WAIT_FOR_HARD_BOUND, request_started)
         .await
+        .expect("the service peer never received a permit request")
         .expect("a real permit request reached the peer");
     tokio::time::advance(Duration::from_secs(6)).await;
     settle().await;
@@ -1277,7 +1287,11 @@ async fn a_targeted_session_at_zero_fanout_serves_a_pending_permit_and_then_expi
         "the pending-request pin survives the original idle lease deadline"
     );
     release.send(()).unwrap();
-    let error = request.await.unwrap().unwrap_err();
+    let error = tokio::time::timeout(WAIT_FOR_HARD_BOUND, request)
+        .await
+        .expect("the released permit response never completed")
+        .unwrap()
+        .unwrap_err();
     assert!(matches!(
         error,
         super::super::sync::ScopedAttachmentPermitRequestError::Refused(
