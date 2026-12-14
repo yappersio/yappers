@@ -345,7 +345,10 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
             .map_err(AcceptError::from_err)?;
         let first_request_deadline = deadline
             .cumulative_deadline(0, MAX_FRIEND_REQUEST_EXCHANGE_BYTES)
-            .map_err(AcceptError::from_err)?;
+            .map_err(AcceptError::from_err)?
+            // 0.0.3 review A5: a stream that sends nothing holds a stranger's place for one
+            // frame's read time, not the whole 60 s service allowance.
+            .min(tokio::time::Instant::now() + self.limits.frame_read_timeout);
         self.serve_stream(&connection, peer, stream, deadline, first_request_deadline)
             .await?;
         loop {
@@ -355,7 +358,8 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
                         .map_err(AcceptError::from_err)?;
                     let first_request_deadline = deadline
                         .cumulative_deadline(0, MAX_FRIEND_REQUEST_EXCHANGE_BYTES)
-                        .map_err(AcceptError::from_err)?;
+                        .map_err(AcceptError::from_err)?
+                        .min(tokio::time::Instant::now() + self.limits.frame_read_timeout);
                     self.serve_stream(&connection, peer, stream, deadline, first_request_deadline)
                         .await?;
                 }

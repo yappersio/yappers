@@ -584,7 +584,13 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
             .map_err(AcceptError::from_err)?;
         let first_request_deadline = deadline
             .cumulative_deadline(0, MAX_FRIEND_PACKET_EXCHANGE_BYTES)
-            .map_err(AcceptError::from_err)?;
+            .map_err(AcceptError::from_err)?
+            // 0.0.3 review A5: a stream that sends nothing holds a stranger's place for one
+            // frame's read time, not the whole 60 s service allowance.
+            .min(
+                tokio::time::Instant::now()
+                    + ProtocolLimits::for_protocol(HubProtocol::FriendPacket).frame_read_timeout,
+            );
         let mut request_budget =
             AuthorityExchangeFrameBudget::new(crate::resources::FRIEND_PACKET_REQUEST_BYTES);
         let frame = match read_frame_with_authority_exchange_budget(

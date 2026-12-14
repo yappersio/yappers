@@ -178,7 +178,10 @@ where
             crate::connection_observer::ConnectionPurpose::pairing(),
         );
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
-        let (stream, first) = tokio::time::timeout(self.limits.connection_timeout, async {
+        // 0.0.3 review A5: the first stream and its first frame within the handshake allowance
+        // and one frame's read time, as `PairingAccountHandler` does, not the 120 s connection
+        // limit: a silent stranger holds a pairing slot no longer.
+        let (stream, first) = tokio::time::timeout(first_frame_timeout(self.limits), async {
             let mut stream = accept_pairing_stream(&connection, peer, &self.pairing_service)
                 .await
                 .map_err(AcceptError::from_err)?;
