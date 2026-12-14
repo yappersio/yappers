@@ -210,13 +210,16 @@ fn complete_wake_tx(
     if row.dirty_since != claim.row.dirty_since || row.attempts != claim.row.attempts {
         return Ok(());
     }
+    // Push review: a provider rate limit (429) is the provider asking for a later try, not a
+    // verdict on the wake; it is retried within the deadline like RETRY instead of dropped.
+    let retry = result == PushWakeResult::RETRY || result == PushWakeResult::RATE_LIMITED;
     if row.dirty_generation != claim.row.dirty_generation && now < row.deadline {
         let coalesce = if row.wake == Wake::MESSAGE {
             crate::policy::MESSAGE_WAKE_DELAY_MS
         } else {
             0
         };
-        let delay = if result == PushWakeResult::RETRY {
+        let delay = if retry {
             retry_delay(row.attempts, retry_after_ms).max(coalesce)
         } else {
             coalesce
@@ -228,7 +231,7 @@ fn complete_wake_tx(
         tables::put(tx, schema::PENDING_WAKES, &claim.key, &row)?;
         return Ok(());
     }
-    if result == PushWakeResult::RETRY && now < row.deadline {
+    if retry && now < row.deadline {
         row.next_attempt = now
             .checked_add(retry_delay(row.attempts, retry_after_ms))
             .ok_or(StoreError::Clock)?

@@ -142,6 +142,23 @@ fn provider_failure_has_bounded_retries_and_never_changes_custody() {
     assert!(row.push_registration.is_some());
 }
 
+/// Push review: a provider 429 used to drop the pending wake unless the slot was dirtied again.
+#[test]
+fn a_provider_rate_limit_keeps_the_wake_for_a_later_try() {
+    let mut f = Fixture::new(1);
+    register(&f, 1);
+    submit(&f, &copy_request(&f, 86, Wake::CALL));
+    let claims = take(&f);
+    assert_eq!(claims.len(), 1);
+    let _ = f
+        .store
+        .complete_wake(f.clock, &claims[0], PushWakeResult::RATE_LIMITED, 5_000)
+        .unwrap();
+    f.clock.monotonic_ms += 60_000;
+    f.clock.wall_ms += 60_000;
+    assert_eq!(take(&f).len(), 1, "the wake is tried again");
+}
+
 #[test]
 fn unknown_optional_r5_registration_never_blocks_the_inbox_or_produces_a_wake() {
     use hub_core::mailbox::inbox::Pending;
