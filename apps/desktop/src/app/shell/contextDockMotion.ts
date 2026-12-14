@@ -68,9 +68,19 @@ export class ContextDockController {
     if ((event.target as Element).closest('[data-scope="sheet"][data-part="resize-handle"]')) this.stop();
   };
 
+  // A look or viewport change can move the region without changing its
+  // size. Re-arm once so offset reads happen after layout, outside React's
+  // commit and the switch store's synchronous notifications.
+  private refreshBounds = () => {
+    const region = this.dock?.parentElement;
+    if (!this.goal || !region || !this.resize) return;
+    this.resize.disconnect();
+    this.resize.observe(region);
+  };
+
   private onResize = () => {
     this.stop();
-    this.record();
+    this.refreshBounds();
   };
 
   private bind(root: HTMLElement) {
@@ -85,7 +95,7 @@ export class ContextDockController {
     });
     this.releaseSwitch = switchStatusStore.subscribe(({ phase }) => {
       if (phase !== "idle") this.stop();
-      else this.record();
+      else this.refreshBounds();
     });
   }
 
@@ -104,7 +114,7 @@ export class ContextDockController {
     this.attachDock(node);
     const before = this.goal;
     this.goal = open;
-    if (open) this.record();
+    if (open && before === false && switchStatusStore.getState().phase === "idle") this.record();
     if (before === null || before === open) return;
     if (open && document.activeElement instanceof HTMLElement && !node.contains(document.activeElement)) {
       this.opener = document.activeElement;
@@ -156,7 +166,7 @@ export class ContextDockController {
 
   appearanceChanged() {
     this.stop();
-    this.record();
+    this.refreshBounds();
   }
 
   private unbind() {
@@ -199,7 +209,15 @@ export function useContextDockMotion(root:RefObject<HTMLDivElement | null>, enab
   current.mode = enabled ? context.mode : "none";
   current.reduced = motion.reduced;
   const element = useRef<Element | null>(null);
-  const attach = useCallback((node:HTMLElement | null) => { element.current = node; current.attachDock(node); }, [current]);
+  const attach = useCallback((node: HTMLElement | null) => {
+    element.current = node;
+    if (node) current.attachDock(node);
+    else {
+      // React can replay the ref for the same mounted sheet in one commit.
+      // A transient null must not cancel its entrance before the first frame.
+      queueMicrotask(() => { if (element.current === null) current.attachDock(null); });
+    }
+  }, [current]);
   const presence = useOverlayPresence(enabled && context.mode === "docked" && context.shown, element, false, current.ownedExit);
   useLayoutEffect(() => {
     if (!enabled) { current.dispose(); return; }

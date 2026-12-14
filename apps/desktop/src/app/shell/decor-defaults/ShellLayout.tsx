@@ -6,8 +6,7 @@
 // styles/app/shell.css; a pack's layout may wrap and place the nodes as its
 // mockup needs, never reorder them. It places `brand` (a decorative
 // wordmark); a layout whose wordmark is the Home link places `home` instead.
-// `nav`, `stage` and `context` are placeholders that adopt the regions'
-// stable hosts, so replacing the layout never remounts region content.
+// ShellFrame owns the stable grid and regions. This slot supplies the title strip.
 
 import type { ShellLayoutProps } from "../../../shared/theme/decorSlots";
 import { HeaderContent } from "../HeaderContent";
@@ -19,29 +18,17 @@ export function ShellLayout({
   search,
   status,
   windowControls,
-  nav,
-  stage,
-  context,
-  world,
   bannerLabel,
 }: ShellLayoutProps) {
   return (
-    <div data-scope="shell" data-part="layout"
-      className="hub-has-scope hub-scope-shell hub-has-part hub-part-layout"
+    <header data-scope="shell" data-part="titlebar" data-region="banner" data-hub-chrome="" aria-label={bannerLabel}
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar"
     >
-      {world}
-      <header data-scope="shell" data-part="titlebar" data-region="banner" data-hub-chrome="" aria-label={bannerLabel}
-        className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar"
-      >
-        <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
-          className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
-        />
-        <HeaderContent brand={brand} switcher={switcher} sysnav={sysnav} status={status}
-          search={search} windowControls={windowControls} />
-      </header>
-      {nav}
-      {stage}
-      {context}
-    </div>
+      <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
+      />
+      <HeaderContent brand={brand} switcher={switcher} sysnav={sysnav} status={status}
+        search={search} windowControls={windowControls} />
+    </header>
   );
 }

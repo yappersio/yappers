@@ -60,21 +60,27 @@ export function useAttachmentPreview(
     if (!open) return undefined;
     let current = true;
     let held: PreviewContent | null = null;
-    void loadPreview(sourceRef.current, {
-      reducedMotion: () => motion.current.value,
-      onGif: () => { if (current) detectedGif.current = identity; },
-      live: () => current,
-    }).then((result) => {
-      if (!result.ok) {
-        if (current) setState({ status: "failed", failure: result.failure, ...(result.safety === undefined ? {} : { safety: result.safety }) });
-        return;
-      }
-      if (!current) {
-        revokePreview(result.content);
-        return;
-      }
-      held = result.content;
-      setState({ status: "ready", content: result.content, ...(result.safety === undefined ? {} : { safety: result.safety }) });
+    // Ref/effect replay and a synchronous dismissal can invalidate the
+    // opening in this same commit. Avoid a duplicate bridge read and Blob.
+    const requested = sourceRef.current;
+    queueMicrotask(() => {
+      if (!current) return;
+      void loadPreview(requested, {
+        reducedMotion: () => motion.current.value,
+        onGif: () => { if (current) detectedGif.current = identity; },
+        live: () => current,
+      }).then((result) => {
+        if (!result.ok) {
+          if (current) setState({ status: "failed", failure: result.failure, ...(result.safety === undefined ? {} : { safety: result.safety }) });
+          return;
+        }
+        if (!current) {
+          revokePreview(result.content);
+          return;
+        }
+        held = result.content;
+        setState({ status: "ready", content: result.content, ...(result.safety === undefined ? {} : { safety: result.safety }) });
+      });
     });
     return () => {
       current = false;

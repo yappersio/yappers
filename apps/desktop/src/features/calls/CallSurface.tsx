@@ -471,6 +471,7 @@ function useFlip(surface: React.RefObject<HTMLDivElement | null>, signature: str
     const root = surface.current;
     if (root === null) return;
     const next = new Map<string, DOMRect>();
+    const moves: { node: HTMLElement; dx: number; dy: number }[] = [];
     for (const node of root.querySelectorAll<HTMLElement>(
       "[data-flip-key]:not([data-size='small'])")) {
       const key = node.dataset.flipKey;
@@ -483,17 +484,22 @@ function useFlip(surface: React.RefObject<HTMLDivElement | null>, signature: str
       const grow = Math.abs(before.width - after.width) > 2 ||
         Math.abs(before.height - after.height) > 2;
       if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && !grow) continue;
-      const tokens = getComputedStyle(document.documentElement);
-      const duration = parseFloat(tokens.getPropertyValue("--hub-motion-control")) || 180;
+      moves.push({ node, dx, dy });
+    }
+    previous.current = next;
+    if (!moves.length || document.documentElement.dataset.hubMotion === "reduced" ||
+        matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    // Read every tile before the first animation invalidates computed style.
+    const tokens = getComputedStyle(document.documentElement);
+    const duration = parseFloat(tokens.getPropertyValue("--hub-motion-control")) || 180;
+    const easing = tokens.getPropertyValue("--hub-ease-standard").trim() || "ease";
+    const animations = moves.map(({ node, dx, dy }) =>
       node.animate([
         { transform: `translate(${dx}px, ${dy}px)`, opacity: 0.72 },
         { transform: "none", opacity: 1 },
-      ], {
-        duration,
-        easing: tokens.getPropertyValue("--hub-ease-standard").trim() || "ease",
-      });
-    }
-    previous.current = next;
+      ], { duration, easing }),
+    );
+    return () => { for (const animation of animations) animation.cancel(); };
   }, [signature, surface]);
 }
 

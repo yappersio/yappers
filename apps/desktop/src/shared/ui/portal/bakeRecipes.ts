@@ -8,6 +8,7 @@
 // thread's fallback at idle, or a recording fake in tests. Raw colours are
 // allowed in this module (plan 6.6).
 
+import { paintTransitRing } from "./bakeTransitRing";
 import { fnv1a32, mulberry32 } from "../art/seed";
 
 interface Size {
@@ -16,6 +17,7 @@ interface Size {
 }
 
 export type BakeRecipe =
+  | (Size & { kind: "transit-ring"; radius: number; scale: number })
   | (Size & { kind: "grade"; brightness: number; saturate: number; contrast: number; tint?: Tint })
   | (Size & { kind: "duotone"; dark: string; light: string; halftone: number })
   /**
@@ -127,6 +129,9 @@ export function runBake(recipe: BakeRecipe, inputs: readonly CanvasImageSource[]
   const out = surface(width, height);
   const ctx = out.ctx;
   switch (recipe.kind) {
+    case "transit-ring":
+      paintTransitRing(ctx, surface(width, height), recipe.radius, recipe.scale);
+      break;
     case "grade": {
       ctx.filter = `brightness(${recipe.brightness}) saturate(${recipe.saturate}) contrast(${recipe.contrast})`;
       ctx.drawImage(inputs[0], 0, 0, width, height);

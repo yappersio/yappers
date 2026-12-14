@@ -6,7 +6,8 @@ import { definePack, type ArtKit, type PortalKit } from "../../theme/themePack";
 import { BrandMark } from "./BrandMark";
 import { nightMeta } from "./meta";
 import { NIGHT_MOTION } from "./motionProfile";
-import { NIGHT_PALETTE } from "./palettes";
+import type { CSSProperties } from "react";
+import { lineColor, NIGHT_PALETTE } from "./palettes";
 import { PreviewArt } from "./PreviewArt";
 import { PhonePreviewArt } from "./PhonePreviewArt";
 
@@ -31,6 +32,10 @@ async function portals(): Promise<PortalKit> {
 
 export const nightPack = definePack({
   ...nightMeta,
+  regionStyle(spaceId) {
+    const line = lineColor(spaceId);
+    return { "--space-accent": line, "--night-line": line } as CSSProperties;
+  },
   palettes: { "night-dark": NIGHT_PALETTE },
   motion: NIGHT_MOTION,
   art,

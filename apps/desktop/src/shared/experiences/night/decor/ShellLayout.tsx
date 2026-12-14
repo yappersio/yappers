@@ -8,68 +8,36 @@
 // a box-less wrapper around each region, so every skin rides on the same
 // line while the world behind them never restyles when it changes.
 
-import type { CSSProperties } from "react";
-import { useLocation } from "react-router";
-
 import { HeaderContent } from "../../../../app/shell/HeaderContent";
-import { spaceIdOfPath } from "../../../../app/shell/spaceTravel";
 import type { ShellLayoutProps } from "../../../theme/decorSlots";
-import { lineColor } from "../palettes";
 
 export function ShellLayout({
+  regionStyle,
   brand,
   sysnav,
   switcher,
   search,
   status,
   windowControls,
-  nav,
-  stage,
-  context,
-  world,
   bannerLabel,
 }: ShellLayoutProps) {
-  const { pathname } = useLocation();
-  const spaceId = spaceIdOfPath(pathname);
-  const line = spaceId === null ? null : lineColor(spaceId);
-  const style = line === null ? undefined : ({ "--space-accent": line, "--night-line": line } as CSSProperties);
   return (
-    <div data-scope="shell" data-part="layout" data-layout="night"
-      className="hub-has-scope hub-scope-shell hub-has-part hub-part-layout"
+    <header
+      data-scope="shell"
+      data-part="titlebar"
+      data-region="banner"
+      data-hub-chrome=""
+      aria-label={bannerLabel}
+      style={regionStyle}
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar"
     >
-      {world}
-      <header
-        data-scope="shell"
-        data-part="titlebar"
-        data-region="banner"
-        data-hub-chrome=""
-        aria-label={bannerLabel}
-        style={style}
-        className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar"
-      >
-        <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
-          className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
-        />
-        <HeaderContent brand={brand} switcher={switcher} sysnav={sysnav} status={status}
-          search={search} windowControls={windowControls}
-          divider={<span data-scope="night-route" data-part="separator" aria-hidden="true"
-            className="hub-has-scope hub-scope-night-route hub-has-part hub-part-separator" />} />
-      </header>
-      <div data-scope="night-line" data-part="region" style={style}
-        className="hub-has-scope hub-scope-night-line hub-has-part hub-part-region"
-      >
-        {nav}
-      </div>
-      <div data-scope="night-line" data-part="region" style={style}
-        className="hub-has-scope hub-scope-night-line hub-has-part hub-part-region"
-      >
-        {stage}
-      </div>
-      <div data-scope="night-line" data-part="region" style={style}
-        className="hub-has-scope hub-scope-night-line hub-has-part hub-part-region"
-      >
-        {context}
-      </div>
-    </div>
+      <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
+      />
+      <HeaderContent brand={brand} switcher={switcher} sysnav={sysnav} status={status}
+        search={search} windowControls={windowControls}
+        divider={<span data-scope="night-route" data-part="separator" aria-hidden="true"
+          className="hub-has-scope hub-scope-night-route hub-has-part hub-part-separator" />} />
+    </header>
   );
 }

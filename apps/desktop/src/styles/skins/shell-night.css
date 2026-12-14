@@ -142,7 +142,7 @@
  * resolves where it is declared, so these live where the line is set, on the shell root and the
  * regions' wrappers, and every channel row, stop and header below them reads its Space's line.
  * .row::before glow; .row.is-unread .stop glow; .row.is-active .stop ring; .chhead__stop glow (P3). */
-.hub-exp-night :is(.hub-scope-shell.hub-part-root, .hub-scope-night-line.hub-part-region) {
+.hub-exp-night :is(.hub-scope-shell.hub-part-root, .hub-scope-shell.hub-part-region-mount) {
   --night-rail-glow: 0 0 8px color-mix(in srgb, var(--night-line) 55%, transparent);
   --night-stop-unread-glow: 0 0 10px color-mix(in srgb, var(--night-line) 85%, transparent);
   --night-stop-active-ring:
@@ -155,10 +155,6 @@
  * and on the regions' box-less wrappers, neon until it does. */
 .hub-exp-night .hub-scope-shell.hub-part-root {
   --night-line: var(--hub-accent);
-}
-
-.hub-exp-night .hub-scope-night-line.hub-part-region {
-  display: contents;
 }
 
 /* The experience's families are the mockup's own stacks. */

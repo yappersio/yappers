@@ -26,6 +26,7 @@ function recorder(): { surfaces: Recorded[]; factory: (width: number, height: nu
       };
     const ctx = new Proxy(record.state, {
       get(target, property: string) {
+        if (property === "createConicGradient") return () => ({ addColorStop: log("stop") });
         if (property === "createImageData") {
           return (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) });
         }
@@ -69,6 +70,18 @@ describe("bake recipes (design-system 5.3.3 T1, 5.3.5)", () => {
       RangeError,
     );
     expect(bakeInputCount({ kind: "rings", width: 4, height: 4, cx: 0.5, cy: 0.5, radii: [1], color: "#fff", lineWidth: 1 })).toBe(0);
+  });
+
+  it("bakes all seven Transit shadows with one reusable scratch canvas", () => {
+    const { surfaces, factory } = recorder();
+    runBake({ kind: "transit-ring", width: 832, height: 832, radius: 300, scale: 1 }, [], factory);
+    expect(surfaces).toHaveLength(2);
+    const [out, scratch] = surfaces;
+    expect(out.calls.filter(([op]) => op === "drawImage")).toEqual(
+      Array(7).fill(["drawImage", scratch.canvasRef, 0, 0]),
+    );
+    expect(scratch.calls.filter(([op]) => op === "clearRect")).toHaveLength(7);
+    expect(out.calls.filter(([op]) => op === "stop")).toHaveLength(12);
   });
 
   it("parses hex colours", () => {

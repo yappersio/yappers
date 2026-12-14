@@ -105,12 +105,6 @@ export function ImageView({ url, fileName, onFailed, stopOnHide = false, onDismi
     [percent],
   );
 
-  const measure = useCallback(() => {
-    const stage = stageRef.current;
-    if (stage === null) return;
-    geometry.current.stage = { width: stage.clientWidth, height: stage.clientHeight };
-  }, []);
-
   /** Runs `change` on the view with the stage and image sizes; nothing before the picture loads. */
   const update = useCallback(
     (change: (view: View, stage: Size, image: Size) => View) => {
@@ -142,11 +136,14 @@ export function ImageView({ url, fileName, onFailed, stopOnHide = false, onDismi
   useEffect(() => {
     const stage = stageRef.current;
     if (stage === null) return undefined;
-    const observer = new ResizeObserver(() => {
-      measure();
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      geometry.current.stage = { width, height };
       const { view, stage: size, image, fitted: wasFitted } = geometry.current;
-      if (view === null || image === null) return;
-      show(wasFitted ? fittedView(size, image) : clampView(view, size, image));
+      if (image === null || !width || !height) return;
+      show(view === null || wasFitted ? fittedView(size, image) : clampView(view, size, image));
+      if (view === null) setLoaded(true);
     });
     observer.observe(stage);
     const onWheel = (event: WheelEvent) => {
@@ -162,14 +159,16 @@ export function ImageView({ url, fileName, onFailed, stopOnHide = false, onDismi
       observer.disconnect();
       stage.removeEventListener("wheel", onWheel);
     };
-  }, [measure, show, zoomBy]);
+  }, [show, zoomBy]);
 
   function handleLoad() {
     const element = imageRef.current;
     if (element === null) return;
-    measure();
     geometry.current.image = { width: element.naturalWidth, height: element.naturalHeight };
     geometry.current.fitted = true;
+    // A cached image may load before the first layout. Let the observer
+    // fit it then instead of forcing layout during the dialog's entrance.
+    if (!geometry.current.stage.width || !geometry.current.stage.height) return;
     show(fittedView(geometry.current.stage, geometry.current.image));
     setLoaded(true);
   }

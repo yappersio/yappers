@@ -13,10 +13,13 @@ export function createPaneMeasureSchedule(dependencies: {
   measure(): void;
 }) {
   let queued = false, disposed = false;
+  // Browser scheduling functions such as queueMicrotask require a Window
+  // receiver or a bare call. The dependency bag is not a Window.
+  const { enqueue } = dependencies;
   function request() {
     if (disposed || queued || dependencies.blocked()) return;
     queued = true;
-    dependencies.enqueue(() => {
+    enqueue(() => {
       queued = false;
       if (!disposed && !dependencies.blocked()) dependencies.measure();
     });

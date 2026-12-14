@@ -29,7 +29,9 @@ import {
   type ScopedListedSpace,
 } from "./scopedSpaceDeparture";
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
-import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "./scopedSpaceQueries";
+import {
+  fetchScopedSpaceChannels, fetchScopedSpaceList, fetchScopedSpaceMembers, fetchScopedSpaceRoles,
+} from "./scopedSpaceQueries";
 import { SCOPED_SPACE_LIST_KEY, SCOPED_SPACES_DASHBOARD_KEY, scopedChannelMessagesKey, scopedChannelsKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
@@ -156,6 +158,16 @@ export function ScopedSpacesRoute({
     setVisit({ active: activeSpaceId, previous: predecessor });
   }
   const target = useTravelTarget();
+  // A hidden Activity cannot start effects. Fetch the names and role labels
+  // while the portal covers, alongside the landing page, so the first visible
+  // commit needn't replace every message's provisional author. Arrival keeps
+  // the same key; direct navigation still starts the reads here.
+  const roster = target && spaces.some(space => space.spaceId === target) ? target : activeSpaceId;
+  useEffect(() => {
+    if (!roster) return;
+    void fetchScopedSpaceMembers(scopedSpaceQueryStore, roster);
+    void fetchScopedSpaceRoles(scopedSpaceQueryStore, roster);
+  }, [accountId, roster]);
   // A hidden scene's effects pause, so the route fetches what the portal's
   // destination will show while the portal covers: its channel list, then
   // the channel it lands on.

@@ -41,6 +41,7 @@
 
 /* The regions' stable hosts and the layout's placeholders that adopt them
  * (a layout swap remounts only the placeholders) take no box of their own. */
+.hub-scope-shell.hub-part-region-group,
 .hub-scope-shell.hub-part-region-mount,
 .hub-scope-shell.hub-part-region-host {
   display: contents;
@@ -49,6 +50,13 @@
 /* The nav column's width is read only by the layout's own grid: not inherited, so a change (the
    Canvas folding its column) restyles the layout alone, never everything inside it. */
 @property --_nav-w {
+  syntax: "*";
+  inherits: false;
+}
+
+/* Pixel and Relay reserve this gap on the grid alone. Inheriting it
+   invalidates every message and channel when the dock toggles. */
+@property --_context-gap {
   syntax: "*";
   inherits: false;
 }

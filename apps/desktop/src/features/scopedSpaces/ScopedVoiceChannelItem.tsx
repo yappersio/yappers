@@ -224,7 +224,7 @@ export function ScopedVoiceChannelItem({
                 speaking={speaking.has(key)}
                 spaceId={spaceId}
                 live={live.has(key)}
-                onWatch={onWatch === undefined ? undefined : () => onWatch(participant)}
+                onWatch={!live.has(key) || onWatch === undefined ? undefined : () => onWatch(participant)}
               />
             );
           })}
