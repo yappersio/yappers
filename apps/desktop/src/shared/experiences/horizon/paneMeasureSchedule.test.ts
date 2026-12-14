@@ -15,6 +15,21 @@ function fixture() {
     flush() { const ready = [...callbacks.values()]; callbacks.clear(); ready.forEach((callback) => callback()); } };
 }
 describe("Horizon resting-pane measurement ownership", () => {
+  it("calls the browser scheduler without binding it to the dependency bag", async () => {
+    const measure = vi.fn();
+    const schedule = createPaneMeasureSchedule({
+      blocked: () => false,
+      enqueue(this: void, callback) {
+        expect(this).toBeUndefined();
+        queueMicrotask(callback);
+      },
+      measure,
+    });
+    schedule.request();
+    await Promise.resolve();
+    expect(measure).toHaveBeenCalledOnce();
+    schedule.dispose();
+  });
   it("allows the initial preparing layout to be measured before any portal pose", () => {
     const f = fixture(); f.setPhase("preparing"); f.schedule.request(); f.flush();
     expect(f.published).toEqual([{ width: 396, height: 584 }]); f.schedule.dispose();
