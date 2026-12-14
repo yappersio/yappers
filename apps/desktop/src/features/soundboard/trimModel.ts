@@ -1,5 +1,5 @@
 // The upload dialog's trim strip, pure (design 2026-11-18 soundboard.md 6.4): the window starts
-// as the first five seconds, never runs longer than `SOUND_CLIP_MAX_MS` nor shorter than
+// as the first eight seconds, never runs longer than `SOUND_CLIP_MAX_MS` nor shorter than
 // `SOUND_CLIP_MIN_MS`, and moving one edge past the longest window drags the other along, so
 // the window can slide over a long file. The host decodes and trims for real on Save; the
 // webview's decode only draws and bounds the strip.

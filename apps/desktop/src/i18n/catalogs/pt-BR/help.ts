@@ -299,7 +299,7 @@ export const helpMessages = {
       entries: {
         soundboard: {
           q: "Limites do soundboard",
-          a: "Um Space comporta até 48 sons, cada um com até 5 segundos. Você pode abaixar ou silenciar os sons de uma pessoa.",
+          a: "Um Space comporta até 48 sons, cada um com até 8 segundos. Você pode abaixar ou silenciar os sons de uma pessoa.",
         },
         windowShare: {
           q: "Se uma janela compartilhada parecer travada",

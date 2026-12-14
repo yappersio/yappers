@@ -299,7 +299,7 @@ export const helpMessages = {
       entries: {
         soundboard: {
           q: "Límites del panel de sonidos",
-          a: "Un Space admite hasta 48 sonidos, de hasta 5 segundos cada uno. Puedes bajar o silenciar los sonidos de una persona.",
+          a: "Un Space admite hasta 48 sonidos, de hasta 8 segundos cada uno. Puedes bajar o silenciar los sonidos de una persona.",
         },
         windowShare: {
           q: "Si una ventana compartida se ve a trompicones",

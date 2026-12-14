@@ -30,7 +30,7 @@ export const SOUNDBOARD_PLAYED_EVENT = "soundboard-played";
 export const SPACE_SOUND_PACK_MAX = 48;
 /** `SOUND_CLIP_MIN_MS` and `SOUND_CLIP_MAX_MS`: the bounds of one clip. */
 export const SOUND_CLIP_MIN_MS = 100;
-export const SOUND_CLIP_MAX_MS = 5_000;
+export const SOUND_CLIP_MAX_MS = 8_000;
 /** The longest sound name, in characters. */
 export const SOUND_NAME_MAX_CHARS = 32;
 /** `SOUND_CLIP_MAX_SOURCE_BYTES`: the largest file an upload may start from (32 MiB). */

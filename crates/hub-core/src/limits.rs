@@ -627,7 +627,7 @@ pub const SOUND_CLIP_MIN_MS: u16 = 100;
 /// Longest accepted clip.
 ///
 /// bound: object -- one time window or age; nothing accumulates.
-pub const SOUND_CLIP_MAX_MS: u16 = 5_000;
+pub const SOUND_CLIP_MAX_MS: u16 = 8_000;
 /// Largest encoded Ogg Opus clip accepted.
 ///
 /// bound: object -- the size of one item; nothing accumulates.

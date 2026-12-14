@@ -295,7 +295,7 @@ export const helpMessages: MessageCatalog["help"] = {
       entries: {
         soundboard: {
           q: "Ses paneli sınırları",
-          a: "Bir Space en çok 48 ses tutar, her biri en çok 5 saniye. Bir kişinin seslerini kısabilir ya da susturabilirsin.",
+          a: "Bir Space en çok 48 ses tutar, her biri en çok 8 saniye. Bir kişinin seslerini kısabilir ya da susturabilirsin.",
         },
         windowShare: {
           q: "Paylaştığın pencere takılıyorsa",

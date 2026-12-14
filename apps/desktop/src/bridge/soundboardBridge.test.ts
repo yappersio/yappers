@@ -74,7 +74,7 @@ describe("soundboard packs", () => {
       await expect(soundboardDefaultPack()).rejects.toThrow();
     }
     for (const bad of [
-      [{ ...spaceSound, durationMs: 5_001 }],
+      [{ ...spaceSound, durationMs: 8_001 }],
       [{ ...spaceSound, durationMs: 99 }],
       [{ ...spaceSound, name: "" }],
       [{ ...spaceSound, soundId: "abc" }],
@@ -100,7 +100,7 @@ describe("Space sound management", () => {
     await expect(scopedAddSpaceSound({ ...upload, name: "x".repeat(33) })).rejects.toThrow("name is invalid");
     await expect(scopedAddSpaceSound({ ...upload, emoji: "" })).rejects.toThrow("emoji is invalid");
     await expect(scopedAddSpaceSound({ ...upload, trimEndMs: 50 })).rejects.toThrow("trimEndMs is invalid");
-    await expect(scopedAddSpaceSound({ ...upload, trimEndMs: 5_001 })).rejects.toThrow("trimEndMs is invalid");
+    await expect(scopedAddSpaceSound({ ...upload, trimEndMs: 8_001 })).rejects.toThrow("trimEndMs is invalid");
     await expect(soundboardPreviewSource("AAAA", 2_000, 1_000)).rejects.toThrow("trimEndMs is invalid");
     expect(invoke).not.toHaveBeenCalled();
   });

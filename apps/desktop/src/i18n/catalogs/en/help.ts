@@ -299,7 +299,7 @@ export const helpMessages = {
       entries: {
         soundboard: {
           q: "Soundboard limits",
-          a: "A Space holds up to 48 sounds, each up to 5 seconds. You can turn down or mute one person's sounds.",
+          a: "A Space holds up to 48 sounds, each up to 8 seconds. You can turn down or mute one person's sounds.",
         },
         windowShare: {
           q: "If a shared window looks choppy",

@@ -1,8 +1,8 @@
 // Add or edit a Space sound (design 2026-11-18 soundboard.md 6.4). Adding: pick an audio file
 // (refused above 32 MiB before anything is sent), decode it here, draw the trim strip and bound
-// it (the first five seconds by default, never more), name it (32 characters) and give it one
+// it (the first eight seconds by default, never more), name it (32 characters) and give it one
 // emoji, preview the chosen part, then Save. Only the chosen part leaves the webview, cut out of
-// this decode as a WAV (the host refuses any source over five seconds); the host normalises and
+// this decode as a WAV (the host refuses any source over eight seconds); the host normalises and
 // encodes it. Editing changes the name and the emoji only. Cancel drops a read or a
 // decode that is still running; while the host saves, the dialog waits. A refusal stays in the
 // dialog as its typed message.

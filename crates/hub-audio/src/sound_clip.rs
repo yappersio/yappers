@@ -18,9 +18,10 @@ use crate::{FRAME_SAMPLES_PER_CHANNEL, MAX_MEDIA_PAYLOAD_BYTES, SAMPLE_RATE_HZ};
 
 /// Shortest clip the soundboard accepts.
 pub const SOUND_CLIP_MIN_MS: u16 = 100;
-/// Longest clip the soundboard accepts.
-pub const SOUND_CLIP_MAX_MS: u16 = 5_000;
-/// Largest encoded clip the soundboard accepts.
+/// Longest clip the soundboard accepts: 8 s (a clip saved under the earlier 5 s stays valid).
+pub const SOUND_CLIP_MAX_MS: u16 = 8_000;
+/// Largest encoded clip the soundboard accepts. At [`SOUND_CLIP_BITRATE_BPS`] the longest clip
+/// is about 48 KB of Opus plus its Ogg pages, so 256 KiB leaves more than five times the room.
 pub const SOUND_CLIP_MAX_BYTES: usize = 262_144;
 /// Bitrate every clip is encoded at.
 pub const SOUND_CLIP_BITRATE_BPS: u32 = 48_000;

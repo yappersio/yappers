@@ -4,16 +4,21 @@ import { isSingleEmoji, validSoundName } from "./SoundUploadDialog";
 import { defaultTrim, moveTrimEdge, trimKeyTarget, trimmable, waveformPeaks } from "./trimModel";
 
 describe("the trim window", () => {
-  it("starts as the first five seconds, or all of a shorter file", () => {
-    expect(defaultTrim(12_000)).toEqual({ startMs: 0, endMs: 5_000 });
+  it("starts as the first eight seconds, or all of a shorter file", () => {
+    expect(defaultTrim(12_000)).toEqual({ startMs: 0, endMs: 8_000 });
     expect(defaultTrim(1_234)).toEqual({ startMs: 0, endMs: 1_234 });
     expect(trimmable(99)).toBe(false);
   });
 
-  it("drags the other edge along rather than run longer than five seconds", () => {
+  it("drags the other edge along rather than run longer than eight seconds", () => {
     expect(moveTrimEdge({ startMs: 0, endMs: 5_000 }, "start", 2_000, 12_000)).toEqual({ startMs: 2_000, endMs: 5_000 });
-    expect(moveTrimEdge({ startMs: 0, endMs: 5_000 }, "end", 9_000, 12_000)).toEqual({ startMs: 4_000, endMs: 9_000 });
-    expect(moveTrimEdge({ startMs: 4_000, endMs: 9_000 }, "start", 1_000, 12_000)).toEqual({ startMs: 1_000, endMs: 6_000 });
+    expect(moveTrimEdge({ startMs: 0, endMs: 5_000 }, "end", 9_000, 12_000)).toEqual({ startMs: 1_000, endMs: 9_000 });
+    expect(moveTrimEdge({ startMs: 4_000, endMs: 12_000 }, "start", 1_000, 12_000)).toEqual({ startMs: 1_000, endMs: 9_000 });
+    expect(moveTrimEdge({ startMs: 0, endMs: 8_000 }, "end", 12_000, 12_000)).toEqual({ startMs: 4_000, endMs: 12_000 });
+  });
+
+  it("keeps a five-second window saved before the limit rose", () => {
+    expect(moveTrimEdge({ startMs: 0, endMs: 5_000 }, "start", 0, 12_000)).toEqual({ startMs: 0, endMs: 5_000 });
   });
 
   it("never runs shorter than the shortest clip nor past the file", () => {
