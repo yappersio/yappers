@@ -419,7 +419,7 @@ use webxdc_catalog::DesktopWebxdcCatalog;
 pub(crate) mod webxdc;
 mod webxdc_durability;
 use push_settings::DesktopPushSettings;
-pub use push_settings::{PushSettingsResponse, PushWakeResponse};
+pub use push_settings::PushSettingsResponse;
 mod short_codes;
 pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedCancelAttachmentResponse, ScopedExportAttachmentResponse,
