@@ -107,7 +107,8 @@ export function CallStageBar({ model, large, onToggleSize }: {
           canShare={model.ready}
           description={messages.screenShare.goLiveWith(model.name)}
         />
-        {!mobile && <SoundboardCallButton model={model} />}
+        {/* On a phone too: the strip that also holds it hides while the call's own page shows. */}
+        <SoundboardCallButton model={model} barSize="md" />
         <ScopedVoiceSettingsPopover part="stage-settings" />
         {onToggleSize !== undefined && !(mobile && large) && (
           <HubIconButton

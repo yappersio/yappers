@@ -6,7 +6,8 @@ import { channelId, spaceId } from "../ids.mjs";
 
 const TOKYO_LOUNGE_ROUTE = `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "lounge")}`;
 const TOKYO_ROUTE = `/spaces/${spaceId("tokyo")}`;
-const SOUNDBOARD_BUTTON = '[data-call-part="soundboard"]:not([aria-disabled="true"])';
+// The stage bar's key, on a desktop and a phone alike (the phone's strip hides on the call's page).
+const SOUNDBOARD_BUTTON = '[data-scope="call-stage"] [data-call-part="soundboard"]:not([aria-disabled="true"])';
 const PANEL_KEY = '[data-voice-part="panel-soundboard"]:not([aria-disabled="true"]):not(:disabled)';
 const OPEN_PANEL = [
   { kind: "seed-call-media", cameras: 0, roster: 3 },

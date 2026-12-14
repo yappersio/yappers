@@ -26,7 +26,11 @@ import { useSoundboardAccess } from "./useSoundboard";
 /** Over the call it is a call part; in the voice panel it is one of the panel's keys. */
 type Placement = { voicePart?: undefined } | { voicePart: string };
 
-export function SoundboardCallButton({ model, voicePart }: { model: CallStripModel } & Placement) {
+export function SoundboardCallButton({ model, voicePart, barSize }: {
+  model: CallStripModel;
+  /** The stage bar's key size; the phone's strip keeps its own. */
+  barSize?: "md";
+} & Placement) {
   const { messages } = useI18n();
   const text = messages.voice.soundboard;
   useSoundboardAccount(useLocalAccountId());
@@ -56,7 +60,7 @@ export function SoundboardCallButton({ model, voicePart }: { model: CallStripMod
   };
   const icon = <AudioLines size={18} />;
   const part = voicePart === undefined ? { "data-call-part": "soundboard" } : { "data-voice-part": voicePart };
-  const size = voicePart !== undefined || !mobile ? "md" as const : undefined;
+  const size = voicePart !== undefined || !mobile ? "md" as const : barSize;
   const dialog = spaceId !== null && access.manage && (
     <>
       <SpaceSoundsDialog spaceId={spaceId} open={managing} onClose={() => setManaging(false)} />

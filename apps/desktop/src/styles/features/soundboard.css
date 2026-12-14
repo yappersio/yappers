@@ -35,6 +35,20 @@
   min-inline-size: 0;
 }
 
+/* A phone's sheet: the mute and the volume take the first row, Manage sounds and the menu the next. */
+.soundboard-panel[data-mobile] .soundboard-controls {
+  flex-wrap: wrap;
+  row-gap: var(--hub-space-1);
+}
+
+.soundboard-panel[data-mobile] .soundboard-volume {
+  flex: 1 1 calc(100% - var(--hub-control-md) - var(--hub-space-2));
+}
+
+.soundboard-panel[data-mobile] .soundboard-controls > :nth-child(3) {
+  margin-inline-start: auto;
+}
+
 .soundboard-tab-body {
   display: grid;
   gap: var(--hub-space-2);
@@ -252,6 +266,34 @@
   .soundboard-pad:not(:hover, :focus-within) .soundboard-pad-preview:not([aria-pressed="true"]),
   .soundboard-pad:not(:hover, :focus-within, [data-favourite]) .soundboard-pad-star {
     opacity: 0;
+  }
+}
+
+/* On touch the corner keys always show: the face sits below them and the name keeps one line. */
+@media (hover: none) {
+  .soundboard-pad-main {
+    padding-block-start: 26px;
+  }
+
+  .soundboard-pad-face {
+    font-size: 24px;
+  }
+
+  .soundboard-pad-name {
+    -webkit-line-clamp: 1;
+  }
+
+  .soundboard-pad-star,
+  .soundboard-pad-preview {
+    inset-block-start: 2px;
+  }
+
+  .soundboard-pad-star {
+    inset-inline-start: 2px;
+  }
+
+  .soundboard-pad-preview {
+    inset-inline-end: 2px;
   }
 }
 
