@@ -32,8 +32,8 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
-    EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener, ScopedSendStream,
-    read_frame_generic, write_frame_generic,
+    MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener, ScopedSendStream, read_frame_generic,
+    write_frame_generic,
 };
 use hub_store::LocalIdentity;
 use tokio::sync::{broadcast::error::TryRecvError, mpsc};
@@ -56,7 +56,7 @@ const FRAME_BOUND: Duration = Duration::from_secs(900);
 
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`, with an owned `Arc<DeviceKeyBundle>` moved out of its vault
-/// session by binding one throwaway `LocalOnly` endpoint.
+/// session without opening a network endpoint.
 struct TestAccount {
     _dir: tempfile::TempDir,
     app: Arc<HubApp>,
@@ -76,11 +76,7 @@ impl TestAccount {
         let unlocked = app
             .unlock_local_device_password(&vault_password, 1)
             .expect("unlock device");
-        let node = unlocked
-            .bind(EndpointMode::LocalOnly)
-            .await
-            .expect("bind a throwaway endpoint for its device key bundle");
-        let device = node.shared_signing_device();
+        let device = unlocked.into_shared_signing_device();
         Self {
             _dir: dir,
             app,

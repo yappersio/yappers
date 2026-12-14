@@ -1,12 +1,7 @@
 //! In-process tests for ADR 0055 plan slice S11c:
 //! [`super::ScopedRoomSessionRuntime`], over `hub_net::scoped_link::MemoryNetwork`
-//! with a paused clock. No real network, iroh endpoint bind for its own
-//! sake, or account network runtime is started anywhere in this file --
-//! `TestAccount::create` binds one throwaway `LocalOnly` endpoint per
-//! account purely to move its already-established `DeviceKeyBundle` out of
-//! its vault session as an owned, `Arc`-shared value (that type deliberately
-//! has no `Clone`); the bound endpoint itself is never dialed or accepted
-//! on, since every session below runs over `MemoryNetwork` instead.
+//! with a paused clock. Fixtures take the signing device directly from
+//! the unlocked vault. No real endpoint or account runtime is needed.
 //!
 //! `TestAccount`/`join_space`/`wait_for`/`settle`/`has_message_text` are
 //! trimmed, adapted copies of `sync_tests.rs`'s own helpers of the same
@@ -65,8 +60,8 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, IrohEndpointSecret, OsEntropy, VaultPassword, VaultRecordKind};
 use hub_net::{
-    EndpointMode, IrohEndpointAddr, MemoryNetwork, ScopedDialer, ScopedLink, ScopedLinkError,
-    ScopedLinkFuture, ScopedListener, endpoint_addr_from_id, write_frame_generic,
+    IrohEndpointAddr, MemoryNetwork, ScopedDialer, ScopedLink, ScopedLinkError, ScopedLinkFuture,
+    ScopedListener, endpoint_addr_from_id, write_frame_generic,
 };
 use hub_room::AcceptedRoomAccountAuthority;
 use hub_store::{LocalIdentity, VaultKey};
@@ -733,16 +728,7 @@ impl TestAccount {
         let unlocked = app
             .unlock_local_device_password(&vault_password, 1)
             .expect("unlock device");
-        // `DeviceKeyBundle` deliberately has no `Clone` (it carries secret
-        // key material); binding is the only way to move this account's
-        // already-established device out of its vault session as an owned
-        // value. The resulting endpoint is otherwise unused and simply
-        // dropped once its device is extracted.
-        let node = unlocked
-            .bind(EndpointMode::LocalOnly)
-            .await
-            .expect("bind a throwaway endpoint for its device key bundle");
-        let device = node.shared_signing_device();
+        let device = unlocked.into_shared_signing_device();
         Self {
             _dir: dir,
             app,

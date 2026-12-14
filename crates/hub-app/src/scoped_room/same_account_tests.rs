@@ -268,9 +268,7 @@ fn fresh_seed() -> String {
 }
 
 /// One device: its own `HubApp` and data directory, its identity, and an
-/// owned `Arc<DeviceKeyBundle>` a runtime can hold -- obtained, like
-/// `denial_tests.rs`' own, by binding one throwaway `LocalOnly` endpoint
-/// purely to move the device out of its vault session.
+/// owned `Arc<DeviceKeyBundle>` taken directly from its vault session.
 struct Device {
     _dir: tempfile::TempDir,
     app: Arc<HubApp>,
@@ -307,11 +305,7 @@ impl Device {
         let unlocked = app
             .unlock_local_device_password(&vault_password, 1)
             .expect("unlock device");
-        let node = unlocked
-            .bind(EndpointMode::LocalOnly)
-            .await
-            .expect("bind a throwaway endpoint for its device key bundle");
-        let device = node.shared_signing_device();
+        let device = unlocked.into_shared_signing_device();
         Self {
             _dir: dir,
             app,
@@ -380,11 +374,7 @@ impl Device {
         let unlocked = app
             .unlock_local_device_password(&VaultPassword::new(&password), test_now_ms())
             .expect("unlock the device again");
-        let node = unlocked
-            .bind(EndpointMode::LocalOnly)
-            .await
-            .expect("bind a throwaway endpoint for its device key bundle");
-        let device = node.shared_signing_device();
+        let device = unlocked.into_shared_signing_device();
         Self {
             _dir: dir,
             app,
