@@ -20,6 +20,7 @@ import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/FolderArt";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
+import { tokenTime } from "../../../ui/overlay/useHubFloating";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { SpaceHover } from "../../../../app/shell/SpaceHover";
 import { HubButton } from "../../../ui/primitive/HubButton";
@@ -344,6 +345,38 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   // The farthest right the add tile may stand: the arc falls towards the window's corner, and
   // past this x the tile would sink into the panels' top edge (measured, below).
   const [actionLimit, setActionLimit] = useState<number | null>(null);
+
+  // Size the lenses at their final physical resolution for sharp text and
+  // icons. Invert the size change only while the entry glides to its centre.
+  const diameters = useRef(new Map<HTMLElement, number>());
+  const zooms = useRef(new WeakMap<HTMLElement, Animation>());
+  useLayoutEffect(() => {
+    const root = list.current;
+    if (!root) return;
+    const visible = new Map<HTMLElement, number>();
+    const moves: { button: HTMLElement; ratio: number }[] = [];
+    for (const entry of root.querySelectorAll<HTMLElement>("[data-arc]:not([data-far])")) {
+      const button = entry.querySelector<HTMLElement>("[data-beacon]");
+      if (!button) continue;
+      const size = Number(entry.style.getPropertyValue("--hs"));
+      const before = diameters.current.get(button);
+      visible.set(button, size);
+      if (before && size && before !== size) moves.push({ button, ratio: before / size });
+    }
+    diameters.current = visible;
+    if (!moves.length || document.documentElement.dataset.hubMotion === "reduced" ||
+        matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const duration = tokenTime(root, "--hub-motion-fixed-630");
+    const easing = getComputedStyle(root).getPropertyValue("--horizon-spring-ring").trim() || "ease-out";
+    for (const { button, ratio } of moves) {
+      zooms.current.get(button)?.cancel();
+      const animation = button.animate(
+        [{ transform: "scale(" + ratio + ")" }, { transform: "none" }],
+        { duration, easing },
+      );
+      zooms.current.set(button, animation);
+    }
+  }, [center, items, width]);
 
   // The backdrop's exact horizon geometry remains unchanged. Only its empty spacer goes.
   useLayoutEffect(() => {

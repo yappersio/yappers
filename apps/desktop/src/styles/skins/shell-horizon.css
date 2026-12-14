@@ -8,25 +8,6 @@
  * and structure tokens and the pack tokens below.
  */
 
-/* A beacon's pose glides as one: its position and its physical box sizes both read it. */
-@property --hx {
-  syntax: "<length>";
-  inherits: true;
-  initial-value: 0px;
-}
-
-@property --hy {
-  syntax: "<length>";
-  inherits: true;
-  initial-value: 0px;
-}
-
-@property --hs {
-  syntax: "<number>";
-  inherits: true;
-  initial-value: 1;
-}
-
 /* ------------------------------------------------------------------------------------------ */
 /* PACK TOKENS (plan 6.6, amended 2026-09-26): the mockup's values that no look token carries,  */
 /* copied literally. Nothing below this block writes a raw colour, shadow or gradient. The      */
@@ -658,11 +639,10 @@
     width: 0;
     height: 0;
     opacity: var(--beacon-opacity);
-    transition:
-      opacity var(--_glide),
-      --hx var(--_glide),
-      --hy var(--_glide),
-      --hs var(--_glide);
+    /* Carry all parts on the same compositor timeline. The pose sets
+       final layout once, including lens size and font metrics. */
+    transform: translate(round(nearest, var(--hx), 1px), round(nearest, var(--hy), 1px));
+    transition: transform var(--_glide), opacity var(--_glide);
   }
 
   /* Invisible arc entries stay reachable by the keys, but never capture an empty-area press. */
@@ -683,10 +663,13 @@
   }
 
   .hub-scope-switcher.hub-part-entry[data-arc] > * {
+    /* Positions below are relative to the moving centre. */
+    --hx: 0px;
+    --hy: 0px;
     position: absolute;
     left: 0;
     top: 0;
-    transition: opacity var(--_glide);
+    transition: transform var(--_glide), opacity var(--_glide);
   }
 
   /* Physical box sizes avoid resampling the resting lenses. */
@@ -703,9 +686,8 @@
     color: var(--hub-text-primary);
     background: none;
     box-shadow: none;
-    transform: translate(
-      round(nearest, calc(var(--hx) - var(--hs) * 29px), 1px),
-      round(nearest, calc(var(--hy) - var(--hs) * 29px), 1px));
+    translate: -50% -50%;
+    transition: opacity var(--_glide);
     cursor: pointer;
   }
 
