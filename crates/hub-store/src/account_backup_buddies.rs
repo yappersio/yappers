@@ -290,9 +290,10 @@ impl BackupBuddyRepository<'_> {
     /// Installs `file` as a copy of `owner`'s backup: `local`'s own newest backup (one slot,
     /// only a higher version replaces it), or a mutually trusted friend's (A5, two slots):
     ///
-    /// - a copy that builds on the chained copy (`based_on` at least as new) replaces it;
-    /// - the owner's fresh start takes the chained slot, and the copy it displaces moves to the
-    ///   other slot when it is newer than the copy there;
+    /// - a copy that builds on the chained copy (names it as its base, or names a later copy
+    ///   sealed by the same device) replaces it;
+    /// - the owner's fresh start, when newer, takes the chained slot, and the copy it displaces
+    ///   moves to the other slot when it is newer than the copy there;
     /// - any other copy takes the other slot when it is newer than the copy there.
     ///
     /// There is no quota on friends, nor any total across them: the holder pays only for the
@@ -349,6 +350,17 @@ impl BackupBuddyRepository<'_> {
         let other_older = |version: AccountBackupVersion| {
             other.is_none_or(|other| other.backup_version < version)
         };
+        // 0.0.3 review B2: the version order proves no ancestry. A copy descends from a held
+        // one only when it names that very copy as its base, or a later copy sealed by the
+        // same device (a device's own copies build on each other, also across copies this
+        // holder missed). A higher copy of another device's branch is no descendant.
+        let descends = |held: &HeldBackupMeta| {
+            unsigned.ext.based_on.is_some_and(|based_on| {
+                based_on == held.backup_version
+                    || based_on.author_device_id == held.backup_version.author_device_id
+                        && based_on > held.backup_version
+            })
+        };
         match chained {
             None => put_copy(&write, HeldSlot::Chained, &incoming, file)?,
             Some(held) if owner == local => {
@@ -357,16 +369,16 @@ impl BackupBuddyRepository<'_> {
                 }
                 put_copy(&write, HeldSlot::Chained, &incoming, file)?;
             }
-            Some(held)
-                if unsigned
-                    .ext
-                    .based_on
-                    .is_some_and(|based_on| based_on >= held.backup_version) =>
-            {
+            Some(held) if descends(&held) => {
                 // A descendant carries everything the chained copy did.
                 put_copy(&write, HeldSlot::Chained, &incoming, file)?;
             }
-            Some(held) if unsigned.ext.fresh_start.is_some() => {
+            // A fresh start replaces only an older chained copy: a replayed older one never
+            // displaces what was held since.
+            Some(held)
+                if unsigned.ext.fresh_start.is_some()
+                    && incoming.backup_version > held.backup_version =>
+            {
                 if other_older(held.backup_version) {
                     move_copy(&write, owner, HeldSlot::Chained, HeldSlot::Other)?;
                 }

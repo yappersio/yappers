@@ -251,6 +251,43 @@ fn copies_that_do_not_chain_take_the_second_slot() {
     ))
     .unwrap();
     assert_eq!(slots(), (Some(fresher), Some(fresh)));
+    // 0.0.3 review B2: a higher copy from another device's branch (its base is that device's
+    // own earlier copy) is no descendant of the chained copy, however high its counter: it
+    // takes the second slot and the chained copy, possibly the only one with its edits, stays.
+    let other_branch = version(300, 6);
+    hold(&seal(
+        other_branch,
+        AccountBackupExt {
+            based_on: Some(version(299, 6)),
+            ..Default::default()
+        },
+    ))
+    .unwrap();
+    assert_eq!(slots(), (Some(fresher), Some(other_branch)));
+    // The chained copy's own device building on a later copy of its own (one this holder
+    // missed) still replaces it.
+    let later_own = version(205, 4);
+    hold(&seal(
+        later_own,
+        AccountBackupExt {
+            based_on: Some(version(203, 4)),
+            ..Default::default()
+        },
+    ))
+    .unwrap();
+    assert_eq!(slots(), (Some(later_own), Some(other_branch)));
+    // A replayed fresh start older than the chained copy never displaces it.
+    assert!(matches!(
+        hold(&seal(
+            version(150, 7),
+            AccountBackupExt {
+                fresh_start: Some(()),
+                ..Default::default()
+            },
+        )),
+        Err(hub_store::BackupBuddyStoreError::Rollback)
+    ));
+    assert_eq!(slots(), (Some(later_own), Some(other_branch)));
     owner_root.lock();
     buddy_root.lock();
 }
