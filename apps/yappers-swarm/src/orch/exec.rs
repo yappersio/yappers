@@ -128,6 +128,58 @@ fn pairing_retry_is_one_narrow_retry_inside_the_remaining_bound() {
     assert!(Config::default().pairing_approval_retry);
 }
 
+/// One target during initial setup. Publishing a short or permanent code
+/// uses the same account's public record lane. Serialize those publications
+/// before starting their command clocks and share a successful result.
+#[derive(Default)]
+struct SetupCodes(tokio::sync::Mutex<HashMap<String, (String, u64)>>);
+
+impl SetupCodes {
+    async fn get(
+        &self,
+        kind: &str,
+        publish: impl std::future::Future<Output = Result<(String, u64), String>>,
+    ) -> Result<(String, u64), String> {
+        if !matches!(kind, "short" | "permanent") {
+            return publish.await;
+        }
+        let mut codes = self.0.lock().await;
+        if let Some(published) = codes.get(kind) {
+            return Ok(published.clone());
+        }
+        let published = publish.await?;
+        codes.insert(kind.to_owned(), published.clone());
+        Ok(published)
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn setup_friends_share_one_successful_publication_per_target_and_method() {
+    let codes = SetupCodes::default();
+    let (first, second) = tokio::join!(
+        codes.get("short", async { Ok(("one".into(), 10)) }),
+        codes.get("short", async { Ok(("two".into(), 11)) }),
+    );
+    assert_eq!(first.unwrap(), second.unwrap());
+    assert!(
+        codes
+            .get("permanent", async { Err("timeout".into()) })
+            .await
+            .is_err()
+    );
+    let other = codes
+        .get("permanent", async { Ok(("long".into(), 12)) })
+        .await
+        .unwrap();
+    assert_eq!(other.0, "long");
+    let later = SetupCodes::default()
+        .get("short", async { Ok(("fresh".into(), 13)) })
+        .await
+        .unwrap();
+    assert_eq!(later.0, "fresh");
+}
+
 #[cfg(test)]
 #[test]
 fn friend_codes_are_recognized_by_their_prefix() {
@@ -1200,21 +1252,22 @@ impl Exec {
     pub async fn friends_setup(self: &Arc<Self>) {
         self.progress("forming the friend graph");
         let mut tasks = tokio::task::JoinSet::new();
-        let setup: Vec<PlanFriendship> = self
+        let mut publications: HashMap<String, Arc<SetupCodes>> = HashMap::new();
+        let setup = self
             .plan
             .friendships
             .iter()
             .filter(|friendship| friendship.at_ms.is_none())
-            .cloned()
-            .collect();
-        for friendship in setup {
+            .map(|f| (f, "befriend"))
+            .chain(self.plan.declines.iter().map(|f| (f, "decline")));
+        for (friendship, purpose) in setup {
+            let friendship = friendship.clone();
+            let codes = Arc::clone(publications.entry(friendship.target.clone()).or_default());
             let exec = Arc::clone(self);
-            tasks.spawn(async move { exec.befriend(&friendship, "befriend").await });
+            tasks
+                .spawn(async move { exec.befriend_with_codes(&friendship, purpose, &codes).await });
         }
-        for decline in self.plan.declines.clone() {
-            let exec = Arc::clone(self);
-            tasks.spawn(async move { exec.befriend(&decline, "decline").await });
-        }
+        drop(publications);
         while tasks.join_next().await.is_some() {}
         let (accepted, declined, failed) = {
             let ledger = ledger::lock(&self.ledger);
@@ -1319,6 +1372,16 @@ impl Exec {
     /// resolves and requests, the target's device lists the request, and the
     /// target accepts (or declines).
     pub async fn befriend(&self, friendship: &PlanFriendship, purpose: &str) {
+        self.befriend_with_codes(friendship, purpose, &SetupCodes::default())
+            .await;
+    }
+
+    async fn befriend_with_codes(
+        &self,
+        friendship: &PlanFriendship,
+        purpose: &str,
+        codes: &SetupCodes,
+    ) {
         let mut record = FriendRecord {
             plan_id: friendship.id.clone(),
             requester: friendship.requester.clone(),
@@ -1328,7 +1391,9 @@ impl Exec {
             outcome: "failed".to_owned(),
             ..FriendRecord::default()
         };
-        let result = self.befriend_inner(friendship, purpose, &mut record).await;
+        let result = self
+            .befriend_inner(friendship, purpose, &mut record, codes)
+            .await;
         if let Err(error) = result {
             record.error = Some(error);
         }
@@ -1342,6 +1407,7 @@ impl Exec {
         friendship: &PlanFriendship,
         purpose: &str,
         record: &mut FriendRecord,
+        codes: &SetupCodes,
     ) -> Result<(), String> {
         let (Some(requester_id), Some(target_id)) = (
             self.real_account(&friendship.requester),
@@ -1349,25 +1415,34 @@ impl Exec {
         ) else {
             return Err("account_missing".to_owned());
         };
-        let code = self
-            .act(Act {
-                kind: "friend_code",
-                key: &friendship.id,
-                account: &friendship.target,
-                pref: 0,
-                device: None,
-                cmd: "friend_code",
-                args: json!({ "kind": friendship.method }),
-                timeout: self.command_timeout(),
-                retry: Retry::Always,
+        let (code, published_at) = codes
+            .get(&friendship.method, async {
+                let code = self
+                    .act(Act {
+                        kind: "friend_code",
+                        key: &friendship.id,
+                        account: &friendship.target,
+                        pref: 0,
+                        device: None,
+                        cmd: "friend_code",
+                        args: json!({ "kind": friendship.method }),
+                        timeout: if friendship.method == "invite" {
+                            self.command_timeout()
+                        } else {
+                            self.command_timeout()
+                                .max(Self::secs(self.config.timeouts.request_arrival_s))
+                        },
+                        retry: Retry::Always,
+                    })
+                    .await
+                    .map_err(|failed| format!("friend_code: {}", failed.error.code()))?;
+                let text = code.answer.result["code"]
+                    .as_str()
+                    .ok_or("friend_code_missing")?;
+                Ok((text.to_owned(), code.answer.finished_ms))
             })
-            .await
-            .map_err(|failed| format!("friend_code: {}", failed.error.code()))?;
-        record.code_at = Some(code.answer.finished_ms);
-        let code = code.answer.result["code"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
+            .await?;
+        record.code_at = Some(published_at);
         let display_name = self.account(&friendship.requester).display_name.clone();
         let requested = self
             .act(Act {
