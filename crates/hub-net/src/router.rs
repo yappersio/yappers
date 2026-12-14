@@ -52,6 +52,11 @@ const RELAYED_STRANGER_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize = 4;
 // share of it.
 const KNOWN_HANDSHAKES_PER_WINDOW: usize = 48;
 const KNOWN_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize = 24;
+// 0.0.3 review A3: peers known only as Space members have a budget of their own beside the
+// account's (its devices and contacts), so a Space-member sybil never spends what friends and
+// own devices need. Past it, a member falls back to the validated strangers' budget.
+const SPACE_MEMBER_HANDSHAKES_PER_WINDOW: usize = 16;
+const SPACE_MEMBER_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize = 8;
 // How long the direct address a known peer last connected from counts as
 // known, and how many such addresses a router keeps.
 const KNOWN_PEER_ADDRESS_TTL: Duration = Duration::from_secs(10 * 60);
@@ -82,6 +87,8 @@ const RAW_PROTOCOL_ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct HandshakeAdmissionPolicy {
     known_per_window: usize,
     known_per_source: usize,
+    member_per_window: usize,
+    member_per_source: usize,
     validated_per_window: usize,
     validated_per_source: usize,
     relayed_per_source: usize,
@@ -94,6 +101,8 @@ impl HandshakeAdmissionPolicy {
     pub const DEVICE: Self = Self {
         known_per_window: KNOWN_HANDSHAKES_PER_WINDOW,
         known_per_source: KNOWN_HANDSHAKES_PER_SOURCE_PER_WINDOW,
+        member_per_window: SPACE_MEMBER_HANDSHAKES_PER_WINDOW,
+        member_per_source: SPACE_MEMBER_HANDSHAKES_PER_SOURCE_PER_WINDOW,
         validated_per_window: VALIDATED_HANDSHAKES_PER_WINDOW,
         validated_per_source: VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW,
         relayed_per_source: RELAYED_STRANGER_HANDSHAKES_PER_SOURCE_PER_WINDOW,
@@ -107,6 +116,8 @@ impl HandshakeAdmissionPolicy {
     pub const MAILBOX_SERVICE: Self = Self {
         known_per_window: 2_048,
         known_per_source: 32,
+        member_per_window: 2_048,
+        member_per_source: 32,
         validated_per_window: 2_048,
         validated_per_source: 32,
         relayed_per_source: 32,
@@ -223,13 +234,26 @@ impl KnownPeerEndpoints {
         }
     }
 
+    /// Whether a known peer connected from `ip` lately (tests).
+    #[cfg(test)]
     fn knows_address(&self, ip: IpAddr, now: Instant) -> bool {
-        self.state
+        self.address_standing(ip, now) != crate::PeerStanding::Stranger
+    }
+
+    /// How the peer that lately connected from `ip` is known ([`Self::standing`]); a stranger
+    /// when no known peer did within [`KNOWN_PEER_ADDRESS_TTL`].
+    fn address_standing(&self, ip: IpAddr, now: Instant) -> crate::PeerStanding {
+        let endpoint = self
+            .state
             .read()
             .unwrap_or_else(|error| error.into_inner())
             .addresses
             .get(&ip)
-            .is_some_and(|(_, seen)| now.saturating_duration_since(*seen) < KNOWN_PEER_ADDRESS_TTL)
+            .filter(|(_, seen)| now.saturating_duration_since(*seen) < KNOWN_PEER_ADDRESS_TTL)
+            .map(|(endpoint, _)| *endpoint);
+        endpoint.map_or(crate::PeerStanding::Stranger, |endpoint| {
+            self.standing(&endpoint)
+        })
     }
 
     /// Notes that `endpoint` connected from `ip` over a direct path at `now`,
@@ -948,9 +972,11 @@ struct HandshakeAdmission {
     known: KnownPeerEndpoints,
     window_start: Instant,
     known_count: usize,
+    member_count: usize,
     validated: usize,
     unvalidated: usize,
     known_sources: HashMap<HandshakeSource, usize>,
+    member_sources: HashMap<HandshakeSource, usize>,
     validated_sources: HashMap<HandshakeSource, usize>,
     unvalidated_sources: HashMap<HandshakeSource, usize>,
 }
@@ -988,20 +1014,28 @@ impl HandshakeAdmission {
             known: KnownPeerEndpoints::default(),
             window_start: now,
             known_count: 0,
+            member_count: 0,
             validated: 0,
             unvalidated: 0,
             known_sources: HashMap::new(),
+            member_sources: HashMap::new(),
             validated_sources: HashMap::new(),
             unvalidated_sources: HashMap::new(),
         }
     }
 
-    /// Whether `source` is a known peer's: a relayed sender the owner knows,
-    /// or the direct address a known peer connected from lately.
+    /// Whether `source` is known at all (tests).
+    #[cfg(test)]
     fn is_known(&self, source: HandshakeSource, now: Instant) -> bool {
+        self.standing(source, now) != crate::PeerStanding::Stranger
+    }
+
+    /// How `source` is known: a relayed sender by its endpoint id, a direct address by the
+    /// known peer that connected from it lately.
+    fn standing(&self, source: HandshakeSource, now: Instant) -> crate::PeerStanding {
         match source {
-            HandshakeSource::Relay(endpoint) => self.known.contains(&endpoint),
-            HandshakeSource::Ip(ip) => self.known.knows_address(ip, now),
+            HandshakeSource::Relay(endpoint) => self.known.standing(&endpoint),
+            HandshakeSource::Ip(ip) => self.known.address_standing(ip, now),
         }
     }
 
@@ -1017,9 +1051,11 @@ impl HandshakeAdmission {
         if now.saturating_duration_since(self.window_start) >= HANDSHAKE_ADMISSION_WINDOW {
             self.window_start = now;
             self.known_count = 0;
+            self.member_count = 0;
             self.validated = 0;
             self.unvalidated = 0;
             self.known_sources.clear();
+            self.member_sources.clear();
             self.validated_sources.clear();
             self.unvalidated_sources.clear();
         }
@@ -1037,7 +1073,10 @@ impl HandshakeAdmission {
                 HandshakeDecision::Refuse
             }
         };
-        if validated && source.is_some_and(|source| self.is_known(source, now)) {
+        let standing = source.map_or(crate::PeerStanding::Stranger, |source| {
+            self.standing(source, now)
+        });
+        if validated && standing == crate::PeerStanding::Account {
             return refuse_past(admit(
                 &mut self.known_count,
                 &mut self.known_sources,
@@ -1045,6 +1084,19 @@ impl HandshakeAdmission {
                 self.policy.known_per_window,
                 self.policy.known_per_source,
             ));
+        }
+        // A3: a Space-only member spends its own budget, then the validated strangers'.
+        if validated
+            && standing == crate::PeerStanding::SpaceMember
+            && admit(
+                &mut self.member_count,
+                &mut self.member_sources,
+                source,
+                self.policy.member_per_window,
+                self.policy.member_per_source,
+            )
+        {
+            return HandshakeDecision::Accept;
         }
         if validated {
             let per_source = match source {
@@ -1405,6 +1457,38 @@ mod tests {
             markers.iter().map(|marker| endpoint(*marker)),
         );
         (admission, start)
+    }
+
+    /// 0.0.3 review A3: a Space-member sybil with relayed ids spent the 48/s budget the
+    /// account's own devices and friends share; members have their own, then the strangers'.
+    #[test]
+    fn space_members_never_spend_the_accounts_handshake_budget() {
+        let (mut admission, start) = admission_knowing(&[200]);
+        admission
+            .known
+            .replace(KnownPeerGroup::Spaces, (1..=20).map(endpoint));
+        let mut admitted = 0;
+        for marker in 1..=20 {
+            for _ in 0..KNOWN_HANDSHAKES_PER_SOURCE_PER_WINDOW {
+                if admission.decide_at(start, Some(relay(marker)), true)
+                    == HandshakeDecision::Accept
+                {
+                    admitted += 1;
+                }
+            }
+        }
+        assert_eq!(
+            admitted,
+            SPACE_MEMBER_HANDSHAKES_PER_WINDOW + VALIDATED_HANDSHAKES_PER_WINDOW,
+            "members get their budget and then the strangers'"
+        );
+        for _ in 0..KNOWN_HANDSHAKES_PER_SOURCE_PER_WINDOW {
+            assert_eq!(
+                admission.decide_at(start, Some(relay(200)), true),
+                HandshakeDecision::Accept,
+                "a friend keeps the whole known budget"
+            );
+        }
     }
 
     #[test]
