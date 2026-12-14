@@ -1,5 +1,3 @@
-import type { CSSProperties } from "react";
-
 import { useDecor } from "../theme/decorSlots";
 import { getThemePack } from "../theme/packRegistry";
 import { useAppearance } from "../theme/useAppearance";

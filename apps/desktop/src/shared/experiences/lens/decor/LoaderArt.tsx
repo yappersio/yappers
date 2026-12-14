@@ -1,12 +1,5 @@
-import type { CSSProperties } from "react";
-
 /** Aperture's blades around the iris. */
 const LENS_BLADES = 6;
-
-/** `--i`, a moving part's index, which the skin turns into its stagger and rest frame. */
-function indexed(index: number): CSSProperties {
-  return { "--i": index } as CSSProperties;
-}
 
 /** Aperture: six blades around an iris that opens and closes as they turn. */
 export function LoaderArt() {

@@ -18,8 +18,6 @@ export const SPACE_TEMPLATE_MAX_CATEGORIES = 50;
 export const SPACE_TEMPLATE_MAX_ROLES = 100;
 /** The most tags one forum channel may list (the app's existing forum bound). */
 export const SPACE_TEMPLATE_MAX_FORUM_TAGS = 20;
-/** A forum tag name's character bound (the app's existing bound). */
-export const SPACE_TEMPLATE_FORUM_TAG_NAME_MAX = 20;
 /** The most suggested bots one template may list. */
 export const SPACE_TEMPLATE_MAX_BOTS = 20;
 /** The most sticker pack links one template may list. */
@@ -28,8 +26,6 @@ export const SPACE_TEMPLATE_MAX_STICKER_PACKS = 20;
 export const SPACE_TEMPLATE_ICON_MAX_BYTES = 256 * 1024;
 /** The largest template JSON that may travel as a link. */
 export const SPACE_TEMPLATE_LINK_MAX_JSON_BYTES = 16 * 1024;
-/** The file name Save as template suggests. */
-export const SPACE_TEMPLATE_FILE_NAME = "space-template.json";
 
 export type SpaceTemplateChannelKind = "text" | "voice" | "forum";
 export type SpaceTemplateIconMediaType = "image/png" | "image/webp";

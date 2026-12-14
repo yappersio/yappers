@@ -3,7 +3,6 @@
 // single-watch stage and its default controller are gone; every picture is a tile that takes the
 // registry's kept canvas by key (`CallTile.tsx`).
 
-import { Maximize2, Minimize2 } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
@@ -12,9 +11,7 @@ import { setWindowFullscreen } from "../../bridge/windowChromeBridge";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { setMobileLandscape } from "../../mobile/nativeMetrics";
 import { layerStack, useLayer } from "../../shared/ui/overlay/layerStack";
-import { useI18n } from "../../i18n/I18nProvider";
 import { useLayerRoot } from "../../shared/ui/overlay/useLayerRoot";
-import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { anatomyProps } from "../../shared/ui/anatomy";
 
 import { mediaKey } from "../screenShare/watchController";
@@ -28,22 +25,6 @@ export function stageEscapeLeavesFullscreen(
   layersOpen: number,
 ): boolean {
   return event.key === "Escape" && !event.defaultPrevented && layersOpen === 0;
-}
-
-/** Full screen and back: the one button a watched stream and an enlarged camera share. */
-export function StageFullscreenButton({ fullscreen, onToggle }: {
-  fullscreen: boolean; onToggle(): void;
-}) {
-  const text = useI18n().messages.screenShare;
-  return (
-    <HubIconButton
-      data-stage-part="fullscreen"
-      label={fullscreen ? text.exitFullScreen : text.fullScreen}
-      pressed={fullscreen}
-      icon={fullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
-      onClick={onToggle}
-    />
-  );
 }
 
 /**

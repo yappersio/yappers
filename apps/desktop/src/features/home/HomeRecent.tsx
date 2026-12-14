@@ -28,7 +28,6 @@ import { conversationStore, type ConversationEntry } from "../messages/conversat
 import { memberNamesFromLists, selectMemberLists } from "../people/personName";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "../scopedSpaces/scopedSpaceQueryStore";
 import { visibleAttachmentName } from "../../shared/files/attachmentSafety";
-import { detectFileKind } from "../../shared/files/fileKind";
 import { downloadsStore, type DownloadEntry } from "../downloads/downloadsStore";
 import { downloadSourceLine } from "../downloads/downloadText";
 import { HomeDownloadIcon, HomeDownloadPreview } from "./HomeDownloadPreview";

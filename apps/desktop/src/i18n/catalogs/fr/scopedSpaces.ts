@@ -448,7 +448,7 @@ export const scopedSpacesMessages = {
   offerOwnership: "Proposer la propriété",
   offerOwnershipEllipsis: "Proposer la propriété…",
   offerOwnershipTitle: (space: string, name: string) => `Proposer ${space} à ${name} ?`,
-  offerOwnershipDetail: (name: string) =>
+  offerOwnershipDetail: (_name: string) =>
     `Cette personne peut accepter et devenir propriétaire. D'ici là, tu restes propriétaire ; si elle accepte, tu perds tes droits de propriétaire et elle peut retirer ton statut d'Admin.`,
   offerInviteWarning:
     "Les liens et codes d'invitation que tu as créés cessent de fonctionner après son acceptation, sauf si tu gardes la permission d'inviter.",

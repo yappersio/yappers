@@ -116,19 +116,6 @@ export interface CallStageLayout {
   small: CallTile[];
 }
 
-const NO_MEDIA: StageMedia = {
-  key: "",
-  track: "camera",
-  phase: "idle",
-  info: null,
-  playing: false,
-  notice: null,
-  video: true,
-  ended: null,
-  session: 0,
-  canvasVersion: 0,
-};
-
 function cameraKey(peer: StreamPeer): string {
   return `${mediaPeerKey(peer)}:camera`;
 }
@@ -469,14 +456,6 @@ export function stageHoldKey(tile: CallTile): string | null {
 /** The tile's stable FLIP key, so a tile moving between the grid and the focus slot animates. */
 export function tileFlipKey(tile: CallTile): string {
   return tile.kind === "camera" ? `camera:${tile.personKey}` : `screen:${tile.personKey}:${tile.key}`;
-}
-
-/** A screen tile's visible name: "{name}'s screen", in the catalog's words. */
-export function screenTileName(
-  tile: CallTile,
-  text: { screenOf(name: string): string },
-): string {
-  return tile.kind === "screen" ? text.screenOf(tile.name) : tile.name;
 }
 
 /** A box on screen, as `getBoundingClientRect` gives it. */

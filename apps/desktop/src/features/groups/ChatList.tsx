@@ -12,7 +12,6 @@ import {
   setChatLock,
   setChatLockCode,
   setChatLockEntryHidden,
-  type ChatLockStatus,
 } from "../../bridge/chatLockBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { productLocationState, buildSettingsRoute } from "../../app/router/routeDescriptors";

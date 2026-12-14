@@ -18,7 +18,7 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
-import { deriveFriendRequestOutcome, FRIEND_REQUEST_NOTICE_MS, friendRequestNotice } from "../people/friendRequestSession";
+import { FRIEND_REQUEST_NOTICE_MS } from "../people/friendRequestSession";
 import { runMemberFriendRequest } from "../scopedSpaces/memberRelation";
 import { useAccountHints } from "../people/useAccountHints";
 import { utilityStore } from "../../state/utility/utilityStore";

@@ -6,7 +6,6 @@ import type { ScopedChannelAccessGrant } from "../../bridge/scopedChannelAccessB
 import { scopedChannelAccess } from "../../bridge/scopedChannelAccessBridge";
 import { scopedAutomod } from "../../bridge/scopedAutoModBridge";
 import type { ScopedAutoModRule } from "../../bridge/scopedAutoModBridge";
-import type { ScopedSpaceAvatarImage } from "../../bridge/scopedAvatarBridge";
 import { scopedSpaceAvatarImage } from "../../bridge/scopedAvatarBridge";
 import { scopedSpaceModeration, scopedSendPacing } from "../../bridge/scopedModerationBridge";
 import type { ScopedOnboarding } from "../../bridge/scopedOnboardingBridge";
@@ -350,6 +349,3 @@ export async function loadSpaceTemplateSource(
     },
   };
 }
-
-/** A test seam: the avatar image type the loader reads. */
-export type SpaceTemplateAvatarSource = ScopedSpaceAvatarImage;

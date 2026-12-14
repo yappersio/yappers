@@ -80,7 +80,7 @@ import {
   type EncodeFrameInput,
   type EncodeHandlers,
 } from "./encodeClient";
-import type { EncodeEncoding, EncodeTargets } from "./encodeRuntime";
+import type { EncodeEncoding } from "./encodeRuntime";
 import {
   createNativeShareController,
   createRoutedShareController,

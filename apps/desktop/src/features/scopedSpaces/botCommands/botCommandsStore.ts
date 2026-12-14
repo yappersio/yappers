@@ -39,11 +39,6 @@ export function requestBotCommands(spaceId: string, accountId: string, nowMs = D
   );
 }
 
-/** Forgets every read: another account's Spaces are not these. */
-export function resetBotCommands(): void {
-  botCommandsStore.setState({ entries: {} });
-}
-
 /** The commands of `accountIds` in `spaceId`, read when first asked for. */
 export function useBotCommands(spaceId: string, accountIds: readonly string[]): readonly (BotCommandsEntry | undefined)[] {
   const joined = accountIds.join(",");

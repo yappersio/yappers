@@ -109,5 +109,3 @@ export function useDmPoke(accountId: string, peerAccountId: string) {
     refresh,
   };
 }
-
-export type DmPokeController = ReturnType<typeof useDmPoke>;

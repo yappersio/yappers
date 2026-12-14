@@ -159,14 +159,6 @@ async function start(h: ReturnType<typeof harness>, key: string, ask: MediaAsk =
   return h.subscriptions.at(-1)!;
 }
 
-function frame(generation: string, sequence: number, keyframe = true) {
-  return {
-    keyframe, codec: "h264_annexb" as const, track: "screen" as const, encoding: 0, temporal: 0,
-    generation: BigInt(generation), sequence, timestampUs: sequence * 33_333, captureUnixUs: 0,
-    message: new ArrayBuffer(8), payloadOffset: 0,
-  };
-}
-
 describe("the subscription registry", () => {
   it("keeps one entry per (peer, track): stopping one leaves the other running", async () => {
     const h = harness();

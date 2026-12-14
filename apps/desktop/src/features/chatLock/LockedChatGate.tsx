@@ -20,7 +20,7 @@ import { isChatLockSubmit } from "./chatLockKeyboard";
 import { chatLockStore } from "./chatLockStore";
 import "./chatLock.css";
 
-export function LockedChatGate({ chat, name }: { chat: ChatKey; name: string }) {
+export function LockedChatGate({ name }: { chat: ChatKey; name: string }) {
   const { messages, locale } = useI18n();
   const copy = messages.chatLock;
   const [busy, setBusy] = useState(false);

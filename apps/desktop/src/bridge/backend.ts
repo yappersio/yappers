@@ -1173,18 +1173,6 @@ export async function readProfileAvatar(accountId: string): Promise<ProfileAvata
   return { bytes: value, mediaType };
 }
 
-export function sendPacket(
-  peerAccountId: string,
-  contentType: string,
-  payload: Uint8Array,
-): Promise<PacketDeliveryResponse> {
-  return invoke<unknown>("send_packet", {
-    peerAccountId,
-    contentType,
-    payload: Array.from(payload),
-  }).then(parsePacketDelivery);
-}
-
 /** Delivery evidence for the loaded outgoing messages, independent of the Activity page. */
 export type MessageDeliverySnapshot = Pick<ActivityItemSnapshot,
   "deliveryId" | "packetId" | "peerAccountId" | "direction" | "packetKind" | "state" | "localDelivery">;

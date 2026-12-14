@@ -294,7 +294,6 @@ function EntityEntry({ props, entity }: { props: SpaceSwitcherProps; entity: Ent
 
 export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const { messages } = useI18n();
-  const text = messages.experienceRelay.doors;
   const column = useRef<HTMLDivElement>(null);
   const doors = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);

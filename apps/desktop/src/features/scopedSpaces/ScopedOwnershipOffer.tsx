@@ -13,7 +13,6 @@ import type { MessageCatalog } from "../../i18n/types";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";

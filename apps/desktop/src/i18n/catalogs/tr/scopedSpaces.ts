@@ -390,7 +390,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   offerOwnership: "Sahiplik teklif et",
   offerOwnershipEllipsis: "Sahiplik teklif et…",
   offerOwnershipTitle: (space: string, name: string) => `${space}, ${name} kişisine teklif edilsin mi?`,
-  offerOwnershipDetail: (name: string) =>
+  offerOwnershipDetail: (_name: string) =>
     `Kabul ederse sahip olur. O zamana kadar sahip sen kalırsın; kabul edince sahiplik haklarını kaybedersin ve yönetici yetkini kaldırabilir.`,
   offerInviteWarning:
     "Kabul ettikten sonra, kişi davet etme iznin yoksa oluşturduğun davet bağlantıları ve kodlar çalışmayı durdurur.",

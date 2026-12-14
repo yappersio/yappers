@@ -18,7 +18,6 @@ vi.mock("../messages/ConversationQueryAdapter", () => ({
 }));
 
 const ACCOUNT = "a".repeat(64);
-const OTHER_ACCOUNT = "b".repeat(64);
 const PEER = "c".repeat(64);
 const SPACE = "d".repeat(64);
 const CHANNEL = "e".repeat(64);

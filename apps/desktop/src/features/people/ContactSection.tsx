@@ -649,7 +649,6 @@ function ContactMessageAction({
   contact,
   displayName,
   disabled,
-  ownerAccountId,
   onMessage,
 }: {
   contact: ContactSnapshot;

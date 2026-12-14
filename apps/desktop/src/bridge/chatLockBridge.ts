@@ -217,4 +217,4 @@ export function followChatLock(onStatus: (status: ChatLockStatus) => void): () =
   };
 }
 
-export { parseSession as parseChatLockSession, parseStatus as parseChatLockStatus };
+export { parseSession as parseChatLockSession };

@@ -167,9 +167,3 @@ export async function activityStatusStop(): Promise<void> {
 export async function getActivityCatalog(): Promise<ActivityCatalogEntry[]> {
   return parseActivityCatalog(await invoke("activity_catalog"));
 }
-
-/** The command error code a failed activity call carried. */
-export function isActivityUnavailable(error: unknown): boolean {
-  return error !== null && typeof error === "object" &&
-    "code" in error && (error as { code?: unknown }).code === "activity_status_unavailable";
-}

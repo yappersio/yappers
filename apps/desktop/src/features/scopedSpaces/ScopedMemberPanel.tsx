@@ -67,7 +67,6 @@ import {
   memberSections,
   memberTally,
   type MemberHeadItem,
-  type MemberMetrics,
   type MemberTally,
   type MemberView,
 } from "./memberSections";

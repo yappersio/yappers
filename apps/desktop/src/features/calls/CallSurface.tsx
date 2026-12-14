@@ -1,9 +1,8 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import type { VoiceTileModel } from "../scopedSpaces/voiceStageModel";
 import { useCallMedia, useCallMediaStage } from "./useCallMedia";
 import { callMediaRuntime } from "./callMediaRuntime";
 import { useCallStrip, type CallStripModel } from "./useCallStrip";

@@ -52,8 +52,7 @@ export function SyncStatusContent({ status, onClose }: {
   status: SyncStatus;
   onClose(): void;
 }) {
-  const { localeTag, messages } = useI18n();
-  const text = messages.syncStatus;
+  const { localeTag } = useI18n();
   const now = Date.now();
   const number = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
   const rows = syncStatusRows(status);

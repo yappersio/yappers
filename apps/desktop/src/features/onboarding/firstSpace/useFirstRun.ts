@@ -71,11 +71,3 @@ export function useFirstRunHintText(kind: FirstRunHintKind): { title: string; li
     ? { title: messages.firstSpace.pulseSpacesTitle, line: messages.firstSpace.pulseSpacesLine }
     : { title: messages.firstSpace.pulseFriendsTitle, line: messages.firstSpace.pulseFriendsLine };
 }
-
-/** The canonical contacts, for a shell that needs the accepted-friend count. */
-export function useAcceptedFriendCount(): number {
-  return useCanonicalStore((state) => {
-    if (state.loadState.kind !== "ready" || state.loadState.snapshot.account.state !== "ready") return 0;
-    return state.loadState.snapshot.account.contacts.filter((contact) => contact.state === "accepted").length;
-  });
-}

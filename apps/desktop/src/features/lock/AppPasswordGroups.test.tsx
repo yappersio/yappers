@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AppLockStatus } from "../../bridge/appLockBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { byRole, hasPart } from "../../test/markup";
+import { byRole } from "../../test/markup";
 import { SettingsPrivacySection } from "../settings/SettingsPrivacySection";
 import { AppPasswordView, type AppPasswordViewProps } from "./AppPasswordGroups";
 

@@ -273,15 +273,6 @@ export function errorAt(errors: readonly OnboardingFieldError[], path: string): 
   return errors.find((error) => error.path === path)?.code ?? null;
 }
 
-/** How many distinct roles the draft's options hand out. */
-export function distinctRoleCount(draft: ScopedOnboardingDraft): number {
-  const roles = new Set<string>();
-  for (const question of draft.questions) {
-    for (const option of question.options) for (const roleId of option.roleIds) roles.add(roleId);
-  }
-  return roles.size;
-}
-
 /** `list` with the item at `index` moved by `by` places (-1 up, 1 down); unchanged at an edge. */
 export function movedItem<T>(list: readonly T[], index: number, by: -1 | 1): T[] {
   const target = index + by;
