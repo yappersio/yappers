@@ -39,15 +39,22 @@ pub struct RestoreHistoryAskPass {
 
 /// The days one ask covers: everything (0) for a conversation the backup did not bring back,
 /// else from a day before the backup's end.
+///
+/// 0.0.3 review H4: the friend's grant counts the days back from when they approve, which may
+/// be up to the ask's lifetime later, so the ask adds that lifetime: an approval on its last
+/// day still reaches back before the backup's end. A range past the longest a request may
+/// name asks for everything rather than leave a gap.
 pub(crate) fn ask_days(covered_until_ms: Option<u64>, now_ms: u64) -> u32 {
     covered_until_ms.map_or(0, |until_ms| {
         let days = now_ms
             .saturating_sub(until_ms)
             .div_ceil(DAY_MS)
-            .saturating_add(1);
-        u32::try_from(days)
-            .unwrap_or(u32::MAX)
-            .clamp(1, DM_HISTORY_SHARE_MAX_DAYS)
+            .saturating_add(1)
+            .saturating_add(hub_store::SHARE_ASK_LIFETIME_MS.div_ceil(DAY_MS));
+        match u32::try_from(days) {
+            Ok(days) if days <= DM_HISTORY_SHARE_MAX_DAYS => days.max(1),
+            _ => 0,
+        }
     })
 }
 
@@ -172,10 +179,31 @@ mod tests {
     #[test]
     fn a_covered_conversation_is_asked_from_a_day_before_the_backup_ends() {
         let now = 100 * DAY_MS;
+        let lifetime = 7;
         assert_eq!(ask_days(None, now), 0, "nothing restored: all of it");
-        assert_eq!(ask_days(Some(now), now), 1);
-        assert_eq!(ask_days(Some(now - DAY_MS / 2), now), 2);
-        assert_eq!(ask_days(Some(now - 3 * DAY_MS), now), 4);
-        assert_eq!(ask_days(Some(0), u64::MAX), DM_HISTORY_SHARE_MAX_DAYS);
+        assert_eq!(ask_days(Some(now), now), 1 + lifetime);
+        assert_eq!(ask_days(Some(now - DAY_MS / 2), now), 2 + lifetime);
+        assert_eq!(ask_days(Some(now - 3 * DAY_MS), now), 4 + lifetime);
+        assert_eq!(
+            ask_days(Some(0), u64::MAX),
+            0,
+            "past the longest range: all of it"
+        );
+    }
+
+    /// 0.0.3 review H4: a file made and imported Monday asks for its days; a friend who
+    /// approves on the ask's last day still grants from before the backup's end.
+    #[test]
+    fn a_late_approval_still_reaches_before_the_backup_end() {
+        let backup_end = 100 * DAY_MS;
+        let asked_at = backup_end + DAY_MS / 4;
+        let days = ask_days(Some(backup_end), asked_at);
+        let approved_at = asked_at + hub_store::SHARE_ASK_LIFETIME_MS;
+        let since = crate::dm_history_share::grant_since_ms(days, approved_at);
+        assert!(
+            since <= backup_end,
+            "the grant starts {} ms after the backup ends",
+            since.saturating_sub(backup_end)
+        );
     }
 }

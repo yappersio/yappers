@@ -362,8 +362,8 @@ async fn a_restore_asks_each_friend_for_history_exactly_once_from_where_the_back
     };
     assert_eq!(
         days(covered.account),
-        4,
-        "from a day before the backup ends"
+        4 + 7,
+        "from a day before the backup ends, plus the ask's lifetime for a late approval"
     );
     assert_eq!(
         days(uncovered.account),
