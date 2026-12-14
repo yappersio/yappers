@@ -1146,6 +1146,8 @@
       background: var(--hub-accent-soft);
       color: var(--hub-accent-ink);
       font: var(--hub-type-badge);
+      /* The line fills the fixed height, so the caps sit in its middle, not at its top (#64). */
+      line-height: 18px;
       font-stretch: var(--hub-type-badge-stretch);
       letter-spacing: var(--hub-type-badge-tracking);
       text-transform: uppercase;
@@ -2013,6 +2015,8 @@
       box-shadow: var(--hub-shadow-skins-spaces-10);
       color: var(--hub-attention-ink);
       font: var(--hub-type-badge);
+      /* The line fills the fixed height, so the caps sit in its middle, not at its top (#64). */
+      line-height: 16px;
       font-stretch: var(--hub-type-badge-stretch);
       letter-spacing: var(--hub-type-badge-tracking);
       text-transform: uppercase;
