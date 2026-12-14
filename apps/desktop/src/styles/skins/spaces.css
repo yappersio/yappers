@@ -1756,22 +1756,26 @@
     font-weight: var(--hub-type-strong-weight);
   }
 
-  /* .ch.active: margin 4 2 6 against its neighbours' 2 */
+  /* .ch.active: framed and shelved, inset 2 px from the column's sides. The frame and the shelf are
+   * shadows and the inset is inline only, so selecting a row never changes its height or moves the
+   * rows below it. */
   .hub-scope-channel-row.hub-part-link[aria-current="page"] {
     --_fc: var(--hub-line-strong);
-    margin: 2px 2px 4px;
+    margin: 0 2px;
     background: var(--hub-surface-raised);
     box-shadow:
       var(--hub-shadow-skins-spaces-8);
     color: var(--hub-text-primary);
   }
 
-  /* .ch.active .gear: keep the 14 px glyph and Pixel frame in a 24 px hit area. */
+  /* .ch.active .gear: keep the 14 px glyph and Pixel frame in a 24 px hit area, centred on the
+   * row's height whatever the row's pitch. */
   .hub-scope-channel-row.hub-part-tool {
     position: absolute;
-    inset-block-start: 4px;
+    inset-block: 0;
     inset-inline-end: 8px;
-    display: block;
+    display: flex;
+    align-items: center;
   }
 
   .hub-scope-channel-row.hub-part-tool .hub-scope-icon-button.hub-part-root {
