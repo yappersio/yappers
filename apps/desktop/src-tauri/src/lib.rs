@@ -717,8 +717,6 @@ pub fn run() {
             tauri::generate_handler![
             push_commands::push_settings_get,
             push_commands::push_settings_set,
-            push_commands::push_token_updated,
-            push_commands::push_wake,
             update_commands::update_configuration,
             update_commands::download_update,
             update_commands::cancel_update,
@@ -1402,8 +1400,6 @@ pub fn run() {
             dm_attachment_commands::scoped_shared_content,
             composer_attachment_commands::stage_pasted_attachment,
             composer_attachment_commands::add_dropped_space_attachments,
-            #[cfg(feature = "runtime-e2e")]
-            runtime_e2e::runtime_e2e_drop_files,
             #[cfg(feature = "runtime-e2e")]
             runtime_e2e::runtime_e2e_set_backup_path,
             #[cfg(feature = "runtime-e2e")]
