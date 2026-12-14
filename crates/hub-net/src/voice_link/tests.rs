@@ -726,7 +726,7 @@ async fn a_soundboard_play_with_an_unknown_scope_is_skipped_and_the_link_goes_on
             created_at_ms: NOW_MS,
             pack: SoundPackRef::DEFAULT,
             sound: SoundRef::default_pack(1),
-            ext: OpaqueExtensions::default(),
+            ext: Default::default(),
         },
         device_signature: Ed25519Signature::from_bytes([7; 64]),
     };
