@@ -6,7 +6,10 @@
 //! allocations that are not established today:
 //!
 //! - **Never established** (`Standing::ever_established`) after
-//!   [`UNESTABLISHED_IDLE_DAYS`] unseen: reclaimed completely. While the
+//!   [`UNESTABLISHED_IDLE_DAYS`] unseen, and only once it holds nothing a
+//!   user could need back (no resident copy, no record: 0.0.3 review, "idle
+//!   cleanup never deletes unexpired mail or recovery state"): reclaimed
+//!   completely. While the
 //!   store has room a sign-in counts as seen, so a quiet new user who opens
 //!   the app daily stays; past the pressure line only real use and
 //!   deliveries count, so a fleet that only signs in goes. Its admission
@@ -17,7 +20,10 @@
 //!   is left).
 //! - **Under pressure** (a budget past the pressure line), an allocation whose
 //!   own devices have not been active for [`PRESSURE_IDLE_DAYS`] and that
-//!   holds resident copies loses that bulk content (its copies) only. Grants,
+//!   holds resident copies loses that bulk content only, and of it only the
+//!   copies a device has already stored (holder evidence, the retention rule
+//!   of `data::release_copy_tx`); an unheld copy is the only copy and stays
+//!   until it is read or expires. Grants,
 //!   roster and the tiny identity, recovery and authority records stay, so a
 //!   returning user recovers with their words. This is how pressure frees
 //!   space: young and unestablished data goes first, and the data of an
@@ -98,12 +104,18 @@ impl Store {
         }
         // With room a sign-in keeps a quiet new user seen; under pressure
         // only real use and deliveries do (`Standing::seen`).
+        let usage = counters::allocation_usage(tx, allocation)?;
+        // Unexpired mail and recovery state are never erased for idleness:
+        // the full tier waits until its copies are read or expired and it
+        // holds no record.
         if !standing.ever_established()
             && today.saturating_sub(standing.seen(pressure)) >= UNESTABLISHED_IDLE_DAYS
+            && usage.resident_items == 0
+            && usage.record_bytes == 0
         {
             return Ok(Some(FULL));
         }
-        let bulk = counters::allocation_usage(tx, allocation)?.resident_items > 0;
+        let bulk = usage.resident_items > 0;
         Ok(
             (bodies_pressure
                 && bulk
@@ -197,18 +209,44 @@ impl Store {
         );
         let (mode, stage) = (job.get(32).copied(), job.get(33).copied());
         if mode == Some(BULK) {
-            // Bulk content only: the copies go, everything else stays.
+            // Bulk content only, and of it only held copies; everything else
+            // stays. The walk resumes after the last copy it looked at.
+            let after = job.get(34..).filter(|cursor| !cursor.is_empty());
             return self
-                .write(sample, false, |tx, _| {
-                    let removed = self.reclaim_copies_tx(tx, allocation)?;
-                    if removed == 0 {
-                        tables::delete(tx, schema::MAINTENANCE, JOB)?;
+                .write(sample, false, |tx, now| {
+                    let today = u32::try_from(now / 86_400_000).map_err(|_| StoreError::Clock)?;
+                    let (scanned, last) =
+                        self.release_held_copies_tx(tx, allocation, after, today)?;
+                    match last {
+                        Some(last) if scanned == TURN_ROWS => tables::raw_put(
+                            tx,
+                            schema::MAINTENANCE,
+                            JOB,
+                            &[allocation.as_bytes().as_slice(), &[BULK, 0], &last].concat(),
+                        )?,
+                        _ => tables::delete(tx, schema::MAINTENANCE, JOB)?,
                     }
-                    Ok(removed)
+                    Ok(scanned)
                 })
                 .map(|commit| commit.into_outcome());
         }
         if stage == Some(0) {
+            // Mail may have arrived since the job started: the full tier is
+            // rechecked before admission goes, and stands down if it no
+            // longer qualifies.
+            let today = self.service_day(sample);
+            let still_due = self.read(|tx| {
+                let pressure = crate::fair::fill_percent(&self.config, &counters::global(tx)?)
+                    >= crate::fair::PRESSURE_PERCENT;
+                Ok(self.reclaim_mode(tx, allocation, today, pressure)? == Some(FULL))
+            })?;
+            if !still_due {
+                self.write(sample, false, |tx, _| {
+                    tables::delete(tx, schema::MAINTENANCE, JOB)
+                })?
+                .into_outcome();
+                return Ok(0);
+            }
             self.drop_admission(sample, allocation)?;
             self.write(sample, false, |tx, _| {
                 // The request policy's index entry, while its record exists.
@@ -252,8 +290,47 @@ impl Store {
         Ok(())
     }
 
+    /// Looks at up to [`TURN_ROWS`] of the allocation's copies after `after`
+    /// (an ORDER key) and releases each one a device already holds, through
+    /// the one retention rule (`data::release_copy_tx`, as quota eviction
+    /// does). An unheld copy is the only copy: it stays. Returns the copies
+    /// looked at and the last ORDER key seen.
+    fn release_held_copies_tx(
+        &self,
+        tx: &WriteTransaction,
+        allocation: AllocationId,
+        after: Option<&[u8]>,
+        today: u32,
+    ) -> Result<(usize, Option<Vec<u8>>)> {
+        let copies = tables::scan_prefix(
+            tx,
+            schema::ORDER,
+            allocation.as_bytes(),
+            after,
+            TURN_ROWS,
+            1024 * 1024,
+        )?;
+        for (key, value) in &copies {
+            let copy = hub_core::mailbox::ids::CopyId::from_bytes(
+                value
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| StoreError::Integrity)?,
+            );
+            match data::metadata(tx, copy)? {
+                Some(mut row) => {
+                    data::release_copy_tx(tx, &mut row, data::Release::Evict { today })?;
+                }
+                None => tables::delete(tx, schema::ORDER, key)?,
+            }
+        }
+        Ok((copies.len(), copies.last().map(|(key, _)| key.clone())))
+    }
+
     /// Removes up to [`TURN_ROWS`] of the allocation's copies: each releases
     /// its charges, and its replay fence stays as a tombstone until it expires.
+    /// Only the full tier calls this, and only once its admission is gone and
+    /// it was rechecked to hold no resident copy.
     fn reclaim_copies_tx(&self, tx: &WriteTransaction, allocation: AllocationId) -> Result<usize> {
         let copies = tables::scan_prefix(
             tx,

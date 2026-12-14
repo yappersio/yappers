@@ -187,15 +187,25 @@ fn a_returning_established_user_keeps_everything() {
 /// for 3 days loses its copies (it stays installed with its grants), while an
 /// established user idle just as long keeps every copy. Only inbox body
 /// pressure deletes copies (MBX-01).
+///
+/// 0.0.3 review (mailbox fix-first 1): only copies a device already holds go;
+/// see `pressure_never_deletes_an_unread_copy` for the only-copy case.
 #[test]
 fn under_pressure_young_data_goes_first_and_established_data_stays() {
-    let young = Fixture::new(1);
+    use crate::{AckDisposition, put::tests::ack};
+    let young = Fixture::new(2);
     submit(&young, &copy_request(&young, 81, Wake::NONE));
+    // One device stored it; its sibling has not fetched it yet.
+    ack(&young, 0, 81, AckDisposition::STORED);
     fill_bodies(&young);
     maintain(&young, days_later(&young, PRESSURE_IDLE_DAYS - 1), 32);
     assert_eq!(resident_items(&young), 1, "not idle long enough");
     maintain(&young, days_later(&young, PRESSURE_IDLE_DAYS), 64);
-    assert_eq!(resident_items(&young), 0, "young data goes under pressure");
+    assert_eq!(
+        resident_items(&young),
+        0,
+        "young held data goes under pressure"
+    );
     assert!(installed(&young));
     assert_eq!(grants_left(&young), 1);
     let honest = Fixture::new(1);
@@ -213,6 +223,70 @@ fn under_pressure_young_data_goes_first_and_established_data_stays() {
     submit(&calm, &copy_request(&calm, 81, Wake::NONE));
     maintain(&calm, days_later(&calm, PRESSURE_IDLE_DAYS + 1), 64);
     assert_eq!(resident_items(&calm), 1);
+}
+
+/// 0.0.3 review (mailbox fix-first 1): a quiet new user on a store whose
+/// bodies are past the pressure line lost an unexpired DM nobody had fetched
+/// after 3 idle days: bulk reclaim deleted copies without holder evidence. An
+/// unheld copy is the only copy; it stays until it is read or expires.
+#[test]
+fn pressure_never_deletes_an_unread_copy() {
+    let f = Fixture::new(1);
+    submit(&f, &copy_request(&f, 81, Wake::NONE));
+    fill_bodies(&f);
+    maintain(&f, days_later(&f, PRESSURE_IDLE_DAYS + 5), 64);
+    assert_eq!(resident_items(&f), 1, "the only copy of a DM stays");
+    assert!(
+        !f.store.reclaim_pending().unwrap(),
+        "no job is left spinning"
+    );
+}
+
+/// 0.0.3 review (mailbox fix-first 1): a never-established allocation lost
+/// its whole allocation, waiting mail included, after 21 unseen days on a
+/// store with room. Unread mail keeps it until the mail is read or expires.
+#[test]
+fn an_idle_new_user_with_unread_mail_is_not_reclaimed() {
+    let f = Fixture::new(1);
+    submit(&f, &copy_request(&f, 81, Wake::NONE));
+    maintain(&f, days_later(&f, UNESTABLISHED_IDLE_DAYS + 1), 64);
+    assert!(installed(&f), "unread mail keeps the allocation");
+    assert_eq!(resident_items(&f), 1);
+    assert_eq!(grants_left(&f), 1);
+}
+
+/// 0.0.3 review (mailbox fix-first 1): recovery state is never erased for
+/// idleness, under pressure or not; only an allocation holding nothing a user
+/// could need back is reclaimed.
+#[test]
+fn an_idle_new_user_keeps_its_recovery_record() {
+    let f = Fixture::new(1);
+    write_record(&f, f.clock, 1);
+    maintain(&f, days_later(&f, UNESTABLISHED_IDLE_DAYS + 1), 64);
+    assert!(installed(&f), "a recovery record keeps the allocation");
+    assert!(f.store.read(counters::global).unwrap().record_bytes > 0);
+}
+
+/// A copy that arrives after the full reclaim was chosen stops it before the
+/// admission goes.
+#[test]
+fn mail_arriving_after_a_full_reclaim_starts_stops_it() {
+    let f = Fixture::new(1);
+    let later = days_later(&f, UNESTABLISHED_IDLE_DAYS + 1);
+    assert!(f.store.consider_reclaim(later, f.allocation).unwrap());
+    f.store
+        .put(
+            later,
+            None,
+            &f.context(0, 50),
+            &copy_request(&f, 81, Wake::NONE),
+        )
+        .unwrap()
+        .into_outcome();
+    maintain(&f, later, 64);
+    assert!(installed(&f));
+    assert_eq!(resident_items(&f), 1);
+    assert!(!f.store.reclaim_pending().unwrap());
 }
 
 #[test]
@@ -311,13 +385,14 @@ fn a_sign_in_only_user_on_a_store_with_room_is_never_reclaimed() {
 }
 
 /// Review 2026-11-30: under pressure a bare sign-in does not count as being
-/// seen, so an unestablished fleet that signs in every 20 days is fully
-/// reclaimed after the idle window and its records and grants go.
+/// seen, so an unestablished fleet that signs in every 20 days and holds
+/// nothing a user could need back is fully reclaimed after the idle window
+/// and its grants go. (0.0.3: one holding a record keeps it, see
+/// `an_idle_new_user_keeps_its_recovery_record`; its growth is bounded by
+/// fair shares and the enrollment stop instead.)
 #[test]
 fn a_fleet_that_only_signs_in_is_reclaimed_under_pressure() {
     let f = Fixture::new(1);
-    write_record(&f, f.clock, 1);
-    assert!(f.store.read(counters::global).unwrap().record_bytes > 0);
     fill_control(&f);
     sign_in(&f, days_later(&f, 20));
     maintain(&f, days_later(&f, 20), 16);
@@ -326,7 +401,6 @@ fn a_fleet_that_only_signs_in_is_reclaimed_under_pressure() {
     maintain(&f, days_later(&f, UNESTABLISHED_IDLE_DAYS + 1), 64);
     assert!(!installed(&f), "under pressure signing in is not use");
     assert_eq!(grants_left(&f), 0);
-    assert_eq!(f.store.read(counters::global).unwrap().record_bytes, 0);
 }
 
 /// The full tier never takes an established user, under pressure or not.
@@ -372,12 +446,15 @@ fn a_real_user_who_writes_on_distinct_days_stays() {
 /// and the replay fence of a copy from before then expires. Expiry must keep running.
 #[test]
 fn an_old_fence_of_a_returning_user_does_not_stop_expiry() {
+    use crate::{AckDisposition, put::tests::ack};
     use hub_core::{
         mailbox::{ops::FrameKind, requests::ControlMutation},
         wire::Ed25519Signature,
     };
     let f = Fixture::new(1);
     submit(&f, &copy_request(&f, 81, Wake::NONE)); // not_after: 29 days from now
+    // Read and stored: its replay fence outlives the body.
+    ack(&f, 0, 81, AckDisposition::STORED);
     let gone = days_later(&f, UNESTABLISHED_IDLE_DAYS + 1);
     maintain(&f, gone, 256);
     assert!(

@@ -1,5 +1,5 @@
 //! Bounded cache rebuilds preserve exact wire digests across mutation and restart.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 use super::*;
 use crate::test_support::Fixture;
 use hub_core::mailbox::{grant_digest::grant_digest, grants::StoreGrantState};
