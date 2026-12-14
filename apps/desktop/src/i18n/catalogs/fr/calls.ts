@@ -47,7 +47,6 @@ export const callsMessages = {
   acceptLeavesUnknownStopsStream: "Accepter te fait quitter ton salon vocal et arrête ton partage",
 
   // The calling and in-call view in the conversation.
-  stageLabel: (name: string) => `Appel vocal avec ${name}`,
   enlargeCall: "Agrandir l'appel",
   shrinkCall: "Réduire l'appel",
   backToChat: "Retour à la conversation",

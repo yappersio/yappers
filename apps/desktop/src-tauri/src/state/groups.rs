@@ -628,20 +628,6 @@ impl DesktopState {
             result.map_err(map_scoped_room_error)?,
         ))
     }
-    pub async fn scoped_group_approved_link_text(
-        &self,
-        group_id: String,
-        requested: String,
-        approved: String,
-    ) -> Result<super::ScopedJoinLinkResponse, DesktopStateError> {
-        let room = parse_scoped_room_id(&group_id)?;
-        let requested = super::scoped_spaces::parse_scoped_operation_id(&requested)?;
-        let approved = super::scoped_spaces::parse_scoped_operation_id(&approved)?;
-        self.with_link_hints(room, |rooms, device, hint, now| {
-            rooms.group_approved_link(device, room, requested, approved, hint, now)
-        })
-        .await
-    }
 }
 
 #[derive(Serialize)]

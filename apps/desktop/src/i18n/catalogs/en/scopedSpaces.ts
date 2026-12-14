@@ -233,7 +233,6 @@ export const scopedSpacesMessages = {
   leaveSpaceDetail: "You lose access to its channels. Only a new invite lets you join again.",
   leaveSpaceGone: "You are not in this Space any more.",
   memberGone: (name: string) => `${name} is no longer in this Space.`,
-  leavingSpace: "Leaving…",
   bannedHeading: "Banned",
   unbanMember: "Unban",
   unbanMemberLabel: (name: string) => `Unban ${name}`,
@@ -417,7 +416,7 @@ export const scopedSpacesMessages = {
   offerOwnership: "Offer ownership",
   offerOwnershipEllipsis: "Offer ownership…",
   offerOwnershipTitle: (space: string, name: string) => `Offer ${space} to ${name}?`,
-  offerOwnershipDetail: (name: string) =>
+  offerOwnershipDetail: (_name: string) =>
     `They can accept and become the owner. Until then you stay the owner; once they accept, you lose your owner rights and they can remove your Admin status.`,
   offerInviteWarning:
     "Invite links and codes you made stop working after they accept unless you keep permission to invite people.",

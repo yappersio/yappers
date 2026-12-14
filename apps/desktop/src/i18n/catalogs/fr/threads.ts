@@ -33,7 +33,6 @@ export const threadsMessages = {
     count === 1 ? "1 message non lu" : `${count} messages non lus`,
   threadBadgeLocked: "Verrouillé",
   threadBadgeHidden: "Masqué",
-  threadBadgeFollowing: "Suivi",
   threadUnhideAction: "Afficher",
 
   sidebarThreadLabel: (title: string): string => `Fil : ${title}`,
@@ -78,7 +77,6 @@ export const threadsMessages = {
   threadLockedNotice: "Ce fil est verrouillé.",
   threadNoReplyAccess: "Tu ne peux pas répondre dans ce fil.",
   threadComposerPlaceholder: (title: string): string => `Répondre dans ${title}`,
-  threadTimelineLabel: (title: string): string => `Messages dans ${title}`,
 
   threadCreateTitle: "Créer un fil",
   threadRenameTitle: "Renommer le fil",
@@ -109,7 +107,6 @@ export const threadsMessages = {
   forumPostBy: (author: string): string => `par ${author}`,
   forumPostLabel: (title: string): string => `Ouvrir la publication : ${title}`,
   forumLastActivity: (ago: string): string => `activité : ${ago}`,
-  forumUnknownTag: "Étiquette",
 
   forumPostDialogTitle: "Nouvelle publication",
   forumPostTitleLabel: "Titre",

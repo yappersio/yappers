@@ -236,7 +236,7 @@ describe("automatic updates", () => {
     const upsert = vi.fn();
     const deps: CatalogUpdateDeps = {
       fetchCatalog,
-      install: (id) => Promise.resolve(installPack("2.0.0", [STICKER_B])),
+      install: () => Promise.resolve(installPack("2.0.0", [STICKER_B])),
       installed: () => [installedPack()],
       upsert,
       now: () => 5_000,

@@ -347,8 +347,6 @@ export const messagesMessages = {
     confirmSend: "Senden",
     sending: "Verlauf wird gesendet",
     sent: "Verlauf gesendet",
-    securityBell: (name: string, device: string) =>
-      `Der Chatverlauf mit ${name} wurde auf ${device} angefordert`,
   },
   controlFailed: (code: string) =>
     commandErrorMessage("de", code, "messages.controlFailed"),

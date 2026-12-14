@@ -91,6 +91,7 @@ impl MailboxRepository<'_> {
     }
     /// Settles one bounded batch's exact obligations after its live/store outcome.
     /// False marks expiration; neither outcome creates a reciprocal receipt.
+    #[cfg(test)]
     pub fn settle_receipt_intents(
         &self,
         rows: &[ClientReceiptIntent],

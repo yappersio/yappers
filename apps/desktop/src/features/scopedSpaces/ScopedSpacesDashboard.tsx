@@ -3,7 +3,7 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import "../../mobile/MobileSpacesDashboard.css";
 import { useMobileCopy } from "../../mobile/mobileCopy";
 import { ChevronRight, Link2, Plus, RotateCcw, Volume2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { useStore } from "zustand";
 
@@ -24,7 +24,7 @@ import type { ScopedDashboardChannel, ScopedDashboardParticipant } from "../../b
 import type { ScopedSyncingSpace } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
-import { HubContextMenu, HubMenu } from "../../shared/ui/primitive/HubMenu";
+import { HubContextMenu } from "../../shared/ui/primitive/HubMenu";
 import { SpaceContextMenu } from "./spaceContextMenu";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";

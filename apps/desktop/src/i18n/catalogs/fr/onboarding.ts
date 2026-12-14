@@ -199,7 +199,6 @@ export const onboardingMessages = {
     }
   },
   codeExpired: "Ce code a expiré",
-  waitingForNewState: "En attente du retour de l'autre appareil.",
   accountSyncing: "Mise à jour avec ton appareil",
   accountSyncingDetail:
     "Ton profil et tes amis arrivent depuis ton autre appareil.",

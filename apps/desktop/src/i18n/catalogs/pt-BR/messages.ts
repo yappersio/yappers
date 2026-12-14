@@ -345,8 +345,6 @@ export const messagesMessages = {
     confirmSend: "Enviar",
     sending: "Enviando histórico",
     sent: "Histórico enviado",
-    securityBell: (name: string, device: string) =>
-      `O histórico de conversa com ${name} foi pedido em ${device}`,
   },
   controlFailed: (code: string) =>
     commandErrorMessage("pt-BR", code, "messages.controlFailed"),

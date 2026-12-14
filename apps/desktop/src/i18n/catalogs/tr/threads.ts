@@ -31,7 +31,6 @@ export const threadsMessages = {
   threadUnread: (count: number): string => `${count} okunmamış mesaj`,
   threadBadgeLocked: "Kilitli",
   threadBadgeHidden: "Gizli",
-  threadBadgeFollowing: "Takipte",
   threadUnhideAction: "Göster",
 
   sidebarThreadLabel: (title: string): string => `Konu: ${title}`,
@@ -76,7 +75,6 @@ export const threadsMessages = {
   threadLockedNotice: "Bu konu kilitli.",
   threadNoReplyAccess: "Bu konuya yanıt yazamazsın.",
   threadComposerPlaceholder: (title: string): string => `${title} konusuna yanıt yaz`,
-  threadTimelineLabel: (title: string): string => `${title} konusundaki mesajlar`,
 
   threadCreateTitle: "Konu başlat",
   threadRenameTitle: "Konuyu yeniden adlandır",
@@ -107,7 +105,6 @@ export const threadsMessages = {
   forumPostBy: (author: string): string => `${author} tarafından`,
   forumPostLabel: (title: string): string => `Gönderiyi aç: ${title}`,
   forumLastActivity: (ago: string): string => `son hareket: ${ago}`,
-  forumUnknownTag: "Etiket",
 
   forumPostDialogTitle: "Yeni gönderi",
   forumPostTitleLabel: "Başlık",

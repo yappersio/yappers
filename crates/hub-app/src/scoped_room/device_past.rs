@@ -167,28 +167,4 @@ impl ScopedRoomUseCases {
         }
         Ok(committed)
     }
-
-    /// [`Self::complete_device_past_fixes`] for every Space this device holds whose own
-    /// account is a member; a failure is logged and the next catch-up retries.
-    pub fn complete_all_device_past_fixes(&self, device: &DeviceKeyBundle, now_ms: u64) -> usize {
-        let Ok(rooms) = self.app.store().room_scoped_known_rooms() else {
-            return 0;
-        };
-        let account: Option<AccountId> = self.local_account_id().ok();
-        let mut committed = 0;
-        for room_id in rooms {
-            if account.is_none() {
-                break;
-            }
-            match self.complete_device_past_fixes(device, room_id, now_ms) {
-                Ok(count) => committed += count,
-                Err(error) => tracing::warn!(
-                    room = ?room_id,
-                    ?error,
-                    "scoped rooms: fixing a removed device's past failed; the next catch-up retries"
-                ),
-            }
-        }
-        committed
-    }
 }

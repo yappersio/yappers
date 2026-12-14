@@ -116,7 +116,7 @@ export function ScopedSpaceMembersSection({
   const search = useMemberSearch(accountId, spaceId, searching ? query : "", text.searchMembersFailed);
   const moderationEntry = useScopedSpaceQuery(accountId, scopedModerationKey(spaceId));
   const presence = useSpacePresence(accountId, spaceId);
-  const paging = useScopedMemberPaging(spaceId);
+  useScopedMemberPaging(spaceId);
   const loadedMembers = membersEntry?.kind === "members" ? membersEntry.members : NO_MEMBERS;
   const roles = rolesEntry?.kind === "roles" ? rolesEntry.roles : NO_ROLES;
   const openOffer = rolesEntry?.kind === "roles"

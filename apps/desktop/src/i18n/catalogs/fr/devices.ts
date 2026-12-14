@@ -14,7 +14,6 @@ export const deviceMessages = {
   setUpAgainConfirm: "Reconfigurer",
   title: "Appareils",
   backToSettings: "Retour aux réglages",
-  adminState: "Accès admin",
   fieldTitle: "Carte des appareils",
   archiveTitle: "Appareils retirés",
   connectedTitle: "Connexions",
@@ -35,7 +34,6 @@ export const deviceMessages = {
     const plural = new Intl.PluralRules("fr-FR").select(count);
     return plural === "one" ? `${prefix}${count} connecté` : `${prefix}${count} connectés`;
   },
-  connectedOtherPeer: (index: number) => `Autre ${index}`,
   connectedServersTitle: "Serveurs",
   connectedOtherTitle: "Autres connexions",
   connectedServerMailbox: "Boîte aux lettres",
@@ -59,13 +57,8 @@ export const deviceMessages = {
   logSpaceMessage: (space: string | null) => space === null ? "Message du Space" : `Message du Space · ${space}`,
   logMailboxFetch: "Boîte aux lettres consultée",
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Direct" : path === "relayed" ? "Via relais" : "Chemin inconnu",
-  connectedConnections: (count: number) => {
-    const plural = new Intl.PluralRules("fr-FR").select(count);
-    return plural === "one" ? `${count} connexion` : `${count} connexions`;
-  },
   ledgerTitle: "Tes appareils",
   ledgerDescription: "Cet appareil d'abord, puis tes autres appareils.",
-  deviceCap: (active: number, limit: number) => `${active} sur ${limit} appareils`,
   securityNotesTitle: "Notes de sécurité",
   rootSeedNote:
     "Tes mots de récupération contrôlent ton compte. Ils ne sont jamais envoyés à un appareil que tu associes.",
@@ -402,12 +395,9 @@ export const deviceMessages = {
   networkPrivacyState: (on: boolean) => on ? "Activé" : "Désactivé",
   networkLinks: "Connexions",
   networkLinksValue: (direct: number, relayed: number) => `${direct} directes · ${relayed} via relais`,
-  networkPeople: "Personnes et appareils",
   activityTitle: "Activité",
   mapInfoLabel: "À propos de la carte des appareils",
   hudYou: "Vous",
-  hudConnected: (count: number) => `Connectés ${count}`,
-  hudRelays: (count: number) => `Relais ${count}`,
   hudAbstract: "Lieux abstraits · aucune IP",
   legendDirect: "Directe",
   legendRelay: "Via un relais",

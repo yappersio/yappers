@@ -13,8 +13,6 @@ import { array, assertNonEmptyString, exactKeys, record } from "./scopedValidati
 
 /** A send request id: 16 random bytes, lowercase hex. */
 const SEND_REQUEST_ID_PATTERN = /^[0-9a-f]{32}$/u;
-/** The most UTF-16 code units an intent may take before it is refused natively (64 KiB of UTF-8). */
-export const PENDING_SEND_INTENT_MAX_BYTES = 64 * 1024;
 
 export interface PendingSendRecord {
   requestId: string;

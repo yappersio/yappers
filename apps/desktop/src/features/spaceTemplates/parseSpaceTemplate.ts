@@ -54,7 +54,6 @@ import {
   type SpaceTemplateOnboarding,
   type SpaceTemplateOnboardingQuestion,
   type SpaceTemplateParseResult,
-  type SpaceTemplatePlan,
   type SpaceTemplateRole,
 } from "./format";
 

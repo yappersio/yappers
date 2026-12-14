@@ -29,6 +29,8 @@ mod relay_plan;
 use identity::{card_signer_entry, carries_local_device};
 use relay_plan::RelayRouteTasks;
 
+#[cfg(test)]
+use crate::RelationshipPublicationRuntimeSnapshot;
 use crate::account_attachment_fetcher::AccountAttachmentFetcher;
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::account_restore::service::AccountRestoreServiceRuntime;
@@ -49,7 +51,7 @@ use crate::{
     ManifestRefreshRetryRoute, ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
     ManifestRefreshRetryRuntimeError, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
-    RelationshipPublicationRuntimeSnapshot, RoutePublicationRuntimeError,
+    RoutePublicationRuntimeError,
 };
 
 #[path = "account_network_runtime/degradation.rs"]
@@ -1008,6 +1010,7 @@ impl AccountNetworkRuntime {
     }
 
     #[must_use]
+    #[cfg(test)]
     pub fn relationship_publication_snapshot(
         &self,
     ) -> Option<RelationshipPublicationRuntimeSnapshot> {
@@ -1015,6 +1018,7 @@ impl AccountNetworkRuntime {
     }
 
     #[must_use]
+    #[cfg(test)]
     pub fn subscribe_relationship_publication(
         &self,
     ) -> tokio::sync::watch::Receiver<Option<RelationshipPublicationRuntimeSnapshot>> {

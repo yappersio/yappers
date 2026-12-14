@@ -11,7 +11,6 @@ import { HubChoiceCards } from "../../../shared/ui/primitive/HubChoiceCards";
 import { HubStatusDialog } from "../../../shared/ui/overlay/HubStatusDialog";
 import {
   HISTORY_SHARE_RANGES,
-  type HistoryShareDialogStep,
   type HistoryShareRange,
   dialogStep,
   progressText,

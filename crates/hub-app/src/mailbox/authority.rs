@@ -134,6 +134,7 @@ pub fn open_latest_authority(
 }
 /// Validates a staged latest candidate and installs its authority union under the repository CAS.
 /// Unknown leaves the encrypted job intact and suppresses same-format hot retries.
+#[cfg(test)]
 pub fn install_latest_staged(
     store: &hub_store::Store,
     account: AccountId,

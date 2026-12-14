@@ -199,22 +199,6 @@ impl HubApp {
         self.webxdc_realtime.lock().remove(&(account, instance));
     }
 
-    /// Leaves every realtime channel of `account`: a lock, an account switch
-    /// or the end of its network.
-    pub fn leave_all_webxdc_realtime(&self, account: AccountId) {
-        self.webxdc_realtime
-            .lock()
-            .retain(|(owner, _), _| *owner != account);
-    }
-
-    /// Whether this device joined `instance`'s realtime channel.
-    #[must_use]
-    pub fn webxdc_realtime_joined(&self, account: AccountId, instance: WebxdcInstanceId) -> bool {
-        self.webxdc_realtime
-            .lock()
-            .contains_key(&(account, instance))
-    }
-
     /// A frame whose connection proof verified, from the device at the other
     /// end of that connection: delivered only when the receiving account is
     /// this app's, the frame names this device's account, the sender is a

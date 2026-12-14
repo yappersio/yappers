@@ -75,12 +75,6 @@ impl DocumentCatalog {
     pub fn descriptors(&self) -> impl Iterator<Item = &DocumentIdBody> {
         self.descriptors.values()
     }
-
-    /// The newest account-core generation the catalog lists, or one.
-    #[must_use]
-    pub fn newest_core_generation(&self) -> u32 {
-        self.newest_core
-    }
 }
 
 fn enforce_descriptor_limit(actual: usize) -> Result<(), DocumentCatalogError> {

@@ -3,6 +3,7 @@ use super::super::MailboxScanCursor;
 use super::*;
 
 const DUE_SCOPE: u8 = 2;
+#[cfg(test)]
 const CREATED_SCOPE: u8 = 3;
 
 /// Resumes a due scan immediately after the selected inspected row, including inside a page.
@@ -74,6 +75,7 @@ impl MailboxRepository<'_> {
         )
     }
     /// Reads only materialized own-history secondary candidates in oldest-first order.
+    #[cfg(test)]
     pub fn oldest_sends(
         &self,
         account: AccountId,

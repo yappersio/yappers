@@ -793,7 +793,6 @@
       "features/scopedSpaces/ScopedComposer.tsx",
       "features/scopedSpaces/ScopedCreateChannelDialog.test.tsx",
       "features/scopedSpaces/ScopedCreateChannelDialog.tsx",
-      "features/scopedSpaces/ScopedCreateSpaceDialog.tsx",
       "features/scopedSpaces/ScopedJoinWithLinkDialog.tsx",
       "features/scopedSpaces/ScopedMessageAttachmentView.test.tsx",
       "features/scopedSpaces/ScopedMessageAttachmentView.tsx",

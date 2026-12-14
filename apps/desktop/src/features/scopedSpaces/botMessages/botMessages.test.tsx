@@ -307,7 +307,6 @@ describe("bot card and buttons", () => {
     for (const catalog of [trCatalog, deCatalog, esCatalog, frCatalog, ptBrCatalog]) {
       expect(Object.keys(catalog.botMessages).sort()).toEqual(keys);
       expect(Object.keys(catalog.botMessages.failed).sort()).toEqual(Object.keys(enCatalog.botMessages.failed).sort());
-      expect(catalog.botMessages.noResponse("Bot")).toContain("Bot");
     }
   });
 });

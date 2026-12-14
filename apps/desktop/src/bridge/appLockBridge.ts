@@ -41,23 +41,6 @@ export interface AppLockStatus {
   seq: number;
 }
 
-/** The stable codes the app lock commands refuse with (`AppLockErrorKind` in `state/app_lock.rs`). */
-export type AppLockErrorCode =
-  | "app_password_not_set"
-  | "app_password_current_required"
-  | "app_password_empty"
-  | "app_password_too_long"
-  | "app_password_wrong"
-  | "app_password_throttled"
-  | "app_locked"
-  | "app_password_no_account"
-  | "app_password_keystore_unavailable"
-  | "app_password_keystore_failed"
-  | "app_password_conflict"
-  | "app_password_restore_pending"
-  | "app_password_activity_not_saved"
-  | "app_password_failed";
-
 /** A refused command: its code, and for a wrong or backed-off entry when the next one is allowed. */
 export interface AppLockRefusal {
   code: string;

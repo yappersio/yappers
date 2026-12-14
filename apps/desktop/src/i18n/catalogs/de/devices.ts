@@ -14,7 +14,6 @@ export const deviceMessages = {
   setUpAgainConfirm: "Erneut einrichten",
   title: "Geräte",
   backToSettings: "Zurück zu den Einstellungen",
-  adminState: "Admin-Zugriff",
   fieldTitle: "Gerätekarte",
   archiveTitle: "Entfernte Geräte",
   connectedTitle: "Verbindungen",
@@ -31,7 +30,6 @@ export const deviceMessages = {
   connectedPartial: "Einige Verbindungen fehlen möglicherweise in dieser Auslesung.",
   connectedCaptured: "Zuletzt gelesen",
   connectedCount: (count: number, partial: boolean) => `${partial ? "Mindestens " : ""}${count} verbunden`,
-  connectedOtherPeer: (index: number) => `Weitere ${index}`,
   connectedServersTitle: "Server",
   connectedOtherTitle: "Weitere Verbindungen",
   connectedServerMailbox: "Briefkasten",
@@ -55,13 +53,8 @@ export const deviceMessages = {
   logSpaceMessage: (space: string | null) => space === null ? "Space-Nachricht" : `Space-Nachricht · ${space}`,
   logMailboxFetch: "Briefkasten abgefragt",
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Direkt" : path === "relayed" ? "Über Relay" : "Pfad unbekannt",
-  connectedConnections: (count: number) => {
-    const plural = new Intl.PluralRules("de-DE").select(count);
-    return `${count} ${plural === "one" ? "Verbindung" : "Verbindungen"}`;
-  },
   ledgerTitle: "Deine Geräte",
   ledgerDescription: "Zuerst dieses Gerät, dann deine anderen Geräte.",
-  deviceCap: (active: number, limit: number) => `${active} von ${limit} Geräten`,
   securityNotesTitle: "Sicherheitshinweise",
   rootSeedNote:
     "Deine Wiederherstellungswörter kontrollieren dein Konto. Sie werden nie an ein gekoppeltes Gerät gesendet.",
@@ -379,12 +372,9 @@ export const deviceMessages = {
   networkPrivacyState: (on: boolean) => on ? "An" : "Aus",
   networkLinks: "Verbindungen",
   networkLinksValue: (direct: number, relayed: number) => `${direct} direkt · ${relayed} über Relay`,
-  networkPeople: "Personen und Geräte",
   activityTitle: "Aktivität",
   mapInfoLabel: "Über die Gerätekarte",
   hudYou: "Du",
-  hudConnected: (count: number) => `Verbunden ${count}`,
-  hudRelays: (count: number) => `Relays ${count}`,
   hudAbstract: "Orte abstrakt · keine IP",
   legendDirect: "Direkt",
   legendRelay: "Über ein Relay",

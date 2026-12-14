@@ -216,6 +216,7 @@ impl<'store> ManifestRepository<'store> {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn candidate_usage(&self) -> Result<ManifestCandidateUsageSnapshot, ManifestStoreError> {
         let read = self.store.database().begin_read()?;
         let state = read.open_table(schema::MANIFEST_CANDIDATE_STATE)?;

@@ -615,6 +615,7 @@ impl ManifestCatalog {
     }
 
     #[must_use]
+    #[cfg(test)]
     pub fn historical_source_shares_catalog_storage(
         &self,
         historical: &TrustedHistoricalManifest,

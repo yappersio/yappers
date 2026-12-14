@@ -196,7 +196,6 @@ export const onboardingMessages = {
     }
   },
   codeExpired: "Dieser Code ist abgelaufen",
-  waitingForNewState: "Warten auf die Rückmeldung des anderen Geräts.",
   accountSyncing: "Abgleich mit deinem Gerät",
   accountSyncingDetail:
     "Dein Profil und deine Freunde kommen von deinem anderen Gerät.",

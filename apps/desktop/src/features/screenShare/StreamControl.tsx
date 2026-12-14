@@ -30,7 +30,6 @@ import {
   controlButton,
   controlKeyOf,
   controlKeyUpOf,
-  committedText,
   controlModifiers,
   controlPoint,
   isTextKey,

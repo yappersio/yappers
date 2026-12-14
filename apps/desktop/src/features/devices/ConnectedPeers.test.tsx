@@ -111,7 +111,6 @@ describe("Connected peers presentation", () => {
     expect(html).toContain(en.connectedServersTitle);
     expect(html).toContain(en.connectedOtherTitle);
     expect(html).toContain(en.connectedServerMirror("Book club"));
-    expect(html).not.toContain(en.connectedOtherPeer(1));
   });
   it("shows a Space member's Space and connected-since time in the row", () => {
     const member = peer("e", ["direct"], { accountId: "f".repeat(64), kind: "person", purpose: "space_member",

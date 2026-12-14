@@ -341,8 +341,6 @@ export const messagesMessages = {
     confirmSend: "Enviar",
     sending: "Enviando historial",
     sent: "Historial enviado",
-    securityBell: (name: string, device: string) =>
-      `Se solicitó el historial de chat con ${name} en ${device}`,
   },
   controlFailed: (code: string) =>
     commandErrorMessage("en", code, "messages.controlFailed"),

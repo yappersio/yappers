@@ -119,7 +119,6 @@ export const createFormsMessages = {
     title: "Importar do Discord",
     linkLabel: "Link do modelo",
     linkHint: "Cole um link discord.new ou discord.com/template. Só a estrutura vem junto: canais, categorias e cargos.",
-    linkInvalid: "Isso não é um link de modelo do Discord.",
     preview: "Prévia",
     back: "Voltar",
     create: "Criar Space",

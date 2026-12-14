@@ -244,45 +244,6 @@ impl<'store> OutboxRepository<'store> {
         )
     }
 
-    /// Local relationship growth consumes its trusted size/evidence guard in
-    /// the same transaction as outbox allocation and relationship publication.
-    #[allow(clippy::too_many_arguments)]
-    pub fn enqueue_new_with_authored_relationship_admission<E, F>(
-        &self,
-        sender: SenderSelector,
-        to_account: AccountId,
-        entropy: &mut E,
-        mut build: F,
-        local_account: AccountId,
-        target_event_id: RelationshipEventId,
-        verified_lane: &RelationshipLaneReduction,
-        records: &[RelationshipDocumentRecord],
-        admission: &crate::relationship::PreparedRelationshipGrowthAdmission,
-    ) -> Result<OutboxDelivery, OutboxStoreError>
-    where
-        E: EntropySource,
-        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
-    {
-        self.enqueue_new_inner(
-            sender,
-            to_account,
-            entropy,
-            |allocation, entropy| {
-                build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
-            },
-            Some((
-                local_account,
-                target_event_id,
-                verified_lane,
-                records,
-                Some(admission),
-            )),
-            None,
-            None,
-            None,
-        )
-    }
-
     pub fn enqueue_new_audio_control<E, F>(
         &self,
         sender: SenderSelector,
@@ -1524,6 +1485,7 @@ impl<'store> OutboxRepository<'store> {
         self.transition_terminal(delivery_id, OutboxState::Expired, now_ms, false)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn dead_letter(
         &self,
         delivery_id: DeliveryId,

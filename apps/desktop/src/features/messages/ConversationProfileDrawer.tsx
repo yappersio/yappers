@@ -15,7 +15,7 @@ import {
 } from "../../app/router/routeDescriptors";
 import { friendName } from "../people/personName";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { ProfileSummary } from "../profile/ProfileSummary";

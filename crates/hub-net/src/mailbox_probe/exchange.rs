@@ -39,10 +39,6 @@ impl ProbeOutcome {
     pub const fn elapsed(&self) -> Duration {
         self.elapsed
     }
-    /// Takes the validated route for a caller-owned cache.
-    pub fn into_route(self) -> VerifiedStoreRoute {
-        self.route
-    }
 }
 
 /// A failure scoped to this probed destination; it never disables other stores.

@@ -41,7 +41,6 @@ export const presenceMessages = {
       "Lit la session multimédia du système. macOS n'a pas d'API publique Now Playing : la musique n'y est donc pas détectée.",
     hidden: "Applications masquées",
     hiddenDescription: "Une application masquée n'est jamais partagée, même en cours d'exécution.",
-    noHidden: "Rien n'est masqué.",
     custom: "Tes applications",
     customDescription:
       "Ajoute une application inconnue du catalogue par son exécutable ou son nom d'application.",
@@ -55,7 +54,6 @@ export const presenceMessages = {
     preview: "Aperçu en direct",
     previewCardLabel: "Ce que les autres voient maintenant",
     previewNothing: "Rien pour le moment.",
-    previewOff: "Le partage d'activité est désactivé.",
     checkNow: "Vérifier maintenant",
     lastChecked: (time: string) => `Vérifié ${time}`,
     mobileUnavailable:

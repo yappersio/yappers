@@ -656,31 +656,6 @@ pub(crate) async fn my_yapp_sessions(
     })
 }
 
-/// One mini app instance the current account holds.
-#[tauri::command]
-pub(crate) async fn webxdc_instance(
-    state: Active,
-    instance: String,
-) -> Result<WebxdcInstanceDto, CommandError> {
-    let account = state
-        .event_account_id()
-        .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
-    let record = state
-        .webxdc_instance(account, &instance)
-        .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
-        .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
-    let Some(peer) = record.dm_peer() else {
-        return Err(CommandError::from_code("webxdc_instance_missing"));
-    };
-    if state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer)) {
-        return Err(CommandError::from_code("chat_locked"));
-    }
-    let key = state.webxdc_device_key().await.ok();
-    let summary = latest_summary(&state, key.as_ref(), &record);
-    WebxdcInstanceDto::of(&record, summary)
-        .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))
-}
-
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct WebxdcManifestRequest {

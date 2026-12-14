@@ -40,7 +40,6 @@ import { pickedWords, pickReady, togglePick } from "./wordPickModel";
 export function PairDeviceStatus({
   approved,
   busy,
-  mobile,
   onClose,
   portal,
   comparison,

@@ -18,12 +18,8 @@
   --night-react-mine-edge: rgba(69, 227, 255, 0.42);
   /* :root --text-lo (timestamps, meta, placeholders) */
   --night-text-lo: #7a88a8;
-  /* :root --dusk (the brand mark's gradient end) */
-  --night-dusk: #7b61ff;
   /* the white of stops, train lights and halos */
   --night-white: #ffffff;
-  /* .stn:hover */
-  --night-station-hover: rgba(150, 180, 255, 0.07);
   /* .seg's neutral end (the line into the "+" station) */
   --night-line-neutral: rgba(150, 180, 255, 0.3);
   /* .winctl .close:hover */
@@ -80,9 +76,6 @@
   /* the encryption statements' shield and lock (.chip-glass .ic, .vfoot__stat .ic: --signal) and the
    * voice header's sync chip (.sync: fill, edge, its dot's glow) (P3, P5) */
   --night-e2ee-ink: #3cf0a0;
-  --night-sync-bg: rgba(60, 240, 160, 0.07);
-  --night-sync-edge: inset 0 0 0 1px rgba(60, 240, 160, 0.2);
-  --night-sync-dot-glow: 0 0 8px #3cf0a0;
   /* .vstage__place mask, .vstage__place::after and .vstage__platform */
   --night-stage-mask: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.85) 40%, transparent 100%);
   --night-stage-veil: linear-gradient(180deg, rgba(6, 9, 18, 0.25), rgba(6, 9, 18, 0.1) 30%, rgba(6, 9, 18, 0.55) 70%);
@@ -101,9 +94,6 @@
   --night-now-shadow: 0 12px 30px -12px rgba(0, 0, 0, 0.8);
   /* .nowsign edge, key and name (with the name's sodium glow) */
   --night-now-edge: inset 0 0 0 1px rgba(255, 162, 76, 0.22);
-  --night-now-key: rgba(255, 178, 110, 0.75);
-  --night-now-value: #ffc58a;
-  --night-now-value-glow: 0 0 12px rgba(255, 162, 76, 0.6);
   /* .vp > .av ring (a voice station at rest) */
   --night-station-ring: 0 0 0 4px #070b16, 0 0 0 6px rgba(150, 180, 255, 0.28), 0 20px 40px -12px rgba(0, 0, 0, 0.8);
   /* --danger-2 (.vbtn--leave, .vp__badge) */
@@ -115,15 +105,7 @@
   --night-chip-speaking-edge: inset 0 0 0 1px rgba(60, 240, 160, 0.32);
   --night-chip-bad-bg: rgba(255, 92, 122, 0.09);
   --night-chip-bad-edge: inset 0 0 0 1px rgba(255, 92, 122, 0.3);
-  --night-chip-relay-bg: rgba(255, 200, 87, 0.08);
-  --night-chip-relay-edge: inset 0 0 0 1px rgba(255, 200, 87, 0.32);
   --night-chip-neutral-bg: rgba(150, 180, 255, 0.07);
-  /* .vnear and .vfoot backgrounds (P5) */
-  --night-near-strip-bg: rgba(11, 17, 34, 0.72);
-  --night-footer-bg: rgba(11, 17, 34, 0.9);
-  /* .vpanel__warn edge and its round-trip text (P5) */
-  --night-panel-warn-edge: inset 0 0 0 1px rgba(255, 200, 87, 0.2);
-  --night-rtt-text: #e9d7a8;
   /* .vbtn.is-on edge, .vbtn--leave shadow, .vp__you glow (P5) */
   --night-toggle-on-edge: inset 0 0 0 1px rgba(255, 92, 122, 0.38);
   --night-leave-glow: inset 0 0 0 1px rgba(255, 255, 255, 0.12), 0 6px 16px -6px rgba(224, 52, 79, 0.7);

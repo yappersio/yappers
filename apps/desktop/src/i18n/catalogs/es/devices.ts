@@ -14,7 +14,6 @@ export const deviceMessages = {
   setUpAgainConfirm: "Configurar de nuevo",
   title: "Dispositivos",
   backToSettings: "Volver a Ajustes",
-  adminState: "Acceso de administrador",
   fieldTitle: "Mapa de dispositivos",
   archiveTitle: "Dispositivos revocados",
   connectedTitle: "Conexiones",
@@ -31,7 +30,6 @@ export const deviceMessages = {
   connectedPartial: "Puede que falten algunas conexiones en esta lectura.",
   connectedCaptured: "Última lectura",
   connectedCount: (count: number, partial: boolean) => `${partial ? "Al menos " : ""}${count} en conexión`,
-  connectedOtherPeer: (index: number) => `Otro ${index}`,
   connectedServersTitle: "Servidores",
   connectedOtherTitle: "Otras conexiones",
   connectedServerMailbox: "Buzón",
@@ -55,13 +53,8 @@ export const deviceMessages = {
   logSpaceMessage: (space: string | null) => space === null ? "Mensaje del Space" : `Mensaje del Space · ${space}`,
   logMailboxFetch: "Buzón consultado",
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Directa" : path === "relayed" ? "Por retransmisión" : "Ruta desconocida",
-  connectedConnections: (count: number) => {
-    const rules = new Intl.PluralRules("es-ES");
-    return rules.select(count) === "one" ? `${count} conexión` : `${count} conexiones`;
-  },
   ledgerTitle: "Tus dispositivos",
   ledgerDescription: "Este dispositivo primero, luego tus otros dispositivos.",
-  deviceCap: (active: number, limit: number) => `${active} de ${limit} dispositivos`,
   securityNotesTitle: "Notas de seguridad",
   rootSeedNote:
     "Tus palabras de recuperación controlan tu cuenta. Nunca se envían a un dispositivo que emparejas.",
@@ -380,12 +373,9 @@ export const deviceMessages = {
   networkPrivacyState: (on: boolean) => on ? "Activado" : "Desactivado",
   networkLinks: "Conexiones",
   networkLinksValue: (direct: number, relayed: number) => `${direct} directas · ${relayed} por relay`,
-  networkPeople: "Personas y dispositivos",
   activityTitle: "Actividad",
   mapInfoLabel: "Acerca del mapa de dispositivos",
   hudYou: "Tú",
-  hudConnected: (count: number) => `Conectados ${count}`,
-  hudRelays: (count: number) => `Relays ${count}`,
   hudAbstract: "Lugares abstractos · sin IP",
   legendDirect: "Directa",
   legendRelay: "Por un relay",

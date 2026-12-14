@@ -49,7 +49,6 @@ import {
   readFrameBatchNumber,
   readFrameMessage,
   SCREEN_SHARE_CODECS,
-  type FrameHeader,
   type MediaTrack,
   type ScreenShareCodec,
 } from "./screenShareFrame";
@@ -66,39 +65,6 @@ import {
 export { MEDIA_TRACKS, SCREEN_SHARE_CODECS, type MediaTrack, type ScreenShareCodec } from "./screenShareFrame";
 
 export const SCREEN_SHARE_CHANGED_EVENT = "screen-share-changed";
-
-/**
- * The refusals the screen share commands name (`ScreenShareErrorKind` in `state/screen_share.rs`),
- * beside `app_locked` (a locked app starts no share and no watch), `invalid_account_id` and
- * `invalid_device_id` (a malformed peer), and `scoped_invalid_input` (a malformed Space or channel
- * id).
- */
-export const SCREEN_SHARE_ERROR_CODES = [
-  "screen_share_not_in_call",
-  "screen_share_no_speak_standing",
-  "screen_share_already_live",
-  "screen_share_not_live",
-  "screen_share_already_watching",
-  "screen_share_not_watching",
-  "screen_share_sharer_unreachable",
-  "screen_share_blocked",
-  "screen_share_own_stream",
-  "screen_share_invalid_settings",
-  "screen_share_invalid_frame",
-  "screen_share_invalid_media_report",
-  "screen_share_invalid_stats",
-  "screen_share_no_frames_channel",
-  "screen_share_settings_unavailable",
-  "screen_share_sound_unavailable",
-  "screen_share_capture_unavailable",
-  "screen_share_capture_cancelled",
-  "screen_share_capture_denied",
-  "screen_share_capture_failed",
-  "screen_share_control_too_soon",
-  "screen_share_no_control_request",
-  "screen_share_not_controlling",
-  "screen_share_control_unavailable",
-] as const;
 
 /** The size presets, smallest first; "source" is the display's own size, up to 1440p. */
 export const SHARE_RESOLUTIONS = ["p360", "p720", "p1080", "p1440", "source"] as const;
@@ -245,8 +211,7 @@ export interface WatchWant {
 export const DEFAULT_WATCH_WANT: WatchWant = { encoding: 0, maxTemporal: 0, maxHeight: 0 };
 
 /** Where a camera's frames are read (MD-13): the encode worker, the page, or video callbacks. */
-export const CAMERA_FRAME_PATHS = ["worker", "page", "video"] as const;
-export type CameraFramePath = (typeof CAMERA_FRAME_PATHS)[number];
+export type CameraFramePath = "worker" | "page" | "video";
 
 /** One encoding the page runs, for the log (test 0.0.1 #47). */
 export interface EncoderEncodingReport {

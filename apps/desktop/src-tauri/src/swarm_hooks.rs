@@ -701,13 +701,6 @@ pub async fn yapp_host_call(
         .map_err(str::to_owned)
 }
 
-/// The scoped use cases a swarm bot declares its surface through
-/// (`declare_bot_host`), reads its interactions from (`bot_interaction_events`) and answers
-/// them with (`reply_bot_interaction`).
-pub fn bot_use_cases(state: &DesktopState) -> hub_app::ScopedRoomUseCases {
-    state.swarm_bot_use_cases()
-}
-
 /// `scoped_set_mirror_space` for `space_id`, as the settings switch sends it.
 pub async fn set_mirror_space(
     state: &DesktopState,

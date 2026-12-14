@@ -17,28 +17,6 @@ use hub_core::{
 use redb::{ReadableDatabase, ReadableTable};
 
 impl MailboxRepository<'_> {
-    /// Reads an optional non-authorizing hint; a restarted coordinator still sweeps
-    /// from zero. Unknown rows are retained and returned as a feature-local error.
-    pub fn fetch_hint(
-        &self,
-        account: AccountId,
-        store: StoreId,
-    ) -> MailboxResult<Option<ClientFetchHint>> {
-        let db = self.store.database();
-        let read = db.begin_read()?;
-        let table = read.open_table(schema::MAILBOX_FETCH_HINTS)?;
-        table
-            .get(key(account, store).as_slice())?
-            .map(|row| {
-                let value: ClientFetchHint = decode_canonical_body(row.value())?;
-                if value.account != account || value.store != store {
-                    return Err(MailboxError::Integrity("fetch hint ownership"));
-                }
-                Ok(value)
-            })
-            .transpose()
-    }
-
     /// Persists the next hint without changing any receive identity or ACK row.
     pub fn checkpoint_fetch(
         &self,

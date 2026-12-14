@@ -31,8 +31,8 @@ pub use gate::{
 pub use live_codec::{LiveCodecError, LiveEncoder};
 pub use media::{
     FLAG_DISCONTINUOUS, FLAG_FEC, FLAG_RED, FRAME_DURATION_MS, FRAME_SAMPLES_PER_CHANNEL,
-    FRAME_TIMESTAMP_STEP_US, KNOWN_MEDIA_FLAGS, MAX_MEDIA_PAYLOAD_BYTES, MEDIA_HEADER_BYTES,
-    MediaBinding, MediaDatagram, MediaDatagramError, SAMPLE_RATE_HZ, decode_media_datagram,
+    FRAME_TIMESTAMP_STEP_US, MAX_MEDIA_PAYLOAD_BYTES, MEDIA_HEADER_BYTES, MediaBinding,
+    MediaDatagram, MediaDatagramError, SAMPLE_RATE_HZ, decode_media_datagram,
     encode_media_datagram,
 };
 pub use meter::{CaptureMeter, MeterReading, level_dbov};
@@ -51,7 +51,7 @@ pub use sound_clip::{
     NormalisedClip, SOUND_CLIP_FADE_MS, SOUND_CLIP_MAX_BYTES, SOUND_CLIP_MAX_MS,
     SOUND_CLIP_MAX_SOURCE_BYTES, SOUND_CLIP_MIN_MS, SOUND_CLIP_TARGET_LUFS,
     SOUND_CLIP_TRUE_PEAK_DBTP, SoundClip, SoundClipError, SoundClipTrim, decode_sound_clip,
-    encode_sound_clip, normalise, ogg_opus_pre_skip, prepare_sound_clip,
+    encode_sound_clip, normalise, prepare_sound_clip,
 };
 pub use sound_player::SoundPlayer;
 

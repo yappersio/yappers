@@ -2,7 +2,6 @@ export const groupsMessages = {
   messagePlaceholder: "Mensagem para o grupo…",
   linkHint: "Compartilhe um link para as pessoas entrarem neste grupo.",
   linkApproval: "Aprovar cada entrada",
-  linkApprovalHint: "Um administrador revisa as solicitações deste link.",
   uses: "Usos",
   photoSelected: "Foto selecionada",
   expiry: "Validade do link",
@@ -26,7 +25,6 @@ export const groupsMessages = {
   create: "Novo grupo",
   newChat: "Nova conversa",
   selectPeople: "Escolha pessoas",
-  invitedHint: "As pessoas entram quando aceitarem.",
   name: "Nome do grupo",
   namePlaceholder: "Vazio mostra os nomes dos membros",
   description: "Descrição",
@@ -108,7 +106,6 @@ export const groupsMessages = {
   open: "Abrir grupo",
   muted: "Silenciado",
   untitled: "Conversa em grupo",
-  addPhotoLater: "Você pode adicionar uma foto depois de criar o grupo.",
   approvalOff: "Convites anteriores mantêm a regra de aprovação antiga.",
   memberCount: (count: string) => {
     const value = Number(count.replace(/\D/g, ""));

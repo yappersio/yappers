@@ -158,7 +158,6 @@
   --msg-card-radius: 0;
   --msg-card-icon-radius: 0;
   --msg-embed-radius: 0;
-  --msg-embed-edge: var(--msg-pixel-frame);
   --msg-reply-radius: 0;
   /* .grp.mention: --mention-bg */
   --msg-row-mention-bg: var(--pixel-mention-bg, var(--hub-attention-soft));

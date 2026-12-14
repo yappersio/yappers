@@ -5,7 +5,7 @@
 // The preview shows the plan, then the name step creates it through the one
 // applier.
 
-import { FileInput, Link2 } from "lucide-react";
+import { FileInput } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 

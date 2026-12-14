@@ -104,10 +104,3 @@ export function subscribeReceivedPokes(effect: Effect): () => void {
 export function receivePokeForTest(poke: DmPokeReceived): void {
   onReceived(poke);
 }
-
-export function clearPokesForTest(): void {
-  if (timer !== null) clearTimeout(timer);
-  timer = null;
-  state = null;
-  notify();
-}

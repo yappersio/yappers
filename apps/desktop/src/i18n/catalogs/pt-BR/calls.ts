@@ -47,7 +47,6 @@ export const callsMessages = {
   acceptLeavesUnknownStopsStream: "Aceitar sai do seu canal de voz e encerra sua transmissão",
 
   // The calling and in-call view in the conversation.
-  stageLabel: (name: string) => `Chamada de voz com ${name}`,
   enlargeCall: "Ampliar chamada",
   shrinkCall: "Reduzir chamada",
   backToChat: "Voltar à conversa",

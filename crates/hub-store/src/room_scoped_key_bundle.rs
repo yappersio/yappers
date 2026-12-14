@@ -471,50 +471,6 @@ impl Store {
             .sum())
     }
 
-    /// Drops every key part and held bundle of `room_id`: what this device keeps of a Space it
-    /// left (code review store-room-scoped #3). A rejoin receives them again from members.
-    /// Returns how many key parts and bundles went.
-    pub fn clear_room_scoped_key_material(
-        &self,
-        room_id: RoomId,
-    ) -> Result<usize, RoomScopedKeyBundleError> {
-        let write = self.begin_durable_write()?;
-        let mut cleared = 0;
-        {
-            let mut parts = write.open_table(schema::ROOM_SCOPED_KEY_PARTS)?;
-            let mut first = [0_u8; PART_KEY_BYTES];
-            first[..32].copy_from_slice(room_id.as_bytes());
-            let mut last = [0xff_u8; PART_KEY_BYTES];
-            last[..32].copy_from_slice(room_id.as_bytes());
-            parts.retain_in(first.as_slice()..=last.as_slice(), |_, _| {
-                cleared += 1;
-                false
-            })?;
-            let mut bundles = write.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
-            let mut first = [0_u8; BUNDLE_LINE_KEY_BYTES];
-            first[0] = BUNDLE_LINE_KIND;
-            first[1..33].copy_from_slice(room_id.as_bytes());
-            let mut last = [0xff_u8; BUNDLE_LINE_KEY_BYTES];
-            last[0] = BUNDLE_LINE_KIND;
-            last[1..33].copy_from_slice(room_id.as_bytes());
-            let mut hashes = Vec::new();
-            bundles.retain_in(first.as_slice()..=last.as_slice(), |key, _| {
-                if let Ok(hash) = <[u8; 32]>::try_from(&key[65..]) {
-                    hashes.push(hash);
-                }
-                false
-            })?;
-            for hash in &hashes {
-                let first = bundle_part_key(hash, 0);
-                let last = bundle_part_key(hash, u16::MAX);
-                bundles.retain_in(first.as_slice()..=last.as_slice(), |_, _| false)?;
-            }
-            cleared += hashes.len();
-        }
-        self.commit_durable(write)?;
-        Ok(cleared)
-    }
-
     /// Part `index` of the bundle `hash` names, as held: 0 its header, `i + 1`
     /// its chunk `i`. What this device serves a reader that asks.
     pub fn room_scoped_key_bundle_part(

@@ -5,7 +5,7 @@ import { createStore } from "zustand/vanilla";
 
 import { loadEmojiDataWorker } from "../../shared/emoji/emojiDataWorker";
 import type { EmojiEntry } from "./emojiData";
-export { normalizedEmojiHex, normalizedHexcode } from "../../shared/emoji/emojiUnicode";
+export { normalizedEmojiHex } from "../../shared/emoji/emojiUnicode";
 
 export interface EmojiCategory {
   id: number;

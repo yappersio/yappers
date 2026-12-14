@@ -1,8 +1,8 @@
-use std::{
-    io::Write,
-    process::{Command, Stdio},
-};
+use std::process::Command;
+#[cfg(windows)]
+use std::{io::Write, process::Stdio};
 
+#[cfg(windows)]
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 

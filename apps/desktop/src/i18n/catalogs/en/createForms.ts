@@ -119,7 +119,6 @@ export const createFormsMessages = {
     title: "Import from Discord",
     linkLabel: "Template link",
     linkHint: "Paste a discord.new or discord.com/template link. Only the layout comes over: channels, categories and roles.",
-    linkInvalid: "That isn't a Discord template link.",
     preview: "Preview",
     back: "Back",
     create: "Create Space",

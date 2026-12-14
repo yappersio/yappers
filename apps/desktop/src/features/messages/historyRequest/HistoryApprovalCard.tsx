@@ -4,7 +4,6 @@
 import { History, LoaderCircle, Send } from "lucide-react";
 import { useState } from "react";
 
-import type { DmHistoryShareIncoming } from "../../../bridge/dmHistoryShareBridge";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { useConfirm } from "../../../shared/ui/overlay/useConfirm";

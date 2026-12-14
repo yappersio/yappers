@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubPopover } from "../../shared/ui/primitive/HubPopover";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
 import { useLayer } from "../../shared/ui/overlay/layerStack";

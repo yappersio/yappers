@@ -166,7 +166,7 @@ pub enum RelationshipStagingDisposition {
     Held,
 }
 
-/// What [`RelationshipRepository::receive_staged_relationship_with_prepared_authority_and_hub_card`]
+/// What [`RelationshipRepository::receive_staged_relationship_with_prepared_authority_and_hub_card_growth`]
 /// wrote.
 #[derive(Clone, Debug)]
 pub struct RelationshipHubCardReceiveOutcome {
@@ -210,17 +210,6 @@ impl RelationshipRepository<'_> {
         )?;
         write.commit()?;
         Ok(published)
-    }
-
-    pub fn terminate_published_with_hold(
-        &self,
-        expected: &RelationshipPublication,
-        reason: hub_core::relationship_store::RelationshipPeerHoldReason,
-    ) -> Result<bool, RelationshipStoreError> {
-        if expected.state != RelationshipPublicationState::PUBLISHED {
-            return Err(RelationshipStoreError::InvalidDocumentPublication);
-        }
-        self.terminate_publication_with_hold(expected, reason)
     }
 
     pub fn terminate_publication_with_hold(
@@ -1175,34 +1164,6 @@ impl RelationshipRepository<'_> {
     /// at a limit is acknowledged and leaves nothing of a stranger behind. Without
     /// `admit_new_relationship` -- the caller's pending-request limit or a block -- a sender
     /// holding no reservation yet is muted too.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "explicit atomic packet, HubCard and authority guards"
-    )]
-    pub fn receive_staged_relationship_with_prepared_authority_and_hub_card<F>(
-        &self,
-        verified_packet: &VerifiedPacket,
-        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
-        prepared_hub_card: &PreparedHubCardContact,
-        staging: &RelationshipStaging,
-        verified_lane: &RelationshipLaneReduction,
-        admit_new_relationship: bool,
-        build_receipt: F,
-    ) -> Result<RelationshipHubCardReceiveOutcome, RelationshipHubCardReceiveError>
-    where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
-    {
-        self.receive_prepared_relationship_growth_inner(
-            verified_packet,
-            prepared_authority,
-            prepared_hub_card,
-            staging,
-            verified_lane,
-            admit_new_relationship,
-            build_receipt,
-            None,
-        )
-    }
     #[expect(
         clippy::too_many_arguments,
         reason = "Packet, authority, HubCard and relationship growth are independent prepared witnesses committed together."

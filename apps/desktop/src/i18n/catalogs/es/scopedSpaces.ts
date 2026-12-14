@@ -251,7 +251,6 @@ export const scopedSpacesMessages = {
   leaveSpaceDetail: "Pierdes el acceso a sus canales. Solo una invitación nueva te permite volver a unirte.",
   leaveSpaceGone: "Ya no estás en este Space.",
   memberGone: (name: string) => `${name} ya no está en este Space.`,
-  leavingSpace: "Saliendo…",
   bannedHeading: "Baneados",
   unbanMember: "Readmitir",
   unbanMemberLabel: (name: string) => `Readmitir a ${name}`,
@@ -442,7 +441,7 @@ export const scopedSpacesMessages = {
   offerOwnership: "Ofrecer la propiedad",
   offerOwnershipEllipsis: "Ofrecer la propiedad…",
   offerOwnershipTitle: (space: string, name: string) => `¿Ofrecer ${space} a ${name}?`,
-  offerOwnershipDetail: (name: string) =>
+  offerOwnershipDetail: (_name: string) =>
     `Puede aceptar y convertirse en propietario. Hasta entonces sigues siendo el propietario; cuando acepte, perderás tus derechos de propietario y podrá quitarte el estado de administrador.`,
   offerInviteWarning:
     "Los enlaces y códigos de invitación que creaste dejan de funcionar después de que acepte, a menos que conserves el permiso para invitar personas.",

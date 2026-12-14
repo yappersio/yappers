@@ -3155,6 +3155,7 @@ impl WakeRoute {
 }
 
 /// What a routed wake tells the page, if it names another slot.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 fn push_wake_event(route: &WakeRoute) -> Option<PushWakeEvent> {
     match route {
         WakeRoute::Routed { label, slot } => Some(PushWakeEvent {
@@ -3166,7 +3167,8 @@ fn push_wake_event(route: &WakeRoute) -> Option<PushWakeEvent> {
 }
 
 /// Tells the bound page that another slot is waiting; the event is app-level, so the picker
-/// hears it too.
+/// hears it too. Native push on Android and iOS calls it.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn announce_push_wake<R: Runtime>(app: &AppHandle<R>, route: &WakeRoute) {
     if let Some(event) = push_wake_event(route) {
         let _ = app.emit(ACCOUNTS_PUSH_WAKE_EVENT, event);

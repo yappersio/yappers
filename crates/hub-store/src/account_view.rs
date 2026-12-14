@@ -1660,15 +1660,6 @@ impl<'store> AccountViewRepository<'store> {
         }))
     }
 
-    pub fn publish_validated_checkpoint(
-        &self,
-        candidate: &UntrustedAccountViewEvidence,
-        validated: &ValidatedAccountViewCheckpoint,
-    ) -> Result<(), AccountViewCheckpointStoreError> {
-        self.publish_validated_checkpoint_with_receipt(candidate, validated)
-            .map(|_| ())
-    }
-
     pub fn publish_validated_checkpoint_with_receipt(
         &self,
         candidate: &UntrustedAccountViewEvidence,

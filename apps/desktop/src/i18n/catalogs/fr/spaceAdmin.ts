@@ -122,8 +122,6 @@ export const spaceAdminMessages = {
   lastSeenNowShort: "maintenant",
   pathDirect: "direct",
   pathRelayed: "via relais",
-  linkDirect: "Direct",
-  linkRelay: "Relais",
   rtt: (ms: number) => `${ms} ms`,
   // Finding a member (Aperture).
   findMember: "Trouver un membre",
@@ -141,7 +139,6 @@ export const spaceAdminMessages = {
     return plural === "one" ? "Afficher le membre" : `Afficher les ${total} membres`;
   },
   showHereNow: "Afficher qui est là",
-  botsCount: (count: number) => (count === 1 ? "1 bot" : `${count} bots`),
   membersBreakdown: (total: number, people: number, bots: number) => {
     const plural = new Intl.PluralRules("fr-FR");
     const members = `${total} ${plural.select(total) === "one" ? "membre" : "membres"}`;
@@ -184,9 +181,6 @@ export const spaceAdminMessages = {
   // Space settings > Members: who owns the Space, and the owner's transfer.
   ownerLabel: "Propriétaire",
   membersLoading: "Chargement des membres…",
-  transferLabel: "Nouveau propriétaire",
-  transferHint: "Tu confirmes deux fois avant que quoi que ce soit change.",
-  transferPickRequired: "Choisis un membre dans la liste.",
   offerNobody: "Il n'y a personne d'autre dans ce Space à qui le proposer.",
   backdropLabel: "Fond",
   backdropHint: "Uniquement sur cet appareil.",

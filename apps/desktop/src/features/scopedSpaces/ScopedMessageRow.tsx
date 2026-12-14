@@ -152,7 +152,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   pendingId = null,
   keyPendingTip = false,
 }: ScopedMessageRowProps) {
-  const { locale, messages, localeTag } = useI18n();
+  const { locale, messages } = useI18n();
   const navigate = useNavigate();
   const text = messages.scopedSpaces;
   const composerText = messages.composer;

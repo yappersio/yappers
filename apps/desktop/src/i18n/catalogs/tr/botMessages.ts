@@ -7,7 +7,6 @@ export const botMessagesMessages: MessageCatalog["botMessages"] = {
   card: "Kart",
   actions: (bot: string): string => `${bot} eylemleri`,
   waiting: "Bot bekleniyor",
-  noResponse: (bot: string): string => `${bot} yanıt vermedi`,
   failed: {
     unknown_method: (_bot: string): string => "Bot bunu işlemiyor.",
     invalid_params: (_bot: string): string => "Bot bunu okuyamadı.",
@@ -22,7 +21,6 @@ export const botMessagesMessages: MessageCatalog["botMessages"] = {
   choose: "Seç",
   send: "Gönder",
   pickRange: (min: number, max: number): string => `${min} ile ${max} arası seç`,
-  pickOne: "Birini seç",
   openLink: (url: string): string => `Bağlantıyı aç: ${url}`,
   fields: "Ayrıntılar",
   cardFailed: "Bu kart gösterilemedi.",

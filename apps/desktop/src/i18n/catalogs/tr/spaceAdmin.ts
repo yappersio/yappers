@@ -115,8 +115,6 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   lastSeenNowShort: "şimdi",
   pathDirect: "doğrudan",
   pathRelayed: "sunucu üzerinden",
-  linkDirect: "Doğrudan",
-  linkRelay: "Sunucu",
   rtt: (ms: number) => `${ms} ms`,
   // Finding a member (Aperture).
   findMember: "Üye bul",
@@ -131,7 +129,6 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   offlineReach: "Döndüklerinde mesajları alırlar",
   showAll: (total: number) => (total === 1 ? "1 üyeyi göster" : `${total} üyenin tümünü göster`),
   showHereNow: "Burada olanları göster",
-  botsCount: (count: number) => `${count} bot`,
   membersBreakdown: (total: number, people: number, bots: number) =>
     `${total} üye (${people} kişi · ${bots} bot)`,
   spaceIdLabel: "Space kimliği",
@@ -162,9 +159,6 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   },
   ownerLabel: "Sahip",
   membersLoading: "Üyeler yükleniyor…",
-  transferLabel: "Yeni sahip",
-  transferHint: "Bir şey değişmeden önce iki kez onaylarsın.",
-  transferPickRequired: "Listeden bir üye seç.",
   offerNobody: "Bu Space'te teklif edebileceğin başka kimse yok.",
   backdropLabel: "Arka plan",
   backdropHint: "Yalnızca bu cihazda.",

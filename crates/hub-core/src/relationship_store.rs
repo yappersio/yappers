@@ -18,8 +18,6 @@ use crate::{
 const SIGNED_EVENT_DIGEST_CONTEXT: &str = "hub.relationship-signed-event-digest.v1";
 const LANE_EVENT_SET_CONTEXT: &str = "hub.relationship-lane-event-set.v1";
 
-pub const RELATIONSHIP_PEER_GATE_ENTRIES: usize = 512;
-
 macro_rules! fixed_hash {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*

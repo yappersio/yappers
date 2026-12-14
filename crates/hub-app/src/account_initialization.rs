@@ -139,19 +139,6 @@ impl HubApp {
             .await
     }
 
-    /// Restores the account from a root vault read out of an old data folder: the root's own
-    /// recovery words feed the unchanged import path, so the result is an ordinary restored
-    /// device of the same account (never a copy of the old device's lane state).
-    pub async fn salvage_restore_from_root(
-        &self,
-        root: &hub_crypto::RootVaultSession,
-        device_password: Option<&VaultPassword>,
-    ) -> Result<crate::AccountRestoreOutcome, AccountInitializationError> {
-        let words = root.backup_words();
-        self.import_account_platform_user(words.as_str(), device_password)
-            .await
-    }
-
     /// A headless server's account (`yappers-server init`): both vaults sealed under the
     /// operator's server password, no recovery words shown and no backup reminder, since the
     /// server is rebuilt by a fresh `init` and re-invited rather than restored.

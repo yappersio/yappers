@@ -1,9 +1,11 @@
 //! Current discovery codes reuse the existing lookup sealing/registry keys and never fall back to retired parsers.
+#[cfg(test)]
+use hub_core::friend_invite::FriendInvite;
 use hub_core::{
     bounded::BoundedBytes,
     codec::{CanonicalBytes, CanonicalWireError, decode_canonical_body},
     friend_code::{FriendCode, FriendCodeError},
-    friend_invite::{FriendInvite, FriendInviteError},
+    friend_invite::FriendInviteError,
     ids::AccountId,
     mailbox::{ids::StoreId, request::FriendDiscovery},
     wire::Ed25519PublicKey,
@@ -89,6 +91,7 @@ pub fn verify_discovery(
     })
 }
 /// Parses only hubfriend1 current family, preserving Unsupported for feature-local handling.
+#[cfg(test)]
 pub fn parse_invite(
     local: AccountId,
     text: &str,
@@ -253,8 +256,4 @@ fn opened_discovery(
     let mut verified = verify_discovery(local, CanonicalBytes::from_bytes(opened.ticket)?, pins)?;
     verified.work_bits = opened.friend_request_work_bits;
     Ok(verified)
-}
-/// Derives a registry record key from the lookup code.
-pub fn permanent_record_seed(code: &FriendCode, index: u8) -> zeroize::Zeroizing<[u8; 32]> {
-    lookup(code).record_seed(index)
 }

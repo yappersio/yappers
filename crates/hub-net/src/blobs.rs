@@ -1285,15 +1285,6 @@ impl FilesystemBlobStore {
         self.list_content_pins_owned().await
     }
 
-    /// Every named scoped attachment pin, by content id: what a repair of own
-    /// uploads' missing pins compares the durable owners against.
-    pub async fn list_scoped_attachment_pins(
-        &self,
-    ) -> Result<Vec<ScopedAttachmentPin>, BlobStoreError> {
-        let _operation = self.operations.read().await;
-        self.list_scoped_attachment_pins_owned().await
-    }
-
     /// ADR 0055 plan slice S23c2b, owner decision 21: a scoped attachment
     /// fetch use case that installs
     /// [`Self::install_verified_scoped_attachment_pin`]'s pin and then fails a

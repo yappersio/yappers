@@ -350,7 +350,9 @@ pub(crate) fn reduce_covered_source_generation(
     Ok(reduction)
 }
 
-// Path-local integration fixtures reduce through this entry point without governance.
+// Path-local integration fixtures (tests/source.rs) reduce through this entry point without
+// governance; the crate's own unit tests do not call it.
+#[cfg(test)]
 #[allow(dead_code)]
 pub(crate) fn reduce_source_generation_with_lookup_and_limits(
     account_id: AccountId,

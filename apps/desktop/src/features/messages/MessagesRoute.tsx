@@ -320,7 +320,7 @@ function PinnedContext({
   contact: ContactSnapshot;
   onBack(): void;
 }) {
-  const { localeTag, messages } = useI18n();
+  const { messages } = useI18n();
   const text = messages.messages;
   const name = friendName(contact, messages);
   const naming = useMemo(

@@ -717,8 +717,6 @@ pub fn run() {
             tauri::generate_handler![
             push_commands::push_settings_get,
             push_commands::push_settings_set,
-            push_commands::push_token_updated,
-            push_commands::push_wake,
             update_commands::update_configuration,
             update_commands::download_update,
             update_commands::cancel_update,
@@ -789,7 +787,6 @@ pub fn run() {
             webxdc::webxdc_status,
             webxdc::webxdc_instances,
             webxdc::my_yapp_sessions,
-            webxdc::webxdc_instance,
             webxdc::webxdc_manifest,
             webxdc::webxdc_icon,
             webxdc::reminders::webxdc_permissions,
@@ -1023,8 +1020,6 @@ pub fn run() {
             group_commands::scoped_create_group_link,
             group_commands::scoped_groups_page,
             group_commands::scoped_deny_group_request,
-            group_commands::scoped_group_approved_link_text,
-            group_commands::scoped_group_members,
             group_commands::scoped_join_group_call,
             group_commands::scoped_group_action,
             group_commands::scoped_group_invite,
@@ -1406,8 +1401,6 @@ pub fn run() {
             dm_attachment_commands::scoped_shared_content,
             composer_attachment_commands::stage_pasted_attachment,
             composer_attachment_commands::add_dropped_space_attachments,
-            #[cfg(feature = "runtime-e2e")]
-            runtime_e2e::runtime_e2e_drop_files,
             #[cfg(feature = "runtime-e2e")]
             runtime_e2e::runtime_e2e_set_backup_path,
             #[cfg(feature = "runtime-e2e")]

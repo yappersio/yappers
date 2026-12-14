@@ -119,7 +119,6 @@ export const createFormsMessages = {
     title: "Importar desde Discord",
     linkLabel: "Enlace de la plantilla",
     linkHint: "Pega un enlace de discord.new o discord.com/template. Solo se trae la estructura: canales, categorías y roles.",
-    linkInvalid: "Eso no es un enlace de plantilla de Discord.",
     preview: "Vista previa",
     back: "Atrás",
     create: "Crear Space",

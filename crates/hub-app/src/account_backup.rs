@@ -72,6 +72,7 @@ impl HubApp {
         Ok(words)
     }
 
+    #[cfg(test)]
     pub fn confirm_pending_backup_windows(
         &self,
         verification_words: [&str; BACKUP_VERIFICATION_WORDS],
@@ -115,6 +116,7 @@ impl HubApp {
         self.confirm_unlocked_pending_backup(account_id, root, verification_words)
     }
 
+    #[cfg(test)]
     pub fn confirm_pending_backup_password(
         &self,
         password: &VaultPassword,

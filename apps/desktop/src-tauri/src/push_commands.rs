@@ -1,15 +1,12 @@
 //! Native agents install a NativePushAdapter when their platform plugin is available.
 //! Builds without it return Unsupported("no native push") without requesting tokens.
 use crate::account_host::Active;
-use crate::{
-    command_error::CommandError,
-    state::{DesktopStateError, PushSettingsResponse, PushWakeResponse},
-};
+use crate::{command_error::CommandError, state::PushSettingsResponse};
 use hub_app::push_registration::{
     LastPushRegistration, PushAttemptError, PushFuture, PushHost, PushRegistration, PushSnapshot,
     PushUnsupported,
 };
-use hub_core::push::{PushRegistrationPlain, PushWakeClass};
+use hub_core::push::PushRegistrationPlain;
 use std::{sync::Arc, time::Duration};
 use tauri::{AppHandle, Manager};
 
@@ -248,67 +245,4 @@ pub(crate) async fn push_settings_set(
         disable_native_push(&app).await;
     }
     Ok(result)
-}
-#[tauri::command]
-pub(crate) async fn push_token_updated(
-    platform: u8,
-    environment: u8,
-    token: Vec<u8>,
-    voip_token: Option<Vec<u8>>,
-    app: AppHandle,
-    state: Active,
-) -> Result<PushSettingsResponse, CommandError> {
-    if !native_available(&app) {
-        return state.push_settings_get().map_err(Into::into);
-    }
-    // Only the host knows which slot this page belongs to, so its route is the one a wake can
-    // carry, even if a swap starts between the token and the route lookup.
-    let slot = state.runtime().slot().clone();
-    let route = app
-        .try_state::<crate::account_host::AccountHost>()
-        .and_then(|host| host.push_route(&slot));
-    state
-        .push_token_updated(platform, environment, token, voip_token, route)
-        .map_err(Into::into)
-}
-#[tauri::command]
-pub(crate) async fn push_wake(
-    class: u8,
-    tag: Option<String>,
-    app: AppHandle,
-    state: Active,
-) -> Result<PushWakeResponse, CommandError> {
-    let class = match class {
-        1 => PushWakeClass::MESSAGE,
-        2 => PushWakeClass::CALL,
-        _ => return Err(DesktopStateError::InvalidPushToken.into()),
-    };
-    let route = app
-        .state::<crate::account_host::AccountHost>()
-        .route_wake(tag.as_deref());
-    crate::account_host::announce_push_wake(&app, &route);
-    match route {
-        crate::account_host::WakeRoute::Handled => {}
-        crate::account_host::WakeRoute::Dropped => {
-            return Ok(hub_app::push_registration::PushWakeOutcome::default().into());
-        }
-        crate::account_host::WakeRoute::ColdNotice
-        | crate::account_host::WakeRoute::Routed { .. } => {
-            return Ok(hub_app::push_registration::PushWakeOutcome {
-                timed_out: true,
-                ..Default::default()
-            }
-            .into());
-        }
-    }
-    let budget = if cfg!(target_os = "ios") && class == PushWakeClass::CALL {
-        25
-    } else if cfg!(target_os = "ios") {
-        10
-    } else {
-        20
-    };
-    Ok(state
-        .handle_push_wake(class, Duration::from_secs(budget))
-        .await)
 }

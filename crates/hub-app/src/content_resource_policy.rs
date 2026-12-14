@@ -132,18 +132,6 @@ pub fn replace_content_resource_policy(
     Ok(record)
 }
 
-pub fn authorize_content_reseeding(
-    app: &HubApp,
-    signals: ContentResourceSignals,
-    active_serves: u16,
-) -> Result<ContentResourceEvaluation, ContentResourcePolicyError> {
-    let evaluation = evaluate_content_resource_policy(app, signals, active_serves)?;
-    if evaluation.decision != ContentResourceDecision::Allowed {
-        return Err(ContentResourcePolicyError::Denied(evaluation.decision));
-    }
-    Ok(evaluation)
-}
-
 /// [`resharing_decision`] against the stored settings, without counting what
 /// this device holds: what the serving hot path reads.
 pub(crate) fn evaluate_content_resource_runtime(

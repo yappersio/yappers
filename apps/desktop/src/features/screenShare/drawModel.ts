@@ -47,7 +47,7 @@ export function drawAsked(draw: ViewerDraw): ViewerDraw {
 }
 
 /** The publisher answered, or changed its answer. */
-export function drawAnswered(draw: ViewerDraw, status: DrawStatus, color: number, now: number): ViewerDraw {
+export function drawAnswered(_draw: ViewerDraw, status: DrawStatus, color: number, now: number): ViewerDraw {
   if (status === "granted") return { status: "drawing", color, restUntil: 0, refused: null };
   return { status: "idle", color: 0, restUntil: now + DRAW_ASK_AGAIN_MS, refused: status };
 }

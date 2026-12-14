@@ -1083,11 +1083,6 @@ impl ScopedRoomUseCases {
         leave_room(&self.app, room_id);
     }
 
-    /// Leaves every live session this device joined.
-    pub fn leave_every_app_live(&self) {
-        leave_where(&self.app, |_, _| true);
-    }
-
     /// Whether this device takes part in `instance`'s live session.
     #[must_use]
     pub fn app_live_joined(&self, instance: &WebxdcInstanceId) -> bool {
