@@ -259,6 +259,58 @@ async fn an_over_cap_history_splits_into_parts_that_restore_in_order_and_buddies
     assert_eq!(held, buddy_copy);
 }
 
+/// 0.0.3 review H2: a file whose history lost a part used to mark the friend's conversation as
+/// covered through the export time anyway, so the friend's history ask skipped the gap. A gap
+/// leaves the conversation uncovered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_history_with_a_missing_part_leaves_the_conversation_uncovered() {
+    let mut devices = account(REQUESTER_WORDS, &[88, 89]).await;
+    let restored = devices.pop().unwrap();
+    let old = devices.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[90]).await.pop().unwrap();
+    write_history(&old, friend.account);
+    let old_root = root(&old);
+    let pending = old
+        .app
+        .export_account_backup_file_in_parts(
+            Some(&old_root),
+            &old.device,
+            preferences(),
+            512,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    old_root.lock();
+    let file = AccountBackupFile::parse(&pending.file_bytes()).unwrap();
+    assert!(file.history.len() > 2);
+    let mut gapped = file.history.clone();
+    gapped.remove(1);
+    let restored_root = root(&restored);
+    restored.app.stage_account_backup_history(&gapped).unwrap();
+    restored
+        .app
+        .adopt_account_backup(Some(&restored_root), &file.state)
+        .unwrap();
+    let report = restored
+        .app
+        .import_staged_backup_history(&restored_root, &restored.device)
+        .await
+        .unwrap();
+    restored_root.lock();
+    assert!(report.incomplete);
+    let covered = restored
+        .app
+        .store()
+        .restore_history_asks()
+        .unwrap()
+        .map(|asks| asks.covered)
+        .unwrap_or_default();
+    assert!(
+        !covered.contains_key(&friend.account),
+        "a conversation with a gap is not covered: {covered:?}"
+    );
+}
+
 fn history_requests(device: &TestDevice) -> Vec<AccountId> {
     let (pending, _) = device
         .app

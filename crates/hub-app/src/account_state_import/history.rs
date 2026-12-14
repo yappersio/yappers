@@ -4,7 +4,12 @@
 //! it. The history parts are kept in the store until the account is installed and its root and
 //! device are open (a file picked during a restore arrives before both), then replayed in log
 //! order through the sibling history admission, which dedupes every row already here.
-use std::{collections::BTreeMap, io::Read, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Read,
+    path::Path,
+    sync::Arc,
+};
 
 use hub_core::{
     account_backup::{
@@ -131,6 +136,18 @@ impl HubApp {
         &self,
         parts: &[Vec<u8>],
     ) -> Result<usize, AccountBackupImportError> {
+        self.check_account_backup_history(parts)?;
+        self.store().stage_backup_history(parts)?;
+        Ok(parts.len())
+    }
+
+    /// Checks that every part is a DM-history part the restoring owner sealed, without keeping
+    /// anything: a picker checks a file's history before its state is staged, and keeps the
+    /// history only once that state was chosen (0.0.3 review H1).
+    pub fn check_account_backup_history(
+        &self,
+        parts: &[Vec<u8>],
+    ) -> Result<(), AccountBackupImportError> {
         for part in parts {
             let owner = self.restoring_backup_owner(part)?;
             let verified = verify_account_backup(part, owner)?;
@@ -139,8 +156,7 @@ impl HubApp {
                 return Err(AccountBackupImportError::Malformed);
             }
         }
-        self.store().stage_backup_history(parts)?;
-        Ok(parts.len())
+        Ok(())
     }
 
     /// After a backup file was adopted here: imports its kept DM history, then asks every friend
@@ -192,7 +208,12 @@ impl HubApp {
         opened.sort_by_key(|opened| (opened.version, opened.part.index));
         report.parts = opened.len();
         report.incomplete = !complete(&opened);
+        // 0.0.3 review H2: a conversation counts as covered through the export time only when
+        // the file's parts run without a gap and every one of its rows was admitted here. A
+        // missing part or a refused row leaves it uncovered, so the friend's history ask
+        // requests the whole range instead of only what came after the export.
         let mut covered = BTreeMap::<AccountId, u64>::new();
+        let mut gaps = BTreeSet::<AccountId>::new();
         for opened in &opened {
             let source = admission::CopySource::Backup {
                 device_id: opened.version.author_device_id,
@@ -200,16 +221,23 @@ impl HubApp {
             };
             for entry in opened.part.entries.as_slice() {
                 report.entries += 1;
-                if entry.kind == DmHistoryEntryKind::MESSAGE && entry.peer != owner {
-                    let until = covered.entry(entry.peer).or_default();
-                    *until = (*until).max(opened.part.exported_at_ms);
-                }
+                let message = entry.kind == DmHistoryEntryKind::MESSAGE && entry.peer != owner;
                 match admission::apply_entry(self, identity, device, source, entry).await {
-                    Ok(true) => report.imported += 1,
-                    Ok(false) => {}
+                    Ok(imported) => {
+                        if imported {
+                            report.imported += 1;
+                        }
+                        if message {
+                            let until = covered.entry(entry.peer).or_default();
+                            *until = (*until).max(opened.part.exported_at_ms);
+                        }
+                    }
                     Err(error) if error.refuses_entry() => {
                         tracing::debug!(%error, "account backup: a history row was refused here");
                         report.refused += 1;
+                        if entry.peer != owner {
+                            gaps.insert(entry.peer);
+                        }
                     }
                     Err(error) => {
                         tracing::warn!(%error, "account backup: the history import stopped");
@@ -225,12 +253,17 @@ impl HubApp {
         if !self.store().clear_staged_backup_history_if(&hashes)? {
             tracing::info!("account backup: another file was picked meanwhile; its history waits");
         }
-        self.note_restored_history(covered.clone());
-        for peer in covered.keys() {
+        let changed: Vec<AccountId> = covered.keys().copied().collect();
+        if report.incomplete {
+            covered.clear();
+        }
+        covered.retain(|peer, _| !gaps.contains(peer));
+        self.note_restored_history(covered);
+        for peer in changed {
             let _ = self.publish_state_invalidation(
                 owner,
                 [StateInvalidationScope::Conversation {
-                    peer_account_id: *peer,
+                    peer_account_id: peer,
                 }],
             );
         }

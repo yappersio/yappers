@@ -28,6 +28,8 @@ struct RestoreBackupCandidate {
     binding: RestoreBackupBinding,
     expected_ciphertext_hash: [u8; 32],
     blob: Vec<u8>,
+    /// The older file's DM history, kept only if the person chooses that file.
+    history: Vec<Vec<u8>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -113,17 +115,25 @@ impl DesktopState {
         // bounded file read and journal selection share this ownership check/operations gate.
         let file = hub_app::run_store_work(|| hub_app::read_account_backup_file(path))
             .map_err(map_import_error)?;
-        // The file's DM history waits in the store until the restored account imports it.
-        let pending = hub_app::run_store_work(|| {
-            self.app.stage_account_backup_history(&file.history)?;
-            self.app.stage_account_backup_for_restore(&file.state)
-        })
-        .map_err(map_import_error)?;
+        // The file's DM history waits in the store until the restored account imports it, but
+        // only once its state is the one staged (0.0.3 review H1): an older file the person
+        // may still decline, or a state the staging refuses, never replaces the history of
+        // the file staged before. Every part is checked before anything is kept.
         let blob = file.state;
+        let history = file.history;
         let verified = hub_crypto::account_backup::verify_account_backup(&blob, binding.account_id)
             .map_err(|_| error("account_import_invalid"))?;
         let picked_version = verified.envelope().unsigned.metadata.backup_version;
         drop(verified);
+        let pending = hub_app::run_store_work(|| {
+            self.app.check_account_backup_history(&history)?;
+            let pending = self.app.stage_account_backup_for_restore(&blob)?;
+            if picked_version >= pending.backup_version {
+                self.app.stage_account_backup_history(&history)?;
+            }
+            Ok(pending)
+        })
+        .map_err(map_import_error)?;
         let mut selections = self
             .restore_backup_selections
             .lock()
@@ -144,6 +154,7 @@ impl DesktopState {
             binding,
             expected_ciphertext_hash: pending.ciphertext_hash,
             blob,
+            history,
         });
         let modified_at_ms = std::fs::metadata(path)
             .ok()
@@ -194,10 +205,13 @@ impl DesktopState {
             return Err(error("account_export_stale"));
         }
         hub_app::run_store_work(|| {
-            self.app.confirm_older_account_backup_for_restore(
+            let pending = self.app.confirm_older_account_backup_for_restore(
                 &selected.blob,
                 selected.expected_ciphertext_hash,
-            )
+            )?;
+            // H1: the chosen older file's history replaces the newer file's only now.
+            self.app.stage_account_backup_history(&selected.history)?;
+            Ok(pending)
         })
         .map(|pending| Some(pending.backup_version.counter.to_string()))
         .map_err(|failure| {
