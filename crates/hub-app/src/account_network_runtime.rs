@@ -29,6 +29,8 @@ mod relay_plan;
 use identity::{card_signer_entry, carries_local_device};
 use relay_plan::RelayRouteTasks;
 
+#[cfg(test)]
+use crate::RelationshipPublicationRuntimeSnapshot;
 use crate::account_attachment_fetcher::AccountAttachmentFetcher;
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::account_restore::service::AccountRestoreServiceRuntime;
@@ -51,8 +53,6 @@ use crate::{
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
     RoutePublicationRuntimeError,
 };
-#[cfg(test)]
-use crate::RelationshipPublicationRuntimeSnapshot;
 
 #[path = "account_network_runtime/degradation.rs"]
 mod degradation;

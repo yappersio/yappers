@@ -1,4 +1,6 @@
 //! Current discovery codes reuse the existing lookup sealing/registry keys and never fall back to retired parsers.
+#[cfg(test)]
+use hub_core::friend_invite::FriendInvite;
 use hub_core::{
     bounded::BoundedBytes,
     codec::{CanonicalBytes, CanonicalWireError, decode_canonical_body},
@@ -8,8 +10,6 @@ use hub_core::{
     mailbox::{ids::StoreId, request::FriendDiscovery},
     wire::Ed25519PublicKey,
 };
-#[cfg(test)]
-use hub_core::friend_invite::FriendInvite;
 use hub_crypto::{
     CodeSubject, EntropySource, PermanentCode, ShortCodePublisher, ShortCodeRecords,
     ShortCodeSecret, ShortTicket, ShortTicketKind,
