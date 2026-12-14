@@ -111,6 +111,7 @@ fn deliveries(intensive: &Intensive, ledger: &Ledger) -> Vec<Delivery> {
             nonce: item.nonce.clone(),
             sent_at,
             recipients,
+            departed_at: BTreeMap::new(),
         });
     }
     if let Some(life) = intensive.life() {
@@ -120,20 +121,33 @@ fn deliveries(intensive: &Intensive, ledger: &Ledger) -> Vec<Delivery> {
             .iter()
             .filter(|message| message.outcome == "ok")
         {
-            let recipients = message
-                .readers
-                .iter()
-                .filter(|(account, _)| **account != message.from)
-                .flat_map(|(_, devices)| devices.iter().cloned())
-                .filter(|device| {
-                    !ledger.life_unpaired.contains(device)
-                        && !ledger.life_removed_devices.contains(device)
-                })
-                .collect();
+            let mut recipients = Vec::new();
+            let mut departed_at = BTreeMap::new();
+            for (account, devices) in &message.readers {
+                if *account == message.from {
+                    continue;
+                }
+                let departure = message
+                    .space
+                    .as_deref()
+                    .and_then(|space| snapshot.departure(space, account));
+                for device in devices {
+                    if ledger.life_unpaired.contains(device)
+                        || ledger.life_removed_devices.contains(device)
+                    {
+                        continue;
+                    }
+                    recipients.push(device.clone());
+                    if let Some(at) = departure {
+                        departed_at.insert(device.clone(), at);
+                    }
+                }
+            }
             out.push(Delivery {
                 nonce: message.nonce.clone(),
                 sent_at: message.sent_at,
                 recipients,
+                departed_at,
             });
         }
     }

@@ -357,6 +357,19 @@ impl LifeLedger {
     }
 
     #[must_use]
+    pub fn departure(&self, space: &str, account: &str) -> Option<u64> {
+        let member = self
+            .spaces
+            .get(space)
+            .and_then(|s| s.members.get(account))
+            .or_else(|| self.groups.get(space)?.members.get(account))?;
+        if member.current() {
+            return None;
+        }
+        member.left_at.into_iter().chain(member.removed_at).max()
+    }
+
+    #[must_use]
     pub fn members(&self, space: &str) -> BTreeSet<String> {
         self.spaces
             .get(space)
@@ -455,6 +468,35 @@ pub fn hard(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_and_space_departures_end_delivery_only_for_the_reader_who_left() {
+        let mut life = LifeLedger::default();
+        let group = life.groups.entry("g1".into()).or_default();
+        let reader = group.members.entry("a09".into()).or_default();
+        reader.joined_at = Some(100);
+        reader.left_at = Some(2_147);
+        assert_eq!(life.departure("g1", "a09"), Some(2_147));
+        assert_eq!(life.departure("g1", "a08"), None);
+        let member = life
+            .spaces
+            .entry("s1".into())
+            .or_default()
+            .members
+            .entry("a09".into())
+            .or_default();
+        member.joined_at = Some(100);
+        member.removed_at = Some(250);
+        assert_eq!(life.departure("s1", "a09"), Some(250));
+        life.spaces
+            .get_mut("s1")
+            .unwrap()
+            .members
+            .get_mut("a09")
+            .unwrap()
+            .joined_at = Some(500);
+        assert_eq!(life.departure("s1", "a09"), None);
+    }
 
     #[test]
     fn only_confirmed_friendships_can_be_removed() {

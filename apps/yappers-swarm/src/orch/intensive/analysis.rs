@@ -439,6 +439,8 @@ pub struct Delivery {
     pub nonce: String,
     pub sent_at: u64,
     pub recipients: Vec<String>,
+    /// End of this reader's access, when the Life ledger confirms a leave or removal.
+    pub departed_at: BTreeMap<String, u64>,
 }
 
 /// A wave as it ran.
@@ -773,8 +775,18 @@ pub fn recovery(
                 if !online_at(device, wave.end) || !online_at(device, bound.min(run_end)) {
                     continue;
                 }
+                let arrival = seen.get(&(device.clone(), delivery.nonce.clone()));
+                // A departed member cannot catch up after leaving. Keep observed
+                // deliveries and failures already overdue before the departure.
+                if arrival.is_none()
+                    && delivery.departed_at.get(device).is_some_and(|left| {
+                        delivery.sent_at <= *left && *left <= bound.min(run_end)
+                    })
+                {
+                    continue;
+                }
                 row.pairs += 1;
-                match seen.get(&(device.clone(), delivery.nonce.clone())) {
+                match arrival {
                     Some(at) if *at <= wave.end => row.delivered_in_wave += 1,
                     Some(at) => {
                         drain = drain.max(at - wave.end);
@@ -943,7 +955,12 @@ pub fn never_seen(
     let mut missing = BTreeSet::new();
     for delivery in deliveries {
         for device in &delivery.recipients {
-            if !seen.contains_key(&(device.clone(), delivery.nonce.clone())) {
+            if !seen.contains_key(&(device.clone(), delivery.nonce.clone()))
+                && delivery
+                    .departed_at
+                    .get(device)
+                    .is_none_or(|left| *left < delivery.sent_at)
+            {
                 missing.insert((device.clone(), delivery.nonce.clone()));
             }
         }
@@ -1107,6 +1124,46 @@ mod tests {
     }
 
     #[test]
+    fn recovery_requires_access_until_the_deadline_and_keeps_actual_arrivals() {
+        let wave = WaveSpan {
+            start: 1_000,
+            end: 10_000,
+            ..WaveSpan::default()
+        };
+        let mut delivery = Delivery {
+            nonce: "63592c81a0e8".into(),
+            sent_at: 2_000,
+            recipients: vec!["a09-d1".into()],
+            ..Delivery::default()
+        };
+        let judge = |item: &Delivery, seen: &BTreeMap<(String, String), u64>| {
+            recovery(
+                std::slice::from_ref(&wave),
+                std::slice::from_ref(item),
+                seen,
+                |_, _| true,
+                &[],
+                1_000_000,
+                0,
+                &limits(),
+            )
+        };
+        let mut seen = BTreeMap::new();
+        assert_eq!(judge(&delivery, &seen).1.len(), 1);
+        delivery.departed_at.insert("a09-d1".into(), 2_147);
+        let (rows, findings) = judge(&delivery, &seen);
+        assert_eq!(rows[0].pairs, 0);
+        assert!(findings.is_empty());
+        assert!(never_seen(std::slice::from_ref(&delivery), &seen).is_empty());
+        seen.insert(("a09-d1".into(), delivery.nonce.clone()), 2_050);
+        assert_eq!(judge(&delivery, &seen).0[0].delivered_in_wave, 1);
+        delivery
+            .departed_at
+            .insert("a09-d1".into(), wave.end + limits().recovery_s * 1_000 + 1);
+        assert_eq!(judge(&delivery, &BTreeMap::new()).1.len(), 1);
+    }
+
+    #[test]
     fn recovery_is_the_drain_after_the_wave_and_an_undelivered_item_fails() {
         let wave = WaveSpan {
             id: "w01".into(),
@@ -1121,11 +1178,13 @@ mod tests {
                 nonce: "a".into(),
                 sent_at: 2_000,
                 recipients: vec!["d1".into(), "d2".into()],
+                ..Delivery::default()
             },
             Delivery {
                 nonce: "b".into(),
                 sent_at: 5_000,
                 recipients: vec!["d1".into()],
+                ..Delivery::default()
             },
         ];
         let mut seen = BTreeMap::new();
