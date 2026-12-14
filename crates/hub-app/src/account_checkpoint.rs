@@ -265,6 +265,42 @@ impl<'app> AccountCheckpointUseCases<'app> {
         })
     }
 
+    /// "My sounds": signs `library` as this device's latest library record, unless the
+    /// account's newest record and this device's own last one both hold it already.
+    pub(crate) fn publish_personal_sounds(
+        &self,
+        device: &DeviceKeyBundle,
+        library: &hub_core::personal_sounds::PersonalSoundLibrary,
+        at: u64,
+    ) -> Result<Option<OperationId>, AccountCheckpointError> {
+        let identity = self.local_identity(device)?;
+        let selector = local_selector(identity);
+        let mut prepared = self
+            .app
+            .prepare_rebuilt_account_view(identity.account_id())?;
+        self.retry(&mut prepared, |prepared| {
+            let decoded = &prepared.base.domain().decoded;
+            let newest = crate::personal_sounds::latest_personal_library(decoded);
+            let own = crate::personal_sounds::latest_personal_library(decoded.iter().filter(|op| {
+                let body = &op.operation().unsigned.id_body;
+                body.author_device_id == selector.device_id
+                    && body.author_device_generation == selector.device_generation
+            }));
+            if newest.as_ref() == Some(library) && own.as_ref() == Some(library) {
+                return Ok(Step::Idle);
+            }
+            self.publish_own(
+                identity,
+                selector,
+                device,
+                prepared,
+                AccountOperationKind::PERSONAL_SOUNDS,
+                encode_canonical_body(library)?,
+                at,
+            )
+        })
+    }
+
     /// F4: signs `holds`, the DM call rings this device refuses, as its latest ring-holds
     /// record, unless its latest one says the same.
     pub(crate) fn publish_ring_holds(

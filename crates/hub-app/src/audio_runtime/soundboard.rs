@@ -18,6 +18,12 @@
 //! - **Playing.** An admitted clip plays from the decoded-clip cache
 //!   ([`SoundboardClips`]); one not there is dropped as missing, and its
 //!   clip is asked for once per session, in the background.
+//! - **Personal sounds** ("My sounds", [`hub_core::personal_sounds`]) play
+//!   in any call, a Space's only where it allows them. The play carries its
+//!   clip by content; a listener without the clip still announces the play
+//!   (`pending`, so the chip says it is downloading) and asks for it by hash
+//!   from the sender's devices, every play again until it arrives
+//!   ([`SoundboardClips::want_personal`], [`PersonalClipOutcome`]).
 //!
 //! Everything a session keeps is per call participant: the buckets and
 //! runs of the senders it heard, never anything per Space member.
@@ -30,12 +36,12 @@ use std::{
 
 use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, SoundClip, SoundPlayer};
 use hub_core::{
-    codec::OpaqueExtensions,
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     limits::ALLOWED_CLOCK_SKEW_MS,
+    personal_sounds::PersonalSoundPlayRef,
     soundboard::{
-        SoundPackRef, SoundRef, SoundboardPlay, SoundboardPlayUnsigned, SoundboardRunId,
-        SoundboardScope,
+        SoundPackRef, SoundRef, SoundboardPlay, SoundboardPlayExt, SoundboardPlayUnsigned,
+        SoundboardRunId, SoundboardScope,
     },
     wire::{Ed25519PublicKey, WireVersion},
 };
@@ -113,15 +119,38 @@ pub struct SoundboardCounters {
 }
 
 /// One play this device sent or heard, for the call's sound chip.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SoundboardPlayed {
     pub sender_account_id: AccountId,
     pub pack: SoundPackRef,
     pub sound: SoundRef,
+    /// A personal sound's reference: its name, emoji and clip.
+    pub personal: Option<PersonalSoundPlayRef>,
     /// This device sent it.
     pub local: bool,
     /// The local soundboard or the sender is muted here.
     pub muted: bool,
+    /// A personal sound whose clip this device is fetching: it did not play.
+    pub pending: bool,
+}
+
+/// How a personal clip asked for by hash ended ([`SoundboardClips::want_personal`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PersonalClipOutcome {
+    /// The clip is here and decoded: the next play of it plays at once.
+    Fetched { hash: [u8; 32] },
+    /// No device that holds it answered in time; the next play asks again.
+    Unreachable { hash: [u8; 32] },
+}
+
+/// A personal clip a call asked for: its hash and length, whose library it is in, and the
+/// Space the play came from (whose connected members may hold it too).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PersonalClipWant {
+    pub(crate) hash: [u8; 32],
+    pub(crate) bytes: u32,
+    pub(crate) owner: AccountId,
+    pub(crate) room_id: Option<RoomId>,
 }
 
 /// What the media handle asks of its voice session.
@@ -129,6 +158,8 @@ pub(crate) enum SoundboardRequest {
     Play {
         pack: SoundPackRef,
         sound: SoundRef,
+        /// A personal sound's reference, with the personal pack.
+        personal: Option<PersonalSoundPlayRef>,
         reply: oneshot::Sender<Result<(), SoundboardPlayError>>,
     },
     Preview {
@@ -159,6 +190,11 @@ pub(crate) trait SoundboardAuthority: Send + Sync {
     /// The blob hash of `sound_id`'s clip, when it is in `room_id`'s
     /// playable pack.
     fn playable_clip(&self, room_id: RoomId, sound_id: RoomOperationId) -> Option<[u8; 32]>;
+    /// Whether `room_id` lets its members play their personal sounds ("My sounds"); a Space
+    /// allows them unless it turned them off.
+    fn personal_sounds_allowed(&self, _room_id: RoomId) -> bool {
+        true
+    }
 }
 
 /// A DIRECT call's authority: its plays are checked against the link's
@@ -186,13 +222,31 @@ impl SoundboardAuthority for DirectCall {
 /// The app's soundboard clips: the default pack the host registers, the
 /// decoded Space clips (at most [`DECODED_CLIPS`], the least used going
 /// first) and the Space clips a session asked for.
-#[derive(Default)]
 pub(crate) struct SoundboardClips {
     defaults: Mutex<BTreeMap<u16, Arc<SoundClip>>>,
     decoded: Mutex<DecodedClips>,
     /// Space clips to fetch or decode, at most [`WANTED_CLIPS`].
     pub(super) wanted: Mutex<VecDeque<(RoomId, RoomOperationId)>>,
     wanted_changed: Notify,
+    /// Personal clips to load or fetch by hash, at most [`WANTED_CLIPS`].
+    personal_wanted: Mutex<VecDeque<PersonalClipWant>>,
+    personal_changed: Notify,
+    /// How each personal clip asked for ended, for the call's chip.
+    personal_outcomes: broadcast::Sender<PersonalClipOutcome>,
+}
+
+impl Default for SoundboardClips {
+    fn default() -> Self {
+        Self {
+            defaults: Mutex::default(),
+            decoded: Mutex::default(),
+            wanted: Mutex::default(),
+            wanted_changed: Notify::new(),
+            personal_wanted: Mutex::default(),
+            personal_changed: Notify::new(),
+            personal_outcomes: broadcast::channel(PLAYED_EVENTS).0,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -258,6 +312,47 @@ impl SoundboardClips {
         wanted.push_back((room_id, sound_id));
         drop(wanted);
         self.wanted_changed.notify_one();
+    }
+
+    /// Asks for personal clip `want.hash` in the background; nothing when it is asked for
+    /// already or [`WANTED_CLIPS`] wait.
+    pub(crate) fn want_personal(&self, want: PersonalClipWant) {
+        let mut wanted = self
+            .personal_wanted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if wanted.len() >= WANTED_CLIPS || wanted.iter().any(|queued| queued.hash == want.hash) {
+            return;
+        }
+        wanted.push_back(want);
+        drop(wanted);
+        self.personal_changed.notify_one();
+    }
+
+    /// The next personal clip asked for, waiting until there is one.
+    pub(crate) async fn next_personal_wanted(&self) -> PersonalClipWant {
+        loop {
+            let changed = self.personal_changed.notified();
+            if let Some(next) = self
+                .personal_wanted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop_front()
+            {
+                return next;
+            }
+            changed.await;
+        }
+    }
+
+    /// Tells whoever listens how a personal clip asked for ended.
+    pub(crate) fn tell_personal(&self, outcome: PersonalClipOutcome) {
+        let _ = self.personal_outcomes.send(outcome);
+    }
+
+    /// How each personal clip asked for ends, from now on.
+    pub fn personal_outcomes(&self) -> broadcast::Receiver<PersonalClipOutcome> {
+        self.personal_outcomes.subscribe()
     }
 
     /// The next clip asked for, waiting until there is one.
@@ -329,14 +424,21 @@ pub(super) enum ClipSource {
         sound_id: RoomOperationId,
         hash: [u8; 32],
     },
+    /// A sound of `owner`'s own library, by content.
+    Personal {
+        hash: [u8; 32],
+        bytes: u32,
+        owner: AccountId,
+    },
 }
 
 /// A play [`Soundboard::admit`] took.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Admitted {
     pub(super) sender: VoiceSpeaker,
     pub(super) pack: SoundPackRef,
     pub(super) sound: SoundRef,
+    pub(super) personal: Option<PersonalSoundPlayRef>,
     pub(super) clip: ClipSource,
 }
 
@@ -467,13 +569,21 @@ impl Soundboard {
         &self,
         pack: SoundPackRef,
         sound: SoundRef,
+        personal: Option<&PersonalSoundPlayRef>,
     ) -> Result<Arc<SoundClip>, SoundboardPlayError> {
         let resolvable = pack == SoundPackRef::DEFAULT
+            || (pack.is_personal() && personal.is_some())
             || matches!(
                 self.setup.scope,
                 SoundboardScope::Space { room_id, .. } if pack.room_id() == Some(room_id)
             );
         if !resolvable {
+            return Err(SoundboardPlayError::PackUnavailable);
+        }
+        if pack.is_personal()
+            && let SoundboardScope::Space { room_id, .. } = self.setup.scope
+            && !self.setup.authority.personal_sounds_allowed(room_id)
+        {
             return Err(SoundboardPlayError::PackUnavailable);
         }
         if let SoundboardScope::Space {
@@ -487,7 +597,7 @@ impl Soundboard {
         {
             return Err(SoundboardPlayError::NotPermitted);
         }
-        self.source(pack, sound)
+        self.source(pack, sound, personal, self.setup.account_id)
             .and_then(|source| self.clip(source))
             .ok_or(SoundboardPlayError::ClipUnavailable)
     }
@@ -495,7 +605,9 @@ impl Soundboard {
     fn clip(&self, source: ClipSource) -> Option<Arc<SoundClip>> {
         match source {
             ClipSource::Default(id) => self.setup.clips.default_clip(id),
-            ClipSource::Space { hash, .. } => self.setup.clips.decoded(&hash),
+            ClipSource::Space { hash, .. } | ClipSource::Personal { hash, .. } => {
+                self.setup.clips.decoded(&hash)
+            }
         }
     }
 
@@ -507,13 +619,17 @@ impl Soundboard {
         &mut self,
         pack: SoundPackRef,
         sound: SoundRef,
+        personal: Option<PersonalSoundPlayRef>,
         now_ms: u64,
     ) -> Result<(SoundboardPlay, Arc<SoundClip>), SoundboardPlayError> {
-        let clip = match self.own_clip(pack, sound) {
+        let clip = match self.own_clip(pack, sound, personal.as_ref()) {
             Ok(clip) => clip,
             Err(SoundboardPlayError::ClipUnavailable) => {
                 if let (Some(room_id), Some(sound_id)) = (pack.room_id(), sound.space_id()) {
                     self.ask_for(room_id, sound_id);
+                }
+                if let Some(personal) = &personal {
+                    self.ask_for_personal(personal, self.setup.account_id);
                 }
                 return Err(SoundboardPlayError::ClipUnavailable);
             }
@@ -538,7 +654,10 @@ impl Soundboard {
                 created_at_ms: now_ms,
                 pack,
                 sound,
-                ext: OpaqueExtensions::default(),
+                ext: SoundboardPlayExt {
+                    personal,
+                    ..SoundboardPlayExt::default()
+                },
             })
             .map_err(|_| SoundboardPlayError::Unavailable)?;
         self.sequence = sequence;
@@ -553,8 +672,10 @@ impl Soundboard {
             sender_account_id: self.setup.account_id,
             pack: play.unsigned.pack,
             sound: play.unsigned.sound,
+            personal: play.unsigned.ext.personal.clone(),
             local: true,
             muted,
+            pending: false,
         });
     }
 
@@ -622,10 +743,12 @@ impl Soundboard {
             room_id,
             channel_id,
         } = unsigned.scope
-            && !self
+            && (!self
                 .setup
                 .authority
                 .may_play(room_id, channel_id, account_id)
+                || (unsigned.pack.is_personal()
+                    && !self.setup.authority.personal_sounds_allowed(room_id)))
         {
             return self.invalid();
         }
@@ -650,7 +773,8 @@ impl Soundboard {
             return None;
         }
         self.runs.insert(run_key, (unsigned.sequence, now_ms));
-        let Some(clip) = self.source(unsigned.pack, unsigned.sound) else {
+        let personal = unsigned.ext.personal.as_ref();
+        let Some(clip) = self.source(unsigned.pack, unsigned.sound, personal, account_id) else {
             return self.invalid();
         };
         Some(Admitted {
@@ -660,13 +784,29 @@ impl Soundboard {
             },
             pack: unsigned.pack,
             sound: unsigned.sound,
+            personal: personal.cloned(),
             clip,
         })
     }
 
     /// Where `sound` of `pack` plays from: a default id the default pack
-    /// holds, or a sound of a Space's playable pack.
-    fn source(&self, pack: SoundPackRef, sound: SoundRef) -> Option<ClipSource> {
+    /// holds, a sound of a Space's playable pack, or a personal sound of
+    /// `owner`'s library by content.
+    fn source(
+        &self,
+        pack: SoundPackRef,
+        sound: SoundRef,
+        personal: Option<&PersonalSoundPlayRef>,
+        owner: AccountId,
+    ) -> Option<ClipSource> {
+        if pack.is_personal() {
+            let personal = personal?;
+            return Some(ClipSource::Personal {
+                hash: personal.clip.blob_hash,
+                bytes: personal.clip.bytes,
+                owner,
+            });
+        }
         match (pack.room_id(), sound.default_id(), sound.space_id()) {
             (None, Some(id), None) if pack == SoundPackRef::DEFAULT => DEFAULT_SOUND_IDS
                 .contains(&id)
@@ -691,11 +831,22 @@ impl Soundboard {
     pub(super) fn play_admitted(&mut self, admitted: Admitted, muted: bool) -> bool {
         let Some(clip) = self.clip(admitted.clip) else {
             self.count(|counters| &mut counters.dropped_missing);
-            if let ClipSource::Space {
-                room_id, sound_id, ..
-            } = admitted.clip
-            {
-                self.ask_for(room_id, sound_id);
+            match (admitted.clip, &admitted.personal) {
+                (ClipSource::Space { room_id, sound_id, .. }, _) => self.ask_for(room_id, sound_id),
+                (ClipSource::Personal { owner, .. }, Some(personal)) => {
+                    self.ask_for_personal(personal, owner);
+                    // The chip says it is on its way rather than nothing at all.
+                    self.tell(SoundboardPlayed {
+                        sender_account_id: admitted.sender.account_id,
+                        pack: admitted.pack,
+                        sound: admitted.sound,
+                        personal: admitted.personal.clone(),
+                        local: false,
+                        muted,
+                        pending: true,
+                    });
+                }
+                _ => {}
             }
             return false;
         };
@@ -710,10 +861,23 @@ impl Soundboard {
             sender_account_id: admitted.sender.account_id,
             pack: admitted.pack,
             sound: admitted.sound,
+            personal: admitted.personal,
             local: false,
             muted,
+            pending: false,
         });
         true
+    }
+
+    /// Asks for a personal clip by hash, at every play until it is here: a fetch that found
+    /// no holder is tried again the next time the sound plays.
+    fn ask_for_personal(&self, personal: &PersonalSoundPlayRef, owner: AccountId) {
+        self.setup.clips.want_personal(PersonalClipWant {
+            hash: personal.clip.blob_hash,
+            bytes: personal.clip.bytes,
+            owner,
+            room_id: self.setup.scope.room_id(),
+        });
     }
 
     /// Asks for a Space clip once this session.
@@ -814,7 +978,7 @@ mod run_table_tests {
                     created_at_ms: T0,
                     pack: SoundPackRef::DEFAULT,
                     sound: SoundRef::default_pack(1),
-                    ext: OpaqueExtensions::default(),
+                    ext: Default::default(),
                 })
                 .unwrap();
             let _ = board.admit(&play, None, T0);

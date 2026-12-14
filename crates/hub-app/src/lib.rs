@@ -72,6 +72,7 @@ mod attachment_safety;
 mod attachment_swarm;
 mod attachment_thumbnail;
 mod attachment_upload_progress;
+mod personal_sounds;
 mod read_receipts;
 pub use attachment_upload_progress::AttachmentUploadProgress;
 mod audio_control_authoring;
@@ -291,6 +292,10 @@ pub use sticker_pack_net::{
     StickerPackFolders, StickerPackPeerDialer,
 };
 pub use sticker_store::{local_sticker_bytes, store_local_sticker};
+pub use personal_sounds::{
+    HEARD_SOUND_DIRECTORY, HEARD_SOUNDS_KEPT, PERSONAL_SOUND_DIRECTORY, PersonalSoundError,
+    PersonalSoundFiles, PersonalSoundIndex, latest_personal_library,
+};
 pub use storage::{
     MAX_STORAGE_FILES, StorageFile, StorageKind, StorageKindUsage, StoragePrune, StorageScanError,
     StorageScope, StorageSnapshot, StorageTarget, StorageUsageRow, StorageYapp, StorageYappContext,
@@ -388,6 +393,7 @@ pub use audio_runtime::{
     VoiceSessionReport, VoiceTuning, incoming_audio_responder, live_audio_media_channel,
     prepare_audio_session, run_live_audio_session,
 };
+pub use audio_runtime::PersonalClipOutcome;
 pub use audio_runtime::{
     CameraEncoding, ControlAvailability, ControlBlocked, ControlEnd, ControlPlatform,
     ControlStatus, Controls, DrawPoint, DrawStatus, Drawers, DrawnStroke, EncodedVideoFrame,
@@ -903,6 +909,8 @@ pub struct HubApp {
     responder_work: responder_work::ResponderWork,
     /// M20: what this account's served sticker pack manifests name, kept between requests.
     sticker_pack_index: Arc<sticker_pack_net::StickerPackIndex>,
+    /// "My sounds": the library clips this device serves, set whenever it reads the library.
+    personal_sound_index: Arc<personal_sounds::PersonalSoundIndex>,
     /// Each DM conversation's reusable sticker attachments by sticker id.
     pub(crate) dm_sticker_reuse: Arc<sticker_reuse::DmStickerReuseIndex>,
     /// Each Space channel and key epoch's reusable sticker attachments.
@@ -1245,6 +1253,7 @@ impl HubApp {
             friend_resync: Default::default(),
             responder_work: Default::default(),
             sticker_pack_index: Arc::default(),
+            personal_sound_index: Arc::default(),
             dm_sticker_reuse: Arc::default(),
             scoped_sticker_reuse: sticker_reuse::ScopedStickerReuseIndex::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),

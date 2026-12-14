@@ -38,6 +38,7 @@ use hub_core::{
     audio_media::{EncryptedMediaDatagram, SignedMediaKeyGrant},
     audio_session::AudioReceiverReport,
     ids::DeviceId,
+    personal_sounds::PersonalSoundPlayRef,
     soundboard::{SoundPackRef, SoundRef, SoundboardPlay, SoundboardRunId, SoundboardScope},
     voice_bundle::VoiceBundleEntry,
     voice_state::VoiceJoinId,
@@ -998,9 +999,14 @@ impl SessionCore {
     /// Answers one request of the media handle's.
     fn handle_soundboard(&mut self, request: SoundboardRequest) {
         match request {
-            SoundboardRequest::Play { pack, sound, reply } => {
+            SoundboardRequest::Play {
+                pack,
+                sound,
+                personal,
+                reply,
+            } => {
                 let played = match runtime_time_ms() {
-                    Ok(now_ms) => self.play_sound(pack, sound, now_ms),
+                    Ok(now_ms) => self.play_sound(pack, sound, personal, now_ms),
                     Err(_) => Err(SoundboardPlayError::Unavailable),
                 };
                 let _ = reply.send(played);
@@ -1017,9 +1023,10 @@ impl SessionCore {
         &mut self,
         pack: SoundPackRef,
         sound: SoundRef,
+        personal: Option<PersonalSoundPlayRef>,
         now_ms: u64,
     ) -> Result<(), SoundboardPlayError> {
-        let play = self.start_play(pack, sound, now_ms)?;
+        let play = self.start_play(pack, sound, personal, now_ms)?;
         let links = self.play_links();
         if links.is_empty() {
             return Err(SoundboardPlayError::Alone);
@@ -1034,9 +1041,10 @@ impl SessionCore {
         &mut self,
         pack: SoundPackRef,
         sound: SoundRef,
+        personal: Option<PersonalSoundPlayRef>,
         now_ms: u64,
     ) -> Result<SoundboardPlay, SoundboardPlayError> {
-        let (play, clip) = self.soundboard.sign_own(pack, sound, now_ms)?;
+        let (play, clip) = self.soundboard.sign_own(pack, sound, personal, now_ms)?;
         let muted = self.settings.soundboard_master().factor() == 0.0;
         self.soundboard.start_own(&play, clip, muted);
         Ok(play)
@@ -1108,9 +1116,10 @@ impl SessionCore {
             .settings
             .soundboard_peer_volume(admitted.sender.account_id);
         let muted = volume.factor() == 0.0 || self.settings.soundboard_master().factor() == 0.0;
+        let sender = admitted.sender;
         if self.soundboard.play_admitted(admitted, muted) {
             self.engine
-                .set_sound_volume(SoundSender::Speaker(admitted.sender), volume);
+                .set_sound_volume(SoundSender::Speaker(sender), volume);
         }
     }
 
