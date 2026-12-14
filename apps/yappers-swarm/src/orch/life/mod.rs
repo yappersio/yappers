@@ -1039,93 +1039,84 @@ impl Life {
             .ok_or("bot_offline")?;
         let deadline = tokio::time::Instant::now()
             + Duration::from_secs(self.config.timeouts.request_arrival_s.min(60));
+        let accepting = action.decision == "accept";
+        let mut retries = 0;
+        let mut failed: Option<(String, String)> = None;
         loop {
             let contacts = self
                 .call(exec, &device, "contacts", json!({}), exec.command_timeout())
                 .await?;
-            let listed = contacts["contacts"]
+            let contact = contacts["contacts"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|contact| contact["accountId"] == requester.as_str())
-                .and_then(|contact| contact["state"].as_str());
-            match listed {
-                Some("accepted") => {
-                    let mut ledger = self.lock();
-                    ledger.add_friend(&action.actor, &action.peer);
-                    ledger
-                        .pending
-                        .remove(&ledger::pending_key(&action.peer, &action.actor));
-                    return Ok(None);
+                .find(|contact| contact["accountId"] == requester.as_str());
+            let listed = contact.and_then(|row| row["state"].as_str());
+            if listed == Some("accepted") {
+                // A crossed request or another device already completed it.
+                self.lock().add_friend(&action.actor, &action.peer);
+                break;
+            }
+            if listed == Some("blocked") {
+                return Err("contact_blocked".to_owned());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!("request_never_listed:{listed:?}"));
+            }
+            if let Some((error, request)) = failed.take() {
+                if !retry_accept(&error, contact, &request, retries) {
+                    return Err(error);
                 }
-                Some("pending")
-                    if contacts["contacts"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .find(|contact| contact["accountId"] == requester.as_str())
-                        .is_some_and(|contact| contact["canAccept"] == true) =>
-                {
+                retries += 1;
+            }
+            let flag = if accepting { "canAccept" } else { "canIgnore" };
+            let Some(id) = contact
+                .filter(|row| listed == Some("pending") && row[flag] == true)
+                .and_then(|row| row["requestId"].as_str())
+            else {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            };
+            let (kind, decision) = if accepting {
+                ("life_accept_friend", "accept_friend")
+            } else {
+                ("life_decline_friend", "decline_friend")
+            };
+            let acted = self
+                .act(
+                    exec,
+                    kind,
+                    &action.id,
+                    &action.actor,
+                    Some(&device),
+                    decision,
+                    json!({ "peer": requester, "requestId": id }),
+                    exec.command_timeout(),
+                    Retry::Optional,
+                )
+                .await;
+            match acted {
+                Ok(_) => {
+                    if accepting {
+                        self.lock().add_friend(&action.actor, &action.peer);
+                    }
                     break;
                 }
-                Some("pending") => tokio::time::sleep(Duration::from_secs(1)).await,
-                Some("blocked") => return Err("contact_blocked".to_owned()),
-                _ if tokio::time::Instant::now() >= deadline => {
-                    return Err(format!("request_never_listed:{listed:?}"));
+                Err(error) => {
+                    if !accepting {
+                        return Err(error);
+                    }
+                    // Re-read even an ambiguous result before deciding whether
+                    // it committed. Only a definite pre-signing route failure
+                    // permits a second command for this exact request.
+                    if error == "friend_route_unavailable" && retries < 2 {
+                        tokio::time::sleep(Duration::from_secs(u64::from(retries) + 1)).await;
+                    }
+                    failed = Some((error, id.to_owned()));
                 }
-                _ => tokio::time::sleep(Duration::from_secs(1)).await,
             }
         }
-        let decision = if action.decision == "decline" {
-            "decline_friend"
-        } else {
-            "accept_friend"
-        };
-        let acted = self
-            .act(
-                exec,
-                if action.decision == "decline" {
-                    "life_decline_friend"
-                } else {
-                    "life_accept_friend"
-                },
-                &action.id,
-                &action.actor,
-                Some(&device),
-                decision,
-                json!({ "peer": requester }),
-                exec.command_timeout(),
-                Retry::Always,
-            )
-            .await;
-        if let Err(error) = acted {
-            // The product may have accepted it between the read and the
-            // command (a crossed request); only that is a success.
-            let contacts = self
-                .call(exec, &device, "contacts", json!({}), exec.command_timeout())
-                .await?;
-            let accepted = contacts["contacts"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|contact| {
-                    contact["accountId"] == requester.as_str() && contact["state"] == "accepted"
-                });
-            if action.decision == "accept" && accepted {
-                let mut ledger = self.lock();
-                ledger.add_friend(&action.actor, &action.peer);
-                ledger
-                    .pending
-                    .remove(&ledger::pending_key(&action.peer, &action.actor));
-                return Ok(None);
-            }
-            return Err(error);
-        }
-        let mut ledger = self.lock();
-        if action.decision == "accept" {
-            ledger.add_friend(&action.actor, &action.peer);
-        }
-        ledger
+        self.lock()
             .pending
             .remove(&ledger::pending_key(&action.peer, &action.actor));
         Ok(None)
@@ -3929,6 +3920,14 @@ fn expected_life_skip(detail: &str) -> bool {
     ) || detail.contains("link share skipped")
 }
 
+fn retry_accept(error: &str, contact: Option<&Value>, request: &str, retries: u8) -> bool {
+    error == "friend_route_unavailable"
+        && retries < 2
+        && contact.is_some_and(|row| {
+            row["state"] == "pending" && row["canAccept"] == true && row["requestId"] == request
+        })
+}
+
 fn blocked_request_sent(result: Result<(), String>) -> Result<bool, String> {
     match result {
         Ok(()) => Ok(true),
@@ -4167,6 +4166,33 @@ mod tests {
         assert_eq!(local_ms_with(&offsets, Some("mac-d1"), 190_000), 100_000);
         assert_eq!(local_ms_with(&offsets, Some("linux-d1"), 100_000), 100_000);
         assert_eq!(local_ms_with(&offsets, None, 100_000), 100_000);
+    }
+
+    #[test]
+    fn only_a_route_failure_on_the_same_pending_accept_can_retry() {
+        let pending = serde_json::json!({"state":"pending","requestId":"one","canAccept":true});
+        let retry =
+            |error, request, attempt| super::retry_accept(error, Some(&pending), request, attempt);
+        assert!(retry("friend_route_unavailable", "one", 0));
+        assert!(!retry("friend_route_unavailable", "other", 0));
+        assert!(!retry("friend_route_unavailable", "one", 2));
+        assert!(!retry("contact_blocked", "one", 0));
+        assert!(!retry("timeout", "one", 0));
+        assert!(!super::retry_accept(
+            "friend_route_unavailable",
+            None,
+            "one",
+            0
+        ));
+        for state in ["blocked", "accepted"] {
+            let contact = serde_json::json!({"state":state,"requestId":"one","canAccept":true});
+            assert!(!super::retry_accept(
+                "friend_route_unavailable",
+                Some(&contact),
+                "one",
+                0
+            ));
+        }
     }
 
     #[test]

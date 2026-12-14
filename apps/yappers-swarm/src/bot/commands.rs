@@ -1720,6 +1720,15 @@ fn pending_request(bot: &Bot, peer: &str, flag: &str) -> Result<String, CmdError
 async fn accept_friend(bot: &Bot, a: &Args<'_>) -> CmdResult {
     let peer = a.str("peer")?;
     let request_id = pending_request(bot, &peer, "canAccept")?;
+    if a.0
+        .get("requestId")
+        .is_some_and(|expected| expected != request_id.as_str())
+    {
+        return Err(CmdError::new(
+            "request_not_found",
+            "the pending request changed",
+        ));
+    }
     let response = bot.state.accept_contact(request_id).await?;
     Ok(friend_summary(&to_json(&response)?))
 }
