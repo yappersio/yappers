@@ -40,6 +40,7 @@ import { HubSwitch } from "../ui/primitive/HubSwitch";
 import { HubTooltip } from "../ui/primitive/HubTooltip";
 import { MEDIA_QUERIES } from "./applyAppearance";
 import { useDecor } from "./decorSlots";
+import { requestQuietIdle } from "../ui/portal/appQuiet";
 import {
   CARD_ACCENT_WAIT_MS,
   applyPickerInput,
@@ -463,6 +464,26 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
   const [latched, setLatched] = useState(() => latchFor(variant, choiceOf(appearanceStore.getState())));
   const [accents, setAccents] = useState(NO_ACCENTS);
   const prefersDark = usePrefersDark();
+  // Only the desktop picker needs the other packs. Warm one per quiet
+  // slice, sharing the hover/click promises, and stop as soon as it closes.
+  useEffect(() => {
+    if (isMobileRuntime()) return;
+    let cancelled = false;
+    let cancelIdle: (() => void) | undefined;
+    const remaining = [...EXPERIENCE_IDS];
+    const next = () => {
+      if (cancelled || !remaining.length) return;
+      cancelIdle = requestQuietIdle(() => {
+        if (cancelled || document.hidden) return;
+        void warmExperience(remaining.shift()!).then(next);
+      });
+    };
+    next();
+    return () => {
+      cancelled = true;
+      cancelIdle?.();
+    };
+  }, []);
   // The card the running switch came from, while it prepares (the card shows busy past 300 ms).
   const busyCard = useStore(switchStatusStore, (state) =>
     state.phase === "preparing" ? cardOfTrigger(state.trigger) : null,
@@ -577,6 +598,7 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
     }
     // Rules 1 and 2: the frame moves now, the accent plays, the app follows
     // after both, never more than 100 ms late when the accent is slow.
+    void warmExperience(input.experience);
     const playKey = playKeys.current[input.experience] + 1;
     playKeys.current = { ...playKeys.current, [input.experience]: playKey };
     cards.card(input.experience, playKey, next, trigger);

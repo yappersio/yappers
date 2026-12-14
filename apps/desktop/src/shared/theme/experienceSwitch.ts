@@ -392,6 +392,9 @@ function startWhenClear(request: SwitchRequest): void {
     void run(request).catch(report);
     return;
   }
+  // A modal can delay the swap, but it need not delay fetching the selected pack.
+  const target = resolveEffective(documentFor(request), environment);
+  if (target.experience !== appliedEffective().experience) warmExperience(target.experience);
   const unsubscribe = subscribeSwitchGates(() => {
     if (switchBlocked() || held === null || held.request !== request) return;
     held.unsubscribe();
@@ -700,10 +703,12 @@ const ignore = () => undefined;
  * nothing else is kept, so warming every look under the pointer keeps no look
  * resident.
  */
-export function warmExperience(experience: ExperienceId): void {
-  void loadPackEssentials(experience).catch(ignore);
-  void loadPackKits(experience).catch(ignore);
-  for (const font of packFonts(experience)) void document.fonts.load(font, FONT_SAMPLE).catch(ignore);
+export async function warmExperience(experience: ExperienceId): Promise<void> {
+  await Promise.allSettled([
+    loadPackEssentials(experience),
+    loadPackKits(experience),
+    ...packFonts(experience).map(font => document.fonts.load(font, FONT_SAMPLE)),
+  ]);
 }
 
 /**
@@ -861,6 +866,12 @@ async function run(request: SwitchRequest): Promise<void> {
     if (request.cancelled) return;
     let target = resolveEffective(documentFor(request), environment);
     switchStatusStore.setState({ phase: "preparing", target: target.look, trigger: request.trigger });
+    // Cold shortcuts have no hover lead time. Start the independent imports
+    // alongside the stylesheet instead of waiting for its load event. Prepare
+    // shares these promises and still rechecks the target after OS changes.
+    if (target.experience !== appliedEffective().experience && !isHidden()) {
+      void loadPackKits(target.experience).catch(ignore);
+    }
     if (!await ensureRequestReady(request)) return;
     target = resolveEffective(documentFor(request), environment);
     if (isHidden() || effectiveEqual(target, appliedEffective())) {
