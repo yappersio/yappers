@@ -35,19 +35,19 @@
  * the look floats over the history narrows with it. Canvas windows stay as they are: its panels float
  * over the windows and the grid never reflows (0.0.1 test #151).
  */
+/* Only the chat needs this margin. An inherited property on body made
+ * every descendant recompute style whenever a sheet opened or closed. */
 :root:not([data-mobile-runtime]) body[data-sheet-cover] {
-  --messages-sheet-cover: calc(
-    min(var(--hub-layout-aside-w), 100vw - var(--hub-space-4)) + var(--hub-space-4)
-  );
-
-  &[data-sheet-cover="480"] {
-    --messages-sheet-cover: calc(min(480px, 100vw - var(--hub-space-4)) + var(--hub-space-4));
-  }
-
   .hub-scope-shell.hub-part-root:not([data-context="docked"], [data-route="workspaces"])
     .hub-scope-shell.hub-part-stage
     :is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
-    margin-inline-end: max(0px, min(var(--messages-sheet-cover), 100% - 20rem));
+    margin-inline-end: max(0px, min(var(--hub-layout-aside-w) + var(--hub-space-4), 100vw, 100% - 20rem));
+  }
+
+  &[data-sheet-cover="480"] .hub-scope-shell.hub-part-root:not([data-context="docked"], [data-route="workspaces"])
+    .hub-scope-shell.hub-part-stage
+    :is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
+    margin-inline-end: max(0px, min(480px + var(--hub-space-4), 100vw, 100% - 20rem));
   }
 }
 

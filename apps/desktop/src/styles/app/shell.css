@@ -53,6 +53,13 @@
   inherits: false;
 }
 
+/* Pixel and Relay reserve this gap on the grid alone. Inheriting it
+   invalidates every message and channel when the dock toggles. */
+@property --_context-gap {
+  syntax: "*";
+  inherits: false;
+}
+
 .hub-scope-shell.hub-part-layout {
   --_nav-w: var(--hub-layout-nav-w);
   --_chrome-h: var(--hub-layout-chrome-h);

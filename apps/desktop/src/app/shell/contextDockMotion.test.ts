@@ -104,6 +104,22 @@ describe("one dock owner", () => {
     expect(f.node.getBoundingClientRect).not.toHaveBeenCalled();
   });
 
+  it("refreshes a moved dock after layout without a synchronous read during a look switch", () => {
+    const f = fixture();
+    f.show(true);
+    const width = vi.fn(() => 290);
+    Object.defineProperty(f.region, "offsetWidth", { get: width });
+    switchStatusStore.setState({ phase: "animating" });
+    f.controller.appearanceChanged();
+    f.show(true);
+    f.region.offsetLeft = 600;
+    switchStatusStore.setState({ phase: "idle" });
+    expect(width).not.toHaveBeenCalled();
+    expect(observers[0].observe).toHaveBeenLastCalledWith(f.region);
+    observers[0].deliver();
+    expect(f.controller.exitStyle()?.left).toBe(600);
+  });
+
   it("reverses a single active handle and ignores stale completions", async () => {
     const f = fixture();
     f.show(true);
