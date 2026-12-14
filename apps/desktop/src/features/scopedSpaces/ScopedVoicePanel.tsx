@@ -41,6 +41,7 @@ import {
   ShareScreenIconButton,
 } from "../calls/ScreenSharePanelSection";
 import { useLiveCardCollapsed } from "../screenShare/liveCardPreference";
+import { SoundboardVoicePanelKey } from "../soundboard/SoundboardCallButton";
 import { useShareScreenAvailable } from "../screenShare/useScreenShare";
 
 import { ScopedVoiceSettingsPopover } from "./ScopedVoiceSettings";
@@ -266,7 +267,8 @@ function ConnectedVoicePanel({
             onSharingPress={liveCard.toggle}
             sharingDetailsShown={!liveCard.collapsed}
           />
-        ) : null}</>
+        ) : null}
+        <SoundboardVoicePanelKey /></>
       }
       onOpenStage={openStage}
       onToggleMute={() =>
@@ -351,7 +353,7 @@ export function ScopedVoicePanel({
   selfSinceMs: number | null;
   /** The screen sharing section (T13), under the link line. */
   screenShare?: ReactNode;
-  /** Camera (and a docked Share screen) as keys, between Deafen and Voice settings. */
+  /** Camera (a docked Share screen) and Soundboard as keys, between Deafen and Voice settings. */
   cameraKey?: ReactNode;
   onOpenStage(): void;
   onToggleMute(): void;

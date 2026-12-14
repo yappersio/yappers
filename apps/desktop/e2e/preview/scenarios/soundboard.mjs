@@ -7,6 +7,7 @@ import { channelId, spaceId } from "../ids.mjs";
 const TOKYO_LOUNGE_ROUTE = `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "lounge")}`;
 const TOKYO_ROUTE = `/spaces/${spaceId("tokyo")}`;
 const SOUNDBOARD_BUTTON = '[data-call-part="soundboard"]:not([aria-disabled="true"])';
+const PANEL_KEY = '[data-voice-part="panel-soundboard"]:not([aria-disabled="true"]):not(:disabled)';
 const OPEN_PANEL = [
   { kind: "seed-call-media", cameras: 0, roster: 3 },
   { kind: "wait-for", selector: SOUNDBOARD_BUTTON },
@@ -37,11 +38,24 @@ export const SOUNDBOARD_SCENARIOS = [
     { kind: "click", role: "tab", nameKey: "voice.soundboard.tabFavourites" },
     { kind: "wait", ms: 500 },
   ] },
-  // A play: the tile's equalizer and the chip above the bar.
+  // A play: the pad lit with its meter running, and the chip above the bar.
   { id: "soundboard-playing", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
     ...OPEN_PANEL,
-    { kind: "click-target", selector: '.soundboard-tile[data-state="ready"] [data-soundboard-tile]' },
+    { kind: "click-target", selector: '.soundboard-pad[data-state="ready"] [data-soundboard-pad]' },
     { kind: "wait", ms: 400 },
+  ] },
+  // The voice panel's own Soundboard key, among the card's keys, and its panel opened from there.
+  { id: "soundboard-voice-panel", world: "voice-connected", route: TOKYO_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 0, roster: 3 },
+    { kind: "wait-for", selector: PANEL_KEY },
+    { kind: "wait", ms: 600 },
+  ] },
+  { id: "soundboard-voice-panel-open", world: "voice-connected", route: TOKYO_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 0, roster: 3 },
+    { kind: "wait-for", selector: PANEL_KEY },
+    { kind: "click-target", selector: PANEL_KEY },
+    { kind: "wait-for", selector: ".soundboard-grid" },
+    { kind: "wait", ms: 600 },
   ] },
   { id: "soundboard-settings", world: "default", route: TOKYO_ROUTE, steps: OPEN_SOUNDS_SETTINGS },
   { id: "soundboard-upload", world: "default", route: TOKYO_ROUTE, steps: [
