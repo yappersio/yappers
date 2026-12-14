@@ -36,6 +36,18 @@ describe.each(["en", "tr"] as const)("InlineAttachmentBody (%s)", (locale) => {
     expect(byRole(html, "button", locale === "en" ? "Play" : "Oynat")).not.toBeNull();
     expect(hasPart(render(), "inline-attachment", "poster")).toBe(false);
   });
+  // Owner 2026-12-14: a video with no poster is one centred Play over the well, never a file glyph
+  // beside it; the glyph stands alone only while nothing can play.
+  it("marks a video without a poster with one centred Play, or the glyph alone when it cannot play", () => {
+    const html = render();
+    expect(hasPart(html, "inline-attachment", "play")).toBe(true);
+    expect(hasPart(html, "inline-attachment", "glyph")).toBe(false);
+    expect(html).not.toContain("lucide-file");
+    const waiting = render({ playable: false });
+    expect(hasPart(waiting, "inline-attachment", "play")).toBe(false);
+    expect(hasPart(waiting, "inline-attachment", "glyph")).toBe(true);
+    expect(hasPart(waiting, "inline-attachment", "arriving")).toBe(true);
+  });
   it("keeps the picture's box and band while it loads, and opens a loaded picture through the viewer action", () => {
     const loading = render({ kind: "image" });
     expect(hasPart(loading, "inline-attachment", "placeholder")).toBe(true);
@@ -96,7 +108,7 @@ describe("a picture or video still arriving", () => {
     expect(html).not.toContain("data-ready");
   });
 
-  it("styles the arriving tile's card as its flush footer, the bar on its edge and no floating Play", () => {
+  it("styles the arriving tile's card as its flush footer, the bar on its edge and one centred spinner", () => {
     const css = readFileSync(new URL("../../../styles/features/attachment-viewer.css", import.meta.url), "utf8");
     const notReady = ".hub-scope-inline-attachment.hub-part-body:not([data-ready]) > .hub-part-band";
     expect(css).toContain(`${notReady} {
@@ -104,6 +116,9 @@ describe("a picture or video still arriving", () => {
     expect(css).toContain("inset: auto var(--hub-line-width, 0px) var(--hub-line-width, 0px);");
     expect(css).toContain(`${notReady}
   .hub-scope-attachment-card.hub-part-progress {`);
-    expect(css).toMatch(/:has\(\.hub-scope-attachment-card\.hub-part-root\[data-state="transferring"\]\)\s*> \.hub-part-placeholder > \.hub-part-play \{\s*display: none;/);
+    // While it arrives the centred mark becomes a spinner in place of Play or the glyph, never beside them.
+    expect(css).toMatch(/:has\(\.hub-scope-attachment-card\.hub-part-root\[data-state="transferring"\]\)\s*> \.hub-part-play \.lucide-play \{\s*display: none;/);
+    expect(css).toMatch(/:has\(\.hub-scope-attachment-card\.hub-part-root\[data-state="transferring"\]\)\s*> \.hub-part-glyph > svg \{\s*display: none;/);
+    expect(css).toMatch(/:has\(\.hub-scope-attachment-card\.hub-part-root\[data-state="transferring"\]\)\s*> \.hub-part-glyph > \.hub-part-arriving \{\s*display: grid;/);
   });
 });

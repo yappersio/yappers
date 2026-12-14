@@ -695,12 +695,57 @@
   color: var(--hub-text-tertiary);
 }
 .hub-scope-inline-attachment.hub-part-placeholder > svg { inline-size: 32px; block-size: 32px; }
+/* A video not playing yet: the look's reading surface, settling into its sunken well toward the
+ * edges like a screen, and one mark centred over it -- Play, or the video glyph alone while
+ * nothing can play. The middle stays the plain surface, so Play's own plate reads on it. */
 .hub-scope-inline-attachment.hub-part-body[data-kind="video"] > .hub-part-placeholder {
-  display: flex;
-  justify-content: center;
-  gap: var(--hub-space-2);
-  background: var(--hub-surface-reading-solid);
+  background:
+    radial-gradient(ellipse 80% 95% at 50% 42%, transparent 35%,
+      color-mix(in srgb, var(--hub-surface-sunken) 85%, transparent)),
+    var(--hub-surface-reading-solid);
+  box-shadow: var(--hub-viewer-well-edge, inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle));
 }
+/* The tile's footer takes its own row, so the mark sits in the middle of the well above it,
+ * not of the whole tile; the well still runs under the footer to the tile's edge. */
+.hub-scope-inline-attachment.hub-part-body[data-kind="video"]:not([data-ready]) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+.hub-scope-inline-attachment.hub-part-body[data-kind="video"]:not([data-ready]) > .hub-part-placeholder {
+  grid-area: 1 / 1 / -1 / -1;
+}
+.hub-scope-inline-attachment.hub-part-body[data-kind="video"]:not([data-ready]) > :is(.hub-part-play, .hub-part-glyph) {
+  position: relative;
+  display: grid;
+  grid-area: 1 / 1;
+  place-self: center;
+}
+.hub-scope-inline-attachment.hub-part-body[data-kind="video"]:not([data-ready]) > .hub-part-band {
+  position: relative;
+  grid-area: 2 / 1;
+  inset: auto;
+  margin: 0 var(--hub-line-width, 0px) var(--hub-line-width, 0px);
+}
+/* A poster fills the whole tile, so its Play stays in the tile's own middle. */
+.hub-scope-inline-attachment.hub-part-body[data-kind="video"]:not([data-ready]):has(> .hub-part-placeholder[data-poster])
+  > .hub-part-play {
+  grid-area: 1 / 1 / -1 / -1;
+}
+.hub-scope-inline-attachment.hub-part-glyph { color: var(--hub-text-tertiary); }
+.hub-scope-inline-attachment.hub-part-glyph > svg { inline-size: 32px; block-size: 32px; opacity: 0.7; }
+/* The arriving mark: Play's own plate with a spinner, shown only while the footer's transfer runs. */
+.hub-scope-inline-attachment.hub-part-arriving {
+  display: none;
+  place-items: center;
+  inline-size: var(--hub-control-xl);
+  block-size: var(--hub-control-xl);
+  border-radius: var(--hub-radius-avatar);
+  background: var(--hub-surface-overlay-solid);
+  box-shadow: var(--hub-shadow-raised);
+}
+/* Play's triangle carries its weight left of its box: a small nudge puts it in the circle's middle. */
+.hub-scope-inline-attachment.hub-part-play .lucide-play { translate: 5% 0; }
+.hub-scope-inline-attachment.hub-part-play .hub-inline-attachment-arriving { display: none; }
 .hub-scope-inline-attachment.hub-part-play .hub-scope-icon-button.hub-part-root {
   inline-size: var(--hub-control-xl);
   block-size: var(--hub-control-xl);
@@ -763,10 +808,27 @@
   .hub-scope-attachment-card.hub-part-progress {
   inset-block-end: calc(-1 * var(--hub-space-1-5));
 }
-/* While it arrives the bar is the one progress mark: no Play floating over an empty well. */
+/* While it arrives the same centred control turns into a spinner (the footer's bar gives the
+ * amount), never a second mark beside it. */
 .hub-scope-inline-attachment.hub-part-body:not([data-ready]):has(.hub-scope-attachment-card.hub-part-root[data-state="transferring"])
-  > .hub-part-placeholder > .hub-part-play {
+  > .hub-part-play {
+  pointer-events: none;
+}
+.hub-scope-inline-attachment.hub-part-body:not([data-ready]):has(.hub-scope-attachment-card.hub-part-root[data-state="transferring"])
+  > .hub-part-play .lucide-play {
   display: none;
+}
+.hub-scope-inline-attachment.hub-part-body:not([data-ready]):has(.hub-scope-attachment-card.hub-part-root[data-state="transferring"])
+  > .hub-part-play .hub-inline-attachment-arriving {
+  display: inline-block;
+}
+.hub-scope-inline-attachment.hub-part-body:not([data-ready]):has(.hub-scope-attachment-card.hub-part-root[data-state="transferring"])
+  > .hub-part-glyph > svg {
+  display: none;
+}
+.hub-scope-inline-attachment.hub-part-body:not([data-ready]):has(.hub-scope-attachment-card.hub-part-root[data-state="transferring"])
+  > .hub-part-glyph > .hub-part-arriving {
+  display: grid;
 }
 /* A pointer sees a loaded picture at rest whole: its band shows on hover and focus. Touch keeps
  * it, and so does any file that is not simply on this device or has a note. A picture still
@@ -1112,8 +1174,6 @@
   background-size: cover;
   background-position: center;
 }
-.hub-scope-inline-attachment.hub-part-placeholder[data-poster] > svg { position: absolute; inset-inline-start: 15%; }
-.hub-scope-inline-attachment.hub-part-placeholder[data-poster] > .hub-part-play { position: relative; }
 .hub-scope-inline-attachment.hub-part-duration {
   position: absolute;
   inset-block-start: var(--hub-space-2);

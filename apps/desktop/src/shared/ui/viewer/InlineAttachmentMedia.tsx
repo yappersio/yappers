@@ -139,7 +139,6 @@ export function InlineAttachmentBody({ source, kind, preview, poster, requested,
           className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-placeholder"
           data-poster={poster != null ? "" : undefined}
         >
-          <FileTypeIcon icon="video" />
           {poster != null && (
             <span aria-hidden="true" data-scope="inline-attachment" data-part="poster"
               style={{ backgroundImage: `url("${poster.url}")` }}
@@ -152,16 +151,35 @@ export function InlineAttachmentBody({ source, kind, preview, poster, requested,
               {formatClock(poster.duration)}
             </span>
           )}
-          {playable && (
-            <span data-scope="inline-attachment" data-part="play"
-              className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-play"
-            >
-              <HubIconButton label={messages.viewer.player.play} size="lg" disabled={requested}
-                aria-busy={requested || undefined}
-                icon={requested ? <HubSpinner size={20} /> : <Play aria-hidden="true" />} onClick={onPlay} />
-            </span>
-          )}
         </div>
+      ))}
+      {/* One centred mark over the well, above the tile's footer: Play (a spinner while the file
+        * loads or arrives), or the video glyph alone when nothing can play yet. */}
+      {kind === "video" && !ready && (playable ? (
+        <span data-scope="inline-attachment" data-part="play"
+          className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-play"
+        >
+          <HubIconButton label={messages.viewer.player.play} size="lg" disabled={requested}
+            aria-busy={requested || undefined}
+            icon={requested ? <HubSpinner size={20} /> : (
+              <>
+                <Play aria-hidden="true" />
+                <HubSpinner size={20} className="hub-inline-attachment-arriving" />
+              </>
+            )} onClick={onPlay} />
+        </span>
+      ) : (
+        // Decorative: the footer names the transfer, its progress and its Cancel.
+        <span aria-hidden="true" data-scope="inline-attachment" data-part="glyph"
+          className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-glyph"
+        >
+          {poster == null && <FileTypeIcon icon="video" />}
+          <span data-scope="inline-attachment" data-part="arriving"
+            className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-arriving"
+          >
+            <HubSpinner size={20} />
+          </span>
+        </span>
       ))}
       <div data-scope="inline-attachment" data-part="band"
         className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-band"
