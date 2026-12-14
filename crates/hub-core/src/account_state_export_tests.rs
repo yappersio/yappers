@@ -137,6 +137,29 @@ fn friends_last_known_names_round_trip_and_are_bounded() {
     }
 }
 
+/// 0.0.3 review B1: the count of friendship bundles the sealer left out rides in the
+/// non-critical extension 12, so an older reader skips it; golden bytes pin the encoding.
+#[test]
+fn omitted_relationships_round_trip_in_a_non_critical_extension() {
+    let mut snapshot = empty();
+    snapshot.ext.omitted_relationships = Some(300);
+    let bytes = encode_canonical_body(&snapshot).unwrap();
+    assert_eq!(
+        decode_canonical_body::<AccountStateExport>(&bytes).unwrap(),
+        snapshot
+    );
+    let plain = encode_canonical_body(&empty()).unwrap();
+    // An empty extension region is absent; this one is appended after the plain body.
+    let tail: String = bytes[plain.len()..]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(tail, OMITTED_RELATIONSHIPS_TAIL);
+}
+/// The extension region of `empty()` with `omitted_relationships = 300`: region length 4,
+/// field 12, value length 2, varint 300.
+const OMITTED_RELATIONSHIPS_TAIL: &str = "040c02ac02";
+
 /// BKP-03: ignores and the owner's own buddy statements round-trip in the extension region;
 /// an ignore without its IGNORED contact, an unsorted list, or a statement another account
 /// made is refused.

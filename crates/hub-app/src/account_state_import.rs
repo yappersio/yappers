@@ -635,7 +635,13 @@ impl HubApp {
             account_records_merged,
             account_records_left: account_records_left + snapshot.omitted.account_records as usize,
             lanes_merged,
-            lanes_left,
+            // B1: friendship bundles the sealer had to leave out are lanes this copy cannot
+            // bring back, so they count as left rather than vanishing from the report.
+            lanes_left: lanes_left
+                + snapshot
+                    .ext
+                    .omitted_relationships
+                    .map_or(0, |omitted| omitted as usize),
             preferences: (mode == AdoptionMode::Merge
                 || relation != AccountBackupVersionRelation::Older)
                 .then_some(snapshot.preferences),

@@ -148,7 +148,17 @@ fn three_thousand_friends_and_one_thousand_twenty_four_spaces_always_fit_the_sea
     assert_eq!(snapshot.contacts.len(), 3_000);
     assert_eq!(snapshot.spaces.len(), 1_024);
     let saved = snapshot.relationships.len();
-    assert!(saved > 0 && saved < 3_000);
+    // 0.0.3 review B1: friendship history takes all the room the rest leaves, not a fixed
+    // 512 KiB, and whatever is left out is counted in the copy.
+    assert!(
+        saved > crate::account_state_export::budget::RELATIONSHIP_BYTES / per_friend,
+        "only {saved} of 3000 friendship bundles kept ({per_friend} bytes each)"
+    );
+    assert_eq!(
+        snapshot.ext.omitted_relationships.unwrap_or(0) as usize,
+        3_000 - saved,
+        "every bundle left out is counted"
+    );
     assert!(
         snapshot
             .relationships

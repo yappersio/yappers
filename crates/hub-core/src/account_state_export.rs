@@ -38,6 +38,10 @@ crate::codec::extensions! {
             crate::account_backup_buddy::SignedBackupTrust,
             { crate::limits::MAX_RELATIONSHIP_PEERS },
         >,
+        /// 0.0.3 review B1: friendship bundles (signed relationship history) the sealer had to
+        /// leave out to fit the copy, so an import can say the copy is incomplete. Absent when
+        /// every bundle fit.
+        12 => omitted_relationships: u32,
     }
 }
 

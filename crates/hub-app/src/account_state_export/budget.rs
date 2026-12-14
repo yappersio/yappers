@@ -8,7 +8,11 @@ use hub_core::{
 use serde::Serialize;
 use std::cmp::Reverse;
 
+/// The room the signed friendship history keeps however large the rest of the copy grows.
 pub(crate) const RELATIONSHIP_BYTES: usize = 512 * 1024;
+/// Slack for the relationship list's own length prefix and the omission count's extension
+/// entry when the rest of the copy is measured without the list.
+const RELATIONSHIP_FRAMING: usize = 64;
 const ACCOUNT_BYTES: usize = 512 * 1024;
 const PREFERENCE_BYTES: usize = 128 * 1024;
 const METADATA_BYTES: usize = 256 * 1024;
@@ -51,10 +55,18 @@ pub(crate) fn fit(
             pair.descriptor.peer_account,
         )
     });
+    // 0.0.3 review B1: the signed friendship history used to be cut to a fixed 512 KiB even
+    // when the whole copy fit the envelope, and the cut went unreported. It now takes all the
+    // room the rest of the copy leaves (at least its fixed reserve), and what still does not
+    // fit is counted in the copy, so the import reports it.
+    let others = size(snapshot)?.saturating_add(RELATIONSHIP_FRAMING);
     snapshot.relationships =
         BoundedVec::new(relationships).map_err(|_| AccountStateExportError::Snapshot)?;
-    let mut relationship_left = RELATIONSHIP_BYTES;
-    retain(&mut snapshot.relationships, &mut relationship_left)?;
+    let mut relationship_left = RELATIONSHIP_BYTES
+        .max(hub_core::account_state_export::MAX_ACCOUNT_STATE_EXPORT_BYTES.saturating_sub(others));
+    let omitted_relationships = retain(&mut snapshot.relationships, &mut relationship_left)?;
+    snapshot.ext.omitted_relationships =
+        (omitted_relationships > 0).then_some(omitted_relationships);
     let mut relationships = std::mem::take(&mut snapshot.relationships).into_inner();
     relationships.sort_by_key(|pair| pair.descriptor.peer_account);
     snapshot.relationships =
