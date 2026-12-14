@@ -51,12 +51,16 @@ try {
     await page.evaluate(() => window.__HUB_PREVIEW__.ready);
     const initial = await page.evaluate(geometry);
     const cycles = [];
+    const settled = () => page.waitForSelector(
+      '[data-scope=shell][data-context=docked]:not([data-context-motion]) #hub-shell-context[data-state=open]',
+    );
     for (let i=0; i<(look==="horizon-dark" ? 6 : 2); i++) {
       await page.evaluate(() => window.__HUB_PREVIEW__.navigate("/people"));
       await page.waitForTimeout(350);
       await page.evaluate(path => window.__HUB_PREVIEW__.navigate(path),route);
       await page.waitForSelector(members);
       await page.waitForTimeout(550);
+      await settled();
       cycles.push(await page.evaluate(geometry));
     }
     await page.locator(members).first().evaluate(el => el.click());
@@ -74,6 +78,7 @@ try {
     });
     await page.locator(members).first().evaluate(el => el.click());
     await page.waitForTimeout(900);
+    await settled();
     const sizes = await page.evaluate(()=>{cancelAnimationFrame(window.sample);return window.sizes;});
     const before = await page.evaluate(surfaces);
     const checks = [];
@@ -112,6 +117,9 @@ try {
         assert.equal(frame.inner,"none");
       }
       assert.ok(sizes.length>0);
+      // A transient ref detach used to cancel the slide before frame one.
+      assert.ok(sizes.some(([,x]) => x > initial.x + 1), "missing drawer entrance");
+      assert.ok(Math.abs(sizes.at(-1)[1] - initial.x) < 1, "drawer did not settle");
       for (const [width,x,panel] of sizes) {
         assert.equal(width,initial.stage);
         assert.ok(x>=initial.x-1 && Math.abs(panel-initial.panel)<1);
