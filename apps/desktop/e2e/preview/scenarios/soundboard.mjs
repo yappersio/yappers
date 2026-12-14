@@ -29,6 +29,18 @@ const OPEN_SOUNDS_SETTINGS = [
 
 export const SOUNDBOARD_SCENARIOS = [
   { id: "soundboard-panel", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: OPEN_PANEL },
+  // A full pack (48 sounds, long names): only the bank scrolls, the search filters it.
+  { id: "soundboard-panel-48", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: OPEN_PANEL },
+  { id: "soundboard-panel-48-scrolled", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    ...OPEN_PANEL,
+    { kind: "scroll-target", selector: ".soundboard-grid > :last-child" },
+    { kind: "wait", ms: 400 },
+  ] },
+  { id: "soundboard-panel-48-search", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    ...OPEN_PANEL,
+    { kind: "fill", selector: ".soundboard-search input", value: "sikayet" },
+    { kind: "wait", ms: 400 },
+  ] },
   { id: "soundboard-panel-default", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
     ...OPEN_PANEL,
     { kind: "click", role: "tab", nameKey: "voice.soundboard.tabDefault" },

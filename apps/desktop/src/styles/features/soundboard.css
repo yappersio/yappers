@@ -9,51 +9,100 @@
 
 /* -- The panel ------------------------------------------------------------------------------ */
 
+/* A column of fixed height, so changing tab never resizes it: the volume row, the tabs, then in
+ * each tab the line saying whose sounds these are and the search, all fixed; only the bank under
+ * them scrolls. The popover's room (`--hub-available-height`) less its header caps it on a short
+ * window (its header and padding are two 48 px steps). Manage sounds and the menu sit in the
+ * popover's (the sheet's) header. */
 .soundboard-panel {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: var(--hub-space-3);
+  block-size: max(280px, min(600px, calc(var(--hub-available-height, 100vh) - var(--hub-space-12) - var(--hub-space-12))));
   min-inline-size: 0;
 }
 
 .soundboard-panel[data-mobile] {
   flex: 1;
+  block-size: auto;
   min-block-size: 0;
-  overflow-y: auto;
+  overflow: hidden;
   padding: 0 var(--hub-space-3) var(--hub-space-3);
 }
 
-/* Under the pads: the master mute, the volume, Manage sounds and the credits menu. */
-.soundboard-controls {
+/* Four pads of a two-line name across need a little more than the large popover. */
+.hub-scope-popover.hub-part-content:has(.soundboard-panel) {
+  --_width: calc(var(--hub-width-popover-lg) + var(--hub-space-12));
+}
+
+/* The volume row: the master mute, the slider and its value on one line. */
+.soundboard-volume-row {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--hub-space-2);
   min-inline-size: 0;
 }
 
-.soundboard-volume {
+.soundboard-volume.hub-scope-slider.hub-part-root {
+  display: grid;
   flex: 1;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--hub-space-3);
   min-inline-size: 0;
 }
 
-/* A phone's sheet: the mute and the volume take the first row, Manage sounds and the menu the next. */
-.soundboard-panel[data-mobile] .soundboard-controls {
-  flex-wrap: wrap;
-  row-gap: var(--hub-space-1);
+/* The slider keeps its name for assistive technology; the row's icon and the value say it. */
+.soundboard-volume > .hub-scope-slider.hub-part-label {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-.soundboard-panel[data-mobile] .soundboard-volume {
-  flex: 1 1 calc(100% - var(--hub-control-md) - var(--hub-space-2));
+.soundboard-volume > .hub-scope-slider.hub-part-control {
+  grid-area: 1 / 1;
 }
 
-.soundboard-panel[data-mobile] .soundboard-controls > :nth-child(3) {
-  margin-inline-start: auto;
+.soundboard-volume > .hub-scope-slider.hub-part-value {
+  grid-area: 1 / 2;
+  min-inline-size: 4.5ch;
+  text-align: end;
 }
 
-/* A tab: the line saying whose sounds these are, then the search and the bank. */
+.soundboard-panel > .hub-scope-tabs.hub-part-root {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.soundboard-panel .hub-scope-tabs.hub-part-list {
+  flex: none;
+}
+
+.soundboard-panel .hub-scope-tabs.hub-part-content:not([hidden]) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+/* A tab: the line saying whose sounds these are, the search, and the bank's scrolling area. */
 .soundboard-tab {
-  display: grid;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   gap: var(--hub-space-2);
+  min-block-size: 0;
   padding-block-start: var(--hub-space-2);
+}
+
+.soundboard-tab > :not(.soundboard-scroll) {
+  flex: none;
 }
 
 .soundboard-tab-hint {
@@ -65,9 +114,15 @@
   letter-spacing: var(--hub-type-caption-tracking);
 }
 
-.soundboard-tab-body {
-  display: grid;
-  gap: var(--hub-space-2);
+/* The one scrolling area. Its padding leaves the focus ring room inside the clip. */
+.soundboard-scroll {
+  flex: 1;
+  min-block-size: 0;
+  margin-inline: calc(-1 * (var(--hub-focus-width) + var(--hub-focus-offset)));
+  padding: calc(var(--hub-focus-width) + var(--hub-focus-offset));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .soundboard-no-match {
@@ -82,25 +137,16 @@
 
 /* -- The pad bank ----------------------------------------------------------------------------- */
 
-/* Four square pads across. On a desktop the bank shows four rows (4 x 4) and scrolls past them;
- * the popover's own room (`--hub-available-height`) less its header, the tabs and the controls
- * caps it on a short window. On a phone the sheet scrolls instead. */
+/* Square pads, four across on a desktop and three on a phone (`--pad-columns`). */
 .soundboard-grid {
   --pad-gap: var(--hub-space-2);
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--pad-columns, 4), minmax(0, 1fr));
   gap: var(--pad-gap);
-  max-block-size: max(120px, min(400px, calc(var(--hub-available-height, 100vh) - 210px)));
-  overflow-y: auto;
-  padding: calc(var(--hub-focus-width) + var(--hub-focus-offset));
-  scrollbar-gutter: stable;
 }
 
 .soundboard-panel[data-mobile] .soundboard-grid {
   --pad-gap: var(--hub-space-3);
-  max-block-size: none;
-  overflow: visible;
-  scrollbar-gutter: auto;
 }
 
 /* A pad's look comes from its tokens: each look sets them in styles/skins/soundboard.css. */
@@ -121,6 +167,9 @@
   --pad-meter: var(--hub-accent);
   --pad-veil: color-mix(in srgb, var(--hub-text-primary) 14%, transparent);
   --pad-ease: var(--hub-ease-standard);
+  /* The same inset on all four sides, and the corner keys' size inside it. */
+  --pad-inset: 6px;
+  --pad-key: 20px;
   position: relative;
   aspect-ratio: 1;
   min-inline-size: 0;
@@ -135,7 +184,10 @@
   justify-items: center;
   align-items: center;
   gap: 2px;
-  padding: var(--hub-space-3) var(--hub-space-1) calc(var(--hub-space-2) + var(--pad-shelf));
+  /* The top row is the corner keys' own: the face and the name start under it. */
+  padding:
+    calc(var(--pad-inset) + var(--pad-key) + 2px) var(--pad-inset)
+    calc(var(--pad-inset) + var(--pad-shelf));
   overflow: hidden;
   border: var(--pad-edge-width) solid var(--pad-edge);
   border-radius: inherit;
@@ -177,8 +229,8 @@
 .soundboard-pad-face {
   display: grid;
   place-items: center;
-  align-self: end;
-  font-size: 28px;
+  align-self: center;
+  font-size: 26px;
   line-height: 1;
 }
 
@@ -189,6 +241,7 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow-wrap: anywhere;
+  hyphens: none;
   white-space: normal;
   color: inherit;
   font: var(--hub-type-meta);
@@ -200,10 +253,11 @@
 /* The state glyph at the top, between the corner keys; the refused pad's wait across its middle. */
 .soundboard-pad-mark {
   position: absolute;
-  inset-block-start: 8px;
-  inset-inline: 28px;
+  inset-block-start: var(--pad-inset);
+  inset-inline: calc(var(--pad-inset) + var(--pad-key));
   display: flex;
   justify-content: center;
+  block-size: var(--pad-key);
   align-items: center;
   color: var(--hub-text-tertiary);
 }
@@ -230,12 +284,12 @@
 .soundboard-pad-star,
 .soundboard-pad-preview {
   position: absolute;
-  inset-block-start: 3px;
+  inset-block-start: var(--pad-inset);
   z-index: 1;
   display: grid;
   place-items: center;
-  inline-size: 24px;
-  block-size: 24px;
+  inline-size: var(--pad-key);
+  block-size: var(--pad-key);
   padding: 0;
   border: 0;
   border-radius: min(var(--pad-radius), var(--hub-radius-pill));
@@ -246,11 +300,19 @@
 }
 
 .soundboard-pad-star {
-  inset-inline-start: 3px;
+  inset-inline-start: var(--pad-inset);
 }
 
 .soundboard-pad-preview {
-  inset-inline-end: 3px;
+  inset-inline-end: var(--pad-inset);
+}
+
+/* A 44 px touch target around the small key, drawn by nothing. */
+.soundboard-pad-star::before,
+.soundboard-pad-preview::before {
+  content: "";
+  position: absolute;
+  inset: calc((var(--pad-key) - 44px) / 2);
 }
 
 .soundboard-pad-star:hover,
@@ -281,34 +343,6 @@
   .soundboard-pad:not(:hover, :focus-within) .soundboard-pad-preview:not([aria-pressed="true"]),
   .soundboard-pad:not(:hover, :focus-within, [data-favourite]) .soundboard-pad-star {
     opacity: 0;
-  }
-}
-
-/* On touch the corner keys always show: the face sits below them and the name keeps one line. */
-@media (hover: none) {
-  .soundboard-pad-main {
-    padding-block-start: 26px;
-  }
-
-  .soundboard-pad-face {
-    font-size: 24px;
-  }
-
-  .soundboard-pad-name {
-    -webkit-line-clamp: 1;
-  }
-
-  .soundboard-pad-star,
-  .soundboard-pad-preview {
-    inset-block-start: 2px;
-  }
-
-  .soundboard-pad-star {
-    inset-inline-start: 2px;
-  }
-
-  .soundboard-pad-preview {
-    inset-inline-end: 2px;
   }
 }
 

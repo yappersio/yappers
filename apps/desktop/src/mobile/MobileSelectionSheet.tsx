@@ -9,8 +9,11 @@ import { useMobileCopy } from "./mobileCopy";
 import "./MobileMenu.css";
 import "./MobileSelectionSheet.css";
 
-export function MobileSelectionSheet({ id, label, opener, onClose, children }: {
-  id: string; label: string; opener: HTMLElement | null; onClose(): void; children: ReactNode;
+export function MobileSelectionSheet({ id, label, opener, onClose, actions, children }: {
+  id: string; label: string; opener: HTMLElement | null; onClose(): void;
+  /** Controls the header holds between the title and Close. */
+  actions?: ReactNode;
+  children: ReactNode;
 }) {
   const root = useLayerRoot("modal");
   const surface = useRef<HTMLDivElement>(null);
@@ -29,7 +32,7 @@ export function MobileSelectionSheet({ id, label, opener, onClose, children }: {
   const content = <div className="mobile-menu-overlay mobile-selection-overlay" data-mobile-layer="sheet">
     <button className="mobile-menu-scrim" type="button" aria-label={copy.close} tabIndex={-1} onClick={onClose} />
     <div ref={surface} id={id} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1} className="mobile-menu-sheet mobile-selection-sheet">
-      <header><h2>{label}</h2><button type="button" className="mobile-selection-close" aria-label={copy.close} onClick={onClose}><CloseIcon aria-hidden="true" size={22} /></button></header>
+      <header><h2>{label}</h2>{actions !== undefined && <div className="mobile-selection-actions">{actions}</div>}<button type="button" className="mobile-selection-close" aria-label={copy.close} onClick={onClose}><CloseIcon aria-hidden="true" size={22} /></button></header>
       {children}
     </div>
   </div>;

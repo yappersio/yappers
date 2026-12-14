@@ -230,8 +230,10 @@ export function secondsLeft(untilMs: number, nowMs: number): number {
   return untilMs > nowMs ? Math.ceil((untilMs - nowMs) / 1000) : 0;
 }
 
-/** The pad bank's columns: four across on a desktop and on a phone alike (4 x 4 on a desktop). */
+/** The pad bank's columns on a desktop: four across (a 4 x 4 bank). */
 export const PAD_COLUMNS = 4;
+/** On a phone three across, so a pad stays thumb-sized with room for a two-line name. */
+export const PHONE_PAD_COLUMNS = 3;
 /** The rows a manager's bank of this Space's sounds fills at the least, so it reads as a bank. */
 export const PAD_BANK_ROWS = 4;
 

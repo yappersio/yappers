@@ -17,7 +17,7 @@ import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubPopover } from "../../shared/ui/primitive/HubPopover";
 import { useCallStrip, type CallStripModel } from "../calls/useCallStrip";
 import { useLocalAccountId } from "../scopedSpaces/useInviteFlow";
-import { SoundboardPanel } from "./SoundboardPanel";
+import { SoundboardHeaderActions, SoundboardPanel } from "./SoundboardPanel";
 import { SoundUploadDialog } from "./SoundUploadDialog";
 import { SpaceSoundsDialog } from "./SpaceSoundsSection";
 import { useSoundboardAccount, useSoundboardCallPeople } from "./soundboardStore";
@@ -46,6 +46,10 @@ export function SoundboardCallButton({ model, voicePart, barSize }: {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [managing, setManaging] = useState(false);
   const [adding, setAdding] = useState(false);
+  // The credits replace the pads until Back; the header's menu opens them, so they live here.
+  const [credits, setCredits] = useState(false);
+  // The popover's own close, for the header's Manage sounds (outside the popover's content).
+  const closePopover = useRef<(() => void) | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const sheetId = useId();
   const spaceId = access.scope.kind === "space" ? access.scope.spaceId : null;
@@ -83,9 +87,11 @@ export function SoundboardCallButton({ model, voicePart, barSize }: {
           {...part} onClick={() => setSheetOpen(!sheetOpen)} />
         {sheetOpen && (
           <MobileSelectionSheet id={sheetId} label={text.open} opener={trigger.current}
-            onClose={() => setSheetOpen(false)}>
+            onClose={() => { setSheetOpen(false); setCredits(false); }}
+            actions={<SoundboardHeaderActions access={access} onManage={manage(() => setSheetOpen(false))}
+              onCredits={() => setCredits(true)} />}>
             <SoundboardPanel access={access} mobile onManage={manage(() => setSheetOpen(false))}
-              onAdd={add(() => setSheetOpen(false))} />
+              onAdd={add(() => setSheetOpen(false))} credits={credits} onCredits={setCredits} />
           </MobileSelectionSheet>
         )}
         {dialog}
@@ -100,6 +106,9 @@ export function SoundboardCallButton({ model, voicePart, barSize }: {
         title={text.open}
         closeLabel={messages.common.close}
         size="lg"
+        headerActions={<SoundboardHeaderActions access={access}
+          onManage={manage(() => closePopover.current?.())} onCredits={() => setCredits(true)} />}
+        onOpenChange={(open) => { if (!open) setCredits(false); }}
         trigger={{
           render: (props) => (
             <button
@@ -127,10 +136,13 @@ export function SoundboardCallButton({ model, voicePart, barSize }: {
             </button>
           ),
         }}
-        renderContent={({ close }) => (
-          <SoundboardPanel access={access} mobile={false} onManage={manage(() => close())}
-            onAdd={add(() => close())} />
-        )}
+        renderContent={({ close }) => {
+          closePopover.current = () => close();
+          return (
+            <SoundboardPanel access={access} mobile={false} onManage={manage(() => close())}
+              onAdd={add(() => close())} credits={credits} onCredits={setCredits} />
+          );
+        }}
       />
       {dialog}
     </>

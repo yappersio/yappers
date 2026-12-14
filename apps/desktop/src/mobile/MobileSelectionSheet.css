@@ -1,6 +1,7 @@
 @layer hub.mobile {
   :root[data-mobile-runtime] .mobile-selection-overlay { inset: 0 0 auto; height: var(--hub-mobile-viewport-height, 100dvh); }
   :root[data-mobile-runtime] .mobile-selection-sheet { max-height: calc(var(--hub-mobile-viewport-height, 100dvh) - max(48px, var(--hub-mobile-safe-top, env(safe-area-inset-top)))); padding-top: 12px; padding-inline: var(--hub-mobile-safe-left, env(safe-area-inset-left)) var(--hub-mobile-safe-right, env(safe-area-inset-right)); }
+  :root[data-mobile-runtime] .mobile-selection-actions { display: flex; flex: none; align-items: center; gap: 4px; }
   :root[data-mobile-runtime] .mobile-selection-close { display: grid; place-items: center; width: 48px; height: 48px; border: 0; background: transparent; color: inherit; }
   :root[data-mobile-runtime] .mobile-selection-trigger { min-height: 48px; }
   :root[data-mobile-runtime] button.mobile-selection-trigger { min-width: 48px; }

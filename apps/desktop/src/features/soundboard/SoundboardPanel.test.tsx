@@ -5,7 +5,7 @@ import type { DefaultSound, SpaceSound } from "../../bridge/soundboardBridge";
 import { I18nProvider, useI18n } from "../../i18n/I18nProvider";
 import { byRole, parseMarkup, type MarkupNode } from "../../test/markup";
 import { DEFAULT_SOUND_PACK } from "./defaultPack";
-import { PadGrid } from "./SoundboardPanel";
+import { PadGrid, padName } from "./SoundboardPanel";
 import { defaultTiles, padSlots, PAD_BANK_ROWS, PAD_COLUMNS, spaceTiles, type SoundTile } from "./soundboardModel";
 import type { SoundboardActions } from "./useSoundboard";
 
@@ -178,6 +178,13 @@ describe("the soundboard's pad bank", () => {
   it("names the add pads for the place a new sound goes to", () => {
     const html = render(<Grid tiles={own} minPads={BANK} addable={45} addLabel="Add a sound to Tokyo Crew" onAdd={noop} />);
     expect(padButton(pads(html)[3]!).attrs["aria-label"]).toBe("Add a sound to Tokyo Crew");
+  });
+});
+
+describe("a pad's name", () => {
+  it("never breaks at its hyphens", () => {
+    expect(padName("beni-sen-mi-sikayet")).toBe("beni\u2011sen\u2011mi\u2011sikayet");
+    expect(padName("Train doors")).toBe("Train doors");
   });
 });
 

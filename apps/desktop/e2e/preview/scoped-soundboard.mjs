@@ -48,17 +48,34 @@ function sound(space, name, emoji, durationMs, uploader, minutes, available = tr
 
 const TOKYO = spaceId("tokyo");
 
+/** Long names a full pack holds: hyphenated, spaced, Turkish, one unbroken. */
+const LONG_NAMES = [
+  "beni-sen-mi-sikayet-ettin", "nerde ki abi araban", "öfkesi dinmedi hala", "sikeceklermis",
+  "burak cengo theme song", "cikis-yapiyorum", "eeeğeğeğeğeğeğe", "o anlamda degil",
+];
+
+/** The `soundboard-panel-48` scenarios fill Tokyo's pack to the 48 a pack holds. */
+function fullPack() {
+  const params = new URLSearchParams(globalThis.location?.search ?? "");
+  return (params.get("scenario") ?? "").startsWith("soundboard-panel-48");
+}
+
 function seedPacks() {
-  return new Map([
-    [TOKYO, [
-      sound("tokyo", "Gong", "\u{1F6CE}\u{FE0F}", 2_400, "deniz", 900),
-      sound("tokyo", "Kenji's laugh", "\u{1F923}", 1_800, "kenji", 600),
-      sound("tokyo", "Train doors", "\u{1F686}", 3_200, "aiko", 400),
-      sound("tokyo", "Victory fanfare", "\u{1F3C6}", 4_600, "deniz", 300, false),
-      sound("tokyo", "Boo", null, 900, "aiko", 120),
-      sound("tokyo", "Arigato", "\u{1F64F}", 1_100, "kenji", 30),
-    ]],
-  ]);
+  const tokyo = [
+    sound("tokyo", "Gong", "\u{1F6CE}\u{FE0F}", 2_400, "deniz", 900),
+    sound("tokyo", "Kenji's laugh", "\u{1F923}", 1_800, "kenji", 600),
+    sound("tokyo", "Train doors", "\u{1F686}", 3_200, "aiko", 400),
+    sound("tokyo", "Victory fanfare", "\u{1F3C6}", 4_600, "deniz", 300, false),
+    sound("tokyo", "Boo", null, 900, "aiko", 120),
+    sound("tokyo", "Arigato", "\u{1F64F}", 1_100, "kenji", 30),
+  ];
+  if (fullPack()) {
+    for (let index = tokyo.length; index < PACK_MAX; index += 1) {
+      const name = `${LONG_NAMES[index % LONG_NAMES.length]} ${index}`.slice(0, 32);
+      tokyo.push(sound("tokyo", name, index % 3 === 0 ? null : "\u{1F3B5}", 1_000 + (index * 97) % 7_000, "kenji", 20));
+    }
+  }
+  return new Map([[TOKYO, tokyo]]);
 }
 
 export function soundboardHandlers(context) {
@@ -106,7 +123,7 @@ export function soundboardHandlers(context) {
       if (pack.length >= PACK_MAX) refuse("sound_pack_full");
       assertName(args.name);
       const durationMs = args.trimEndMs - args.trimStartMs;
-      if (durationMs < 100 || durationMs > 5_000) refuse("sound_clip_too_long");
+      if (durationMs < 100 || durationMs > 8_000) refuse("sound_clip_too_long");
       const soundId = context.nextId("sound");
       pack.push({
         soundId,

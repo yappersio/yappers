@@ -38,7 +38,7 @@ import {
   PAD_BANK_ROWS,
   PAD_COLUMNS,
   padSlots,
-  SEARCH_THRESHOLD,
+  PHONE_PAD_COLUMNS,
   secondsLeft,
   soundboardTabs,
   soundGridMove,
@@ -77,13 +77,16 @@ let lastTab: SoundboardTab | null = null;
 
 type Mark = { fromMs: number; untilMs: number };
 
-export function SoundboardPanel({ access, mobile, onManage, onAdd }: {
+export function SoundboardPanel({ access, mobile, onManage, onAdd, credits, onCredits }: {
   access: SoundboardAccess;
   mobile: boolean;
   /** Opens the Space's (the group's) Sounds settings; only for a `manage_sounds` holder. */
   onManage(): void;
   /** Opens the upload dialog for a new sound in the call's pack; only for a `manage_sounds` holder. */
   onAdd?(): void;
+  /** The credits show instead of the pads (the header's menu opens them). */
+  credits: boolean;
+  onCredits(open: boolean): void;
 }) {
   const { messages, localeTag } = useI18n();
   const text = messages.voice.soundboard;
@@ -101,7 +104,7 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd }: {
   const tabs = soundboardTabs(access.scope);
   const [tab, setTab] = useState<SoundboardTab>(() => (lastTab !== null && tabs.includes(lastTab) ? lastTab : tabs[0]!));
   const [query, setQuery] = useState("");
-  const [credits, setCredits] = useState(false);
+  const columns = mobile ? PHONE_PAD_COLUMNS : PAD_COLUMNS;
   const now = useTicker(playing !== null || cooldown !== null || previewing !== null);
 
   // A preview stops when the panel closes (design 6.3).
@@ -190,26 +193,27 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd }: {
       return <HubEmptyState size="inline" title={access.group ? text.emptyGroup : text.emptySpace}
         actions={access.manage ? <HubButton size="sm" variant="secondary" onClick={onManage}>{text.add}</HubButton> : undefined} />;
     }
-    const searchable = all.length > SEARCH_THRESHOLD;
-    const searching = searchable && query.trim().length > 0;
+    const searching = query.trim().length > 0;
     const shown = searching
       ? filterSoundTiles(all, query, (tile) => soundTileName(tile, text), localeTag)
       : all;
-    const slots = padSlots(shown, PAD_COLUMNS, adds && !searching
-      ? { minPads: PAD_COLUMNS * PAD_BANK_ROWS, addable: Math.max(0, SPACE_SOUND_PACK_MAX - all.length) }
+    const slots = padSlots(shown, columns, adds && !searching
+      ? { minPads: columns * PAD_BANK_ROWS, addable: Math.max(0, SPACE_SOUND_PACK_MAX - all.length) }
       : {});
     return (
-      <div className="soundboard-tab-body">
-        {searchable && (
+      <>
+        {all.length > 0 && (
           <HubSearchField value={query} onValueChange={setQuery} label={text.search}
             placeholder={text.search} clearLabel={text.clearSearch} className="soundboard-search" />
         )}
-        {slots.length === 0
-          ? <p className="soundboard-no-match">{text.noMatches}</p>
-          : <PadGrid slots={slots} live={live} playMark={playMark} coolMark={coolMark}
-              waitSeconds={waitSeconds} cooldownKey={cooldown?.key ?? null} text={text} actions={actions}
-              addLabel={text.addTo(place.name)} onAdd={onAdd} />}
-      </div>
+        <div className="soundboard-scroll">
+          {slots.length === 0
+            ? <p className="soundboard-no-match">{text.noMatches}</p>
+            : <PadGrid slots={slots} columns={columns} live={live} playMark={playMark} coolMark={coolMark}
+                waitSeconds={waitSeconds} cooldownKey={cooldown?.key ?? null} text={text} actions={actions}
+                addLabel={text.addTo(place.name)} onAdd={onAdd} />}
+        </div>
+      </>
     );
   }
 
@@ -225,21 +229,7 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd }: {
   return (
     <div className="soundboard-panel" data-mobile={mobile || undefined} data-muted={settings.muted || undefined}
       onKeyDown={onPanelKey} aria-keyshortcuts="M">
-      {credits
-        ? <SoundCredits text={text} onBack={() => setCredits(false)} />
-        : <HubTabs label={text.packs} value={tab} closeLabel={() => ""}
-            onValueChange={(value) => {
-              lastTab = value as SoundboardTab;
-              setTab(value as SoundboardTab);
-              setQuery("");
-            }}
-            items={tabs.map((id) => ({
-              id,
-              label: label[id],
-              icon: id === "favourites" ? <Star size={14} aria-hidden="true" /> : undefined,
-              content: body(id),
-            }))} />}
-      <div className="soundboard-controls">
+      <div className="soundboard-volume-row">
         <HubIconButton size="sm" label={settings.muted ? text.unmute : text.mute} pressed={settings.muted}
           icon={settings.muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
           onClick={() => actions.setMuted(!settings.muted)} />
@@ -248,15 +238,45 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd }: {
           disabled={settings.muted}
           onValueChange={(value) => actions.setGain(value, false)}
           onValueCommit={(value) => actions.setGain(value, true)} />
-        {access.manage && (
-          <HubButton size="sm" variant="link" onClick={onManage}>{text.manage}</HubButton>
-        )}
-        <HubMenu label={text.more}
-          trigger={{ kind: "icon", icon: <MoreHorizontal size={16} aria-hidden="true" />, size: "sm" }}
-          items={[{ id: "credits", label: text.credits, icon: <Info size={15} aria-hidden="true" />,
-            onSelect: () => setCredits(true) }]} />
       </div>
+      {credits
+        ? <SoundCredits text={text} onBack={() => onCredits(false)} />
+        : <HubTabs label={text.packs} value={tab} closeLabel={() => ""}
+            onValueChange={(value) => {
+              lastTab = value as SoundboardTab;
+              setTab(value as SoundboardTab);
+            }}
+            items={tabs.map((id) => ({
+              id,
+              label: label[id],
+              icon: id === "favourites" ? <Star size={14} aria-hidden="true" /> : undefined,
+              content: body(id),
+            }))} />}
     </div>
+  );
+}
+
+/**
+ * The panel's header controls, beside its title and Close: Manage sounds for a `manage_sounds`
+ * holder, and the menu with the credits.
+ */
+export function SoundboardHeaderActions({ access, onManage, onCredits }: {
+  access: SoundboardAccess;
+  onManage(): void;
+  onCredits(): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.voice.soundboard;
+  return (
+    <>
+      {access.manage && (
+        <HubButton size="sm" variant="link" onClick={onManage}>{text.manage}</HubButton>
+      )}
+      <HubMenu label={text.more}
+        trigger={{ kind: "icon", icon: <MoreHorizontal size={16} aria-hidden="true" />, size: "sm" }}
+        items={[{ id: "credits", label: text.credits, icon: <Info size={15} aria-hidden="true" />,
+          onSelect: onCredits }]} />
+    </>
   );
 }
 
@@ -273,8 +293,10 @@ function useTicker(running: boolean): number {
 }
 
 /** The bank itself, presentational: the pads in `slots` with their live states. */
-export function PadGrid({ slots, live, playMark, coolMark, waitSeconds, cooldownKey, text, actions, addLabel, onAdd }: {
+export function PadGrid({ slots, columns = PAD_COLUMNS, live, playMark, coolMark, waitSeconds, cooldownKey, text, actions, addLabel, onAdd }: {
   slots: readonly PadSlot[];
+  /** Pads across: four on a desktop, three on a phone. */
+  columns?: number;
   live: {
     fetching: ReadonlySet<string>;
     playingKey: string | null;
@@ -305,7 +327,7 @@ export function PadGrid({ slots, live, playMark, coolMark, waitSeconds, cooldown
   /** Arrows, Home and End move through the pads; the pad's own keys come after. */
   function onKeyDown(event: KeyboardEvent<HTMLElement>, index: number, tile: SoundTile | null) {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    const next = soundGridMove(index, event.key, focusable, PAD_COLUMNS);
+    const next = soundGridMove(index, event.key, focusable, columns);
     if (next !== null) {
       event.preventDefault();
       focusPad(next);
@@ -323,7 +345,7 @@ export function PadGrid({ slots, live, playMark, coolMark, waitSeconds, cooldown
 
   return (
     <div ref={grid} className="soundboard-grid" role="group" aria-label={text.grid}
-      data-cooling={live.coolingDown || undefined}>
+      data-cooling={live.coolingDown || undefined} style={{ "--pad-columns": columns } as CSSProperties}>
       {slots.map((slot, index) => {
         if (slot.kind === "blank") return <span key={slot.key} className="soundboard-pad" data-kind="blank" aria-hidden="true" />;
         if (slot.kind === "add") {
@@ -424,7 +446,7 @@ function SoundPad({ tile, state, previewing, mark, focusable, wait, text, action
           {tile.emoji ?? <AudioLines size={26} />}
         </span>
         <span className="soundboard-pad-name" dir="auto" data-user-text={tile.userName !== null ? "" : undefined}>
-          {name}
+          {padName(name)}
         </span>
         <PadMark state={state} wait={wait} text={text} />
         {mark !== null && <PadMeter key={mark.fromMs} kind={state === "playing" ? "play" : "cool"} mark={mark} />}
@@ -444,6 +466,14 @@ function SoundPad({ tile, state, previewing, mark, focusable, wait, text, action
       </button>
     </div>
   );
+}
+
+/**
+ * A name as a pad prints it: its hyphens never break a line ("beni-sen-mi" stays one word), so
+ * a long name wraps at its spaces, then anywhere, and ends in an ellipsis on its second line.
+ */
+export function padName(name: string): string {
+  return name.replace(/-/gu, "\u2011");
 }
 
 /** The pad's state glyph at its top: nothing while it simply plays. */

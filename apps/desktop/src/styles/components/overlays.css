@@ -558,6 +558,16 @@
   padding: var(--hub-space-3) var(--hub-space-3) 0 var(--hub-space-4);
 }
 
+/* Controls between the heading and the close button (the soundboard's Manage sounds and menu). */
+.hub-scope-popover.hub-part-header-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  align-self: center;
+  gap: var(--hub-space-1);
+  margin-inline-start: auto;
+}
+
 .hub-scope-popover.hub-part-heading {
   display: grid;
   min-width: 0;
