@@ -272,7 +272,7 @@ impl DesktopState {
                 records_left,
             }) => {
                 let (ciphertext_hash, preferences, settings_skipped) =
-                    self.deliver_restore_preferences().await;
+                    self.deliver_restore_preferences(version).await;
                 RestoreBackupSearchResponse::Installed {
                     version: version.to_string(),
                     contacts,
@@ -296,6 +296,7 @@ impl DesktopState {
     /// so every read until `finish_account_backup_import` carries the same documents (G1-01).
     async fn deliver_restore_preferences(
         &self,
+        installed_version: u64,
     ) -> (
         Option<[u8; 32]>,
         Option<FrontendPreferencesResponse>,
@@ -304,12 +305,12 @@ impl DesktopState {
         // Held across the native setters, relay checks included, on purpose: a second read waits
         // and gets this read's result instead of applying the same settings again.
         let mut delivered = self.restore_preferences.lock().await;
-        let Some(pending_hash) = self
+        let Some((pending_hash, pending_counter)) = self
             .app
             .pending_account_backup_adoption()
             .ok()
             .flatten()
-            .map(|pending| pending.ciphertext_hash)
+            .map(|pending| (pending.ciphertext_hash, pending.backup_version.counter))
         else {
             // No import waits for them: nothing to apply or to finish.
             *delivered = None;
@@ -318,7 +319,17 @@ impl DesktopState {
         let installed = self.app.restore_backup_preferences();
         // Deliver with the hash of the copy whose settings these are: a newer offer can replace
         // the journal row meanwhile, and finishing that row would drop a copy never installed.
-        let hash = installed.as_ref().map_or(pending_hash, |(hash, _)| *hash);
+        // 0.0.3 review R4: a copy without settings (or whose settings were forgotten) has no
+        // hash of its own here; the journal row stands in only while it is still the installed
+        // copy. A newer row that replaced it gets no finish token from this read.
+        let hash = match installed.as_ref() {
+            Some((hash, _)) => *hash,
+            None if pending_counter == installed_version => pending_hash,
+            None => {
+                *delivered = None;
+                return (None, None, Vec::new());
+            }
+        };
         if let Some(held) = delivered.as_ref()
             && held.ciphertext_hash == hash
         {
