@@ -221,7 +221,12 @@ fn default_sound(
     core: &mut SessionCore,
     at_ms: u64,
 ) -> Result<SoundboardPlay, SoundboardPlayError> {
-    core.start_play(SoundPackRef::DEFAULT, SoundRef::default_pack(1), None, at_ms)
+    core.start_play(
+        SoundPackRef::DEFAULT,
+        SoundRef::default_pack(1),
+        None,
+        at_ms,
+    )
 }
 
 fn muted() -> PeerVolume {
@@ -650,9 +655,12 @@ fn soundboard_refuses_foreign_stale_forged_replayed_and_unpermitted_plays() {
     direct.core.receive_play(link(), &space_pack, T0);
     assert_eq!(direct.counters().dropped_invalid, 1);
     assert_eq!(
-        direct
-            .core
-            .start_play(SoundPackRef::space(ROOM), SoundRef::space(SPACE_SOUND), None, T0),
+        direct.core.start_play(
+            SoundPackRef::space(ROOM),
+            SoundRef::space(SPACE_SOUND),
+            None,
+            T0
+        ),
         Err(SoundboardPlayError::PackUnavailable),
         "nor may this device play one there"
     );

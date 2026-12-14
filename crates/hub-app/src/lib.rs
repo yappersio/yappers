@@ -277,6 +277,10 @@ pub use clean_image::{
     CLEAN_IMAGE_VIEWER_EDGE, CleanImage, CleanImageCache, CleanImageError, CleanImageResult,
     clean_image, clean_image_cache, clean_image_cache_key, image_dimensions, is_gif,
 };
+pub use personal_sounds::{
+    HEARD_SOUND_DIRECTORY, HEARD_SOUNDS_KEPT, PERSONAL_SOUND_DIRECTORY, PersonalSoundError,
+    PersonalSoundFiles, PersonalSoundIndex, PersonalSoundUpload, latest_personal_library,
+};
 pub use photo_metadata::{PhotoStrip, is_photo, strip_photo_metadata, undecodable_photo};
 pub use sticker_image::{
     ImportedSticker, STICKER_SOURCE_MAX_BYTES, StickerImportError, import_sticker,
@@ -292,10 +296,6 @@ pub use sticker_pack_net::{
     StickerPackFolders, StickerPackPeerDialer,
 };
 pub use sticker_store::{local_sticker_bytes, store_local_sticker};
-pub use personal_sounds::{
-    HEARD_SOUND_DIRECTORY, HEARD_SOUNDS_KEPT, PERSONAL_SOUND_DIRECTORY, PersonalSoundError,
-    PersonalSoundFiles, PersonalSoundIndex, latest_personal_library,
-};
 pub use storage::{
     MAX_STORAGE_FILES, StorageFile, StorageKind, StorageKindUsage, StoragePrune, StorageScanError,
     StorageScope, StorageSnapshot, StorageTarget, StorageUsageRow, StorageYapp, StorageYappContext,
@@ -379,6 +379,7 @@ pub use activity::{
 };
 pub use app_password::{AppPasswordEntry, AppPasswordError, AppPasswordStatus};
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
+pub use audio_runtime::PersonalClipOutcome;
 #[cfg(feature = "swarm-hooks")]
 pub use audio_runtime::remote_control_swarm_probe;
 pub use audio_runtime::{
@@ -393,7 +394,6 @@ pub use audio_runtime::{
     VoiceSessionReport, VoiceTuning, incoming_audio_responder, live_audio_media_channel,
     prepare_audio_session, run_live_audio_session,
 };
-pub use audio_runtime::PersonalClipOutcome;
 pub use audio_runtime::{
     CameraEncoding, ControlAvailability, ControlBlocked, ControlEnd, ControlPlatform,
     ControlStatus, Controls, DrawPoint, DrawStatus, Drawers, DrawnStroke, EncodedVideoFrame,

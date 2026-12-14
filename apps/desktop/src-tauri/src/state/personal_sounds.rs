@@ -13,13 +13,15 @@
 
 use std::time::Duration;
 
-use hub_app::{PersonalClipOutcome, PersonalSoundError};
+use hub_app::{PersonalClipOutcome, PersonalSoundError, PersonalSoundUpload};
 use hub_audio::SoundClipTrim;
 use hub_core::{ids::AccountId, personal_sounds::PersonalSound};
 use serde::Serialize;
 
 use super::scoped_space_sounds::decode_space_sound_source;
-use super::scoped_spaces::{ScopedErrorKind, scoped_invalid_input, scoped_stale_binding, sound_clip_error_kind};
+use super::scoped_spaces::{
+    ScopedErrorKind, scoped_invalid_input, scoped_stale_binding, sound_clip_error_kind,
+};
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
 /// How long a fetch of one of the library's clips waits for the account's other devices.
@@ -175,10 +177,12 @@ impl DesktopState {
             self.app.add_personal_sound(
                 device.signing_device(),
                 account,
-                &source,
-                SoundClipTrim::new(trim_start_ms, trim_end_ms),
-                name,
-                emoji,
+                PersonalSoundUpload {
+                    source: &source,
+                    trim: SoundClipTrim::new(trim_start_ms, trim_end_ms),
+                    name: &name,
+                    emoji: emoji.as_deref(),
+                },
                 now_ms(),
             )
         });
@@ -202,7 +206,14 @@ impl DesktopState {
         let _operation = self.operations.write().await;
         let result = if self.device_binding_is_current(&binding, &device) {
             self.app
-                .update_personal_sound(device.signing_device(), account, hash, name, emoji, now_ms())
+                .update_personal_sound(
+                    device.signing_device(),
+                    account,
+                    hash,
+                    name,
+                    emoji,
+                    now_ms(),
+                )
                 .map_err(map_personal_sound_error)
         } else {
             Err(scoped_stale_binding())

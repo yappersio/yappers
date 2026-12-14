@@ -281,11 +281,12 @@ impl<'app> AccountCheckpointUseCases<'app> {
         self.retry(&mut prepared, |prepared| {
             let decoded = &prepared.base.domain().decoded;
             let newest = crate::personal_sounds::latest_personal_library(decoded);
-            let own = crate::personal_sounds::latest_personal_library(decoded.iter().filter(|op| {
-                let body = &op.operation().unsigned.id_body;
-                body.author_device_id == selector.device_id
-                    && body.author_device_generation == selector.device_generation
-            }));
+            let own =
+                crate::personal_sounds::latest_personal_library(decoded.iter().filter(|op| {
+                    let body = &op.operation().unsigned.id_body;
+                    body.author_device_id == selector.device_id
+                        && body.author_device_generation == selector.device_generation
+                }));
             if newest.as_ref() == Some(library) && own.as_ref() == Some(library) {
                 return Ok(Step::Idle);
             }

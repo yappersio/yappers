@@ -62,11 +62,32 @@ pub enum PersonalSoundError {
     #[error(transparent)]
     Clip(#[from] SoundClipError),
     #[error(transparent)]
-    Rebuild(#[from] RebuildAccountViewError),
+    Rebuild(Box<RebuildAccountViewError>),
     #[error(transparent)]
-    Publish(#[from] AccountCheckpointError),
+    Publish(Box<AccountCheckpointError>),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+}
+
+impl From<RebuildAccountViewError> for PersonalSoundError {
+    fn from(error: RebuildAccountViewError) -> Self {
+        Self::Rebuild(Box::new(error))
+    }
+}
+
+impl From<AccountCheckpointError> for PersonalSoundError {
+    fn from(error: AccountCheckpointError) -> Self {
+        Self::Publish(Box::new(error))
+    }
+}
+
+/// A sound to add to the library: the source file, the part of it to keep, its name and emoji.
+#[derive(Clone, Copy, Debug)]
+pub struct PersonalSoundUpload<'a> {
+    pub source: &'a [u8],
+    pub trim: SoundClipTrim,
+    pub name: &'a str,
+    pub emoji: Option<&'a str>,
 }
 
 /// The hashes this device serves: its current library's, whose files it holds.
@@ -162,8 +183,11 @@ impl PersonalSoundFiles {
         let hash = *blake3::hash(bytes).as_bytes();
         if self.own_clip(&hash).is_none() {
             std::fs::create_dir_all(&self.own)?;
-            self.files
-                .write(&Self::path(&self.own, &hash), PERSONAL_SOUND_FILE_PURPOSE, bytes)?;
+            self.files.write(
+                &Self::path(&self.own, &hash),
+                PERSONAL_SOUND_FILE_PURPOSE,
+                bytes,
+            )?;
         }
         Ok(hash)
     }
@@ -173,8 +197,11 @@ impl PersonalSoundFiles {
     pub fn keep_heard(&self, bytes: &[u8]) -> std::io::Result<[u8; 32]> {
         let hash = *blake3::hash(bytes).as_bytes();
         std::fs::create_dir_all(&self.heard)?;
-        self.files
-            .write(&Self::path(&self.heard, &hash), HEARD_SOUND_FILE_PURPOSE, bytes)?;
+        self.files.write(
+            &Self::path(&self.heard, &hash),
+            HEARD_SOUND_FILE_PURPOSE,
+            bytes,
+        )?;
         self.prune_heard()?;
         Ok(hash)
     }
@@ -293,14 +320,12 @@ impl HubApp {
         &self,
         device: &DeviceKeyBundle,
         account: AccountId,
-        source: &[u8],
-        trim: SoundClipTrim,
-        name: String,
-        emoji: Option<String>,
+        upload: PersonalSoundUpload<'_>,
         at: u64,
     ) -> Result<PersonalSound, PersonalSoundError> {
-        let (name, emoji) = name_and_emoji(name, emoji)?;
-        let normalised = prepare_sound_clip(source, trim)?;
+        let (name, emoji) =
+            name_and_emoji(upload.name.to_owned(), upload.emoji.map(str::to_owned))?;
+        let normalised = prepare_sound_clip(upload.source, upload.trim)?;
         let encoded = encode_sound_clip(&normalised.clip)?;
         let bytes = u32::try_from(encoded.len())
             .ok()
@@ -475,7 +500,9 @@ mod tests {
         assert!(files.own_clip(&first).is_none());
         assert_eq!(files.clip(&first).as_deref(), Some(&b"heard 0"[..]));
         for index in 1..=HEARD_SOUNDS_KEPT {
-            files.keep_heard(format!("heard {index}").as_bytes()).unwrap();
+            files
+                .keep_heard(format!("heard {index}").as_bytes())
+                .unwrap();
         }
         let kept = std::fs::read_dir(dir.path().join(HEARD_SOUND_DIRECTORY))
             .unwrap()

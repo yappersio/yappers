@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::BoundedVec,
     codec::{CanonicalBody, CanonicalShapeError, extensions, private},
-    limits::{PERSONAL_SOUND_LIBRARY_BODY_BYTES, PERSONAL_SOUND_LIBRARY_MAX, SMALL_EXTENSION_BYTES},
+    limits::{
+        PERSONAL_SOUND_LIBRARY_BODY_BYTES, PERSONAL_SOUND_LIBRARY_MAX, SMALL_EXTENSION_BYTES,
+    },
     room_scoped_control::{RoomSoundClipRef, RoomSoundEmoji, RoomSoundName},
     wire::WireVersion,
 };
@@ -222,7 +224,9 @@ mod tests {
                     ..clip(1)
                 },
                 name: RoomSoundName::new(name.clone()).unwrap(),
-                emoji: Some(RoomSoundEmoji::new("\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}".to_owned()).unwrap()),
+                emoji: Some(
+                    RoomSoundEmoji::new("\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}".to_owned()).unwrap(),
+                ),
                 added_at_ms: u64::MAX,
             })
             .collect();

@@ -832,7 +832,12 @@ impl Soundboard {
         let Some(clip) = self.clip(admitted.clip) else {
             self.count(|counters| &mut counters.dropped_missing);
             match (admitted.clip, &admitted.personal) {
-                (ClipSource::Space { room_id, sound_id, .. }, _) => self.ask_for(room_id, sound_id),
+                (
+                    ClipSource::Space {
+                        room_id, sound_id, ..
+                    },
+                    _,
+                ) => self.ask_for(room_id, sound_id),
                 (ClipSource::Personal { owner, .. }, Some(personal)) => {
                     self.ask_for_personal(personal, owner);
                     // The chip says it is on its way rather than nothing at all.

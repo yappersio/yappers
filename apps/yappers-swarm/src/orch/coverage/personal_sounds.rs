@@ -27,17 +27,23 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let (a, b, _aid, bid) = pair(exec)?;
     let (a_dev, b_dev) = (a.devices[0].as_str(), b.devices[0].as_str());
 
-    let added = call(exec, a_dev, "personal_sound_add", json!({"name":"Mine","durationMs":900}))
-        .await?;
+    let added = call(
+        exec,
+        a_dev,
+        "personal_sound_add",
+        json!({"name":"Mine","durationMs":900}),
+    )
+    .await?;
     let hash = added["clipHash"]
         .as_str()
         .ok_or("personal_sound_add answered no clip hash")?
         .to_owned();
     let listed = call(exec, a_dev, "personal_sounds", json!({})).await?;
-    if !listed["sounds"]
-        .as_array()
-        .is_some_and(|sounds| sounds.iter().any(|s| s["clipHash"] == hash && s["available"] == true))
-    {
+    if !listed["sounds"].as_array().is_some_and(|sounds| {
+        sounds
+            .iter()
+            .any(|s| s["clipHash"] == hash && s["available"] == true)
+    }) {
         return Err(format!("A's library does not list its sound: {listed}"));
     }
     let owner = crate::orch::ledger::lock(&exec.ledger)
@@ -49,7 +55,10 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let (space_x, voice_x) = super::soundboard::voice_space(exec, &a, &[&b]).await?;
     join_both(exec, [a_dev, b_dev], &space_x, &voice_x).await?;
     play_until_linked(exec, a_dev, &play).await?;
-    within(exec, b_dev, FETCH_WITHIN, |c| c["droppedMissing"].as_u64() >= Some(1)).await?;
+    within(exec, b_dev, FETCH_WITHIN, |c| {
+        c["droppedMissing"].as_u64() >= Some(1)
+    })
+    .await?;
     let x_missing = counters(exec, b_dev).await?;
     let heard = heard_after_fetch(exec, a_dev, b_dev, &play).await?;
     let x_heard = counters(exec, b_dev).await?;
@@ -75,7 +84,13 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         v["call"]["callId"] == id && v["call"]["phase"] == "ringing"
     })
     .await?;
-    call(exec, b_dev, "call_accept", json!({"callId":id,"video":false})).await?;
+    call(
+        exec,
+        b_dev,
+        "call_accept",
+        json!({"callId":id,"video":false}),
+    )
+    .await?;
     for device in [a_dev, b_dev] {
         poll(exec, device, "call_state", json!({}), |v| {
             v["call"]["callId"] == id && v["call"]["phase"] == "in_call"
@@ -90,9 +105,20 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     Ok(())
 }
 
-async fn join_both(exec: &Exec, devices: [&str; 2], space: &str, voice: &str) -> Result<(), String> {
+async fn join_both(
+    exec: &Exec,
+    devices: [&str; 2],
+    space: &str,
+    voice: &str,
+) -> Result<(), String> {
     for device in devices {
-        call(exec, device, "voice_join", json!({"spaceId":space,"channelId":voice})).await?;
+        call(
+            exec,
+            device,
+            "voice_join",
+            json!({"spaceId":space,"channelId":voice}),
+        )
+        .await?;
     }
     poll(
         exec,
@@ -120,18 +146,29 @@ async fn leave_both(exec: &Exec, devices: [&str; 2]) -> Result<(), String> {
 
 /// A plays again until B, whose device fetched the clip meanwhile, hears one; answers how
 /// many plays that took.
-async fn heard_after_fetch(exec: &Exec, a_dev: &str, b_dev: &str, play: &Value) -> Result<u64, String> {
+async fn heard_after_fetch(
+    exec: &Exec,
+    a_dev: &str,
+    b_dev: &str,
+    play: &Value,
+) -> Result<u64, String> {
     let deadline = tokio::time::Instant::now() + FETCH_WITHIN;
     let mut plays = 0;
     loop {
         tokio::time::sleep(REFILL).await;
         call(exec, a_dev, "soundboard_play_any", play.clone()).await?;
         plays += 1;
-        if within(exec, b_dev, HEAR_WITHIN, |c| c["heard"].as_u64() >= Some(1)).await.is_ok() {
+        if within(exec, b_dev, HEAR_WITHIN, |c| c["heard"].as_u64() >= Some(1))
+            .await
+            .is_ok()
+        {
             return Ok(plays);
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(format!("B never heard the personal sound: {}", counters(exec, b_dev).await?));
+            return Err(format!(
+                "B never heard the personal sound: {}",
+                counters(exec, b_dev).await?
+            ));
         }
     }
 }

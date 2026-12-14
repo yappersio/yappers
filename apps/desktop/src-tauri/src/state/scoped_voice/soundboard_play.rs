@@ -23,12 +23,12 @@ use hub_core::soundboard::{SoundPackRef, SoundRef};
 use serde::Serialize;
 use tokio::sync::broadcast::{self, error::RecvError};
 
+use super::super::personal_sounds::parse_clip_hash;
 use super::super::scoped_space_sounds::decode_space_sound_source;
 use super::super::scoped_spaces::{
     ScopedErrorKind, map_scoped_room_error, parse_scoped_operation_id, parse_scoped_room_id,
     scoped_invalid_input, sound_clip_error_kind,
 };
-use super::super::personal_sounds::parse_clip_hash;
 use super::super::{DesktopState, DesktopStateError, encode_id, parse_account_id};
 use super::DesktopVoice;
 use super::soundboard::SoundRefDto;
@@ -103,7 +103,10 @@ fn played_event(played: SoundboardPlayed) -> Option<SoundboardPlayedEvent> {
             },
             Some(PersonalPlayedDto {
                 name: personal.name.as_str().to_owned(),
-                emoji: personal.emoji.as_ref().map(|emoji| emoji.as_str().to_owned()),
+                emoji: personal
+                    .emoji
+                    .as_ref()
+                    .map(|emoji| emoji.as_str().to_owned()),
                 duration_ms: personal.clip.duration_ms,
             }),
         ),
