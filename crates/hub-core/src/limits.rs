@@ -632,6 +632,26 @@ pub const SOUND_CLIP_MAX_MS: u16 = 8_000;
 ///
 /// bound: object -- the size of one item; nothing accumulates.
 pub const SOUND_CLIP_MAX_BYTES: u32 = 262_144;
+/// "My sounds": the most sounds one person's library holds. A library is one account
+/// record, so this is what keeps it inside [`ACCOUNT_OPERATION_BODY_BYTES`].
+///
+/// bound: live -- a live set; removing a sound frees its place.
+pub const PERSONAL_SOUND_LIBRARY_MAX: usize = 128;
+/// Exact maximum canonical `personal-sound-library-v1` body: V1 byte + the list's two-byte
+/// length + each sound (clip reference, bounded name, optional emoji, ten-byte time) + the
+/// extension region.
+pub const PERSONAL_SOUND_LIBRARY_BODY_BYTES: usize = 1
+    + 2
+    + PERSONAL_SOUND_LIBRARY_MAX
+        * (ROOM_SOUND_CLIP_REF_BYTES
+            + (2 + ROOM_SOUND_NAME_BYTES)
+            + (1 + 1 + ROOM_SOUND_EMOJI_BYTES)
+            + 10)
+    + SMALL_EXTENSION_BYTES;
+const _: () = assert!(
+    PERSONAL_SOUND_LIBRARY_BODY_BYTES <= ACCOUNT_OPERATION_BODY_BYTES,
+    "a full personal sound library must fit one account operation"
+);
 /// Largest source file the upload path reads before decoding.
 ///
 /// bound: object -- the size of one item; nothing accumulates.
@@ -1844,8 +1864,10 @@ pub const VOICE_LINK_PROOF_BYTES: usize = 1 + VOICE_LINK_PROOF_UNSIGNED_BYTES + 
 /// digest = 33, plus the 1,024-byte frame extension region.
 pub const VOICE_LINK_READY_BYTES: usize = 1 + 32 + crate::limits::FRAME_EXTENSION_BYTES;
 /// Soundboard: the extension region cap of a `SoundboardPlay`. Even fields
-/// only in this round, so an older reader keeps them.
-pub const SOUNDBOARD_PLAY_EXTENSION_BYTES: usize = 128;
+/// only, so an older reader keeps them. Field 2, a personal sound's reference
+/// (clip reference, bounded name and emoji: at most 190 bytes with its entry
+/// header), fits with room for later fields.
+pub const SOUNDBOARD_PLAY_EXTENSION_BYTES: usize = 256;
 /// Exact maximum canonical `SoundboardPlayUnsigned` core: V1 byte + the scope
 /// (code byte, a Space's 32-byte room and 32-byte channel, a direct call's
 /// 16-byte session) + 32-byte sender account and device + five-byte device
@@ -1867,7 +1889,7 @@ pub const SOUNDBOARD_PLAY_UNSIGNED_BYTES: usize = 1
     + (3 + 3 + 32)
     + SOUNDBOARD_PLAY_EXTENSION_BYTES;
 /// Exact maximum canonical `SoundboardPlay`: V1 byte + its unsigned body +
-/// 64-byte device signature = 453.
+/// 64-byte device signature = 581.
 pub const SOUNDBOARD_PLAY_BYTES: usize = 1 + SOUNDBOARD_PLAY_UNSIGNED_BYTES + 64;
 /// Exact maximum canonical `VoiceLinkFrame`: V1 byte + tag byte + the largest
 /// kind's body, a stream control carrying a maximal stream info = 1,085. A

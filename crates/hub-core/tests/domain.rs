@@ -73,6 +73,8 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
         (AccountOperationKind::SIBLING_WAKE_STATE, 19),
         (AccountOperationKind::SIBLING_WAKE_READS, 20),
         (AccountOperationKind::RING_HOLDS, 21),
+        (AccountOperationKind::READ_RECEIPTS, 22),
+        (AccountOperationKind::PERSONAL_SOUNDS, 23),
     ];
     for (kind, code) in operation_codes {
         assert_eq!(kind.code(), code);

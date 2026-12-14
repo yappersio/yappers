@@ -233,6 +233,9 @@ impl StickerPackItemKind {
     pub const MANIFEST: Self = Self(1);
     /// A sticker's canonical WebP, by its sticker id.
     pub const STICKER: Self = Self(2);
+    /// A personal sound's Ogg Opus clip ("My sounds"), by its BLAKE3 hash: served only by a
+    /// device whose account's library holds it.
+    pub const PERSONAL_SOUND: Self = Self(3);
 }
 
 /// The largest item a holder serves: a manifest or a sticker.
@@ -283,7 +286,10 @@ impl CanonicalBody for StickerPackRequest {
         Some(&self.ext)
     }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        if self.kind != StickerPackItemKind::MANIFEST && self.kind != StickerPackItemKind::STICKER {
+        if self.kind != StickerPackItemKind::MANIFEST
+            && self.kind != StickerPackItemKind::STICKER
+            && self.kind != StickerPackItemKind::PERSONAL_SOUND
+        {
             return Err(CanonicalShapeError::unknown(self.kind.0));
         }
         if self.hash == [0; 32] {

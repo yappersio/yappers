@@ -8,6 +8,12 @@
 //! signed under [`crate::domains::SignatureDomain::SoundboardPlay`]; shape and
 //! bounds only, a receiver checks the signature, standing, freshness, replay
 //! and pack membership.
+//!
+//! A personal sound ("My sounds", [`crate::personal_sounds`]) names the
+//! personal pack (code 3) and carries its reference in the play's extension
+//! region, field 2 ([`SoundboardPlayExt::personal`]): the clip by content, its
+//! name and emoji. It belongs to the signed sender and may play in any scope.
+//! A build that does not know code 3 decodes the play and ignores it.
 
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
@@ -17,7 +23,8 @@ use serde::{
 use std::fmt;
 
 use crate::{
-    codec::{CanonicalShapeError, OpaqueExtensions},
+    codec::{CanonicalShapeError, extensions},
+    personal_sounds::PersonalSoundPlayRef,
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     limits::{
         SOUNDBOARD_PLAY_BYTES, SOUNDBOARD_PLAY_EXTENSION_BYTES, SOUNDBOARD_PLAY_UNSIGNED_BYTES,
@@ -207,6 +214,12 @@ impl SoundPackRef {
         room_id: RoomId::from_bytes([0; 32]),
     };
 
+    /// The sender's own library ("My sounds"); the sound rides the play's extension region.
+    pub const PERSONAL: Self = Self {
+        code: 3,
+        room_id: RoomId::from_bytes([0; 32]),
+    };
+
     #[must_use]
     pub const fn space(room_id: RoomId) -> Self {
         Self { code: 2, room_id }
@@ -219,7 +232,12 @@ impl SoundPackRef {
 
     #[must_use]
     pub const fn is_known(self) -> bool {
-        self.code == 1 || self.code == 2
+        self.code == 1 || self.code == 2 || self.code == 3
+    }
+
+    #[must_use]
+    pub const fn is_personal(self) -> bool {
+        self.code == 3
     }
 
     #[must_use]
@@ -233,9 +251,9 @@ impl SoundPackRef {
 
     fn validate_shape(self) -> Result<(), SoundboardShapeError> {
         match (self.code, self.room_id.as_bytes()) {
-            (1, room) if room == &[0; 32] => Ok(()),
+            (1 | 3, room) if room == &[0; 32] => Ok(()),
             (2, room) if room != &[0; 32] => Ok(()),
-            (1, _) | (2, _) => Err(SoundboardShapeError::InvalidPack),
+            (1..=3, _) => Err(SoundboardShapeError::InvalidPack),
             _ => Ok(()),
         }
     }
@@ -307,6 +325,17 @@ impl SoundRef {
         }
     }
 
+    /// A sound of the sender's own library: the reference itself carries nothing, the play's
+    /// extension region names the sound ([`SoundboardPlayExt::personal`]).
+    #[must_use]
+    pub const fn personal() -> Self {
+        Self {
+            code: 3,
+            default_id: 0,
+            space_id: RoomOperationId::from_bytes([0; 32]),
+        }
+    }
+
     #[must_use]
     pub const fn code(self) -> u16 {
         self.code
@@ -314,7 +343,7 @@ impl SoundRef {
 
     #[must_use]
     pub const fn is_known(self) -> bool {
-        self.code == 1 || self.code == 2
+        self.code == 1 || self.code == 2 || self.code == 3
     }
 
     #[must_use]
@@ -339,7 +368,8 @@ impl SoundRef {
         match (self.code, self.default_id, self.space_id.as_bytes()) {
             (1, id, space) if id != 0 && space == &[0; 32] => Ok(()),
             (2, 0, sound_id) if sound_id != &[0; 32] => Ok(()),
-            (1, _, _) | (2, _, _) => Err(SoundboardShapeError::InvalidSound),
+            (3, 0, space) if space == &[0; 32] => Ok(()),
+            (1..=3, _, _) => Err(SoundboardShapeError::InvalidSound),
             _ => Ok(()),
         }
     }
@@ -389,6 +419,16 @@ impl<'de> Deserialize<'de> for SoundRef {
     }
 }
 
+extensions! {
+    /// P-FORWARD-COMPAT: what a play gained after its core. Even fields only, so an older
+    /// reader keeps the play (and ignores a personal pack it does not know).
+    pub struct SoundboardPlayExt {
+        /// A personal sound's reference: present exactly when the play names the personal
+        /// pack.
+        2 => personal: PersonalSoundPlayRef,
+    }
+}
+
 /// What one device signs when its person presses a sound tile.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SoundboardPlayUnsigned {
@@ -404,7 +444,7 @@ pub struct SoundboardPlayUnsigned {
     pub created_at_ms: u64,
     pub pack: SoundPackRef,
     pub sound: SoundRef,
-    pub ext: OpaqueExtensions,
+    pub ext: SoundboardPlayExt,
 }
 
 impl SoundboardPlayUnsigned {
@@ -432,7 +472,18 @@ impl SoundboardPlayUnsigned {
         if self.pack.is_known() && self.sound.is_known() && self.pack.code != self.sound.code {
             return Err(SoundboardShapeError::PackSoundMismatch);
         }
-        if self.pack.is_known() && self.pack != SoundPackRef::DEFAULT {
+        // A personal sound carries its reference, and only a personal sound does.
+        match (&self.ext.personal, self.pack.is_personal()) {
+            (Some(personal), true) => personal
+                .validate_shape()
+                .map_err(|_| SoundboardShapeError::InvalidPersonalSound)?,
+            (None, true) | (Some(_), false) => {
+                return Err(SoundboardShapeError::InvalidPersonalSound);
+            }
+            (None, false) => {}
+        }
+        // The default pack and the sender's own library play in any scope.
+        if self.pack.is_known() && self.pack != SoundPackRef::DEFAULT && !self.pack.is_personal() {
             match self.scope {
                 SoundboardScope::Space { room_id, .. } if self.pack.room_id() == Some(room_id) => {}
                 SoundboardScope::Space { .. } | SoundboardScope::Direct { .. } => {
@@ -482,6 +533,8 @@ pub enum SoundboardShapeError {
     PackSoundMismatch,
     #[error("soundboard play pack belongs to another scope")]
     PackScopeMismatch,
+    #[error("soundboard play personal sound reference is missing or malformed")]
+    InvalidPersonalSound,
     #[error("soundboard play scope kind {0} is unknown to this build")]
     UnknownScope(u16),
     #[error("soundboard play signature is zero")]
@@ -534,8 +587,131 @@ mod tests {
             created_at_ms: 1_790_000_000_000,
             pack: SoundPackRef::space(RoomId::from_bytes([1; 32])),
             sound: SoundRef::space(RoomOperationId::from_bytes([6; 32])),
-            ext: OpaqueExtensions::default(),
+            ext: SoundboardPlayExt::default(),
         }
+    }
+
+    fn personal_ref() -> PersonalSoundPlayRef {
+        PersonalSoundPlayRef {
+            clip: crate::room_scoped_control::RoomSoundClipRef {
+                version: WireVersion::new(),
+                format: crate::room_scoped_control::RoomSoundFormat::OGG_OPUS,
+                blob_hash: [11; 32],
+                bytes: 1_000,
+                duration_ms: 1_500,
+            },
+            name: crate::room_scoped_control::RoomSoundName::new("Gong".to_owned()).unwrap(),
+            emoji: None,
+        }
+    }
+
+    fn personal(scope: SoundboardScope) -> SoundboardPlayUnsigned {
+        let mut play = unsigned();
+        play.scope = scope;
+        play.pack = SoundPackRef::PERSONAL;
+        play.sound = SoundRef::personal();
+        play.ext.personal = Some(personal_ref());
+        play
+    }
+
+    /// Golden vector: a personal play in a direct call. Its core as before with the personal
+    /// pack (3, zero room) and sound (3, 0, zero id), then the extension region: one entry,
+    /// field 2, holding the clip reference, the name and no emoji.
+    #[test]
+    fn a_personal_play_golden_vector_is_pinned() {
+        let mut play = personal(SoundboardScope::direct(AudioSessionId::from_bytes([8; 16])));
+        play.created_at_ms = 1;
+        let bytes = encode_canonical_body(&play).unwrap();
+        let mut entry = vec![1, 1];
+        entry.extend([11; 32]);
+        entry.extend([0xe8, 0x07, 0xdc, 0x0b]);
+        entry.extend([4, b'G', b'o', b'n', b'g', 0]);
+        let mut region = vec![2, entry.len() as u8];
+        region.extend(&entry);
+        let mut tail = vec![3];
+        tail.extend([0; 32]);
+        tail.extend([3, 0]);
+        tail.extend([0; 32]);
+        tail.push(region.len() as u8);
+        tail.extend(&region);
+        assert!(bytes.ends_with(&tail), "{bytes:02x?}");
+        let mut golden = vec![1, 2];
+        golden.extend([0; 32]);
+        golden.extend([0; 32]);
+        golden.extend([8; 16]);
+        golden.extend([3; 32]);
+        golden.extend([4; 32]);
+        golden.push(1);
+        golden.extend([5; 16]);
+        golden.extend([1, 1]);
+        golden.extend(&tail);
+        assert_eq!(bytes, golden);
+        assert_eq!(decode_canonical_body::<SoundboardPlayUnsigned>(&golden).unwrap(), play);
+    }
+
+    #[test]
+    fn a_personal_sound_plays_in_any_scope_and_only_with_its_reference() {
+        let space = SoundboardScope::space(
+            RoomId::from_bytes([1; 32]),
+            RoomChannelId::from_bytes([2; 32]),
+        );
+        let direct = SoundboardScope::direct(AudioSessionId::from_bytes([8; 16]));
+        assert!(personal(space).validate_shape().is_ok());
+        assert!(personal(direct).validate_shape().is_ok());
+
+        let mut missing = personal(space);
+        missing.ext.personal = None;
+        assert_eq!(missing.validate_shape(), Err(SoundboardShapeError::InvalidPersonalSound));
+
+        let mut stray = unsigned();
+        stray.ext.personal = Some(personal_ref());
+        assert_eq!(stray.validate_shape(), Err(SoundboardShapeError::InvalidPersonalSound));
+
+        let mut wrong_sound = personal(space);
+        wrong_sound.sound = SoundRef::default_pack(1);
+        assert!(wrong_sound.validate_shape().is_err());
+
+        let mut roomed = personal(space);
+        roomed.pack = SoundPackRef {
+            code: 3,
+            room_id: RoomId::from_bytes([1; 32]),
+        };
+        assert_eq!(roomed.validate_shape(), Err(SoundboardShapeError::InvalidPack));
+    }
+
+    /// A personal play with the longest name and emoji fits the play's bound and the voice
+    /// link frame.
+    #[test]
+    fn a_maximal_personal_play_fits_its_bound() {
+        let mut play = personal(SoundboardScope::space(
+            RoomId::from_bytes([1; 32]),
+            RoomChannelId::from_bytes([2; 32]),
+        ));
+        play.sender_device_generation = u32::MAX;
+        play.sequence = u64::MAX;
+        play.created_at_ms = u64::MAX;
+        let mut reference = personal_ref();
+        reference.clip.bytes = crate::limits::SOUND_CLIP_MAX_BYTES;
+        reference.clip.duration_ms = crate::limits::SOUND_CLIP_MAX_MS;
+        reference.name = crate::room_scoped_control::RoomSoundName::new(
+            "n".repeat(crate::limits::ROOM_SOUND_NAME_BYTES),
+        )
+        .unwrap();
+        reference.emoji = Some(
+            crate::room_scoped_control::RoomSoundEmoji::new(
+                "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}".to_owned(),
+            )
+            .unwrap(),
+        );
+        play.ext.personal = Some(reference);
+        let bytes = encode_canonical_body(&play).unwrap();
+        assert!(bytes.len() <= SOUNDBOARD_PLAY_UNSIGNED_BYTES);
+        let signed = SoundboardPlay {
+            version: WireVersion::new(),
+            unsigned: play,
+            device_signature: Ed25519Signature::from_bytes([7; 64]),
+        };
+        assert!(encode_canonical_body(&signed).unwrap().len() <= SOUNDBOARD_PLAY_BYTES);
     }
 
     fn play() -> SoundboardPlay {
@@ -604,7 +780,8 @@ mod tests {
             default_id: u16::MAX,
             space_id: RoomOperationId::from_bytes([10; 32]),
         };
-        play.ext.unknown.push(2, vec![0xaa; 125]);
+        // Field 4 is not known yet: a full region of it (tag, two-byte length, value).
+        play.ext.unknown.push(4, vec![0xaa; SOUNDBOARD_PLAY_EXTENSION_BYTES - 3]);
         let bytes = encode_canonical_body(&play).expect("a maximal play fits its bound");
         assert!(bytes.len() <= SOUNDBOARD_PLAY_UNSIGNED_BYTES);
         assert!(decode_canonical_body::<SoundboardPlayUnsigned>(&bytes).is_ok());
@@ -615,7 +792,7 @@ mod tests {
         let mut default_pack = unsigned();
         default_pack.pack = SoundPackRef::DEFAULT;
         default_pack.sound = SoundRef {
-            code: 3,
+            code: 4,
             default_id: 0,
             space_id: RoomOperationId::from_bytes([8; 32]),
         };
@@ -623,7 +800,7 @@ mod tests {
 
         let mut space_pack = unsigned();
         space_pack.sound = SoundRef {
-            code: 3,
+            code: 4,
             default_id: 0,
             space_id: RoomOperationId::from_bytes([8; 32]),
         };

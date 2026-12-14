@@ -440,6 +440,9 @@ impl AccountOperationPayload {
             decode_canonical_body::<crate::ring_holds::RingHolds>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::READ_RECEIPTS {
             decode_canonical_body::<crate::read_receipts::ReadReceipts>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::PERSONAL_SOUNDS {
+            decode_canonical_body::<crate::personal_sounds::PersonalSoundLibrary>(bytes)
+                .map(|_| ())
         } else {
             return Err(CanonicalShapeError::unknown(self.operation_kind.code()));
         };
