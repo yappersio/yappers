@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import type { WebxdcCatalog, WebxdcCatalogApp } from "../../bridge/webxdcBridge";
@@ -8,7 +9,13 @@ import { formatBytes } from "../../i18n/format";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole } from "../../test/markup";
 
-import { YappPicker, YappPickerView, type YappPickerModel, type YappPickerTab } from "./YappPicker";
+import {
+  YappPicker,
+  YappPickerView,
+  type YappPickerModel,
+  type YappPickerRecent,
+  type YappPickerTab,
+} from "./YappPicker";
 
 const OFFICIAL = { id: "e".repeat(64), name: "Checklist", description: "A shared list", fileName: "checklist.xdc", size: 62_743 };
 const MINE = {
@@ -63,18 +70,24 @@ function render(input: YappPickerModel, {
   tab = "official",
   addLabel,
   locale = "en",
+  recent = null,
 }: {
   selected?: Parameters<typeof YappPickerView>[0]["selected"];
   tab?: YappPickerTab;
   addLabel?: string;
   locale?: "en" | "tr";
+  recent?: YappPickerRecent | null;
 } = {}) {
   return renderToStaticMarkup(
-    <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
-      <YappPickerView model={input} selected={selected} initialTab={tab} addLabel={addLabel} />
-    </I18nProvider>,
+    <MemoryRouter>
+      <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+        <YappPickerView model={input} selected={selected} initialTab={tab} addLabel={addLabel} recent={recent} />
+      </I18nProvider>
+    </MemoryRouter>,
   );
 }
+
+const RECENT: YappPickerRecent = { accountId: "a".repeat(64), close: () => {} };
 
 describe("composer Yapp shortcuts", () => {
   it.each([["official", "Official"], ["mine", "My Yapps"], ["catalog", "Add"]] as const)(
@@ -192,5 +205,33 @@ describe("YappPickerView", () => {
     expect(html).toContain("Ekle");
     expect(html).toContain("Kataloğa göz at");
     expect(html).not.toContain("Browse the catalog");
+  });
+});
+
+describe("YappPickerView Recent tab", () => {
+  it("is not offered without an owner that offers it (Create channel, an app room)", () => {
+    const html = render(model());
+    expect(byRole(html, "tab", "Recent")).toBeNull();
+    expect(html).not.toContain("webxdc-sessions");
+  });
+
+  it("sits between Official and My Yapps and reads nothing until it is shown", () => {
+    const html = render(model(), { recent: RECENT });
+    expect(byRole(html, "tab", "Recent")?.attrs["aria-selected"]).toBe("false");
+    expect(html.indexOf(">Official<")).toBeLessThan(html.indexOf(">Recent<"));
+    expect(html.indexOf(">Recent<")).toBeLessThan(html.indexOf(">My Yapps<"));
+    expect(html).not.toContain("webxdc-sessions");
+  });
+
+  it("shows the composer history's own session list when chosen", () => {
+    const html = render(model(), { recent: RECENT, tab: "recent" });
+    expect(byRole(html, "tab", "Recent")?.attrs["aria-selected"]).toBe("true");
+    expect(html).toContain('data-scope="webxdc-sessions"');
+    expect(html).toContain("Loading your Yapps");
+    expect(html).toContain('data-tab="recent"');
+  });
+
+  it("names the tab in every locale", () => {
+    expect(render(model({ text: trCatalog.webxdc }), { recent: RECENT, locale: "tr" })).toContain("Son kullanılanlar");
   });
 });

@@ -1,7 +1,9 @@
-// The Yapp picker shared by Add app and Create channel (2026-11-29): three tabs, Official (the
-// Yapps shipped inside the app), Mine (My Yapps) and Add (the signed catalog and a `.xdc` file from
-// this device, by button or drop). Only the list area scrolls. It picks a bundle only; the dialog
-// that owns it sends or pins the choice.
+// The Yapp picker shared by Add app and Create channel (2026-11-29): Official (the Yapps shipped
+// inside the app), Mine (My Yapps) and Add (the signed catalog and a `.xdc` file from this device,
+// by button or drop). Only the list area scrolls. It picks a bundle only; the dialog that owns it
+// sends or pins the choice. Where the owner offers it, a Recent tab (2026-12-14) shows the
+// composer history's own session list (`MyYappsList`); a row there opens that session where it
+// lives and closes the picker.
 
 import { ChevronRight, FileUp, LayoutGrid, RefreshCw, Trash2 } from "lucide-react";
 import { useRef, useState, type ChangeEvent, type DragEvent } from "react";
@@ -13,6 +15,7 @@ import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { WebxdcAppIcon } from "./WebxdcCard";
+import { MyYappsList } from "./MyYappsMenu";
 import { useYappPicker, type YappPick, type YappPickerSource } from "./useYappPicker";
 
 function scope(part: string) {
@@ -23,7 +26,14 @@ function scope(part: string) {
   } as const;
 }
 
-export type YappPickerTab = "official" | "mine" | "add";
+export type YappPickerTab = "official" | "recent" | "mine" | "add";
+
+/** The Recent tab, where the picker's owner offers it (a chat's Add app, not Create channel). */
+export interface YappPickerRecent {
+  accountId: string;
+  /** Closes the picker: a Recent row opens its session where it lives. */
+  close(): void;
+}
 
 export type YappPickerModel = ReturnType<typeof useYappPicker>;
 
@@ -36,11 +46,12 @@ export interface YappPickerProps {
   busy?: boolean;
   /** The catalog details' primary action; defaults to Add to this chat. */
   addLabel?: string;
+  recent?: YappPickerRecent | null;
 }
 
-export function YappPicker({ source = "official", selected, onPick, busy = false, addLabel }: YappPickerProps) {
+export function YappPicker({ source = "official", selected, onPick, busy = false, addLabel, recent = null }: YappPickerProps) {
   const model = useYappPicker({ onPick, source });
-  return <YappPickerView model={model} selected={selected} busy={busy} addLabel={addLabel}
+  return <YappPickerView model={model} selected={selected} busy={busy} addLabel={addLabel} recent={recent}
     initialTab={source === "catalog" ? "add" : source} />;
 }
 
@@ -51,12 +62,14 @@ export function YappPickerView({
   busy = false,
   addLabel,
   initialTab = "official",
+  recent = null,
 }: {
   model: YappPickerModel;
   selected: YappPick | null;
   busy?: boolean;
   addLabel?: string;
   initialTab?: YappPickerTab;
+  recent?: YappPickerRecent | null;
 }) {
   const { messages } = useI18n();
   const text = model.text;
@@ -361,6 +374,14 @@ export function YappPickerView({
         onValueChange={(next) => setTab(next as YappPickerTab)}
         items={[
           { id: "official", label: text.pickerOfficial, content: <div {...scope("pane")}>{official()}</div> },
+          ...(recent === null ? [] : [{
+            id: "recent",
+            label: text.pickerRecent,
+            // Mounted only while shown: the list reads its pages and listens for updates while open.
+            content: <div {...scope("pane")} data-tab="recent">
+              {tab === "recent" && <MyYappsList accountId={recent.accountId} close={() => recent.close()} />}
+            </div>,
+          }]),
           { id: "mine", label: text.pickerMine, content: <div {...scope("pane")}>{mine()}</div> },
           { id: "add", label: text.pickerAdd, content: <div {...scope("pane")}>{catalog()}</div> },
         ]}

@@ -72,6 +72,7 @@ export const webxdcMessages = {
   pickerUse: "Usar este Yapp",
   pickerOfficial: "Oficiais",
   pickerMine: "Meus Yapps",
+  pickerRecent: "Recentes",
   pickerMineEmpty: "Os Yapps que você adicionar pelo catálogo, por um link ou de um arquivo aparecem aqui.",
   pickerUpdate: "Procurar atualização",
   pickerRemove: "Remover de Meus Yapps",

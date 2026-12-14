@@ -78,6 +78,7 @@ export function WebxdcAddDialog() {
   const chat = useWebxdcStore((state) => state.addTo);
   const source = useWebxdcStore((state) => state.addSource);
   const pin = useWebxdcStore((state) => state.addPin);
+  const accountId = useWebxdcStore((state) => state.accountId);
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<YappPick | null>(null);
   const [setup, setSetup] = useState<PendingSetup | null>(null);
@@ -154,7 +155,8 @@ export function WebxdcAddDialog() {
     <HubDialog open onClose={close} size="sm" title={title} titleWrap closeLabel={messages.common.close}
       dismissLocked={busy} busy={busy} feedback={null}
     >
-      <YappPicker source={source} selected={selected} busy={busy} onPick={pick} addLabel={text.catalogAdd} />
+      <YappPicker source={source} selected={selected} busy={busy} onPick={pick} addLabel={text.catalogAdd}
+        recent={target.kind === "room" || accountId === null ? null : { accountId, close }} />
     </HubDialog>
   );
 }

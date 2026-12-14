@@ -636,6 +636,12 @@
   overscroll-behavior: contain;
 }
 
+/* Recent holds the composer history's list, which scrolls itself (virtualized): the pane does not. */
+.hub-scope-webxdc-add.hub-part-pane[data-tab="recent"] {
+  max-block-size: none;
+  overflow: visible;
+}
+
 .hub-scope-webxdc-add.hub-part-sources {
   display: grid;
   align-content: start;

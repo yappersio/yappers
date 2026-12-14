@@ -71,6 +71,7 @@ export const webxdcMessages = {
   pickerUse: "Bu Yapp'i kullan",
   pickerOfficial: "Resmi",
   pickerMine: "Yapp'lerim",
+  pickerRecent: "Son kullanılanlar",
   pickerMineEmpty: "Katalogdan, bir bağlantıdan ya da dosyadan eklediğin Yapp'ler burada görünür.",
   pickerUpdate: "Güncelleme var mı bak",
   pickerRemove: "Yapp'lerimden kaldır",
