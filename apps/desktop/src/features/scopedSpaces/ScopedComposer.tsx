@@ -32,7 +32,7 @@ import type { ComposerContext, ComposerFeedback, ComposerSendState } from "../..
 import { insertDroppedText } from "../../shared/ui/composite/composerDropModel";
 import type { ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { holdsSentDraft } from "../composer/sentDraft";
+import { sentDrafts } from "../composer/textSend";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
 import { PollCreateDialog, type NewPoll } from "../messageBody/PollCreateDialog";
 import { isPerfDiagnostics, startPerfDiagnostics, usePerfReportDelivery } from "../composer/perfDiagnostics";
@@ -158,6 +158,11 @@ function draftKey(spaceId: string, channelId: string): string {
 /** The draft of a channel's composer this session, if any. */
 export function scopedDraft(spaceId: string, channelId: string): string {
   return drafts.get(draftKey(spaceId, channelId)) ?? "";
+}
+
+/** The conversation key the sent-text guard (`composer/textSend.ts`) knows a channel's composer by. */
+function sentKey(spaceId: string, channelId: string): string {
+  return `space:${draftKey(spaceId, channelId)}`;
 }
 
 function keepDraft(spaceId: string, channelId: string, value: string): void {
@@ -297,7 +302,8 @@ export function ScopedComposer({
   const openingAppDraft = peekWebxdcDraft(appDraftTarget);
   const openingAppDraftApplied = useRef(openingAppDraft);
   const [value, setValue] = useState(() =>
-    mergeWebxdcDraftText(scopedDraft(spaceId, scopeId), openingAppDraft?.text ?? ""),
+    // A kept draft that is a text still being sent (or just sent) does not come back (#63).
+    mergeWebxdcDraftText(sentDrafts.restore(sentKey(spaceId, scopeId), scopedDraft(spaceId, scopeId)), openingAppDraft?.text ?? ""),
   );
   const [sendState, setSendState] = useState<ComposerSendState>("idle");
   const [feedback, setFeedback] = useState<ComposerFeedback | null>(null);
@@ -331,8 +337,6 @@ export function ScopedComposer({
   const busyRef = useRef(false);
   busyRef.current = busy;
   const working = useRef(false);
-  // FE-02: a text message is being kept on this device; another submit waits for it.
-  const keeping = useRef(false);
   const mounted = useRef(true);
   const lifetime = useRef(createScopedComposerLifetime()).current;
   const latest = useRef({ editing, onEditEnd });
@@ -820,40 +824,40 @@ export function ScopedComposer({
     // The people picked in the mention list and still named in the text, with or without files.
     const mentions = mention.picked(trimmed);
     if (selection === null) {
-      // FE-02: kept on this device first, then queued; the draft clears once the message is kept,
-      // so a quit or a crash never loses it. The next message can follow while this one sends.
-      if (keeping.current) return;
-      keeping.current = true;
+      // FE-02: kept on this device first, then queued. #63: the text leaves the field and the kept
+      // draft at once and comes back only if it could not be kept, so a quit or a crash still never
+      // loses it, a key typed during a slow keep never leaves the sent text behind, and Enter never
+      // sends it twice (`composer/textSend.ts`). The next message can follow while this one sends.
       const revision = lifetime.capture();
       try {
-        await scopedSendQueue.submit({
-          spaceId,
-          channelId,
-          ...(thread === undefined ? {} : { thread }),
-          ...(answered === null ? {} : { replyTo: answered }),
-          ...(mentions.length === 0 ? {} : { mentions }),
-          ...(references.length === 0 ? {} : { references }),
-        }, trimmed);
+        const outcome = await sentDrafts.send({
+          key: sentKey(spaceId, scopeId),
+          submitted,
+          field: { update: (change) => { if (lifetime.current(revision)) setValue(change); } },
+          kept: { update: (change) => keepDraft(spaceId, scopeId, change(scopedDraft(spaceId, scopeId))) },
+          isCurrent: () => lifetime.current(revision),
+          keep: () => scopedSendQueue.submit({
+            spaceId,
+            channelId,
+            ...(thread === undefined ? {} : { thread }),
+            ...(answered === null ? {} : { replyTo: answered }),
+            ...(mentions.length === 0 ? {} : { mentions }),
+            ...(references.length === 0 ? {} : { references }),
+          }, trimmed),
+          now: () => Date.now(),
+        });
+        if (outcome === "busy") return;
       } catch (error) {
         if (lifetime.current(revision)) {
           setFeedback({ tone: "danger", text: text.sendFailed(text.errorMessage(commandErrorCode(error))) });
         }
         return;
-      } finally {
-        keeping.current = false;
       }
       if (answered !== null && composerReplies.store.getState().replies[replyKey] === answered) {
         composerReplies.clear(replyKey);
       }
       pacing.noteSent();
-      if (!lifetime.current(revision)) {
-        // The composer moved on meanwhile: the kept draft goes, unless it changed since.
-        if (holdsSentDraft(submitted, scopedDraft(spaceId, scopeId))) keepDraft(spaceId, scopeId, "");
-        return;
-      }
-      // Only what was sent is cleared: text typed meanwhile stays (a keyboard's trailing line break
-      // after Enter is not typing).
-      setValue((current) => (holdsSentDraft(submitted, current) ? "" : current));
+      if (!lifetime.current(revision)) return;
       typing.stop();
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "queued" });
       return;
@@ -956,8 +960,10 @@ export function ScopedComposer({
       <ChatComposer
         yappChat={appsAllowed ? { kind: "channel", roomId: spaceId, channelId, name: channelName } : null}
         value={value}
-        onValueChange={(next) => {
+        onValueChange={(change) => {
           logoComposerInput();
+          // An IME or keyboard re-committing the text just sent is not the next message (#63).
+          const next = sentDrafts.input(sentKey(spaceId, scopeId), latestValue.current, change);
           setValue(next);
           typing.input(next);
           wordFilter.typed();

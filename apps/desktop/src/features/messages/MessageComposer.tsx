@@ -35,6 +35,7 @@ import { useFileDrop } from "../composer/useFileDrop";
 import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
 import { holdsSentDraft } from "../composer/sentDraft";
+import { sentDrafts } from "../composer/textSend";
 import { directSendKey, directSendQueue, sendDirectFiles } from "./directSendQueue";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
 import type { WebxdcDraftTarget } from "../../bridge/webxdcBridge";
@@ -133,14 +134,20 @@ export function MessageComposer({
       title: messages.scopedSpaces.pollCreateFailed,
       description: messages.scopedSpaces.errorMessage(code),
     });
+  // The sent-text guard's key (`composer/textSend.ts`, #63).
+  const sentKey = `dm:${key}`;
   const [draft, setDraftValue] = useState(() =>
-    mergeWebxdcDraftText(dmDrafts.get(key)?.value ?? "", openingAppDraft?.text ?? ""),
+    mergeWebxdcDraftText(sentDrafts.restore(sentKey, dmDrafts.get(key)?.value ?? ""), openingAppDraft?.text ?? ""),
   );
   const [draftKey, setDraftKey] = useState(key);
   // A note of this composer's own (the files the send would refuse), until the files change.
   const [notice, setNotice] = useState<string | null>(null);
-  // FE-02: a text message is being kept on this device; another submit waits for it.
-  const keeping = useRef(false);
+  // A send that settles after the composer went gives its text back to the kept draft, not the field.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   // The question about a file's metadata is open; another submit waits for it.
   const asking = useRef(false);
   const confirm = useConfirm();
@@ -166,7 +173,7 @@ export function MessageComposer({
     const pending = peekWebxdcDraft(appDraftTarget);
     openingAppDraftApplied.current = pending;
     setDraftKey(key);
-    setDraftValue(mergeWebxdcDraftText(dmDrafts.get(key)?.value ?? "", pending?.text ?? ""));
+    setDraftValue(mergeWebxdcDraftText(sentDrafts.restore(sentKey, dmDrafts.get(key)?.value ?? ""), pending?.text ?? ""));
     setNotice(null);
   }
   useEffect(() => setNotice(null), [tray.selection]);
@@ -394,31 +401,40 @@ export function MessageComposer({
       return;
     }
     if (encodeMessageDraft(draft).kind === "invalid") return;
-    // FE-02: kept on this device first, then queued; the draft clears once the message is kept, so a
-    // quit or a crash never loses it. The next message can follow while this one sends.
-    if (keeping.current) return;
-    keeping.current = true;
+    // FE-02: kept on this device first, then queued. #63: the text leaves the field and the kept
+    // draft at once and comes back only if it could not be kept, so a quit or a crash still never
+    // loses it, a key typed during a slow keep never leaves the sent text behind, and Enter never
+    // sends it twice (`composer/textSend.ts`). The next message can follow while this one sends.
     const submitted = draft;
     const answeredReply = reply;
-    void directSendQueue
-      .submit({ accountId, peerAccountId, ...answered }, submitted)
-      .then(
-        () => {
-          if (answeredReply !== null && composerReplies.store.getState().replies[key] === answeredReply) {
-            composerReplies.clear(key);
-          }
-          // Only what was sent is cleared: text typed meanwhile stays, and so does another draft.
-          clearSubmitted(generation, submitted);
-          typing.stop();
-          if (TRACE_LATENCY) traceLatency("composer.submit", { length: submitted.length, outcome: "queued", direct: true });
+    const here = () => mounted.current && currentKey.current === key;
+    void sentDrafts.send({
+      key: sentKey,
+      submitted,
+      field: { update: (change) => { if (here()) setDraftValue(change); } },
+      kept: {
+        update: (change) => {
+          const next = change(dmDrafts.get(key)?.value ?? "");
+          if (next === "") discardDmDraft(key);
+          else keepDmDraft(key, next);
         },
-        (error: unknown) => {
-          if (currentKey.current === key) setNotice(text.sendFailed(commandErrorCode(error)));
-        },
-      )
-      .finally(() => {
-        keeping.current = false;
-      });
+      },
+      isCurrent: here,
+      keep: () => directSendQueue.submit({ accountId, peerAccountId, ...answered }, submitted),
+      now: () => Date.now(),
+    }).then(
+      (outcome) => {
+        if (outcome === "busy") return;
+        if (answeredReply !== null && composerReplies.store.getState().replies[key] === answeredReply) {
+          composerReplies.clear(key);
+        }
+        if (here()) typing.stop();
+        if (TRACE_LATENCY) traceLatency("composer.submit", { length: submitted.length, outcome: "queued", direct: true });
+      },
+      (error: unknown) => {
+        if (here()) setNotice(text.sendFailed(commandErrorCode(error)));
+      },
+    );
   }
 
   const feedback: ComposerFeedback | null = tooLarge
@@ -444,8 +460,10 @@ export function MessageComposer({
       <ChatComposer
         yappChat={{ kind: "dm", peerAccountId, name: peerName }}
         value={draft}
-        onValueChange={(next) => {
+        onValueChange={(change) => {
           logoComposerInput();
+          // An IME or keyboard re-committing the text just sent is not the next message (#63).
+          const next = sentDrafts.input(sentKey, latestDraft.current, change);
           setDraft(next);
           typing.input(next);
           mention.follow(next);
