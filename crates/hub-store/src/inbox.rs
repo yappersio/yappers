@@ -3,7 +3,6 @@ mod audit;
 mod codec;
 pub(crate) mod compaction_index;
 pub(crate) mod content;
-mod live_mailbox;
 mod persistence;
 pub(crate) mod replay_order;
 pub(crate) mod replay_usage;

@@ -160,11 +160,6 @@ impl<K: Ord + Copy, S: Ord + Copy> VoiceMixer<K, S> {
             });
     }
 
-    /// Forgets one sender's sound volume, as it leaves the call.
-    pub fn forget_sound(&mut self, sender: S) {
-        self.sounds.remove(&sender);
-    }
-
     /// Plays every soundboard clip at `volume` from the next frame on, on top
     /// of each sender's own sound volume.
     pub fn set_sound_master_volume(&mut self, volume: PeerVolume) {

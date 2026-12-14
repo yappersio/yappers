@@ -254,7 +254,3 @@ fn opened_discovery(
     verified.work_bits = opened.friend_request_work_bits;
     Ok(verified)
 }
-/// Derives a registry record key from the lookup code.
-pub fn permanent_record_seed(code: &FriendCode, index: u8) -> zeroize::Zeroizing<[u8; 32]> {
-    lookup(code).record_seed(index)
-}

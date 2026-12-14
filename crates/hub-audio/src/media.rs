@@ -16,7 +16,6 @@ pub const FLAG_DISCONTINUOUS: u16 = 1 << 1;
 /// then this frame's ([`crate::red_payload`]). Bit 2 stays free: a large
 /// call's bundles use it for `VoiceFrameFlags::VOICED`.
 pub const FLAG_RED: u16 = 1 << 3;
-pub const KNOWN_MEDIA_FLAGS: u16 = FLAG_FEC | FLAG_DISCONTINUOUS | FLAG_RED;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MediaBinding {

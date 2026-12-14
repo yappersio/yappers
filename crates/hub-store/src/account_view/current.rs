@@ -65,10 +65,6 @@ impl CurrentAccountView {
         &self.header
     }
 
-    pub fn header_arc(&self) -> Arc<AccountViewHeader> {
-        Arc::clone(&self.header)
-    }
-
     /// The peer rows of the view.
     pub fn peers(&self) -> &BTreeMap<AccountId, Arc<AccountViewPeerRow>> {
         &self.peers

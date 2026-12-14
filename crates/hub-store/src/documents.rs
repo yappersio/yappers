@@ -740,27 +740,6 @@ impl<'store> DocumentRepository<'store> {
         Ok(committed)
     }
 
-    pub fn compare_and_replace_relationship_with_peer_state(
-        &self,
-        descriptor: &RelationshipDocumentDescriptor,
-        expected_revision: Option<u64>,
-        expected_authority: &PeerCommitAuthority,
-        heads: &[DocumentHead],
-        bytes: &[u8],
-        peer_update: &PeerSyncStateUpdate,
-    ) -> Result<RelationshipDocumentPeerCommit, DocumentStoreError> {
-        self.compare_and_replace_relationship_peer_states(
-            descriptor,
-            expected_revision,
-            heads,
-            bytes,
-            PeerStateWrite::MergeOne {
-                update: peer_update,
-                expected_authority,
-            },
-        )
-    }
-
     fn compare_and_replace_relationship_peer_states(
         &self,
         descriptor: &RelationshipDocumentDescriptor,

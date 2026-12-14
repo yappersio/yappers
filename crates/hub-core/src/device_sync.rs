@@ -36,8 +36,6 @@ extensions! {
 }
 
 pub type SyncHeads = BoundedVec<[u8; 32], DOCUMENT_SYNC_HEADS>;
-pub type DeviceSyncRecordPayload = BoundedBytes<DEVICE_SYNC_RECORD_PAYLOAD_BYTES>;
-pub type DeviceSyncPayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
 pub type AutomergeMessageBytes = BoundedBytes<AUTOMERGE_SYNC_MESSAGE_BYTES>;
 pub type SyncErrorDetail = BoundedString<ERROR_DETAIL_BYTES>;
 

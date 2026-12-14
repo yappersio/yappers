@@ -913,22 +913,6 @@ impl Bot {
         })
     }
 
-    /// The operator's approval of a pending pairing: makes it an owner. `not_found` when
-    /// `account` has no pairing waiting.
-    pub fn approve_owner(&self, account: &str, granted_at_ms: u64) -> Result<(), ControlError> {
-        if !lock(&self.settings)
-            .pending_owners
-            .iter()
-            .any(|p| p.account == account)
-        {
-            return Err(ControlError::new(
-                "not_found",
-                "no pairing from that account waits for approval",
-            ));
-        }
-        self.add_owner(Owner::new(account, granted_at_ms))
-    }
-
     /// Records friend requests accepted while a pairing code was open. At
     /// [`MAX_PAIRING_ACCEPTS`] the oldest accept that is no owner or pending owner is dropped
     /// and returned: the caller removes its friendship (SRV-13).

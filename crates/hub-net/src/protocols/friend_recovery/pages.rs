@@ -30,19 +30,6 @@ impl RecoveryReadPages {
         Self(Box::new(source))
     }
 
-    /// Pages built already.
-    pub fn from_pages(pages: Vec<RecoveryReadPage>) -> Result<Self, FriendRecoveryServiceError> {
-        let wire_bytes = pages.iter().try_fold(0_u64, |total, page| {
-            total
-                .checked_add(page_wire_bytes(page)?)
-                .ok_or(FriendRecoveryServiceError::InvalidResponse)
-        })?;
-        Ok(Self::lazy(BuiltRecoveryPages {
-            pages: pages.into(),
-            wire_bytes,
-        }))
-    }
-
     /// The framed bytes of every page together.
     #[must_use]
     pub fn wire_bytes(&self) -> u64 {

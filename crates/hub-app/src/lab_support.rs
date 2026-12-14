@@ -422,7 +422,7 @@ pub enum LabCounterEvent {
 /// unmeasured, and no run's memory grows with its events.
 const COUNTER_CAPACITY: usize = 65_536;
 
-/// Every counter record since the last [`drain_counters`], oldest first.
+/// Every counter record since the last [`drain_counters_for`] of its device, oldest first.
 static COUNTERS: Mutex<VecDeque<LabCounterEvent>> = Mutex::new(VecDeque::new());
 
 /// The round-2 deferral window: a room whose device admitted anything in the
@@ -442,14 +442,6 @@ pub fn record(event: LabCounterEvent) {
         counters.pop_front();
     }
     counters.push_back(event);
-}
-
-/// Every counter record since the last call, oldest first: the lab's
-/// batch-per-window drain. Calling it at all clears the store, so a call
-/// that keeps nothing (a window's baseline) is fine.
-pub fn drain_counters() -> Vec<LabCounterEvent> {
-    let mut counters = COUNTERS.lock().unwrap_or_else(PoisonError::into_inner);
-    counters.drain(..).collect()
 }
 
 /// Drains only one run's nodes; unrelated concurrent runs keep their records.

@@ -142,12 +142,6 @@ impl RoomScopedLastSeen {
         self.flags.contains(PresenceFlags::HIDDEN)
     }
 
-    /// Whether this row's state went offline.
-    #[must_use]
-    pub fn is_offline(&self) -> bool {
-        self.flags.contains(PresenceFlags::OFFLINE)
-    }
-
     /// Whether this row, an account's, yields to evidence of `incoming`, a
     /// state of the same account, seen at `last_seen_ms` (see the module
     /// doc). A tombstone yields to a state of the device that hid only when

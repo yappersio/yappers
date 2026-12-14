@@ -199,71 +199,12 @@ impl Fixture {
         }
     }
 
-    pub(super) fn sender_governance_after_current(&self) -> Vec<GovernanceEnvelope> {
-        let device = DeviceKeyBundle::generate(
-            1,
-            &mut ScriptEntropy {
-                values: [[72; 32], [73; 32], [74; 32]],
-                index: 0,
-            },
-        )
-        .unwrap();
-        let references = GovernanceRefs::new(
-            self.sender_manifest
-                .id_body
-                .governance_heads
-                .as_slice()
-                .to_vec(),
-        )
-        .unwrap();
-        let authorization = self
-            .root
-            .authorize_device(&device, IrohEndpointId::from_bytes([75; 32]), references, 2)
-            .unwrap();
-        let mut operations = self.sender_governance.as_slice().to_vec();
-        operations.push(authorization);
-        operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
-        operations
-    }
-
     pub(super) fn authority_guard(&self, store: &Store) -> hub_store::PeerGovernanceFrontierGuard {
         store
             .peer_governance()
             .snapshot_with_guard(self.peer, self.account())
             .unwrap()
             .1
-    }
-
-    pub(super) fn governance_after_peer_revoke(&self) -> Vec<GovernanceEnvelope> {
-        let replacement = DeviceKeyBundle::generate(
-            1,
-            &mut ScriptEntropy {
-                values: [[61; 32], [62; 32], [63; 32]],
-                index: 0,
-            },
-        )
-        .unwrap();
-        let authorization = self
-            .peer_root
-            .authorize_device(
-                &replacement,
-                IrohEndpointId::from_bytes([64; 32]),
-                refs([self.peer_authorize.unsigned.governance_op_id]),
-                1,
-            )
-            .unwrap();
-        let revoke = self
-            .peer_root
-            .revoke_device(
-                self.peer_device.device_id(),
-                self.peer_device.generation(),
-                0,
-                None,
-                refs([authorization.unsigned.governance_op_id]),
-                2,
-            )
-            .unwrap();
-        vec![self.peer_authorize.clone(), authorization, revoke]
     }
 
     pub(super) fn selector(&self) -> RelationshipLaneSelector {
@@ -824,57 +765,6 @@ impl Fixture {
         (event, reduction, packet_id)
     }
 
-    /// Stages and publishes one relationship carried under the sender's initial governance, so
-    /// its later manifest stays untrusted.
-    pub(super) fn publish_initially_staged_relationship(
-        &self,
-        store: &Store,
-        marker: u8,
-    ) -> (RelationshipLaneReduction, hub_core::ids::PacketId) {
-        store
-            .peer_governance()
-            .merge_verified_closure(
-                self.peer,
-                self.account(),
-                self.initial_sender_governance.as_slice(),
-            )
-            .unwrap();
-        let event = self.event(1, None, marker);
-        let reduction =
-            self.reduce_with_governance(&self.initial_governance, std::slice::from_ref(&event));
-        let (packet, _plaintext) = self.relationship_packet_with_manifest(
-            &event,
-            1,
-            marker,
-            &self.initial_sender_manifest,
-        );
-        let staging =
-            self.staging_with_governance(&packet, &event, self.initial_sender_governance.clone());
-        let packet_id = packet.envelope().packet_id;
-        store
-            .relationships()
-            .receive_staged_relationship(&packet, &staging, &reduction, |context| {
-                Ok(self.verified_receipt(context))
-            })
-            .unwrap();
-        let candidate = store
-            .relationships()
-            .load_staged_publication(self.peer, packet_id)
-            .unwrap()
-            .unwrap();
-        let publication = prepare_relationship_document_publication(
-            staging.relationship_descriptor.clone(),
-            None,
-            staging.records.as_slice(),
-        )
-        .unwrap();
-        store
-            .relationships()
-            .publish_staged_relationship(&candidate, &reduction, &publication)
-            .unwrap();
-        (reduction, packet_id)
-    }
-
     pub(super) fn stage_relationship(
         &self,
         store: &Store,
@@ -900,14 +790,6 @@ impl Fixture {
             .unwrap()
             .unwrap()
             .marker
-    }
-
-    pub(super) fn validated_checkpoint(
-        &self,
-        candidate: &UntrustedAccountViewEvidence,
-        peer_lane: &RelationshipLaneReduction,
-    ) -> ValidatedAccountViewCheckpoint {
-        self.validated_checkpoint_with_token(candidate, peer_lane, candidate.evidence_token())
     }
 
     pub(super) fn validated_checkpoint_with_token(

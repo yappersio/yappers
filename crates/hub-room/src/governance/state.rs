@@ -2074,32 +2074,6 @@ impl GovernanceState {
         losses
     }
 
-    /// Direct coverage query for a deferred chain snapshot; no incarnation
-    /// list or channel directory is copied.
-    pub fn permission_loss_covers(
-        &self,
-        loss: RoomOperationId,
-        account: AccountId,
-        membership: RoomOperationId,
-    ) -> bool {
-        if self.owner == Some(account)
-            || !self
-                .incarnations
-                .get(&account)
-                .is_some_and(|ids| ids.contains(&membership))
-        {
-            return false;
-        }
-        use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
-        match self.permission_losses.get(&loss).map(|(_, target)| target) {
-            Some(Target::Everyone) => true,
-            Some(Target::Role { role_id }) => self
-                .incarnation_grants(account, membership)
-                .any(|grant| grant.role_id == Some(*role_id)),
-            _ => false,
-        }
-    }
-
     fn shared_loss_incarnations(
         &self,
         loss: RoomOperationId,
@@ -2337,41 +2311,6 @@ impl GovernanceState {
         incarnations.extend(self.access_loss_incarnations(revocation_id, subject_account_id));
         incarnations.extend(self.role_loss_incarnations(revocation_id, subject_account_id));
         incarnations
-    }
-
-    /// Every effective loss that takes something of `account_id`'s standing
-    /// in `channel_id`, ascending by id: an access revocation in that
-    /// channel, or a loss bound to no one channel -- a denial, a role or
-    /// Admin removal, a device loss, an ownership transfer.
-    pub fn channel_losses_of(
-        &self,
-        account_id: AccountId,
-        channel_id: RoomChannelId,
-    ) -> impl Iterator<Item = RoomOperationId> + '_ {
-        let mut losses = self.permission_losses_for(account_id, channel_id);
-        losses.extend(
-            self.takes
-                .iter()
-                .filter(|(_, takes)| {
-                    takes.channel.is_none_or(|channel| channel == channel_id)
-                        && takes
-                            .accounts
-                            .get(&account_id)
-                            .is_some_and(|taken| !taken.is_empty())
-                })
-                .map(|(loss_id, _)| *loss_id),
-        );
-        losses.extend(
-            self.access_revocations
-                .iter()
-                .filter_map(|(loss, (channel, _))| {
-                    (*channel == channel_id
-                        && !self.access_loss_incarnations(*loss, account_id).is_empty())
-                    .then_some(*loss)
-                }),
-        );
-        losses.extend(self.role_loss_takes_of(account_id).into_keys());
-        losses.into_iter()
     }
 
     /// The account's current permission mask: every assignable bit for the
@@ -3345,12 +3284,6 @@ impl GovernanceState {
             return Some(RoomHistoryEntitlement::ALL_RETAINED);
         }
         self.join_histories.get(&membership_operation_id).copied()
-    }
-
-    /// Number of live pins, available without enumerating the pin collection.
-    #[must_use]
-    pub fn live_pin_count(&self, channel_id: RoomChannelId) -> usize {
-        self.pins.get(&channel_id).map_or(0, BTreeMap::len)
     }
 
     /// Every live pin of the channel, as (pin, pinned message create), ascending by pin.

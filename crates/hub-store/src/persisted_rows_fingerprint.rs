@@ -628,13 +628,6 @@ impl Store {
         fingerprint_read(&read, OPERATIONAL_TABLES)
     }
 
-    /// One `meta` integer, for diagnostics that must name a specific marker row.
-    pub fn diagnostic_meta_u64(&self, key: &str) -> Result<Option<u64>, StoreError> {
-        let read = self.database().begin_read()?;
-        let meta = read.open_table(crate::schema::META)?;
-        Ok(meta.get(key)?.map(|value| value.value()))
-    }
-
     /// The user-data table names an update must preserve, derived from the store's
     /// actual schema rather than a hand-kept list in the gate.
     pub fn persisted_data_table_names(&self) -> Result<Vec<String>, StoreError> {

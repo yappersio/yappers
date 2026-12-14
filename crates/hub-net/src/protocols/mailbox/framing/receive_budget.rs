@@ -270,18 +270,6 @@ impl ReceiveBudget {
     pub fn available_bytes(&self) -> usize {
         self.global.available_permits()
     }
-    /// Remaining scoped connection allowance; absent on the unscoped root budget.
-    pub fn connection_available_bytes(&self) -> Option<usize> {
-        self.connection
-            .as_ref()
-            .map(|budget| budget.available_permits())
-    }
-    /// Remaining scoped source allowance shared with that source's connections.
-    pub fn source_available_bytes(&self) -> Option<usize> {
-        self.source
-            .as_ref()
-            .map(|budget| budget.bytes.available_permits())
-    }
     #[cfg(test)]
     pub(super) fn reserve(&self, bytes: usize) -> Result<ReceivePermit, ClientError> {
         self.reserve_in(bytes, Lane::Unclassified)

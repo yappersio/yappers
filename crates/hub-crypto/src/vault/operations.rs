@@ -1668,22 +1668,6 @@ impl DeviceVaultSession {
         )
     }
 
-    /// Seals this session's exact secrets (including its recovery material)
-    /// to the platform keystore.
-    pub fn prepare_platform_user(
-        &self,
-        account_id: AccountId,
-        entropy: &mut impl EntropySource,
-    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
-        VaultRecord::prepare_device_platform_user_with_recovery(
-            account_id,
-            &self.device,
-            &self.iroh_endpoint_secret,
-            self.recovery.as_ref(),
-            entropy,
-        )
-    }
-
     pub async fn prepare_platform_user_async(
         &self,
         account_id: AccountId,

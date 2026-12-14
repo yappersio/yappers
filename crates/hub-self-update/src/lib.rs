@@ -103,13 +103,6 @@ impl Default for UpdateConfig {
 }
 
 impl UpdateConfig {
-    /// A configuration for a specific installed binary.
-    pub fn for_binary(binary_path: impl Into<PathBuf>) -> Self {
-        Self {
-            binary_path: binary_path.into(),
-            ..Self::default()
-        }
-    }
 }
 
 /// A downloaded and verified binary, still staged beside the installed one.

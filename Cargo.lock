@@ -3478,7 +3478,6 @@ dependencies = [
  "hub-app",
  "hub-core",
  "hub-crypto",
- "hub-mailbox",
  "hub-net",
  "hub-room",
  "hub-store",

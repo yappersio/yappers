@@ -2274,10 +2274,6 @@ pub const MAX_PENDING_INBOUND_REQUESTS: usize = 4_096;
 /// bound: live -- live relationship rows (friend slots plus the strangers' request window); freed
 /// when a friend is removed or a request is answered, expires or is forgotten (R1).
 pub const MAX_RELATIONSHIP_ROWS: usize = MAX_RELATIONSHIP_PEERS + MAX_PENDING_INBOUND_REQUESTS;
-/// bound: history-pending:unowned -- L10/L8: lane heads are live now (frozen lanes pruned, ADR
-/// 0065), but the snapshot still carries every source selector (L8: removed device generations
-/// are never retired from the source log; overlaps the governance checkpoint).
-pub const RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES: usize = ACCOUNT_VIEW_SNAPSHOT_BYTES / 4 * 3;
 /// The most account documents (account core, notes, activity) one account holds beside its
 /// relationship documents; a relationship reservation is refused once they exceed it.
 ///
