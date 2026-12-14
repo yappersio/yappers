@@ -5,7 +5,6 @@ use hub_core::{
     ids::{AccountId, GovernanceOpId},
     manifest_authority::ManifestAuthorityCommitment,
 };
-use std::collections::VecDeque;
 
 /// Builds the pages of one recovery read one at a time, as the server writes
 /// the response, so a server never holds every page of a closure at once.
@@ -39,21 +38,6 @@ impl RecoveryReadPages {
     /// The next page; `None` once the complete page was taken.
     pub fn next_page(&mut self) -> Result<Option<RecoveryReadPage>, FriendRecoveryServiceError> {
         self.0.next_page()
-    }
-}
-
-struct BuiltRecoveryPages {
-    pages: VecDeque<RecoveryReadPage>,
-    wire_bytes: u64,
-}
-
-impl RecoveryReadPageSource for BuiltRecoveryPages {
-    fn wire_bytes(&self) -> u64 {
-        self.wire_bytes
-    }
-
-    fn next_page(&mut self) -> Result<Option<RecoveryReadPage>, FriendRecoveryServiceError> {
-        Ok(self.pages.pop_front())
     }
 }
 

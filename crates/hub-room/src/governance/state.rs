@@ -2150,27 +2150,6 @@ impl GovernanceState {
             .collect()
     }
 
-    /// Every shared role loss taking one of `account`'s incarnations, to the
-    /// incarnations it takes: one walk of the account's own grants, where a
-    /// walk of every role loss would scan that grant list once per loss.
-    fn role_loss_takes_of(
-        &self,
-        account: AccountId,
-    ) -> BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>> {
-        let mut takes: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>> = BTreeMap::new();
-        for grant in self.view.grants.get(&account).into_iter().flatten() {
-            for loss in &grant.losses {
-                if self.role_losses.contains_key(&loss.revocation_id) {
-                    takes
-                        .entry(loss.revocation_id)
-                        .or_default()
-                        .insert(grant.membership_operation_id);
-                }
-            }
-        }
-        takes
-    }
-
     /// Every account an access revocation reaches now.
     fn access_loss_subjects(&self, loss: RoomOperationId) -> BTreeSet<AccountId> {
         let Some((_, grantee)) = self.access_revocations.get(&loss) else {
