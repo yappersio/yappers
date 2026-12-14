@@ -85,12 +85,24 @@ fn private_v6_prefix_holds_only_private(address: Ipv6Addr, prefix_len: u8) -> bo
     prefix_len >= minimum && prefix_len <= 128
 }
 
+/// Whether an IPv6 address's interface id is a modified EUI-64 (`ff:fe` in its middle), which
+/// carries the interface's hardware (MAC) address.
+fn eui64_interface_id(address: Ipv6Addr) -> bool {
+    let octets = address.octets();
+    octets[11] == 0xff && octets[12] == 0xfe
+}
+
 /// Of `addresses`, interface addresses with their prefix lengths and scope ids, the ones
 /// privacy mode binds: private and link-local, an IPv6 link-local one only on its scope.
+///
+/// 0.0.3 review P3: every peer, strangers included, learns the bound addresses. An IPv6
+/// address whose interface id is an EUI-64 names the device's hardware, and a unique local
+/// address carries a site id that stays the same across networks, so neither is bound: an
+/// EUI-64 one never, a unique local one only where no private IPv4 address serves the LAN.
 pub(crate) fn lan_bindings(
     addresses: impl IntoIterator<Item = (IpAddr, u8, u32)>,
 ) -> BTreeSet<LanBinding> {
-    addresses
+    let candidates: Vec<(IpAddr, u8, u32)> = addresses
         .into_iter()
         .filter(|(address, prefix_len, scope_id)| {
             let bindable = match address {
@@ -98,9 +110,18 @@ pub(crate) fn lan_bindings(
                 IpAddr::V6(v6) => {
                     private_v6_prefix_holds_only_private(*v6, *prefix_len)
                         && (!v6.is_unicast_link_local() || *scope_id != 0)
+                        && !eui64_interface_id(*v6)
                 }
             };
             bindable && is_private_lan_address(*address)
+        })
+        .collect();
+    let has_private_v4 = candidates.iter().any(|(address, _, _)| address.is_ipv4());
+    candidates
+        .into_iter()
+        .filter(|(address, _, _)| match address {
+            IpAddr::V6(v6) => !(has_private_v4 && unique_local_v6(*v6)),
+            IpAddr::V4(_) => true,
         })
         .map(|(address, prefix_len, scope_id)| LanBinding {
             address,
@@ -239,7 +260,7 @@ mod tests {
                 ip("10.0.0.5"),
                 ip("169.254.3.3"),
                 ip("192.168.1.20"),
-                ip("fd00::20"),
+                // P3: no unique local address beside a private IPv4 one.
                 ip("fe80::20"),
             ]
         );
@@ -253,6 +274,38 @@ mod tests {
             bound
                 .iter()
                 .any(|binding| binding.address == ip("192.168.1.20") && binding.prefix_len == 24)
+        );
+    }
+
+    /// 0.0.3 review P3: an EUI-64 interface id carries the MAC address and a unique local
+    /// address a stable site id; strangers learn every bound address.
+    #[test]
+    fn privacy_mode_never_binds_a_hardware_derived_or_site_stable_ipv6_beside_ipv4() {
+        let bound: Vec<IpAddr> = lan_bindings([
+            (ip("192.168.1.20"), 24, 0),
+            (ip("fd12:3456::1"), 64, 0),
+            (ip("fe80::21a:2bff:fe3c:4d5e"), 64, 7),
+            (ip("fe80::9c41:7e2a:1b3d:5f60"), 64, 7),
+        ])
+        .iter()
+        .map(|binding| binding.address)
+        .collect();
+        assert_eq!(
+            bound,
+            vec![ip("192.168.1.20"), ip("fe80::9c41:7e2a:1b3d:5f60")],
+            "a privacy (random) link-local id binds; EUI-64 and the ULA beside IPv4 do not"
+        );
+        let v6_only: Vec<IpAddr> = lan_bindings([
+            (ip("fd12:3456::1"), 64, 0),
+            (ip("fd12:3456::21a:2bff:fe3c:4d5e"), 64, 0),
+        ])
+        .iter()
+        .map(|binding| binding.address)
+        .collect();
+        assert_eq!(
+            v6_only,
+            vec![ip("fd12:3456::1")],
+            "with no private IPv4 a ULA still serves the LAN, but never an EUI-64 one"
         );
     }
 }
