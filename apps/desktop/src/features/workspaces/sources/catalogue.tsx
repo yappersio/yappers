@@ -31,8 +31,9 @@ export function useWorkspaceCatalogue(accountId: string, contacts: readonly Cont
   const items = useMemo<WorkspaceSourceOption[]>(() => [
     ...contacts.filter(contact => contact.state === "accepted").map(contact => ({ source: { kind: "dm" as const, peerId: contact.accountId }, kind: "dm" as const, title: contact.profile?.displayName ?? shortId(contact.accountId) })),
     ...groups.groups.filter(group => !group.archived && !group.syncing).map(group => ({ source: { kind: "group" as const, groupId: group.groupId, channelId: group.textChannelId }, kind: "group" as const, title: groupName(group) })),
-    ...spaces.flatMap((space, index) => { const entry = entries[index]; return entry?.kind === "channels" ? entry.channels.map(channel => ({ source: { kind: channel.channelType === "voice" ? "voice" as const : "channel" as const, spaceId: space.spaceId, channelId: channel.channelId }, kind: channel.channelType === "voice" ? "voice" as const : "channel" as const, title: channel.name, subtitle: space.name })) : []; }),
-  ], [contacts, groups.groups, groupName, spaces, entries]);
+    // A whole Space first (`WorkspaceSpaceContent`), then its rooms once its channels are read.
+    ...spaces.flatMap((space, index) => { const entry = entries[index]; return [{ source: { kind: "space" as const, spaceId: space.spaceId }, kind: "space" as const, title: space.name, subtitle: messages.workspaces.wholeSpace }, ...(entry?.kind === "channels" ? entry.channels.map(channel => ({ source: { kind: channel.channelType === "voice" ? "voice" as const : "channel" as const, spaceId: space.spaceId, channelId: channel.channelId }, kind: channel.channelType === "voice" ? "voice" as const : "channel" as const, title: channel.name, subtitle: space.name })) : [])]; }),
+  ], [contacts, groups.groups, groupName, spaces, entries, messages]);
   const options = useMemo<WorkspaceSourceOption[]>(() => items.flatMap(item => {
     if (item.source.kind === "dm" || item.source.kind === "group" || item.source.kind === "channel") {
       const conversation = item.source;

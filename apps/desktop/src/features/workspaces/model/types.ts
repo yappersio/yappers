@@ -16,7 +16,16 @@ export type WorkspaceSource = ConversationSource
   | { kind: "stage"; spaceId: string; channelId: string }
   | { kind: "share"; spaceId: string; channelId: string; streamId?: string }
   | { kind: "pins"; source: ConversationSource }
-  | { kind: "files"; source: ConversationSource };
+  | { kind: "files"; source: ConversationSource }
+  /**
+   * A whole Space in one window: its rooms as a tree, the chosen `room` beside it. The room is
+   * the window's view, not its identity (`sourceKey`), so choosing another one keeps the window.
+   */
+  | { kind: "space"; spaceId: string; room?: SpaceRoom };
+/** The room a Space window shows: a voice room by its voice view, any other room as a channel. */
+export interface SpaceRoom { kind: "channel" | "voice"; channelId: string }
+/** Any source but a whole Space: what one room or conversation view renders. */
+export type RoomSource = Exclude<WorkspaceSource, { kind: "space" }>;
 export interface WorkspaceWindow { id: string; source: WorkspaceSource; title?: string }
 export interface WorkspaceArrangement {
   root: WorkspaceNode | null;
@@ -90,5 +99,12 @@ export function sourceKey(source: WorkspaceSource): string {
     case "channel": case "voice": case "stage": return `${source.kind}:${source.spaceId}:${source.channelId}`;
     case "share": return `share:${source.spaceId}:${source.channelId}:${source.streamId ?? ""}`;
     case "pins": case "files": return `${source.kind}:${sourceKey(source.source)}`;
+    case "space": return `space:${source.spaceId}`;
   }
+}
+
+/** What a window of `source` shows now: a Space window's chosen room, `null` before one is chosen. */
+export function shownSource(source: WorkspaceSource): RoomSource | null {
+  if (source.kind !== "space") return source;
+  return source.room === undefined ? null : { kind: source.room.kind, spaceId: source.spaceId, channelId: source.room.channelId };
 }

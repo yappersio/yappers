@@ -69,6 +69,7 @@ function render(
   scope: "dm" | "channel" = "dm",
   locale: "en" | "tr" = "en",
   hidden?: (entry: Row) => boolean,
+  onBack: (() => void) | null = () => undefined,
 ) {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
@@ -82,7 +83,7 @@ function render(
             {entry.key}
           </span>
         )}
-        onBack={() => undefined}
+        onBack={onBack ?? undefined}
       />
     </I18nProvider>,
   );
@@ -116,6 +117,13 @@ describe("SharedContentPanel (test round 1, T23)", () => {
       expect(html).not.toContain("Close shared content");
       expect(html).not.toContain("Payla\u{15f}\u{131}lan i\u{e7}eri\u{11f}i kapat");
     }
+  });
+
+  it("shows no Back as a Canvas window of its own, where there is no column view to return to", () => {
+    const html = render(scripted("media", { status: "ready", rows: [] }), "channel", "en", undefined, null);
+    expect(byRole(html, "button", "Back to members")).toBeNull();
+    expect(html).toContain("Shared with Kenji");
+    expect(countRole(html, "tab")).toBe(3);
   });
 
   it("names the search by the tab: names for media and files, links for links", () => {

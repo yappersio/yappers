@@ -1,23 +1,23 @@
 import type { ContactSnapshot } from "../../../bridge/backend";
 import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../../bridge/scopedSpacesBridge";
 import type { GroupInfo } from "../../../bridge/groupsBridge";
-import type { ConversationSource, WorkspaceSource } from "../model/types";
+import type { ConversationSource, RoomSource } from "../model/types";
 
-export function underlyingSource(source: WorkspaceSource): Exclude<WorkspaceSource, { kind: "pins" | "files" }> {
+export function underlyingSource(source: RoomSource): Exclude<RoomSource, { kind: "pins" | "files" }> {
   return source.kind === "pins" || source.kind === "files" ? source.source : source;
 }
-export function scopedSourceIds(source: WorkspaceSource): { spaceId: string; channelId: string } | null {
+export function scopedSourceIds(source: RoomSource): { spaceId: string; channelId: string } | null {
   const target = underlyingSource(source);
   if (target.kind === "dm") return null;
   return { spaceId: target.kind === "group" ? target.groupId : target.spaceId, channelId: target.channelId };
 }
-export function conversationSource(source: WorkspaceSource): ConversationSource | null {
+export function conversationSource(source: RoomSource): ConversationSource | null {
   const target = underlyingSource(source);
   return target.kind === "dm" || target.kind === "group" || target.kind === "channel" ? target : null;
 }
 export type SourceAvailability = "ready" | "loading" | "blocked" | "unavailable";
 /** Unknown/loading membership is distinct from authoritative revocation. */
-export function sourceAvailability(source: WorkspaceSource, context: {
+export function sourceAvailability(source: RoomSource, context: {
   contacts: readonly Pick<ContactSnapshot, "accountId" | "state">[];
   spaces?: readonly Pick<ScopedSpaceSummary, "spaceId" | "isMember" | "isOwner" | "archived">[];
   groups?: readonly Pick<GroupInfo, "groupId" | "archived" | "syncing">[];

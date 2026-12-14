@@ -1,18 +1,18 @@
 import { HubTooltip } from "../../../shared/ui/primitive/HubTooltip";
 import { HubTextField } from "../../../shared/ui/primitive/HubTextField";
 import { memo, useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
-import { File, Hash, Headphones, MessageCircle, MoreHorizontal, PanelsTopLeft, PanelTop, Pin, Search, Users, Video, X } from "lucide-react";
+import { File, Hash, Headphones, ListTree, MessageCircle, MoreHorizontal, PanelsTopLeft, PanelTop, Pin, Search, Users, Video, X } from "lucide-react";
 import type { AppSnapshot, ContactSnapshot } from "../../../bridge/backend";
 import { HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { RelayCutRing } from "../../../shared/ui/geometry/RelayCutRing";
-import type { ConversationSource, WorkspaceWindow as WindowModel } from "../model/types";
+import type { ConversationSource, SpaceRoom, WorkspaceWindow as WindowModel } from "../model/types";
 import { WorkspaceSourceContent } from "../sources/WorkspaceSourceContent";
 import { WorkspaceRecipient } from "../sources/WorkspaceProfileContext";
 import { WorkspaceCallActions } from "./WorkspaceCallActions";
 import type { MessageCatalog } from "../../../i18n/types";
 const WindowBody = memo(WorkspaceSourceContent);
 
-export const workspaceSourceIcon = (kind: WindowModel["source"]["kind"]) => kind === "dm" ? MessageCircle : kind === "group" ? Users : kind === "channel" ? Hash : kind === "voice" || kind === "stage" ? Headphones : kind === "share" ? Video : kind === "pins" ? Pin : File;
+export const workspaceSourceIcon = (kind: WindowModel["source"]["kind"]) => kind === "dm" ? MessageCircle : kind === "group" ? Users : kind === "channel" ? Hash : kind === "voice" || kind === "stage" ? Headphones : kind === "share" ? Video : kind === "pins" ? Pin : kind === "space" ? ListTree : File;
 
 interface Props {
   window: WindowModel;
@@ -37,6 +37,8 @@ interface Props {
   onMenu(id: string, event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>): void;
   onMembers(id: string, trigger: HTMLElement): void;
   onOpenSource?(source: ConversationSource): boolean | void;
+  /** A Space window's tree picked `room`. */
+  onSelectRoom?(id: string, room: SpaceRoom): void;
 }
 
 export const WorkspaceWindow = memo(function WorkspaceWindow(props: Props) {
@@ -53,6 +55,7 @@ export const WorkspaceWindow = memo(function WorkspaceWindow(props: Props) {
 
   useLayoutEffect(() => { if (searchOpen) searchInput.current?.focus(); }, [searchOpen]);
   const closeWindow = useCallback(() => props.onClose(window.id), [props.onClose, window.id]);
+  const selectRoom = useCallback((room: SpaceRoom) => props.onSelectRoom?.(window.id, room), [props.onSelectRoom, window.id]);
   const closeSearch = useCallback(() => { setSearchOpen(false); setTypedQuery(""); setQuery(""); setMatches(null); searchTrigger.current?.focus(); }, []);
 
   const frameClass = `workspace-window${props.focused ? " is-focused" : ""}${props.floating ? " is-floating" : ""}${props.moving ? " is-moving" : ""}`;
@@ -106,7 +109,7 @@ export const WorkspaceWindow = memo(function WorkspaceWindow(props: Props) {
         <WindowBody source={window.source} accountId={props.accountId} contacts={props.contacts}
           canonicalRevision={props.canonicalRevision} onSnapshot={props.onSnapshot}
           focused={props.focused} searchQuery={query} onSearchCount={setMatches}
-          onSearchClose={closeSearch} onOpenSource={props.onOpenSource} onClose={closeWindow} />
+          onSearchClose={closeSearch} onOpenSource={props.onOpenSource} onSelectRoom={selectRoom} onClose={closeWindow} />
       </div>
     </section>
   </>;

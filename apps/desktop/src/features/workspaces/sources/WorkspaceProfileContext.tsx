@@ -8,7 +8,7 @@ import { AccountIdentity } from "../../../shared/ui/identity/AccountIdentity";
 import { usePersonProfileHost } from "../../profile/PersonProfileHost";
 import { ProfileSummary } from "../../profile/ProfileSummary";
 import { useKnownMemberNames, contactDisplayName, unnamedContactName } from "../../people/personName";
-import type { WorkspaceSource } from "../model/types";
+import type { RoomSource } from "../model/types";
 import { underlyingSource } from "./sourceModel";
 
 /**
@@ -35,7 +35,7 @@ export function WorkspaceProfileSummary({ accountId, peerId, contacts }: { accou
   return <section data-scope="person-card" data-part="root" className="hub-scope-person-card"><ProfileSummary scope="person-card" accountId={peerId} name={name} presence={profile ? shown.dot : null} status={profile ? shown.label : null} activity={activity} about={profile?.about ?? null} aboutLabel={messages.people.aboutLabel} banner={profile?.banner} fields={identity} /></section>;
 }
 
-export function WorkspaceRecipient({ source, onMembers }: { source: WorkspaceSource; onMembers(): void }) {
+export function WorkspaceRecipient({ source, onMembers }: { source: RoomSource; onMembers(): void }) {
   const { messages } = useI18n(), open = usePersonProfileHost();
   const target = underlyingSource(source), dm = target.kind === "dm";
   const label = dm ? messages.workspaces.profile : messages.workspaces.members;

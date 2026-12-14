@@ -25,10 +25,11 @@ import { showOnScreen, leaveOnScreen } from "../../scopedSpaces/scopedOnScreen";
 import { onboardingGate } from "../../scopedSpaces/onboarding/onboardingModel";
 import { useSpaceOnboardingStatus } from "../../scopedSpaces/onboarding/useSpaceOnboardingStatus";
 import { buildSpaceChannelRoute, productLocationState } from "../../../app/router/routeDescriptors";
-import { sourceKey, type ConversationSource, type WorkspaceSource } from "../model/types";
+import { sourceKey, type ConversationSource, type RoomSource, type SpaceRoom, type WorkspaceSource } from "../model/types";
 import { sourceAvailability, scopedSourceIds } from "./sourceModel";
 import { useWorkspaceScopedData } from "./useWorkspaceScopedData";
 import { WorkspaceVoiceContent, WorkspaceShareContent } from "./WorkspaceVoiceContent";
+import { WorkspaceSpaceContent } from "./WorkspaceSpaceContent";
 import { WorkspaceSourceInspector } from "./WorkspaceSourceTools";
 import { useWorkspaceHighlight, publishWorkspaceJump } from "./workspaceJumps";
 import "./workspaceSources.css";
@@ -46,10 +47,14 @@ export interface WorkspaceSourceContentProps {
   onSearchCount?(count: number): void;
   onSearchClose?(): void;
   onOpenSource?(source: ConversationSource): boolean | void;
+  /** A Space window shows `room` from now on (`WorkspaceSpaceContent`). */
+  onSelectRoom?(room: SpaceRoom): void;
 }
+/** What one room or conversation view takes: never a whole Space. */
+export type RoomContentProps = Omit<WorkspaceSourceContentProps, "source"> & { source: RoomSource };
 
 /** Route owner calls once with its focused visible source; never once per tile. */
-export function useWorkspaceOnScreen(source: WorkspaceSource | null): void {
+export function useWorkspaceOnScreen(source: RoomSource | null): void {
   const ids = source === null ? null : scopedSourceIds(source);
   const spaceId = ids?.spaceId ?? null, channelId = ids?.channelId ?? null;
   useEffect(() => {
@@ -67,12 +72,20 @@ export function WorkspaceSourceContent(props: WorkspaceSourceContentProps) {
   const policy = useMemo(() => ({ windowing: "always" as const, announce: props.focused }), [props.focused]);
   const { source } = props;
   return <HubTimelinePolicyContext.Provider value={policy}>
+    {source.kind === "space" ? <WorkspaceSpaceContent {...props} source={source} /> : <RoomContent {...props} source={source} />}
+  </HubTimelinePolicyContext.Provider>;
+}
+
+/** One room or conversation: a window of its own, or the room a Space window shows. */
+export function RoomContent(props: RoomContentProps) {
+  const { source } = props;
+  return <>
     {source.kind === "dm" ? <CanvasChatSurface accountId={props.accountId} chatId={sourceKey(source)}><DirectContent {...props} peerId={source.peerId} /></CanvasChatSurface>
       : source.kind === "channel" || source.kind === "group" ? <CanvasChatSurface accountId={props.accountId} chatId={sourceKey(source)}><ChannelContent {...props} /></CanvasChatSurface>
       : source.kind === "voice" || source.kind === "stage" ? <WorkspaceVoiceContent {...props} />
       : source.kind === "share" ? <WorkspaceShareContent {...props} />
-      : <WorkspaceSourceInspector {...props} source={source.source} kind={source.kind} />}
-  </HubTimelinePolicyContext.Provider>;
+      : <WorkspaceSourceInspector {...props} source={source.source} kind={source.kind} placement="window" />}
+  </>;
 }
 
 export function SourceUnavailable({ loading = false, blocked = false, onRetry }: { loading?: boolean; blocked?: boolean; onRetry?(): void }) {
@@ -81,13 +94,13 @@ export function SourceUnavailable({ loading = false, blocked = false, onRetry }:
   return <div className="workspace-source-state" role="status">{loading ? text.loading : blocked ? text.personBlocked : onRetry ? text.windowUnavailable : text.sourceUnavailable}{onRetry && <HubButton size="sm" onClick={onRetry}>{text.tryAgain}</HubButton>}</div>;
 }
 
-function DirectContent({ accountId, contacts, canonicalRevision, onSnapshot, focused, peerId, searchQuery = "", onSearchCount }: WorkspaceSourceContentProps & { peerId: string }) {
+function DirectContent({ accountId, contacts, canonicalRevision, onSnapshot, focused, peerId, searchQuery = "", onSearchCount }: RoomContentProps & { peerId: string }) {
   const contact = contacts.find(row => row.accountId === peerId);
   if (contact?.state !== "accepted") return <SourceUnavailable blocked={contact?.state === "blocked"} />;
   return <ConversationPanel accountId={accountId} contact={contact} canonicalRevision={canonicalRevision} onSnapshot={onSnapshot} placement="panel" readEnabled={focused} searchQuery={searchQuery} onSearchCount={onSearchCount} />;
 }
 
-function ChannelContent({ source, accountId, contacts, focused, searchQuery = "", onSearchCount, onSearchClose, onOpenSource }: WorkspaceSourceContentProps) {
+function ChannelContent({ source, accountId, contacts, focused, searchQuery = "", onSearchCount, onSearchClose, onOpenSource }: RoomContentProps) {
   const { messages } = useI18n();
   const groupCopy = useGroupsCopy();
   const data = useWorkspaceScopedData(accountId, source);

@@ -53,8 +53,8 @@ export function DmSharedContent({
   accountId: string;
   peerAccountId: string;
   peerName: string;
-  /** Back to the column's own view. */
-  onBack(): void;
+  /** Back to the column's own view; absent in a Canvas window of its own (`SharedContentPanel`). */
+  onBack?(): void;
   /** Embedded tools may open/focus the conversation before reporting the jump as shown. */
   onShowMessage?(deliveryId: string): Promise<DmShowOutcome>;
 }) {
