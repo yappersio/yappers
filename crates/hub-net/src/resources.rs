@@ -423,6 +423,13 @@ const FRIEND_PACKET_STRANGERS: StrangerConnections = StrangerConnections {
     per_source: 2,
     relayed: 4,
 };
+/// A1: what peers known only as Space members hold of a protocol with no stranger share
+/// (a device's mailbox): a quarter, two from one place and two relayed.
+const SPACE_MEMBER_SHARE: StrangerConnections = StrangerConnections {
+    total: 4,
+    per_source: 2,
+    relayed: 2,
+};
 
 /// Process-local limits for one registered protocol handler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -538,7 +545,7 @@ impl ProtocolLimits {
     #[must_use]
     pub const fn for_protocol(protocol: HubProtocol) -> Self {
         match protocol {
-            HubProtocol::FriendRequest => Self::with_strangers(
+            HubProtocol::FriendRequest => Self::friends_with_strangers(
                 Self::authority_transfer_with_hard_max(
                     8,
                     2,
@@ -557,23 +564,26 @@ impl ProtocolLimits {
                 EIGHT_SLOT_STRANGERS,
             ),
             HubProtocol::DmHistory | HubProtocol::DmHistoryShare => {
-                Self::with_strangers(Self::dm_history(), EIGHT_SLOT_STRANGERS)
+                Self::friends_with_strangers(Self::dm_history(), EIGHT_SLOT_STRANGERS)
             }
             HubProtocol::Pairing => Self::own_devices_with_strangers(
                 Self::authority_transfer(8, 2, 2, 10, 120, 15, 15),
                 EIGHT_SLOT_STRANGERS,
             ),
-            HubProtocol::Mailbox => Self::authority_transfer_with_hard_max(
-                16,
-                4,
-                4,
-                10,
-                60,
-                15,
-                15,
-                ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
+            HubProtocol::Mailbox => Self::with_space_members(
+                Self::authority_transfer_with_hard_max(
+                    16,
+                    4,
+                    4,
+                    10,
+                    60,
+                    15,
+                    15,
+                    ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
+                ),
+                SPACE_MEMBER_SHARE,
             ),
-            HubProtocol::FriendRecovery => Self::with_strangers(
+            HubProtocol::FriendRecovery => Self::friends_with_strangers(
                 Self::authority_transfer_with_hard_max(
                     16,
                     4,
@@ -618,7 +628,7 @@ impl ProtocolLimits {
             ),
             HubProtocol::LiveAudio => Self::live_audio(),
             HubProtocol::RestoreRendezvous => Self::restore_rendezvous(),
-            HubProtocol::AccountRecoveryPaged => Self::with_strangers(
+            HubProtocol::AccountRecoveryPaged => Self::friends_with_strangers(
                 Self::authority_transfer(8, 2, 1, 5, 60, 15, 15),
                 EIGHT_SLOT_STRANGERS,
             ),
@@ -669,6 +679,23 @@ impl ProtocolLimits {
         limits
     }
 
+    /// 0.0.3 review A1: [`Self::with_strangers`] for a protocol of the account's own devices and
+    /// its friends (friend packets and requests, DM history, recovery, calls). A peer known
+    /// only as a member of some Space -- one person with many free accounts in a public Space
+    /// -- shares the strangers' places there, so friends keep their reserve.
+    const fn friends_with_strangers(limits: Self, share: StrangerConnections) -> Self {
+        let mut limits = Self::with_strangers(limits, share);
+        limits.space_members_as_strangers = true;
+        limits
+    }
+
+    /// `limits` with peers known only as Space members held to `share` (A1); everyone else
+    /// counts as before.
+    const fn with_space_members(mut limits: Self, share: StrangerConnections) -> Self {
+        limits.space_member_connections = Some(share);
+        limits
+    }
+
     /// [`Self::with_strangers`] for a protocol only the account's own devices (and new devices
     /// pairing) use: Space members count as strangers there.
     const fn own_devices_with_strangers(limits: Self, share: StrangerConnections) -> Self {
@@ -689,6 +716,8 @@ impl ProtocolLimits {
             ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
         );
         limits.stranger_connections = Some(FRIEND_PACKET_STRANGERS);
+        // A1: a Space-only member is no friend here; it shares the strangers' places.
+        limits.space_members_as_strangers = true;
         limits.receive_window_bytes = Some(FRIEND_PACKET_RECEIVE_WINDOW_BYTES);
         limits
     }
@@ -969,6 +998,8 @@ impl ProtocolLimits {
             per_source: 2,
             relayed: 2,
         });
+        // A1: DM calls are for friends; a Space-only member shares the strangers' places.
+        limits.space_members_as_strangers = true;
         limits.streams_after_handshake = true;
         limits
     }
@@ -2158,6 +2189,14 @@ mod source_address_budget_tests {
             HubProtocol::PeerGovernance,
             HubProtocol::ManifestRefresh,
             HubProtocol::Pairing,
+            // 0.0.3 review A1: the friends' protocols too.
+            HubProtocol::FriendPacket,
+            HubProtocol::FriendRequest,
+            HubProtocol::DmHistory,
+            HubProtocol::DmHistoryShare,
+            HubProtocol::FriendRecovery,
+            HubProtocol::AccountRecoveryPaged,
+            HubProtocol::LiveAudio,
         ] {
             let limits = ProtocolLimits::for_protocol(protocol);
             assert!(limits.space_members_as_strangers, "{protocol:?}");
@@ -2185,6 +2224,38 @@ mod source_address_budget_tests {
                 .collect::<Vec<_>>();
             drop((members, own));
         }
+    }
+
+    /// 0.0.3 review A1: a device's mailbox has no stranger share; Space-only members hold
+    /// their own quarter and the account's own devices and friends keep the rest.
+    #[test]
+    fn space_members_hold_only_their_share_of_a_device_mailbox() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::Mailbox);
+        let share = limits
+            .space_member_connections
+            .expect("a Space member share");
+        let runtime = ProtocolRuntime::new(limits);
+        let peer = |marker: u8| iroh::SecretKey::from_bytes(&[marker; 32]).public();
+        let members: Vec<_> = (1..=100)
+            .filter_map(|marker| {
+                runtime
+                    .try_acquire_inbound_connection_as(
+                        peer(marker),
+                        Some(std::net::IpAddr::from([203, 0, marker, 7])),
+                        super::PeerStanding::SpaceMember,
+                    )
+                    .ok()
+            })
+            .collect();
+        assert_eq!(members.len(), share.total);
+        let friends = (0..limits.max_connections - share.total)
+            .map(|index| {
+                runtime
+                    .try_acquire_inbound_connection(peer(200 + index as u8), None, true)
+                    .expect("a friend is admitted")
+            })
+            .collect::<Vec<_>>();
+        drop((members, friends));
     }
 
     /// NET-2: on every protocol an own device or a friend needs, strangers
