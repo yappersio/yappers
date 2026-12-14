@@ -305,7 +305,12 @@ impl PushNetwork {
                 .iter()
                 .find(|row| row.endpoint == endpoint)
             {
-                upsert_registration(&mut next.registrations, *previous);
+                // Push review: the new policy is saved below, so the old row would compare as
+                // current and the waker would keep the old policy until the weekly refresh. The
+                // restored row is due again at the next pass instead.
+                let mut previous = *previous;
+                previous.issued_at_ms = 0;
+                upsert_registration(&mut next.registrations, previous);
             } else {
                 next.registrations.retain(|row| row.endpoint != endpoint);
             }

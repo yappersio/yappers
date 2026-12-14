@@ -1990,16 +1990,24 @@ impl ScopedSpacePresence {
         result
     }
 
-    /// Whether the book shows `account_id` online in `room_id` at `now_ms`:
-    /// one point read of the account's held devices and sessions, never a
-    /// walk of every account.
-    pub(super) fn online(&self, room_id: RoomId, account_id: AccountId, now_ms: u64) -> bool {
+    /// #69 (owner decision 2026-12-14): whether one device of `account_id` shows online in
+    /// `room_id` at `now_ms` -- its own held state, or this very device -- so a Space wake
+    /// skips a live device of the account, never a sleeping phone because a desktop of the
+    /// same account is online. One point read.
+    pub(super) fn device_online(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+        device_id: DeviceId,
+        now_ms: u64,
+    ) -> bool {
         let book = self.state();
         let Some(room) = book.rooms.get(&room_id) else {
             return false;
         };
         let local = book.local.as_ref().is_some_and(|local| {
             local.account_id == account_id
+                && local.device.device_id() == device_id
                 && room.own.as_ref().is_some_and(|own| {
                     book.sharing.is_on()
                         && !book.offline
@@ -2009,7 +2017,11 @@ impl ScopedSpacePresence {
                         && !own.unsigned.flags.contains(PresenceFlags::OFFLINE)
                 })
         });
-        local || room.online(account_id, now_ms)
+        local
+            || room
+                .held
+                .get(&(account_id, device_id))
+                .is_some_and(|held| held.is_online(now_ms))
     }
 
     /// [`Self::mirrored_accounts`] among `accounts` alone: one bounded range of

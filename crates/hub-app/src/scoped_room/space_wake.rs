@@ -18,10 +18,7 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_store::{SpaceWakeChannelChoice, SpaceWakeWakerRegistration};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, sync::Arc};
 
 use super::projection::SpaceWakeMessageFacts;
 
@@ -34,6 +31,16 @@ pub(crate) enum SpaceWakeAck {
     Stale { current: u32 },
     /// The waker refused the registration.
     Refused,
+}
+
+/// One member account a message wakes, why, and which of its registered devices (#170, #69).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SpaceWakeTarget {
+    pub(crate) account: AccountId,
+    pub(crate) class: SpaceWakeTargetClass,
+    /// The registered devices to wake: not live, and whose own choice for the channel wants
+    /// this message.
+    pub(crate) devices: BTreeSet<DeviceId>,
 }
 
 /// Why one member is a wake target of one message (#170).
@@ -109,10 +116,15 @@ impl ScopedRoomUseCases {
 
     /// #170: the member accounts one message should wake, and why. A
     /// registration is considered only if its account still reads the
-    /// channel, has not muted it, is not the author and is not seen online.
-    /// Only the mention refs, the reply author, the role holders and the
-    /// channel's ALL set are looked up. The member's own device list is the
-    /// caller's business.
+    /// channel, is not the author, its own device has not muted the channel
+    /// and that device is not seen online. Only the mention refs, the reply
+    /// author, the role holders and the channel's ALL set are looked up.
+    ///
+    /// #69 (owner decision 2026-12-14): a sleeping phone is woken whether or not
+    /// another device of the same account is online; that phone, once awake,
+    /// shows only what is still unread on the account (read positions sync
+    /// between the account's devices). Each device's registration answers for
+    /// itself: another phone's ALL never wakes a phone that muted the channel.
     pub(crate) fn space_wake_targets(
         &self,
         room_id: RoomId,
@@ -120,7 +132,7 @@ impl ScopedRoomUseCases {
         facts: &SpaceWakeMessageFacts,
         index: &RoomRegistrationIndex,
         now_ms: u64,
-    ) -> Vec<(AccountId, SpaceWakeTargetClass)> {
+    ) -> Vec<SpaceWakeTarget> {
         let mut candidates: BTreeSet<AccountId> = facts.member_refs.iter().copied().collect();
         candidates.extend(facts.reply_author);
         for role in &facts.role_refs {
@@ -134,14 +146,11 @@ impl ScopedRoomUseCases {
             return Vec::new();
         };
         let presence = self.app.scoped_room_runtime.space_presence();
-        let mut targets: BTreeMap<AccountId, SpaceWakeTargetClass> = BTreeMap::new();
+        let mut targets: Vec<SpaceWakeTarget> = Vec::new();
         for account in candidates {
             // Point reads per candidate: neither the channel's reader set nor
             // every online account is materialised for one message.
-            if account == facts.author
-                || presence.online(room_id, account, now_ms)
-                || state.channel_lane_basis(channel_id, account).is_none()
-            {
+            if account == facts.author || state.channel_lane_basis(channel_id, account).is_none() {
                 continue;
             }
             let direct = facts.member_refs.contains(&account)
@@ -151,9 +160,12 @@ impl ScopedRoomUseCases {
                     .iter()
                     .any(|role| state.member_roles(account).contains(role));
             let mut class: Option<SpaceWakeTargetClass> = None;
+            let mut devices = BTreeSet::new();
             for row in index.rows_for(account) {
                 let registration = &row.registration;
-                if registration.not_after_ms <= now_ms {
+                if registration.not_after_ms <= now_ms
+                    || presence.device_online(room_id, account, row.device, now_ms)
+                {
                     continue;
                 }
                 let choice = registration
@@ -171,14 +183,21 @@ impl ScopedRoomUseCases {
                 if direct {
                     class = Some(SpaceWakeTargetClass::Mention);
                 } else if all {
-                    class = Some(SpaceWakeTargetClass::All);
+                    class.get_or_insert(SpaceWakeTargetClass::All);
+                } else {
+                    continue;
                 }
+                devices.insert(row.device);
             }
             if let Some(class) = class {
-                targets.insert(account, class);
+                targets.push(SpaceWakeTarget {
+                    account,
+                    class,
+                    devices,
+                });
             }
         }
-        targets.into_iter().collect()
+        targets
     }
 
     /// #170: opens one member device's sealed registration, verifies its
@@ -380,8 +399,18 @@ impl ScopedRoomUseCases {
             .collect();
         channels.sort_by_key(|choice| choice.channel);
         channels.dedup_by_key(|choice| choice.channel);
-        // A channel with no choice follows the default, which stays mentions-only: an explicit
-        // All choice is carried as that channel's ALL state, never as the whole Space's level.
+        // Push review: a Space this device chose "All" for is registered at level ALL with its
+        // channel mutes as the only overrides, so a channel the expansion missed (new, unlisted,
+        // past the 64-channel bound, or a failed channel lookup) still wakes. Any other Space
+        // stays mentions-only by default, an explicit All choice carried as that channel's ALL.
+        if self.app.sibling_wake.local_all_space(account, room_id) {
+            channels.retain(|choice| !choice.all);
+            return SpaceWakeSettings {
+                enabled: true,
+                level: SpaceWakeLevel::ALL,
+                channels,
+            };
+        }
         SpaceWakeSettings {
             enabled: true,
             level: SpaceWakeLevel::MENTIONS,

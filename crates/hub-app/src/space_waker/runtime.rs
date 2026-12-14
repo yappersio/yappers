@@ -241,30 +241,32 @@ impl SpaceWaker {
         }
         let mut by_route = WakesByRoute::new();
         let mut woke = false;
-        for (account, class) in targets {
-            let coalesce = self.coalesce.entry((room_id, account)).or_default();
-            let blocked = match class {
+        // The routes each woken account's devices reach, so its quiet window starts only once
+        // one of them is actually tried (push review: a backed-off route used to start it).
+        let mut account_routes: Vec<(AccountId, SpaceWakeTargetClass, BTreeSet<RouteKey>)> =
+            Vec::new();
+        for target in targets {
+            let coalesce = self.coalesce.entry((room_id, target.account)).or_default();
+            let blocked = match target.class {
                 SpaceWakeTargetClass::Mention => coalesce.mention_until.is_some_and(|at| now < at),
                 SpaceWakeTargetClass::All => coalesce.all_until.is_some_and(|at| now < at),
             };
             if blocked {
                 continue;
             }
-            let rows = index.rows_for(account);
-            if rows.is_empty() {
+            // #69: only the devices the target names, never every row of the account.
+            let mut keys = BTreeSet::new();
+            for row in index
+                .rows_for(target.account)
+                .iter()
+                .filter(|row| target.devices.contains(&row.device))
+            {
+                keys.extend(add_registration(&mut by_route, row));
+            }
+            if keys.is_empty() {
                 continue;
             }
-            for row in rows {
-                add_registration(&mut by_route, row);
-            }
-            match class {
-                SpaceWakeTargetClass::Mention => {
-                    coalesce.mention_until = Some(now + MENTION_COALESCE);
-                }
-                SpaceWakeTargetClass::All => {
-                    coalesce.all_until = Some(now + ALL_COALESCE);
-                }
-            }
+            account_routes.push((target.account, target.class, keys));
             woke = true;
         }
         if !woke {
@@ -281,6 +283,20 @@ impl SpaceWaker {
                 continue;
             }
             due.push((key, route, entries.into_iter().collect::<Vec<_>>()));
+        }
+        for (account, class, keys) in &account_routes {
+            if !due.iter().any(|(key, _, _)| keys.contains(key)) {
+                continue;
+            }
+            let coalesce = self.coalesce.entry((room_id, *account)).or_default();
+            match class {
+                SpaceWakeTargetClass::Mention => {
+                    coalesce.mention_until = Some(now + MENTION_COALESCE);
+                }
+                SpaceWakeTargetClass::All => {
+                    coalesce.all_until = Some(now + ALL_COALESCE);
+                }
+            }
         }
         if due.is_empty() {
             return false;
@@ -479,7 +495,12 @@ fn room_index<'a>(
     rooms.get(&room_id)
 }
 
-fn add_registration(by_route: &mut WakesByRoute, row: &SpaceWakeWakerRegistration) {
+/// Adds `row`'s stores to their routes; the route keys it reached.
+fn add_registration(
+    by_route: &mut WakesByRoute,
+    row: &SpaceWakeWakerRegistration,
+) -> Vec<RouteKey> {
+    let mut keys = Vec::new();
     for store in row.registration.stores.as_slice() {
         let route = &store.mailbox;
         let key = (
@@ -487,12 +508,14 @@ fn add_registration(by_route: &mut WakesByRoute, row: &SpaceWakeWakerRegistratio
             route.endpoint,
             route.relay_hint.as_slice().to_vec(),
         );
+        keys.push(key.clone());
         by_route
             .entry(key)
             .or_insert_with(|| (route.clone(), BTreeSet::new()))
             .1
             .insert((store.grant_id, store.slot));
     }
+    keys
 }
 
 /// The background pass. It wakes on every admission, registration or consent

@@ -60,6 +60,11 @@ const MAX_SPACE_WAKE_REGISTRATION_CHANGES: usize = 4_096;
 #[derive(Default)]
 pub(crate) struct WakeState {
     local: Mutex<Option<(AccountId, SiblingWakeState)>>,
+    /// Push review: the Spaces this device chose "All" for, as the host last said. The
+    /// device's own Space wake registration carries them as the Space's level, so a channel
+    /// the expansion missed (new, unlisted, past a bound, or a failed lookup) still wakes.
+    /// Device-local only; the signed interests keep their expanded channels.
+    local_all_spaces: Mutex<Option<(AccountId, BTreeSet<RoomId>)>>,
     pub(crate) reads_dirty: std::sync::atomic::AtomicBool,
     /// Whether the account's manifest lists another active device: the gate for signing read
     /// records, which every sibling adopts whatever its wake interests.
@@ -284,6 +289,15 @@ impl WakeState {
             .filter(|(owner, _)| *owner == account)
             .map(|(_, state)| state)
     }
+
+    /// Whether this device chose "All" for `room` (as the host last said).
+    pub(crate) fn local_all_space(&self, account: AccountId, room: RoomId) -> bool {
+        self.local_all_spaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|(owner, rooms)| *owner == account && rooms.contains(&room))
+    }
 }
 impl HubApp {
     /// Conversations another device of the account read from now on: the host dismisses their
@@ -312,6 +326,21 @@ impl HubApp {
         mut muted: Vec<RoomId>,
     ) -> Result<(), &'static str> {
         use hub_core::sibling_wake::{MAX_WAKE_CHANNELS, MAX_WAKE_MUTED_SPACES};
+        let all_set: BTreeSet<RoomId> = all_spaces.iter().copied().collect();
+        let changed = {
+            let mut held = self
+                .sibling_wake
+                .local_all_spaces
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let next = Some((account, all_set));
+            let changed = *held != next;
+            *held = next;
+            changed
+        };
+        if changed {
+            self.sibling_wake.space_wake_changed.notify_one();
+        }
         muted.sort();
         muted.dedup();
         let mut dropped = muted.len().saturating_sub(MAX_WAKE_MUTED_SPACES);
@@ -392,6 +421,10 @@ impl HubApp {
         {
             *local = Some((account, next));
             self.sibling_wake.changed.notify_one();
+            // Push review (startup race): the Space wake registration reads these same
+            // interests; before them it registers nothing, so their arrival must reach that
+            // task too instead of waiting for its 300 s tick.
+            self.sibling_wake.space_wake_changed.notify_one();
         }
         Ok(())
     }

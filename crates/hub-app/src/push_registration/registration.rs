@@ -160,6 +160,9 @@ pub(super) async fn register(
                         .store()
                         .ensure_space_wake_route(network.account_id, candidate)
                         .map_err(|_| PushAttemptError::Retry)?;
+                    // Push review (startup race): a Space registration waits for this route;
+                    // its task hears of it now instead of at its next 300 s tick.
+                    network.app.sibling_wake.space_wake_changed.notify_one();
                     // Keep the host's route key when it supplied one, so a native wake
                     // names the same registration; otherwise derive it from the stored route.
                     plain.ext.route_key = Some(

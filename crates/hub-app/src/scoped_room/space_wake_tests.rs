@@ -337,6 +337,78 @@ async fn a_mention_wakes_an_asleep_member_once_and_ordinary_messages_do_not() {
     assert_eq!(records.lock().unwrap().len(), 1);
 }
 
+/// Push review (multi-device): eligibility was decided per account and then every registered
+/// device of it was woken, so one phone's choice woke a second phone that muted the channel.
+/// Each device's registration answers for itself (#69).
+#[tokio::test]
+async fn a_device_that_muted_the_channel_is_not_woken_by_its_siblings_registration() {
+    let owner = TestAccount::create("space-waker-two-phones-owner");
+    let member = TestAccount::create("space-waker-two-phones-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([room_id]));
+    owner
+        .app
+        .store()
+        .set_space_wake_registration(
+            room_id,
+            member.account_id(),
+            member.device_id(),
+            &registration(room_id),
+        )
+        .unwrap();
+    let mut muted = registration(room_id);
+    muted.stores = BoundedVec::new(vec![SpaceWakeStore {
+        slot: SlotId::from_bytes([6; 16]),
+        ..muted.stores.as_slice()[0].clone()
+    }])
+    .unwrap();
+    muted.channels = BoundedVec::new(vec![hub_core::space_wake::SpaceWakeChannel {
+        channel: channel_id,
+        state: hub_core::space_wake::SpaceWakeChannelState::MUTED,
+    }])
+    .unwrap();
+    owner
+        .app
+        .store()
+        .set_space_wake_registration(
+            room_id,
+            member.account_id(),
+            hub_core::ids::DeviceId::from_bytes([0x5a; 32]),
+            &muted,
+        )
+        .unwrap();
+    let (delivery, records) = SpaceWakeDelivery::recording();
+    let session = owner.unlocked.duplicate_vault_session().unwrap();
+    let (device, _endpoint) = session.into_parts();
+    let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
+    let mention = send(
+        &owner,
+        room_id,
+        channel_id,
+        "@asleep hi",
+        Some(member.account_id()),
+        1_200,
+    );
+    waker
+        .wake_message(
+            (room_id, channel_id, mention),
+            1_201,
+            11_201,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    let delivered = records.lock().unwrap().clone();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(
+        delivered[0].entries,
+        vec![(GrantId::from_bytes([8; 16]), SlotId::from_bytes([7; 16]))],
+        "only the phone that did not mute the channel"
+    );
+}
+
 /// Authors one message naming `role_id` in `text`.
 fn send_role(
     author: &TestAccount,
@@ -712,6 +784,46 @@ async fn a_single_all_channel_stays_a_channel_override() {
             .map(|choice| choice.all),
         Some(false)
     );
+}
+
+/// Push review: a Space set to "All" used to reach the waker as per-channel ALL entries under
+/// a mentions level, so a channel the expansion missed (new, unlisted, past the bound, or a
+/// failed lookup -- here the room is unknown, so the lookup finds none) silently woke for
+/// mentions only. The Space is registered at level ALL, its channel mutes the only overrides.
+#[tokio::test]
+async fn a_space_set_to_all_registers_its_level_with_mutes_as_overrides() {
+    use hub_core::sibling_wake::WakeChannel;
+
+    let owner = TestAccount::create("space-wake-all-space");
+    let room_id = RoomId::from_bytes([3; 32]);
+    let muted_channel = RoomChannelId::from_bytes([5; 32]);
+    std::sync::Arc::clone(&owner.app)
+        .set_sibling_wake_space_interests(
+            owner.account_id(),
+            true,
+            vec![room_id],
+            vec![WakeChannel {
+                room: room_id,
+                channel: muted_channel,
+                all: false,
+            }],
+            Vec::new(),
+        )
+        .unwrap();
+    let settings = owner
+        .app
+        .scoped_rooms()
+        .space_wake_settings(owner.account_id(), room_id);
+    assert_eq!(settings.level, SpaceWakeLevel::ALL);
+    assert_eq!(settings.channels.len(), 1);
+    assert_eq!(settings.channels[0].channel, muted_channel);
+    assert!(!settings.channels[0].all);
+    // Another Space keeps the mentions-only default.
+    let other = owner
+        .app
+        .scoped_rooms()
+        .space_wake_settings(owner.account_id(), RoomId::from_bytes([9; 32]));
+    assert_eq!(other.level, SpaceWakeLevel::MENTIONS);
 }
 
 /// M2/M9: the waker's answer carries the revision it holds, so a stale
