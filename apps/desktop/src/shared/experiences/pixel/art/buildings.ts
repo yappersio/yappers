@@ -7,38 +7,55 @@ export { assignBuildings, type BarBuilding } from "../buildingAssignment";
 export { PIXEL_BUILDING_IDS, isPixelBuildingId, type PixelBuildingId } from "../buildingCatalog";
 
 const WATER_TOWER: LandmarkSprite = {
-  palette: { T: "#7fa7c4", t: "#4e7591", W: "#f7f2e4", A: "#56697a", a: "#8e9aa5", R: "#c8442b" },
+  palette: { A: "#8e9aa5", D: "#3b6a91", G: "#5c8fb8", H: "#fffdf4", J: "#3f5a6d", L: "#8fc3ea", W: "#f7f2e4", Z: BLINK, a: "#56697a", k: "#1b2530", w: "#cfc6b2" },
+  lit: { Z: LIT.blink },
   rows: [
-    "....R....", "...tTt...", "..tTTTt..", ".tTTTTTt.", ".tWWWWWt.", ".tTTTTTt.", ".tTTTTTt.", "..aaaaa..", "..A...A..",
-    "..AaaaA..", "..A...A..", ".aA...Aa.", ".A.a.a.A.", ".A..a..A.", ".A.a.a.A.", "aA.....Aa", "A.......A",
+    "....Z....", "...kak...", "..kLGDk..",
+    ".kLGGGDk.", "kLGGGGDDk", "kHWWWWWwk",
+    "kLGGGGDDk", "kLGGGGDDk", "kDDDDDDDk",
+    ".kkkkkkk.", "..A.a.a..", "..J.a.J..",
+    "..AJJJa..", ".AJJaJJa.", ".AAAAAAA.",
+    ".A..a..a.", ".k..k..k.",
   ],
 };
 
 const SKYSCRAPER: LandmarkSprite = {
-  palette: { G: "#5c8fb8", g: "#3b6a91", Y: "#ffd66e", k: "#1b2530", R: BLINK },
-  lit: { R: LIT.blink },
+  palette: { A: "#8e9aa5", D: "#3b6a91", G: "#5c8fb8", I: "#cfd6dc", L: "#8fc3ea", U: "#ffd66e", Z: BLINK, a: "#56697a", k: "#1b2530" },
+  lit: { Z: LIT.blink },
   rows: [
-    "....R....", "....k....", "....k....", "...kkk...", "..gGGGg..", "..gYGYg..", "..gGGGg..", "..gGYGg..", ".gGGGGGg.",
-    ".gYGGYGg.", ".gGGGGGg.", ".gGYGGYg.", ".gGGGGGg.", ".gYGYGGg.", ".gGGGGGg.", ".gGGYGYg.", ".gGGGGGg.", ".gYGGGYg.",
-    ".gGGGGGg.", "ggGGkGGgg", "ggGGkGGgg",
+    "...kZk...", "...kak...", "...kak...",
+    "..kIAak..", ".kLGGGDk.", ".kLUGkDk.",
+    ".kLGGGDk.", "kLLGGGDDk", "kLUGkGUDk",
+    "kLGGGGGDk", "kLkGUGkDk", "kLGGGGGDk",
+    "kLUGkGUDk", "kLGGGGGDk", "kLkGUGkDk",
+    "kLGGGGGDk", "kLUGkGUDk", "kLGGGGGDk",
+    "kLGGkGGDk", "kLGGkGGDk", ".kkk.kkk.",
   ],
 };
 
 const WINDMILL: LandmarkSprite = {
-  palette: { W: "#f7f2e4", w: "#cfc6b2", B: "#bf5f3f", b: "#8e3f2a", S: "#e6ddc6", k: "#1b2530" },
+  palette: { F: "#e08a66", H: "#fffdf4", J: "#3f5a6d", T: "#c0603f", W: "#f7f2e4", k: "#1b2530", t: "#8e3f2a", w: "#cfc6b2" },
   rows: [
-    "S.........S", ".S.......S.", "..S.....S..", "...S...S...", "....SkS....", "....kbk....", "...SbBbS...", "..S.bBb.S..",
-    ".S..wWw..S.", "S...wWw...S", "...wWWWw...", "...wWkWw...", "..wWWWWWw..", "..wWWWWWw..", ".wWWWkWWWw.", "wwwwwwwwwww",
+    ".tH......t.", "..tH....tH.", "...tHkktH..",
+    "...ktTtH...", "...kFJtk...", "...Wtkt....",
+    "..WtHWWt...", ".WtkHWwWt..", ".tkHWWWwWt.",
+    "..kHWkWwk..", "..kHWWWwk..", ".kHWWWWWwk.",
+    ".kHWWkWWwk.", ".kHWWkWWwk.", "kHHWWWWWwwk",
+    ".kkkkkkkkk.",
   ],
 };
 
 const TV_TOWER: LandmarkSprite = {
-  palette: { A: "#8e9aa5", a: "#56697a", S: "#cfd6dc", R: BLINK, Y: "#ffd66e", k: "#1b2530" },
-  lit: { R: LIT.blink },
+  palette: { A: "#8e9aa5", I: "#cfd6dc", J: "#3f5a6d", U: "#ffd66e", Z: BLINK, a: "#56697a", k: "#1b2530" },
+  lit: { Z: LIT.blink },
   rows: [
-    "....R....", "....A....", "....A....", "....a....", "....A....", "...aSa...", "..SSSSS..", ".SkYkYkS.", "..SSSSS..",
-    "...aSa...", "....A....", "....a....", "....A....", "....A....", "....a....", "...aAa...", "...AaA...", "..aAAAa..",
-    ".aAAAAAa.",
+    "....Z....", "....I....", "....A....",
+    "...kak...", "..kIAak..", ".kIAAAak.",
+    "kIAAAAAak", ".kUkUkUk.", "kaaaaaaak",
+    ".kaJJJak.", "..kkakk..", "...IAa...",
+    "...IAa...", "...IAa...", "...IAa...",
+    "..kIAak..", ".kIAAAak.", "kIAAAAAak",
+    ".kkkkkkk.",
   ],
 };
 
