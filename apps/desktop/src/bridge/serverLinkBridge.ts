@@ -20,18 +20,6 @@ import {
 import { MAX_CUSTOM_RELAYS, parseRelaySettings, type RelaySettings } from "./relaySettingsBridge";
 import { array, exactKeys, record } from "./scopedValidation";
 
-/** The stable codes a refused link carries (`ServerLinkError::code`). */
-export const SERVER_LINK_ERROR_CODES = [
-  "server_link_too_long",
-  "server_link_malformed",
-  "server_link_version",
-  "server_link_relays",
-  "server_link_mailbox",
-  "server_link_pkarr",
-] as const;
-
-export type ServerLinkErrorCode = (typeof SERVER_LINK_ERROR_CODES)[number];
-
 /** A decoded link: its relays, canonical, its mailbox's route, and its pkarr relay. */
 export interface ServerLink {
   relays: string[];
@@ -82,7 +70,7 @@ function linkArgument(link: string): string {
   return link;
 }
 
-/** Decodes `link`; a refused link rejects with `{ code }`, a {@link ServerLinkErrorCode}. */
+/** Decodes `link`; a refused link rejects with `{ code }`, one of `ServerLinkError::code`'s `server_link_*` codes. */
 export async function readServerLink(link: string): Promise<ServerLink> {
   return invoke<unknown>("read_server_link", { link: linkArgument(link) }).then(parseServerLink);
 }
