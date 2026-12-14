@@ -106,6 +106,10 @@ async fn a_dropped_session_is_redialed_on_the_next_pass() {
 
 #[tokio::test(start_paused = true)]
 async fn a_suspended_phone_keeps_only_its_reduced_budget_without_visits_and_keeps_a_call() {
+    crate::scoped_room::test_support::bounded_session(suspend_and_resume_phone()).await;
+}
+
+async fn suspend_and_resume_phone() {
     use crate::{
         ScopedSessionNotificationLevel as Level, ScopedSessionPriorityChoice,
         ScopedSessionPriorityUpdate as Update,
@@ -253,6 +257,10 @@ async fn a_suspended_phone_keeps_only_its_reduced_budget_without_visits_and_keep
 
 #[tokio::test(start_paused = true)]
 async fn completion_before_install_is_reaped_without_closing_the_next_session() {
+    crate::scoped_room::test_support::bounded_session(exercise_early_completion()).await;
+}
+
+async fn exercise_early_completion() {
     let owner = TestAccount::create("b1-early-owner").await;
     let member = TestAccount::create("b1-early-member").await;
     let (room, _) = join_space(&owner, &member, test_now_ms());
@@ -1014,6 +1022,10 @@ async fn native_priority_preferences_and_notice_expiry_are_point_events_while_ac
 
 #[tokio::test(start_paused = true)]
 async fn thirty_real_rooms_complete_bidirectional_visits_with_actual_budget_and_delivery() {
+    crate::scoped_room::test_support::bounded_session(visit_thirty_rooms()).await;
+}
+
+async fn visit_thirty_rooms() {
     let owner = TestAccount::create("b2-fallback-owner").await;
     let member = TestAccount::create("b2-fallback-member").await;
     let mut rooms = Vec::new();
@@ -1190,6 +1202,10 @@ async fn a_completed_exchange_stays_complete_after_a_new_local_operation() {
 
 #[tokio::test(start_paused = true)]
 async fn a_targeted_session_at_zero_fanout_serves_a_pending_permit_and_then_expires() {
+    crate::scoped_room::test_support::bounded_session(serve_targeted_permit()).await;
+}
+
+async fn serve_targeted_permit() {
     let owner = TestAccount::create("service-zero-owner").await;
     let member = TestAccount::create("service-zero-member").await;
     let (room, _) = join_space(&owner, &member, test_now_ms());
@@ -1325,6 +1341,10 @@ async fn a_targeted_session_at_zero_fanout_serves_a_pending_permit_and_then_expi
 /// a reason to hold the visit open.
 #[tokio::test(start_paused = true)]
 async fn a_maintenance_visit_under_steady_traffic_completes_before_its_cutoff() {
+    crate::scoped_room::test_support::bounded_session(visit_under_traffic()).await;
+}
+
+async fn visit_under_traffic() {
     let owner = TestAccount::create("maint-traffic-owner").await;
     let member_1 = TestAccount::create("maint-traffic-member-1").await;
     let member_2 = TestAccount::create("maint-traffic-member-2").await;

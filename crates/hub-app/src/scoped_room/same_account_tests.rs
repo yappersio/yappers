@@ -1207,12 +1207,18 @@ async fn siblings_holding_a_space_keep_their_sessions(count: usize) {
 
 #[tokio::test(start_paused = true)]
 async fn three_siblings_holding_a_space_keep_their_sessions() {
-    siblings_holding_a_space_keep_their_sessions(3).await;
+    crate::scoped_room::test_support::bounded_session(
+        siblings_holding_a_space_keep_their_sessions(3),
+    )
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn four_siblings_holding_a_space_keep_their_sessions() {
-    siblings_holding_a_space_keep_their_sessions(4).await;
+    crate::scoped_room::test_support::bounded_session(
+        siblings_holding_a_space_keep_their_sessions(4),
+    )
+    .await;
 }
 
 /// ADR 0055 plan slice S37d (C3-1): a third device of an account fetches a
@@ -1442,6 +1448,10 @@ async fn a_cold_device_pulls_a_space_with_long_scopes() {
 /// kept per device, so neither displaces the other's and nobody redials.
 #[tokio::test(start_paused = true)]
 async fn two_online_devices_of_a_member_account_keep_their_sessions() {
+    crate::scoped_room::test_support::bounded_session(keep_online_member_sessions()).await;
+}
+
+async fn keep_online_member_sessions() {
     let seed = fresh_seed();
     let owner = Device::create("s37-two-online-owner").await;
     let m1 = Device::import("s37-two-online-m1", &seed).await;
@@ -2118,6 +2128,10 @@ async fn a_space_known_only_from_the_directory_is_fetched_after_a_restart() {
 /// there -- a first-come cap any two long-lived sessions held for good.
 #[tokio::test(start_paused = true)]
 async fn every_device_of_a_three_device_member_gets_its_own_session() {
+    crate::scoped_room::test_support::bounded_session(connect_three_devices()).await;
+}
+
+async fn connect_three_devices() {
     let seed = fresh_seed();
     let owner = Device::create("sw18-owner").await;
     let a1 = Device::import("sw18-a1", &seed).await;
@@ -2161,6 +2175,10 @@ async fn every_device_of_a_three_device_member_gets_its_own_session() {
 /// gets one of its own.
 #[tokio::test(start_paused = true)]
 async fn a_revoked_siblings_session_ends_and_its_replacement_gets_one() {
+    crate::scoped_room::test_support::bounded_session(replace_revoked_sibling()).await;
+}
+
+async fn replace_revoked_sibling() {
     let seed = fresh_seed();
     let a = Device::import("s37-replace-a", &seed).await;
     let b = Device::import("s37-replace-b", &seed).await;
@@ -2991,6 +3009,10 @@ impl CatchupWireTrace {
 #[tokio::test(start_paused = true)]
 async fn a_healed_authenticated_session_still_fetches_the_missing_cross_device_parent_before_recall()
  {
+    crate::scoped_room::test_support::bounded_session(recover_cross_device_parent()).await;
+}
+
+async fn recover_cross_device_parent() {
     let dag = make_cross_device_causal_dag().await;
     let CrossDeviceDag {
         d1,
@@ -4484,8 +4506,8 @@ mod own_read_through_tests;
 mod pending_leave_tests;
 mod read_receipts_clock_tests;
 mod read_sync_tests;
-mod restored_space_tests;
 mod restore_keys_tests;
+mod restored_space_tests;
 
 /// The revoked bundle recipient has never authored a Room Original. Its
 /// signed account freeze must still cause actual rotation at the sealer.

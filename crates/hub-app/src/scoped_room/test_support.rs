@@ -108,3 +108,57 @@ pub(super) fn finish_deferred_index(app: &Arc<HubApp>, room: RoomId) {
     }
     panic!("fixture permission work did not finish");
 }
+
+/// A continuously runnable task can prevent a paused runtime from advancing
+/// even its own timeout. Wake it independently without driving simulated time.
+async fn finishes_in(
+    limit: std::time::Duration,
+    case: impl std::future::Future<Output = ()>,
+) -> bool {
+    let (done, cancelled) = std::sync::mpsc::channel::<()>();
+    let (alarm, fired) = tokio::sync::oneshot::channel();
+    let timer = std::thread::spawn(move || {
+        if matches!(
+            cancelled.recv_timeout(limit),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            let _ = alarm.send(());
+        }
+    });
+    let finished = tokio::select! {
+        biased;
+        _ = fired => false,
+        () = Box::pin(case) => true,
+    };
+    drop(done);
+    timer.join().expect("session test timer");
+    finished
+}
+
+/// Retain the test's protocol deadlines and also bound setup and teardown.
+pub(super) async fn bounded_session(case: impl std::future::Future<Output = ()>) {
+    let limit = std::time::Duration::from_secs(180);
+    assert!(
+        finishes_in(limit, case).await,
+        "session test exceeded {limit:?} of wall time"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_deadline_fires_without_any_virtual_clock_progress() {
+    let before = tokio::time::Instant::now();
+    let stalled = async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    };
+    assert!(!finishes_in(std::time::Duration::from_millis(25), stalled).await);
+    assert_eq!(tokio::time::Instant::now(), before);
+    assert!(
+        finishes_in(
+            std::time::Duration::from_secs(5),
+            tokio::time::sleep(std::time::Duration::from_secs(3_600))
+        )
+        .await
+    );
+}

@@ -95,6 +95,10 @@ fn catch_ups_with(device: &Device, peer: AccountId) -> Vec<Recovered> {
 
 #[tokio::test(start_paused = true)]
 async fn a_restored_device_takes_a_listed_space_from_the_member_its_directory_hints_at() {
+    crate::scoped_room::test_support::bounded_session(take_hinted_space()).await;
+}
+
+async fn take_hinted_space() {
     let (owner, restored, room_id, channel_id) = restored_listing("t63-hinted").await;
     let network = MemoryNetwork::new();
     let restored_runtime = spawn_runtime(&restored, &network);
@@ -109,6 +113,10 @@ async fn a_restored_device_takes_a_listed_space_from_the_member_its_directory_hi
 /// a Space the restored device only lists nothing: it is refused as for an unknown Space.
 #[tokio::test(start_paused = true)]
 async fn a_restored_device_takes_nothing_of_a_listed_space_from_an_unhinted_member() {
+    crate::scoped_room::test_support::bounded_session(refuse_unhinted_member()).await;
+}
+
+async fn refuse_unhinted_member() {
     let seed = fresh_seed();
     let old = Device::import("t63-unhinted-old", &seed).await;
     let restored = Device::import("t63-unhinted-new", &seed).await;
@@ -149,6 +157,10 @@ async fn a_restored_device_takes_nothing_of_a_listed_space_from_an_unhinted_memb
 /// that never brings it, though the device asks for it by id, admits nothing.
 #[tokio::test(start_paused = true)]
 async fn a_restored_device_admits_no_history_that_lacks_its_listed_membership() {
+    crate::scoped_room::test_support::bounded_session(refuse_incomplete_history()).await;
+}
+
+async fn refuse_incomplete_history() {
     let (owner, restored, room_id, _channel_id) = restored_listing("t63-lacking").await;
     let membership = listed_membership(&restored, room_id);
     let genesis =
@@ -240,6 +252,10 @@ async fn a_restored_device_admits_no_history_that_lacks_its_listed_membership() 
 /// arrive whole, here and on the member.
 #[tokio::test(start_paused = true)]
 async fn a_restored_device_that_removed_the_creator_device_still_takes_its_space() {
+    crate::scoped_room::test_support::bounded_session(restore_after_creator_removal()).await;
+}
+
+async fn restore_after_creator_removal() {
     let seed = fresh_seed();
     let old = Device::import("t63-creator-old", &seed).await;
     let restored = Device::import("t63-creator-new", &seed).await;
@@ -343,6 +359,10 @@ async fn a_restored_device_fixes_only_once_it_holds_every_channels_authority_sco
 /// and the channel's whole history from a member.
 #[tokio::test(start_paused = true)]
 async fn a_device_paired_after_the_founder_device_was_removed_takes_the_whole_channel() {
+    crate::scoped_room::test_support::bounded_session(pair_after_founder_removal()).await;
+}
+
+async fn pair_after_founder_removal() {
     let seed = fresh_seed();
     let founder = Device::import("devloss-paired-founder", &seed).await;
     let second = Device::import("devloss-paired-second", &seed).await;
@@ -394,6 +414,10 @@ async fn a_device_paired_after_the_founder_device_was_removed_takes_the_whole_ch
 /// taken.
 #[tokio::test(start_paused = true)]
 async fn a_removal_dated_before_the_devices_records_leaves_a_fresh_device_the_whole_space() {
+    crate::scoped_room::test_support::bounded_session(restore_after_backdated_removal()).await;
+}
+
+async fn restore_after_backdated_removal() {
     let seed = fresh_seed();
     let founder = Device::import("gov03-founder", &seed).await;
     let second = Device::import("gov03-second", &seed).await;
@@ -441,6 +465,10 @@ async fn a_removal_dated_before_the_devices_records_leaves_a_fresh_device_the_wh
 /// three accounts whole: the owner's and both members' messages, from the online holders.
 #[tokio::test(start_paused = true)]
 async fn a_paired_device_takes_the_whole_channel_of_a_multi_member_space() {
+    crate::scoped_room::test_support::bounded_session(pair_multi_member_space()).await;
+}
+
+async fn pair_multi_member_space() {
     let seed = fresh_seed();
     let owner = Device::import("pair-multi-owner", &seed).await;
     let first = Device::create("pair-multi-first").await;
@@ -526,6 +554,10 @@ async fn an_account_created_spaces_record_hints_at_a_member_once_one_joined() {
 /// dials that member and takes the Space.
 #[tokio::test(start_paused = true)]
 async fn a_restored_device_takes_an_account_created_space_from_its_restated_hint() {
+    crate::scoped_room::test_support::bounded_session(restore_from_restated_hint()).await;
+}
+
+async fn restore_from_restated_hint() {
     let seed = fresh_seed();
     let old = Device::import("t63-restated-old", &seed).await;
     let restored = Device::import("t63-restated-new", &seed).await;
@@ -566,6 +598,10 @@ async fn a_restored_device_takes_an_account_created_space_from_its_restated_hint
 /// it dials the account's friends, and the friend who is a member brings the Space.
 #[tokio::test(start_paused = true)]
 async fn a_restored_device_takes_an_unhinted_account_created_space_from_a_friend() {
+    crate::scoped_room::test_support::bounded_session(restore_from_friend()).await;
+}
+
+async fn restore_from_friend() {
     let seed = fresh_seed();
     let old = Device::import("t63-friend-old", &seed).await;
     let restored = Device::import("t63-friend-new", &seed).await;

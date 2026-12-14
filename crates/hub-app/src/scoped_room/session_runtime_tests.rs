@@ -1925,6 +1925,10 @@ async fn runtime_attachment_permit_request_fails_fast_with_no_live_session() {
 /// device's own outbound sessions).
 #[tokio::test(start_paused = true)]
 async fn bounded_fanout_still_converges_a_message_to_every_member() {
+    crate::scoped_room::test_support::bounded_session(converge_bounded_fanout()).await;
+}
+
+async fn converge_bounded_fanout() {
     let fanout = session_runtime::ScopedSessionFanout {
         outbound_target_per_room: 2,
         inbound_limit_per_room: 4,
@@ -2235,6 +2239,10 @@ async fn wait_for_connected_peer(
 /// checked only once every member holds it.
 #[tokio::test(start_paused = true)]
 async fn twenty_member_space_converges_within_the_default_fanout() {
+    crate::scoped_room::test_support::bounded_session(converge_twenty_members()).await;
+}
+
+async fn converge_twenty_members() {
     const MEMBERS: usize = 19;
     let owner = TestAccount::create("s27c-twenty-owner").await;
     let owner_account = owner.account_id();
@@ -3475,6 +3483,10 @@ async fn a_dropped_session_is_redialed_first_by_the_side_whose_dial_wins() {
 /// frame's write by ten seconds, and closed on it, redialed here.
 #[tokio::test(start_paused = true)]
 async fn sustained_overload_keeps_every_session_open() {
+    crate::scoped_room::test_support::bounded_session(exercise_sustained_overload()).await;
+}
+
+async fn exercise_sustained_overload() {
     const MESSAGES: usize = 200;
     const DELIVERY_BOUND: Duration = Duration::from_secs(900);
     let owner = TestAccount::create("sr-a2-overload-owner").await;
