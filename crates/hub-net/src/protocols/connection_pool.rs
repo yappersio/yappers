@@ -101,8 +101,15 @@ struct PooledConnection {
     connection: Arc<HubConnection>,
     last_used: Instant,
     in_flight: usize,
+    /// Requests in a row that failed on this still-open connection.
+    failures: u8,
     typing_sequence: Arc<std::sync::atomic::AtomicU64>,
 }
+
+/// 0.0.3 review L4: failed requests in a row an open connection may see before it leaves the
+/// pool. A deadline or a peer's refusal says nothing about the link; a closed connection always
+/// leaves at once.
+const FAILURES_BEFORE_EVICTION: u8 = 2;
 
 #[derive(Debug)]
 struct DialSlot {
@@ -377,6 +384,7 @@ impl ConnectionPool {
                     connection,
                     last_used: Instant::now(),
                     in_flight: 1,
+                    failures: 0,
                     typing_sequence: Arc::clone(&typing_sequence),
                 },
             ) && previous.in_flight == 0
@@ -394,8 +402,10 @@ impl ConnectionPool {
         }
     }
 
-    /// Ends one request on `connection`: after a failure the connection leaves
-    /// the pool, and closes once its other requests end.
+    /// Ends one request on `connection`: after a failure on a closed connection, or the
+    /// second failure in a row on an open one, the connection leaves the pool and closes once
+    /// its other requests end (L4: one refused or timed-out request no longer drops a healthy
+    /// link and forces a fresh dial).
     fn settle(&self, key: PoolKey, connection: &Arc<HubConnection>, succeeded: bool) {
         let mut pooled = self.lock();
         let Some(entry) = pooled
@@ -406,7 +416,12 @@ impl ConnectionPool {
         };
         entry.in_flight = entry.in_flight.saturating_sub(1);
         entry.last_used = Instant::now();
-        if !succeeded {
+        if succeeded {
+            entry.failures = 0;
+            return;
+        }
+        entry.failures = entry.failures.saturating_add(1);
+        if connection.is_closed() || entry.failures >= FAILURES_BEFORE_EVICTION {
             pooled.remove(&key);
         }
     }
@@ -612,7 +627,10 @@ mod tests {
         pool.checkout(client.id(), peers[0].id(), HubProtocol::FriendPacket)
             .expect("first is still pooled")
             .finish(true);
-        assert!(pool.checkout(client.id(), peers[1].id(), HubProtocol::FriendPacket).is_none());
+        assert!(
+            pool.checkout(client.id(), peers[1].id(), HubProtocol::FriendPacket)
+                .is_none()
+        );
         timeout(Duration::from_secs(1), connections[1].closed())
             .await
             .expect("an evicted idle connection closes");
@@ -627,7 +645,10 @@ mod tests {
             Arc::clone(&connections[3]),
         );
         assert_eq!(pool.len(), 2);
-        assert!(pool.checkout(client.id(), peers[3].id(), HubProtocol::FriendPacket).is_none());
+        assert!(
+            pool.checkout(client.id(), peers[3].id(), HubProtocol::FriendPacket)
+                .is_none()
+        );
         assert!(!unpooled.connection().is_closed());
 
         drop((first, second, unpooled));
@@ -635,6 +656,38 @@ mod tests {
         for peer in peers {
             peer.close().await;
         }
+        client.close().await;
+    }
+
+    /// 0.0.3 review L4: one failed request (a deadline, a refusal) evicted and later closed a
+    /// healthy pooled link, so the next send dialed again. An open link stays after one
+    /// failure; a second in a row, or a closed link, leaves.
+    #[tokio::test]
+    async fn one_failed_request_keeps_a_healthy_pooled_link() {
+        let client = endpoint(0xd1).await;
+        let server = endpoint(0xd2).await;
+        server.set_alpns(vec![HubProtocol::FriendPacket.alpn().to_vec()]);
+        let (connection, _incoming) = dial(&client, &server, HubProtocol::FriendPacket).await;
+        let pool = ConnectionPool::with_test_limits(Duration::from_secs(60), 4);
+        pool.insert(
+            client.id(),
+            HubProtocol::FriendPacket,
+            Arc::clone(&connection),
+        )
+        .finish(true);
+        pool.checkout(client.id(), server.id(), HubProtocol::FriendPacket)
+            .expect("pooled")
+            .finish(false);
+        let again = pool
+            .checkout(client.id(), server.id(), HubProtocol::FriendPacket)
+            .expect("one failure keeps an open link");
+        again.finish(false);
+        assert!(
+            pool.checkout(client.id(), server.id(), HubProtocol::FriendPacket)
+                .is_none(),
+            "a second failure in a row evicts it"
+        );
+        server.close().await;
         client.close().await;
     }
 
