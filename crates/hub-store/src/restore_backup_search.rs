@@ -254,6 +254,9 @@ fn prefixed_keys(
     Ok(keys)
 }
 
+/// A found copy waiting for its merge: its ciphertext hash and the file.
+pub type FoundRestoreCopy = ([u8; 32], Vec<u8>);
+
 fn found_copy_key(ciphertext_hash: &[u8; 32]) -> Vec<u8> {
     [FOUND_COPY_PREFIX, ciphertext_hash.as_slice()].concat()
 }
@@ -406,7 +409,7 @@ impl Store {
     }
 
     /// The found copies that wait to be merged, by ciphertext hash.
-    pub fn found_restore_copies(&self) -> Result<Vec<([u8; 32], Vec<u8>)>, StoreError> {
+    pub fn found_restore_copies(&self) -> Result<Vec<FoundRestoreCopy>, StoreError> {
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::RESTORE_BACKUP_SEARCH)?;
         let mut copies = Vec::new();
