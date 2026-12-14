@@ -232,6 +232,6 @@ describe("YappPickerView Recent tab", () => {
   });
 
   it("names the tab in every locale", () => {
-    expect(render(model({ text: trCatalog.webxdc }), { recent: RECENT, locale: "tr" })).toContain("Son kullanılanlar");
+    expect(render(model({ text: trCatalog.webxdc }), { recent: RECENT, locale: "tr" })).toContain(">Geçmiş<");
   });
 });

@@ -511,6 +511,37 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
       await new Promise((resolve) => window.setTimeout(resolve, 400));
       return structuredClone(CATALOG);
     },
+    // The "Your Yapps" history and the picker's Recent tab: Kenji's DM Yapps, newest first, then one
+    // in Tokyo's #general. One page; no live updates.
+    my_yapp_sessions: () => {
+      const tokyo = world.spaces?.find((space) => space.spaceId === spaceId("tokyo"));
+      const dm = [...instances].reverse().map((item, index) => ({
+        instance: item.instance,
+        manifestName: item.manifestName,
+        iconHash: null,
+        createdBy: item.createdBy,
+        place: { kind: "dm", peerAccountId: item.peerAccountId },
+        messageId: item.deliveryId,
+        lastActivityMs: Date.now() - (index + 1) * 47 * 60_000,
+        isHost: item.createdBy === localAccountId,
+        hasUnseen: index === 0,
+        needsNewer: false,
+      }));
+      const channel = tokyo === undefined ? [] : [{
+        instance: hexId("webxdc:recent-tokyo").slice(0, 32),
+        manifestName: "Checklist",
+        iconHash: null,
+        createdBy: localAccountId,
+        place: { kind: "channel", roomId: tokyo.spaceId, channelId: channelId("tokyo", "general"),
+          spaceName: tokyo.name, channelName: "general", appRoom: false },
+        messageId: null,
+        lastActivityMs: Date.now() - 26 * 3_600_000,
+        isHost: false,
+        hasUnseen: false,
+        needsNewer: false,
+      }];
+      return { sessions: [...dm, ...channel], next: null };
+    },
     my_yapps_list: () => ({ official: OFFICIAL_YAPPS.map((yapp) => ({ ...yapp })), yapps: myYapps.map((yapp) => structuredClone(yapp)) }),
     my_yapps_add_file: ({ request }) => keepYapp(request.fileName.replace(/\.xdc$/iu, ""), request.fileName, request.bundle.length, null, { kind: "file" }),
     my_yapps_add_catalog: async ({ request }) => {

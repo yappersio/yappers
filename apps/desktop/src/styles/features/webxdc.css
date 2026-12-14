@@ -636,6 +636,20 @@
   overscroll-behavior: contain;
 }
 
+/* Four tabs on a phone: tighter triggers sharing the row, so no word is cut (Turkish "Yapp'lerim"). */
+@media (max-width: 480px) {
+  .hub-scope-webxdc-add.hub-part-picker .hub-scope-tabs.hub-part-list {
+    gap: var(--hub-space-0-5);
+  }
+
+  .hub-scope-webxdc-add.hub-part-picker .hub-scope-tabs.hub-part-trigger {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-inline-size: 0;
+    padding-inline: var(--hub-space-1-5);
+  }
+}
+
 /* Recent holds the composer history's list, which scrolls itself (virtualized): the pane does not. */
 .hub-scope-webxdc-add.hub-part-pane[data-tab="recent"] {
   max-block-size: none;
