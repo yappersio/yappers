@@ -1,10 +1,15 @@
 // Pixel City's sprites (design-system 4.5, 11.5, 11.7; the mockup's
 // "Sprites"): the 12 x 12 people rows, the landmark of every kind of the
 // landmark library, the home dome, the crane (New) and the door (Join), and
-// the clouds. The mockup's own sprites are copied cell for cell (Tokyo's
-// tower, Galata, the dome, the crane, the door, the clouds); the kinds the
-// mockup does not draw are drawn in the same hand, palette and scale (at
-// most 26 cells a side, drawn at x2).
+// the clouds. The crane, the door and the clouds are the mockup's, cell for
+// cell. The landmarks (and the skyline's other buildings in `buildings.ts`
+// and `cityLandmarks.ts`) are one set in one hand: shared material ramps
+// (cream, stone, red, brick, steel, amber, glass, water, green; each a
+// highlight, base and shade), light from the top left (highlight on the left
+// face, shade on the right), a 1-px ink outline (#1b2530) around every solid
+// mass so it reads on the day, sea and night bands alike, and thin members
+// (masts, cables, legs, sails) drawn as unoutlined two-tone lines. At most 26
+// cells a side, drawn at x2.
 // Cells whose palette entry is `blink` or `twinkle` are the lit ones the
 // skyline blinks in steps (the mockup's `.blink` and `.twk` classes).
 
@@ -117,21 +122,32 @@ export interface LandmarkSprite extends Sprite {
 }
 
 const TOKYO: LandmarkSprite = {
-  palette: { R: "#d9482b", r: "#9b2d1a", W: "#f7f2e4", w: "#cfc6b2", Y: "#ffd66e" },
+  palette: { E: "#e8704f", H: "#fffdf4", I: "#cfd6dc", R: "#d9482b", U: "#ffd66e", W: "#f7f2e4", Z: BLINK, a: "#56697a", k: "#1b2530", r: "#9b2d1a", w: "#cfc6b2" },
+  lit: { Z: LIT.blink },
   rows: [
-    "......r......", "......R......", "......W......", "......R......", ".....rRR.....", ".....WWW.....", ".....rRR.....",
-    "....YYYYY....", "....wWWWW....", ".....rRR.....", ".....rRR.....", ".....wWW.....", ".....rRR.....", "....rRRRR....",
-    "...wWWWWWW...", "...YYYYYYY...", "...wWWWWWW...", "...rR...rR...", "...rR...RR...", "..rRwWWWwRR..", "..rR.....RR..",
-    "..r.......R..", ".rRRRRRRRRRR.", ".r.........R.", "rR.........RR", "r...........R",
+    "......Z......", "......I......", "......I......",
+    "......a......", "......a......", ".....Ear.....",
+    "....kEWrk....", "...kHWWWwk...", "....kUkUk....",
+    "...kERRRrk...", "....kkkkk....", ".....EWr.....",
+    ".....ERr.....", ".....EWr.....", "...kEkkkrk...",
+    "..kHWWWWWwk..", "...kUkUkUk...", "..kERRRRRrk..",
+    "...kkkkkkk...", "....ER.Rr....", "...ER...Rr...",
+    "...WWWWWWw...", "..Errrrrrrr..", "..ER.....Rr..",
+    ".ER.......Rr.", ".kk.......kk.",
   ],
 };
 
 const GALATA: LandmarkSprite = {
-  palette: { k: "#1b2530", S: "#4d5d6b", s: "#8aa0b1", C: "#f3e6c4", T: "#c0603f", t: "#8e3f2a", Y: "#ffd98a" },
+  palette: { A: "#8e9aa5", F: "#e08a66", H: "#fffdf4", I: "#cfd6dc", T: "#c0603f", U: "#ffd66e", W: "#f7f2e4", a: "#56697a", k: "#1b2530", t: "#8e3f2a", w: "#cfc6b2" },
   rows: [
-    ".....k.....", ".....S.....", "....sSS....", "....sSS....", "...ssSSS...", "...ssSSS...", "..sssSSSS..", "..sssSSSS..",
-    ".sssSSSSSS.", "CCCCCCCCCCC", ".CkCkCkCkC.", ".CkCkCkCkC.", "CCCCCCCCCCC", ".tTTTTTTTt.", ".tTTYTTTTt.", ".tTTTTTTTt.",
-    ".tTTTTTYTt.", ".tTTTTTTTt.", ".tTYTTTTTt.", ".tTTTTTTTt.", ".tTTTTTTTt.", "ttTTTTTTTtt", "ttTTTTTTTtt",
+    "....kIk....", "....kak....", "...kIAak...",
+    "...kIAak...", "..kIAAaak..", "..kIAAAak..",
+    ".kIAAAAaak.", ".kIAAAAAak.", "kIAAAAAAaak",
+    "kHWWWWWWWwk", "kWkWkWkWkwk", "kwwwwwwwwwk",
+    "kFTTTTTTttk", "kFTTkTTTttk", "kFTTUTTTttk",
+    "kFTTTTTTttk", "kFTTTTTkTtk", "kFTTTTTUttk",
+    "kFTTTTTTttk", "kFkTTTTTttk", "kFUTTTTTttk",
+    "kFTTTkkTttk", ".kkkk..kkk.",
   ],
 };
 
@@ -167,11 +183,22 @@ function domeRows(): string[] {
     }
     rows.push(row);
   }
-  return rows;
+  return outlined(rows);
+}
+
+/** The building set's 1-px ink outline (`k`): every empty cell beside a filled one, by its four sides. */
+function outlined(rows: readonly string[]): string[] {
+  const filled = (x: number, y: number) => {
+    const char = rows[y]?.[x];
+    return char !== undefined && char !== ".";
+  };
+  return rows.map((row, y) =>
+    [...row].map((char, x) => (char === "." && (filled(x - 1, y) || filled(x + 1, y) || filled(x, y - 1) || filled(x, y + 1)) ? "k" : char)).join(""),
+  );
 }
 
 export const HOME_DOME: LandmarkSprite = {
-  palette: { H: "#fffdf4", W: "#f6eedb", w: "#d6cbb1", l: "#c2b89f", L: "#a89d84", R: "#d24a2e", r: "#962c1a", P: "#cfd6dc", p: "#8e9aa5" },
+  palette: { H: "#fffdf4", W: "#f6eedb", w: "#d6cbb1", l: "#c2b89f", L: "#a89d84", R: "#d24a2e", r: "#962c1a", P: "#cfd6dc", p: "#8e9aa5", k: "#1b2530" },
   rows: domeRows(),
 };
 
@@ -202,68 +229,89 @@ export const SCAFFOLD: LandmarkSprite = {
 };
 
 const CLOCK_TOWER: LandmarkSprite = {
-  palette: { W: "#f3e6c4", w: "#cdb382", T: "#c0603f", t: "#8e3f2a", C: "#fffcf2", k: "#1b2530", Y: "#ffd66e" },
+  palette: { F: "#e08a66", H: "#fffdf4", S: "#e6ddc6", T: "#c0603f", U: "#ffd66e", W: "#f7f2e4", a: "#56697a", k: "#1b2530", s: "#b3a88f", t: "#8e3f2a" },
   rows: [
-    "....k....", "....t....", "...tTt...", "..tTTTt..", ".tTTTTTt.", ".wWWWWWw.", ".wWCCCWw.", ".wCCkCCw.", ".wCCkkCw.",
-    ".wWCCCWw.", ".wWWWWWw.", ".wWYWYWw.", ".wWWWWWw.", ".wWYWYWw.", ".wWWWWWw.", ".wWYWYWw.", ".wWWWWWw.", ".wWYWYWw.",
-    ".wWWWWWw.", "wwWWkWWww", "wwWWkWWww",
+    "...kak...", "...kak...", "..kFTtk..",
+    ".kFTTTtk.", "kFTTTTttk", "kWSSSSSsk",
+    "kWSHHHSsk", "kWHHkHHsk", "kWHHkkHsk",
+    "kWSHHHSsk", "kWSSSSSsk", "kWSUSUSsk",
+    "kWSUSUSsk", "kWSSSSSsk", "kWSUSUSsk",
+    "kWSUSUSsk", "kWSSSSSsk", "kWSSSSSsk",
+    "kWSSkSSsk", "kWSSkSSsk", ".kkk.kkk.",
   ],
 };
 
 const LIGHTHOUSE: LandmarkSprite = {
-  palette: { W: "#f7f2e4", w: "#cfc6b2", R: "#d9482b", r: "#9b2d1a", k: "#1b2530", L: BLINK, G: "#56697a" },
-  lit: { L: "#ffd66e" },
+  palette: { A: "#8e9aa5", E: "#e8704f", H: "#fffdf4", I: "#cfd6dc", R: "#d9482b", W: "#f7f2e4", Z: BLINK, a: "#56697a", k: "#1b2530", r: "#9b2d1a", w: "#cfc6b2" },
+  lit: { Z: LIT.blink },
   rows: [
-    "....k....", "...rRr...", "..kkkkk..", "..kLLLk..", "..kLLLk..", ".GGGGGGG.", "...rRr...", "...WWw...", "...RRr...",
-    "...RRr...", "..WWWWw..", "..WWWWw..", "..RRRRr..", "..RRRRr..", "..WWWWw..", "..WWWWw..", ".RRRRRRr.", ".RRRRRRr.",
-    ".WWWkWWw.", "wwwwwwwww",
+    "...kak...", "..kErrk..", ".kERRRrk.",
+    "..kZZZk..", ".kkZZZkk.", "kIAAAAAak",
+    ".kkHWwkk.", "..kERrk..", "..kERrk..",
+    "..kHWwk..", ".kHWWWwk.", ".kERRRrk.",
+    ".kERRRrk.", ".kHWkWwk.", ".kHWWWwk.",
+    "kERRRRRrk", "kERRRRRrk", "kHWWkWWwk",
+    "kHWWkWWwk", ".kkk.kkk.",
   ],
 };
 
 const RADIO_MAST: LandmarkSprite = {
-  palette: { R: BLINK, W: "#f7f2e4", r: "#c8442b", A: "#56697a", a: "#8e9aa5" },
-  lit: { R: LIT.blink },
+  palette: { A: "#8e9aa5", E: "#e8704f", H: "#fffdf4", I: "#cfd6dc", R: "#d9482b", W: "#f7f2e4", Z: BLINK, a: "#56697a", k: "#1b2530", r: "#9b2d1a", w: "#cfc6b2" },
+  lit: { Z: LIT.blink },
   rows: [
-    "....R....", "....A....", "....A....", "...rAr...", "....A....", "...aAa...", "...AaA...", "...rAr...", "...AaA...",
-    "...aAa...", "..aA.Aa..", "..rA.Ar..", "..Aa.aA..", "..aA.Aa..", "..A...A..", ".rA...Ar.", ".Aa...aA.", ".aA...Aa.",
-    ".A.....A.", "rA.....Ar", "A.......A",
+    "....Z....", "....I....", "....a....",
+    "...ERr...", "...E.r...", "...Ear...",
+    "...HWw...", "...AaA...", "..HA.Aw..",
+    "..ARRRA..", "..Aa..A..", "..A..aA..",
+    "..AWWWA..", ".Aa....A.", ".A....aA.",
+    ".ARRRRRA.", ".Aa....A.", "AE....arA",
+    "AWWWWWWWA", "kIAAAAAak", ".kkkkkkk.",
   ],
 };
 
 const SUSPENSION_BRIDGE: LandmarkSprite = {
-  palette: { R: "#c8442b", r: "#8e3020", C: "#9b2d1a", D: "#56697a", d: "#1b2530" },
+  palette: { A: "#8e9aa5", E: "#e8704f", I: "#cfd6dc", R: "#d9482b", a: "#56697a", k: "#1b2530", r: "#9b2d1a" },
   rows: [
-    "....RR..............RR....", "....Rr..............Rr....", "...CRrC............CRrC...", "..C.Rr.C..........C.Rr.C..",
-    ".C..RRR.C........C.RRR..C.", "C...Rr...CC....CC...Rr...C", "....Rr.....CCCC.....Rr....", "C.C.RRC.C.C.C.C.C.CRRC.C.C",
-    "DDDDRrDDDDDDDDDDDDDDRrDDDD", "ddddRrddddddddddddddRrdddd", "....RR..............RR....", "....Rr..............Rr....",
+    "...kErk............kErk...", "...kErk............kErk...", "...kRRR............RRRk...",
+    "...RErAR..........RkErR...", "..RAErA.R........RAkErkR..", "...ARRA..R......R.AkRRk...",
+    ".R.AErA..ARRRRRR..AkErk.R.", "R..kErk..A..A..A..AkErk.AR", "IIIIErIIIIIIIIIIIIIIErIIII",
+    "aaaaEraaaaaaaaaaaaaaEraaaa", "kkkkErkkkkkkkkkkkkkkErkkkk", "...kErk............kErk...",
   ],
 };
 
 const FERRIS_WHEEL: LandmarkSprite = {
-  palette: { W: "#f7f2e4", w: "#cfc6b2", R: "#d9482b", Y: "#ffd66e", A: "#56697a", C: TWINKLE },
+  palette: { A: "#8e9aa5", C: TWINKLE, H: "#fffdf4", I: "#cfd6dc", R: "#d9482b", W: "#f7f2e4", Y: "#f0b429", a: "#56697a", k: "#1b2530", w: "#cfc6b2" },
   lit: { C: LIT.twinkle },
   rows: [
-    "......RwWR.......", "....ww.W..ww.....", "...Y...W...Y.....", "..w....W....w....", ".w.....W.....w...", ".w..w..W..w..w...",
-    "C....w.W.w....C..", "w.....wWw.....w..", "wWWWWWWAWWWWWWw..", "w.....wWw.....w..", "C....w.W.w....C..", ".w..w..W..w..w...",
-    ".w....AWA....w...", "..w..A.W.A..w....", "...Y.A...A.Y.....", "....wA...Aw......", "....A.....A......", "AAAAAAAAAAAAAAA..",
+    "......kkkkk......", "....kYHHHWWRk....", "...kHHHkwkWWWk...",
+    "..kHHkk.w.kkWWk..", "..CHkw..w..wkWC..", ".kHHk.w.w.w.kWWk.",
+    ".kHk...www...kWk.", ".kHwwwwwIwwwwwWk.", ".kWk...waw....w..",
+    ".kWWk.wAwaw..ww..", "..RWkw.Awa.w.wR..", "..kWWkA.w.a.ww...",
+    "...kWWAkw.aww....", "....kAWWWwwa.....", ".....aaaaaaa.....",
+    "..kkAkkkkkkkakk..", ".kIAAAAAAAAAAAak.", "..kkkkkkkkkkkkk..",
   ],
 };
 
 const WIND_TURBINES: LandmarkSprite = {
-  palette: { W: "#f7f2e4", w: "#cfc6b2", A: "#8e9aa5" },
+  palette: { A: "#8e9aa5", H: "#fffdf4", J: "#3f5a6d", W: "#f7f2e4", X: "#8fae62", a: "#56697a", k: "#1b2530", x: "#6b8b4d" },
   rows: [
-    "...W..............", "...W........W.....", "...W........W.....", "...Ww.......W.....", "...w.WW.....Ww....",
-    "..W..........w.WW.", ".W..w......W......", "W...w.....W..w....", "....w.........w...", "....w.........w...",
-    "....w.........w...", "....w.........w...", "....w.........w...", "....w.........w...", "....w.........w...",
-    "...www.......www..", "AAAAAAAAAAAAAAAAAA",
+    "..................", "..................", ".....H............",
+    "....HA............", "....HA............", "...HaJ.......H....",
+    ".HHAAH.......HA...", ".AA.WAH.....HaJ...", "....WAAH...HAAH...",
+    "....WA.A...A.WAH..", "....WA.......WAA..", "....WA.......WA...",
+    "....WA.......WA...", "....WA.......WA...", ".kkkWAkkkkkkkWAkk.",
+    "kXXXXXxxxxxxxxxxxk", ".kkkkkkkkkkkkkkkk.",
   ],
 };
 
 const KILN: LandmarkSprite = {
-  palette: { B: "#bf5f3f", b: "#8e3f2a", s: "#cfd6dc", S: "#e4ecf2", k: "#1b2530", Y: "#ffd66e" },
+  palette: { A: "#8e9aa5", F: "#e08a66", I: "#cfd6dc", T: "#c0603f", U: "#ffd66e", k: "#1b2530", t: "#8e3f2a" },
   rows: [
-    "....sS......", "...SsS......", "....sSs.....", ".....bB.....", "....bBBb....", "....bBBb....", "...bBBBBb...",
-    "..bBBBBBBb..", ".bBBBBBBBBb.", "bBBBBBBBBBBb", "bBBBBBBBBBBb", "bBBBkYYkBBBb", "bBBBkYYkBBBb", "bbbbbbbbbbbb",
+    "....II......", "...IIAI.....", ".....IA.....",
+    "....kFTk....", "...kFTTtk...", "...kFTTtk...",
+    "..kFTTTTtk..", ".kFTTTTTTtk.", "kFTTTTTTTttk",
+    "kFTTTTTTTttk", "kFTTkkkTTttk", "kFTTkUUkTttk",
+    "kttttttttttk", ".kkkkkkkkkk.",
   ],
 };
 
