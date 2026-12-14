@@ -74,7 +74,7 @@ export function SoundboardCallButton({ model, voicePart }: { model: CallStripMod
   if (mobile) {
     return (
       <>
-        <HubIconButton ref={trigger} size={size} label={text.open} pressed={sheetOpen} aria-haspopup="dialog"
+        <HubIconButton ref={trigger} size={size} label={text.open} pressed={voicePart === undefined ? sheetOpen : undefined} aria-haspopup="dialog"
           aria-expanded={sheetOpen} aria-controls={sheetOpen ? sheetId : undefined} icon={icon}
           {...part} onClick={() => setSheetOpen(!sheetOpen)} />
         {sheetOpen && (
@@ -106,8 +106,12 @@ export function SoundboardCallButton({ model, voicePart }: { model: CallStripMod
                 "data-part": "root",
                 "data-size": "md",
                 "data-tone": "neutral",
-                "data-pressed": props["aria-expanded"] ? "" : undefined,
-                "aria-pressed": props["aria-expanded"],
+                // Over the call the open panel shows as pressed; the voice panel's keys keep that
+                // fill for Mute and Deafen, so there it opens like Voice settings does.
+                ...(voicePart === undefined ? {
+                  "data-pressed": props["aria-expanded"] ? "" : undefined,
+                  "aria-pressed": props["aria-expanded"],
+                } : {}),
                 ...part,
                 "aria-label": text.open,
               })}

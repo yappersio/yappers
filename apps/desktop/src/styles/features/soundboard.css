@@ -168,12 +168,13 @@
   line-height: 1.2;
 }
 
-/* The state glyph in the lower corner; the refused pad's wait across its middle. */
+/* The state glyph at the top, between the corner keys; the refused pad's wait across its middle. */
 .soundboard-pad-mark {
   position: absolute;
-  inset-block-end: calc(var(--pad-shelf) + 4px);
-  inset-inline-end: 6px;
+  inset-block-start: 8px;
+  inset-inline: 28px;
   display: flex;
+  justify-content: center;
   align-items: center;
   color: var(--hub-text-tertiary);
 }

@@ -423,7 +423,7 @@ function SoundPad({ tile, state, previewing, mark, focusable, wait, text, action
   );
 }
 
-/** The pad's state glyph in its lower corner: nothing while it simply plays. */
+/** The pad's state glyph at its top: nothing while it simply plays. */
 function PadMark({ state, wait, text }: { state: SoundTileState; wait: number; text: SoundboardText }) {
   if (state === "downloading") {
     return <span className="soundboard-pad-mark"><HubLoading size="inline" label={text.downloading} /></span>;
