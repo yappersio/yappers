@@ -52,12 +52,12 @@ export interface SoundboardState {
   spacePacks: Readonly<Record<string, SpacePackEntry>>;
   /** Clips downloading, by `soundRefKey`. */
   fetching: ReadonlySet<string>;
-  /** The sound this device plays for the call, until about when it ends. */
-  playing: { key: string; untilMs: number } | null;
+  /** The sound this device plays for the call, from when it started until about when it ends. */
+  playing: { key: string; fromMs: number; untilMs: number } | null;
   /** The sound this device previews, until about when it ends; a stop clears it. */
   previewing: { key: string; untilMs: number } | null;
-  /** Plays wait until then (`soundboard_rate_limited`); `key` is the sound that was refused. */
-  cooldown: { key: string; untilMs: number } | null;
+  /** Plays wait from `fromMs` until `untilMs` (`soundboard_rate_limited`); `key` is the sound that was refused. */
+  cooldown: { key: string; fromMs: number; untilMs: number } | null;
   /** The last play heard or sent, numbered so the same event twice still shows twice. */
   lastPlayed: { serial: number; event: SoundboardPlayed } | null;
   /** The other people in the current call, as its Soundboard button sees them: the voice settings' per-person list. */
@@ -211,7 +211,8 @@ export async function playSound(ref: SoundRef, durationMs: number | null): Promi
   }
   const failure = soundboardFailure(result.error);
   if (failure.code === "soundboard_rate_limited") {
-    soundboardStore.setState({ cooldown: { key, untilMs: Date.now() + (failure.retryAfterMs ?? 2_000) } });
+    const fromMs = Date.now();
+    soundboardStore.setState({ cooldown: { key, fromMs, untilMs: fromMs + (failure.retryAfterMs ?? 2_000) } });
     return null;
   }
   return failure;
@@ -239,7 +240,8 @@ export async function stopPreview(): Promise<SoundboardFailure | null> {
 const PLAYING_FALLBACK_MS = 1_500;
 
 function markPlaying(key: string, durationMs: number | null): void {
-  soundboardStore.setState({ playing: { key, untilMs: Date.now() + (durationMs ?? PLAYING_FALLBACK_MS) } });
+  const fromMs = Date.now();
+  soundboardStore.setState({ playing: { key, fromMs, untilMs: fromMs + (durationMs ?? PLAYING_FALLBACK_MS) } });
 }
 
 /** Clears a playing mark or a cooldown whose time has passed. */
@@ -312,12 +314,20 @@ export function setSoundboardFavourites(
   void drain(favouritesLane, soundboardSetFavourites, (value) => soundboardStore.setState({ favourites: value }), onFailure);
 }
 
+/** How many mounted callers hold the call's people (the call bar's button, the voice panel's). */
+let callPeopleHolders = 0;
+
 /** Publishes the current call's other people while `people` is mounted; none after. */
 export function useSoundboardCallPeople(people: readonly SoundboardCallPerson[]): void {
   const key = people.map((person) => `${person.accountId}:${person.name}`).join("|");
   useEffect(() => {
+    callPeopleHolders += 1;
     soundboardStore.setState({ callPeople: people });
-    return () => soundboardStore.setState({ callPeople: [] });
+    return () => {
+      callPeopleHolders -= 1;
+      // The call bar and the voice panel both hold the list: it clears with the last of them.
+      if (callPeopleHolders === 0) soundboardStore.setState({ callPeople: [] });
+    };
   }, [key]);
 }
 

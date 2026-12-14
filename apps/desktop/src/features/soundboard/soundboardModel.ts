@@ -229,3 +229,50 @@ export function soundGridMove(
 export function secondsLeft(untilMs: number, nowMs: number): number {
   return untilMs > nowMs ? Math.ceil((untilMs - nowMs) / 1000) : 0;
 }
+
+/** The pad bank's columns: four across on a desktop and on a phone alike (4 x 4 on a desktop). */
+export const PAD_COLUMNS = 4;
+/** The rows a manager's bank of this Space's sounds fills at the least, so it reads as a bank. */
+export const PAD_BANK_ROWS = 4;
+
+/** One pad of the bank: a sound, an empty pad that adds a sound, or a plain empty pad. */
+export type PadSlot =
+  | { kind: "sound"; key: string; tile: SoundTile }
+  | { kind: "add"; key: string }
+  | { kind: "blank"; key: string };
+
+/**
+ * The pads a bank shows: every tile, then empty pads to fill at least `minPads` and the last row,
+ * so the grid stays a whole rectangle. The first `addable` empty pads add a sound (a
+ * `manage_sounds` holder's own pack while it has room); the rest are blank.
+ */
+export function padSlots(
+  tiles: readonly SoundTile[],
+  columns: number,
+  { minPads = 0, addable = 0 }: { minPads?: number; addable?: number } = {},
+): PadSlot[] {
+  const width = Math.max(1, Math.floor(columns));
+  const wanted = Math.max(tiles.length, minPads);
+  const total = Math.ceil(wanted / width) * width;
+  const slots: PadSlot[] = tiles.map((tile) => ({ kind: "sound", key: tile.key, tile }));
+  for (let index = tiles.length; index < total; index += 1) {
+    const add = index - tiles.length < addable;
+    slots.push({ kind: add ? "add" : "blank", key: `${add ? "add" : "blank"}:${index}` });
+  }
+  return slots;
+}
+
+/**
+ * How far a timed mark (a play, a cooldown) has run at `nowMs`, for the pad's own meter: its
+ * length and the part already past, both in milliseconds, so the meter runs on in CSS without a
+ * render per frame. `null` once it has ended or when it has no length.
+ */
+export function timedMark(
+  mark: { fromMs: number; untilMs: number } | null,
+  nowMs: number,
+): { lengthMs: number; pastMs: number } | null {
+  if (mark === null || mark.untilMs <= nowMs) return null;
+  const lengthMs = mark.untilMs - mark.fromMs;
+  if (lengthMs <= 0) return null;
+  return { lengthMs, pastMs: Math.min(lengthMs, Math.max(0, nowMs - mark.fromMs)) };
+}

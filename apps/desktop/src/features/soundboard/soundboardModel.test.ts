@@ -6,12 +6,15 @@ import {
   defaultTiles,
   favouriteTiles,
   filterSoundTiles,
+  PAD_COLUMNS,
+  padSlots,
   secondsLeft,
   soundboardTabs,
   soundGridMove,
   soundRefKey,
   soundTileState,
   spaceTiles,
+  timedMark,
   toggledFavourites,
   type SoundTile,
 } from "./soundboardModel";
@@ -133,5 +136,57 @@ describe("secondsLeft", () => {
   it("rounds up while the wait runs and stops at zero", () => {
     expect(secondsLeft(2_100, 0)).toBe(3);
     expect(secondsLeft(1_000, 1_000)).toBe(0);
+  });
+});
+
+describe("padSlots", () => {
+  const tiles = (count: number): SoundTile[] =>
+    Array.from({ length: count }, (_, index) => ({ ...defaultTiles([shipped], [])[0]!, key: `t${index}` }));
+
+  it("fills the last row with blank pads so the bank stays a rectangle", () => {
+    const slots = padSlots(tiles(14), PAD_COLUMNS);
+    expect(slots).toHaveLength(16);
+    expect(slots.slice(14).map((slot) => slot.kind)).toEqual(["blank", "blank"]);
+  });
+
+  it("adds no pads to a whole row", () => {
+    expect(padSlots(tiles(8), 4)).toHaveLength(8);
+    expect(padSlots([], 4)).toEqual([]);
+  });
+
+  it("fills a manager's bank to its minimum with add pads first, then blanks", () => {
+    const slots = padSlots(tiles(3), 4, { minPads: 16, addable: 2 });
+    expect(slots).toHaveLength(16);
+    expect(slots.slice(0, 3).every((slot) => slot.kind === "sound")).toBe(true);
+    expect(slots.slice(3, 5).map((slot) => slot.kind)).toEqual(["add", "add"]);
+    expect(slots.slice(5).every((slot) => slot.kind === "blank")).toBe(true);
+  });
+
+  it("makes every empty pad an add pad while the pack has room", () => {
+    const slots = padSlots([], 4, { minPads: 16, addable: 48 });
+    expect(slots).toHaveLength(16);
+    expect(slots.every((slot) => slot.kind === "add")).toBe(true);
+  });
+
+  it("keeps the keys unique and the sound pads in order", () => {
+    const slots = padSlots(tiles(5), 4, { minPads: 12, addable: 3 });
+    expect(new Set(slots.map((slot) => slot.key)).size).toBe(slots.length);
+    expect(slots.filter((slot) => slot.kind === "sound").map((slot) => slot.key)).toEqual(["t0", "t1", "t2", "t3", "t4"]);
+  });
+});
+
+describe("timedMark", () => {
+  it("measures the part of a mark already past", () => {
+    expect(timedMark({ fromMs: 1_000, untilMs: 3_000 }, 1_500)).toEqual({ lengthMs: 2_000, pastMs: 500 });
+  });
+
+  it("ends with the mark and ignores a mark with no length", () => {
+    expect(timedMark({ fromMs: 1_000, untilMs: 3_000 }, 3_000)).toBeNull();
+    expect(timedMark({ fromMs: 3_000, untilMs: 3_000 }, 1_000)).toBeNull();
+    expect(timedMark(null, 0)).toBeNull();
+  });
+
+  it("clamps a clock that reads before the start", () => {
+    expect(timedMark({ fromMs: 1_000, untilMs: 3_000 }, 900)).toEqual({ lengthMs: 2_000, pastMs: 0 });
   });
 });
