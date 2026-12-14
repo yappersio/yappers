@@ -26,10 +26,13 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
+  type Ref,
 } from "react";
 import { createPortal } from "react-dom";
 import { mirrorMenuEntry, useMirrorControl } from "./ScopedMirrorControl";
@@ -278,6 +281,16 @@ export interface SpaceSceneProps {
   localName: string | null;
   onSnapshot(snapshot: AppSnapshot): void;
 }
+
+// The header, members panel and voice stage share this one opener. Keeping
+// visibility here leaves the scene and its portal children out of the modal
+// commit, while the invite session stays mounted across closes.
+const SceneInvite = memo(function SceneInvite({ ref, ...props }:
+  Omit<ComponentProps<typeof ScopedInviteDialog>, "open" | "onClose"> & { ref: Ref<() => void> }) {
+  const [open, setOpen] = useState(false);
+  useImperativeHandle(ref, () => () => setOpen(true), []);
+  return <ScopedInviteDialog {...props} open={open} onClose={() => setOpen(false)} />;
+});
 
 const SpaceSceneBody = memo(function SpaceSceneBody({
   accountId,
@@ -743,7 +756,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const [createChannelCategory, setCreateChannelCategory] = useState<string | null>(null);
   const [createCategoryOpen, setCreateCategoryOpen] = useState(false);
   const [backdropOpen, setBackdropOpen] = useState(false);
-  const [inviteOpen, setInviteOpen] = useState(false);
+  const invite = useRef<(() => void) | null>(null);
+  const openInvite = useCallback(() => invite.current?.(), []);
   // A Space menu on another surface (dock, Home, Spaces, phone) navigates here with the panel it
   // wants; open it once the scene is on screen, and only where the reader may use it.
   const consumedSpaceAction = useRef<string | null>(null);
@@ -754,9 +768,9 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     const key = `${notificationLocation.key}:${action}`;
     if (consumedSpaceAction.current === key) return;
     consumedSpaceAction.current = key;
-    if (action === "invite" && canInvite) setInviteOpen(true);
+    if (action === "invite" && canInvite) openInvite();
     else if (action === "settings" && canOpenSettings) setPanel({ kind: "settings" });
-  }, [active, canInvite, canOpenSettings, notificationLocation]);
+  }, [active, canInvite, canOpenSettings, notificationLocation, openInvite]);
 
   // -- stable handlers for the channel list and the channel view ----------------------
   // Every entry point (the row's menu, its gear) opens the same modal; the gear again closes it.
@@ -787,7 +801,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         : null,
     [canManageChannels, capabilities.manageRoles, createCategory, createChannelIn, openChannelSettings],
   );
-  const openInvite = useCallback(() => setInviteOpen(true), []);
   const retryChannels = useCallback(() => {
     void fetchScopedSpaceChannels(scopedSpaceQueryStore, spaceId);
   }, [spaceId]);
@@ -1477,12 +1490,11 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         onClose={() => setBackdropOpen(false)}
       />
       {canInvite && (
-        <ScopedInviteDialog
+        <SceneInvite
+          ref={invite}
           spaceId={spaceId}
           spaceName={name}
-          open={inviteOpen}
           canManageSpace={capabilities.manageSpace}
-          onClose={() => setInviteOpen(false)}
           contacts={contacts}
         />
       )}
