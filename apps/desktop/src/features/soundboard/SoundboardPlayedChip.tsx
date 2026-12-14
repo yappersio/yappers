@@ -2,12 +2,14 @@
 // "Aylin played Airhorn" for a few seconds after each `soundboard-played`, or "Muted" with an
 // Unmute action when the local master or the sender's own mute dropped it. The sound is named
 // from its pack and the person from the call's people, never from prose. One polite live
-// region, not one per tile.
+// region, not one per tile. A personal sound ("My sounds") is named by its play; while this device
+// fetches its clip the chip says it is downloading, and when no device that holds it answers it
+// says so instead of staying silent.
 
 import { AudioLines } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import type { SoundRef } from "../../bridge/soundboardBridge";
+import type { SoundboardPlayed } from "../../bridge/soundboardBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import type { CallStripModel } from "../calls/useCallStrip";
@@ -23,11 +25,13 @@ import { useSoundboardActions, type SoundboardText } from "./useSoundboard";
 /** How long the chip stays after a play. */
 const CHIP_MS = 4_000;
 
-function soundName(sound: SoundRef, state: SoundboardState, text: SoundboardText): string {
+function soundName(event: SoundboardPlayed, state: SoundboardState, text: SoundboardText): string {
+  const sound = event.sound;
   if (sound.kind === "default") {
     const entry = defaultSoundEntry(sound.id);
     return entry === null ? text.unknownSound : text.default[entry.key];
   }
+  if (sound.kind === "personal") return event.personal?.name ?? text.unknownSound;
   const found = state.spacePacks[sound.spaceId]?.sounds.find((candidate) => candidate.soundId === sound.soundId);
   return found?.name ?? text.unknownSound;
 }
@@ -38,18 +42,22 @@ export function SoundboardPlayedChip({ model }: { model: CallStripModel }) {
   useSoundboardPlayedEvents();
   const actions = useSoundboardActions();
   const last = useSoundboardStore((state) => state.lastPlayed);
+  const unreachable = useSoundboardStore((state) => state.unreachable);
   const [shown, setShown] = useState<number | null>(null);
+  // The newest of a play and an unreachable clip shows.
+  const newest = Math.max(last?.serial ?? 0, unreachable?.serial ?? 0);
   useEffect(() => {
-    if (last === null) return undefined;
-    setShown(last.serial);
+    if (newest === 0) return undefined;
+    setShown(newest);
     const timer = window.setTimeout(() => setShown(null), CHIP_MS);
     return () => window.clearTimeout(timer);
-  }, [last?.serial]);
+  }, [newest]);
 
   const event = last !== null && last.serial === shown ? last.event : null;
-  let words: string | null = null;
+  const missed = unreachable !== null && unreachable.serial === shown;
+  let words: string | null = missed ? text.personalUnreachable : null;
   if (event !== null) {
-    const sound = soundName(event.sound, soundboardStore.getState(), text);
+    const sound = soundName(event, soundboardStore.getState(), text);
     const sender = model.people.find((person) => person.accountId === event.senderAccountId)?.name;
     words = event.local ? text.youPlayed(sound) : text.played(sender ?? text.someone, sound);
   }
@@ -66,10 +74,17 @@ export function SoundboardPlayedChip({ model }: { model: CallStripModel }) {
 
   return (
     <div className="soundboard-chip-slot" aria-live="polite">
+      {missed && words !== null && (
+        <div className="soundboard-chip" data-unreachable="">
+          <AudioLines size={14} aria-hidden="true" />
+          <span className="soundboard-chip-text">{words}</span>
+        </div>
+      )}
       {event !== null && words !== null && (
-        <div className="soundboard-chip" data-muted={event.muted || undefined}>
+        <div className="soundboard-chip" data-muted={event.muted || undefined} data-pending={event.pending || undefined}>
           <AudioLines size={14} aria-hidden="true" />
           <span className="soundboard-chip-text" dir="auto">{words}</span>
+          {event.pending && !event.muted && <span className="soundboard-chip-muted">{text.downloading}</span>}
           {event.muted && (
             <>
               <span className="soundboard-chip-muted">{text.mutedChip}</span>

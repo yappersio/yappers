@@ -2,12 +2,14 @@
 // tabs a call offers, every tile of a tab with its state, the favourites a call can resolve, the
 // search filter and the grid's arrow keys. A direct call offers the default pack and the default
 // favourites only; a Space or group call adds its own pack and shows a favourite from another
-// Space disabled ("Not available to everyone in this call"), never dropped silently.
+// Space disabled ("Not available to everyone in this call"), never dropped silently. "My sounds"
+// (the account's own library) is a tab in every call: a personal sound plays anywhere, a Space's
+// call only while the Space allows them.
 
-import type { DefaultSound, SoundRef, SpaceSound } from "../../bridge/soundboardBridge";
+import type { DefaultSound, PersonalSound, SoundRef, SpaceSound } from "../../bridge/soundboardBridge";
 import { defaultSoundEntry, type DefaultSoundKey } from "./defaultPack";
 
-export type SoundboardTab = "space" | "default" | "favourites";
+export type SoundboardTab = "space" | "personal" | "default" | "favourites";
 
 /** The call the panel plays into: a direct call, or a Space's (a group's) voice channel. */
 export type SoundboardScope = { kind: "dm" } | { kind: "space"; spaceId: string };
@@ -16,11 +18,46 @@ export type SoundboardScope = { kind: "dm" } | { kind: "space"; spaceId: string 
 export const SEARCH_THRESHOLD = 12;
 
 export function soundRefKey(ref: SoundRef): string {
-  return ref.kind === "default" ? `default:${ref.id}` : `space:${ref.spaceId}:${ref.soundId}`;
+  if (ref.kind === "default") return `default:${ref.id}`;
+  if (ref.kind === "space") return `space:${ref.spaceId}:${ref.soundId}`;
+  return `personal:${ref.ownerAccountId}:${ref.clipHash}`;
 }
 
 export function soundboardTabs(scope: SoundboardScope): SoundboardTab[] {
-  return scope.kind === "dm" ? ["default", "favourites"] : ["space", "default", "favourites"];
+  return scope.kind === "dm"
+    ? ["personal", "default", "favourites"]
+    : ["space", "personal", "default", "favourites"];
+}
+
+/** The local account's own library, as the panel reads it. */
+export interface PersonalLibrary {
+  ownerAccountId: string;
+  sounds: readonly PersonalSound[];
+  /** The call lets personal sounds play (a Space may turn them off). */
+  allowed: boolean;
+}
+
+/** The library's tiles, in the order the sounds were added. */
+export function personalTiles(library: PersonalLibrary, favourites: readonly SoundRef[]): SoundTile[] {
+  const starred = favouriteSet(favourites);
+  return library.sounds.map((sound) => personalTile(library, sound, starred));
+}
+
+function personalTile(library: PersonalLibrary, sound: PersonalSound, starred: ReadonlySet<string>): SoundTile {
+  const ref: SoundRef = { kind: "personal", ownerAccountId: library.ownerAccountId, clipHash: sound.clipHash };
+  const key = soundRefKey(ref);
+  return {
+    key,
+    ref,
+    defaultKey: null,
+    userName: sound.name,
+    emoji: sound.emoji,
+    durationMs: sound.durationMs,
+    shipped: true,
+    held: sound.available,
+    reachable: library.allowed,
+    favourite: starred.has(key),
+  };
 }
 
 export interface SoundTile {
@@ -142,6 +179,7 @@ export function favouriteTiles(
   favourites: readonly SoundRef[],
   defaultPack: readonly DefaultSound[],
   spacePacks: Readonly<Record<string, readonly SpaceSound[] | undefined>>,
+  personal: PersonalLibrary | null = null,
 ): SoundTile[] {
   const starred = favouriteSet(favourites);
   const tiles: SoundTile[] = [];
@@ -149,6 +187,13 @@ export function favouriteTiles(
     if (ref.kind === "default") {
       const sound = defaultPack.find((candidate) => candidate.id === ref.id);
       if (sound !== undefined) tiles.push(defaultTile(sound, starred));
+      continue;
+    }
+    if (ref.kind === "personal") {
+      // Only the library on this account resolves; a removed sound leaves the list.
+      if (personal === null || ref.ownerAccountId !== personal.ownerAccountId) continue;
+      const sound = personal.sounds.find((candidate) => candidate.clipHash === ref.clipHash);
+      if (sound !== undefined) tiles.push(personalTile(personal, sound, starred));
       continue;
     }
     if (scope.kind === "dm") continue;

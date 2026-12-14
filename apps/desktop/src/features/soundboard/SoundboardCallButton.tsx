@@ -46,6 +46,7 @@ export function SoundboardCallButton({ model, voicePart, barSize }: {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [managing, setManaging] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [addingPersonal, setAddingPersonal] = useState(false);
   // The credits replace the pads until Back; the header's menu opens them, so they live here.
   const [credits, setCredits] = useState(false);
   // The popover's own close, for the header's Manage sounds (outside the popover's content).
@@ -62,13 +63,25 @@ export function SoundboardCallButton({ model, voicePart, barSize }: {
     close();
     setAdding(true);
   };
+  // Anyone may fill their own library, in any call.
+  const addPersonal = (close: () => void) => () => {
+    close();
+    setAddingPersonal(true);
+  };
   const icon = <AudioLines size={18} />;
   const part = voicePart === undefined ? { "data-call-part": "soundboard" } : { "data-voice-part": voicePart };
   const size = voicePart !== undefined || !mobile ? "md" as const : barSize;
-  const dialog = spaceId !== null && access.manage && (
+  const dialog = (
     <>
-      <SpaceSoundsDialog spaceId={spaceId} open={managing} onClose={() => setManaging(false)} />
-      {adding && <SoundUploadDialog spaceId={spaceId} sound={null} onClose={() => setAdding(false)} />}
+      {spaceId !== null && access.manage && (
+        <>
+          <SpaceSoundsDialog spaceId={spaceId} open={managing} onClose={() => setManaging(false)} />
+          {adding && <SoundUploadDialog spaceId={spaceId} sound={null} onClose={() => setAdding(false)} />}
+        </>
+      )}
+      {addingPersonal && (
+        <SoundUploadDialog target={{ kind: "personal", sound: null }} onClose={() => setAddingPersonal(false)} />
+      )}
     </>
   );
 
@@ -91,7 +104,8 @@ export function SoundboardCallButton({ model, voicePart, barSize }: {
             actions={<SoundboardHeaderActions access={access} onManage={manage(() => setSheetOpen(false))}
               onCredits={() => setCredits(true)} />}>
             <SoundboardPanel access={access} mobile onManage={manage(() => setSheetOpen(false))}
-              onAdd={add(() => setSheetOpen(false))} credits={credits} onCredits={setCredits} />
+              onAdd={add(() => setSheetOpen(false))} onAddPersonal={addPersonal(() => setSheetOpen(false))}
+              credits={credits} onCredits={setCredits} />
           </MobileSelectionSheet>
         )}
         {dialog}
@@ -140,7 +154,8 @@ export function SoundboardCallButton({ model, voicePart, barSize }: {
           closePopover.current = () => close();
           return (
             <SoundboardPanel access={access} mobile={false} onManage={manage(() => close())}
-              onAdd={add(() => close())} credits={credits} onCredits={setCredits} />
+              onAdd={add(() => close())} onAddPersonal={addPersonal(() => close())}
+              credits={credits} onCredits={setCredits} />
           );
         }}
       />

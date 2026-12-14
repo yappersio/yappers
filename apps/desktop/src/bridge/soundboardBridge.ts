@@ -8,6 +8,12 @@
 // `soundboard-played` fires for every play this device hears or sends: `local` when this device
 // sent it, `muted` when the local master or the sender's own mute dropped it. The UI names the
 // sound from its pack, never from prose. A malformed event payload is dropped, never handed on.
+//
+// "My sounds" (2026-12-14): the account's own library, synced across its devices and playable
+// in any call. A personal sound is named by its owner and its clip's BLAKE3 hash; its play
+// carries its name (`personal`), and `pending` while this device fetches the clip.
+// `soundboard-personal-clip` says how a clip asked for in a call ended: `fetched`, or
+// `unreachable` when no device that holds it answered.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -25,6 +31,9 @@ import {
 } from "./scopedValidation";
 
 export const SOUNDBOARD_PLAYED_EVENT = "soundboard-played";
+export const SOUNDBOARD_PERSONAL_CLIP_EVENT = "soundboard-personal-clip";
+/** `PERSONAL_SOUND_LIBRARY_MAX`: the most sounds one person's library holds. */
+export const PERSONAL_SOUND_LIBRARY_MAX = 128;
 
 /** `SPACE_SOUND_PACK_MAX`: the most sounds one Space's pack holds. */
 export const SPACE_SOUND_PACK_MAX = 48;
@@ -40,7 +49,41 @@ export const MAX_SOUNDBOARD_GAIN_PERCENT = 200;
 
 export type SoundRef =
   | { kind: "default"; id: number }
-  | { kind: "space"; spaceId: string; soundId: string };
+  | { kind: "space"; spaceId: string; soundId: string }
+  | { kind: "personal"; ownerAccountId: string; clipHash: string };
+
+/** One sound of the account's own library ("My sounds"). */
+export interface PersonalSound {
+  clipHash: string;
+  name: string;
+  emoji: string | null;
+  durationMs: number;
+  bytes: number;
+  addedAtMs: number;
+  /** This device holds the clip. */
+  available: boolean;
+}
+
+/** What a personal sound's play says of it. */
+export interface PersonalPlayed {
+  name: string;
+  emoji: string | null;
+  durationMs: number;
+}
+
+/** How a personal clip asked for in a call ended. */
+export interface PersonalClipEvent {
+  clipHash: string;
+  outcome: "fetched" | "unreachable";
+}
+
+export interface PersonalSoundUpload {
+  name: string;
+  emoji: string | null;
+  sourceBase64: string;
+  trimStartMs: number;
+  trimEndMs: number;
+}
 
 export interface SpaceSound {
   soundId: string;
@@ -88,10 +131,14 @@ export interface SoundboardAddResult {
 export interface SoundboardPlayed {
   senderAccountId: string;
   sound: SoundRef;
+  /** A personal sound's name and length; `null` for a pack sound. */
+  personal: PersonalPlayed | null;
   /** This device sent it. */
   local: boolean;
   /** The local master or the sender's own mute dropped it. */
   muted: boolean;
+  /** A personal sound whose clip this device is fetching: it did not play yet. */
+  pending: boolean;
 }
 
 export interface SpaceSoundUpload {
@@ -150,6 +197,11 @@ export function parseSoundRef(value: unknown, field: string): SoundRef {
       assertScopedId(ref.spaceId, `${field} spaceId`);
       assertScopedId(ref.soundId, `${field} soundId`);
       return { kind: "space", spaceId: ref.spaceId, soundId: ref.soundId };
+    case "personal":
+      exactKeys(ref, ["kind", "ownerAccountId", "clipHash"], field);
+      assertScopedId(ref.ownerAccountId, `${field} ownerAccountId`);
+      assertScopedId(ref.clipHash, `${field} clipHash`);
+      return { kind: "personal", ownerAccountId: ref.ownerAccountId, clipHash: ref.clipHash };
     default:
       throw new BridgeValidationError(`${field} is invalid`);
   }
@@ -160,8 +212,59 @@ function soundRefArgument(sound: SoundRef): SoundRef {
   const copy =
     sound.kind === "default"
       ? { kind: sound.kind, id: sound.id }
-      : { kind: sound.kind, spaceId: sound.spaceId, soundId: sound.soundId };
+      : sound.kind === "space"
+        ? { kind: sound.kind, spaceId: sound.spaceId, soundId: sound.soundId }
+        : { kind: sound.kind, ownerAccountId: sound.ownerAccountId, clipHash: sound.clipHash };
   return parseSoundRef(copy, "sound");
+}
+
+function parsePersonalSound(value: unknown): PersonalSound {
+  const context = "Personal sound";
+  const sound = record(value, context);
+  exactKeys(sound, ["clipHash", "name", "emoji", "durationMs", "bytes", "addedAtMs", "available"], context);
+  assertScopedId(sound.clipHash, `${context} clipHash`);
+  assertNonEmptyString(sound.name, `${context} name`);
+  assertOptionalEmoji(sound.emoji, `${context} emoji`);
+  assertClipDuration(sound.durationMs, `${context} durationMs`);
+  assertSafeCount(sound.bytes, `${context} bytes`);
+  assertSafeCount(sound.addedAtMs, `${context} addedAtMs`);
+  assertBoolean(sound.available, `${context} available`);
+  return {
+    clipHash: sound.clipHash,
+    name: sound.name,
+    emoji: sound.emoji,
+    durationMs: sound.durationMs,
+    bytes: sound.bytes,
+    addedAtMs: sound.addedAtMs,
+    available: sound.available,
+  };
+}
+
+function parsePersonalSounds(value: unknown): PersonalSound[] {
+  const sounds = array(value, "Personal sounds").map(parsePersonalSound);
+  if (sounds.length > PERSONAL_SOUND_LIBRARY_MAX) throw new BridgeValidationError("Personal sounds is invalid");
+  return sounds;
+}
+
+function parsePersonalPlayed(value: unknown, context: string): PersonalPlayed | null {
+  if (value === null) return null;
+  const personal = record(value, context);
+  exactKeys(personal, ["name", "emoji", "durationMs"], context);
+  assertNonEmptyString(personal.name, `${context} name`);
+  assertOptionalEmoji(personal.emoji, `${context} emoji`);
+  assertClipDuration(personal.durationMs, `${context} durationMs`);
+  return { name: personal.name, emoji: personal.emoji, durationMs: personal.durationMs };
+}
+
+export function parsePersonalClipEvent(value: unknown): PersonalClipEvent {
+  const context = "Personal clip event";
+  const event = record(value, context);
+  exactKeys(event, ["clipHash", "outcome"], context);
+  assertScopedId(event.clipHash, `${context} clipHash`);
+  if (event.outcome !== "fetched" && event.outcome !== "unreachable") {
+    throw new BridgeValidationError(`${context} outcome is invalid`);
+  }
+  return { clipHash: event.clipHash, outcome: event.outcome };
 }
 
 function parseSpaceSound(value: unknown): SpaceSound {
@@ -277,12 +380,24 @@ function parseNothing(value: unknown): void {
 export function parseSoundboardPlayed(value: unknown): SoundboardPlayed {
   const context = "Soundboard played event";
   const event = record(value, context);
-  exactKeys(event, ["senderAccountId", "sound", "local", "muted"], context);
+  exactKeys(event, ["senderAccountId", "sound", "personal", "local", "muted", "pending"], context);
   assertScopedId(event.senderAccountId, `${context} senderAccountId`);
   const sound = parseSoundRef(event.sound, `${context} sound`);
+  const personal = parsePersonalPlayed(event.personal, `${context} personal`);
+  if ((sound.kind === "personal") !== (personal !== null)) {
+    throw new BridgeValidationError(`${context} personal is invalid`);
+  }
   assertBoolean(event.local, `${context} local`);
   assertBoolean(event.muted, `${context} muted`);
-  return { senderAccountId: event.senderAccountId, sound, local: event.local, muted: event.muted };
+  assertBoolean(event.pending, `${context} pending`);
+  return {
+    senderAccountId: event.senderAccountId,
+    sound,
+    personal,
+    local: event.local,
+    muted: event.muted,
+    pending: event.pending,
+  };
 }
 
 function assertTrim(trimStartMs: number, trimEndMs: number): void {
@@ -355,6 +470,52 @@ export async function scopedFetchSpaceSound(spaceId: string, soundId: string): P
   assertScopedId(spaceId, "spaceId");
   assertScopedId(soundId, "soundId");
   return invoke<unknown>("scoped_fetch_space_sound", { spaceId, soundId }).then(parseNothing);
+}
+
+/** The account's own library, with which clips this device holds. */
+export async function personalSounds(): Promise<PersonalSound[]> {
+  return invoke<unknown>("personal_sounds").then(parsePersonalSounds);
+}
+
+export async function addPersonalSound(upload: PersonalSoundUpload): Promise<PersonalSound> {
+  const { name, emoji, sourceBase64, trimStartMs, trimEndMs } = upload;
+  assertSoundName(name, "name");
+  assertOptionalEmoji(emoji, "emoji");
+  assertNonEmptyString(sourceBase64, "sourceBase64");
+  assertTrim(trimStartMs, trimEndMs);
+  return invoke<unknown>("add_personal_sound", { name, emoji, sourceBase64, trimStartMs, trimEndMs })
+    .then(parsePersonalSound);
+}
+
+export async function updatePersonalSound(clipHash: string, name: string, emoji: string | null): Promise<void> {
+  assertScopedId(clipHash, "clipHash");
+  assertSoundName(name, "name");
+  assertOptionalEmoji(emoji, "emoji");
+  return invoke<unknown>("update_personal_sound", { clipHash, name, emoji }).then(parseNothing);
+}
+
+export async function removePersonalSound(clipHash: string): Promise<void> {
+  assertScopedId(clipHash, "clipHash");
+  return invoke<unknown>("remove_personal_sound", { clipHash }).then(parseNothing);
+}
+
+/** Fetches a library clip this device lacks from the account's other devices. */
+export async function fetchPersonalSound(clipHash: string): Promise<void> {
+  assertScopedId(clipHash, "clipHash");
+  return invoke<unknown>("fetch_personal_sound", { clipHash }).then(parseNothing);
+}
+
+/** Hands on every well-formed `soundboard-personal-clip` event. */
+export function listenForPersonalClips(onClip: (event: PersonalClipEvent) => void): Promise<UnlistenFn> {
+  return listen<unknown>(SOUNDBOARD_PERSONAL_CLIP_EVENT, (event) => {
+    let parsed: PersonalClipEvent;
+    try {
+      parsed = parsePersonalClipEvent(event.payload);
+    } catch {
+      return;
+    }
+    onClip(parsed);
+  });
 }
 
 /** Plays `sound` for everyone in the current call. */

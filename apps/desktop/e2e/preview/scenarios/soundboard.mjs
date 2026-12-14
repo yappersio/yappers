@@ -41,6 +41,12 @@ export const SOUNDBOARD_SCENARIOS = [
     { kind: "fill", selector: ".soundboard-search input", value: "sikayet" },
     { kind: "wait", ms: 400 },
   ] },
+  // "My sounds": the account's own library, one clip still on another device.
+  { id: "soundboard-panel-personal", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    ...OPEN_PANEL,
+    { kind: "click", role: "tab", nameKey: "voice.soundboard.tabPersonal" },
+    { kind: "wait", ms: 500 },
+  ] },
   { id: "soundboard-panel-default", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
     ...OPEN_PANEL,
     { kind: "click", role: "tab", nameKey: "voice.soundboard.tabDefault" },

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { DefaultSound, SoundRef, SpaceSound } from "../../bridge/soundboardBridge";
+import type { DefaultSound, PersonalSound, SoundRef, SpaceSound } from "../../bridge/soundboardBridge";
 import { DEFAULT_SOUND_PACK, defaultSoundEntry } from "./defaultPack";
 import {
   defaultTiles,
@@ -8,6 +8,7 @@ import {
   filterSoundTiles,
   PAD_COLUMNS,
   padSlots,
+  personalTiles,
   secondsLeft,
   soundboardTabs,
   soundGridMove,
@@ -55,9 +56,9 @@ describe("the default pack manifest", () => {
 });
 
 describe("soundboardTabs", () => {
-  it("offers a direct call the default pack and the favourites only", () => {
-    expect(soundboardTabs({ kind: "dm" })).toEqual(["default", "favourites"]);
-    expect(soundboardTabs({ kind: "space", spaceId: HERE })).toEqual(["space", "default", "favourites"]);
+  it("offers a direct call the person's own sounds, the default pack and the favourites", () => {
+    expect(soundboardTabs({ kind: "dm" })).toEqual(["personal", "default", "favourites"]);
+    expect(soundboardTabs({ kind: "space", spaceId: HERE })).toEqual(["space", "personal", "default", "favourites"]);
   });
 });
 
@@ -188,5 +189,38 @@ describe("timedMark", () => {
 
   it("clamps a clock that reads before the start", () => {
     expect(timedMark({ fromMs: 1_000, untilMs: 3_000 }, 900)).toEqual({ lengthMs: 2_000, pastMs: 0 });
+  });
+});
+
+describe("My sounds", () => {
+  const OWNER = "5".repeat(64);
+  const mine: PersonalSound = {
+    clipHash: "6".repeat(64), name: "Mine", emoji: null, durationMs: 900, bytes: 9_000, addedAtMs: 1, available: false,
+  };
+  const library = { ownerAccountId: OWNER, sounds: [mine], allowed: true };
+  const ref: SoundRef = { kind: "personal", ownerAccountId: OWNER, clipHash: mine.clipHash };
+
+  it("keys a personal sound by its owner and clip", () => {
+    expect(soundRefKey(ref)).toBe(`personal:${OWNER}:${mine.clipHash}`);
+  });
+
+  it("shows the library's sounds by name, remote until the clip is here", () => {
+    const [tile] = personalTiles(library, [ref]);
+    expect(tile!.userName).toBe("Mine");
+    expect(tile!.favourite).toBe(true);
+    expect(soundTileState(tile!, idle)).toBe("remote");
+    expect(soundTileState(personalTiles({ ...library, sounds: [{ ...mine, available: true }] }, [])[0]!, idle)).toBe("ready");
+  });
+
+  it("shows the library unavailable where the Space turned personal sounds off", () => {
+    expect(soundTileState(personalTiles({ ...library, allowed: false }, [])[0]!, idle)).toBe("unavailable");
+  });
+
+  it("resolves a starred personal sound of this account only, in any call", () => {
+    expect(favouriteTiles({ kind: "dm" }, [ref], [], {}, library)).toHaveLength(1);
+    expect(favouriteTiles({ kind: "space", spaceId: HERE }, [ref], [], {}, library)).toHaveLength(1);
+    expect(favouriteTiles({ kind: "dm" }, [ref], [], {}, { ...library, ownerAccountId: "7".repeat(64) })).toEqual([]);
+    expect(favouriteTiles({ kind: "dm" }, [ref], [], {}, { ...library, sounds: [] })).toEqual([]);
+    expect(favouriteTiles({ kind: "dm" }, [ref], [], {})).toEqual([]);
   });
 });

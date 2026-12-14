@@ -16,7 +16,10 @@ import { createStore } from "zustand/vanilla";
 
 import { commandErrorCode, commandErrorNumber } from "../../bridge/commandErrors";
 import {
+  fetchPersonalSound,
+  listenForPersonalClips,
   listenForSoundboardPlayed,
+  personalSounds,
   scopedFetchSpaceSound,
   scopedSpaceSounds,
   soundboardDefaultPack,
@@ -28,6 +31,8 @@ import {
   soundboardSetSettings,
   soundboardSettings,
   type DefaultSound,
+  type PersonalClipEvent,
+  type PersonalSound,
   type SoundboardPlayed,
   type SoundboardSettings,
   type SoundRef,
@@ -50,6 +55,10 @@ export interface SoundboardState {
   favourites: readonly SoundRef[];
   defaultPack: { status: SoundboardLoad; sounds: readonly DefaultSound[] };
   spacePacks: Readonly<Record<string, SpacePackEntry>>;
+  /** "My sounds": the account's own library. */
+  personal: { status: SoundboardLoad; sounds: readonly PersonalSound[] };
+  /** The last personal clip a call asked for that no device answered for, by hash. */
+  unreachable: { serial: number; clipHash: string } | null;
   /** Clips downloading, by `soundRefKey`. */
   fetching: ReadonlySet<string>;
   /** The sound this device plays for the call, from when it started until about when it ends. */
@@ -85,6 +94,8 @@ function initial(accountId: string, generation: number): SoundboardState {
     favourites: [],
     defaultPack: { status: "idle", sounds: [] },
     spacePacks: {},
+    personal: { status: "idle", sounds: [] },
+    unreachable: null,
     fetching: NO_FETCHING,
     playing: null,
     previewing: null,
@@ -174,6 +185,33 @@ export async function loadSpacePack(spaceId: string): Promise<void> {
 
 function setSpacePack(spaceId: string, entry: SpacePackEntry): void {
   soundboardStore.setState((state) => ({ spacePacks: { ...state.spacePacks, [spaceId]: entry } }));
+}
+
+/** Reads (again) the account's own library; the sounds already shown stay while it reads. */
+export async function loadPersonalSounds(): Promise<void> {
+  const before = soundboardStore.getState().personal;
+  soundboardStore.setState({ personal: { ...before, status: "loading" } });
+  const result = await current(personalSounds);
+  if (result === null) return;
+  soundboardStore.setState({
+    personal: result.ok
+      ? { status: "ready", sounds: result.value }
+      : { status: "error", sounds: soundboardStore.getState().personal.sounds },
+  });
+}
+
+/** Fetches one of the library's clips from the account's other devices, then reads the library
+ * again so the tile turns ready. */
+export async function fetchPersonalClip(ref: SoundRef & { kind: "personal" }): Promise<SoundboardFailure | null> {
+  const key = soundRefKey(ref);
+  if (soundboardStore.getState().fetching.has(key)) return null;
+  setFetching(key, true);
+  const result = await current(() => fetchPersonalSound(ref.clipHash));
+  if (result === null) return null;
+  setFetching(key, false);
+  if (!result.ok) return soundboardFailure(result.error);
+  await loadPersonalSounds();
+  return null;
 }
 
 /** Downloads a Space sound's clip, then reads its pack again so the tile turns ready. */
@@ -340,11 +378,26 @@ function heard(event: SoundboardPlayed): void {
   soundboardStore.setState({ lastPlayed: { serial, event } });
 }
 
-/** Listens to `soundboard-played` while the caller is mounted (one listener for every caller). */
+/** A personal clip a call asked for came, or no device that holds it answered. */
+function clipEnded(event: PersonalClipEvent): void {
+  if (event.outcome !== "unreachable") return;
+  serial += 1;
+  soundboardStore.setState({ unreachable: { serial, clipHash: event.clipHash } });
+}
+
+/** Listens to `soundboard-played` and `soundboard-personal-clip` while the caller is mounted
+ * (one listener of each for every caller). */
 export function useSoundboardPlayedEvents(): void {
   useEffect(() => {
     listeners += 1;
-    if (unlisten === null) unlisten = listenForSoundboardPlayed(heard).catch(() => () => {});
+    if (unlisten === null) {
+      const plays = listenForSoundboardPlayed(heard).catch(() => () => {});
+      const clips = listenForPersonalClips(clipEnded).catch(() => () => {});
+      unlisten = Promise.all([plays, clips]).then(([stopPlays, stopClips]) => () => {
+        stopPlays();
+        stopClips();
+      });
+    }
     return () => {
       listeners -= 1;
       if (listeners > 0 || unlisten === null) return;

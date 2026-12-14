@@ -3,7 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  addPersonalSound,
   listenForSoundboardPlayed,
+  parsePersonalClipEvent,
   parseSoundboardPlayed,
   parseSoundboardSettings,
   scopedAddSpaceSound,
@@ -44,8 +46,19 @@ const settings = { muted: false, gainPercent: 100, peers: { [ACCOUNT]: { muted: 
 const played = {
   senderAccountId: ACCOUNT,
   sound: { kind: "space", spaceId: SPACE, soundId: SOUND },
+  personal: null,
   local: false,
   muted: true,
+  pending: false,
+};
+const CLIP = "c".repeat(64);
+const personalPlayed = {
+  senderAccountId: ACCOUNT,
+  sound: { kind: "personal", ownerAccountId: ACCOUNT, clipHash: CLIP },
+  personal: { name: "Mine", emoji: null, durationMs: 900 },
+  local: false,
+  muted: false,
+  pending: true,
 };
 
 beforeEach(() => {
@@ -101,6 +114,8 @@ describe("Space sound management", () => {
     await expect(scopedAddSpaceSound({ ...upload, emoji: "" })).rejects.toThrow("emoji is invalid");
     await expect(scopedAddSpaceSound({ ...upload, trimEndMs: 50 })).rejects.toThrow("trimEndMs is invalid");
     await expect(scopedAddSpaceSound({ ...upload, trimEndMs: 8_001 })).rejects.toThrow("trimEndMs is invalid");
+    await expect(addPersonalSound({ name: "Mine", emoji: null, sourceBase64: "AAAA", trimStartMs: 0, trimEndMs: 8_001 }))
+      .rejects.toThrow("trimEndMs is invalid");
     await expect(soundboardPreviewSource("AAAA", 2_000, 1_000)).rejects.toThrow("trimEndMs is invalid");
     expect(invoke).not.toHaveBeenCalled();
   });
@@ -184,6 +199,20 @@ describe("the played event", () => {
     ]) {
       expect(() => parseSoundboardPlayed(bad)).toThrow();
     }
+  });
+
+  it("reads a personal sound's play with its name, and only with it", () => {
+    expect(parseSoundboardPlayed(personalPlayed)).toEqual(personalPlayed);
+    expect(() => parseSoundboardPlayed({ ...personalPlayed, personal: null })).toThrow();
+    expect(() => parseSoundboardPlayed({ ...played, personal: personalPlayed.personal })).toThrow();
+    expect(() => parseSoundboardPlayed({ ...personalPlayed, pending: "yes" })).toThrow();
+    expect(() => parseSoundboardPlayed({ ...personalPlayed, sound: { kind: "personal", ownerAccountId: ACCOUNT, clipHash: "C".repeat(64) } })).toThrow();
+  });
+
+  it("reads a personal clip's outcome", () => {
+    expect(parsePersonalClipEvent({ clipHash: CLIP, outcome: "unreachable" })).toEqual({ clipHash: CLIP, outcome: "unreachable" });
+    expect(() => parsePersonalClipEvent({ clipHash: CLIP, outcome: "lost" })).toThrow();
+    expect(() => parsePersonalClipEvent({ clipHash: CLIP, outcome: "fetched", extra: 1 })).toThrow();
   });
 
   it("hands on only well-formed events", async () => {

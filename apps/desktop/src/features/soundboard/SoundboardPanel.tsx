@@ -19,7 +19,11 @@ import {
   type ReactNode,
 } from "react";
 
-import { MAX_SOUNDBOARD_GAIN_PERCENT, SPACE_SOUND_PACK_MAX } from "../../bridge/soundboardBridge";
+import {
+  MAX_SOUNDBOARD_GAIN_PERCENT,
+  PERSONAL_SOUND_LIBRARY_MAX,
+  SPACE_SOUND_PACK_MAX,
+} from "../../bridge/soundboardBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
@@ -38,6 +42,7 @@ import {
   PAD_BANK_ROWS,
   PAD_COLUMNS,
   padSlots,
+  personalTiles,
   PHONE_PAD_COLUMNS,
   secondsLeft,
   soundboardTabs,
@@ -47,6 +52,7 @@ import {
   spaceTiles,
   timedMark,
   type PadSlot,
+  type PersonalLibrary,
   type SoundboardTab,
   type SoundTile,
   type SoundTileState,
@@ -54,6 +60,7 @@ import {
 import {
   expireSoundboardTimers,
   loadDefaultPack,
+  loadPersonalSounds,
   loadSpacePack,
   soundboardStore,
   stopPreview,
@@ -77,13 +84,15 @@ let lastTab: SoundboardTab | null = null;
 
 type Mark = { fromMs: number; untilMs: number };
 
-export function SoundboardPanel({ access, mobile, onManage, onAdd, credits, onCredits }: {
+export function SoundboardPanel({ access, mobile, onManage, onAdd, onAddPersonal, credits, onCredits }: {
   access: SoundboardAccess;
   mobile: boolean;
   /** Opens the Space's (the group's) Sounds settings; only for a `manage_sounds` holder. */
   onManage(): void;
   /** Opens the upload dialog for a new sound in the call's pack; only for a `manage_sounds` holder. */
   onAdd?(): void;
+  /** Opens the upload dialog for a new sound in the account's own library ("My sounds"). */
+  onAddPersonal?(): void;
   /** The credits show instead of the pads (the header's menu opens them). */
   credits: boolean;
   onCredits(open: boolean): void;
@@ -101,6 +110,8 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd, credits, onCr
   const playing = useSoundboardStore((state) => state.playing);
   const cooldown = useSoundboardStore((state) => state.cooldown);
   const previewing = useSoundboardStore((state) => state.previewing);
+  const personal = useSoundboardStore((state) => state.personal);
+  const ownerAccountId = useSoundboardStore((state) => state.accountId);
   const tabs = soundboardTabs(access.scope);
   const [tab, setTab] = useState<SoundboardTab>(() => (lastTab !== null && tabs.includes(lastTab) ? lastTab : tabs[0]!));
   const [query, setQuery] = useState("");
@@ -116,6 +127,8 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd, credits, onCr
     if (spaceId !== null) void loadSpacePack(spaceId);
     const pack = soundboardStore.getState().defaultPack.status;
     if (pack !== "ready" && pack !== "loading") void loadDefaultPack();
+    // The library may have changed on another of the account's devices: read it each time.
+    void loadPersonalSounds();
   }, [spaceId]);
 
   useEffect(() => expireSoundboardTimers(now), [now]);
@@ -126,13 +139,19 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd, credits, onCr
     return sounds;
   }, [spacePacks]);
   const spaceEntry = spaceId === null ? undefined : spacePacks[spaceId];
+  const library: PersonalLibrary = useMemo(
+    () => ({ ownerAccountId, sounds: personal.sounds, allowed: access.personalAllowed }),
+    [access.personalAllowed, ownerAccountId, personal.sounds],
+  );
   const tiles: Record<SoundboardTab, SoundTile[]> = useMemo(() => ({
     space: spaceId === null ? [] : spaceTiles(spaceId, spaceEntry?.sounds ?? [], favourites),
+    personal: personalTiles(library, favourites),
     default: defaultTiles(defaultPack.sounds, favourites),
-    favourites: favouriteTiles(access.scope, favourites, defaultPack.sounds, packSounds),
-  }), [access.scope, defaultPack.sounds, favourites, packSounds, spaceEntry, spaceId]);
+    favourites: favouriteTiles(access.scope, favourites, defaultPack.sounds, packSounds, library),
+  }), [access.scope, defaultPack.sounds, favourites, library, packSounds, spaceEntry, spaceId]);
   const loads: Record<SoundboardTab, SoundboardLoad> = {
     space: spaceEntry?.status ?? "loading",
+    personal: personal.status,
     default: defaultPack.status,
     favourites: defaultPack.status,
   };
@@ -148,20 +167,28 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd, credits, onCr
   // Adding needs the pack read, room in it, and the upload dialog's opener.
   const canAdd = access.manage && onAdd !== undefined && spaceEntry?.status === "ready";
 
+  // The library always takes more while it has room; a Space that turned personal sounds off
+  // still lets its owner fill the library, just not play it here.
+  const canAddPersonal = onAddPersonal !== undefined && personal.status === "ready";
+
   const retry = (which: SoundboardTab) => () => {
     if (which === "space" && spaceId !== null) void loadSpacePack(spaceId);
+    else if (which === "personal") void loadPersonalSounds();
     else void loadDefaultPack();
   };
 
   const label: Record<SoundboardTab, string> = {
     space: access.group ? text.tabGroup : text.tabSpace,
+    personal: text.tabPersonal,
     default: text.tabDefault,
     favourites: text.tabFavourites,
   };
 
-  /** Whose sounds each tab holds: the place's own pack is shared with everyone in it. */
+  /** Whose sounds each tab holds: the place's own pack is shared with everyone in it, the
+   * library is the person's own and plays everywhere (unless this Space turned it off). */
   const hint: Record<SoundboardTab, string> = {
     space: text.sharedIn(place.name),
+    personal: access.personalAllowed ? text.personalHint : text.personalOff,
     default: text.defaultHint,
     favourites: text.favouritesHint,
   };
@@ -178,7 +205,8 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd, credits, onCr
   function pack(which: SoundboardTab): ReactNode {
     const all = tiles[which];
     const load = loads[which];
-    const adds = which === "space" && canAdd;
+    const adds = (which === "space" && canAdd) || (which === "personal" && canAddPersonal);
+    const room = which === "personal" ? PERSONAL_SOUND_LIBRARY_MAX : SPACE_SOUND_PACK_MAX;
     if (all.length === 0 && (load === "loading" || load === "idle")) {
       return <HubLoading size="panel" label={messages.common.loading} />;
     }
@@ -190,6 +218,9 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd, credits, onCr
       if (which === "favourites") {
         return <HubEmptyState size="inline" title={text.emptyFavourites} description={text.emptyFavouritesHint} />;
       }
+      if (which === "personal") {
+        return <HubEmptyState size="inline" title={text.emptyPersonal} description={text.emptyPersonalHint} />;
+      }
       return <HubEmptyState size="inline" title={access.group ? text.emptyGroup : text.emptySpace}
         actions={access.manage ? <HubButton size="sm" variant="secondary" onClick={onManage}>{text.add}</HubButton> : undefined} />;
     }
@@ -198,7 +229,7 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd, credits, onCr
       ? filterSoundTiles(all, query, (tile) => soundTileName(tile, text), localeTag)
       : all;
     const slots = padSlots(shown, columns, adds && !searching
-      ? { minPads: columns * PAD_BANK_ROWS, addable: Math.max(0, SPACE_SOUND_PACK_MAX - all.length) }
+      ? { minPads: columns * PAD_BANK_ROWS, addable: Math.max(0, room - all.length) }
       : {});
     return (
       <>
@@ -211,7 +242,8 @@ export function SoundboardPanel({ access, mobile, onManage, onAdd, credits, onCr
             ? <p className="soundboard-no-match">{text.noMatches}</p>
             : <PadGrid slots={slots} columns={columns} live={live} playMark={playMark} coolMark={coolMark}
                 waitSeconds={waitSeconds} cooldownKey={cooldown?.key ?? null} text={text} actions={actions}
-                addLabel={text.addTo(place.name)} onAdd={onAdd} />}
+                addLabel={which === "personal" ? text.addToPersonal : text.addTo(place.name)}
+                onAdd={which === "personal" ? onAddPersonal : onAdd} />}
         </div>
       </>
     );

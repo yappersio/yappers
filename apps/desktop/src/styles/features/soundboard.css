@@ -84,6 +84,21 @@
   flex: none;
 }
 
+/* Four tabs on a phone: tighter triggers at their own width, so no word is cut; a language whose
+ * names run longer scrolls the row rather than clipping it. */
+.soundboard-panel[data-mobile] .hub-scope-tabs.hub-part-list {
+  gap: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.soundboard-panel[data-mobile] .hub-scope-tabs.hub-part-trigger {
+  flex: 1 0 auto;
+  justify-content: center;
+  padding-inline: var(--hub-space-2);
+  white-space: nowrap;
+}
+
 .soundboard-panel .hub-scope-tabs.hub-part-content:not([hidden]) {
   display: flex;
   flex: 1;

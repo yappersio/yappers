@@ -78,8 +78,26 @@ function seedPacks() {
   return new Map([[TOKYO, tokyo]]);
 }
 
+/** "My sounds": the preview account's own library, one clip still on another device. */
+function seedPersonal() {
+  return [
+    { name: "Kazoo solo", emoji: "\u{1F3BA}", durationMs: 2_100, available: true },
+    { name: "Mic drop", emoji: "\u{1F3A4}", durationMs: 1_400, available: true },
+    { name: "beni-sen-mi-sikayet-ettin", emoji: null, durationMs: 7_600, available: false },
+  ].map((sound, index) => ({
+    clipHash: hexId(`personal:${sound.name}`),
+    name: sound.name,
+    emoji: sound.emoji,
+    durationMs: sound.durationMs,
+    bytes: Math.round(sound.durationMs * 6.2),
+    addedAtMs: minutesAgo(300 - index * 60),
+    available: sound.available,
+  }));
+}
+
 export function soundboardHandlers(context) {
   const packs = seedPacks();
+  let personal = seedPersonal();
   let settings = { muted: false, gainPercent: 100, peers: {} };
   let favourites = [
     { kind: "default", id: 1 },
@@ -108,6 +126,12 @@ export function soundboardHandlers(context) {
   function shipped(ref) {
     if (ref.kind === "default") {
       const entry = DEFAULT_PACK.find((candidate) => candidate.id === ref.id);
+      if (entry === undefined) refuse("sound_not_found");
+      if (!entry.available) refuse("soundboard_unavailable");
+      return;
+    }
+    if (ref.kind === "personal") {
+      const entry = personal.find((candidate) => candidate.clipHash === ref.clipHash);
       if (entry === undefined) refuse("sound_not_found");
       if (!entry.available) refuse("soundboard_unavailable");
       return;
@@ -151,13 +175,47 @@ export function soundboardHandlers(context) {
       find(args.spaceId, args.soundId).available = true;
       return null;
     },
+    personal_sounds: () => personal.map((entry) => ({ ...entry })),
+    add_personal_sound(args) {
+      if (personal.length >= 128) refuse("personal_library_full");
+      assertName(args.name);
+      const durationMs = args.trimEndMs - args.trimStartMs;
+      if (durationMs < 100 || durationMs > 8_000) refuse("sound_clip_too_long");
+      const entry = {
+        clipHash: context.nextId("personal"),
+        name: args.name,
+        emoji: args.emoji,
+        durationMs,
+        bytes: Math.round(durationMs * 6.2),
+        addedAtMs: Date.now(),
+        available: true,
+      };
+      personal = [...personal, entry];
+      return { ...entry };
+    },
+    update_personal_sound(args) {
+      assertName(args.name);
+      personal = personal.map((entry) => entry.clipHash === args.clipHash ? { ...entry, name: args.name, emoji: args.emoji } : entry);
+      return null;
+    },
+    remove_personal_sound(args) {
+      personal = personal.filter((entry) => entry.clipHash !== args.clipHash);
+      return null;
+    },
+    fetch_personal_sound(args) {
+      personal = personal.map((entry) => entry.clipHash === args.clipHash ? { ...entry, available: true } : entry);
+      return null;
+    },
     soundboard_play({ sound: ref }) {
       shipped(ref);
+      const own = ref.kind === "personal" ? personal.find((entry) => entry.clipHash === ref.clipHash) : null;
       context.emit(SOUNDBOARD_PLAYED_EVENT, {
         senderAccountId: context.localAccountId(),
         sound: ref,
+        personal: own ? { name: own.name, emoji: own.emoji, durationMs: own.durationMs } : null,
         local: true,
         muted: false,
+        pending: false,
       });
       return null;
     },

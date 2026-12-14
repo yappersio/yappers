@@ -11,12 +11,15 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } fr
 
 import { encodeBase64 } from "../../bridge/base64";
 import {
+  addPersonalSound,
   scopedAddSpaceSound,
   scopedUpdateSpaceSound,
+  updatePersonalSound,
   SOUND_NAME_MAX_CHARS,
   SOUND_SOURCE_MAX_BYTES,
   soundboardPreviewSource,
   soundboardStopPreview,
+  type PersonalSound,
   type SpaceSound,
 } from "../../bridge/soundboardBridge";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -27,7 +30,7 @@ import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubFileTrigger } from "../../shared/ui/primitive/HubFileTrigger";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
-import { loadSpacePack, soundboardFailure } from "./soundboardStore";
+import { loadPersonalSounds, loadSpacePack, soundboardFailure } from "./soundboardStore";
 import {
   defaultTrim,
   moveTrimEdge,
@@ -95,12 +98,24 @@ function trimmedClip(source: Source, trim: TrimWindow): { base64: string; length
   return { base64: encodeBase64(wav), lengthMs: trim.endMs - trim.startMs };
 }
 
-export function SoundUploadDialog({ spaceId, sound, onClose }: {
+/** Where the dialog adds or edits: a Space's (a group's) shared pack, or the person's own
+ * library ("My sounds"). */
+export type SoundUploadTarget =
+  | { kind: "space"; spaceId: string; sound: SpaceSound | null }
+  | { kind: "personal"; sound: PersonalSound | null };
+
+export function SoundUploadDialog(props: {
   spaceId: string;
   /** The sound to edit; `null` adds one. */
   sound: SpaceSound | null;
   onClose(): void;
-}) {
+} | { target: SoundUploadTarget; onClose(): void }) {
+  const target: SoundUploadTarget = "target" in props
+    ? props.target
+    : { kind: "space", spaceId: props.spaceId, sound: props.sound };
+  const { onClose } = props;
+  const spaceId = target.kind === "space" ? target.spaceId : null;
+  const sound = target.sound;
   const { messages } = useI18n();
   const text = messages.voice.soundboard;
   const adding = sound === null;
@@ -185,10 +200,23 @@ export function SoundUploadDialog({ spaceId, sound, onClose }: {
     setError(null);
     const chosenEmoji = emoji.trim().length === 0 ? null : emoji.trim();
     try {
-      if (sound === null) {
+      if (target.kind === "personal") {
+        if (target.sound === null) {
+          const clip = trimmedClip(source!, trim);
+          await addPersonalSound({
+            name: name.trim(),
+            emoji: chosenEmoji,
+            sourceBase64: clip.base64,
+            trimStartMs: 0,
+            trimEndMs: clip.lengthMs,
+          });
+        } else {
+          await updatePersonalSound(target.sound.clipHash, name.trim(), chosenEmoji);
+        }
+      } else if (target.sound === null) {
         const clip = trimmedClip(source!, trim);
         await scopedAddSpaceSound({
-          spaceId,
+          spaceId: target.spaceId,
           name: name.trim(),
           emoji: chosenEmoji,
           sourceBase64: clip.base64,
@@ -196,15 +224,17 @@ export function SoundUploadDialog({ spaceId, sound, onClose }: {
           trimEndMs: clip.lengthMs,
         });
       } else {
-        await scopedUpdateSpaceSound(spaceId, sound.soundId, name.trim(), chosenEmoji);
+        await scopedUpdateSpaceSound(target.spaceId, target.sound.soundId, name.trim(), chosenEmoji);
       }
     } catch (failure) {
       setError(text.errorMessage(soundboardFailure(failure).code));
       setPhase("ready");
       return;
     }
-    toast.show({ tone: "positive", title: adding ? text.added : text.saved, owner: "soundboard", dedupeKey: `space-sound-saved:${spaceId}` });
-    void loadSpacePack(spaceId);
+    toast.show({ tone: "positive", title: adding ? text.added : text.saved, owner: "soundboard",
+      dedupeKey: `space-sound-saved:${spaceId ?? "personal"}` });
+    if (target.kind === "personal") void loadPersonalSounds();
+    else void loadSpacePack(target.spaceId);
     onClose();
   }
 
@@ -212,7 +242,9 @@ export function SoundUploadDialog({ spaceId, sound, onClose }: {
 
   return (
     <HubDialog open onClose={onClose} title={adding ? text.addTitle : text.editTitle}
-      description={adding ? text.addingTo(place.name) : text.sharedIn(place.name)}
+      description={target.kind === "personal"
+        ? (adding ? text.addingToPersonal : text.personalHint)
+        : (adding ? text.addingTo(place.name) : text.sharedIn(place.name))}
       closeLabel={messages.common.close} size="md" dismissLocked={phase === "saving"} busy={busy}
       feedback={error === null ? null : <p role="alert">{error}</p>}
       footer={

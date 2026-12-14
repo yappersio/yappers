@@ -19,6 +19,7 @@ import type { SoundboardScope, SoundTile } from "./soundboardModel";
 import { soundTileState, toggledFavourites } from "./soundboardModel";
 import {
   DEFAULT_SOUNDBOARD_SETTINGS,
+  fetchPersonalClip,
   fetchSpaceSound,
   playSound,
   previewSound,
@@ -46,6 +47,8 @@ export interface SoundboardAccess {
   use: boolean;
   /** `manage_sounds`: the panel links to Space settings > Sounds. */
   manage: boolean;
+  /** The call lets the person play their own sounds ("My sounds"); a Space may turn it off. */
+  personalAllowed: boolean;
 }
 
 export function useSoundboardAccess(callScope: CallScope): SoundboardAccess {
@@ -54,7 +57,9 @@ export function useSoundboardAccess(callScope: CallScope): SoundboardAccess {
   const groups = useGroups(accountId);
   const spaceId = callScope.kind === "scoped" ? callScope.spaceId : null;
   return useMemo(() => {
-    if (spaceId === null) return { scope: { kind: "dm" }, group: false, use: true, manage: false };
+    if (spaceId === null) {
+      return { scope: { kind: "dm" }, group: false, use: true, manage: false, personalAllowed: true };
+    }
     const scope: SoundboardScope = { kind: "space", spaceId };
     const space = list?.kind === "spaceList" ? list.spaces.find((summary) => summary.spaceId === spaceId) : undefined;
     if (space !== undefined) {
@@ -63,13 +68,14 @@ export function useSoundboardAccess(callScope: CallScope): SoundboardAccess {
         group: false,
         use: space.permissions.includes("use_soundboard"),
         manage: scopedSpaceCapabilities(space).manageSounds,
+        personalAllowed: true,
       };
     }
     // A group's summary carries no permission list: its owner and Admins hold every permission;
     // anyone else may try, and the host decides.
     const group = groups.groups.find((candidate) => candidate.groupId === spaceId);
     const admin = group !== undefined && (group.isOwner || group.isAdmin);
-    return { scope, group: group !== undefined, use: true, manage: admin };
+    return { scope, group: group !== undefined, use: true, manage: admin, personalAllowed: true };
   }, [groups.groups, list, spaceId]);
 }
 
@@ -136,6 +142,18 @@ export function useSoundboardActions(): SoundboardActions {
           void fetchSpaceSound(tile.ref.spaceId, tile.ref.soundId).then((failure) => failureToast(text, failure));
           return;
         }
+        if (shown === "remote" && tile.ref.kind === "personal") {
+          // A library clip from another of the account's devices: fetch it, then play it.
+          const ref = tile.ref;
+          void fetchPersonalClip(ref).then((failure) => {
+            if (failure !== null) {
+              failureToast(text, failure);
+              return;
+            }
+            void playSound(ref, tile.durationMs).then((played) => failureToast(text, played));
+          });
+          return;
+        }
         if (shown !== "ready" && shown !== "playing") return;
         void playSound(tile.ref, tile.durationMs).then((failure) => failureToast(text, failure));
       },
@@ -143,6 +161,10 @@ export function useSoundboardActions(): SoundboardActions {
         if (!tile.reachable || !tile.shipped) return;
         if (!tile.held && tile.ref.kind === "space") {
           void fetchSpaceSound(tile.ref.spaceId, tile.ref.soundId).then((failure) => failureToast(text, failure));
+          return;
+        }
+        if (!tile.held && tile.ref.kind === "personal") {
+          void fetchPersonalClip(tile.ref).then((failure) => failureToast(text, failure));
           return;
         }
         void previewSound(tile.ref).then((failure) => failureToast(text, failure));
