@@ -258,6 +258,38 @@ pub struct Failed {
     pub device: Option<String>,
 }
 
+#[cfg(test)]
+#[test]
+fn a_swarm_join_never_retries_a_permanent_refusal() {
+    for cmd in ["redeem_invite", "redeem_join_link"] {
+        assert!(retry_action(cmd, "scoped_network_unavailable"));
+        assert!(retry_action(cmd, "scoped_join_requests_full"));
+        for code in [
+            "scoped_rejected",
+            "join_link_unavailable",
+            "scoped_space_full",
+            "timeout",
+        ] {
+            assert!(!retry_action(cmd, code));
+        }
+    }
+}
+
+fn retry_action(cmd: &str, code: &str) -> bool {
+    if matches!(cmd, "redeem_invite" | "redeem_join_link") {
+        // A lost answer may already have committed a membership. Only
+        // repeat when the host identified a temporary failure.
+        return matches!(
+            code,
+            "bot_offline"
+                | "scoped_network_unavailable"
+                | "scoped_join_requests_full"
+                | "scoped_action_changed"
+        );
+    }
+    !permanent(code)
+}
+
 fn permanent(code: &str) -> bool {
     matches!(
         code,
@@ -820,7 +852,7 @@ impl Exec {
                                 && (matches!(error, CallError::Offline)
                                     || transient_before_send(&code))
                         }
-                        Retry::Always => !permanent(&code),
+                        Retry::Always => retry_action(act.cmd, &code),
                         Retry::Pairing => pairing_retry(
                             attempts,
                             &code,
