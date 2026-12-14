@@ -1416,6 +1416,7 @@ impl Store {
             .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?
             .remove(account.as_bytes().as_slice())?;
         crate::mailbox::abandon_in_write(&write, account)?;
+        crate::restore_backup_search::abandon_in_write(&write)?;
         #[cfg(test)]
         if FAIL_BEFORE_ABANDON_COMMIT.with(|fail| fail.replace(false)) {
             return Err(StoreError::IdentityInitCorrupt(
@@ -2989,9 +2990,17 @@ mod tests {
                 false,
             )
             .unwrap();
+        // 0.0.3 review H8: a file picked while waiting for authority staged its DM history.
+        store
+            .stage_backup_history(&[vec![1; 40], vec![2; 40]])
+            .unwrap();
         let dropped = store.abandon_account_restore().unwrap();
         assert_eq!(dropped.nonce(), pending.nonce());
         assert!(store.pending_account_restore().unwrap().is_none());
+        assert!(
+            !store.has_staged_backup_history().unwrap(),
+            "the abandoned restore's DM history goes with it"
+        );
         assert!(!store.vault().has_any_records().unwrap());
         assert!(
             store.abandon_account_restore().is_err(),

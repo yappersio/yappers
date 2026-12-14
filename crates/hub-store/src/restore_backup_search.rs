@@ -221,6 +221,18 @@ fn history_part_keys(
     Ok(keys)
 }
 
+/// 0.0.3 review H8: an abandoned restore ("Start over") drops the DM-history parts of the file
+/// picked for it and its history asks in the abandonment's own write, so they neither import
+/// into the next restore of the same words nor stall another account's history pass.
+pub(crate) fn abandon_in_write(write: &redb::WriteTransaction) -> Result<(), StoreError> {
+    let mut table = write.open_table(schema::RESTORE_BACKUP_SEARCH)?;
+    for key in history_part_keys(&table)? {
+        table.remove(key.as_slice())?;
+    }
+    table.remove(HISTORY_ASKS_KEY)?;
+    Ok(())
+}
+
 impl Store {
     /// This device's restore backup search window; `None` when none was ever opened.
     pub fn restore_backup_search_window(
