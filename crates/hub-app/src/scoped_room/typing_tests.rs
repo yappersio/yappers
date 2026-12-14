@@ -876,41 +876,57 @@ async fn viewer_cover_keeps_two_sessions_with_other_viewers() {
     let first = TestAccount::create("psd2-cover-first").await;
     let second = TestAccount::create("psd2-cover-second").await;
     let third = TestAccount::create("psd2-cover-third").await;
-    let room_id = space_with_members(&owner, &[&first, &second, &third], 1_000);
+    let fourth = TestAccount::create("psd2-cover-fourth").await;
+    let room_id = space_with_members(&owner, &[&first, &second, &third, &fourth], 1_000);
     let channel_id = owner
         .app
         .scoped_rooms()
         .create_channel(&owner.device, room_id, "general", 1_500)
         .expect("create a text channel");
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &first, &owner, room_id, (64, 65)).await;
+    peer.start(opening_request(room_id)).await;
+    let mut second_peer = ManualPeer::connect(&network, &second, &owner, room_id, (66, 67)).await;
+    second_peer.start(opening_request(room_id)).await;
+    let topic = channel_topic(room_id, channel_id);
+    let named = [third.account_id(), fourth.account_id()];
+    let connected = BTreeSet::from([first.account_id(), second.account_id()]);
+    let viewing_book = owner.app.scoped_room_runtime.viewing();
+
+    // NW-31: only a session asked as the channel opens may steer a dial,
+    // and two candidate dials require two independent informants.
     owner
         .app
         .scoped_rooms()
         .set_on_screen(Some(room_id), Some(channel_id))
         .expect("the owner shows the channel");
-
-    let network = MemoryNetwork::new();
-    let mut peer = ManualPeer::connect(&network, &first, &owner, room_id, (64, 65)).await;
-    peer.start(opening_request(room_id)).await;
-    peer.write(viewing(room_id, Some(channel_id))).await;
-    let mut named = vec![second.account_id(), third.account_id()];
-    named.sort_unstable();
-    peer.write(RoomScopedFrameKind::Viewers {
-        topic: channel_topic(room_id, channel_id),
-        viewers: RoomScopedViewers::new(named.clone()).expect("bounded viewers"),
-    })
-    .await;
+    for (informant, candidate) in [(&mut peer, named[0]), (&mut second_peer, named[1])] {
+        informant.next_frame(LIVE_BOUND, |kind| {
+            matches!(kind, RoomScopedFrameKind::ViewersQuery { topic: asked } if *asked == topic)
+                .then_some(())
+        }).await.expect("the informant was asked about this channel");
+        informant
+            .write(RoomScopedFrameKind::Viewers {
+                topic,
+                viewers: RoomScopedViewers::new(vec![candidate]).expect("bounded viewers"),
+            })
+            .await;
+    }
     settle().await;
-
-    let viewing_book = owner.app.scoped_room_runtime.viewing();
-    let connected = BTreeSet::from([first.account_id()]);
-    let dials = viewing_book.cover_dials(room_id, &connected, &named);
-    assert_eq!(dials, vec![named[0]], "one session views the channel");
-
-    let mut second_peer = ManualPeer::connect(&network, &second, &owner, room_id, (66, 67)).await;
-    second_peer.start(opening_request(room_id)).await;
+    assert_eq!(
+        viewing_book.cover_dials(room_id, &connected, &named),
+        named,
+        "two independent answers fill an empty cover"
+    );
+    peer.write(viewing(room_id, Some(channel_id))).await;
+    settle().await;
+    assert_eq!(
+        viewing_book.cover_dials(room_id, &connected, &named),
+        vec![named[0]],
+        "one session views the channel"
+    );
     second_peer.write(viewing(room_id, Some(channel_id))).await;
     settle().await;
-    let connected = BTreeSet::from([first.account_id(), second.account_id()]);
     assert!(
         viewing_book
             .cover_dials(room_id, &connected, &named)
@@ -921,9 +937,11 @@ async fn viewer_cover_keeps_two_sessions_with_other_viewers() {
     peer.write(viewing(room_id, None)).await;
     second_peer.write(viewing(room_id, None)).await;
     settle().await;
-    let connected = BTreeSet::from([first.account_id()]);
-    let dials = viewing_book.cover_dials(room_id, &connected, &named);
-    assert_eq!(dials.len(), 2, "no session views the channel");
+    assert_eq!(
+        viewing_book.cover_dials(room_id, &connected, &named),
+        named,
+        "no session views the channel"
+    );
 
     peer.stop().await;
     second_peer.stop().await;

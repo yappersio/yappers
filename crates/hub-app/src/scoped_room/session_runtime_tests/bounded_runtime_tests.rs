@@ -677,7 +677,7 @@ async fn viewer_answer_dials_a_member_outside_the_128_sample_and_refuses_blocked
     owner
         .app
         .scoped_rooms()
-        .set_on_screen(Some(room), Some(channel))
+        .set_on_screen(Some(room), None)
         .unwrap();
     let network = MemoryNetwork::new();
     let attempts = Arc::new(Mutex::new(Vec::new()));
@@ -725,6 +725,7 @@ async fn viewer_answer_dials_a_member_outside_the_128_sample_and_refuses_blocked
         )
         .unwrap(),
     );
+    let (queried, query_seen) = tokio::sync::oneshot::channel();
     let (send_hint, hint) = tokio::sync::oneshot::channel();
     let (written, hint_written) = tokio::sync::oneshot::channel();
     let informer_task = tokio::spawn(async move {
@@ -733,6 +734,22 @@ async fn viewer_answer_dials_a_member_outside_the_128_sample_and_refuses_blocked
             .await
             .unwrap();
         let (mut send, mut recv) = link.accept_bi().await.unwrap();
+        loop {
+            let raw = hub_net::read_frame_generic(
+                &mut recv,
+                &[MessageType::RoomScoped],
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("viewer query frame");
+            let frame: RoomScopedFrame =
+                hub_core::codec::decode_canonical_body(raw.body()).unwrap();
+            if let RoomScopedFrameKind::ViewersQuery { topic: asked } = frame.kind {
+                assert_eq!(asked, topic);
+                break;
+            }
+        }
+        queried.send(()).unwrap();
         hint.await.unwrap();
         let frame = RoomScopedFrame {
             version: WireVersion::new(),
@@ -756,11 +773,23 @@ async fn viewer_answer_dials_a_member_outside_the_128_sample_and_refuses_blocked
             .await
     );
     settle().await;
+    owner
+        .app
+        .scoped_rooms()
+        .set_on_screen(Some(room), Some(channel))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), query_seen)
+        .await
+        .expect("the owner asks its established session")
+        .expect("the informer read the query");
+    settle().await;
+    // Clear the channel-open event before measuring the answer alone.
     runtime.reconcile_work(true).await;
     let before = tokio::time::Instant::now();
     send_hint.send(()).unwrap();
-    hint_written
+    tokio::time::timeout(Duration::from_secs(5), hint_written)
         .await
+        .expect("the answer must arrive within the frame budget")
         .expect("informer must encode and write a valid viewer frame");
     settle().await;
     let work = runtime.reconcile_work(true).await;
