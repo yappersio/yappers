@@ -188,7 +188,6 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
     }
   },
   codeExpired: "Bu kodun süresi doldu",
-  waitingForNewState: "Diğer cihazın yanıt vermesi bekleniyor.",
   accountSyncing: "Diğer cihazınla eşitleniyor",
   accountSyncingDetail: "Profilin ve arkadaşların diğer cihazından geliyor.",
   devicePreparing: "Kuruluyor",

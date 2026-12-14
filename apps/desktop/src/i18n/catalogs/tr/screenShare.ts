@@ -183,7 +183,6 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   // The stream stage.
   stageMeta: (width: number, height: number, frameRate: number) =>
     `${width} × ${height} · ${frameRate} fps`,
-  viewportLabel: (name: string) => `${name} kişisinin paylaşılan ekranı`,
   connecting: "Yayına bağlanılıyor…",
   fullScreen: "Tam ekran",
   exitFullScreen: "Tam ekrandan çık",
@@ -279,7 +278,6 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   controlAccessibility:
     "Yappers'a Gizlilik ve Güvenlik → Erişilebilirlik iznini ver, sonra yeniden iste.",
   controlWayland: "Wayland'de kontrol henüz desteklenmiyor.",
-  controlUnavailable: "Bu yayın kontrol edilemez.",
   controlFailed: "Bu kontrol isteği yanıtlanamadı.",
   controlBlocked: (reason: "elevated"): string => reason === "elevated" ? "Yönetici penceresi kontrol edilemez" : "Kontrol edilemez",
   controlEnded: (reason:

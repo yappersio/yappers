@@ -191,7 +191,6 @@ export const screenShareMessages = {
   // The stream stage.
   stageMeta: (width: number, height: number, frameRate: number) =>
     `${width} × ${height} · ${frameRate} fps`,
-  viewportLabel: (name: string) => `Der geteilte Bildschirm von ${name}`,
   connecting: "Verbindung zum Stream…",
   fullScreen: "Vollbild",
   exitFullScreen: "Vollbild verlassen",
@@ -276,7 +275,6 @@ export const screenShareMessages = {
   controlAccessibility:
     "Allow Yappers in Privacy & Security → Accessibility, then ask again.",
   controlWayland: "Control isn't supported on Wayland yet.",
-  controlUnavailable: "This share can't be controlled.",
   controlFailed: "That control request couldn't be answered.",
   controlBlocked: (reason: "elevated"): string => reason === "elevated" ? "An administrator window can't be controlled" : "That surface can't be controlled",
   controlEnded: (reason:

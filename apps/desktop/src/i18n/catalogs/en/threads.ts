@@ -37,7 +37,6 @@ export const threadsMessages = {
   threadUnread: (count: number): string => (count === 1 ? "1 unread message" : `${count} unread messages`),
   threadBadgeLocked: "Locked",
   threadBadgeHidden: "Hidden",
-  threadBadgeFollowing: "Following",
   threadUnhideAction: "Unhide",
 
   // The sidebar's nested rows.
@@ -85,7 +84,6 @@ export const threadsMessages = {
   threadLockedNotice: "This thread is locked.",
   threadNoReplyAccess: "You can't reply in this thread.",
   threadComposerPlaceholder: (title: string): string => `Reply in ${title}`,
-  threadTimelineLabel: (title: string): string => `Messages in ${title}`,
 
   // The name dialog (create and rename).
   threadCreateTitle: "Create thread",
@@ -119,7 +117,6 @@ export const threadsMessages = {
   forumPostBy: (author: string): string => `by ${author}`,
   forumPostLabel: (title: string): string => `Open post: ${title}`,
   forumLastActivity: (ago: string): string => `active ${ago}`,
-  forumUnknownTag: "Tag",
 
   // New post.
   forumPostDialogTitle: "New post",

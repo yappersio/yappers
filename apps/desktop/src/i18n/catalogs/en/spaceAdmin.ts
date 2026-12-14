@@ -116,8 +116,6 @@ export const spaceAdminMessages = {
   lastSeenNowShort: "now",
   pathDirect: "direct",
   pathRelayed: "via relay",
-  linkDirect: "Direct",
-  linkRelay: "Relay",
   rtt: (ms: number) => `${ms} ms`,
   // Finding a member (Aperture).
   findMember: "Find a member",
@@ -132,7 +130,6 @@ export const spaceAdminMessages = {
   offlineReach: "Messages reach them when they're back",
   showAll: (total: number) => (total === 1 ? "Show the 1 member" : `Show all ${total} members`),
   showHereNow: "Show who's here",
-  botsCount: (count: number) => (count === 1 ? "1 bot" : `${count} bots`),
   membersBreakdown: (total: number, people: number, bots: number) =>
     `${total === 1 ? "1 member" : `${total} members`} (${people === 1 ? "1 person" : `${people} people`} · ${bots === 1 ? "1 bot" : `${bots} bots`})`,
   spaceIdLabel: "Space ID",
@@ -165,9 +162,6 @@ export const spaceAdminMessages = {
   // Space settings > Members: who owns the Space, and the owner's transfer.
   ownerLabel: "Owner",
   membersLoading: "Loading members…",
-  transferLabel: "New owner",
-  transferHint: "You confirm twice before anything changes.",
-  transferPickRequired: "Choose a member from the list.",
   offerNobody: "There is nobody else in this Space to offer it to.",
   backdropLabel: "Backdrop",
   backdropHint: "Only on this device.",

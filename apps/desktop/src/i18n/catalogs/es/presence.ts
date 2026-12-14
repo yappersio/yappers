@@ -41,7 +41,6 @@ export const presenceMessages = {
       "Lee la sesión multimedia del sistema. macOS no tiene una API pública de Reproduciendo ahora, así que allí no se detecta música.",
     hidden: "Aplicaciones ocultas",
     hiddenDescription: "Una aplicación oculta nunca se comparte, ni siquiera mientras se ejecuta.",
-    noHidden: "No hay nada oculto.",
     custom: "Tus aplicaciones",
     customDescription:
       "Añade una aplicación que el catálogo no conozca por su ejecutable o nombre de aplicación.",
@@ -55,7 +54,6 @@ export const presenceMessages = {
     preview: "Vista previa en directo",
     previewCardLabel: "Lo que otros ven ahora",
     previewNothing: "Nada ahora mismo.",
-    previewOff: "Compartir actividad está desactivado.",
     checkNow: "Comprobar ahora",
     lastChecked: (time: string) => `Comprobado ${time}`,
     mobileUnavailable:

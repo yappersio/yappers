@@ -41,7 +41,6 @@ export const presenceMessages = {
       "Liest die System-Mediasitzung. macOS hat keine öffentliche Now-Playing-API, daher wird Musik dort nicht erkannt.",
     hidden: "Verborgene Apps",
     hiddenDescription: "Eine verborgene App wird nie geteilt, auch nicht während sie läuft.",
-    noHidden: "Nichts ist verborgen.",
     custom: "Deine Apps",
     customDescription:
       "Füge eine App hinzu, die der Katalog nicht kennt, über ihren ausführbaren oder App-Namen.",
@@ -55,7 +54,6 @@ export const presenceMessages = {
     preview: "Live-Vorschau",
     previewCardLabel: "Was andere jetzt sehen",
     previewNothing: "Gerade nichts.",
-    previewOff: "Aktivitätsfreigabe ist aus.",
     checkNow: "Jetzt prüfen",
     lastChecked: (time: string) => `${time} geprüft`,
     mobileUnavailable:

@@ -254,7 +254,6 @@ export const scopedSpacesMessages = {
   leaveSpaceDetail: "Tu perds l'accès à ses salons. Seule une nouvelle invitation te permet de revenir.",
   leaveSpaceGone: "Tu n'es plus dans ce Space.",
   memberGone: (name: string) => `${name} n'est plus dans ce Space.`,
-  leavingSpace: "Sortie…",
   bannedHeading: "Bannis",
   unbanMember: "Débannir",
   unbanMemberLabel: (name: string) => `Débannir ${name}`,

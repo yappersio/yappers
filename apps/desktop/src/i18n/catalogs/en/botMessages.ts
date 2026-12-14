@@ -5,7 +5,6 @@ export const botMessagesMessages = {
   card: "Card",
   actions: (bot: string): string => `Actions from ${bot}`,
   waiting: "Waiting for the bot",
-  noResponse: (bot: string): string => `${bot} didn't respond`,
   failed: {
     unknown_method: (_bot: string): string => "The bot doesn't handle this.",
     invalid_params: (_bot: string): string => "The bot couldn't read that.",
@@ -20,7 +19,6 @@ export const botMessagesMessages = {
   choose: "Choose",
   send: "Send",
   pickRange: (min: number, max: number): string => `Pick ${min} to ${max}`,
-  pickOne: "Pick one",
   openLink: (url: string): string => `Open link: ${url}`,
   fields: "Details",
   cardFailed: "Couldn't show this card.",

@@ -85,7 +85,6 @@ export const accountsMessages = {
     start: "Başlat",
     autoOpen: "Açılışta aç",
     autoOpenFor: (label: string): string => `${label} hesabını açılışta aç`,
-    autoOpenHint: "Yappers açıldığında bu hesap açılır.",
     empty: "Bu cihazda henüz hesap yok.",
     unread: (count: number): string => `${count} okunmamış`,
     open: (label: string): string => `${label} hesabını başlat`,

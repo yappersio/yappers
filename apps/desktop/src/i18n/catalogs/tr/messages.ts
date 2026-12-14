@@ -340,8 +340,6 @@ export const messagesMessages: MessageCatalog["messages"] = {
     confirmSend: "Gönder",
     sending: "Geçmiş gönderiliyor",
     sent: "Geçmiş gönderildi",
-    securityBell: (name: string, device: string) =>
-      `${name} ile sohbet geçmişi şu cihazdan istendi: ${device}`,
   },
   controlFailed: (code: string) =>
     commandErrorMessage("tr", code, "messages.controlFailed"),

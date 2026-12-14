@@ -35,7 +35,6 @@ export const presenceMessages: MessageCatalog["presence"] = {
       "Sistem medya oturumunu okur. macOS'ta herkese açık Şimdi Çalıyor API'si yok, bu yüzden orada müzik algılanmaz.",
     hidden: "Gizli uygulamalar",
     hiddenDescription: "Gizli bir uygulama çalışırken bile asla paylaşılmaz.",
-    noHidden: "Gizli uygulama yok.",
     custom: "Uygulamaların",
     customDescription:
       "Katalogda olmayan bir uygulamayı çalıştırılabilir adıyla ekle.",
@@ -49,7 +48,6 @@ export const presenceMessages: MessageCatalog["presence"] = {
     preview: "Canlı önizleme",
     previewCardLabel: "Başkalarının şu an gördüğü",
     previewNothing: "Şu anda bir şey yok.",
-    previewOff: "Etkinlik paylaşımı kapalı.",
     checkNow: "Şimdi denetle",
     lastChecked: (time: string) => `${time} denetlendi`,
     mobileUnavailable:

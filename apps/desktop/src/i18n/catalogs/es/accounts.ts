@@ -85,7 +85,6 @@ export const accountsMessages = {
     start: "Empezar",
     autoOpen: "Abrir al inicio",
     autoOpenFor: (label: string): string => `Abrir ${label} al inicio`,
-    autoOpenHint: "Abre esta cuenta en cuanto arranca Yappers.",
     empty: "Aún no hay cuentas en este dispositivo.",
     unread: (count: number): string => `${count} sin leer`,
     open: (label: string): string => `Abrir ${label}`,

@@ -41,7 +41,6 @@ export const presenceMessages = {
       "Read the system media session. macOS has no public Now Playing API, so music is not detected there.",
     hidden: "Hidden apps",
     hiddenDescription: "A hidden app is never shared, even while it runs.",
-    noHidden: "Nothing is hidden.",
     custom: "Your apps",
     customDescription:
       "Add an app the catalog does not know by its executable or app name.",
@@ -55,7 +54,6 @@ export const presenceMessages = {
     preview: "Live preview",
     previewCardLabel: "What others see now",
     previewNothing: "Nothing right now.",
-    previewOff: "Activity sharing is off.",
     checkNow: "Check now",
     lastChecked: (time: string) => `Checked ${time}`,
     mobileUnavailable:

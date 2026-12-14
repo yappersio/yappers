@@ -85,7 +85,6 @@ export const accountsMessages = {
     start: "Démarrer",
     autoOpen: "Ouvrir au démarrage",
     autoOpenFor: (label: string): string => `Ouvrir ${label} au démarrage`,
-    autoOpenHint: "Ouvre ce compte dès le démarrage de Yappers.",
     empty: "Aucun compte sur cet appareil pour l'instant.",
     unread: (count: number): string => {
       const plural = new Intl.PluralRules("fr-FR").select(count);

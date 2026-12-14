@@ -251,7 +251,6 @@ export const scopedSpacesMessages = {
   leaveSpaceDetail: "Du verlierst den Zugriff auf seine Kanäle. Nur eine neue Einladung lässt dich wieder beitreten.",
   leaveSpaceGone: "Du bist nicht mehr in diesem Space.",
   memberGone: (name: string) => `${name} ist nicht mehr in diesem Space.`,
-  leavingSpace: "Wird verlassen…",
   bannedHeading: "Gesperrt",
   unbanMember: "Entsperren",
   unbanMemberLabel: (name: string) => `${name} entsperren`,

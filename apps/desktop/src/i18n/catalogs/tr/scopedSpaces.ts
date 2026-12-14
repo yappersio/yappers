@@ -212,7 +212,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
     "Kanallara erişimin biter. Ancak yeni bir davetle tekrar katılabilirsin.",
   leaveSpaceGone: "Artık bu Space'te değilsin.",
   memberGone: (name: string) => `${name} artık bu Space'te değil.`,
-  leavingSpace: "Ayrılıyor…",
   bannedHeading: "Yasaklılar",
   unbanMember: "Yasağı kaldır",
   unbanMemberLabel: (name: string) => `${name} için yasağı kaldır`,

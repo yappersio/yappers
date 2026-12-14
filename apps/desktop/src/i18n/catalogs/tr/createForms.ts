@@ -111,7 +111,6 @@ export const createFormsMessages: MessageCatalog["createForms"] = {
     title: "Discord'dan içe aktar",
     linkLabel: "Şablon bağlantısı",
     linkHint: "Bir discord.new ya da discord.com/template bağlantısı yapıştır. Yalnızca düzen gelir: kanallar, kategoriler ve roller.",
-    linkInvalid: "Bu bir Discord şablon bağlantısı değil.",
     preview: "Önizle",
     back: "Geri",
     create: "Alanı oluştur",

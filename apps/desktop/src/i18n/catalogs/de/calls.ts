@@ -47,7 +47,6 @@ export const callsMessages = {
   acceptLeavesUnknownStopsStream: "Beim Annehmen verlässt du deinen Sprachkanal und dein Stream endet",
 
   // The calling and in-call view in the conversation.
-  stageLabel: (name: string) => `Sprachanruf mit ${name}`,
   enlargeCall: "Anruf vergrößern",
   shrinkCall: "Anruf verkleinern",
   backToChat: "Zurück zum Chat",

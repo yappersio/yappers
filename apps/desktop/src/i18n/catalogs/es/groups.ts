@@ -2,7 +2,6 @@ export const groupsMessages = {
   messagePlaceholder: "Escribe al grupo…",
   linkHint: "Comparte un enlace para que la gente pueda unirse a este grupo.",
   linkApproval: "Aprobar cada solicitud",
-  linkApprovalHint: "Un administrador revisa las solicitudes de este enlace.",
   uses: "Usos",
   photoSelected: "Foto seleccionada",
   expiry: "Caducidad del enlace",
@@ -26,7 +25,6 @@ export const groupsMessages = {
   create: "Grupo nuevo",
   newChat: "Chat nuevo",
   selectPeople: "Elegir personas",
-  invitedHint: "Se unen cuando aceptan.",
   name: "Nombre del grupo",
   namePlaceholder: "Vacío muestra los nombres de los miembros",
   description: "Descripción",
@@ -108,7 +106,6 @@ export const groupsMessages = {
   open: "Abrir grupo",
   muted: "Silenciado",
   untitled: "Chat de grupo",
-  addPhotoLater: "Puedes añadir una foto después de crear el grupo.",
   approvalOff: "Las invitaciones anteriores mantienen la regla de aprobación antigua.",
   memberCount: (count: string) => {
     const rules = new Intl.PluralRules("es-ES");

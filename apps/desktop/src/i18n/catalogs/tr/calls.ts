@@ -36,7 +36,6 @@ export const callsMessages: MessageCatalog["calls"] = {
     `Kabul edersen ${channel} kanalından çıkarsın ve yayının durur`,
   acceptLeavesUnknownStopsStream: "Kabul edersen ses kanalından çıkarsın ve yayının durur",
 
-  stageLabel: (name: string) => `${name} ile sesli arama`,
   enlargeCall: "Aramayı büyüt",
   shrinkCall: "Aramayı küçült",
   backToChat: "Sohbete dön",
