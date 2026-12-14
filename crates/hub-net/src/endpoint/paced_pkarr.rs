@@ -159,6 +159,13 @@ async fn publish_latest(
             .subsec_nanos(),
     ) % FIRST_PUBLISH_JITTER_MS;
     tokio::time::sleep(Duration::from_millis(jitter)).await;
+    // V1: what separates this endpoint's later waits from every other process that started
+    // with it (swarm bots, a CGNAT's users): its own key, mixed with the time of each wait.
+    let salt = u64::from_le_bytes(
+        secret_key.public().as_bytes()[..8]
+            .try_into()
+            .unwrap_or([0; 8]),
+    );
     let pacer = shared_pacer(relay.as_str());
     let mut failures: u32 = 0;
     // The last record and its signed packet (PRIV-5): with sharing off an
@@ -223,17 +230,40 @@ async fn publish_latest(
                 Some(retry_delay(failures, false))
             }
         };
+        // V1: every wait is spread by +-25 %, so writers that met a 429 together, or slept
+        // their republish together, do not stay in lockstep.
         match retry_after {
-            Some(delay) if failures < MAX_FAILED_ATTEMPTS => tokio::time::sleep(delay).await,
+            Some(delay) if failures < MAX_FAILED_ATTEMPTS => {
+                tokio::time::sleep(jittered(delay, salt)).await;
+            }
             _ => {
                 failures = 0;
                 tokio::select! {
                     changed = records.changed() => if changed.is_err() { return },
-                    () = tokio::time::sleep(ADDRESS_RECORD_REPUBLISH_EVERY) => {}
+                    () = tokio::time::sleep(jittered(ADDRESS_RECORD_REPUBLISH_EVERY, salt)) => {}
                 }
             }
         }
     }
+}
+
+/// `delay` spread uniformly over +-25 % by `salt` and the current time (0.0.3 review V1).
+fn jittered(delay: Duration, salt: u64) -> Duration {
+    let nanos = u64::from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos(),
+    );
+    spread(delay, salt ^ nanos.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+}
+
+/// `delay` scaled into [75 %, 125 %) by `noise`.
+fn spread(delay: Duration, noise: u64) -> Duration {
+    let millis = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+    let quarter = millis / 4;
+    let span = quarter.saturating_mul(2).max(1);
+    Duration::from_millis(millis - quarter + noise % span)
 }
 
 /// The wait after `failures` refused writes in a row: from the relay's refill when it was
@@ -254,6 +284,24 @@ mod tests {
     use iroh::{RelayUrl, test_utils::run_relay_server};
 
     use super::*;
+
+    /// 0.0.3 review V1: retries after a 429 and the 15-minute sleep were exact, so swarm
+    /// processes that started together kept colliding. Each wait is spread over +-25 %.
+    #[test]
+    fn waits_are_spread_around_their_nominal_length() {
+        let delay = Duration::from_secs(60);
+        let spread_out: std::collections::BTreeSet<_> = (0..64_u64)
+            .map(|noise| spread(delay, noise * 977))
+            .collect();
+        assert!(
+            spread_out.len() > 32,
+            "different noise gives different waits"
+        );
+        for wait in spread_out {
+            assert!(wait >= Duration::from_secs(45) && wait < Duration::from_secs(75));
+        }
+        assert!(spread(Duration::ZERO, 7) <= Duration::from_millis(1));
+    }
     use crate::{
         EndpointConfig, EndpointMode,
         local_pkarr::LocalPkarrRelay,
