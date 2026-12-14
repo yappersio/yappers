@@ -299,7 +299,7 @@ export const helpMessages = {
       entries: {
         soundboard: {
           q: "Soundboard-Limits",
-          a: "Ein Space fasst bis zu 48 Sounds, jeder bis zu 5 Sekunden. Du kannst die Sounds einer Person leiser stellen oder stummschalten.",
+          a: "Ein Space fasst bis zu 48 Sounds, jeder bis zu 8 Sekunden. Du kannst die Sounds einer Person leiser stellen oder stummschalten.",
         },
         windowShare: {
           q: "Wenn ein geteiltes Fenster ruckelt",

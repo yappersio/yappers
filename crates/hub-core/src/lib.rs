@@ -90,6 +90,7 @@ pub mod profile_avatar;
 pub mod profile_card;
 pub mod profile_photo;
 pub mod push;
+pub mod personal_sounds;
 pub mod read_receipts;
 pub mod receipt;
 pub mod recovery;

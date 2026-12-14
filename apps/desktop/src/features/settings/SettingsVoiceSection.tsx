@@ -7,6 +7,7 @@ import { ScopedVoiceNoiseSuppression } from "../scopedSpaces/ScopedVoiceNoiseSup
 import { ScopedVoiceSettings } from "../scopedSpaces/ScopedVoiceSettings";
 import { SettingsGroup, SettingsPage } from "./SettingsPage";
 import { SettingsKeyboardGroup } from "./SettingsKeyboardGroup";
+import { PersonalSoundsSection } from "../soundboard/PersonalSoundsSection";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 /**
@@ -14,7 +15,8 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
  * and push-to-talk controls the voice panel's gear opens, the AI noise suppression switch, the
  * microphone test (test round 1, T27: its level meter, sensitivity and Hear myself, running while
  * the section is open), Help relay streams (T13: this device passes the streams it watches on) and
- * the fixed mute/deafen keys. Kept on this device.
+ * the fixed mute/deafen keys. Kept on this device. "My sounds", the account's own soundboard
+ * library (synced across its devices), is managed here too.
  */
 export function SettingsVoiceSection() {
   const { messages } = useI18n();
@@ -31,6 +33,9 @@ export function SettingsVoiceSection() {
       </SettingsGroup>
       <SettingsGroup>
         <ScopedVoiceNoiseSuppression />
+      </SettingsGroup>
+      <SettingsGroup title={voice.soundboard.tabPersonal}>
+        <PersonalSoundsSection />
       </SettingsGroup>
       <SettingsGroup title={voice.micTestTitle} description={voice.micTestDescription}>
         <ScopedVoiceMicTestPanel />

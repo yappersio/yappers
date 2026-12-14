@@ -354,10 +354,16 @@ impl LiveAudioMediaHandle {
         &self,
         pack: SoundPackRef,
         sound: SoundRef,
+        personal: Option<hub_core::personal_sounds::PersonalSoundPlayRef>,
     ) -> Result<(), SoundboardPlayError> {
         let (reply, answer) = oneshot::channel();
         self.soundboard
-            .send(SoundboardRequest::Play { pack, sound, reply })
+            .send(SoundboardRequest::Play {
+                pack,
+                sound,
+                personal,
+                reply,
+            })
             .await
             .map_err(|_| SoundboardPlayError::Unavailable)?;
         answer.await.map_err(|_| SoundboardPlayError::Unavailable)?

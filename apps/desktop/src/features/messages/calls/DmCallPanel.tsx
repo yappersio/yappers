@@ -16,6 +16,7 @@ import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton
 import { HubKbd } from "../../../shared/ui/primitive/HubKbd";
 import { HubTooltip } from "../../../shared/ui/primitive/HubTooltip";
 import { ScreenSharePanelSection } from "../../calls/ScreenSharePanelSection";
+import { SoundboardVoicePanelKey } from "../../soundboard/SoundboardCallButton";
 import { ScopedVoiceSettingsPopover } from "../../scopedSpaces/ScopedVoiceSettings";
 import { VoiceClock } from "../../scopedSpaces/ScopedVoiceStage";
 import { voiceShortcut } from "../../scopedSpaces/ScopedVoicePanel";
@@ -93,8 +94,9 @@ function ConnectedDmCallPanel({
       pushToTalk={pushToTalk}
       transmitHeld={transmitHeld}
       pushToTalkKey={scopedVoiceBindingLabel(shortcut.binding, messages.voice)}
-      cameraKey={<CameraIconButton voicePart="panel-camera"
-        disabled={pending !== null || stage !== "in_call"} />}
+      cameraKey={<><CameraIconButton voicePart="panel-camera"
+        disabled={pending !== null || stage !== "in_call"} />
+        <SoundboardVoicePanelKey /></>}
       screenShare={
         <ScreenSharePanelSection
           description={messages.screenShare.goLiveWith(peerName)}

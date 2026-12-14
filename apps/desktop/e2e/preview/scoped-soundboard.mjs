@@ -48,21 +48,58 @@ function sound(space, name, emoji, durationMs, uploader, minutes, available = tr
 
 const TOKYO = spaceId("tokyo");
 
+/** Long names a full pack holds: hyphenated, spaced, Turkish, one unbroken. */
+const LONG_NAMES = [
+  "beni-sen-mi-sikayet-ettin", "nerde ki abi araban", "öfkesi dinmedi hala", "sikeceklermis",
+  "burak cengo theme song", "cikis-yapiyorum", "eeeğeğeğeğeğeğe", "o anlamda degil",
+];
+
+/** The `soundboard-panel-48` scenarios fill Tokyo's pack to the 48 a pack holds. */
+function fullPack() {
+  const params = new URLSearchParams(globalThis.location?.search ?? "");
+  return (params.get("scenario") ?? "").startsWith("soundboard-panel-48");
+}
+
 function seedPacks() {
-  return new Map([
-    [TOKYO, [
-      sound("tokyo", "Gong", "\u{1F6CE}\u{FE0F}", 2_400, "deniz", 900),
-      sound("tokyo", "Kenji's laugh", "\u{1F923}", 1_800, "kenji", 600),
-      sound("tokyo", "Train doors", "\u{1F686}", 3_200, "aiko", 400),
-      sound("tokyo", "Victory fanfare", "\u{1F3C6}", 4_600, "deniz", 300, false),
-      sound("tokyo", "Boo", null, 900, "aiko", 120),
-      sound("tokyo", "Arigato", "\u{1F64F}", 1_100, "kenji", 30),
-    ]],
-  ]);
+  const tokyo = [
+    sound("tokyo", "Gong", "\u{1F6CE}\u{FE0F}", 2_400, "deniz", 900),
+    sound("tokyo", "Kenji's laugh", "\u{1F923}", 1_800, "kenji", 600),
+    sound("tokyo", "Train doors", "\u{1F686}", 3_200, "aiko", 400),
+    sound("tokyo", "Victory fanfare", "\u{1F3C6}", 4_600, "deniz", 300, false),
+    sound("tokyo", "Boo", null, 900, "aiko", 120),
+    sound("tokyo", "Arigato", "\u{1F64F}", 1_100, "kenji", 30),
+  ];
+  if (fullPack()) {
+    for (let index = tokyo.length; index < PACK_MAX; index += 1) {
+      const name = `${LONG_NAMES[index % LONG_NAMES.length]} ${index}`.slice(0, 32);
+      tokyo.push(sound("tokyo", name, index % 3 === 0 ? null : "\u{1F3B5}", 1_000 + (index * 97) % 7_000, "kenji", 20));
+    }
+  }
+  return new Map([[TOKYO, tokyo]]);
+}
+
+/** "My sounds": the preview account's own library, one clip still on another device. */
+function seedPersonal() {
+  return [
+    { name: "Kazoo solo", emoji: "\u{1F3BA}", durationMs: 2_100, available: true },
+    { name: "Mic drop", emoji: "\u{1F3A4}", durationMs: 1_400, available: true },
+    { name: "beni-sen-mi-sikayet-ettin", emoji: null, durationMs: 7_600, available: false },
+  ].map((sound, index) => ({
+    clipHash: hexId(`personal:${sound.name}`),
+    name: sound.name,
+    emoji: sound.emoji,
+    durationMs: sound.durationMs,
+    bytes: Math.round(sound.durationMs * 6.2),
+    addedAtMs: minutesAgo(300 - index * 60),
+    available: sound.available,
+  }));
 }
 
 export function soundboardHandlers(context) {
   const packs = seedPacks();
+  let personal = seedPersonal();
+  /** Whether each Space lets members play their own sounds; a Space not in it does. */
+  const personalAllowed = new Map();
   let settings = { muted: false, gainPercent: 100, peers: {} };
   let favourites = [
     { kind: "default", id: 1 },
@@ -95,6 +132,12 @@ export function soundboardHandlers(context) {
       if (!entry.available) refuse("soundboard_unavailable");
       return;
     }
+    if (ref.kind === "personal") {
+      const entry = personal.find((candidate) => candidate.clipHash === ref.clipHash);
+      if (entry === undefined) refuse("sound_not_found");
+      if (!entry.available) refuse("soundboard_unavailable");
+      return;
+    }
     if (!find(ref.spaceId, ref.soundId).available) refuse("soundboard_unavailable");
   }
 
@@ -106,7 +149,7 @@ export function soundboardHandlers(context) {
       if (pack.length >= PACK_MAX) refuse("sound_pack_full");
       assertName(args.name);
       const durationMs = args.trimEndMs - args.trimStartMs;
-      if (durationMs < 100 || durationMs > 5_000) refuse("sound_clip_too_long");
+      if (durationMs < 100 || durationMs > 8_000) refuse("sound_clip_too_long");
       const soundId = context.nextId("sound");
       pack.push({
         soundId,
@@ -134,13 +177,58 @@ export function soundboardHandlers(context) {
       find(args.spaceId, args.soundId).available = true;
       return null;
     },
+    // "My sounds" per Space: allowed unless the Space turned them off.
+    scoped_space_personal_sounds({ spaceId: id }) {
+      context.memberSpace(id);
+      return personalAllowed.get(id) ?? true;
+    },
+    scoped_set_space_personal_sounds({ spaceId: id, allowed }) {
+      context.memberSpace(id);
+      if (typeof allowed !== "boolean") refuse("scoped_invalid_input");
+      personalAllowed.set(id, allowed);
+      return null;
+    },
+    personal_sounds: () => personal.map((entry) => ({ ...entry })),
+    add_personal_sound(args) {
+      if (personal.length >= 128) refuse("personal_library_full");
+      assertName(args.name);
+      const durationMs = args.trimEndMs - args.trimStartMs;
+      if (durationMs < 100 || durationMs > 8_000) refuse("sound_clip_too_long");
+      const entry = {
+        clipHash: context.nextId("personal"),
+        name: args.name,
+        emoji: args.emoji,
+        durationMs,
+        bytes: Math.round(durationMs * 6.2),
+        addedAtMs: Date.now(),
+        available: true,
+      };
+      personal = [...personal, entry];
+      return { ...entry };
+    },
+    update_personal_sound(args) {
+      assertName(args.name);
+      personal = personal.map((entry) => entry.clipHash === args.clipHash ? { ...entry, name: args.name, emoji: args.emoji } : entry);
+      return null;
+    },
+    remove_personal_sound(args) {
+      personal = personal.filter((entry) => entry.clipHash !== args.clipHash);
+      return null;
+    },
+    fetch_personal_sound(args) {
+      personal = personal.map((entry) => entry.clipHash === args.clipHash ? { ...entry, available: true } : entry);
+      return null;
+    },
     soundboard_play({ sound: ref }) {
       shipped(ref);
+      const own = ref.kind === "personal" ? personal.find((entry) => entry.clipHash === ref.clipHash) : null;
       context.emit(SOUNDBOARD_PLAYED_EVENT, {
         senderAccountId: context.localAccountId(),
         sound: ref,
+        personal: own ? { name: own.name, emoji: own.emoji, durationMs: own.durationMs } : null,
         local: true,
         muted: false,
+        pending: false,
       });
       return null;
     },

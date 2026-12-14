@@ -112,6 +112,7 @@ pub enum DecodedDomainBody {
     SiblingWakeReads(hub_core::sibling_wake::SiblingWakeReads),
     RingHolds(hub_core::ring_holds::RingHolds),
     ReadReceipts(hub_core::read_receipts::ReadReceipts),
+    PersonalSounds(hub_core::personal_sounds::PersonalSoundLibrary),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -453,6 +454,8 @@ fn decode_one(
         DecodedDomainBody::RingHolds(decode_selected(bytes)?)
     } else if payload.operation_kind == AccountOperationKind::READ_RECEIPTS {
         DecodedDomainBody::ReadReceipts(decode_selected(bytes)?)
+    } else if payload.operation_kind == AccountOperationKind::PERSONAL_SOUNDS {
+        DecodedDomainBody::PersonalSounds(decode_selected(bytes)?)
     } else {
         return Err(DomainOperationRejectionReason::InvalidPayload);
     };

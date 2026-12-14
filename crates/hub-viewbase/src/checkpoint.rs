@@ -734,6 +734,11 @@ fn rotating_current_set_from_operations<'a>(
                     payload.operation_body.as_slice(),
                 )
                 .is_ok())
+            || (kind == AccountOperationKind::PERSONAL_SOUNDS
+                && decode_canonical_body::<hub_core::personal_sounds::PersonalSoundLibrary>(
+                    payload.operation_body.as_slice(),
+                )
+                .is_ok())
         {
             // H22: a revoked device's own records decide nothing; its read-receipt setting stays
             // only while it is the account's newest.

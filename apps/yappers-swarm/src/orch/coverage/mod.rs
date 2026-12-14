@@ -71,6 +71,7 @@ mod restore;
 mod safety_words;
 mod search;
 mod seeder;
+mod personal_sounds;
 mod soundboard;
 mod space_admin;
 mod space_avatar;
@@ -697,6 +698,7 @@ coverage_ranks! {
     47 => account_switch::account_switch(exec).await,
     48 => ban_invites::ban_invites(exec).await,
     49 => soundboard::run(exec).await,
+    95 => personal_sounds::run(exec).await,
     50 => yapp_gate::run(exec).await,
     51 => safety_words::run(exec).await,
     52 => link_v5::run(exec).await,

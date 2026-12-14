@@ -7,7 +7,6 @@
 
 use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, PeerVolume, SoundClip};
 use hub_core::{
-    codec::OpaqueExtensions,
     ids::{AudioSessionId, RoomChannelId, RoomId, RoomOperationId},
     limits::ALLOWED_CLOCK_SKEW_MS,
     soundboard::{
@@ -95,7 +94,7 @@ impl Participant {
             created_at_ms: at_ms,
             pack: SoundPackRef::DEFAULT,
             sound: SoundRef::default_pack(1),
-            ext: OpaqueExtensions::default(),
+            ext: Default::default(),
         }
     }
 }
@@ -222,7 +221,12 @@ fn default_sound(
     core: &mut SessionCore,
     at_ms: u64,
 ) -> Result<SoundboardPlay, SoundboardPlayError> {
-    core.start_play(SoundPackRef::DEFAULT, SoundRef::default_pack(1), at_ms)
+    core.start_play(
+        SoundPackRef::DEFAULT,
+        SoundRef::default_pack(1),
+        None,
+        at_ms,
+    )
 }
 
 fn muted() -> PeerVolume {
@@ -383,7 +387,7 @@ fn soundboard_missing_clip_is_dropped_and_fetched_once() {
     let pack = SoundPackRef::space(ROOM);
     let sound = SoundRef::space(SPACE_SOUND);
     for (index, at_ms) in [T0, T0 + 2_500].into_iter().enumerate() {
-        let play = call[0].core.start_play(pack, sound, at_ms).unwrap();
+        let play = call[0].core.start_play(pack, sound, None, at_ms).unwrap();
         call[1].core.receive_play(link(), &play, at_ms + 10);
         call[2].core.receive_play(link(), &play, at_ms + 10);
         assert_eq!(call[1].counters().dropped_missing, index as u64 + 1);
@@ -651,9 +655,12 @@ fn soundboard_refuses_foreign_stale_forged_replayed_and_unpermitted_plays() {
     direct.core.receive_play(link(), &space_pack, T0);
     assert_eq!(direct.counters().dropped_invalid, 1);
     assert_eq!(
-        direct
-            .core
-            .start_play(SoundPackRef::space(ROOM), SoundRef::space(SPACE_SOUND), T0),
+        direct.core.start_play(
+            SoundPackRef::space(ROOM),
+            SoundRef::space(SPACE_SOUND),
+            None,
+            T0
+        ),
         Err(SoundboardPlayError::PackUnavailable),
         "nor may this device play one there"
     );

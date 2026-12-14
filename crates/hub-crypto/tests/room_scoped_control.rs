@@ -445,6 +445,7 @@ fn scoped_control_signature_rejects_rebound_denial_subject_and_observed_set() {
                 | DecodedRoomScopedControlAction::SpaceSoundAdded(_)
                 | DecodedRoomScopedControlAction::SpaceSoundUpdated(_)
                 | DecodedRoomScopedControlAction::SpaceSoundRemoved(_)
+                | DecodedRoomScopedControlAction::SpacePersonalSoundsSet(_)
                 | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
                 | DecodedRoomScopedControlAction::Unknown(_) => {
                     unreachable!("this regression selects only denial vectors")

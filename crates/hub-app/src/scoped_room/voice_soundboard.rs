@@ -2,7 +2,8 @@
 //! 1.4 and 3.3): what the voice session reads of the Space when it plays or
 //! checks a play -- the sender device's key in its account's current
 //! manifest, its `USE_SOUNDBOARD` and voice standing (and no timeout), the
-//! playable pack, and whether the local account blocked the sender.
+//! playable pack, whether the Space lets members play their own "My
+//! sounds", and whether the local account blocked the sender.
 //! Each answer reads the Space's current state when asked, so a role change
 //! or a removed sound takes effect on the next play; nothing is kept per
 //! member.
@@ -73,6 +74,12 @@ impl SoundboardAuthority for SpaceSoundboard {
             .playable_space_sounds()
             .find(|sound| sound.sound_id == sound_id)
             .map(|sound| sound.clip.blob_hash)
+    }
+
+    fn personal_sounds_allowed(&self, room_id: RoomId) -> bool {
+        self.app
+            .upgrade()
+            .is_some_and(|app| app.scoped_rooms().space_personal_sounds_allowed(room_id))
     }
 }
 

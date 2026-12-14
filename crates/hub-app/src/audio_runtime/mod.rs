@@ -57,9 +57,12 @@ pub use screen_share::{
 pub use screen_share::{FakeIdle, FakeInjector, FakeWindows};
 pub(crate) use screen_share::{ScreenShareRuntime, ShareScope, ShareScopeKey, VoiceLinkCarrier};
 pub use soundboard::{
-    DEFAULT_SOUND_IDS, SoundboardCounters, SoundboardPlayError, SoundboardPlayed,
+    DEFAULT_SOUND_IDS, PersonalClipOutcome, SoundboardCounters, SoundboardPlayError,
+    SoundboardPlayed,
 };
-pub(crate) use soundboard::{SoundboardAuthority, SoundboardClips, SoundboardSetup};
+pub(crate) use soundboard::{
+    PersonalClipWant, SoundboardAuthority, SoundboardClips, SoundboardSetup,
+};
 mod forward_control;
 pub(crate) use forward_control::{
     ForwardAdmission, ForwardControlInbox, ForwardControlReceiver, ForwardReplyWriter,

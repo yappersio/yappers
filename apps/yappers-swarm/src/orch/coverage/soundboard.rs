@@ -405,7 +405,7 @@ fn accounts(exec: &Exec) -> Result<Cast, String> {
 
 /// A Space `owner` creates with its default voice channel, every one of
 /// `members` invited and joined; answers the Space and voice channel ids.
-async fn voice_space(
+pub(super) async fn voice_space(
     exec: &Exec,
     owner: &PlanAccount,
     members: &[&PlanAccount],

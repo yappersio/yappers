@@ -867,9 +867,14 @@ impl StickerPackHandler {
                 .admit(crate::responder_work::ResponderProtocol::StickerPack)
                 .await
                 .ok_or_else(|| std::io::Error::other("sticker pack: admit responder"))?;
-            let folders = StickerPackFolders::of(&self.app);
+            let app = Arc::clone(&self.app);
             let item = tokio::task::spawn_blocking(move || {
-                folders.public_item(request.kind, &request.hash)
+                // A personal sound is served from the account's library alone.
+                if request.kind == StickerPackItemKind::PERSONAL_SOUND {
+                    app.served_personal_sound(&request.hash)
+                } else {
+                    StickerPackFolders::of(&app).public_item(request.kind, &request.hash)
+                }
             })
             .await
             .ok()
@@ -1007,7 +1012,7 @@ impl<D: StickerPackPeerDialer> NetworkStickerPackPeers<D> {
         let order = first
             .into_iter()
             .chain((0..self.peers.len()).filter(|index| Some(*index) != first));
-        let rounds = if kind == StickerPackItemKind::STICKER && !self.peers.is_empty() { 2 } else { 1 };
+        let rounds = if kind != StickerPackItemKind::MANIFEST && !self.peers.is_empty() { 2 } else { 1 };
         for round in 0..rounds {
             if round > 0 {
                 tokio::select! {
@@ -1030,6 +1035,16 @@ impl<D: StickerPackPeerDialer> NetworkStickerPackPeers<D> {
             }
         }
         Err(StickerPackError::OwnerOffline)
+    }
+}
+
+impl<D: StickerPackPeerDialer> NetworkStickerPackPeers<D> {
+    /// "My sounds": the personal sound clip `hash`, at most `max_bytes`, from the first peer
+    /// that serves it (hash-checked), or `None` when none does.
+    pub async fn personal_sound(&self, hash: [u8; 32], max_bytes: usize) -> Option<Vec<u8>> {
+        self.item(StickerPackItemKind::PERSONAL_SOUND, hash, max_bytes)
+            .await
+            .ok()
     }
 }
 

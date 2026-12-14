@@ -299,7 +299,7 @@ export const helpMessages = {
       entries: {
         soundboard: {
           q: "Limites de la table de sons",
-          a: "Un Space contient jusqu'à 48 sons, de 5 secondes maximum chacun. Tu peux baisser ou couper les sons d'une personne.",
+          a: "Un Space contient jusqu'à 48 sons, de 8 secondes maximum chacun. Tu peux baisser ou couper les sons d'une personne.",
         },
         windowShare: {
           q: "Si une fenêtre partagée saccade",

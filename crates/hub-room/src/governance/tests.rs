@@ -2790,6 +2790,24 @@ impl<'a> Story<'a> {
         self.space_record(author, &control, parents)
     }
 
+    /// "My sounds": `author`'s setting of whether members may play their own
+    /// sounds.
+    fn set_personal_sounds(
+        &mut self,
+        author: usize,
+        allowed: bool,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = hub_core::room_scoped_control::SpacePersonalSoundsSet {
+            version: WireVersion::new(),
+            allowed,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::space_personal_sounds_set(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
     /// [`Self::create_channel`] shown with `icon` (test round 1, T10).
     fn create_channel_with_icon(
         &mut self,
@@ -15942,6 +15960,58 @@ fn a_pruned_peer_keeps_the_same_sounds_as_a_keeping_peer() {
         space_sound_rows(&kept_state)
     );
     assert_eq!(space_sound_rows(&kept_state).len(), 1);
+}
+
+/// "My sounds": a Space that never set the personal sounds setting allows
+/// members' own sounds, so no existing Space needs a record. Turned off and
+/// then on again, the newest setting stands.
+#[test]
+fn personal_sounds_are_allowed_until_the_space_turns_them_off() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 1_185, member_bits());
+    let genesis = story.genesis;
+    let evaluator = assert_order_independent(&story, 1_185);
+    assert!(evaluator.state().personal_sounds_allowed());
+
+    let off = story.set_personal_sounds(0, false, vec![genesis]);
+    let evaluator = assert_order_independent(&story, 1_185);
+    assert_eq!(verdict(&evaluator, off), GovernanceVerdict::Effective);
+    assert!(!evaluator.state().personal_sounds_allowed());
+
+    let on = story.set_personal_sounds(0, true, vec![off]);
+    let evaluator = assert_order_independent(&story, 1_185);
+    assert_eq!(verdict(&evaluator, on), GovernanceVerdict::Effective);
+    assert!(evaluator.state().personal_sounds_allowed());
+}
+
+/// "My sounds": the personal sounds setting needs `manage_sounds`, as the
+/// sound pack does. A member without it is refused and the Space keeps
+/// allowing members' own sounds; a member a role grants it to may turn them
+/// off. The fold agrees on the records it judges causally.
+#[test]
+fn the_personal_sounds_setting_needs_manage_sounds() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 1_186, member_bits());
+    let (member, _third) = join_both(&mut story);
+    let sound_role = story.define_role(0, RoomPermissions::MANAGE_SOUNDS, vec![member]);
+    // MEMBER's second device, before the role reaches MEMBER.
+    let refused = story.set_personal_sounds(3, false, vec![sound_role]);
+    let assign = story.assign(0, sound_role, MEMBER, member, vec![sound_role]);
+    let evaluator = assert_order_independent(&story, 1_186);
+    let denied = GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+        ScopedRejectReason::SoundPermissionDenied,
+    ));
+    // The oracle judges a device's standing without its causal position, so
+    // the setting written before the role reached MEMBER is checked against
+    // the production evaluator alone.
+    assert_eq!(verdict(&evaluator, refused), denied);
+    assert!(evaluator.state().personal_sounds_allowed());
+
+    let off = story.set_personal_sounds(2, false, vec![assign]);
+    let evaluator = assert_order_independent(&story, 1_186);
+    let state = fold(&story);
+    assert_verdict_matches_fold(&evaluator, &state, off, GovernanceVerdict::Effective);
+    assert!(!evaluator.state().personal_sounds_allowed());
 }
 
 /// Forward rule (owner 2026-11-26) in a channel's scope: the owner's record of a kind this

@@ -8,10 +8,11 @@ use hub_core::{
         AccountId, AudioSessionId, ContentId, DeviceId, RoomChannelId, RoomId, RoomOperationId,
         RoomScopeId,
     },
-    limits::SOUNDBOARD_PLAY_BYTES,
+    limits::{SOUNDBOARD_PLAY_BYTES, SPACE_PERSONAL_SOUNDS_SET_ACTION_BYTES},
     room_scoped_control::{
         RoomSoundClipRef, RoomSoundEmoji, RoomSoundFormat, RoomSoundName,
         RoomSpaceSoundAddedAction, RoomSpaceSoundRemovedAction, RoomSpaceSoundUpdatedAction,
+        SpacePersonalSoundsSet,
     },
     room_scoped_session::{
         RoomScopedFrame, RoomScopedFrameKind, RoomScopedSoundHaveEntry, RoomScopedSoundHaves,
@@ -117,12 +118,13 @@ fn a_play_refuses_zero_selectors_and_mismatched_pack_refs() {
 fn a_play_keeps_unknown_even_extension_fields_and_refuses_critical_ones() {
     let unsigned = play_unsigned();
     let empty = encode_canonical_body(&unsigned).unwrap();
+    // Field 2 is the personal sound's reference now; field 4 is the next unknown even one.
     let mut even = empty.clone();
-    even.extend([3, 2, 1, 0xaa]);
+    even.extend([3, 4, 1, 0xaa]);
     let decoded = decode_canonical_body::<SoundboardPlayUnsigned>(&even).unwrap();
     assert_eq!(
         decoded.ext.unknown.iter().collect::<Vec<_>>(),
-        vec![(2, [0xaa].as_slice())]
+        vec![(4, [0xaa].as_slice())]
     );
     assert_eq!(encode_canonical_body(&decoded).unwrap(), even);
 
@@ -400,4 +402,50 @@ fn sound_pack_kinds_decode_through_the_dispatch() {
         control.decode().unwrap(),
         DecodedRoomScopedControlAction::SpaceSoundRemoved(removed)
     );
+}
+
+/// The personal sounds setting matches its golden vector at its exact bound:
+/// V1 byte and the allowed flag, the empty extension region absent. Its
+/// wrapper is V1 byte, kind 78, the body's length prefix and the body. A flag
+/// byte other than 0 or 1 and a trailing byte are refused.
+#[test]
+fn the_personal_sounds_setting_matches_its_golden_vector() {
+    use hub_core::room_scoped_control::{
+        DecodedRoomScopedControlAction, RoomScopedControlAction, RoomScopedControlKind,
+    };
+    let off = SpacePersonalSoundsSet {
+        version: WireVersion::new(),
+        allowed: false,
+        ext: Default::default(),
+    };
+    let payload = vec![0x01, 0x00];
+    assert_eq!(payload.len(), SPACE_PERSONAL_SOUNDS_SET_ACTION_BYTES);
+    assert_eq!(encode_canonical_body(&off).unwrap(), payload);
+    assert_eq!(
+        decode_canonical_body::<SpacePersonalSoundsSet>(&payload).unwrap(),
+        off
+    );
+    let on = SpacePersonalSoundsSet {
+        allowed: true,
+        ..off.clone()
+    };
+    assert_eq!(encode_canonical_body(&on).unwrap(), vec![0x01, 0x01]);
+
+    let action = RoomScopedControlAction::space_personal_sounds_set(&off).unwrap();
+    assert_eq!(
+        action.kind,
+        RoomScopedControlKind::SPACE_PERSONAL_SOUNDS_SET
+    );
+    assert_eq!(action.kind.code(), 78);
+    assert_eq!(
+        encode_canonical_body(&action).unwrap(),
+        vec![0x01, 78, 0x02, 0x01, 0x00]
+    );
+    assert_eq!(
+        action.decode().unwrap(),
+        DecodedRoomScopedControlAction::SpacePersonalSoundsSet(off)
+    );
+
+    assert!(decode_canonical_body::<SpacePersonalSoundsSet>(&[0x01, 0x02]).is_err());
+    assert!(decode_canonical_body::<SpacePersonalSoundsSet>(&[0x01, 0x01, 0x00]).is_err());
 }

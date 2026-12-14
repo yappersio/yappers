@@ -79,6 +79,7 @@ export function HubPopover({
   dismissLocked = false,
   onOpenChange,
   title,
+  headerActions,
   description,
   footer,
   closeLabel,
@@ -107,6 +108,8 @@ export function HubPopover({
   title?: string;
   description?: string;
   footer?: ReactNode;
+  /** Controls the header holds between the heading and the close button; only with a title. */
+  headerActions?: ReactNode;
   /** The header's close button label; the button shows only with a title. */
   closeLabel?: string;
   /** Inline size: sm 240, md 320, lg 400. */
@@ -255,6 +258,11 @@ export function HubPopover({
                 </p>
               )}
             </div>
+            {headerActions !== undefined && (
+              <div data-scope="popover" data-part="header-actions" className="hub-has-scope hub-scope-popover hub-has-part hub-part-header-actions">
+                {headerActions}
+              </div>
+            )}
             {closeLabel !== undefined && (
               <button
                 type="button"

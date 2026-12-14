@@ -481,6 +481,71 @@ impl AccountAttachmentFetcher {
         }
     }
 
+    /// "My sounds": loads each personal clip a call asked for by hash, one at a time, until
+    /// stopped. A clip already here (the library's, or one heard before) only decodes; any
+    /// other is asked of the devices that may hold it -- its owner's, then connected members
+    /// of the Space the play came from -- within [`PERSONAL_CLIP_FETCH_BOUND`]. The call hears
+    /// how each ended ([`crate::audio_runtime::PersonalClipOutcome`]).
+    async fn run_personal_clip_loader(self) {
+        let clips = self.app.soundboard_clips();
+        loop {
+            let want = clips.next_personal_wanted().await;
+            let outcome = match self.load_personal_sound(want).await {
+                Some(clip) => {
+                    clips.insert(want.hash, Arc::new(clip));
+                    crate::audio_runtime::PersonalClipOutcome::Fetched { hash: want.hash }
+                }
+                None => crate::audio_runtime::PersonalClipOutcome::Unreachable { hash: want.hash },
+            };
+            clips.tell_personal(outcome);
+        }
+    }
+
+    /// The decoded personal clip `want` names: from this device's folders, else fetched and
+    /// kept among the heard clips. `None` when no holder answered or the bytes are no clip.
+    async fn load_personal_sound(
+        &self,
+        want: crate::audio_runtime::PersonalClipWant,
+    ) -> Option<SoundClip> {
+        let files = self.app.personal_sound_files();
+        let held = crate::run_store_work(|| files.clip(&want.hash));
+        let bytes = match held {
+            Some(bytes) => bytes,
+            None => {
+                let local = self
+                    .app
+                    .store()
+                    .local_identity()
+                    .ok()
+                    .flatten()
+                    .map(|identity| identity.iroh_endpoint_id())?;
+                let peers = self
+                    .app
+                    .sticker_pack_peers(local, want.owner, None, want.room_id);
+                let network = crate::NetworkStickerPackPeers::new(
+                    crate::EndpointDialer(self.endpoint.clone()),
+                    peers,
+                );
+                let max = usize::try_from(want.bytes)
+                    .unwrap_or(usize::MAX)
+                    .min(hub_core::limits::SOUND_CLIP_MAX_BYTES as usize);
+                let bytes = tokio::time::timeout(
+                    PERSONAL_CLIP_FETCH_BOUND,
+                    network.personal_sound(want.hash, max),
+                )
+                .await
+                .ok()
+                .flatten()?;
+                let keep = bytes.clone();
+                let _ = crate::run_store_work(move || files.keep_heard(&keep));
+                bytes
+            }
+        };
+        let task: BlockingContentTask<SoundClip, SoundClipError> =
+            BlockingContentTask::spawn(move |_cancelled| decode_sound_clip(&bytes));
+        task.wait().await.ok()?.ok()
+    }
+
     /// Test round 1, T29h: downloads one file of a DM this device holds no
     /// copy of -- `content_id` of the DM archived under `delivery_id` in the
     /// conversation with `peer_account_id`, received or sent by this account
@@ -606,18 +671,28 @@ impl AccountAttachmentFetcher {
     }
 }
 
-/// Runs an account fetcher's soundboard clip loader until dropped.
-pub(crate) struct SoundClipLoader(tokio::task::JoinHandle<()>);
+/// How long one personal clip fetch may take in all, every peer asked included: past it the
+/// call says the device that has the sound could not be reached.
+const PERSONAL_CLIP_FETCH_BOUND: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Runs an account fetcher's soundboard clip loaders (Space clips, personal clips) until
+/// dropped.
+pub(crate) struct SoundClipLoader(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>);
 
 impl SoundClipLoader {
     pub(crate) fn spawn(fetcher: AccountAttachmentFetcher) -> Self {
-        Self(tokio::spawn(fetcher.run_sound_clip_loader()))
+        let personal = fetcher.clone();
+        Self(
+            tokio::spawn(fetcher.run_sound_clip_loader()),
+            tokio::spawn(personal.run_personal_clip_loader()),
+        )
     }
 }
 
 impl Drop for SoundClipLoader {
     fn drop(&mut self) {
         self.0.abort();
+        self.1.abort();
     }
 }
 

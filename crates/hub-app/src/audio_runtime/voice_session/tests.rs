@@ -305,7 +305,6 @@ async fn a_spawned_session_that_ends_closes_its_space_links_done() {
 #[tokio::test(start_paused = true)]
 async fn a_soundboard_control_flood_closes_only_the_space_link() {
     use hub_core::{
-        codec::OpaqueExtensions,
         ids::{ManifestId, RoomChannelId, RoomId},
         soundboard::{
             SoundPackRef, SoundRef, SoundboardPlay, SoundboardPlayUnsigned, SoundboardRunId,
@@ -403,7 +402,7 @@ async fn a_soundboard_control_flood_closes_only_the_space_link() {
             created_at_ms: 1_790_000_000_000,
             pack: SoundPackRef::DEFAULT,
             sound: SoundRef::default_pack(1),
-            ext: OpaqueExtensions::default(),
+            ext: Default::default(),
         },
         device_signature: Ed25519Signature::from_bytes([7; 64]),
     };

@@ -9,35 +9,135 @@
 
 /* -- The panel ------------------------------------------------------------------------------ */
 
+/* A column of fixed height, so changing tab never resizes it: the volume row, the tabs, then in
+ * each tab the line saying whose sounds these are and the search, all fixed; only the bank under
+ * them scrolls. The popover's room (`--hub-available-height`) less its header caps it on a short
+ * window (its header and padding are two 48 px steps). Manage sounds and the menu sit in the
+ * popover's (the sheet's) header. */
 .soundboard-panel {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: var(--hub-space-3);
+  block-size: max(280px, min(600px, calc(var(--hub-available-height, 100vh) - var(--hub-space-12) - var(--hub-space-12))));
   min-inline-size: 0;
 }
 
 .soundboard-panel[data-mobile] {
   flex: 1;
+  block-size: auto;
   min-block-size: 0;
-  overflow-y: auto;
+  overflow: hidden;
   padding: 0 var(--hub-space-3) var(--hub-space-3);
 }
 
-.soundboard-head {
+/* Four pads of a two-line name across need a little more than the large popover. */
+.hub-scope-popover.hub-part-content:has(.soundboard-panel) {
+  --_width: calc(var(--hub-width-popover-lg) + var(--hub-space-12));
+}
+
+/* The volume row: the master mute, the slider and its value on one line. */
+.soundboard-volume-row {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--hub-space-2);
   min-inline-size: 0;
 }
 
-.soundboard-volume {
+.soundboard-volume.hub-scope-slider.hub-part-root {
+  display: grid;
   flex: 1;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--hub-space-3);
   min-inline-size: 0;
 }
 
-.soundboard-tab-body {
-  display: grid;
+/* The slider keeps its name for assistive technology; the row's icon and the value say it. */
+.soundboard-volume > .hub-scope-slider.hub-part-label {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.soundboard-volume > .hub-scope-slider.hub-part-control {
+  grid-area: 1 / 1;
+}
+
+.soundboard-volume > .hub-scope-slider.hub-part-value {
+  grid-area: 1 / 2;
+  min-inline-size: 4.5ch;
+  text-align: end;
+}
+
+.soundboard-panel > .hub-scope-tabs.hub-part-root {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.soundboard-panel .hub-scope-tabs.hub-part-list {
+  flex: none;
+}
+
+/* Four tabs on a phone: tighter triggers at their own width, so no word is cut; a language whose
+ * names run longer scrolls the row rather than clipping it. */
+.soundboard-panel[data-mobile] .hub-scope-tabs.hub-part-list {
+  gap: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.soundboard-panel[data-mobile] .hub-scope-tabs.hub-part-trigger {
+  flex: 1 0 auto;
+  justify-content: center;
+  padding-inline: var(--hub-space-2);
+  white-space: nowrap;
+}
+
+.soundboard-panel .hub-scope-tabs.hub-part-content:not([hidden]) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+/* A tab: the line saying whose sounds these are, the search, and the bank's scrolling area. */
+.soundboard-tab {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   gap: var(--hub-space-2);
+  min-block-size: 0;
   padding-block-start: var(--hub-space-2);
+}
+
+.soundboard-tab > :not(.soundboard-scroll) {
+  flex: none;
+}
+
+.soundboard-tab-hint {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+}
+
+/* The one scrolling area. Its padding leaves the focus ring room inside the clip. */
+.soundboard-scroll {
+  flex: 1;
+  min-block-size: 0;
+  margin-inline: calc(-1 * (var(--hub-focus-width) + var(--hub-focus-offset)));
+  padding: calc(var(--hub-focus-width) + var(--hub-focus-offset));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .soundboard-no-match {
@@ -50,206 +150,313 @@
   text-align: center;
 }
 
+/* -- The pad bank ----------------------------------------------------------------------------- */
+
+/* Square pads, four across on a desktop and three on a phone (`--pad-columns`). */
 .soundboard-grid {
+  --pad-gap: var(--hub-space-2);
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--hub-space-2);
-  /* The popover's own room (`--hub-available-height`) less its header, the controls and the tabs. */
-  max-block-size: max(120px, min(420px, calc(var(--hub-available-height, 100vh) - 200px)));
-  overflow-y: auto;
-  padding: var(--hub-focus-width);
+  grid-template-columns: repeat(var(--pad-columns, 4), minmax(0, 1fr));
+  gap: var(--pad-gap);
 }
 
 .soundboard-panel[data-mobile] .soundboard-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  max-block-size: none;
-  overflow: visible;
+  --pad-gap: var(--hub-space-3);
 }
 
-/* -- A tile ---------------------------------------------------------------------------------- */
-
-.soundboard-tile {
+/* A pad's look comes from its tokens: each look sets them in styles/skins/soundboard.css. */
+.soundboard-pad {
+  --pad-radius: var(--hub-radius-md);
+  --pad-face: var(--hub-surface-raised);
+  --pad-face-hover: color-mix(in srgb, var(--hub-text-primary) 5%, var(--pad-face));
+  --pad-edge: var(--hub-line-default);
+  --pad-edge-width: var(--hub-line-width);
+  --pad-shelf: 3px;
+  --pad-shelf-color: color-mix(in srgb, var(--hub-text-primary) 16%, transparent);
+  --pad-depth: none;
+  --pad-press: translateY(2px);
+  --pad-lit-face: color-mix(in srgb, var(--hub-accent) 24%, var(--pad-face));
+  --pad-lit-edge: var(--hub-accent);
+  --pad-lit-ink: var(--hub-text-primary);
+  --pad-glow: 0 0 0 var(--hub-line-width) var(--hub-accent);
+  --pad-meter: var(--hub-accent);
+  --pad-veil: color-mix(in srgb, var(--hub-text-primary) 14%, transparent);
+  --pad-ease: var(--hub-ease-standard);
+  /* The same inset on all four sides, and the corner keys' size inside it. */
+  --pad-inset: 6px;
+  --pad-key: 20px;
   position: relative;
+  aspect-ratio: 1;
   min-inline-size: 0;
-  border: var(--hub-line-width) solid var(--hub-line-subtle);
-  border-radius: var(--hub-radius-md);
-  background: var(--hub-surface-raised);
-  color: var(--hub-text-primary);
-  transition: background var(--hub-motion-micro) var(--hub-ease-standard),
-    border-color var(--hub-motion-micro) var(--hub-ease-standard);
+  border-radius: var(--pad-radius);
 }
 
-.soundboard-tile:hover {
-  border-color: var(--hub-line-default);
-}
-
-.soundboard-tile-main {
+.soundboard-pad-main {
+  position: absolute;
+  inset: 0;
   display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
   justify-items: center;
-  align-content: start;
-  gap: var(--hub-space-1);
-  inline-size: 100%;
-  min-block-size: 96px;
-  padding: var(--hub-space-3) var(--hub-space-1) var(--hub-space-2);
-  border: 0;
+  align-items: center;
+  gap: 2px;
+  /* The top row is the corner keys' own: the face and the name start under it. */
+  padding:
+    calc(var(--pad-inset) + var(--pad-key) + 2px) var(--pad-inset)
+    calc(var(--pad-inset) + var(--pad-shelf));
+  overflow: hidden;
+  border: var(--pad-edge-width) solid var(--pad-edge);
   border-radius: inherit;
-  background: transparent;
-  color: inherit;
+  background: var(--pad-face);
+  box-shadow: inset 0 calc(-1 * var(--pad-shelf)) 0 var(--pad-shelf-color), var(--pad-depth);
+  color: var(--hub-text-primary);
   text-align: center;
   cursor: pointer;
   touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   -webkit-touch-callout: none;
   user-select: none;
+  transition:
+    transform var(--hub-motion-micro) var(--pad-ease),
+    background-color var(--hub-motion-micro) var(--pad-ease),
+    border-color var(--hub-motion-micro) var(--pad-ease),
+    box-shadow var(--hub-motion-micro) var(--pad-ease);
 }
 
-.soundboard-tile-main:focus-visible {
+.soundboard-pad-main:hover {
+  background: var(--pad-face-hover);
+}
+
+/* The press: the pad sinks onto its shelf while it is held. */
+.soundboard-pad-main:active:not([aria-disabled="true"]) {
+  transform: var(--pad-press);
+  box-shadow: inset 0 calc(-1 * var(--pad-shelf) / 3) 0 var(--pad-shelf-color);
+}
+
+.soundboard-pad-main:focus-visible {
   outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
   outline-offset: var(--hub-focus-offset);
 }
 
-.soundboard-tile-main[aria-disabled="true"] {
+.soundboard-pad-main[aria-disabled="true"] {
   cursor: default;
 }
 
-.soundboard-tile-emoji {
+.soundboard-pad-face {
   display: grid;
   place-items: center;
-  block-size: 32px;
-  font-size: var(--hub-icon-2xl);
+  align-self: center;
+  font-size: 26px;
   line-height: 1;
 }
 
-.soundboard-tile-name {
+.soundboard-pad-name {
   display: -webkit-box;
   max-inline-size: 100%;
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow-wrap: anywhere;
+  hyphens: none;
   white-space: normal;
-  color: var(--hub-text-primary);
+  color: inherit;
   font: var(--hub-type-meta);
   font-stretch: var(--hub-type-meta-stretch);
   letter-spacing: var(--hub-type-meta-tracking);
+  line-height: 1.2;
 }
 
-.soundboard-tile-meta {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-block-size: 16px;
-  max-inline-size: 100%;
-  overflow: hidden;
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-micro);
-  font-stretch: var(--hub-type-micro-stretch);
-  letter-spacing: var(--hub-type-micro-tracking);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.soundboard-tile-star,
-.soundboard-tile-preview {
+/* The state glyph at the top, between the corner keys; the refused pad's wait across its middle. */
+.soundboard-pad-mark {
   position: absolute;
-  inset-block-start: var(--hub-space-1);
+  inset-block-start: var(--pad-inset);
+  inset-inline: calc(var(--pad-inset) + var(--pad-key));
+  display: flex;
+  justify-content: center;
+  block-size: var(--pad-key);
+  align-items: center;
+  color: var(--hub-text-tertiary);
+}
+
+.soundboard-pad-mark[data-wait] {
+  inset-block: 0;
+  inset-inline: 0;
+  justify-content: center;
+  padding-inline: var(--hub-space-1);
+  color: var(--hub-text-primary);
+  font: var(--hub-type-caption);
+  font-weight: var(--hub-type-strong-weight);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  font-variant-numeric: tabular-nums;
+}
+
+.soundboard-pad[data-wait] :is(.soundboard-pad-face, .soundboard-pad-name) {
+  visibility: hidden;
+}
+
+/* The corner keys: Star at the start, Preview at the end. With a pointer that hovers they show
+ * on the pad's hover or focus (a starred pad keeps its star); on touch they always show. */
+.soundboard-pad-star,
+.soundboard-pad-preview {
+  position: absolute;
+  inset-block-start: var(--pad-inset);
+  z-index: 1;
   display: grid;
   place-items: center;
-  inline-size: 24px;
-  block-size: 24px;
+  inline-size: var(--pad-key);
+  block-size: var(--pad-key);
   padding: 0;
   border: 0;
-  border-radius: var(--hub-radius-pill);
+  border-radius: min(var(--pad-radius), var(--hub-radius-pill));
   background: transparent;
   color: var(--hub-text-tertiary);
   cursor: pointer;
+  transition: opacity var(--hub-motion-micro) var(--pad-ease);
 }
 
-.soundboard-tile-star {
-  inset-inline-start: var(--hub-space-1);
+.soundboard-pad-star {
+  inset-inline-start: var(--pad-inset);
 }
 
-.soundboard-tile-preview {
-  inset-inline-end: var(--hub-space-1);
+.soundboard-pad-preview {
+  inset-inline-end: var(--pad-inset);
 }
 
-.soundboard-tile-star:hover,
-.soundboard-tile-preview:hover {
-  background: var(--hub-surface-sunken);
+/* A 44 px touch target around the small key, drawn by nothing. */
+.soundboard-pad-star::before,
+.soundboard-pad-preview::before {
+  content: "";
+  position: absolute;
+  inset: calc((var(--pad-key) - 44px) / 2);
+}
+
+.soundboard-pad-star:hover,
+.soundboard-pad-preview:hover {
+  background: var(--hub-surface-hover, var(--hub-surface-sunken));
   color: var(--hub-text-primary);
 }
 
-.soundboard-tile-star:disabled,
-.soundboard-tile-preview:disabled {
+.soundboard-pad-star:disabled,
+.soundboard-pad-preview:disabled {
   opacity: 0.4;
   cursor: default;
 }
 
-.soundboard-tile-star[aria-pressed="true"] {
+.soundboard-pad-star[aria-pressed="true"] {
   color: var(--hub-accent);
 }
 
-.soundboard-tile-star[aria-pressed="true"] svg {
+.soundboard-pad-star[aria-pressed="true"] svg {
   fill: currentColor;
 }
 
-.soundboard-tile[data-state="ready"]:hover,
-.soundboard-tile[data-state="playing"] {
-  background: var(--hub-surface-selected);
+.soundboard-pad-preview[aria-pressed="true"] {
+  color: var(--hub-accent);
 }
 
-.soundboard-tile[data-state="playing"] {
-  border-color: var(--hub-accent);
+@media (hover: hover) {
+  .soundboard-pad:not(:hover, :focus-within) .soundboard-pad-preview:not([aria-pressed="true"]),
+  .soundboard-pad:not(:hover, :focus-within, [data-favourite]) .soundboard-pad-star {
+    opacity: 0;
+  }
 }
 
-.soundboard-tile:is([data-state="comingSoon"], [data-state="unavailable"]) .soundboard-tile-main > :not(.soundboard-tile-meta) {
-  opacity: 0.5;
+/* Playing: the pad lights up and its foot fills through the clip. */
+.soundboard-pad[data-state="playing"] .soundboard-pad-main {
+  border-color: var(--pad-lit-edge);
+  background: var(--pad-lit-face);
+  box-shadow: inset 0 calc(-1 * var(--pad-shelf)) 0 var(--pad-shelf-color), var(--pad-glow);
+  color: var(--pad-lit-ink);
 }
 
-.soundboard-tile[data-state="remote"] .soundboard-tile-meta {
-  gap: var(--hub-space-1);
-}
-
-.soundboard-tile[data-state="cooldown"] {
-  opacity: 0.7;
-}
-
-/* The cooldown ring on the tile that was refused while the wait runs. */
-.soundboard-tile[data-state="cooldown"][data-wait] {
-  opacity: 1;
-  border-color: var(--hub-warning-ink);
-  border-style: dashed;
-}
-
-.soundboard-eq {
+.soundboard-pad-meter {
   position: absolute;
-  inset-block-end: var(--hub-space-1);
-  inset-inline-end: var(--hub-space-2);
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  block-size: 12px;
+  pointer-events: none;
 }
 
-.soundboard-eq i {
-  inline-size: 3px;
-  block-size: 100%;
-  border-radius: 1px;
+.soundboard-pad-meter[data-kind="play"] {
+  inset-inline: 0;
+  inset-block-end: 0;
+  block-size: max(3px, var(--pad-shelf));
+  background: var(--pad-meter);
+  transform-origin: left center;
+  animation: soundboard-pad-fill var(--pad-meter-length) linear var(--pad-meter-past) both;
+}
+
+.soundboard-pad-meter[data-kind="play"]:dir(rtl) {
+  transform-origin: right center;
+}
+
+/* The cooldown: a veil over every pad drains off it as the wait runs out. */
+.soundboard-pad-meter[data-kind="cool"] {
+  inset: 0;
+  background: var(--pad-veil);
+  transform-origin: center bottom;
+  animation: soundboard-pad-drain var(--pad-meter-length) linear var(--pad-meter-past) both;
+}
+
+.soundboard-pad[data-state="cooldown"] :is(.soundboard-pad-face, .soundboard-pad-name) {
+  opacity: 0.6;
+}
+
+/* A press lights the pad once, over whatever it shows. */
+.soundboard-pad-flash {
+  position: absolute;
+  inset: 0;
   background: var(--hub-accent);
-  transform-origin: bottom;
-  animation: soundboard-eq 0.9s var(--hub-ease-standard) infinite alternate;
+  opacity: 0;
+  pointer-events: none;
+  animation: soundboard-pad-flash 280ms ease-out;
 }
 
-.soundboard-eq i:nth-child(2) {
-  animation-delay: -0.3s;
+@keyframes soundboard-pad-fill {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
 }
 
-.soundboard-eq i:nth-child(3) {
-  animation-delay: -0.6s;
+@keyframes soundboard-pad-drain {
+  from { transform: scaleY(1); }
+  to { transform: scaleY(0); }
 }
 
-@keyframes soundboard-eq {
-  from { transform: scaleY(0.3); }
-  to { transform: scaleY(1); }
+@keyframes soundboard-pad-flash {
+  from { opacity: 0.4; }
+  to { opacity: 0; }
+}
+
+.soundboard-pad:is([data-state="comingSoon"], [data-state="unavailable"]) :is(.soundboard-pad-face, .soundboard-pad-name) {
+  opacity: 0.45;
+}
+
+.soundboard-pad:is([data-state="comingSoon"], [data-state="unavailable"]) .soundboard-pad-main {
+  box-shadow: none;
+}
+
+/* An empty pad that adds a sound: the frame without its face, a plus in it. */
+.soundboard-pad[data-kind="add"] .soundboard-pad-main {
+  grid-template-rows: 1fr;
+  padding: 0;
+  border-style: dashed;
+  border-color: var(--hub-line-default);
+  background: transparent;
+  box-shadow: none;
+  color: var(--hub-text-tertiary);
+}
+
+.soundboard-pad[data-kind="add"] .soundboard-pad-face {
+  align-self: center;
+}
+
+.soundboard-pad[data-kind="add"] .soundboard-pad-main:hover {
+  border-color: var(--hub-accent);
+  background: color-mix(in srgb, var(--hub-accent) 8%, transparent);
+  color: var(--hub-accent);
+}
+
+/* A plain empty pad: the bank's place, nothing to press. */
+.soundboard-pad[data-kind="blank"] {
+  border: var(--pad-edge-width) solid var(--hub-line-subtle);
+  background: color-mix(in srgb, var(--hub-surface-sunken) 50%, transparent);
 }
 
 /* -- Credits --------------------------------------------------------------------------------- */
@@ -581,39 +788,58 @@
 /* -- Motion and contrast --------------------------------------------------------------------- */
 
 @media (prefers-reduced-motion: reduce) {
-  .soundboard-eq i,
-  .soundboard-chip {
+  .soundboard-chip,
+  .soundboard-pad-flash {
     animation: none;
   }
 
-  .soundboard-eq i:nth-child(1) { transform: scaleY(0.5); }
-  .soundboard-eq i:nth-child(3) { transform: scaleY(0.7); }
+  .soundboard-pad-flash {
+    display: none;
+  }
+
+  /* The meters hold still: the playing pad's foot full, the cooldown's veil over the pads. */
+  .soundboard-pad-meter {
+    animation: none;
+  }
+
+  .soundboard-pad-main,
+  .soundboard-pad-main:active:not([aria-disabled="true"]) {
+    transform: none;
+    transition: none;
+  }
 }
 
 @media (forced-colors: active) {
-  .soundboard-tile,
+  .soundboard-pad-main,
+  .soundboard-pad[data-kind="blank"],
   .soundboard-chip,
   .sound-trim-strip {
     border-color: CanvasText;
   }
 
-  .soundboard-tile[data-state="playing"] {
+  .soundboard-pad[data-state="playing"] .soundboard-pad-main {
     border-color: Highlight;
   }
 
-  .soundboard-tile-star,
-  .soundboard-tile-preview {
+  .soundboard-pad-star,
+  .soundboard-pad-preview {
     color: ButtonText;
   }
 
-  .soundboard-tile-star[aria-pressed="true"] {
+  .soundboard-pad-star[aria-pressed="true"],
+  .soundboard-pad-preview[aria-pressed="true"] {
     color: Highlight;
   }
 
-  .soundboard-eq i,
+  .soundboard-pad-meter[data-kind="play"],
   .sound-trim-handle {
     forced-color-adjust: none;
     background: Highlight;
+  }
+
+  .soundboard-pad-flash,
+  .soundboard-pad-meter[data-kind="cool"] {
+    display: none;
   }
 
   .sound-trim-window {

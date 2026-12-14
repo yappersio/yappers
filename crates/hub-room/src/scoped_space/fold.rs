@@ -3780,6 +3780,12 @@ fn authorize_governance(
         DecodedRoomScopedControlAction::SpaceSoundRemoved(action) => {
             authorize_space_sound_changed(state, operation, action.sound_id)
         }
+        DecodedRoomScopedControlAction::SpacePersonalSoundsSet(_) => require_permission(
+            state,
+            operation,
+            RoomPermissions::MANAGE_SOUNDS,
+            ScopedRejectReason::SoundPermissionDenied,
+        ),
         // GROUP links participate in the oracle's admission parity probes.
         // The existing SPACE link oracle boundary stays unchanged.
         DecodedRoomScopedControlAction::JoinLinkCreated(_)
@@ -9680,6 +9686,7 @@ fn apply_admitted_governance(
         | DecodedRoomScopedControlAction::ContentPruned(_)
         | DecodedRoomScopedControlAction::ChannelSlowModeSet(_)
         | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
+        | DecodedRoomScopedControlAction::SpacePersonalSoundsSet(_)
         | DecodedRoomScopedControlAction::ThreadCreated(_)
         | DecodedRoomScopedControlAction::ThreadUpdated(_)
         | DecodedRoomScopedControlAction::ForumTagsSet(_)

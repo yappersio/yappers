@@ -73,7 +73,7 @@ use crate::{
         ROOM_THREAD_UPDATED_ACTION_BYTES, ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES,
         ROOM_WORD_FILTER_ENTRY_BYTES, ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES,
         ROOM_WORD_FILTER_PRESETS, ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES,
-        SPACE_TITLE_RECORD_SIGNED_BYTES,
+        SPACE_PERSONAL_SOUNDS_SET_ACTION_BYTES, SPACE_TITLE_RECORD_SIGNED_BYTES,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
@@ -310,7 +310,12 @@ open_kind!(
     // Hostile audit review of land/c2 (B1.3): a step of its author device's own Space chain
     // that opens a new channel-creation bucket, in SPACE_GOVERNANCE. Odd: it changes which
     // creations count.
-    CREATION_BUCKET_OPENED = 77
+    CREATION_BUCKET_OPENED = 77,
+    // "My sounds": whether a Space's members may play their own sounds in its
+    // voice channels, one latest-state record in SPACE_GOVERNANCE beside the
+    // sound pack. Even: an older build stores it without effect and keeps
+    // allowing them, as a Space without the record does.
+    SPACE_PERSONAL_SOUNDS_SET = 78
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
 // word's start, for suffixed forms -- and what a match does: masks the
@@ -650,6 +655,12 @@ canonical!(
     RoomSpaceSoundRemovedAction,
     "room-space-sound-removed-action-v1",
     ROOM_SPACE_SOUND_REMOVED_ACTION_BYTES,
+    "invalid sound pack record"
+);
+canonical!(
+    SpacePersonalSoundsSet,
+    "space-personal-sounds-set-v1",
+    SPACE_PERSONAL_SOUNDS_SET_ACTION_BYTES,
     "invalid sound pack record"
 );
 canonical!(

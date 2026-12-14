@@ -280,6 +280,9 @@ fn draft_writes(
         }
         Action::SpaceSoundUpdated(update) => vec![SubjectKey::Sound(update.sound_id)],
         Action::SpaceSoundRemoved(removal) => vec![SubjectKey::Sound(removal.sound_id)],
+        Action::SpacePersonalSoundsSet(_) => {
+            vec![SubjectKey::SpaceField(SpaceField::PersonalSounds)]
+        }
         Action::ThreadUpdated(update) => vec![SubjectKey::Thread(update.thread_id)],
         Action::ForumTagsSet(_) => vec![SubjectKey::ChannelField {
             channel_id: in_channel()?,

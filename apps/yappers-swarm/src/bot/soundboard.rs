@@ -57,6 +57,32 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
             .await
         }
         "soundboard_play" => soundboard_play(bot, args).await,
+        // "My sounds": the account's own library, and a play in whatever call the bot is in.
+        "personal_sound_add" => personal_sound_add(bot, args).await,
+        "personal_sounds" => {
+            async {
+                let sounds = bot.state.personal_sounds().await?;
+                Ok(json!({ "sounds": to_json(&sounds)? }))
+            }
+            .await
+        }
+        "personal_sound_fetch" => {
+            async {
+                bot.state.fetch_personal_sound(get("clipHash")?).await?;
+                Ok(json!({}))
+            }
+            .await
+        }
+        "soundboard_play_any" => {
+            async {
+                let sound: SoundRefDto =
+                    serde_json::from_value(args.get("sound").cloned().unwrap_or_default())
+                        .map_err(|error| CmdError::bad_args(format!("sound: {error}")))?;
+                bot.state.soundboard_play(sound).await?;
+                Ok(json!({}))
+            }
+            .await
+        }
         "soundboard_mute" => soundboard_mute(bot, args).await,
         "soundboard_state" => soundboard_state(bot).await,
         _ => return None,
@@ -78,6 +104,24 @@ async fn sound_add(bot: &Bot, args: &Value) -> CmdResult {
     let added = bot
         .state
         .scoped_add_space_sound(space, name, None, source, 0, duration_ms)
+        .await?;
+    to_json(&added)
+}
+
+/// Adds a `durationMs` (default 900) generated tone to the account's own library as
+/// `name`; answers the library entry (`clipHash`, `available`).
+async fn personal_sound_add(bot: &Bot, args: &Value) -> CmdResult {
+    let name = str_arg(args, "name")?;
+    let duration_ms = args
+        .get("durationMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(900);
+    let duration_ms =
+        u16::try_from(duration_ms).map_err(|_| CmdError::bad_args("durationMs too large"))?;
+    let source = data_encoding::BASE64.encode(&tone_wav(duration_ms));
+    let added = bot
+        .state
+        .add_personal_sound(name, None, source, 0, duration_ms)
         .await?;
     to_json(&added)
 }

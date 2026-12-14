@@ -389,6 +389,7 @@ mod scoped_space_templates;
 pub use scoped_space_templates::{SpaceTemplateCreated, SpaceTemplatePlan};
 mod scoped_covers;
 mod scoped_space_settings;
+mod personal_sounds;
 mod scoped_space_sounds;
 mod scoped_threads;
 pub use scoped_bot_commands::{ScopedBotCommandsResponse, ScopedBotOptionInput};
@@ -454,6 +455,7 @@ pub use scoped_space_settings::{
     ScopedOperationResponse, ScopedPendingJoinRequestsResponse, ScopedPendingJoinsResponse,
     ScopedRedeemJoinLinkResponse, ScopedSpaceAvatarImageResponse, ScopedSpaceRelaysResponse,
 };
+pub use personal_sounds::{PersonalClipEvent, PersonalSoundDto};
 pub use scoped_space_sounds::{SoundboardAddResultDto, SpaceSoundDto};
 pub(crate) use scoped_spaces::ScopedErrorKind;
 pub use scoped_spaces::{

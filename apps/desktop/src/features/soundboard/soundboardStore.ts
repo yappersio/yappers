@@ -16,8 +16,12 @@ import { createStore } from "zustand/vanilla";
 
 import { commandErrorCode, commandErrorNumber } from "../../bridge/commandErrors";
 import {
+  fetchPersonalSound,
+  listenForPersonalClips,
   listenForSoundboardPlayed,
+  personalSounds,
   scopedFetchSpaceSound,
+  scopedSpacePersonalSounds,
   scopedSpaceSounds,
   soundboardDefaultPack,
   soundboardFavourites,
@@ -28,6 +32,8 @@ import {
   soundboardSetSettings,
   soundboardSettings,
   type DefaultSound,
+  type PersonalClipEvent,
+  type PersonalSound,
   type SoundboardPlayed,
   type SoundboardSettings,
   type SoundRef,
@@ -50,14 +56,21 @@ export interface SoundboardState {
   favourites: readonly SoundRef[];
   defaultPack: { status: SoundboardLoad; sounds: readonly DefaultSound[] };
   spacePacks: Readonly<Record<string, SpacePackEntry>>;
+  /** Whether each Space read so far lets its members play their own sounds; a Space not in it
+   * allows them, as one that never set it does. */
+  personalAllowed: Readonly<Record<string, boolean>>;
+  /** "My sounds": the account's own library. */
+  personal: { status: SoundboardLoad; sounds: readonly PersonalSound[] };
+  /** The last personal clip a call asked for that no device answered for, by hash. */
+  unreachable: { serial: number; clipHash: string } | null;
   /** Clips downloading, by `soundRefKey`. */
   fetching: ReadonlySet<string>;
-  /** The sound this device plays for the call, until about when it ends. */
-  playing: { key: string; untilMs: number } | null;
+  /** The sound this device plays for the call, from when it started until about when it ends. */
+  playing: { key: string; fromMs: number; untilMs: number } | null;
   /** The sound this device previews, until about when it ends; a stop clears it. */
   previewing: { key: string; untilMs: number } | null;
-  /** Plays wait until then (`soundboard_rate_limited`); `key` is the sound that was refused. */
-  cooldown: { key: string; untilMs: number } | null;
+  /** Plays wait from `fromMs` until `untilMs` (`soundboard_rate_limited`); `key` is the sound that was refused. */
+  cooldown: { key: string; fromMs: number; untilMs: number } | null;
   /** The last play heard or sent, numbered so the same event twice still shows twice. */
   lastPlayed: { serial: number; event: SoundboardPlayed } | null;
   /** The other people in the current call, as its Soundboard button sees them: the voice settings' per-person list. */
@@ -85,6 +98,9 @@ function initial(accountId: string, generation: number): SoundboardState {
     favourites: [],
     defaultPack: { status: "idle", sounds: [] },
     spacePacks: {},
+    personalAllowed: {},
+    personal: { status: "idle", sounds: [] },
+    unreachable: null,
     fetching: NO_FETCHING,
     playing: null,
     previewing: null,
@@ -176,6 +192,41 @@ function setSpacePack(spaceId: string, entry: SpacePackEntry): void {
   soundboardStore.setState((state) => ({ spacePacks: { ...state.spacePacks, [spaceId]: entry } }));
 }
 
+/** Reads (again) whether `spaceId` lets its members play their own sounds; a failed read keeps
+ * what was known. */
+export async function loadSpacePersonalSounds(spaceId: string): Promise<void> {
+  const result = await current(() => scopedSpacePersonalSounds(spaceId));
+  if (result === null || !result.ok) return;
+  soundboardStore.setState((state) => ({ personalAllowed: { ...state.personalAllowed, [spaceId]: result.value } }));
+}
+
+/** Reads (again) the account's own library; the sounds already shown stay while it reads. */
+export async function loadPersonalSounds(): Promise<void> {
+  const before = soundboardStore.getState().personal;
+  soundboardStore.setState({ personal: { ...before, status: "loading" } });
+  const result = await current(personalSounds);
+  if (result === null) return;
+  soundboardStore.setState({
+    personal: result.ok
+      ? { status: "ready", sounds: result.value }
+      : { status: "error", sounds: soundboardStore.getState().personal.sounds },
+  });
+}
+
+/** Fetches one of the library's clips from the account's other devices, then reads the library
+ * again so the tile turns ready. */
+export async function fetchPersonalClip(ref: SoundRef & { kind: "personal" }): Promise<SoundboardFailure | null> {
+  const key = soundRefKey(ref);
+  if (soundboardStore.getState().fetching.has(key)) return null;
+  setFetching(key, true);
+  const result = await current(() => fetchPersonalSound(ref.clipHash));
+  if (result === null) return null;
+  setFetching(key, false);
+  if (!result.ok) return soundboardFailure(result.error);
+  await loadPersonalSounds();
+  return null;
+}
+
 /** Downloads a Space sound's clip, then reads its pack again so the tile turns ready. */
 export async function fetchSpaceSound(spaceId: string, soundId: string): Promise<SoundboardFailure | null> {
   const key = soundRefKey({ kind: "space", spaceId, soundId });
@@ -211,7 +262,8 @@ export async function playSound(ref: SoundRef, durationMs: number | null): Promi
   }
   const failure = soundboardFailure(result.error);
   if (failure.code === "soundboard_rate_limited") {
-    soundboardStore.setState({ cooldown: { key, untilMs: Date.now() + (failure.retryAfterMs ?? 2_000) } });
+    const fromMs = Date.now();
+    soundboardStore.setState({ cooldown: { key, fromMs, untilMs: fromMs + (failure.retryAfterMs ?? 2_000) } });
     return null;
   }
   return failure;
@@ -239,7 +291,8 @@ export async function stopPreview(): Promise<SoundboardFailure | null> {
 const PLAYING_FALLBACK_MS = 1_500;
 
 function markPlaying(key: string, durationMs: number | null): void {
-  soundboardStore.setState({ playing: { key, untilMs: Date.now() + (durationMs ?? PLAYING_FALLBACK_MS) } });
+  const fromMs = Date.now();
+  soundboardStore.setState({ playing: { key, fromMs, untilMs: fromMs + (durationMs ?? PLAYING_FALLBACK_MS) } });
 }
 
 /** Clears a playing mark or a cooldown whose time has passed. */
@@ -312,12 +365,20 @@ export function setSoundboardFavourites(
   void drain(favouritesLane, soundboardSetFavourites, (value) => soundboardStore.setState({ favourites: value }), onFailure);
 }
 
+/** How many mounted callers hold the call's people (the call bar's button, the voice panel's). */
+let callPeopleHolders = 0;
+
 /** Publishes the current call's other people while `people` is mounted; none after. */
 export function useSoundboardCallPeople(people: readonly SoundboardCallPerson[]): void {
   const key = people.map((person) => `${person.accountId}:${person.name}`).join("|");
   useEffect(() => {
+    callPeopleHolders += 1;
     soundboardStore.setState({ callPeople: people });
-    return () => soundboardStore.setState({ callPeople: [] });
+    return () => {
+      callPeopleHolders -= 1;
+      // The call bar and the voice panel both hold the list: it clears with the last of them.
+      if (callPeopleHolders === 0) soundboardStore.setState({ callPeople: [] });
+    };
   }, [key]);
 }
 
@@ -330,11 +391,26 @@ function heard(event: SoundboardPlayed): void {
   soundboardStore.setState({ lastPlayed: { serial, event } });
 }
 
-/** Listens to `soundboard-played` while the caller is mounted (one listener for every caller). */
+/** A personal clip a call asked for came, or no device that holds it answered. */
+function clipEnded(event: PersonalClipEvent): void {
+  if (event.outcome !== "unreachable") return;
+  serial += 1;
+  soundboardStore.setState({ unreachable: { serial, clipHash: event.clipHash } });
+}
+
+/** Listens to `soundboard-played` and `soundboard-personal-clip` while the caller is mounted
+ * (one listener of each for every caller). */
 export function useSoundboardPlayedEvents(): void {
   useEffect(() => {
     listeners += 1;
-    if (unlisten === null) unlisten = listenForSoundboardPlayed(heard).catch(() => () => {});
+    if (unlisten === null) {
+      const plays = listenForSoundboardPlayed(heard).catch(() => () => {});
+      const clips = listenForPersonalClips(clipEnded).catch(() => () => {});
+      unlisten = Promise.all([plays, clips]).then(([stopPlays, stopClips]) => () => {
+        stopPlays();
+        stopClips();
+      });
+    }
     return () => {
       listeners -= 1;
       if (listeners > 0 || unlisten === null) return;

@@ -1,66 +1,125 @@
 /*
- * The soundboard per look (design 2026-11-18 soundboard.md 6.6), beside the voice skins: each
- * look's tile reads like its own voice tiles in miniature -- Sky's soft floating cards, Night's
- * flat lines, Lens's framed panels, Horizon's rimmed glass, Pixel's square shelves, Relay's
- * hard cut, Terminal's plain rule. Tokens only. Imported into hub.skins by
- * styles/imports/p5.css.
+ * The soundboard per look (design 2026-11-18 soundboard.md 6.6, pads 2026-12-14), beside the
+ * voice skins. Each look sets the pad tokens of styles/features/soundboard.css: Sky's soft
+ * cream keys on a raised shadow, Night's dark glass keys with a neon light, Aperture's framed
+ * panels, Horizon's rimmed glass, Pixel City's framed square keys on a hard shelf that sink in
+ * two steps, Relay's cut black keys with a lime light, Terminal's plain ruled keys that invert.
+ * Tokens only. Imported into hub.skins by styles/imports/p5.css.
  */
 
-.hub-exp-sky .soundboard-tile {
-  border-color: transparent;
-  border-radius: var(--hub-radius-lg);
-  background: var(--hub-surface-overlay);
-  box-shadow: var(--hub-shadow-raised);
+.hub-exp-sky .soundboard-pad {
+  --pad-radius: var(--hub-radius-lg);
+  --pad-face: var(--hub-surface-overlay-solid, var(--hub-surface-raised));
+  --pad-edge: transparent;
+  --pad-shelf: 4px;
+  --pad-shelf-color: color-mix(in srgb, var(--hub-accent) 22%, transparent);
+  --pad-depth: var(--hub-shadow-raised);
+  --pad-press: translateY(2px) scale(0.98);
+  --pad-lit-face: color-mix(in srgb, var(--hub-accent) 18%, var(--pad-face));
 }
 
-.hub-exp-night .soundboard-tile {
-  border-radius: var(--hub-radius-xs);
-  background: transparent;
+.hub-exp-night .soundboard-pad {
+  --pad-radius: var(--hub-radius-sm);
+  --pad-face: color-mix(in srgb, var(--hub-text-primary) 6%, transparent);
+  --pad-edge: var(--hub-line-default);
+  --pad-shelf: 2px;
+  --pad-depth: var(--hub-rim);
+  --pad-lit-face: color-mix(in srgb, var(--hub-accent) 18%, transparent);
+  --pad-glow: var(--hub-glow-accent);
 }
 
-.hub-exp-night .soundboard-tile[data-state="playing"] {
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-accent);
+.hub-exp-lens .soundboard-pad {
+  --pad-radius: var(--hub-radius-md);
+  --pad-edge: var(--hub-line-default);
+  --pad-shelf: 3px;
+  --pad-depth: var(--hub-shadow-raised);
+  --pad-press: translateY(1px) scale(0.97);
 }
 
-.hub-exp-lens .soundboard-tile {
-  border-color: var(--hub-line-default);
-  border-radius: var(--hub-radius-panel);
-  box-shadow: var(--hub-shadow-raised);
+.hub-exp-horizon .soundboard-pad {
+  --pad-radius: var(--hub-radius-lg);
+  --pad-face: var(--hub-surface-overlay);
+  --pad-edge: transparent;
+  --pad-shelf: 3px;
+  --pad-shelf-color: rgb(0 0 0 / 0.22);
+  --pad-depth: var(--hub-rim);
+  --pad-lit-face: color-mix(in srgb, var(--hub-accent) 30%, var(--hub-surface-overlay));
+  --pad-glow: 0 0 0 var(--hub-line-width) var(--hub-accent), 0 0 16px color-mix(in srgb, var(--hub-accent) 45%, transparent);
 }
 
-.hub-exp-horizon .soundboard-tile {
-  border-color: transparent;
-  border-radius: var(--hub-radius-lg);
-  background: var(--hub-surface-overlay);
-  box-shadow: var(--hub-rim);
+/* Pixel City: framed keys on a hard two-unit shelf; a press sinks the key onto it in two steps. */
+.hub-exp-pixel .soundboard-pad {
+  --pad-radius: 0;
+  --pad-face: var(--hub-surface-raised);
+  --pad-edge: var(--hub-line-strong);
+  --pad-edge-width: var(--hub-px);
+  --pad-shelf: 0px;
+  --pad-depth: 0 calc(2 * var(--hub-px)) 0 0 var(--hub-line-strong);
+  --pad-press: translateY(calc(2 * var(--hub-px)));
+  --pad-ease: steps(2, end);
+  --pad-lit-face: var(--hub-accent);
+  --pad-lit-ink: var(--hub-text-on-accent);
+  --pad-glow: 0 calc(2 * var(--hub-px)) 0 0 var(--hub-line-strong);
+  --pad-meter: var(--hub-text-on-accent);
+  --pad-veil: repeating-linear-gradient(0deg, color-mix(in srgb, var(--hub-text-primary) 18%, transparent) 0 var(--hub-px), transparent var(--hub-px) calc(2 * var(--hub-px)));
+  margin-block-end: calc(2 * var(--hub-px));
 }
 
-.hub-exp-pixel .soundboard-tile,
-.hub-exp-pixel .soundboard-chip,
-.hub-exp-pixel .sound-trim-strip,
-.hub-exp-pixel .space-sounds-emoji {
-  border-radius: var(--hub-radius-xs);
+.hub-exp-pixel .soundboard-pad-main:active:not([aria-disabled="true"]) {
+  box-shadow: none;
 }
 
-.hub-exp-pixel .soundboard-tile {
-  border-width: 2px;
-  border-color: var(--hub-line-strong);
+.hub-exp-pixel .soundboard-pad-face {
+  image-rendering: pixelated;
 }
 
-.hub-exp-relay .soundboard-tile,
-.hub-exp-relay .sound-trim-strip {
+.hub-exp-pixel :is(.soundboard-chip, .sound-trim-strip, .space-sounds-emoji, .soundboard-pad-star, .soundboard-pad-preview) {
   border-radius: 0;
+}
+
+.hub-exp-pixel .soundboard-pad[data-kind="blank"] {
+  border-style: dotted;
   border-color: var(--hub-line-default);
 }
 
-.hub-exp-terminal .soundboard-tile,
-.hub-exp-terminal .soundboard-chip,
-.hub-exp-terminal .sound-trim-strip,
-.hub-exp-terminal .space-sounds-emoji {
+/* Relay: black keys with the cut corner, lime when they play. */
+.hub-exp-relay .soundboard-pad {
+  --pad-radius: 0;
+  --pad-edge: var(--hub-line-default);
+  --pad-shelf: 0px;
+  --pad-press: translateY(1px);
+  --pad-lit-face: color-mix(in srgb, var(--hub-accent) 16%, var(--hub-surface-raised));
+  --pad-glow: inset 0 0 0 var(--hub-line-width) var(--hub-accent);
+  clip-path: polygon(0 0, calc(100% - var(--hub-cut-s)) 0, 100% var(--hub-cut-s), 100% 100%, 0 100%);
+}
+
+.hub-exp-relay .soundboard-pad-name {
+  text-transform: var(--hub-type-button-case);
+}
+
+.hub-exp-relay :is(.sound-trim-strip, .soundboard-pad-star, .soundboard-pad-preview) {
   border-radius: 0;
 }
 
-.hub-exp-terminal .soundboard-tile {
-  background: transparent;
-  border-color: var(--hub-line-default);
+/* Terminal: plain ruled keys; a playing key inverts. */
+.hub-exp-terminal .soundboard-pad {
+  --pad-radius: 0;
+  --pad-face: transparent;
+  --pad-edge: var(--hub-line-default);
+  --pad-shelf: 0px;
+  --pad-press: none;
+  --pad-lit-face: var(--hub-text-primary);
+  --pad-lit-edge: var(--hub-text-primary);
+  --pad-lit-ink: var(--hub-bg-window, var(--hub-surface-raised));
+  --pad-glow: none;
+  --pad-meter: var(--hub-bg-window, var(--hub-surface-raised));
+}
+
+.hub-exp-terminal :is(.soundboard-chip, .sound-trim-strip, .space-sounds-emoji, .soundboard-pad-star, .soundboard-pad-preview) {
+  border-radius: 0;
+}
+
+/* The cut clips anything outside the key: the focus ring sits inside it, as on every chamfer. */
+.hub-exp-relay .soundboard-pad-main:focus-visible {
+  outline-offset: calc(-2 * var(--hub-focus-width));
 }

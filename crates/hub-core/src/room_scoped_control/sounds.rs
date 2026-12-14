@@ -209,3 +209,20 @@ impl RoomSpaceSoundRemovedAction {
         Ok(())
     }
 }
+
+/// Whether a Space's members may play their own "My sounds" in its voice
+/// channels. One latest-state record for the whole Space: the newest wins,
+/// and a Space without one allows them, so no existing Space needs a record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpacePersonalSoundsSet {
+    pub version: WireVersion,
+    pub allowed: bool,
+    pub ext: OpaqueExtensions,
+}
+
+impl SpacePersonalSoundsSet {
+    /// Either value of the flag is well formed; nothing further to reject.
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        Ok(())
+    }
+}

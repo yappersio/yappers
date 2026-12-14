@@ -2265,6 +2265,11 @@
   grid-template-columns: repeat(4, minmax(0, 32px)) minmax(max-content, 1fr);
 }
 
+/* The Soundboard's fifth key narrows them again, never Leave's word. */
+.hub-exp-relay .hub-scope-voice-panel.hub-part-controls:has(> [data-voice-part="panel-camera"]):has(> [data-voice-part="panel-soundboard"]) {
+  grid-template-columns: repeat(5, minmax(0, 32px)) minmax(max-content, 1fr);
+}
+
 .hub-exp-relay .hub-scope-voice-panel [data-voice-part^="panel-"] {
   border-radius: var(--hub-radius-xs);
   --hub-cut-tl: 0px;

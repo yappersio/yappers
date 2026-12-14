@@ -226,6 +226,12 @@ pub(crate) enum ScopedErrorKind {
     SoundNotFound,
     /// Soundboard: no call, nobody else in it, or the clip is not on this device.
     SoundboardUnavailable,
+    /// "My sounds": the library holds its 128 sounds already.
+    PersonalLibraryFull,
+    /// "My sounds": the library holds this clip already.
+    PersonalSoundDuplicate,
+    /// "My sounds": no device that holds the clip answered in time.
+    PersonalSoundUnreachable,
     Internal,
 }
 
@@ -317,6 +323,9 @@ impl ScopedErrorKind {
             Self::SoundPermissionDenied => "sound_permission_denied",
             Self::SoundNotFound => "sound_not_found",
             Self::SoundboardUnavailable => "soundboard_unavailable",
+            Self::PersonalLibraryFull => "personal_library_full",
+            Self::PersonalSoundDuplicate => "personal_sound_duplicate",
+            Self::PersonalSoundUnreachable => "personal_sound_unreachable",
             Self::Internal => "scoped_internal",
         }
     }

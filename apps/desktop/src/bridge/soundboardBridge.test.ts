@@ -3,12 +3,16 @@ import { listen } from "@tauri-apps/api/event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  addPersonalSound,
   listenForSoundboardPlayed,
+  parsePersonalClipEvent,
   parseSoundboardPlayed,
   parseSoundboardSettings,
   scopedAddSpaceSound,
   scopedFetchSpaceSound,
   scopedRemoveSpaceSound,
+  scopedSetSpacePersonalSounds,
+  scopedSpacePersonalSounds,
   scopedSpaceSounds,
   scopedUpdateSpaceSound,
   SOUNDBOARD_PLAYED_EVENT,
@@ -44,8 +48,19 @@ const settings = { muted: false, gainPercent: 100, peers: { [ACCOUNT]: { muted: 
 const played = {
   senderAccountId: ACCOUNT,
   sound: { kind: "space", spaceId: SPACE, soundId: SOUND },
+  personal: null,
   local: false,
   muted: true,
+  pending: false,
+};
+const CLIP = "c".repeat(64);
+const personalPlayed = {
+  senderAccountId: ACCOUNT,
+  sound: { kind: "personal", ownerAccountId: ACCOUNT, clipHash: CLIP },
+  personal: { name: "Mine", emoji: null, durationMs: 900 },
+  local: false,
+  muted: false,
+  pending: true,
 };
 
 beforeEach(() => {
@@ -74,7 +89,7 @@ describe("soundboard packs", () => {
       await expect(soundboardDefaultPack()).rejects.toThrow();
     }
     for (const bad of [
-      [{ ...spaceSound, durationMs: 5_001 }],
+      [{ ...spaceSound, durationMs: 8_001 }],
       [{ ...spaceSound, durationMs: 99 }],
       [{ ...spaceSound, name: "" }],
       [{ ...spaceSound, soundId: "abc" }],
@@ -100,7 +115,9 @@ describe("Space sound management", () => {
     await expect(scopedAddSpaceSound({ ...upload, name: "x".repeat(33) })).rejects.toThrow("name is invalid");
     await expect(scopedAddSpaceSound({ ...upload, emoji: "" })).rejects.toThrow("emoji is invalid");
     await expect(scopedAddSpaceSound({ ...upload, trimEndMs: 50 })).rejects.toThrow("trimEndMs is invalid");
-    await expect(scopedAddSpaceSound({ ...upload, trimEndMs: 5_001 })).rejects.toThrow("trimEndMs is invalid");
+    await expect(scopedAddSpaceSound({ ...upload, trimEndMs: 8_001 })).rejects.toThrow("trimEndMs is invalid");
+    await expect(addPersonalSound({ name: "Mine", emoji: null, sourceBase64: "AAAA", trimStartMs: 0, trimEndMs: 8_001 }))
+      .rejects.toThrow("trimEndMs is invalid");
     await expect(soundboardPreviewSource("AAAA", 2_000, 1_000)).rejects.toThrow("trimEndMs is invalid");
     expect(invoke).not.toHaveBeenCalled();
   });
@@ -115,6 +132,30 @@ describe("Space sound management", () => {
     expect(invoke).toHaveBeenLastCalledWith("scoped_fetch_space_sound", { spaceId: SPACE, soundId: SOUND });
     vi.mocked(invoke).mockResolvedValue({ unexpected: true });
     await expect(scopedRemoveSpaceSound(SPACE, SOUND)).rejects.toThrow();
+  });
+
+  it("reads and sets whether members may play their own sounds in a Space", async () => {
+    vi.mocked(invoke).mockResolvedValue(false);
+    await expect(scopedSpacePersonalSounds(SPACE)).resolves.toBe(false);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_space_personal_sounds", { spaceId: SPACE });
+    vi.mocked(invoke).mockResolvedValue(true);
+    await expect(scopedSpacePersonalSounds(SPACE)).resolves.toBe(true);
+    for (const bad of [null, undefined, "true", 1, { allowed: true }]) {
+      vi.mocked(invoke).mockResolvedValue(bad);
+      await expect(scopedSpacePersonalSounds(SPACE)).rejects.toThrow();
+    }
+    vi.mocked(invoke).mockResolvedValue(null);
+    await scopedSetSpacePersonalSounds(SPACE, false);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_set_space_personal_sounds", { spaceId: SPACE, allowed: false });
+    vi.mocked(invoke).mockResolvedValue({ unexpected: true });
+    await expect(scopedSetSpacePersonalSounds(SPACE, true)).rejects.toThrow();
+  });
+
+  it("refuses a bad Space id or flag before invoking", async () => {
+    await expect(scopedSpacePersonalSounds("abc")).rejects.toThrow();
+    await expect(scopedSetSpacePersonalSounds("abc", true)).rejects.toThrow();
+    await expect(scopedSetSpacePersonalSounds(SPACE, "yes" as never)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
   });
 });
 
@@ -184,6 +225,20 @@ describe("the played event", () => {
     ]) {
       expect(() => parseSoundboardPlayed(bad)).toThrow();
     }
+  });
+
+  it("reads a personal sound's play with its name, and only with it", () => {
+    expect(parseSoundboardPlayed(personalPlayed)).toEqual(personalPlayed);
+    expect(() => parseSoundboardPlayed({ ...personalPlayed, personal: null })).toThrow();
+    expect(() => parseSoundboardPlayed({ ...played, personal: personalPlayed.personal })).toThrow();
+    expect(() => parseSoundboardPlayed({ ...personalPlayed, pending: "yes" })).toThrow();
+    expect(() => parseSoundboardPlayed({ ...personalPlayed, sound: { kind: "personal", ownerAccountId: ACCOUNT, clipHash: "C".repeat(64) } })).toThrow();
+  });
+
+  it("reads a personal clip's outcome", () => {
+    expect(parsePersonalClipEvent({ clipHash: CLIP, outcome: "unreachable" })).toEqual({ clipHash: CLIP, outcome: "unreachable" });
+    expect(() => parsePersonalClipEvent({ clipHash: CLIP, outcome: "lost" })).toThrow();
+    expect(() => parsePersonalClipEvent({ clipHash: CLIP, outcome: "fetched", extra: 1 })).toThrow();
   });
 
   it("hands on only well-formed events", async () => {
