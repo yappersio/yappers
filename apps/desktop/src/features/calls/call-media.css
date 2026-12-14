@@ -866,12 +866,14 @@
     color:var(--hub-text-body);
     font:var(--hub-type-caption);
   }
+  /* This device's own share: its words and Stop as one centred group, like the card above them. */
   .call-tile-watch[data-own-screen] {
     inset-inline-start:var(--hub-space-2);
-    justify-content:space-between;
+    justify-content:center;
   }
   .call-tile-watch[data-own-screen] > [data-truncate] {
     min-inline-size:0;
+    padding-inline-start:var(--hub-space-1);
   }
   /* Horizon uses an outer glow for danger edges. Other looks use borders. */
   .hub-look-horizon-dark .call-tile-watch [data-call-part="stop-screen"]:not(:hover):not(:focus-visible) {
