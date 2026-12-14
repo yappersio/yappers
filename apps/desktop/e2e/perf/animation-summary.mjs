@@ -3,12 +3,13 @@
 // excluding setup, viewport changes and navigation between the fixtures.
 import { readFileSync as read, readdirSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
+import { fileURLToPath } from "node:url";
 const base = "../../target/perf/";
 const sum = values => values.reduce((a,b) => a + b, 0);
 const round = n => +n.toFixed(1);
 const quant = (ms, q) => ms[Math.ceil(ms.length*q)-1];
 
-function summarize(label) {
+export function summarize(label) {
   if (!/^[\w-]+$/.test(label)) throw Error("Invalid run label");
   const folder = base + label + "/";
   const rows = [];
@@ -38,8 +39,13 @@ function summarize(label) {
         .filter(property=>/filter|mask|shadow|clip-?path/i.test(property)));
       const scripts = resources.filter(([kind])=>kind==="script");
       const images = resources.filter(([kind])=>kind==="img");
+      const sinceInput = key => {
+        const event = main.find(e => e.name === "hub:switch:" + key);
+        return event ? round((event.ts - mark.ts) / 1000) : null;
+      };
       const row = {look,scale,cpu,name,n:ms.length,p50:quant(ms,.5),p95:quant(ms,.95),max:ms.at(-1),
         long:ms.filter(t=>t>16.7).length,slow:ms.filter(t=>t>33).length,
+        readyMs:sinceInput("ready"),settledMs:sinceInput("settled"),
         first:ms.length ? frames[0].ms : 0,
         dropped:matches("DroppedFrame",window).length,layout:layout.length,forced:forced.length,
         layoutMs:time("Layout"),style:style.length,styleMs:time("UpdateLayoutTree"),
@@ -63,8 +69,10 @@ function summarize(label) {
   return rows;
 }
 
-const [before, after] = process.argv.slice(2).map(summarize);
-if (before && after) {
+if (process.argv[1] === fileURLToPath(import.meta.url)) compare(process.argv.slice(2).map(summarize));
+
+function compare([before, after]) {
+  if (!before || !after) return;
   const table = ["# Frame times by look and action", "",
     "Each cell shows p50 and p95 in ms, then the counts above 16.7 and 33 ms and the sample size.",
     "The four profiles use 1× and 2× device scale at normal and 4× throttled CPU.", ""];
