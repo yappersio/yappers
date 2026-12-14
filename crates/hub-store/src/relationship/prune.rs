@@ -657,6 +657,14 @@ fn settled(
     follows(closing)
 }
 
+// Declared outside the inline `tests` module so the path is relative to this file's
+// directory: inside it the base is `prune/tests/`, a directory that does not exist, which
+// Linux refuses to walk through with `..`.
+#[cfg(test)]
+#[path = "../../../hub-core/tests/support/mailbox_request.rs"]
+#[allow(dead_code, clippy::duplicate_mod)]
+mod canonical_request;
+
 #[cfg(test)]
 mod tests {
     use hub_core::{
@@ -1048,9 +1056,7 @@ mod tests {
         assert!(!plan.pruned_events.contains(&fork.unsigned.event_id));
     }
 
-    #[path = "../../../../../hub-core/tests/support/mailbox_request.rs"]
-    #[allow(dead_code, clippy::duplicate_mod)]
-    mod canonical;
+    use super::canonical_request as canonical;
 
     /// A request node record of `sender` with id `marker`, naming `supersedes`.
     fn node(
