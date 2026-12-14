@@ -283,7 +283,12 @@ impl FriendPacketClient {
         destination: IrohEndpointAddr,
     ) -> Result<(PooledRequest, HubBiStream), FriendPacketClientError> {
         let local = endpoint.id();
-        timeout(self.dialer.limits().post_alpn_accept_timeout, async {
+        // L3: the whole step -- a pooled stream, the dial slot, one dial and its first stream --
+        // gets the dial's own deadline plus one accept allowance, so a queued or cold relayed
+        // dial is not cancelled half way.
+        let limits = self.dialer.limits();
+        let step = crate::resources::dial_deadline(&limits) + limits.post_alpn_accept_timeout;
+        timeout(step, async {
             if let Some(connection) =
                 self.connections
                     .checkout(local, destination.id, HubProtocol::FriendPacket)

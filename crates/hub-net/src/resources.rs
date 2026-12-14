@@ -2228,6 +2228,25 @@ mod source_address_budget_tests {
 
     /// 0.0.3 review A1: a device's mailbox has no stranger share; Space-only members hold
     /// their own quarter and the account's own devices and friends keep the rest.
+    /// 0.0.3 review L3: a dial gets its own deadline, at least 15 s, not the 5-10 s accept
+    /// timeout of its protocol.
+    #[test]
+    fn a_dial_gets_its_own_deadline_beyond_the_accept_timeout() {
+        for protocol in [
+            HubProtocol::FriendPacket,
+            HubProtocol::Mailbox,
+            HubProtocol::DmHistory,
+            HubProtocol::LinkPreview,
+        ] {
+            let limits = ProtocolLimits::for_protocol(protocol);
+            assert!(
+                super::dial_deadline(&limits) >= super::DIAL_DEADLINE,
+                "{protocol:?}"
+            );
+            assert!(super::dial_deadline(&limits) >= limits.post_alpn_accept_timeout);
+        }
+    }
+
     #[test]
     fn space_members_hold_only_their_share_of_a_device_mailbox() {
         let limits = ProtocolLimits::for_protocol(HubProtocol::Mailbox);
@@ -3091,6 +3110,22 @@ pub(crate) fn selected_transport(connection: &Connection) -> HubTransportObserva
 }
 
 /// Resource-bounded outbound connector for one Hub ALPN.
+/// 0.0.3 review L3: how long one dial may take, end to end: address lookup, the peer's home
+/// relay (possibly in another region), hole punching and TLS. A protocol's accept timeout
+/// (5-10 s) is for the accepting side; a cold relayed dial cancelled at it showed up at the
+/// peer as "aborted by peer" and was dialed again.
+pub const DIAL_DEADLINE: Duration = Duration::from_secs(15);
+
+/// How long [`HubDialer::connect`] waits for a dial under `limits`.
+#[must_use]
+pub const fn dial_deadline(limits: &ProtocolLimits) -> Duration {
+    if limits.post_alpn_accept_timeout.as_millis() > DIAL_DEADLINE.as_millis() {
+        limits.post_alpn_accept_timeout
+    } else {
+        DIAL_DEADLINE
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HubDialer {
     protocol: HubProtocol,
@@ -3137,7 +3172,7 @@ impl HubDialer {
     ) -> Result<HubConnection, HubConnectError> {
         let permit = self.runtime.try_acquire_connection()?;
         let connection = timeout(
-            self.runtime.limits().post_alpn_accept_timeout,
+            dial_deadline(&self.runtime.limits()),
             crate::peer_protocol::connect_alpn(endpoint, destination, self.protocol.alpn()),
         )
         .await
