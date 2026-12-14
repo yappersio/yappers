@@ -15,6 +15,26 @@ const imports = Object.fromEntries(EXPERIENCE_IDS.map((id) => [
 ])) as Record<ExperienceId, () => Promise<string>>;
 
 const links = new Map<string, HTMLLinkElement>();
+const hints = new Map<ExperienceId, HTMLLinkElement>();
+
+/** Fetch a picker's stylesheet without adding its rules to the active
+ * cascade. Only linkStyles can publish readiness, including after a miss. */
+export async function prefetchExperienceStyles(id: ExperienceId): Promise<void> {
+  if (links.has(id) || hints.has(id)) return;
+  const url = await imports[id]();
+  if (links.has(id) || hints.has(id)) return;
+  const hint = document.createElement("link");
+  hint.rel = "prefetch";
+  hint.as = "style";
+  hint.href = url;
+  hint.onerror = () => {
+    hint.remove();
+    hints.delete(id);
+  };
+  hints.set(id, hint);
+  document.head.append(hint);
+}
+
 function linkStyles(name: string, url: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const link = document.createElement("link");
@@ -41,6 +61,8 @@ const styles = createResourceLoader(async (id: ExperienceId) => {
   await ensureCommonStyles();
   const url = await imports[id]();
   await linkStyles(id, url);
+  hints.get(id)?.remove();
+  hints.delete(id);
 });
 
 export function ensureCommonStyles(): Promise<void> {

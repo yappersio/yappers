@@ -41,6 +41,8 @@ import { HubTooltip } from "../ui/primitive/HubTooltip";
 import { MEDIA_QUERIES } from "./applyAppearance";
 import { useDecor } from "./decorSlots";
 import { requestQuietIdle } from "../ui/portal/appQuiet";
+import { prefetchExperienceStyles } from "./experienceStyles";
+import { loadPackKits } from "./packRegistry";
 import {
   CARD_ACCENT_WAIT_MS,
   applyPickerInput,
@@ -475,7 +477,10 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
       if (cancelled || !remaining.length) return;
       cancelIdle = requestQuietIdle(() => {
         if (cancelled || document.hidden) return;
-        void warmExperience(remaining.shift()!).then(next);
+        // A hint can fill the HTTP cache but must not attach a full
+        // inactive skin. Hover, focus and activation promote the choice.
+        const id = remaining.shift()!;
+        void Promise.allSettled([prefetchExperienceStyles(id), loadPackKits(id)]).then(next);
       });
     };
     next();
