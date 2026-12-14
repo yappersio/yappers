@@ -26,8 +26,8 @@
 //     resumes at once, with a keyframe, when a stage holds it again.
 //   - A watch that ends with `link_lost` while the sharer is still live is made again once on its
 //     own after a random moment of up to 1.5 s; a second loss before a picture was drawn again is
-//     not chased. A `full` refusal asks again after 5 s, doubling to 20 s while the ask stands, and
-//     keeps `full` as why it waits until it asks again, so the tile says so the whole time.
+//     not chased. A `full` refusal asks again after 5, 10 and 20 seconds.
+//     The tile keeps the reason until another attempt or a stop.
 //   - A screen that ended (`stream_ended`, `not_live`) and starts again within `RESTART_WAIT_MS` is
 //     watched again on its own, after that random moment.
 //   - A notice ("Reconnecting" / "Catching up") stays at least `NOTICE_MIN_MS` and goes at the
@@ -301,6 +301,7 @@ interface Entry {
   endedTimer: number | null;
   stageTimer: number | null;
   retryTimer: number | null;
+  finishWait: (() => void) | null;
   noticeAt: number;
   fullDelay: number | null;
   auto: boolean;
@@ -376,6 +377,8 @@ export function createMediaRegistry(
 
   const clearRetry = (entry: Entry) => {
     entry.retryTimer = clearTimer(entry.retryTimer);
+    entry.finishWait?.();
+    entry.finishWait = null;
   };
 
   const clearEnded = (entry: Entry) => {
@@ -476,6 +479,7 @@ export function createMediaRegistry(
         releaseCanvas(entry);
         clearEnded(entry);
         clearRetry(entry);
+        entry.fullDelay = null;
         clearRestart(entry);
         entry.ask = null;
         entry.wanted = false;
@@ -782,6 +786,7 @@ export function createMediaRegistry(
   function endEntry(entry: Entry, reason: WatchEndReason | "decode_failed") {
     const wasAuto = entry.auto;
     const healthy = entry.healthy;
+    entry.attempt += 1;
     closeSession(entry);
     if (reason === "stopped" || reason === "call_left") {
       update(entry, idle(entry.state.key, entry.state.peer, entry.state.track));
@@ -794,12 +799,14 @@ export function createMediaRegistry(
     if (reason === "full" && entry.wanted && entry.ask !== null) {
       entry.fullDelay = fullRetryDelay(entry.fullDelay);
       clearRetry(entry);
-      entry.retryTimer = dependencies.setTimeout(() => {
-        entry.retryTimer = null;
-        if (!entry.wanted || entry.ask === null) return;
-        update(entry, { ended: null });
-        void run(entry, false);
-      }, entry.fullDelay);
+      if (entry.fullDelay !== null) {
+        entry.retryTimer = dependencies.setTimeout(() => {
+          entry.retryTimer = null;
+          if (!entry.wanted || entry.ask === null) return;
+          update(entry, { ended: null });
+          void run(entry, false);
+        }, entry.fullDelay);
+      }
     }
     if (reason === "stream_ended" || reason === "not_live") {
       entry.restart = {
@@ -809,14 +816,15 @@ export function createMediaRegistry(
       };
     }
     finish(entry, reason);
-    // A full sharer is asked again: why the tile waits stays until then, not `ENDED_LINGER_MS`.
-    if (reason === "full" && entry.retryTimer !== null) entry.endedTimer = clearTimer(entry.endedTimer);
+    if (reason === "full") entry.endedTimer = clearTimer(entry.endedTimer);
   }
 
   const wait = (entry: Entry, ms: number) => new Promise<void>((resolve) => {
     clearRetry(entry);
+    entry.finishWait = resolve;
     entry.retryTimer = dependencies.setTimeout(() => {
       entry.retryTimer = null;
+      entry.finishWait = null;
       resolve();
     }, ms);
   });
@@ -888,6 +896,7 @@ export function createMediaRegistry(
     const attempt = entry.attempt;
     const startedAt = dependencies.now();
     entry.auto = auto;
+    entry.healthy = false;
     for (;;) {
       if (attempt !== entry.attempt || entry.ask === null) return { ok: false, reason: "cancelled" };
       const opened = await openOnce(entry, attempt);
@@ -905,7 +914,6 @@ export function createMediaRegistry(
 
   /** The link to the sharer was lost: watch again once, after a random moment, if still live. */
   const rewatch = async (entry: Entry) => {
-    entry.attempt += 1;
     const attempt = entry.attempt;
     clearRetry(entry);
     const call = dependencies.callKey();
@@ -954,6 +962,7 @@ export function createMediaRegistry(
       endedTimer: null,
       stageTimer: null,
       retryTimer: null,
+      finishWait: null,
       noticeAt: 0,
       fullDelay: null,
       auto: false,
@@ -971,6 +980,7 @@ export function createMediaRegistry(
 
   const stopEntry = async (entry: Entry) => {
     entry.attempt += 1;
+    entry.fullDelay = null;
     entry.wanted = false;
     entry.ask = null;
     clearHidden(entry);
@@ -1026,6 +1036,8 @@ export function createMediaRegistry(
         return { ok: true };
       }
       clearEnded(entry);
+      clearRetry(entry);
+      entry.fullDelay = null;
       // A screen that ended and comes back within the minute is watched again, spread out.
       if (entry.restart !== null) {
         if (Date.now() > entry.restart.until) {

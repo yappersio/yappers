@@ -288,6 +288,50 @@ describe("the subscription registry", () => {
     expect(h.subscriptions).toHaveLength(3);
   });
 
+  it("ends persistent Full retries and resets the budget for a new watch", async () => {
+    const h = harness();
+    await start(h, CAMERA);
+    for (const delay of [5_000, 10_000, 20_000, 20_000]) {
+      h.subscriptions.at(-1)!.handlers.onEnded("full");
+      h.advance(delay);
+      await settle();
+    }
+    expect(h.subscriptions).toHaveLength(4);
+    expect(h.registry.getState(CAMERA).phase).toBe("idle");
+    await h.registry.want(CAMERA, null);
+    const next = await start(h, CAMERA);
+    next.handlers.onEnded("full");
+    h.advance(5_000);
+    await settle();
+    expect(h.subscriptions).toHaveLength(6);
+  });
+
+  it("settles a cancelled wait for an unreachable peer", async () => {
+    const h = harness({ subscribeError: "screen_share_sharer_unreachable" });
+    let result: unknown;
+    void h.registry.want(CAMERA, ASK).then(value => { result = value; });
+    await settle();
+    await h.registry.want(CAMERA, null);
+    await settle();
+    expect(result).toEqual({ ok: false, reason: "cancelled" });
+  });
+
+  it("requires a new picture to earn another automatic relink", async () => {
+    const h = harness();
+    const first = await start(h, CAMERA);
+    h.decoders.at(-1)!.hooks.onSize({ width: 320, height: 180 });
+    first.handlers.onEnded("link_lost");
+    await settle();
+    h.advance(1_500);
+    await settle();
+    h.subscriptions[1]!.handlers.onEnded("link_lost");
+    await settle();
+    h.advance(1_500);
+    await settle();
+    expect(h.subscriptions).toHaveLength(2);
+    expect(h.registry.getState(CAMERA).ended?.reason).toBe("link_lost");
+  });
+
   it("gives a full sharer's second ask a new canvas, never the one the first decoder took", async () => {
     const h = harness();
     const subscription = await start(h, CAMERA);
