@@ -97,8 +97,6 @@
   --sky-card-badge-shadow: 0 4px 10px -4px rgba(12, 32, 64, 0.45);
   /* .vcard.is-speaking glow (P5's voice cards) */
   --sky-speaking-card-glow: 0 0 36px -6px rgba(63, 207, 132, 0.6);
-  /* .chip--relay border (P5's relay chip) */
-  --sky-relay-chip-edge: rgba(227, 154, 37, 0.45);
   /* .vpanel__signal background (P5's voice panel) */
   --sky-voice-signal-bg: rgba(28, 138, 82, 0.12);
   /* .sync: the sync strip's sky wash and ink (--sky-100, --sky-800) */
@@ -113,7 +111,6 @@
   --sky-send-radius: var(--hub-radius-control);
   --sky-role-radius: var(--hub-radius-control);
   /* .dock button fill and hover (P5's voice dock) */
-  --sky-dock-button: rgba(19, 35, 59, 0.05);
   --sky-dock-button-hover: rgba(19, 35, 59, 0.1);
 }
 
@@ -169,7 +166,6 @@
   --sky-peer-iris: 0 0 0 3px #fff1cf, 0 0 22px 6px rgba(224, 144, 127, 0.5);
   --sky-card-badge-shadow: 0 4px 10px -4px rgba(0, 0, 0, 0.55);
   --sky-speaking-card-glow: 0 0 36px -6px rgba(63, 207, 132, 0.5);
-  --sky-relay-chip-edge: rgba(227, 154, 37, 0.45);
   --sky-voice-signal-bg: rgba(74, 192, 128, 0.16);
   --sky-voice-level: #3fcf84;
   --sky-sync-strip: linear-gradient(90deg, rgba(122, 170, 228, 0.16), rgba(122, 170, 228, 0.06));
@@ -178,7 +174,6 @@
   --sky-composer-shadow: 0 0 0 1px rgba(169, 200, 238, 0.16), 0 10px 24px -18px rgba(0, 0, 0, 0.6);
   --sky-send-radius: var(--hub-radius-control);
   --sky-role-radius: var(--hub-radius-control);
-  --sky-dock-button: rgba(169, 200, 238, 0.08);
   --sky-dock-button-hover: rgba(169, 200, 238, 0.14);
 }
 

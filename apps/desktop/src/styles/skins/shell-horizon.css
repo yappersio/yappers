@@ -109,7 +109,6 @@
   --horizon-peek-edge:
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
     inset 0 0 0 1px rgba(255, 255, 255, 0.07);
-  --horizon-peek-nub-edge: inset 1px 1px 0 rgba(255, 255, 255, 0.12);
   --horizon-peek-lens-ring: 0 0 0 1.5px rgba(255, 255, 255, 0.5);
   /* .me, .sync: a raised card inside a panel */
   --horizon-card: linear-gradient(180deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.05));
@@ -137,7 +136,6 @@
   /* .search: the channel search's edge (P3) */
   --horizon-search-edge: rgba(255, 255, 255, 0.06);
   /* .ch .cnt and .msg radii (P3) */
-  --horizon-radius-count: var(--hub-radius-control);
   --horizon-radius-message: var(--hub-radius-panel);
   /* .role (P3) */
   --horizon-role-bg: rgba(255, 255, 255, 0.08);
@@ -226,8 +224,6 @@
 /* left edge, then 76 . 260 . 12 . 1fr . 12 . 290 . 14 over 124 . 1fr . 12.                     */
 
 .hub-exp-horizon {
-  --horizon-spring-dock: linear(0, 0.041, 0.139, 0.266, 0.402, 0.534, 0.653, 0.758, 0.841, 0.906, 0.955, 0.99,
-      1.013, 1.026, 1.033, 1.035, 1.034, 1.03, 1.026, 1.021, 1.016, 1.012, 1.008, 1.006, 1.003, 1.002, 1, 1, 1);
   --horizon-spring-lift: linear(0, 0.047, 0.156, 0.295, 0.446, 0.585, 0.706, 0.807, 0.888, 0.947, 0.988, 1.015,
       1.031, 1.038, 1.039, 1.036, 1.032, 1.026, 1.02, 1.015, 1.01, 1.007, 1.004, 1.002, 1, 0.999, 0.999, 0.999, 1);
   --horizon-spring-ring: linear(0, 0.04, 0.136, 0.26, 0.393, 0.525, 0.641, 0.742, 0.825, 0.891, 0.941, 0.977,

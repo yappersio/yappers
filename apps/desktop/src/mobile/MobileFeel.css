@@ -3,7 +3,6 @@
 @layer hub.mobile {
   :root[data-mobile-runtime] {
     --mobile-inset: 16px;
-    --mobile-gap: 8px;
     --mobile-hit: 48px;
     /* The --m-* contract: what a look's mobile kit may set (mobileTokens.test.ts). */
     --m-header-h: 60px;
@@ -12,8 +11,6 @@
     --m-card-ink: var(--hub-text-primary);
     --m-card-body: var(--hub-text-body);
     --m-card-secondary: var(--hub-text-secondary);
-    --m-card-meta: var(--hub-text-tertiary);
-    --m-tabbar-pad-top: 8px;
     --m-dock-surface: var(--hub-surface-sunken);
     --hub-hit-min: var(--mobile-hit);
     --hub-type-body: 400 16px/24px var(--hub-font-ui);

@@ -1,6 +1,5 @@
 /* Header controls keep their targets; the Space dock takes the flexible middle budget. */
 .hub-scope-shell.hub-part-root:is([data-width="compact"], [data-width="narrow"], [data-width="standard"], [data-width="wide"]) {
-  --_chrome-target: calc(var(--hub-space-8) + var(--hub-space-1));
   & header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-status:has(.hub-scope-voice-chip) {
     container-type: normal;
     flex: 0 1 280px;

@@ -1754,7 +1754,6 @@
 /* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71), and the line every control
  * of the bar sits on: the dock plate's centre, 16 px down the skyline (#90). */
 .hub-exp-pixel {
-  --pixel-bar-line: calc(var(--hub-space-4) + var(--hub-control-md) / 2);
   --hub-titlebar-hit-radius: 0;
   --hub-titlebar-hit-hover: var(--pixel-dock-hover);
   --hub-titlebar-hit-ink: var(--pixel-cream);
