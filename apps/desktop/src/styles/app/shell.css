@@ -41,6 +41,7 @@
 
 /* The regions' stable hosts and the layout's placeholders that adopt them
  * (a layout swap remounts only the placeholders) take no box of their own. */
+.hub-scope-shell.hub-part-region-group,
 .hub-scope-shell.hub-part-region-mount,
 .hub-scope-shell.hub-part-region-host {
   display: contents;

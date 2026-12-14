@@ -1,30 +1,11 @@
-// The shell frame (design-system 9.1 to 9.3, 9.8; plan 5.6). It builds the
-// region nodes -- world, wordmark, system navigation, switcher, search,
-// status, window controls, nav column, stage, context column -- and hands
-// them to the active pack's `ShellLayout`, which places them however its
-// experience's mockup needs (grid areas, floating or overlapping regions,
-// wrappers and frames) while the DOM order stays the one of 9.2. Nothing
-// here fixes an arrangement or a size: region sizes come from the
-// experience's tokens and the default layout's grid lives in
-// styles/app/shell.css, which every skin outranks.
-//
-// It also owns what the regions share: the stable hosts the route slots
-// portal into, the width classes of 9.8 (icon-only navigation, the docked
-// or overlay context column, the nav drawer), the portal's region parts and
-// world, the shortcuts the shell answers, and focus after keyboard-initiated
-// route changes. This module registers the shell-level default decor.
-//
-// The nav column, the stage (with the routed view) and the context column
-// render into region hosts created once and handed to the layout as
-// placeholders that adopt them, so a pack's layout replacing the default (at
-// idle after first paint, or in an experience switch) remounts only its own
-// wrappers: route state, drafts, scroll positions and the nav footer stay.
-
+// The grid and all three content regions have one lifetime. A look changes
+// the world and title strip, the grid's skin, and optional panel decorations.
+// Moving the live timeline out of the grid and back would discard scroll and
+// force layout during the capture of both look snapshots.
 import {
   lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
-  type ReactNode, type RefObject,
+  type CSSProperties, type ReactNode, type RefObject,
 } from "react";
-import { createPortal } from "react-dom";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
 
@@ -66,7 +47,6 @@ import { VoiceStageDecor } from "./decor-defaults/VoiceStageDecor";
 import { WorldBackdrop } from "./decor-defaults/WorldBackdrop";
 import { ConnectivityNotice } from "./ConnectivityNotice";
 import { HealthNotice } from "./HealthNotice";
-import { captureHostState, moveHost, restoreHostState, type HostState } from "./hostMove";
 import { NavColumn, type NavColumnParts } from "./NavColumn";
 import { cycleRegion, trackRegionFocus } from "./regionFocus";
 import { RelayStatusToast } from "./RelayStatusToast";
@@ -124,9 +104,6 @@ import { UnusedDevicesStrip } from "./UnusedDevicesStrip";
 
 export type { WorldRoute };
 
-/** A region a layout may frame: its wrapper then animates with the region through portals. */
-export type ShellRegion = "nav" | "stage" | "context" | "chrome";
-
 /** The network facts a context card may show (only what the backend reports). */
 export interface NetworkSummary {
   network: AppSnapshot["backend"]["network"]["state"];
@@ -169,22 +146,9 @@ declare module "../../shared/theme/decorSlots" {
     /** The status pill, then the compact voice chip. */
     status: ReactNode;
     windowControls: ReactNode;
-    nav: ReactNode;
-    stage: ReactNode;
-    context: ReactNode;
-    world: ReactNode;
+    regionStyle?: CSSProperties;
     /** The title strip's landmark name; the element carrying it gets `data-region="banner"`. */
     bannerLabel: string;
-    /**
-     * Registers a wrapper or frame the layout draws around a region, so a
-     * portal animates it with the region: for `stage`, `context` and `chrome`
-     * it stands in for the region; for `nav` it joins the animated parts (the
-     * nav footer travels with them). A layout that dissolves the title
-     * strip's box (`display: contents`) registers its visible chrome here.
-     * `null` unregisters: once the commit has run, frames that left the
-     * document are dropped and the regions are published again.
-     */
-    regionFrame(region: ShellRegion, element: HTMLElement | null): void;
   }
   interface WorldBackdropProps {
     place: PlaceRef;
@@ -260,66 +224,20 @@ function createHosts(): RegionHosts {
   };
 }
 
-type ContentRegion = "nav" | "stage" | "context";
-
-/** The stable elements the nav column, the stage and the context column render into. */
-type ContentHosts = Readonly<Record<ContentRegion, HTMLElement>>;
-
-function createContentHosts(): ContentHosts {
-  const host = (region: ContentRegion) => {
-    const element = document.createElement("div");
-    element.dataset.scope = "shell";
-    element.dataset.part = "region-host";
-    syncAnatomy(element);
-    element.dataset.host = region;
-    return element;
-  };
-  return { nav: host("nav"), stage: host("stage"), context: host("context") };
-}
-
-/** What a parked host held (focus, scroll offsets), restored when it is adopted again. */
-const parkedState = new WeakMap<HTMLElement, HostState>();
-
-/**
- * The layout's placeholder for a region: it adopts the region's stable host.
- * When the layout is replaced, React detaches the old placeholder's ref
- * before removing it: the host is parked in the shell root (still connected)
- * and adopted by the new placeholder in the same commit. `moveBefore` keeps
- * focus and animations through both moves; scroll offsets (and, without
- * `moveBefore`, focus) are saved at parking and restored at adoption.
- */
-function RegionMount({
-  region,
-  host,
-  holder,
-}: {
-  region: ContentRegion;
-  host: HTMLElement;
-  holder: RefObject<HTMLElement | null>;
+function PanelRegion({ region, style, children }: {
+  region: "nav" | "stage" | "context";
+  style?: CSSProperties;
+  children: ReactNode;
 }) {
-  const adopt = useCallback(
-    (element: HTMLDivElement | null) => {
-      if (element === null) return undefined;
-      if (host.parentElement !== element) {
-        const saved = parkedState.get(host);
-        parkedState.delete(host);
-        moveHost(element, host);
-        if (saved !== undefined) restoreHostState(saved);
-      }
-      return () => {
-        const park = holder.current;
-        if (park === null || !park.isConnected || !host.isConnected) return;
-        parkedState.set(host, captureHostState(host));
-        moveHost(park, host);
-      };
-    },
-    [holder, host],
+  return (
+    <div data-scope="shell" data-part="region-mount" data-mount={region} style={style}
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-region-mount">
+      <div data-scope="shell" data-part="region-host" data-host={region}
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-region-host">
+        {children}
+      </div>
+    </div>
   );
-  return <div ref={adopt} {...anatomyProps("div", {
-        "data-scope": "shell",
-        "data-part": "region-mount",
-        "data-mount": region,
-      })} />;
 }
 
 interface MeasuredMetrics extends ShellMetrics {
@@ -570,9 +488,6 @@ export const ShellFrame = memo(function ShellFrame({
   const route = shellRouteOf(location.pathname);
   const currentSpaceId = spaceIdOfPath(location.pathname);
   const [hosts] = useState<RegionHosts | null>(() => (typeof document === "undefined" ? null : createHosts()));
-  const [contentHosts] = useState<ContentHosts | null>(() =>
-    typeof document === "undefined" ? null : createContentHosts(),
-  );
   const root = useRef<HTMLDivElement>(null);
   const Shader = useOptionalDecor("ShaderLayer");
 
@@ -589,8 +504,11 @@ export const ShellFrame = memo(function ShellFrame({
   const stageContent = useRef<HTMLDivElement>(null);
   const scenePlacement = useMemo(() => ({ stage: stageContent, navHeader: nav.header, nav: nav.content }), []);
   const context = useRef<HTMLDivElement | null>(null);
-  const frames = useRef(new Map<ShellRegion, HTMLElement>());
-  const navFrames = useRef(new Set<HTMLElement>());
+  const experience = useStore(appliedAppearanceStore, state => state.effective.experience);
+  const pack = getThemePack(experience);
+  const sheet = useRef<HTMLDivElement>(null);
+  const regionStyle = useMemo(() => currentSpaceId ? pack.regionStyle?.(currentSpaceId) : undefined,
+    [currentSpaceId, pack]);
 
   const measured = useMeasuredMetrics(root, stage, context);
   // Readers see a new object only when a field they read changes (the
@@ -690,45 +608,23 @@ export const ShellFrame = memo(function ShellFrame({
     if (contextTitle === null) setOverlayOpen(false);
   }, [contextTitle]);
 
-  // What the portal engine animates. The content regions are stable; the
-  // title strip and any frame belong to the layout, so the regions are
-  // published again whenever the layout changes, dropping frames it removed.
   const publishRegions = useCallback(() => {
-    for (const [region, element] of frames.current) if (!element.isConnected) frames.current.delete(region);
-    for (const element of navFrames.current) if (!element.isConnected) navFrames.current.delete(element);
     // The nav footer is part of the nav region: it travels with the nav
     // sheets through a portal (design-system 5.3.9, as amended).
     const parts = [nav.surface.current, nav.header.current, nav.content.current, nav.footer.current].filter(
       (element): element is HTMLDivElement => element !== null,
     );
-    const stageElement = frames.current.get("stage") ?? stage.current;
-    const contextElement = frames.current.get("context") ?? context.current;
-    const chrome =
-      frames.current.get("chrome") ?? root.current?.querySelector<HTMLElement>('[data-region="banner"]') ?? null;
+    const frame = pack.sheetScope ? sheet.current : null;
+    const stageElement = frame ?? stage.current;
+    const contextElement = frame ?? context.current;
+    const chrome = root.current?.querySelector<HTMLElement>('[data-region="banner"]') ?? null;
     if (stageElement === null || contextElement === null || chrome === null) return;
     const box = parts.map((part) => part.closest<HTMLElement>('[data-scope="shell"][data-part="nav"]'))
       .find((part) => part?.isConnected) ?? null;
-    const navTargets = portalNavTargets([...parts, ...navFrames.current], box?.isConnected ? box : null,
+    const navTargets = portalNavTargets(parts, box?.isConnected ? box : null,
       getThemePack(appliedAppearanceStore.getState().effective.experience).navOrientation === "vertical");
     setPortalRegions({ nav: navTargets, stage: stageElement, context: contextElement, chrome });
-    // The refs are stable; only the registered frames change what is published.
-  }, []);
-
-  const regionFrame = useCallback(
-    (region: ShellRegion, element: HTMLElement | null) => {
-      if (element === null) {
-        // A ref detaches before its element leaves the document: prune once
-        // the commit has run.
-        if (region !== "nav") frames.current.delete(region);
-        queueMicrotask(publishRegions);
-        return;
-      }
-      if (region === "nav") navFrames.current.add(element);
-      else frames.current.set(region, element);
-      publishRegions();
-    },
-    [publishRegions],
-  );
+  }, [nav, pack]);
 
   const worldRelease = useRef<(() => void) | null>(null);
   const handleWorld = useCallback((handle: WorldHandle | null) => {
@@ -819,13 +715,6 @@ export const ShellFrame = memo(function ShellFrame({
       floating={canvas}
     />
   ), [canvas, contextMode, contextRef, contextShown, contextShownChange, contextTitle, contextTitleName, hosts]);
-  const navRegion = useMemo(() => contentHosts === null ? navNode
-    : <RegionMount region="nav" host={contentHosts.nav} holder={root} />, [contentHosts, navNode]);
-  const stageRegion = useMemo(() => contentHosts === null ? stageNode
-    : <RegionMount region="stage" host={contentHosts.stage} holder={root} />, [contentHosts, stageNode]);
-  const contextRegion = useMemo(() => contentHosts === null ? contextNode
-    : <RegionMount region="context" host={contentHosts.context} holder={root} />,
-  [contentHosts, contextNode]);
   const worldPlace = currentSpaceId === null ? homePlace : spacePlace;
   const worldNode = useMemo(() => <World place={worldPlace} route={route} handleRef={handleWorld} />,
     [World, handleWorld, route, worldPlace]);
@@ -907,28 +796,29 @@ export const ShellFrame = memo(function ShellFrame({
         "data-context": contextMode === "docked" && contextShown ? "docked" : contextMode === "none" ? "none" : "released",
         "data-drawer": metrics.drawer ? (drawer.open ? "open" : "closed") : undefined,
       })} >
-              <Layout
-                bannerLabel={messages.shell.regions.banner}
-                regionFrame={regionFrame}
-                world={worldNode}
-                brand={brandNode}
-                home={homeNode}
-                sysnav={sysnavNode}
-                switcher={switcherNode}
-                search={searchNode}
-                status={statusNode}
-                windowControls={windowControlsNode}
-                nav={navRegion}
-                stage={stageRegion}
-                context={contextRegion}
-              />
-              {contentHosts !== null && (
-                <>
-                  {createPortal(navNode, contentHosts.nav, "nav")}
-                  {createPortal(stageNode, contentHosts.stage, "stage")}
-                  {createPortal(contextNode, contentHosts.context, "context")}
-                </>
-              )}
+              <div data-scope="shell" data-part="layout" data-layout={Layout === ShellLayout ? undefined : experience}
+                className="hub-has-scope hub-scope-shell hub-has-part hub-part-layout">
+                {worldNode}
+                <Layout
+                  bannerLabel={messages.shell.regions.banner}
+                  regionStyle={regionStyle}
+                  brand={brandNode}
+                  home={homeNode}
+                  sysnav={sysnavNode}
+                  switcher={switcherNode}
+                  search={searchNode}
+                  status={statusNode}
+                  windowControls={windowControlsNode}
+                />
+                <PanelRegion region="nav" style={regionStyle}>{navNode}</PanelRegion>
+                <div ref={sheet} {...anatomyProps("div", {
+                  "data-scope": pack.sheetScope ?? "shell",
+                  "data-part": pack.sheetScope ? "root" : "region-group",
+                })}>
+                  <PanelRegion region="stage" style={regionStyle}>{stageNode}</PanelRegion>
+                  <PanelRegion region="context" style={regionStyle}>{contextNode}</PanelRegion>
+                </div>
+              </div>
             </div>
             {Shader && <Shader shell={root} routeKey={routeKey} />}
             </DockMotionContext.Provider>

@@ -39,31 +39,19 @@ export function ShellLayout({
   search,
   status,
   windowControls,
-  nav,
-  stage,
-  context,
-  world,
   bannerLabel,
 }: ShellLayoutProps) {
   const header = useRef<HTMLElement>(null);
   useStatusPip(header);
   return (
-    <div data-scope="shell" data-part="layout" data-layout="relay"
-      className="hub-has-scope hub-scope-shell hub-has-part hub-part-layout"
+    <header ref={header} data-scope="shell" data-part="titlebar" data-region="banner" data-hub-chrome="" aria-label={bannerLabel}
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar"
     >
-      {world}
-      <header ref={header} data-scope="shell" data-part="titlebar" data-region="banner" data-hub-chrome="" aria-label={bannerLabel}
-        className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar"
-      >
-        <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
-          className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
-        />
-        <HeaderContent brand={brand} switcher={switcher} sysnav={sysnav} status={status}
-          search={search} windowControls={windowControls} />
-      </header>
-      {nav}
-      {stage}
-      {context}
-    </div>
+      <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
+      />
+      <HeaderContent brand={brand} switcher={switcher} sysnav={sysnav} status={status}
+        search={search} windowControls={windowControls} />
+    </header>
   );
 }

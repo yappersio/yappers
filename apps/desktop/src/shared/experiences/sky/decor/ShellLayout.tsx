@@ -19,31 +19,19 @@ export function ShellLayout({
   search,
   status,
   windowControls,
-  nav,
-  stage,
-  context,
-  world,
   bannerLabel,
 }: ShellLayoutProps) {
   return (
-    <div data-scope="shell" data-part="layout" data-layout="sky"
-      className="hub-has-scope hub-scope-shell hub-has-part hub-part-layout"
+    <header data-scope="shell" data-part="titlebar" data-region="banner" data-hub-chrome="" aria-label={bannerLabel}
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar"
     >
-      {world}
-      <header data-scope="shell" data-part="titlebar" data-region="banner" data-hub-chrome="" aria-label={bannerLabel}
-        className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar"
-      >
-        <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
-          className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
-        />
-        <HeaderContent brand={home} switcher={switcher} sysnav={sysnav} status={status}
-          search={search} windowControls={windowControls} toolsInDock
-          divider={<span data-scope="sky-bar" data-part="rule" aria-hidden="true"
-            className="hub-has-scope hub-scope-sky-bar hub-has-part hub-part-rule" />} />
-      </header>
-      {nav}
-      {stage}
-      {context}
-    </div>
+      <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
+      />
+      <HeaderContent brand={home} switcher={switcher} sysnav={sysnav} status={status}
+        search={search} windowControls={windowControls} toolsInDock
+        divider={<span data-scope="sky-bar" data-part="rule" aria-hidden="true"
+          className="hub-has-scope hub-scope-sky-bar hub-has-part hub-part-rule" />} />
+    </header>
   );
 }

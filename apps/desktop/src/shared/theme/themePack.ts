@@ -10,7 +10,7 @@
 // owners complete by declaration merging from their own modules:
 // `EffectsWorker` (5.3.5) and `TextureCache` (5.3.4), both P1D.
 
-import type { ComponentType, ReactNode } from "react";
+import type { ComponentType, CSSProperties, ReactNode } from "react";
 import type { StoreApi } from "zustand/vanilla";
 
 import type { MessageCatalog } from "../../i18n/types";
@@ -289,6 +289,10 @@ export interface ThemePack<L extends LookId = LookId> {
   voiceContext?: VoiceContextMode;
   /** Keep all dock names, then all icons, before nav labels when they fit beside an icon nav. */
   headerDockPriority?: "names";
+  /** The stage and context share one portal frame in a sheet layout. */
+  sheetScope?: string;
+  /** Region-only colour overrides leave the world outside their inheritance tree. */
+  regionStyle?: (spaceId: string) => CSSProperties;
   /** Compact footers keep screen share among the existing call keys. */
   voiceSharePlacement?: "controls";
   /** The member panel's dialect and row geometry. */

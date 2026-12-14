@@ -40,6 +40,7 @@ async function loadPortals(): Promise<PortalKit> {
 
 export const lensPack = definePack({
   ...lensMeta,
+  sheetScope: "lens-sheet",
   palettes: LENS_PALETTES,
   motion: LENS_MOTION,
   art: loadArt,
