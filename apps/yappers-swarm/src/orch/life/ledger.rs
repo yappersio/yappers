@@ -311,6 +311,12 @@ impl LifeLedger {
         self.friends.contains(&pair(a, b))
     }
 
+    pub(super) fn require_friend(&self, a: &str, b: &str) -> Result<(), String> {
+        self.friend(a, b)
+            .then_some(())
+            .ok_or_else(|| "not_friends".to_owned())
+    }
+
     pub fn add_friend(&mut self, a: &str, b: &str) {
         self.friends.insert(pair(a, b));
     }
@@ -449,6 +455,19 @@ pub fn hard(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_confirmed_friendships_can_be_removed() {
+        let mut life = LifeLedger::default();
+        assert_eq!(life.require_friend("a04", "a07"), Err("not_friends".into()));
+        life.pending
+            .insert(pending_key("a08", "a00"), PendingRecord::default());
+        assert!(life.require_friend("a00", "a08").is_err());
+        life.add_friend("a08", "a00");
+        assert!(life.require_friend("a00", "a08").is_ok());
+        life.remove_friend("a00", "a08");
+        assert!(life.require_friend("a00", "a08").is_err());
+    }
 
     #[test]
     fn a_skipped_link_is_kept_for_its_join() {

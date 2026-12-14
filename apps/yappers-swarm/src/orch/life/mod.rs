@@ -663,9 +663,7 @@ impl Life {
         exec: &Arc<Exec>,
         action: &LifeAction,
     ) -> Result<Option<String>, String> {
-        if !self.lock().friend(&action.actor, &action.peer) {
-            return Err("not_friends".to_owned());
-        }
+        self.lock().require_friend(&action.actor, &action.peer)?;
         let Some(peer) = self.real(exec, &action.peer) else {
             return Err("account_missing".to_owned());
         };
@@ -2696,6 +2694,9 @@ impl Life {
         exec: &Arc<Exec>,
         action: &LifeAction,
     ) -> Result<Option<String>, String> {
+        // Plans assume successful setup. Only the ledger knows which
+        // requests were actually accepted. A refusal after this is real.
+        self.lock().require_friend(&action.actor, &action.peer)?;
         let Some(peer) = self.real(exec, &action.peer) else {
             return Err("account_missing".to_owned());
         };
@@ -4166,6 +4167,18 @@ mod tests {
         assert_eq!(local_ms_with(&offsets, Some("mac-d1"), 190_000), 100_000);
         assert_eq!(local_ms_with(&offsets, Some("linux-d1"), 100_000), 100_000);
         assert_eq!(local_ms_with(&offsets, None, 100_000), 100_000);
+    }
+
+    #[test]
+    fn a_missing_removal_prerequisite_is_distinct_from_a_lost_friend() {
+        let classify =
+            |code: &str| classify_life_result("remove_friend", false, &Err(code.to_owned()));
+        assert_eq!(classify("not_friends").0, "skipped");
+        let (_, failure) = classify("contact_not_friend");
+        assert!(
+            failure.unwrap().hard,
+            "an accepted friend must still be removable"
+        );
     }
 
     #[test]
