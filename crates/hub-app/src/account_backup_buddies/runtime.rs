@@ -166,8 +166,18 @@ async fn meet_due(
             .get(&buddy.account)
             .map(|due| (due.at, due.refused))
         {
-            // #58/#59: the buddy refused this very copy; it waits for a new lineage.
-            Some((_, Some(refused))) if Some(refused) == own_version => continue,
+            // #58/#59: the buddy refused this very copy; it waits for a new lineage. 0.0.3
+            // review B5: the row's deadline moves on, or an overdue refusal made every pass
+            // due at once and the worker spun; and a revocation of ours (we no longer trust
+            // the buddy) is still delivered, whatever the buddy refused.
+            Some((at, Some(refused))) if Some(refused) == own_version && buddy.trusted => {
+                if at <= now
+                    && let Some(due) = schedule.get_mut(&buddy.account)
+                {
+                    due.at = now + RETRY_MAX;
+                }
+                continue;
+            }
             // The newest backup changed since the refusal: offer it at once.
             Some((_, Some(_))) => {}
             Some((at, None)) if at > now => continue,
@@ -263,6 +273,32 @@ fn wall_clock_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+#[cfg(test)]
+impl Due {
+    /// A row whose buddy refused `version`, due at `at`.
+    pub(super) fn refused_for_test(
+        at: Instant,
+        version: hub_core::account_backup::AccountBackupVersion,
+    ) -> Self {
+        Self {
+            at,
+            failures: 0,
+            verified: false,
+            refused: Some(version),
+        }
+    }
+
+    pub(super) fn at_for_test(&self) -> Instant {
+        self.at
+    }
+
+    pub(super) fn refused_for_check(
+        &self,
+    ) -> Option<hub_core::account_backup::AccountBackupVersion> {
+        self.refused
+    }
 }
 
 #[cfg(test)]

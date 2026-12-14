@@ -568,6 +568,57 @@ async fn a_stale_grant_is_not_renewed_above_the_holder_sequence() {
 /// HIGH and MEDIUM-1: `set_backup_buddy` returns the record outcome, refuses a far-future
 /// grant, and its own sequence never exceeds `now + ALLOWED_CLOCK_SKEW_MS`. A repeated capped
 /// statement reaches the caller as `AlreadyKnown`.
+/// 0.0.3 review B5: a refusal whose six-hour deadline passed with no new own backup kept the
+/// soonest deadline in the past, so every worker loop rescanned storage at once. The skipped
+/// row's deadline now moves on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_overdue_refusal_without_a_new_backup_does_not_spin() {
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let friend_account = friend_server.account();
+    let owner_root = root(&owner);
+    owner
+        .set_backup_buddy(Some(&owner_root), friend_account, true)
+        .unwrap();
+    let export = owner
+        .export_account_state(Some(&owner_root), preferences(), &mut OsEntropy)
+        .unwrap();
+    owner_root.lock();
+    owner
+        .keep_own_backup_for_buddies(export.bytes(), now_ms())
+        .unwrap();
+    let own = owner
+        .backup_buddies_status()
+        .unwrap()
+        .own_backup
+        .unwrap()
+        .backup_version;
+    let overdue = tokio::time::Instant::now() - std::time::Duration::from_secs(1);
+    let mut schedule = std::collections::BTreeMap::from([(
+        friend_account,
+        super::runtime::Due::refused_for_test(overdue, own),
+    )]);
+    assert!(
+        super::runtime::meet_due_for_test(
+            &owner,
+            owner_server.node.endpoint(),
+            local,
+            &mut schedule
+        )
+        .await
+    );
+    let due = schedule[&friend_account];
+    assert_eq!(due.refused_for_check(), Some(own), "the refusal stands");
+    assert!(
+        due.at_for_test() > tokio::time::Instant::now(),
+        "the next pass is not due at once"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn set_backup_buddy_reports_the_outcome_and_caps_its_sequence() {
     use hub_core::account_backup_buddy::BackupTrustUnsigned;
