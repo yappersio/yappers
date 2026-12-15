@@ -22,7 +22,11 @@ type Generation = (DeviceId, u32);
 type Lane = (AccountId, AccountId, DeviceId, u32, RelationshipEventId);
 type CarriedOpenings = HashMap<
     GovernanceOpId,
-    Vec<(Lane, RelationshipFreezeEvidenceId, RelationshipLaneFreezeOpening)>,
+    Vec<(
+        Lane,
+        RelationshipFreezeEvidenceId,
+        RelationshipLaneFreezeOpening,
+    )>,
 >;
 
 #[derive(Default)]

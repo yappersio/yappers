@@ -18,7 +18,7 @@ fn key(owner: AccountId, peer: AccountId) -> [u8; 64] {
 }
 
 /// One row: the ignored account and the ignore's time; `None` for a malformed row, which reads
-/// as absent (the next keep or forget of that account overwrites it).
+/// as absent. An explicit keep or forget can replace it, a backup import cannot.
 pub(crate) fn decode(key: &[u8], value: &[u8]) -> Option<(AccountId, u64)> {
     let peer = <[u8; 64]>::try_from(key)
         .ok()
@@ -60,9 +60,30 @@ impl Store {
         owner: AccountId,
         ignores: &BTreeMap<AccountId, u64>,
     ) -> Result<(), StoreError> {
+        self.write_restored_ignores(owner, ignores, true)
+            .map(|_| ())
+    }
+
+    /// Preserve unreadable local rows during import. Return how many incoming
+    /// ignores were skipped so the importer can retain their source for repair.
+    pub fn merge_backup_ignores(
+        &self,
+        owner: AccountId,
+        ignores: &BTreeMap<AccountId, u64>,
+    ) -> Result<u32, StoreError> {
+        self.write_restored_ignores(owner, ignores, false)
+    }
+
+    fn write_restored_ignores(
+        &self,
+        owner: AccountId,
+        ignores: &BTreeMap<AccountId, u64>,
+        repair_unreadable: bool,
+    ) -> Result<u32, StoreError> {
         if ignores.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
+        let mut skipped = 0;
         let write = crate::durable_write(&self.database())?;
         {
             let mut table = write.open_table(schema::RESTORED_IGNORES)?;
@@ -72,17 +93,21 @@ impl Store {
                 .take(hub_core::limits::MAX_RELATIONSHIP_PEERS)
             {
                 let key = key(owner, *peer);
-                let held = table
-                    .get(key.as_slice())?
-                    .and_then(|value| <[u8; 8]>::try_from(value.value()).ok())
-                    .map(u64::from_be_bytes);
-                if held.is_none_or(|held| held < *at) {
-                    table.insert(key.as_slice(), at.to_be_bytes().as_slice())?;
+                if let Some(row) = table.get(key.as_slice())? {
+                    match decode(&key, row.value()) {
+                        Some((_, held)) if held >= *at => continue,
+                        None if !repair_unreadable => {
+                            skipped += 1;
+                            continue;
+                        }
+                        _ => {}
+                    }
                 }
+                table.insert(key.as_slice(), at.to_be_bytes().as_slice())?;
             }
         }
         write.commit()?;
-        Ok(())
+        Ok(skipped)
     }
 
     /// Ends the restored ignore of `peer`, once this device holds a request of its own from it.
