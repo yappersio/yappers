@@ -1,7 +1,29 @@
 //! MBX-3: a pending direct message past its mailbox copy deadline gets one new carrier.
 use super::*;
-use hub_core::mailbox::{ids::CopyId, storage_types::client_send::SendPhase};
-use hub_store::mailbox::send_intent::SendKey;
+use hub_core::{
+    bounded::BoundedVec,
+    codec::CanonicalBytes,
+    direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage},
+    mailbox::{
+        grants::GrantKind,
+        ids::{CopyId, StoreId},
+        ops::FrameKind,
+        replies::{ControlState, PutState},
+        requests::{Auth, AuthRole, ControlMutation, GrantBatch, Put},
+        storage_types::client_send::SendPhase,
+    },
+    wire::Ed25519Signature,
+};
+use hub_crypto::mailbox::{MailboxSigningKey, slot_id};
+use hub_mailbox_store::{ClockSample, RequestContext, Store, StoreConfig};
+use hub_store::{
+    GiveUpCutoffs, MAX_GIVE_UP_PAGE, UNDELIVERED_AFTER_MS,
+    mailbox::{
+        receipt_intent::ReceiptPreference,
+        send_intent::SendKey,
+        test_support::{Fixture, owner_service},
+    },
+};
 
 fn send_key(envelope: &PacketEnvelope) -> SendKey {
     SendKey {
@@ -446,4 +468,505 @@ async fn a_restart_continues_the_persisted_renewal_without_another_carrier() {
         "a stored renewed copy is not put again"
     );
     endpoint.close().await;
+}
+
+const DAY: u64 = 24 * 60 * 60 * 1_000;
+
+fn custody_clock(at: u64) -> ClockSample {
+    ClockSample {
+        wall_ms: at,
+        monotonic_ms: at,
+    }
+}
+
+/// Provision the store with the exact recipient roster and write grant the real
+/// friend exchange gave to the sender, using the service's normal transactions.
+fn custody_store(fixture: &FanOutFixture, directory: &std::path::Path, id: StoreId) -> Store {
+    let mail = fixture.peer_app.store().mailbox();
+    let peer = fixture.peer.root.account_id();
+    let mut config = StoreConfig::reference(
+        id,
+        owner_service().public_key(),
+        owner_service().public_key(),
+    );
+    config.cache_bytes = 8 * 1024 * 1024;
+    config.capacity_probe = Some(Arc::new(|_| Ok(64 * 1024 * 1024 * 1024)));
+    let store = Store::open(
+        directory.join("messages.redb"),
+        directory.join("admission.redb"),
+        config,
+        custody_clock(NOW_MS),
+        [9; 16],
+    )
+    .unwrap();
+    let control = mail.store_control(peer, id).unwrap().unwrap();
+    let roster = control.roster.decode().unwrap();
+    let signer = fixture
+        .peer
+        .device
+        .derive_mailbox_slot(id, roster.allocation)
+        .unwrap();
+    let slot = slot_id(signer.public_key(), id).unwrap();
+    let mut context = RequestContext {
+        exporter: [10; 32],
+        request_id: [11; 16],
+        remote_endpoint: *fixture.peer.endpoint_secret.public().as_bytes(),
+    };
+    let mut allocate = ControlMutation {
+        roster: control.roster,
+        actor_slot: slot,
+        activation: None,
+        signature: Ed25519Signature::from_bytes([0; 64]),
+        ext: Default::default(),
+    };
+    allocate.signature = signer
+        .sign_command(
+            &context.exporter,
+            &context.request_id,
+            FrameKind::ALLOCATE.code(),
+            &allocate.unsigned_bytes().unwrap(),
+        )
+        .unwrap();
+    let allocated = store
+        .allocate(&context, &allocate, custody_clock(NOW_MS))
+        .unwrap()
+        .into_outcome();
+    assert_eq!(allocated.state, ControlState::APPLIED);
+
+    context.request_id = [12; 16];
+    let mut auth = Auth {
+        role: AuthRole::SLOT,
+        allocation: roster.allocation,
+        slot,
+        activation: None,
+        signature: Ed25519Signature::from_bytes([0; 64]),
+        ext: Default::default(),
+    };
+    auth.signature = signer
+        .sign_command(
+            &context.exporter,
+            &context.request_id,
+            FrameKind::AUTH.code(),
+            &auth.unsigned_bytes().unwrap(),
+        )
+        .unwrap();
+    let (actor, _) = store
+        .authenticate(&context, &auth, custody_clock(NOW_MS))
+        .unwrap();
+    let sender = fixture.local.root.account_id();
+    let ticket = fixture
+        .app
+        .store()
+        .mailbox()
+        .load_ticket(sender, peer)
+        .unwrap()
+        .unwrap()
+        .stores()
+        .unwrap()
+        .into_iter()
+        .find(|ticket| ticket.store_id == id)
+        .unwrap();
+    let grant = mail
+        .own_grant_decision(peer, id, GrantKind::WRITE, ticket.grant_id)
+        .unwrap()
+        .unwrap();
+    let grant_result = store
+        .grant_batch(
+            &actor,
+            &context,
+            &GrantBatch {
+                grants: BoundedVec::new(vec![grant]).unwrap(),
+                ext: Default::default(),
+            },
+            custody_clock(NOW_MS),
+        )
+        .unwrap()
+        .into_outcome();
+    assert!(
+        grant_result
+            .results
+            .as_slice()
+            .iter()
+            .any(|result| result.decode().unwrap().state
+                == hub_core::mailbox::inbox::GrantResultState::APPLIED)
+    );
+    store
+}
+
+/// The test transport delegates Put to the two real databases. The attempted
+/// action's outcome proceeds through the same client completion path as the
+/// other fan-out cases. A repeated exact Put must leave the resident count alone.
+fn durable_puts(
+    fixture: &FanOutFixture,
+    stores: &Arc<[(StoreId, Store); 2]>,
+    delivery: hub_core::ids::DeliveryId,
+    now: u64,
+) -> MailboxTransportHook {
+    let app = Arc::clone(&fixture.app);
+    let stores = Arc::clone(stores);
+    let sender = fixture.local.root.account_id();
+    let peer = fixture.peer.root.account_id();
+    let sent = Arc::new(std::sync::OnceLock::new());
+    Arc::new(move || {
+        sent.get_or_init(|| {
+            let outbox = app.store().outbox().get(delivery).unwrap().unwrap();
+            let repo = app.store().mailbox();
+            let tickets = repo
+                .load_ticket(sender, peer)
+                .unwrap()
+                .unwrap()
+                .stores()
+                .unwrap();
+            for (id, store) in stores.iter() {
+                let ticket = tickets
+                    .iter()
+                    .find(|ticket| ticket.store_id == *id)
+                    .unwrap();
+                let mut put = Put {
+                    copy: CanonicalBytes::from_value(
+                        &repo
+                            .sealed_send_copy(send_key(&outbox.envelope), *id)
+                            .unwrap(),
+                    )
+                    .unwrap(),
+                    signature: Ed25519Signature::from_bytes([0; 64]),
+                    ext: Default::default(),
+                };
+                let context = RequestContext {
+                    exporter: [13; 32],
+                    request_id: [14; 16],
+                    remote_endpoint: [15; 32],
+                };
+                put.signature = MailboxSigningKey::from_seed(ticket.write_seed.into())
+                    .sign_command(
+                        &context.exporter,
+                        &context.request_id,
+                        FrameKind::PUT.code(),
+                        &put.unsigned_bytes().unwrap(),
+                    )
+                    .unwrap();
+                let before = store.statistics().unwrap().resident_items;
+                for _ in 0..2 {
+                    let reply = store
+                        .put(custody_clock(now), None, &context, &put)
+                        .unwrap()
+                        .into_outcome();
+                    assert_eq!(reply.state, PutState::COMMITTED);
+                    assert_eq!(store.statistics().unwrap().resident_items, before + 1);
+                }
+            }
+        });
+        Box::pin(async { true })
+    })
+}
+
+fn queue_custody_dm(
+    fixture: &FanOutFixture,
+    text: &str,
+    salt: u8,
+    expiry: Option<u64>,
+) -> hub_store::OutboxDelivery {
+    let author = fixture.app.friend_packet_authoring();
+    let device = Arc::clone(&fixture.local.device);
+    let authority = fixture
+        .app
+        .current_manifest_authority(fixture.local.root.account_id())
+        .unwrap();
+    let peer = fixture.peer.root.account_id();
+    let content_type = ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap();
+    let payload = DirectMessage::encode_text(text, None, [salt; 16]).unwrap();
+    let entropy = &mut PatternEntropy(salt);
+    if let Some(expiry) = expiry {
+        author.enqueue_expiring(
+            &device,
+            authority,
+            peer,
+            content_type,
+            &payload,
+            3_000,
+            expiry,
+            entropy,
+        )
+    } else {
+        author.enqueue(
+            device,
+            authority,
+            peer,
+            content_type,
+            &payload,
+            3_000,
+            entropy,
+        )
+    }
+    .unwrap()
+}
+
+fn reopen_sender(fixture: &mut FanOutFixture) {
+    let catalog = fixture.app.mailbox_catalog().unwrap().as_ref().clone();
+    let scratch = tempfile::tempdir().unwrap();
+    let previous = std::mem::replace(
+        &mut fixture.app,
+        Arc::new(HubApp::open(Some(scratch.path())).unwrap()),
+    );
+    assert_eq!(Arc::strong_count(&previous), 1);
+    drop(previous);
+    fixture.app = Arc::new(HubApp::open(Some(fixture._directories[0].path())).unwrap());
+    fixture.app.configure_mailbox_catalog(catalog).unwrap();
+    fixture.app.activate_local_account().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn custody_003_renews_once_after_both_stores_and_sender_reopen() {
+    let mut fixture = FanOutFixture::new(116);
+    let local = fixture.local.root.account_id();
+    let peer = fixture.peer.root.account_id();
+    let outbox = fixture.app.store().outbox();
+    outbox
+        .cancel(fixture.queued.envelope.delivery_id, NOW_MS)
+        .unwrap();
+    fixture
+        .app
+        .store()
+        .mailbox()
+        .set_receipt_preference(local, ReceiptPreference::Disabled)
+        .unwrap();
+
+    let expiry = NOW_MS + 45 * DAY;
+    let text = "TEST custody before sender give-up";
+    let first = queue_custody_dm(&fixture, text, 202, Some(expiry));
+    let first_key = send_key(&first.envelope);
+    let delivery = first_key.logical_id;
+    let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let stores = Arc::new(std::array::from_fn(|index| {
+        let id = Fixture::stores()[index];
+        (id, custody_store(&fixture, directories[index].path(), id))
+    }));
+    let endpoint = fixture.endpoint().await;
+    fixture
+        .flush_with(
+            &endpoint,
+            offline_dials(),
+            durable_puts(&fixture, &stores, delivery, NOW_MS),
+            DeliveryRetryBatch::route(NOW_MS, 100, true),
+            Some(true),
+        )
+        .await;
+    let (deadline, copy, _) = copy_state(&fixture.app, first_key);
+    let first_intent = fixture
+        .app
+        .store()
+        .mailbox()
+        .load_send(first_key)
+        .unwrap()
+        .unwrap();
+    assert!(!first_intent.row.receipts_allowed);
+    assert_eq!(first_intent.row.intrinsic_expiry_ms, Some(expiry));
+    assert!(
+        first_intent.inner.is_none(),
+        "both committed destinations released frozen material"
+    );
+    for destination in first_intent.row.destinations.as_slice() {
+        assert!(destination.decode().unwrap().has_custody().unwrap());
+    }
+    assert_eq!(
+        fixture
+            .app
+            .store()
+            .outbox()
+            .status(delivery)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Pending
+    );
+    assert!(
+        fixture
+            .app
+            .store()
+            .outbox()
+            .archived_received_receipt_identity(delivery)
+            .unwrap()
+            .is_none()
+    );
+
+    endpoint.close().await;
+    reopen_sender(&mut fixture);
+    let renewal_at = deadline + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 1;
+    let stores = Arc::new(Arc::into_inner(stores).unwrap().map(|(id, store)| {
+        let reopened = store.reopen(custody_clock(NOW_MS)).unwrap();
+        assert_eq!(reopened.statistics().unwrap().resident_items, 1);
+        assert_eq!(
+            reopened
+                .sweep_expired(custody_clock(renewal_at))
+                .unwrap()
+                .into_outcome(),
+            1
+        );
+        (id, reopened)
+    }));
+    assert!(renewal_at < expiry);
+    assert!(fixture.app.store().queue_clock().total_ms() < UNDELIVERED_AFTER_MS);
+    assert_eq!(
+        crate::mailbox::maintenance::Maintenance::default()
+            .turn(fixture.app.store(), local, renewal_at)
+            .unwrap()
+            .0,
+        0
+    );
+    let retired = fixture
+        .app
+        .store()
+        .mailbox()
+        .load_send(first_key)
+        .unwrap()
+        .unwrap();
+    assert_eq!(retired.row.phase, SendPhase::PROTECTION_INCOMPLETE);
+    assert!(retired.inner.is_none());
+
+    let endpoint = fixture.endpoint().await;
+    fixture
+        .flush_with(
+            &endpoint,
+            offline_dials(),
+            durable_puts(&fixture, &stores, delivery, renewal_at),
+            DeliveryRetryBatch::route(renewal_at, 100, true),
+            Some(true),
+        )
+        .await;
+    let second = fixture.app.store().outbox().get(delivery).unwrap().unwrap();
+    let second_key = send_key(&second.envelope);
+    assert_eq!(
+        second_key,
+        SendKey {
+            revision: first_key.revision + 1,
+            ..first_key
+        }
+    );
+    assert_eq!(second.envelope.expires_at_ms, Some(expiry));
+    assert_ne!(second.envelope.packet_id, first.envelope.packet_id);
+    assert_eq!(second.state, OutboxState::Pending);
+    let page = fixture
+        .app
+        .message_history()
+        .page(&fixture.local.device, local, peer, None, 100)
+        .unwrap();
+    let [message] = page.messages.as_slice() else {
+        panic!("expected one visible DM")
+    };
+    assert_eq!(message.delivery_id, delivery);
+    assert_eq!(message.text, text);
+    let (renewed_deadline, renewed_copy, _) = copy_state(&fixture.app, second_key);
+    assert_eq!(
+        renewed_deadline, expiry,
+        "renewed transport retains the message expiry"
+    );
+    assert_ne!(renewed_copy, copy);
+    let repo = fixture.app.store().mailbox();
+    assert_eq!(
+        repo.load_send(first_key).unwrap().unwrap().row.phase,
+        SendPhase::CANCELED
+    );
+    assert!(
+        !repo
+            .load_send(second_key)
+            .unwrap()
+            .unwrap()
+            .row
+            .receipts_allowed
+    );
+
+    let repeats = Arc::new(AtomicUsize::new(0));
+    fixture
+        .flush_batch(
+            &endpoint,
+            offline_dials(),
+            Arc::clone(&repeats),
+            DeliveryRetryBatch::route(renewal_at + 31_000, 100, true),
+        )
+        .await;
+    assert_eq!(repeats.load(Ordering::Acquire), 0);
+    fixture
+        .app
+        .store()
+        .outbox()
+        .cancel(delivery, renewal_at + 31_001)
+        .unwrap();
+    fixture
+        .flush_batch(
+            &endpoint,
+            offline_dials(),
+            Arc::clone(&repeats),
+            DeliveryRetryBatch::route(expiry + 1, 100, true),
+        )
+        .await;
+    assert_eq!(repeats.load(Ordering::Acquire), 0);
+    assert!(
+        repo.load_send(SendKey {
+            revision: second_key.revision + 1,
+            ..second_key
+        })
+        .unwrap()
+        .is_none()
+    );
+    endpoint.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn custody_003_give_up_boundary_keeps_the_message_for_visible_resend() {
+    let fixture = FanOutFixture::new(117);
+    let local = fixture.local.root.account_id();
+    let peer = fixture.peer.root.account_id();
+    let store = fixture.app.store();
+    let outbox = store.outbox();
+    outbox
+        .cancel(fixture.queued.envelope.delivery_id, NOW_MS)
+        .unwrap();
+    store.queue_clock().raise_total_to(DAY);
+    let queued_at = store.queue_clock().total_ms();
+    let text = "TEST visible resend after give-up";
+    let delivery = queue_custody_dm(&fixture, text, 203, None)
+        .envelope
+        .delivery_id;
+    for delta in [UNDELIVERED_AFTER_MS - 1, UNDELIVERED_AFTER_MS] {
+        let elapsed = queued_at + delta;
+        let result = outbox
+            .give_up_undelivered(
+                local,
+                GiveUpCutoffs {
+                    queue_now_ms: elapsed,
+                    messages_before_ms: elapsed.checked_sub(UNDELIVERED_AFTER_MS),
+                    controls_before_ms: None,
+                },
+                NOW_MS + delta,
+                None,
+                MAX_GIVE_UP_PAGE,
+            )
+            .unwrap();
+        if delta < UNDELIVERED_AFTER_MS {
+            assert!(result.given_up.is_empty());
+            assert_eq!(
+                outbox.status(delivery).unwrap().unwrap().state,
+                OutboxState::Pending
+            );
+        } else {
+            assert_eq!(result.given_up, vec![(peer, delivery)]);
+            assert_eq!(
+                outbox.status(delivery).unwrap().unwrap().state,
+                OutboxState::DeadLetter
+            );
+        }
+    }
+    let page = fixture
+        .app
+        .message_history()
+        .page(&fixture.local.device, local, peer, None, 100)
+        .unwrap();
+    let [message] = page.messages.as_slice() else {
+        panic!("expected the undelivered DM to remain visible")
+    };
+    assert_eq!(message.delivery_id, delivery);
+    assert_eq!(message.text, text);
+    let resent = queue_custody_dm(&fixture, &message.text, 204, None);
+    assert_ne!(resent.envelope.delivery_id, delivery);
+    assert_eq!(resent.state, OutboxState::Pending);
 }
