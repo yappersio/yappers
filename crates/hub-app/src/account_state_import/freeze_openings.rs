@@ -92,12 +92,12 @@ pub(super) fn rebuild(
                 && all.len() == lanes.own.len() + lanes.acceptors.len()
                 && let Ok(map) = RelationshipLaneMap::from_heads(&all)
             {
-                candidates.push((all, map));
+                candidates.push((true, all, map));
             }
             if own.len() == lanes.own.len()
                 && let Ok(map) = RelationshipLaneMap::from_heads(&own)
             {
-                candidates.push((own, map));
+                candidates.push((false, own, map));
             }
 
             let mut restatements = HashMap::<_, Vec<_>>::new();
@@ -109,9 +109,11 @@ pub(super) fn rebuild(
                         .push(&restatement.freeze);
                 }
             }
-            let mut unmatched = 0;
-            let mut proved = HashMap::<Lane, usize>::new();
+            let mut missing_own = 0;
+            let mut missing_acceptors = 0;
+            let mut carried_coverage = HashMap::<Lane, usize>::new();
             let mut reconstructed = HashSet::new();
+            let mut verified_openings = HashMap::new();
             for freeze in &generation.freezes {
                 let constraints = std::iter::once(freeze).chain(
                     restatements
@@ -120,48 +122,70 @@ pub(super) fn rebuild(
                         .flatten()
                         .copied(),
                 );
-                let matched = constraints.clone().find_map(|constraint| {
-                    candidates.iter().find_map(|(heads, map)| {
-                        (map.root() == constraint.relationship_lane_map_root)
-                            .then_some((constraint, heads, map))
-                    })
-                });
-                if let Some((constraint, heads, map)) = matched {
-                    let id = constraint.governance_op_id;
-                    if !reconstructed.insert(id) {
-                        continue;
-                    }
-                    let held = proved_lanes(&carried, id, map.root());
-                    for head in heads {
-                        let lane = head_lane(head);
-                        if held.contains(&lane) {
-                            continue;
-                        }
-                        let peer = lane_peer(owner, lane);
-                        if let Some(record) = opening_record(pairs[&peer], id, map, head.clone()) {
-                            rebuilt.records.entry(peer).or_default().push(record);
-                        } else {
-                            *rebuilt.unresolved.entry(peer).or_default() += 1;
-                        }
-                    }
-                } else {
-                    unmatched += 1;
-                    let covered: HashSet<_> = constraints
-                        .flat_map(|constraint| {
-                            proved_lanes(
-                                &carried,
-                                constraint.governance_op_id,
-                                constraint.relationship_lane_map_root,
-                            )
+                let mut own_covered = lanes.own.is_empty();
+                let mut acceptors_covered = lanes.acceptors.is_empty();
+                for constraint in constraints.clone() {
+                    let Some((includes_acceptors, heads, map)) =
+                        candidates.iter().find(|(includes_acceptors, _, map)| {
+                            (*includes_acceptors || !own_covered)
+                                && map.root() == constraint.relationship_lane_map_root
                         })
-                        .collect();
+                    else {
+                        continue;
+                    };
+                    own_covered = true;
+                    acceptors_covered |= *includes_acceptors;
+                    let id = constraint.governance_op_id;
+                    if reconstructed.insert(id) {
+                        let held = verified_openings
+                            .entry(id)
+                            .or_insert_with(|| proved_lanes(&carried, id, map.root()));
+                        for head in heads {
+                            let lane = head_lane(head);
+                            if held.contains(&lane) {
+                                continue;
+                            }
+                            let peer = lane_peer(owner, lane);
+                            if let Some(record) =
+                                opening_record(pairs[&peer], id, map, head.clone())
+                            {
+                                rebuilt.records.entry(peer).or_default().push(record);
+                            } else {
+                                *rebuilt.unresolved.entry(peer).or_default() += 1;
+                            }
+                        }
+                    }
+                    if own_covered && acceptors_covered {
+                        break;
+                    }
+                }
+                missing_own += usize::from(!own_covered);
+                missing_acceptors += usize::from(!acceptors_covered);
+                if !own_covered || !acceptors_covered {
+                    let mut covered = HashSet::new();
+                    for constraint in constraints {
+                        let id = constraint.governance_op_id;
+                        let held = verified_openings.entry(id).or_insert_with(|| {
+                            proved_lanes(&carried, id, constraint.relationship_lane_map_root)
+                        });
+                        covered.extend(held.iter().copied());
+                    }
                     for lane in covered {
-                        *proved.entry(lane).or_default() += 1;
+                        if (lane.0 == owner && !own_covered)
+                            || (lane.0 != owner && !acceptors_covered)
+                        {
+                            *carried_coverage.entry(lane).or_default() += 1;
+                        }
                     }
                 }
             }
             for &lane in lanes.own.union(&lanes.acceptors) {
-                let missing = unmatched - proved.get(&lane).copied().unwrap_or_default();
+                let required = if lane.0 == owner {
+                    missing_own
+                } else {
+                    missing_acceptors
+                };
+                let missing = required - carried_coverage.get(&lane).copied().unwrap_or_default();
                 if missing > 0 {
                     *rebuilt
                         .unresolved
@@ -309,8 +333,8 @@ fn lane_head<'a>(
     events: impl Iterator<Item = &'a SignedRelationshipEvent>,
 ) -> Option<RelationshipLaneHead> {
     let events: Vec<_> = events.collect();
-    let held: BTreeSet<_> = events.iter().map(|event| event.unsigned.event_id).collect();
-    let mut successors = BTreeMap::<Option<RelationshipEventId>, Vec<_>>::new();
+    let held: HashSet<_> = events.iter().map(|event| event.unsigned.event_id).collect();
+    let mut successors = HashMap::<Option<RelationshipEventId>, Vec<_>>::new();
     for event in &events {
         let predecessor = event
             .unsigned
@@ -321,15 +345,13 @@ fn lane_head<'a>(
             });
         successors.entry(predecessor).or_default().push(*event);
     }
-    let mut starts = successors.get(&None)?.clone();
-    starts.sort_by_key(|event| hub_core::relationship::event_sort_key(event));
-    let mut head = *starts.first()?;
-    if starts.get(1).is_some_and(|other| {
-        other.unsigned.id_body.lane_position() == head.unsigned.id_body.lane_position()
-    }) {
+    let starts = ordered_starts(successors.get(&None)?.clone());
+    let mut starts = starts.chunk_by(|left, right| {
+        left.unsigned.id_body.lane_position() == right.unsigned.id_body.lane_position()
+    });
+    let &[mut head] = starts.next()? else {
         return None;
-    }
-    let mut starts = starts.into_iter().skip(1);
+    };
     loop {
         while let Some(&[next]) = successors
             .get(&Some(head.unsigned.event_id))
@@ -342,9 +364,15 @@ fn lane_head<'a>(
         }
         // A later segment starts at a closing event past this chain's end (the holder lacks
         // the events between); one that does not open its next epoch stays a lone start.
-        let Some(next_start) = starts.find(|start| {
-            start.unsigned.id_body.lane_position() > head.unsigned.id_body.lane_position()
-                && successors.contains_key(&Some(start.unsigned.event_id))
+        let Some(next_start) = starts.find_map(|group| {
+            if group[0].unsigned.id_body.lane_position() <= head.unsigned.id_body.lane_position() {
+                return None;
+            }
+            group
+                .iter()
+                .copied()
+                .filter(|start| successors.contains_key(&Some(start.unsigned.event_id)))
+                .min_by_key(|start| start.unsigned.event_id)
         }) else {
             break;
         };
@@ -371,6 +399,39 @@ fn lane_head<'a>(
         lane_seq: body.lane_seq,
         event_id: head.unsigned.event_id,
     })
+}
+
+/// Orders fixed-width lane positions in eight stable byte passes. Events sharing a
+/// position stay together so the chain walk can detect forks and resolve ordering by ID.
+fn ordered_starts(mut starts: Vec<&SignedRelationshipEvent>) -> Vec<&SignedRelationshipEvent> {
+    if starts.len() < 2 {
+        return starts;
+    }
+    let mut scratch = starts.clone();
+    for byte in 0..8 {
+        let bucket = |event: &SignedRelationshipEvent| {
+            let (epoch, seq) = event.unsigned.id_body.lane_position();
+            let position = (u64::from(epoch) << 32) | u64::from(seq);
+            usize::from(position.to_le_bytes()[byte])
+        };
+        let mut offsets = [0; 256];
+        for event in &starts {
+            offsets[bucket(event)] += 1;
+        }
+        let mut consumed = 0;
+        for offset in &mut offsets {
+            let count = *offset;
+            *offset = consumed;
+            consumed += count;
+        }
+        for &event in &starts {
+            let offset = &mut offsets[bucket(event)];
+            scratch[*offset] = event;
+            *offset += 1;
+        }
+        std::mem::swap(&mut starts, &mut scratch);
+    }
+    starts
 }
 
 fn opening_record(

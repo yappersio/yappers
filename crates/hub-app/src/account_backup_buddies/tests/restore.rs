@@ -114,8 +114,8 @@ async fn restored_friendship(via_buddy: bool) {
             &mut OsEntropy,
         )
         .unwrap();
-    let incomplete_adoption = target
-        .adopt_account_backup(Some(&target_root), &incomplete)
+    let (incomplete_adoption, incomplete_review) = target
+        .adopt_settings_account_backup(&target_root, &incomplete)
         .unwrap();
     assert_eq!(
         incomplete_adoption.contacts, 0,
@@ -123,7 +123,7 @@ async fn restored_friendship(via_buddy: bool) {
     );
     assert!(
         target
-            .finish_account_backup_adoption(incomplete_adoption.ciphertext_hash)
+            .finish_account_backup_reviewed(&incomplete_review)
             .unwrap()
     );
     let bytes = if via_buddy {
@@ -166,9 +166,27 @@ async fn restored_friendship(via_buddy: bool) {
         std::fs::write(&path, backup.bytes()).unwrap();
         crate::read_account_backup_file(&path).unwrap().state
     };
-    let adopted = target
-        .adopt_account_backup(Some(&target_root), &bytes)
-        .unwrap();
+    let adopted = if via_buddy {
+        let now = now_ms();
+        target
+            .store()
+            .write_restore_backup_search_window(hub_store::RestoreBackupSearchWindow {
+                opened_ms: now,
+                until_ms: now + 60_000,
+                skipped: false,
+                started_empty: false,
+            })
+            .unwrap();
+        let held = target.pending_account_backup_adoption().unwrap().unwrap();
+        target
+            .adopt_restore_account_backup(&target_root, &bytes, held.ciphertext_hash)
+            .unwrap()
+            .0
+    } else {
+        target
+            .adopt_account_backup(Some(&target_root), &bytes)
+            .unwrap()
+    };
     assert_eq!(adopted.contacts, 1);
     let view = target.current_checkpoint(local).unwrap();
     assert!(
@@ -256,6 +274,318 @@ async fn cutoff_003_offline_author_after_removal() {
     restore_after_the_author_is_removed(RemovedAuthorCopy::Offline).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cutoff_003_owner_opening_does_not_cover_a_later_acceptance() {
+    restore_after_the_author_is_removed(RemovedAuthorCopy::LatePeerAcceptance).await;
+}
+
+#[test]
+fn cutoff_003_older_warning_expires_when_only_the_floor_changes() {
+    use hub_store::RestoreBackupSearchWindow;
+
+    let (source, _source_directory) = account();
+    let session = root(&source);
+    let export = || {
+        source
+            .export_account_state(Some(&session), preferences(), &mut OsEntropy)
+            .unwrap()
+    };
+    let older = export();
+    let selected = export();
+    let newer = export();
+    let (target, _target_directory) = fresh_sibling(&source);
+    let now = now_ms();
+    target
+        .store()
+        .write_restore_backup_search_window(RestoreBackupSearchWindow {
+            opened_ms: now,
+            until_ms: now + 60_000,
+            skipped: false,
+            started_empty: false,
+        })
+        .unwrap();
+    let selection = target
+        .stage_account_backup_for_restore(selected.bytes())
+        .unwrap();
+    let review = target
+        .review_older_account_backup_for_restore(older.bytes(), &[], selection.ciphertext_hash)
+        .unwrap();
+    assert!(
+        !target
+            .offer_retrieved_backup_for_restore(newer.bytes())
+            .unwrap()
+    );
+    assert_eq!(
+        target.pending_account_backup_adoption().unwrap().unwrap(),
+        selection
+    );
+    assert!(matches!(
+        target.select_account_backup_reviewed(&review, older.bytes(), &[]),
+        Err(crate::AccountBackupImportError::Changed)
+    ));
+    assert!(matches!(
+        target.confirm_older_account_backup_for_restore(older.bytes(), selection.ciphertext_hash),
+        Err(crate::AccountBackupImportError::Changed)
+    ));
+    let fresh = target
+        .review_older_account_backup_for_restore(older.bytes(), &[], selection.ciphertext_hash)
+        .unwrap();
+    assert!(matches!(
+        target.select_account_backup_reviewed(&fresh, older.bytes(), &[vec![1]]),
+        Err(crate::AccountBackupImportError::Changed)
+    ));
+    assert_eq!(
+        target
+            .select_account_backup_reviewed(&fresh, older.bytes(), &[])
+            .unwrap()
+            .blob(),
+        older.bytes()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cutoff_003_narrower_copy_leaves_other_parked_evidence() {
+    use hub_core::{
+        account_state_export::{ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport},
+        relationship_publication::RelationshipDocumentRecordKind,
+    };
+
+    let (source, _source_directory) = account();
+    let (peer, _peer_directory) = account();
+    let source_server = bounded(BuddyServer::start(source.clone())).await;
+    let peer_server = bounded(BuddyServer::start(peer.clone())).await;
+    befriend(&source, &source_server, &peer, &peer_server).await;
+    let session = root(&source);
+    let owner = session.root().account_id();
+    let earlier = source
+        .export_account_state(Some(&session), preferences(), &mut OsEntropy)
+        .unwrap();
+    let full = source
+        .export_account_state(Some(&session), preferences(), &mut OsEntropy)
+        .unwrap();
+    let mut snapshot: AccountStateExport =
+        decode_canonical_body(&session.open_account_backup(full.bytes()).unwrap()).unwrap();
+    let parked = snapshot.relationships.as_slice()[0].clone();
+    let mut subset = parked.clone();
+    subset.records = BoundedVec::new(
+        parked
+            .records
+            .as_slice()
+            .iter()
+            .filter(|record| record.record_kind != RelationshipDocumentRecordKind::MAILBOX_REQUEST)
+            .cloned()
+            .collect(),
+    )
+    .unwrap();
+    assert_ne!(parked.records, subset.records);
+    snapshot.relationships = BoundedVec::new(vec![subset]).unwrap();
+    let version = hub_core::account_backup::decode_account_backup(earlier.bytes())
+        .unwrap()
+        .envelope
+        .unsigned
+        .metadata
+        .backup_version;
+    let narrow = session
+        .seal_account_backup(
+            version,
+            ACCOUNT_STATE_EXPORT_SCHEMA,
+            &encode_canonical_body(&snapshot).unwrap(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let full_hash = hub_core::account_backup::decode_account_backup(full.bytes())
+        .unwrap()
+        .envelope
+        .unsigned
+        .ciphertext_hash;
+    let (target, _target_directory) = fresh_sibling(&source);
+    target
+        .store()
+        .park_backup_relationships(owner, std::slice::from_ref(&parked))
+        .unwrap();
+    target
+        .store()
+        .keep_found_restore_copy(full_hash, full.bytes())
+        .unwrap();
+    target
+        .adopt_account_backup(Some(&root(&target)), &narrow)
+        .unwrap();
+    assert_eq!(
+        target.store().parked_backup_relationships(owner).unwrap(),
+        vec![parked]
+    );
+    assert!(
+        target
+            .store()
+            .found_restore_copies()
+            .unwrap()
+            .iter()
+            .any(|(hash, blob)| *hash == full_hash && blob.as_slice() == full.bytes())
+    );
+    bounded(peer_server.shutdown()).await;
+    bounded(source_server.shutdown()).await;
+}
+
+#[test]
+fn cutoff_003_delayed_finish_leaves_the_new_decision_after_reopen() {
+    use hub_store::{BackupDecisionIntent, BackupDecisionMode, BackupSettingsDisposition};
+
+    let (app, directory) = account();
+    let session = root(&app);
+    let backup = app
+        .export_account_state(Some(&session), preferences(), &mut OsEntropy)
+        .unwrap();
+    let review = |app: &HubApp, settings| {
+        app.review_account_backup_decision(
+            backup.bytes(),
+            &[],
+            BackupDecisionMode::Settings,
+            BackupDecisionIntent::Current,
+            settings,
+        )
+        .unwrap()
+    };
+    let original = review(&app, BackupSettingsDisposition::ApplyReviewed);
+    let adopted = app
+        .adopt_account_backup_reviewed(&session, &original, backup.bytes(), &[], false)
+        .unwrap();
+    assert!(app.finish_account_backup_reviewed(&original).unwrap());
+    drop(session);
+    drop(app);
+
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let replacement = review(&app, BackupSettingsDisposition::KeepLocal);
+    let result = app
+        .adopt_account_backup_reviewed(&root(&app), &replacement, backup.bytes(), &[], false)
+        .unwrap();
+    assert!(result.preferences.is_none());
+    assert!(
+        !app.finish_account_backup_adoption(adopted.ciphertext_hash)
+            .unwrap()
+    );
+    assert!(!app.finish_account_backup_reviewed(&original).unwrap());
+    let pending = app.pending_account_backup_adoption().unwrap().unwrap();
+    assert!(pending.begun());
+    assert_eq!(pending.blob(), backup.bytes());
+    assert!(app.finish_account_backup_reviewed(&replacement).unwrap());
+}
+
+#[test]
+fn cutoff_003_manual_file_and_restore_offer_have_distinct_authority() {
+    use hub_store::RestoreBackupSearchWindow;
+
+    let (app, _directory) = account();
+    let session = root(&app);
+    let owner = session.root().account_id();
+    let offered = app
+        .export_account_state(Some(&session), preferences(), &mut OsEntropy)
+        .unwrap();
+    let manual = app
+        .export_account_state(Some(&session), preferences(), &mut OsEntropy)
+        .unwrap();
+    let journal = app.store().account_backup_adoptions();
+    journal.offer(owner, offered.bytes()).unwrap();
+    let held = journal.pending(owner).unwrap().unwrap();
+    assert!(matches!(
+        app.adopt_account_backup_if_current(&session, held.blob(), held.ciphertext_hash),
+        Err(crate::AccountBackupImportError::Changed)
+    ));
+    assert!(matches!(
+        app.install_found_restore_backup(&session),
+        Err(crate::AccountBackupImportError::Changed)
+    ));
+    assert_eq!(journal.pending(owner).unwrap().unwrap(), held);
+    let now = now_ms();
+    app.store()
+        .write_restore_backup_search_window(RestoreBackupSearchWindow {
+            opened_ms: now - 10,
+            until_ms: now - 1,
+            skipped: false,
+            started_empty: false,
+        })
+        .unwrap();
+    let result = app
+        .adopt_account_backup(Some(&session), manual.bytes())
+        .unwrap();
+    assert!(result.preferences.is_some());
+    assert!(journal.pending(owner).unwrap().unwrap().begun());
+    assert!(
+        app.store()
+            .found_restore_copies()
+            .unwrap()
+            .iter()
+            .any(|(hash, blob)| *hash == held.ciphertext_hash && blob.as_slice() == held.blob())
+    );
+}
+
+#[test]
+fn cutoff_003_declared_omissions_do_not_become_ancestors() {
+    use hub_core::account_state_export::{ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport};
+
+    for merge in [false, true] {
+        let (app, _directory) = account();
+        let session = root(&app);
+        let owner = session.root().account_id();
+        let original = app
+            .export_account_state(Some(&session), preferences(), &mut OsEntropy)
+            .unwrap();
+        let mut snapshot: AccountStateExport =
+            decode_canonical_body(&session.open_account_backup(original.bytes()).unwrap()).unwrap();
+        if merge {
+            snapshot.omitted.account_records = 1;
+        } else {
+            snapshot.ext.omitted_relationships = Some(1);
+        }
+        let version = hub_core::account_backup::decode_account_backup(original.bytes())
+            .unwrap()
+            .envelope
+            .unsigned
+            .metadata
+            .backup_version;
+        let incomplete = session
+            .seal_account_backup(
+                version,
+                ACCOUNT_STATE_EXPORT_SCHEMA,
+                &encode_canonical_body(&snapshot).unwrap(),
+                &mut OsEntropy,
+            )
+            .unwrap();
+        let (target, _target_directory) = fresh_sibling(&app);
+        let target_root = root(&target);
+        let result = if merge {
+            target
+                .merge_account_backup(&target_root, &incomplete)
+                .unwrap()
+        } else {
+            let (adoption, review) = target
+                .adopt_settings_account_backup(&target_root, &incomplete)
+                .unwrap();
+            assert!(target.finish_account_backup_reviewed(&review).unwrap());
+            adoption
+        };
+        if merge {
+            assert_eq!(result.account_records_left, 1);
+        } else {
+            assert_eq!(result.lanes_left, 1);
+        }
+        assert!(!result.is_complete());
+        assert_eq!(
+            target
+                .store()
+                .own_account_backup_versions()
+                .state(owner)
+                .unwrap()
+                .adopted_floor,
+            None
+        );
+        let next = target
+            .export_account_state(Some(&target_root), preferences(), &mut OsEntropy)
+            .unwrap();
+        let next = hub_core::account_backup::decode_account_backup(next.bytes()).unwrap();
+        assert!(next.envelope.unsigned.ext.based_on.is_none());
+    }
+}
+
 #[test]
 fn cutoff_003_changed_attempt_cannot_begin_the_reviewed_file() {
     use hub_store::RestoreBackupSearchWindow;
@@ -296,6 +626,7 @@ fn cutoff_003_changed_attempt_cannot_begin_the_reviewed_file() {
         worker.adopt_account_backup_if_current(&root, held.blob(), held.ciphertext_hash)
     });
     entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    let app_lock_available = app.account_backup_operations.try_lock().is_ok();
     let changed = app
         .store()
         .write_restore_backup_search_window(RestoreBackupSearchWindow {
@@ -303,6 +634,10 @@ fn cutoff_003_changed_attempt_cannot_begin_the_reviewed_file() {
             ..window
         });
     release.send(()).unwrap();
+    assert!(
+        app_lock_available,
+        "backup admission kept the app lock during review"
+    );
     changed.unwrap();
     assert!(matches!(
         adoption.join().unwrap(),
@@ -318,6 +653,7 @@ enum RemovedAuthorCopy {
     Exact,
     Older,
     Offline,
+    LatePeerAcceptance,
 }
 
 async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
@@ -331,7 +667,9 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
     let later_server = bounded(BuddyServer::start(later.clone())).await;
     // Both lane kinds a removal freezes: the acceptance of the author's own request, and the
     // author's acceptance of a request.
-    befriend(&author, &author_server, &asked, &asked_server).await;
+    if case != RemovedAuthorCopy::LatePeerAcceptance {
+        befriend(&author, &author_server, &asked, &asked_server).await;
+    }
     befriend(&asker, &asker_server, &author, &author_server).await;
     let local = author_server.account();
     let device = author_server.node.signing_device();
@@ -367,17 +705,17 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
     let adopted = survivor
         .adopt_account_backup(Some(&root(&survivor)), &held)
         .unwrap();
-    let proved_contacts = if case == RemovedAuthorCopy::Older {
-        3
-    } else {
-        2
+    let proved_contacts = match case {
+        RemovedAuthorCopy::Older => 3,
+        RemovedAuthorCopy::LatePeerAcceptance => 1,
+        _ => 2,
     };
     assert_eq!(adopted.contacts, proved_contacts);
     let (reports, failure) = survivor.devices().revoke_many(root(&survivor), &[removed]);
     assert!(failure.is_none(), "{failure:?}");
     assert_eq!(reports.len(), 1);
 
-    let (restored, _restored_dir) = fresh_sibling(&survivor);
+    let (mut restored, restored_dir) = fresh_sibling(&survivor);
     install_derived_manifest_history(&restored, local);
     if case == RemovedAuthorCopy::Older {
         let waiting = restored
@@ -394,10 +732,17 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
         );
         assert!(failure.is_none(), "{failure:?}");
     }
-    if case == RemovedAuthorCopy::Offline {
+    if matches!(
+        case,
+        RemovedAuthorCopy::Offline | RemovedAuthorCopy::LatePeerAcceptance
+    ) {
         // The original author never receives the removal. A relationship event alone does
         // not move its account-core source sequence.
-        befriend(&later, &later_server, &author, &author_server).await;
+        if case == RemovedAuthorCopy::LatePeerAcceptance {
+            befriend(&author, &author_server, &later, &later_server).await;
+        } else {
+            befriend(&later, &later_server, &author, &author_server).await;
+        }
         let author_root = root(&author);
         let later_copy = author
             .export_account_state(Some(&author_root), preferences(), &mut OsEntropy)
@@ -423,7 +768,7 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
         };
         assert_eq!(author_seq(&earlier_snapshot), author_seq(&later_snapshot));
         assert!(author_seq(&later_snapshot) <= reports[0].frozen_seq);
-        assert_eq!(later_snapshot.relationships.len(), 3);
+        assert_eq!(later_snapshot.relationships.len(), proved_contacts + 1);
         let peer = later_server.account();
         let later_pair = later_snapshot
             .relationships
@@ -437,13 +782,33 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
             )
             .is_ok_and(|event| {
                 let body = event.unsigned.id_body;
-                body.account_id == local
-                    && (body.author_device_id, body.author_device_generation) == removed
+                if case == RemovedAuthorCopy::LatePeerAcceptance {
+                    body.account_id == peer && body.peer_account == local
+                } else {
+                    body.account_id == local
+                        && (body.author_device_id, body.author_device_generation) == removed
+                }
             })
         }));
         let frontier = restored.store().governance().frontier(local).unwrap();
-        let adopted = restored
-            .adopt_account_backup(Some(&root(&restored)), later_copy.bytes())
+        let now = now_ms();
+        restored
+            .store()
+            .write_restore_backup_search_window(hub_store::RestoreBackupSearchWindow {
+                opened_ms: now,
+                until_ms: now + 60_000,
+                skipped: false,
+                started_empty: false,
+            })
+            .unwrap();
+        assert!(
+            restored
+                .offer_retrieved_backup_for_restore(later_copy.bytes())
+                .unwrap()
+        );
+        let pending = restored.pending_account_backup_adoption().unwrap().unwrap();
+        let (adopted, review) = restored
+            .adopt_restore_account_backup(&root(&restored), pending.blob(), pending.ciphertext_hash)
             .unwrap();
         assert_eq!(
             restored.store().governance().frontier(local).unwrap(),
@@ -463,6 +828,10 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
                     && contact.state == ContactState::ACCEPTED)
         );
         assert!(adopted.lanes_left > 0);
+        assert!(!adopted.is_complete());
+        if case == RemovedAuthorCopy::LatePeerAcceptance {
+            assert_eq!(adopted.contacts, 1);
+        }
         assert!(
             restored
                 .store()
@@ -488,11 +857,9 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
                 .adopted_floor
                 .is_none()
         );
-        assert!(
-            restored
-                .finish_account_backup_adoption(adopted.ciphertext_hash)
-                .unwrap()
-        );
+        assert!(restored.finish_account_backup_reviewed(&review).unwrap());
+        drop(restored);
+        restored = Arc::new(HubApp::open(Some(restored_dir.path())).unwrap());
         assert!(
             restored
                 .store()
@@ -501,11 +868,24 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
                 .iter()
                 .any(|(hash, blob)| *hash == adopted.ciphertext_hash && blob == later_copy.bytes())
         );
+        let secondary = restored
+            .merge_account_backup(&root(&restored), later_copy.bytes())
+            .unwrap();
+        assert!(!secondary.is_complete());
+        assert!(
+            restored
+                .store()
+                .found_restore_copies()
+                .unwrap()
+                .iter()
+                .any(|(hash, blob)| *hash == secondary.ciphertext_hash
+                    && blob.as_slice() == later_copy.bytes())
+        );
     }
     if case == RemovedAuthorCopy::Older {
         let frontier = restored.store().governance().frontier(local).unwrap();
-        let waiting = restored
-            .adopt_account_backup(Some(&root(&restored)), &backup)
+        let (waiting, review) = restored
+            .resume_account_backup(&root(&restored), &backup)
             .unwrap();
         assert_eq!(
             waiting.contacts, 0,
@@ -529,7 +909,7 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
         );
         assert!(
             restored
-                .finish_account_backup_adoption(waiting.ciphertext_hash)
+                .finish_account_backup_reviewed(&review.unwrap())
                 .unwrap()
         );
     }
@@ -545,7 +925,12 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
         frontier
     );
     let view = restored.current_checkpoint(local).unwrap();
-    for friend in [asked_server.account(), asker_server.account()] {
+    let proved_friends = if case == RemovedAuthorCopy::LatePeerAcceptance {
+        vec![asker_server.account()]
+    } else {
+        vec![asked_server.account(), asker_server.account()]
+    };
+    for friend in proved_friends {
         assert!(
             view.snapshot
                 .id_body
@@ -573,8 +958,8 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
     }));
     // Resuming the same copy uses the same proved cutoffs.
     let frontier = restored.store().governance().frontier(local).unwrap();
-    let again = restored
-        .adopt_account_backup(Some(&root(&restored)), &held)
+    let (again, _) = restored
+        .resume_account_backup(&root(&restored), &held)
         .unwrap();
     assert_eq!(again.contacts, proved_contacts);
     assert_eq!(
