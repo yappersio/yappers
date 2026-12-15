@@ -174,8 +174,13 @@ fn disk_usage(path: &Path) -> Option<(u64, u64)> {
     }
     // SAFETY: a successful call initialized the complete structure.
     let value = unsafe { value.assume_init() };
+    // statvfs field widths differ by platform (u64 on Linux, narrower elsewhere): the
+    // conversions are no-ops only here.
+    #[allow(clippy::useless_conversion)]
     let block = u64::from(value.f_frsize);
+    #[allow(clippy::useless_conversion)]
     let total = u64::from(value.f_blocks).saturating_mul(block);
+    #[allow(clippy::useless_conversion)]
     let free = u64::from(value.f_bfree).saturating_mul(block);
     Some((total.saturating_sub(free), total))
 }

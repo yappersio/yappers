@@ -2161,7 +2161,7 @@ impl GossipDriver {
             .operations
             .iter()
             .filter(|live| self.new_writer_lane_changes_readers(&live.operation))
-            .map(|live| live.operation.unsigned.id_body.scope.clone())
+            .map(|live| live.operation.unsigned.id_body.scope)
             .collect();
         if authority_changed {
             self.refresh_peers(&mut actions).await;
