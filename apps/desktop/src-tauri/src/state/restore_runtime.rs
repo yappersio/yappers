@@ -215,6 +215,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_start_empty_reports_a_damaged_window_without_acknowledging_it() {
+        let (_directory, state) = installed_offline_restore().await;
+        state
+            .app
+            .store()
+            .write_raw_restore_backup_search_window(&[0; 3])
+            .unwrap();
+        assert!(matches!(
+            state.start_account_restore_empty(),
+            Err(DesktopStateError::StateUnavailable)
+        ));
+        assert!(!state.app.account_restore_start_empty_requested());
+        assert!(state.app.store().restore_backup_search_window().is_err());
+    }
+
+    #[tokio::test]
     async fn native_verified_offline_restore_hands_off_once_and_restarts_without_mailbox_ready() {
         timeout(Duration::from_secs(90), async {
             let (directory, state) = installed_offline_restore().await;

@@ -211,6 +211,10 @@ struct Delivery {
 
 #[derive(Default)]
 struct FoundQueue {
+    #[cfg(test)]
+    visits: usize,
+    #[cfg(test)]
+    interrupt_merge_after_import: Option<bool>,
     loaded: bool,
     dirty: std::collections::HashSet<[u8; 32]>,
     // Higher offers which arrived while the journal was occupied. Reconsider
@@ -454,12 +458,26 @@ impl HubApp {
                 record(RestoreBranchState::Merging)?;
             }
         }
+        #[cfg(test)]
+        self.interrupt_merge_for_test(false)?;
         let result = self.merge_account_backup(root, blob)?;
+        #[cfg(test)]
+        self.interrupt_merge_for_test(true)?;
         record(if result.is_complete() {
             RestoreBranchState::Complete
         } else {
             RestoreBranchState::Incomplete
         })
+    }
+
+    #[cfg(test)]
+    fn interrupt_merge_for_test(&self, after_import: bool) -> Result<(), ImportError> {
+        let mut queue = self.account_restore.search.found();
+        if queue.interrupt_merge_after_import == Some(after_import) {
+            queue.interrupt_merge_after_import = None;
+            return Err(ImportError::Changed);
+        }
+        Ok(())
     }
 
     /// One restart snapshot, then only the hashes whose receive actually completed.
@@ -472,6 +490,10 @@ impl HubApp {
         let mut failed = None;
         let search = &self.account_restore.search;
         for hash in self.take_found()? {
+            #[cfg(test)]
+            {
+                search.found().visits += 1;
+            }
             let result = (|| -> Result<(), ImportError> {
                 let Some(blob) = self.store().found_restore_copy(hash)? else {
                     return Ok(());

@@ -83,6 +83,69 @@ fn file_review(
 }
 
 #[test]
+fn decision_003_ordinary_selection_and_confirmation_cannot_bypass_skip() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    install_test_identity(&store);
+    store.write_restore_backup_search_window(WINDOW).unwrap();
+    let journal = store.account_backup_adoptions();
+    let base = hex_blob(BASE);
+    let pick = file_review(&store, &base, &[], true);
+    journal.select_reviewed(&pick, &base, &[], 2).unwrap();
+    store
+        .write_restore_backup_search_window(RestoreBackupSearchWindow {
+            skipped: true,
+            ..WINDOW
+        })
+        .unwrap();
+    let fresh = file_review(&store, &base, &[], false);
+    assert!(matches!(
+        journal.confirm_reviewed(&fresh, &base, &[], 3),
+        Err(AccountBackupAdoptionError::Changed)
+    ));
+    let repeated = file_review(&store, &base, &[], true);
+    assert!(matches!(
+        journal.select_reviewed(&repeated, &base, &[], 3),
+        Err(AccountBackupAdoptionError::Changed)
+    ));
+    assert!(!journal.pending(owner()).unwrap().unwrap().begun());
+    assert_eq!(store.restore_attempt().unwrap(), None);
+}
+
+#[test]
+fn decision_003_status_and_review_do_not_wait_for_the_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    test_identity(&store, true);
+    store.write_restore_backup_search_window(WINDOW).unwrap();
+    let base = hex_blob(BASE);
+    let pick = file_review(&store, &base, &[], false);
+    store
+        .account_backup_adoptions()
+        .select_reviewed(&pick, &base, &[], 2)
+        .unwrap();
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::scope(|threads| {
+        let write = store.database().begin_write().unwrap();
+        let reader = threads.spawn(|| {
+            let journal = store.account_backup_adoptions();
+            let attempt = journal.restore_identity(owner()).unwrap();
+            assert!(journal.installed_restore(owner()).unwrap().is_none());
+            let key = RestoreCopyKey::verify(owner(), &base).unwrap();
+            assert!(journal.restore_branch(key).unwrap().is_none());
+            assert!(journal.selected_decision(attempt).unwrap().is_some());
+            assert!(journal.resume_decision(owner()).unwrap().is_none());
+            assert!(file_review(&store, &base, &[], false).holds_reviewed_copy());
+            sent.send(()).unwrap();
+        });
+        let completed = received.recv_timeout(std::time::Duration::from_secs(5));
+        write.abort().unwrap();
+        reader.join().unwrap();
+        completed.expect("status requested a writer while the store was busy");
+    });
+}
+
+#[test]
 fn decision_003_pending_pick_reopens_before_window_and_empty_replacement() {
     let dir = tempfile::tempdir().unwrap();
     let base = hex_blob(BASE);

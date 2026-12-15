@@ -71,13 +71,30 @@ fn search_003_late_merge_never_installs_on_restart() {
         let extra = seal(&session, &body, counter, author);
         let hash = keep(&app, &extra);
         let installed = app.installed_restore().unwrap().unwrap();
-        app.store()
-            .account_backup_adoptions()
-            .record_restore_merge(installed.key, &extra, RestoreBranchState::Merging)
-            .unwrap();
-        if after_apply {
-            app.merge_account_backup(&session, &extra).unwrap();
-        }
+        app.account_restore
+            .search
+            .found()
+            .interrupt_merge_after_import = Some(after_apply);
+        assert!(matches!(
+            app.apply_search_candidate_for_test(&session),
+            Err(ImportError::Changed)
+        ));
+        assert!(
+            app.account_restore
+                .search
+                .found()
+                .interrupt_merge_after_import
+                .is_none()
+        );
+        let key = RestoreCopyKey::verify(installed.key.owner, &extra).unwrap();
+        assert_eq!(
+            app.store()
+                .account_backup_adoptions()
+                .restore_branch(key)
+                .unwrap(),
+            Some(RestoreBranchState::Merging)
+        );
+        assert_eq!(app.store().found_restore_copy(hash).unwrap(), Some(extra));
         drop(app);
         let app = HubApp::open(Some(dir.path())).unwrap();
         assert!(!matches!(
@@ -128,6 +145,168 @@ fn search_003_corrupt_window_is_not_an_acknowledged_skip_or_a_new_search() {
     app.open_restore_backup_search(unix_now_ms_saturating());
     assert!(app.store().restore_backup_search_window().is_err());
     assert!(app.restore_backup_search_status().is_none());
+}
+
+#[tokio::test]
+async fn search_003_picked_file_install_survives_a_conflicting_secondary_branch() {
+    let (dir, app, _, password) = tests::journaled_search();
+    let session = root(&app, &password);
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    let body = session.open_account_backup(held.blob()).unwrap();
+    let picked = seal(&session, &body, 10, 50);
+    let other = seal(&session, &body, 10, 50);
+    let key = RestoreCopyKey::verify(identity.account_id(), &other).unwrap();
+    let selected = app.stage_account_backup_for_restore(&picked).unwrap();
+    assert!(selected.chosen());
+    // A verified file queued before the floor was bound, as on a 0.0.3 reopen.
+    app.store()
+        .keep_found_restore_copy(key.ciphertext_hash, &other)
+        .unwrap();
+    assert!(app.skip_restore_backup_search());
+    assert_eq!(drive(&app, identity, None).await, SearchResult::Review);
+    let Some(RestoreBackupAction::Review { token, key: winner }) = app.restore_backup_action()
+    else {
+        panic!("picked file needs confirmation after Skip");
+    };
+    assert_eq!(winner.ciphertext_hash, selected.ciphertext_hash);
+    assert!(
+        app.install_reviewed_restore_backup(&session, token)
+            .unwrap()
+    );
+    assert_eq!(app.restore_backup_action(), None);
+    assert_eq!(
+        app.restore_attempt_source(),
+        Some(RestoreAttemptSource::File)
+    );
+    assert!(matches!(
+        app.restore_backup_search_status(),
+        Some(RestoreBackupSearchStatus::Installed { version: 10, .. })
+    ));
+    assert_eq!(app.installed_restore_backup().unwrap().key, winner);
+    assert!(app.finish_installed_restore_backup(winner).unwrap());
+    drop(app);
+    let app = HubApp::open(Some(dir.path())).unwrap();
+    assert_eq!(
+        app.store().found_restore_copy(key.ciphertext_hash).unwrap(),
+        Some(other)
+    );
+    assert_eq!(app.installed_restore().unwrap().unwrap().key, winner);
+}
+
+#[tokio::test]
+async fn search_003_older_pick_keeps_local_settings_when_the_anchor_rises() {
+    let (_dir, app, _, password) = tests::journaled_search();
+    let session = root(&app, &password);
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    app.stage_account_backup_for_restore(held.blob()).unwrap();
+    let newer = AccountBackupVersion {
+        counter: held.backup_version.counter + 1,
+        ..held.backup_version
+    };
+    app.account_restore
+        .backup_anchor
+        .raise(app.store(), identity.account_id(), newer)
+        .unwrap();
+    assert_eq!(drive(&app, identity, None).await, SearchResult::Review);
+    let Some(RestoreBackupAction::Review { token, key }) = app.restore_backup_action() else {
+        panic!("older pick needs its own review");
+    };
+    assert!(
+        app.install_reviewed_restore_backup(&session, token)
+            .unwrap()
+    );
+    assert_eq!(
+        app.restore_attempt_source(),
+        Some(RestoreAttemptSource::File)
+    );
+    assert!(app.restore_backup_preferences().is_none());
+    assert!(app.finish_installed_restore_backup(key).unwrap());
+}
+
+#[test]
+fn search_003_floor_conflict_is_preserved_without_an_offer_even_after_reopen() {
+    let (dir, app, _, password) = tests::journaled_search();
+    let session = root(&app, &password);
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    let body = session.open_account_backup(held.blob()).unwrap();
+    let original = seal(&session, &body, 10, 50);
+    let conflicting = seal(&session, &body, 10, 50);
+    let owner = session.root().account_id();
+    let verified = hub_crypto::account_backup::verify_account_backup(&original, owner).unwrap();
+    app.store()
+        .own_account_backup_versions()
+        .observe_signed_floor(owner, &verified)
+        .unwrap();
+    let key = RestoreCopyKey::verify(owner, &conflicting).unwrap();
+    assert!(
+        !app.offer_retrieved_backup_for_restore(&conflicting)
+            .unwrap()
+    );
+    drop(app);
+    let app = HubApp::open(Some(dir.path())).unwrap();
+    assert_eq!(
+        app.pending_account_backup_adoption().unwrap().unwrap(),
+        held
+    );
+    assert!(
+        app.store()
+            .has_isolated_restore_copy(key.ciphertext_hash, &conflicting)
+            .unwrap()
+    );
+    assert!(
+        app.store()
+            .found_restore_copy(key.ciphertext_hash)
+            .unwrap()
+            .is_none()
+    );
+    // A newer signed floor must not make that damaged branch eligible again.
+    let next = seal(&session, &body, 11, 50);
+    let verified = hub_crypto::account_backup::verify_account_backup(&next, owner).unwrap();
+    app.store()
+        .own_account_backup_versions()
+        .observe_signed_floor(owner, &verified)
+        .unwrap();
+    assert!(
+        !app.offer_retrieved_backup_for_restore(&conflicting)
+            .unwrap()
+    );
+    assert_eq!(
+        app.pending_account_backup_adoption().unwrap().unwrap(),
+        held
+    );
+}
+
+#[tokio::test]
+async fn search_003_failed_pass_keeps_the_offer_visible_and_retryable() {
+    let (dir, app, _, _) = tests::journaled_search();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    let file = "restore-backup-anchor.bin";
+    std::fs::write(dir.path().join(file), b"damaged").unwrap();
+    assert_eq!(drive(&app, identity, None).await, SearchResult::Failed);
+    assert_eq!(
+        app.restore_backup_action(),
+        Some(RestoreBackupAction::Failed)
+    );
+    assert_eq!(
+        app.restore_backup_search_status(),
+        Some(RestoreBackupSearchStatus::Found {
+            version: held.backup_version.counter,
+        })
+    );
+    // Repair and retry the same offer, without another receive.
+    hub_store::data_key::write_document(
+        dir.path(),
+        file,
+        &postcard::to_allocvec(&held.backup_version).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        drive(&app, identity, None).await,
+        SearchResult::Installed(held.backup_version.counter)
+    );
 }
 
 #[test]
@@ -198,6 +377,14 @@ async fn search_003_signed_floor_and_changed_preview_require_review_even_after_r
         app.install_reviewed_restore_backup(&session, token),
         Err(crate::AccountBackupImportError::Changed)
     ));
+    assert_eq!(
+        app.restore_backup_action(),
+        Some(RestoreBackupAction::Changed)
+    );
+    assert_eq!(
+        app.restore_backup_search_status(),
+        Some(RestoreBackupSearchStatus::Found { version: 8 })
+    );
     assert!(
         !app.pending_account_backup_adoption()
             .unwrap()
@@ -239,6 +426,10 @@ async fn search_003_legacy_anchor_migrates_once_and_an_older_review_keeps_settin
     let journal = app.store().account_backup_adoptions();
     let attempt = journal.restore_identity(owner).unwrap();
     assert_eq!(journal.restore_anchor(attempt).unwrap(), Some(floor));
+    assert!(
+        !dir.path().join(file).exists(),
+        "do not reimport an unbound file into another attempt"
+    );
     app.account_restore
         .backup_anchor
         .raise(app.store(), owner, held.backup_version)
@@ -383,23 +574,25 @@ async fn search_003_begun_replay_and_late_replacement_have_separate_decisions() 
 #[test]
 fn search_003_found_snapshot_is_linear_then_visits_only_new_arrivals() {
     for n in [12u8, 24] {
-        let dir = tempfile::tempdir().unwrap();
-        let app = HubApp::open(Some(dir.path())).unwrap();
+        let (dir, app, _, password) = tests::journaled_search();
+        let session = root(&app, &password);
+        let held = app.pending_account_backup_adoption().unwrap().unwrap();
+        let body = session.open_account_backup(held.blob()).unwrap();
+        assert!(app.apply_search_candidate_for_test(&session).unwrap());
+        let installed = app.installed_restore_backup().unwrap();
         for i in 0..n {
-            app.store()
-                .keep_found_restore_copy([i; 32], &[i; 128])
-                .unwrap();
+            keep(&app, &seal(&session, &body, 10 + u64::from(i), 30));
         }
-        let hashes = app.take_found().unwrap();
-        assert_eq!(hashes.len(), usize::from(n));
-        let mut bytes = 0;
-        for hash in hashes {
-            bytes += app.store().found_restore_copy(hash).unwrap().unwrap().len();
-        }
-        assert_eq!(bytes, usize::from(n) * 128);
-        assert!(app.take_found().unwrap().is_empty());
-        app.account_restore.search.found().dirty.insert([1; 32]);
-        assert_eq!(app.take_found().unwrap().len(), 1);
+        drop(app);
+        let app = HubApp::open(Some(dir.path())).unwrap();
+        let pass = || {
+            app.merge_found_restore_copies(&session, installed).unwrap();
+            app.account_restore.search.found().visits
+        };
+        assert_eq!(pass(), usize::from(n));
+        assert_eq!(pass(), usize::from(n));
+        keep(&app, &seal(&session, &body, 100, 31));
+        assert_eq!(pass(), usize::from(n) + 1);
     }
 }
 
@@ -441,9 +634,9 @@ fn search_003_incomplete_install_and_merge_keep_both_sources_across_reopen() {
     assert!(app.pending_account_backup_adoption().unwrap().is_none());
 }
 
-#[test]
-fn search_003_empty_fetch_does_not_skip_or_claim_installation() {
-    let (dir, app, _, _) = tests::journaled_search();
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_003_empty_fetch_does_not_skip_or_claim_installation() {
+    let (dir, app, _, password) = tests::journaled_search();
     let identity = app.store().local_identity().unwrap().unwrap();
     let held = app.pending_account_backup_adoption().unwrap().unwrap();
     let journal = app.store().account_backup_adoptions();
@@ -452,10 +645,43 @@ fn search_003_empty_fetch_does_not_skip_or_claim_installation() {
             .retire_unusable_offer(identity.account_id(), held.blob())
             .unwrap()
     );
-    app.set_search_status(Some(RestoreBackupSearchStatus::Found {
-        version: held.backup_version.counter,
-    }));
-    app.rest_search(None);
+    let node = app
+        .unlock_local_device_password(&password, 1)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let (_other_dir, other, _, other_password) = tests::journaled_search();
+    let remote = other
+        .unlock_local_device_password(&other_password, 1)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let target = remote.identity().account_id();
+    let router = hub_net::HubRouterBuilder::new(remote.endpoint().clone())
+        .accept_handler(
+            hub_net::HubProtocol::AccountBackup,
+            crate::account_backup_buddies::BackupBuddyHandler::new(
+                other,
+                target,
+                remote.identity().iroh_endpoint_id(),
+                remote.shared_signing_device(),
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    app.needs_fetch(identity, target, remote.endpoint().addr());
+    assert_eq!(
+        app.retry_restore_backup_fetch(node.endpoint(), target)
+            .await
+            .unwrap(),
+        RestoreBackupAskOutcome::NoCopy
+    );
+    router.shutdown().await.unwrap();
+    remote.shutdown().await;
+    node.shutdown().await;
     assert_eq!(
         app.restore_backup_search_status(),
         Some(RestoreBackupSearchStatus::Ended { installed: false })

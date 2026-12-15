@@ -12,9 +12,17 @@ use crate::AccountBackupImportError;
 const BACKUP_ANCHOR_FILE: &str = "restore-backup-anchor.bin";
 
 #[derive(Default)]
-pub(crate) struct BackupAnchor(Mutex<Option<(RestoreDecisionIdentity, AccountBackupVersion)>>);
+pub(crate) struct BackupAnchor(
+    Mutex<Option<(RestoreDecisionIdentity, AccountBackupVersion)>>,
+    #[cfg(test)] std::sync::atomic::AtomicBool,
+);
 
 impl BackupAnchor {
+    #[cfg(test)]
+    pub(crate) fn fail_next_raise(&self) {
+        self.1.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub(crate) fn raise(
         &self,
         store: &Store,
@@ -54,6 +62,10 @@ impl BackupAnchor {
             if let Some(version) = newest
                 && saved.is_none_or(|floor| version > floor)
             {
+                #[cfg(test)]
+                if self.1.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    return Err(hub_store::StoreError::IdentityInitConflict.into());
+                }
                 journal.raise_restore_anchor(attempt, version)?;
             }
             return Ok(());

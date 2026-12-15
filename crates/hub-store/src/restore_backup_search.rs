@@ -737,6 +737,25 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn has_isolated_restore_copy(
+        &self,
+        ciphertext_hash: [u8; 32],
+        blob: &[u8],
+    ) -> Result<bool, StoreError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::RESTORE_BACKUP_SEARCH)?;
+        let key = [
+            b"isolated-restore/1/".as_slice(),
+            &found_copy_key(&ciphertext_hash),
+            blake3::hash(blob).as_bytes(),
+        ]
+        .concat();
+        Ok(table
+            .get(key.as_slice())?
+            .is_some_and(|row| row.value() == blob))
+    }
+
     /// Snapshot only identifiers. Recovery reads one encrypted file at a time.
     pub fn found_restore_hashes(&self) -> Result<Vec<[u8; 32]>, StoreError> {
         let read = self.database().begin_read()?;
