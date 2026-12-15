@@ -92,7 +92,7 @@ describe("the kept messages a restart puts back (FE-02)", () => {
     },
   );
 
-  it.each([255, 256])("keeps opaque rows and protects an ordinary draft with %i durable slots occupied", async (count) => {
+  it.each([255, 256])("quarantines %i opaque rows without sacrificing a new send", async (count) => {
     const scope = { spaceId: SPACE, channelId: CHANNEL };
     const opaque = JSON.stringify({ v: 3, kind: "space", text: "future format" });
     const records = Array.from({ length: count }, (_, index) => record(`opaque-${index}`, opaque));
@@ -111,7 +111,7 @@ describe("the kept messages a restart puts back (FE-02)", () => {
           keeps: () => true,
           newRequestId: () => `draft-${(next += 1)}`,
           put: async (id, dest, text) => {
-            if (records.length === 256) throw { code: "pending_sends_full" };
+            if (records.filter(row => row.errorCode !== "send_unreadable").length >= 256) throw { code: "pending_sends_full" };
             records.push(record(id, encodeSendIntent({ kind: "space", ...dest, text })));
           },
           mark: async (id, failed, code) => {
@@ -124,7 +124,14 @@ describe("the kept messages a restart puts back (FE-02)", () => {
         heldAtStart: true,
       }),
     });
-    const source = { list: async () => records };
+    const source = {
+      list: async () => records,
+      markUnreadable: async (id: string) => {
+        const row = records.find(record => record.requestId === id)!;
+        row.state = "failed";
+        row.errorCode = "send_unreadable";
+      },
+    };
     let listed: readonly string[] = [];
     const target = makeQueues();
     await hydrateDurableSends(ACCOUNT, source, target, () => true, (requestIds) => { listed = requestIds; });
@@ -143,19 +150,7 @@ describe("the kept messages a restart puts back (FE-02)", () => {
       }),
     });
     const draft = () => drafts.read("test").text;
-    if (count === 256) {
-      await expect(submit()).rejects.toEqual({ code: "pending_sends_full" });
-      expect(draft()).toBe("ordinary draft");
-      expect(send).not.toHaveBeenCalled();
-      expect(target.scoped.store.getState().rows).toEqual({});
-      expect(records.map((row) => row.intent)).toEqual(Array(count).fill(opaque));
-      expect(discard).not.toHaveBeenCalled();
-      // G0 finding 4: the reader discards the rows this version cannot read; the given-back draft goes.
-      unreadableSends.setState({ requestIds: listed, discarding: false });
-      expect(await discardUnreadableSends(discard)).toBe(true);
-      expect(records).toEqual([]);
-      expect(unreadableSends.getState().requestIds).toEqual([]);
-    }
+    expect(records.every(row => row.state === "failed" && row.errorCode === "send_unreadable")).toBe(true);
     await expect(submit()).resolves.toBe("sent");
     expect(draft()).toBe("");
     await settle();
@@ -167,10 +162,11 @@ describe("the kept messages a restart puts back (FE-02)", () => {
     expect(row?.requestId).toBe(`draft-${next}`);
     expect(snapshot.status[row!.localId]?.state).toBe("failed");
     expect(send).toHaveBeenCalledTimes(1);
-    if (count === 255) {
-      expect(records.slice(0, count).map((row) => row.intent)).toEqual(Array(count).fill(opaque));
-      expect(discard).not.toHaveBeenCalled();
-    }
+    expect(records.slice(0, count).map((row) => row.intent)).toEqual(Array(count).fill(opaque));
+    expect(discard).not.toHaveBeenCalled();
+    unreadableSends.setState({ requestIds: listed, discarding: false });
+    expect(await discardUnreadableSends(discard)).toBe(true);
+    expect(records.map(row => row.requestId)).toEqual([`draft-${next}`]);
   });
 
   it("keeps the unreadable rows whose discard failed, for another try", async () => {
@@ -236,7 +232,7 @@ describe("the kept messages a restart puts back (FE-02)", () => {
     expect(sent).toEqual(["kept"]);
   });
 
-  it("release the queues even when the reload fails, so this session's rows still go", async () => {
+  it("holds this session's rows until a successful reload", async () => {
     const sent: string[] = [];
     const target = queues(sent);
     target.scoped.enqueue({ spaceId: SPACE, channelId: CHANNEL }, "this session's");
@@ -249,6 +245,8 @@ describe("the kept messages a restart puts back (FE-02)", () => {
       ),
     ).rejects.toThrow("storage");
     await settle();
+    expect(sent).toEqual([]);
+    await hydrateDurableSends(ACCOUNT, { list: async () => [] }, target, () => true);
     expect(sent).toEqual(["this session's"]);
   });
 

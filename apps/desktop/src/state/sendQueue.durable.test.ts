@@ -84,6 +84,22 @@ function sent(index: number): ScopedMessageSentResponse {
 }
 
 describe("the durable send queue (FE-02)", () => {
+  it("indexes requests across hydration, submission and removal without scanning older rows", async () => {
+    const { queue } = durableQueue(undefined, true);
+    queue.hydrate([{ requestId: "old", target: TARGET, text: "old", createdAtMs: 0, state: "queued", errorCode: null }]);
+    const first = queue.store.getState().rows[KEY]![0]!;
+    expect(await queue.submit(TARGET, "old", "old")).toBe(first.localId);
+    let reads = 0;
+    for (let i = 0; i < 128; i++) {
+      const id = String(i);
+      await queue.submit(TARGET, id, id);
+      const row = queue.store.getState().rows[KEY]!.at(-1)!;
+      Object.defineProperty(row, "requestId", { get() { reads++; return id; } });
+    }
+    expect(reads).toBeLessThan(256);
+    await queue.discard(first.localId);
+    expect(await queue.submit(TARGET, "old", "old")).not.toBe(first.localId);
+  });
   it("shows the row at once and sends it with its request after the native write", async () => {
     const { queue, calls, store, rows } = durableQueue();
     const submitting = queue.submit(TARGET, "hello");

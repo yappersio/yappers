@@ -299,9 +299,8 @@ export interface HydrationPlan<DirectTarget, SpaceTarget> {
   direct: HydratedSend<DirectTarget>[];
   space: HydratedSend<SpaceTarget>[];
   /**
-   * Kept rows that do not read (a later version's, or damaged): never sent or shown, and never
-   * dropped unasked -- a compatible version may read them -- but offered for discard when they fill
-   * the device's waiting messages (`features/composer/unreadableSends.ts`).
+   * Unreadable seals and unsupported intents are reported as failed and kept
+   * for recovery outside the active queues (`features/composer/unreadableSends.ts`).
    */
   unreadable: string[];
 }

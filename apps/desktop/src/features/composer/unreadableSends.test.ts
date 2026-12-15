@@ -1,6 +1,4 @@
-// G0 finding 4: kept rows this version cannot read never block new messages unnoticed. A send refused
-// because the waiting messages are full says so when such rows hold the space, and offers to discard
-// them; nothing else does, and nothing discards them unasked.
+// Failed sends this version cannot read are recoverable at startup and if storage fills up.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -29,9 +27,9 @@ beforeEach(() => {
 });
 
 describe("the offer to discard unreadable kept sends", () => {
-  it("is made when a full device's waiting messages include rows this version cannot read", async () => {
+  it.each(["send_unreadable", "pending_sends_full"])("is made on %s", async code => {
     unreadableSends.setState({ requestIds: ["r1", "r2"], discarding: false });
-    offerUnreadableSendsRecovery("pending_sends_full", copy);
+    offerUnreadableSendsRecovery(code, copy);
     expect(toast.show).toHaveBeenCalledTimes(1);
     const offer = vi.mocked(toast.show).mock.calls[0]![0];
     expect(offer).toMatchObject({ tone: "warning", title: "2 unreadable", duration: "persistent" });

@@ -122,7 +122,7 @@ impl DesktopState {
 
     /// This device's unsent messages for the ready account, in the order they
     /// were written, each with its intent opened and whether its last try
-    /// failed. A row whose seal does not open here is left out. The app asks
+    /// failed. An unreadable seal returns its ID without plaintext. The app asks
     /// at every start and account switch, which first drops the rows and
     /// receipts this account keeps under another device or device generation
     /// (`hub_store::Store::drop_pending_sends_of_other_devices`).
@@ -150,25 +150,35 @@ impl DesktopState {
         };
         let opened = rows.map(|(owner, rows)| {
             rows.into_iter()
-                .filter_map(|row| {
-                    let payload = SealedOutboxPayload::decode(&row.sealed).ok()?;
-                    let intent = open_outbox_payload(
-                        device.signing_device(),
-                        owner.account_id,
-                        seal_selector(row.request_id),
-                        &payload,
-                    )
-                    .ok()?;
-                    Some(PendingSendSnapshot {
+                .map(|row| {
+                    let intent = SealedOutboxPayload::decode(&row.sealed)
+                        .ok()
+                        .and_then(|payload| {
+                            open_outbox_payload(
+                                device.signing_device(),
+                                owner.account_id,
+                                seal_selector(row.request_id),
+                                &payload,
+                            )
+                            .ok()
+                        })
+                        .and_then(|bytes| String::from_utf8(bytes).ok())
+                        .unwrap_or_default();
+                    let (state, error_code) = if intent.is_empty() {
+                        ("failed", Some("send_unreadable".to_owned()))
+                    } else {
+                        match row.state {
+                            PendingSendState::Queued => ("queued", None),
+                            PendingSendState::Failed => ("failed", row.error_code),
+                        }
+                    };
+                    PendingSendSnapshot {
                         request_id: data_encoding::HEXLOWER.encode(row.request_id.as_bytes()),
-                        intent: String::from_utf8(intent).ok()?,
-                        state: match row.state {
-                            PendingSendState::Queued => "queued",
-                            PendingSendState::Failed => "failed",
-                        },
-                        error_code: row.error_code,
+                        intent,
+                        state,
+                        error_code,
                         created_at_ms: row.created_at_ms,
-                    })
+                    }
                 })
                 .collect()
         });

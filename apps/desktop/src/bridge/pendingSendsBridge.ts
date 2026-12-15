@@ -49,7 +49,10 @@ function parsePendingSendRecord(value: unknown): PendingSendRecord {
   const row = record(value, "Pending send");
   exactKeys(row, ["requestId", "intent", "state", "errorCode", "createdAtMs"], "Pending send");
   assertSendRequestId(row.requestId);
-  assertNonEmptyString(row.intent, "Pending send intent");
+  // An unopened seal has no plaintext, but its ID is still recoverable.
+  if (row.intent !== "" || row.state !== "failed" || row.errorCode !== "send_unreadable") {
+    assertNonEmptyString(row.intent, "Pending send intent");
+  }
   if (row.state !== "queued" && row.state !== "failed") throw new BridgeValidationError("Pending send state is invalid");
   if (row.errorCode !== null && typeof row.errorCode !== "string") {
     throw new BridgeValidationError("Pending send errorCode is invalid");

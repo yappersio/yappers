@@ -16,7 +16,7 @@ import { createTextSends } from "../features/composer/textSend";
 import { pickedReplacement } from "../features/composer/useMentionSuggest";
 import { findChannelToken } from "../features/composer/channelModel";
 import type { ComposerReply } from "../features/composer/replyModel";
-import { directSendDependencies, directSendDurability, type DirectSendTarget } from "../features/messages/directSendQueue";
+import { directSendDependencies, directSendDurability, sendDirect, type DirectSendTarget } from "../features/messages/directSendQueue";
 import { directTextSendFlow } from "../features/messages/directTextSend";
 import { scopedSendDependencies, scopedSendDurability, sendScoped, type ScopedSendTarget } from "../features/scopedSpaces/scopedSendQueue";
 import { scopedSpaceQueryStore } from "../features/scopedSpaces/scopedSpaceQueryStore";
@@ -37,6 +37,7 @@ export interface SentMessage {
   conversation: string;
   text: string;
   references: SpaceReference[];
+  mentions: string[];
   replyTo: string | null;
   requestId: string;
 }
@@ -164,6 +165,7 @@ export function installNative() {
           conversation: scoped ? `${input.channelId as string}${input.thread === undefined ? "" : `/${input.thread as string}`}` : (input.peerAccountId as string),
           text: input.text as string,
           references: (input.references as SpaceReference[] | undefined) ?? [],
+          mentions: (input.mentions as string[] | undefined) ?? [],
           replyTo: (input.replyTo as string | null | undefined) ?? null,
           requestId,
         });
@@ -171,7 +173,12 @@ export function installNative() {
         const index = native.sends.length.toString(16);
         const answer = scoped
           ? { messageId: index.padStart(64, "0"), operationId: index.padStart(64, "f") }
-          : { deliveryId: index.padStart(32, "0") };
+          : {
+              accountId: ACCOUNT, peerAccountId: input.peerAccountId, revision: 1, snapshot: null,
+              deliveryId: index.padStart(32, "0"), packetId: index.padStart(64, "0"),
+              deliveryPath: "direct_receipt", receiptVerified: true, outboxPending: false,
+              deliveryStateDegraded: false, snapshotRefreshFailed: false,
+            };
         native.committed.set(requestId, answer);
         return answer;
       }
@@ -210,14 +217,7 @@ export function session(options: { heldAtStart?: boolean } = {}): World {
       heldAtStart: options.heldAtStart ?? false,
     }),
     direct: createSendQueue({
-      ...directSendDependencies(
-        // The send command itself, as `sendDirect` names it (its answer is not parsed here).
-        (target, text, requestId) =>
-          invoke("send_direct_message", { peerAccountId: target.peerAccountId, text, replyTo: target.replyTo?.targetId ?? null,
-            ...(requestId === null ? {} : { requestId }) }) as never,
-        vi.fn(),
-        directSendDurability,
-      ),
+      ...directSendDependencies(sendDirect, vi.fn(), directSendDurability),
       heldAtStart: options.heldAtStart ?? false,
     }),
     drafts,
@@ -275,7 +275,7 @@ export function channelComposer(world: World, channelId: string) {
     checkWith(check: ((text: string) => Promise<boolean>) | undefined) { judge = check; },
     enter() {
       return world.sends.send(scopedTextSendFlow({
-        key, spaceId: SPACE, channelId, replyTo, people: world.drafts.read(key).people,
+        key, spaceId: SPACE, channelId, replyTo,
         ...(judge === undefined ? {} : { judge: (text: string) => judge!(text) }),
         queue: world.scoped,
       }));

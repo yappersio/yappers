@@ -203,6 +203,15 @@ export function createSendQueue<Target, Result>(
   const transientRetries = new Map<string, number>();
   let held = dependencies.heldAtStart === true;
   const writes = new Map<string, Promise<unknown>>();
+  const requests = new Map<string, PendingSend<Target>>();
+  const local = new Map<string, PendingSend<Target>>();
+  // A startup snapshot can include a write whose acknowledgement was lost, even
+  // after a replacement has deleted it. The composer owns those requests until
+  // this read has been reconciled.
+  const changedDuringLoad = new Set<string>();
+  // A failed keep may have committed. Until the draft is retried or
+  // replaced, even a later owner remount must leave it to the composer.
+  const uncertain = new Set<string>();
   // Per local id: settles after the write has completed or the rejected row has been removed.
   const keepings = new Map<string, Promise<void>>();
   const discards = new Map<string, Promise<boolean>>();
@@ -211,16 +220,22 @@ export function createSendQueue<Target, Result>(
     store.setState((state) => ({ status: { ...state.status, [localId]: status } }));
   }
 
-  function rowOf(localId: string): PendingSend<Target> | undefined {
-    for (const rows of Object.values(store.getState().rows)) {
-      const row = rows.find((candidate) => candidate.localId === localId);
-      if (row !== undefined) return row;
-    }
-    return undefined;
+  function index(row: PendingSend<Target>) {
+    local.set(row.localId, row);
+    if (row.requestId !== null) requests.set(row.requestId, row);
+    return row;
   }
 
   function remove(key: string, localIds: ReadonlySet<string>) {
     if (localIds.size === 0) return;
+    for (const id of localIds) {
+      const row = local.get(id);
+      if (row?.requestId != null) {
+        requests.delete(row.requestId);
+        if (held) changedDuringLoad.add(row.requestId);
+      }
+      local.delete(id);
+    }
     store.setState((state) => {
       const rows = (state.rows[key] ?? NO_ROWS).filter((row) => !localIds.has(row.localId));
       const status = { ...state.status };
@@ -282,11 +297,10 @@ export function createSendQueue<Target, Result>(
       for (;;) {
         if (held) return;
         const { rows, status } = store.getState();
-        const waiting = (rows[key] ?? NO_ROWS).filter((row) => {
+        const next = (rows[key] ?? NO_ROWS).find((row) => {
           const state = status[row.localId]?.state;
           return state === "queued" || state === "failed";
         });
-        const next = waiting[0];
         if (next === undefined || status[next.localId]?.state !== "queued") return;
         // A message still being kept natively waits for it, so its send finds its kept request.
         const keeping = keepings.get(next.localId);
@@ -337,7 +351,7 @@ export function createSendQueue<Target, Result>(
   function persist(row: PendingSend<Target>, change: (durability: SendQueueDurability<Target>) => Promise<unknown>): Promise<unknown> {
     const requestId = row.requestId!;
     const operation = (writes.get(requestId) ?? Promise.resolve()).catch(() => undefined).then(() => {
-      if (rowOf(row.localId) !== row) throw { code: "send_target_changed" };
+      if (local.get(row.localId) !== row) throw { code: "send_target_changed" };
       return change(dependencies.durability!);
     });
     writes.set(requestId, operation);
@@ -354,12 +368,12 @@ export function createSendQueue<Target, Result>(
   function queue(target: Target, text: string, requestId: string | null, keeping?: Promise<void>): string {
     const key = dependencies.keyOf(target);
     const localId = dependencies.newLocalId();
-    const row: PendingSend<Target> = { localId, requestId, key, target, text, createdAtMs: dependencies.now() };
+    const row = index({ localId, requestId, key, target, text, createdAtMs: dependencies.now() });
+    if (keeping !== undefined) keepings.set(localId, keeping);
     store.setState((state) => ({
       rows: { ...state.rows, [key]: [...(state.rows[key] ?? NO_ROWS), row] },
       status: { ...state.status, [localId]: { state: "queued", errorCode: null, confirmationId: null } },
     }));
-    if (keeping !== undefined) keepings.set(localId, keeping);
     void drain(key);
     for (const notify of localSends) notify(key);
     return localId;
@@ -380,54 +394,58 @@ export function createSendQueue<Target, Result>(
       if (durability === undefined || !durability.keeps(target)) return queue(target, text, null);
       const requestId = given ?? durability.newRequestId();
       // The same request submitted again while its row is here is that row.
-      for (const rows of Object.values(store.getState().rows)) {
-        const held = rows.find((row) => row.requestId === requestId);
-        if (held !== undefined) return held.localId;
+      const existing = requests.get(requestId);
+      if (existing !== undefined) {
+        if (keepings.has(existing.localId)) await writes.get(requestId);
+        return existing.localId;
       }
       const write = durability.put(requestId, target, text);
       const keeping = write.then(
-        () => undefined,
-        () => remove(dependencies.keyOf(target), new Set([localId])),
+        () => { uncertain.delete(requestId); },
+        () => {
+          uncertain.add(requestId);
+          remove(dependencies.keyOf(target), new Set([localId]));
+        },
       );
-      writes.set(requestId, keeping);
+      writes.set(requestId, write);
       const localId = queue(target, text, requestId, keeping);
       void keeping.then(() => {
         keepings.delete(localId);
-        if (writes.get(requestId) === keeping) writes.delete(requestId);
+        if (writes.get(requestId) === write) writes.delete(requestId);
       });
       await write;
       return localId;
     },
     async forget(requestId) {
       const durability = dependencies.durability;
-      if (durability === undefined) return;
-      for (const rows of Object.values(store.getState().rows)) {
-        if (rows.some((row) => row.requestId === requestId)) return;
-      }
+      if (durability === undefined || requests.has(requestId)) return;
+      if (held) changedDuringLoad.add(requestId);
       await (writes.get(requestId) ?? Promise.resolve()).catch(() => undefined);
-      await durability.discard(requestId);
+      // Like explicit discard, leave a retry-discard marker if deletion fails.
+      await durability.mark(requestId, true, SEND_DISCARD_FAILED).catch(() => undefined);
+      try {
+        await durability.discard(requestId);
+      } catch {
+        throw { code: SEND_DISCARD_FAILED };
+      }
+      uncertain.delete(requestId);
     },
     hydrate(sends) {
       const state = store.getState();
-      const known = new Set<string>();
-      for (const rows of Object.values(state.rows)) {
-        for (const row of rows) if (row.requestId !== null) known.add(row.requestId);
-      }
       const kept: Record<string, PendingSend<Target>[]> = {};
       const status = { ...state.status };
       for (const send of sends) {
-        if (known.has(send.requestId)) continue;
-        known.add(send.requestId);
+        if (requests.has(send.requestId) || uncertain.has(send.requestId) || changedDuringLoad.has(send.requestId)) continue;
         const key = dependencies.keyOf(send.target);
         const localId = dependencies.newLocalId();
-        (kept[key] ??= []).push({
+        (kept[key] ??= []).push(index({
           localId,
           requestId: send.requestId,
           key,
           target: send.target,
           text: send.text,
           createdAtMs: send.createdAtMs,
-        });
+        }));
         status[localId] = send.errorCode === SEND_DISCARD_FAILED
           ? { state: "failed", discard: "failed", errorCode: SEND_DISCARD_FAILED, confirmationId: null }
           : send.state === "failed"
@@ -447,10 +465,11 @@ export function createSendQueue<Target, Result>(
     release() {
       if (!held) return;
       held = false;
+      changedDuringLoad.clear();
       for (const key of Object.keys(store.getState().rows)) void drain(key);
     },
     retry(localId) {
-      const row = rowOf(localId);
+      const row = local.get(localId);
       const status = store.getState().status[localId];
       if (row === undefined || status?.state !== "failed" || status.discard !== undefined) return;
       keep((durability) => durability.mark(row.requestId ?? "", false, null), row);
@@ -461,7 +480,7 @@ export function createSendQueue<Target, Result>(
     discard(localId) {
       const pending = discards.get(localId);
       if (pending) return pending;
-      const row = rowOf(localId);
+      const row = local.get(localId);
       const state = store.getState().status[localId]?.state;
       if (row === undefined || (state !== "failed" && state !== "queued")) return Promise.resolve(false);
       if (row.requestId === null) {
@@ -472,15 +491,15 @@ export function createSendQueue<Target, Result>(
       const operation = persist(row, async durability => {
         // Preserve a cancellation marker where possible, but still try deletion if this write fails.
         await durability.mark(row.requestId!, true, SEND_DISCARD_FAILED).catch(() => undefined);
-        if (rowOf(localId) !== row) throw { code: "send_target_changed" };
+        if (local.get(localId) !== row) throw { code: "send_target_changed" };
         await durability.discard(row.requestId!);
       }).then(() => {
-        if (rowOf(localId) !== row) return false;
+        if (local.get(localId) !== row) return false;
         remove(row.key, new Set([localId]));
         void drain(row.key);
         return true;
       }, error => {
-        if (rowOf(localId) === row) setStatus(localId, { state: "failed", discard: "failed",
+        if (local.get(localId) === row) setStatus(localId, { state: "failed", discard: "failed",
           errorCode: dependencies.errorCodeOf(error), confirmationId: null });
         throw error;
       });

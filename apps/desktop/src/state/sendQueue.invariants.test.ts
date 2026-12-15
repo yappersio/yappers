@@ -113,28 +113,26 @@ function assertInvariants(context: Context, label: string) {
   }
   // 1. Order per conversation: what is kept and what is sent follow the Enter order.
   for (const conversation of ["a", "b", "dm"] as const) {
-    const order = context.entered.filter((entry) => entry.conversation === conversation).map((entry) => entry.text);
+    const order = context.entered.filter((entry) => entry.conversation === conversation && entry.outcome !== "rewritten")
+      .map((entry) => entry.text);
     const sentTexts = native.sends.filter((sent) => conversationOf(sent) === conversation).map((sent) => sent.text.trim());
     const keptTexts = kept
       .filter(({ intent }) => intent !== null && (intent.kind === "direct" ? conversation === "dm"
         : (intent.channelId === CHANNEL) === (conversation === "a") && conversation !== "dm"))
       .map(({ intent }) => intent!.text.trim());
-    for (const sequence of [sentTexts, keptTexts]) {
-      const positions = sequence.map((text) => order.indexOf(text));
-      expect(positions, `${label}: order in ${conversation}`).toEqual([...positions].sort((left, right) => left - right));
-    }
+    const actual = [...sentTexts, ...keptTexts];
+    expect(actual, `${label}: order in ${conversation}`).toEqual(order.slice(0, actual.length));
   }
-  // 2. Exactly once: one send per request and per message.
+  // 2. Exactly once per request. Two deliberate submissions may have identical bodies.
   const requestIds = native.sends.map((sent) => sent.requestId);
   expect(new Set(requestIds).size, `${label}: one send per request`).toBe(requestIds.length);
-  const texts = native.sends.map((sent) => `${conversationOf(sent)}:${sent.text.trim()}`);
-  expect(new Set(texts).size, `${label}: one send per message`).toBe(texts.length);
   // 3. Every message entered in this session is in its draft, kept on the device, or sent; a message
   //    the device accepted is kept or sent whatever happened since.
   for (const entry of context.entered) {
     const inDraft = entry.session === context.session
       && context.world.drafts.read(keyOf(entry.conversation)).text.includes(entry.text);
-    const onDevice = kept.some(({ intent }) => intent?.text.trim() === entry.text);
+    const onDevice = kept.some(({ intent }) => intent?.text.trim() === entry.text &&
+      (intent.kind === "direct" ? "dm" : intent.channelId === CHANNEL ? "a" : "b") === entry.conversation);
     const out = native.sends.some((sent) => conversationOf(sent) === entry.conversation && sent.text.trim() === entry.text);
     if (entry.outcome === "sent") expect(onDevice || out, `${label}: "${entry.text}" accepted`).toBe(true);
     else if (entry.session === context.session && entry.outcome !== "rewritten") expect(inDraft || onDevice || out, `${label}: "${entry.text}" held`).toBe(true);
@@ -157,6 +155,15 @@ function assertInvariants(context: Context, label: string) {
 type Step = [label: string, run: (context: Context) => void | Promise<void>];
 
 const sequences: [name: string, steps: Step[], expected: { sent: string[] }][] = [
+  ["identical DMs entered separately survive a restart", [
+    ["hold dispatch", context => { context.world = session({ heldAtStart: true }); }],
+    ["enter once", enter("dm", "same")],
+    ["enter again", enter("dm", "same")],
+    ["then another message", enter("dm", "last")],
+    ["all three are saved", step.settle],
+    ["reload twice", step.restart],
+    ["verify receipts", step.restart],
+  ], { sent: ["dm:same", "dm:same", "dm:last"] }],
   ["restart mid-send", [
     ["know the channels", step.knowChannels],
     ["enter a private name with no session sending", async (context) => { context.world = session({ heldAtStart: true }); enter("a", "see #staff")(context); }],
@@ -226,7 +233,10 @@ describe("the send queue's invariants hold after every step", () => {
       await settle();
       assertInvariants(context, label);
     }
-    // Across conversations the queues run side by side; within one, invariant 1 held the order.
-    expect(native.sends.map((sent) => `${conversationOf(sent)}:${sent.text}`).sort()).toEqual([...expected.sent].sort());
+    for (const conversation of ["a", "b", "dm"]) {
+      const actual = native.sends.filter(sent => conversationOf(sent) === conversation)
+        .map(sent => `${conversation}:${sent.text}`);
+      expect(actual).toEqual(expected.sent.filter(sent => sent.startsWith(`${conversation}:`)));
+    }
   });
 });

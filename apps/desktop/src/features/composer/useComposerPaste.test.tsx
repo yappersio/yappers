@@ -143,6 +143,15 @@ describe("a paste of text", () => {
 });
 
 describe("Send as message.txt", () => {
+  it("never adds a refused earlier submission restored while the prompt was open", async () => {
+    const { options: opts, addFiles, setValue } = options({ value: "abc" });
+    handlerFor(opts)(pasteEvent({ text: LONG, start: 1, end: 2 }).event);
+    opts.value = "#staff \nabc";
+    confirmQueue.settle(prompt().id, { status: "confirmed" });
+    await settled();
+    expect(await addFiles.mock.calls[0]![0][0]!.content.text()).toBe(`a${LONG}c`);
+    expect(setValue).not.toHaveBeenCalled();
+  });
   it("stages the whole draft as that file, and clears the field once the tray has it", async () => {
     const { options: opts, addFiles, setValue } = options({ value: "before " });
     handlerFor(opts)(pasteEvent({ text: LONG, start: 7 }).event);
@@ -256,6 +265,16 @@ describe("a text over the limit", () => {
 });
 
 describe("a prompt the composer's going away invalidated", () => {
+  it("never stages the old conversation's file or clears the new conversation", async () => {
+    const { options: opts, addFiles, setValue } = options({ value: "same", contextKey: "first" });
+    handlerFor(opts)(pasteEvent({ text: LONG }).event);
+    const id = prompt().id;
+    opts.contextKey = "second";
+    confirmQueue.settle(id, { status: "confirmed" });
+    await settled();
+    expect(addFiles).not.toHaveBeenCalled();
+    expect(setValue).not.toHaveBeenCalled();
+  });
   it("does nothing", async () => {
     const { options: opts, addFiles, edit, setValue } = options();
     handlerFor(opts)(pasteEvent({ text: LONG }).event);

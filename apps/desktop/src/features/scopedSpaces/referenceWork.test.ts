@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { adjustReferences } from "../composer/referenceModel";
 import type { SpaceReference } from "../../state/sendIntents";
 
-import { withPrivateChannelSpans } from "./sendRedaction";
+import { redactedFileText, withPrivateChannelSpans } from "./sendRedaction";
 
 const STAFF = "2".repeat(64);
 
@@ -23,6 +23,12 @@ function counted(references: SpaceReference[]) {
 }
 
 describe("finding 6: reference work grows with the references, not their square", () => {
+  it("masks typed names and renamed picks in generated plain-text attachments", async () => {
+    const channels = [{ channelId: STAFF, name: ".staff", channelType: "text" as const, isPrivate: true }];
+    const source = { known: () => channels, load: async () => {} };
+    const picks = [{ start: 0, end: 6, kind: "channel" as const, id: STAFF }];
+    expect(await redactedFileText("s", "#staff and #.staff", picks, source)).toBe("#… and #…");
+  });
   const picks = (count: number) => {
     const text = "#c ".repeat(count);
     const references = Array.from({ length: count }, (_, index): SpaceReference => ({ start: index * 3, end: index * 3 + 2, kind: "channel", id: STAFF }));

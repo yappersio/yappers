@@ -703,23 +703,30 @@ fn text_refs_from_input(
     let Some(references) = references else {
         return Vec::new();
     };
-    let units = text.encode_utf16().count();
+    convert_text_refs(text.chars(), references)
+}
+
+fn convert_text_refs(
+    characters: impl Iterator<Item = char>,
+    references: &[ScopedTextReferenceInput],
+) -> Vec<hub_core::channel_message_payload::TextRef> {
+    if references.is_empty() {
+        return Vec::new();
+    }
+    // Index UTF-16 boundaries once, including the invalid boundary inside a
+    // surrogate pair. Unordered input spans need no extra walks over the text.
+    let mut offsets = vec![0_usize];
+    let mut bytes = 0;
+    for character in characters {
+        if character.len_utf16() == 2 {
+            offsets.push(usize::MAX);
+        }
+        bytes += character.len_utf8();
+        offsets.push(bytes);
+    }
     let byte_at = |unit: u32| -> Option<usize> {
-        let unit = usize::try_from(unit).ok()?;
-        if unit > units {
-            return None;
-        }
-        if unit == 0 {
-            return Some(0);
-        }
-        let mut seen = 0;
-        for (byte, character) in text.char_indices() {
-            seen += character.len_utf16();
-            if seen >= unit {
-                return (seen == unit).then_some(byte + character.len_utf8());
-            }
-        }
-        None
+        let byte = *offsets.get(usize::try_from(unit).ok()?)?;
+        (byte != usize::MAX).then_some(byte)
     };
     references
         .iter()
@@ -3399,6 +3406,26 @@ mod tests {
             ),
             super::ScopedErrorKind::Rejected
         );
+    }
+
+    #[test]
+    fn repeated_spans_visit_each_character_once() {
+        for count in [500_u32, 1_000] {
+            let text = "😀#c ".repeat(count as usize);
+            let inputs: Vec<_> = (0..count)
+                .map(|i| super::ScopedTextReferenceInput {
+                    start: i * 5 + 2,
+                    end: i * 5 + 4,
+                    kind: "channel".to_owned(),
+                    id: "a".repeat(64),
+                })
+                .collect();
+            let mut visits = 0;
+            let refs = super::convert_text_refs(text.chars().inspect(|_| visits += 1), &inputs);
+            assert_eq!(refs.len(), count as usize);
+            assert_eq!(refs.last().unwrap().end, text.len() - 1);
+            assert_eq!(visits, 4 * count);
+        }
     }
 
     #[test]

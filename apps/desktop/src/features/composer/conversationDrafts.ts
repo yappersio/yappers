@@ -1,5 +1,5 @@
 // The one owner of a conversation's draft this session (G0): its text, the references the "#" and
-// "@" pickers recorded in it (#220), the people picked, and the submissions still waiting for this
+// "@" pickers recorded in it (#220), and the submissions still waiting for this
 // device to keep them (FE-02). Composers render it and change it only through it; a composer that
 // remounts, hides or switches away and back finds the same draft, so nothing is copied between a
 // field and a kept draft and no late effect or callback can write a stale one.
@@ -28,8 +28,6 @@ export interface PendingLock {
 export interface ConversationDraft extends ComposerDraft {
   /** Oldest first; ends ascend. */
   pending: readonly PendingLock[];
-  /** The people picked with "@", by the name their mention wrote. */
-  people: ReadonlyMap<string, string>;
 }
 
 /** What Enter took from the draft: the text after the locked prefix. */
@@ -41,18 +39,13 @@ export interface Submission {
   draft: ComposerDraft;
 }
 
-export interface PickedPerson {
-  accountId: string;
-  name: string;
-}
-
 export interface ConversationDrafts {
   read(key: string): ConversationDraft;
   subscribe(key: string, listener: () => void): () => void;
   /** The field shows `next` (typing, a paste, an IME commit). False, and nothing changes, when it would change the locked prefix. */
   type(key: string, next: string): boolean;
-  /** Replaces `[start, end)` with `insert`, adding a picked reference and person. False when it reaches the locked prefix. */
-  replace(key: string, start: number, end: number, insert: string, add?: { reference: SpaceReference; person?: PickedPerson }): boolean;
+  /** Replaces a range of the editable field, recording a pick in the same units. */
+  replace(key: string, start: number, end: number, insert: string, add?: { reference: SpaceReference }): boolean;
   /** Sets the free text (after the locked prefix): a clear, a command picked from a list. */
   setFree(key: string, text: string): void;
   /** Locks the free text as a submission; null when it holds nothing to send. */
@@ -61,13 +54,12 @@ export interface ConversationDrafts {
   /** The device keeps the submission: its text leaves the draft. */
   accept(key: string, id: string): void;
   /** The submission was refused: it and every later one become draft text again. */
-  release(key: string, id: string): void;
+  release(key: string, id: string, resolved?: readonly SpaceReference[]): void;
   /** Drops the conversation's draft (a locked chat purged), whatever it holds. */
   forget(key: string): void;
 }
 
-const NO_PEOPLE: ReadonlyMap<string, string> = new Map();
-const EMPTY: ConversationDraft = { ...EMPTY_DRAFT, pending: [], people: NO_PEOPLE };
+const EMPTY: ConversationDraft = { ...EMPTY_DRAFT, pending: [] };
 
 /** The length of the locked prefix. */
 export function lockedLength(draft: Pick<ConversationDraft, "pending">): number {
@@ -105,20 +97,15 @@ function rangeEdit(references: readonly SpaceReference[], start: number, end: nu
 
 let submissionCounter = 0;
 
-/** Drafts for `limit` conversations at most; the least recent without a waiting submission goes first. */
-export function createConversationDrafts(limit = 200): ConversationDrafts {
+/** Only nonempty drafts occupy a slot. Unsent text stays until sent, erased or purged. */
+export function createConversationDrafts(): ConversationDrafts {
   const drafts = new Map<string, ConversationDraft>();
   const listeners = new Map<string, Set<() => void>>();
 
   const read = (key: string) => drafts.get(key) ?? EMPTY;
   function write(key: string, next: ConversationDraft) {
-    drafts.delete(key);
-    if (next.text.length > 0 || next.pending.length > 0 || next.people.size > 0) drafts.set(key, next);
-    while (drafts.size > limit) {
-      const idle = [...drafts].find(([, draft]) => draft.pending.length === 0);
-      if (idle === undefined) break;
-      drafts.delete(idle[0]);
-    }
+    if (next.text.length > 0) drafts.set(key, next);
+    else drafts.delete(key);
     for (const listener of [...(listeners.get(key) ?? [])]) listener();
   }
 
@@ -149,17 +136,17 @@ export function createConversationDrafts(limit = 200): ConversationDrafts {
     type,
     replace(key, start, end, insert, add) {
       const current = read(key);
-      if (start < lockedLength(current) || start > end || end > current.text.length) return false;
+      const offset = lockedLength(current);
+      if (start < 0 || start > end || end + offset > current.text.length) return false;
+      start += offset;
+      end += offset;
       const text = current.text.slice(0, start) + insert + current.text.slice(end);
-      let references = rangeEdit(current.references, start, end, insert.length);
+      const references = rangeEdit(current.references, start, end, insert.length);
       if (add !== undefined) {
-        references = [
-          ...references.filter((held) => held.end <= add.reference.start || held.start >= add.reference.end),
-          add.reference,
-        ];
+        const pick = add.reference;
+        references.push({ ...pick, start: pick.start + offset, end: pick.end + offset });
       }
-      const people = add?.person === undefined ? current.people : new Map(current.people).set(add.person.accountId, add.person.name);
-      write(key, { ...current, text, references: fittingReferences(text, references), people });
+      write(key, { ...current, text, references: fittingReferences(text, references) });
       return true;
     },
     setFree(key, text) {
@@ -197,13 +184,24 @@ export function createConversationDrafts(limit = 200): ConversationDrafts {
       }
       write(key, { ...current, text, references, pending });
     },
-    release(key, id) {
+    release(key, id, resolved) {
       const current = read(key);
       const index = current.pending.findIndex((lock) => lock.id === id);
       if (index < 0) return;
       const lastEnd = lockedLength(current);
       const pending = current.pending.slice(0, index);
       let { text, references } = current;
+      if (resolved?.length) {
+        // The prepared spans are relative to the trimmed submission. Restore
+        // them alongside the original whitespace and any later draft picks.
+        const start = pending.at(-1)?.end ?? 0;
+        const end = current.pending[index]!.end;
+        const offset = end - text.slice(start, end).trimStart().length;
+        references = fittingReferences(text, [
+          ...references.filter(ref => ref.end <= start || ref.start >= end),
+          ...shiftFrom(resolved, 0, offset),
+        ]);
+      }
       // Nothing typed since: the line break Enter added goes with the lock.
       if (text.slice(lastEnd).trim().length === 0) {
         text = text.slice(0, lastEnd - 1);

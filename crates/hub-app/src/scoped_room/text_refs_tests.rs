@@ -359,6 +359,30 @@ fn channel_references_resolve_per_reader_and_never_write_a_private_name() {
     );
 }
 
+#[test]
+fn a_private_pick_still_hides_its_name_if_archived_while_queued() {
+    let owner = TestAccount::create("r220-queued-owner");
+    let member = TestAccount::create("r220-queued-member");
+    let (room_id, general, _, staff) = space(&owner, &member, 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .archive_channel(owner.device(), room_id, staff, 1_200)
+        .expect("archive staff");
+    let message = send(
+        &owner,
+        room_id,
+        general,
+        "see #staff",
+        &[channel(4, 10, staff)],
+        1_300,
+    );
+    assert_eq!(
+        wire_text(&owner, room_id, general, message),
+        format!("see {CHANNEL_REF_NEUTRAL}")
+    );
+}
+
 /// A private channel's mention in its own channel keeps its reference: every
 /// reader of the message already reads the channel.
 #[test]

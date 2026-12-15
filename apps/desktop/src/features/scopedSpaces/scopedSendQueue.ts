@@ -44,7 +44,7 @@ import { threadScopeId } from "./threads/threadModel";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { scopedChannelsKey } from "./scopedSpaceQueryRuntime";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
-import { redactReferences, withPrivateChannelSpans, type ChannelSource } from "./sendRedaction";
+import { redactReferences, type ChannelSource } from "./sendRedaction";
 
 export interface ScopedSendTarget {
   spaceId: string;
@@ -83,18 +83,7 @@ export const scopedSendDurability: SendQueueDurability<ScopedSendTarget> = {
   put: (requestId, target, text) =>
     putPendingSend(
       requestId,
-      encodeSendIntent({
-        kind: "space",
-        spaceId: target.spaceId,
-        channelId: target.channelId,
-        ...(target.thread === undefined ? {} : { thread: target.thread }),
-        text,
-        ...(target.replyTo === undefined ? {} : { replyTo: target.replyTo }),
-        ...(target.mentions === undefined || target.mentions.length === 0
-          ? {}
-          : { mentions: target.mentions }),
-        references: withPrivateChannelSpans(text, target.references ?? [], scopedChannelSource.known(target.spaceId) ?? []),
-      }),
+      encodeSendIntent({ kind: "space", ...target, text }),
     ),
   mark: markPendingSend,
   discard: discardPendingSend,

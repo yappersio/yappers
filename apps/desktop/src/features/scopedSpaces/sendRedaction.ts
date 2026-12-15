@@ -1,46 +1,38 @@
-// The send boundary's privacy rule (#220, G0; send queue invariant 4). The native author rewrites a
-// private channel's name to "#…" only where a reference spans it (`hub-app`'s `author_text_refs`),
-// so every channel text message's references are completed here -- when its intent is kept
-// (`scopedSendDurability`) and when it is sent (`sendScoped`) -- by one rule: every "#name" of a
-// private channel this reader sees that no reference covers gets one. Picked spans stay as they are.
-// Before a "#name" no span covers goes out, the Space's channel list is read if it is not known
-// yet; a send it cannot be checked against waits (a transient refusal the queue retries).
-//
-// Linear in the text and the references: the references are walked once in order, and channel
-// names are looked up by length in an index (G0 finding 6).
-
+// The native author only rewrites usable channel spans. Keep picked IDs
+// across renames, and resolve every other #name before it can leave.
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
-import type { SpaceReference } from "../../state/sendIntents";
+import { SendIntentError, type SpaceReference } from "../../state/sendIntents";
 
 type ChannelFacts = Pick<ScopedChannelSummary, "channelId" | "name" | "channelType" | "isPrivate">;
-
 const WORD_CHARACTER = /[\p{L}\p{N}_-]/u;
-/** A "#" after these is inside an address or path, not a mention (`channelModel.ts`). */
-const NOT_BEFORE = /[\p{L}\p{N}_./:-]/u;
+const encoder = new TextEncoder();
 
-/** The "#" positions that could open a mention, each with the end of the reference covering it, if any. */
-function* openHashes(text: string, references: readonly SpaceReference[]) {
-  const ordered = references.length < 2 ? references : [...references].sort((left, right) => left.start - right.start);
-  let next = 0;
-  for (let at = text.indexOf("#"); at >= 0; at = text.indexOf("#", at + 1)) {
-    while (next < ordered.length && ordered[next]!.end <= at) next += 1;
-    const reference = ordered[next];
-    if (reference !== undefined && reference.start <= at) continue;
-    if (at > 0 && NOT_BEFORE.test(text[at - 1]!)) continue;
-    // The next reference's start bounds the name a span may claim here.
-    yield { at, limit: reference?.start ?? text.length };
-  }
+// Match TextRef::fits at the native boundary. In particular, a stale picker
+// range crossing a hash is not evidence that the name will be redacted.
+function fits(text: string, ref: SpaceReference): boolean {
+  const max = ref.kind === "member" ? 129 : 101;
+  return ref.start >= 0 && ref.end <= text.length && ref.end - ref.start >= 2 && ref.end - ref.start <= max
+    && text[ref.start] === (ref.kind === "channel" ? "#" : "@")
+    && !/[\uDC00-\uDFFF]/u.test(text[ref.end] ?? "")
+    && /^[0-9a-f]{64}$/u.test(ref.id) && !/^0+$/u.test(ref.id)
+    && encoder.encode(text.slice(ref.start, ref.end)).length <= max;
 }
 
-/** Whether `text` has a "#name" no reference covers: only then does the channel list matter. */
-export function hasUncoveredChannelName(text: string, references: readonly SpaceReference[]): boolean {
-  for (const { at } of openHashes(text, references)) {
-    if (WORD_CHARACTER.test(text[at + 1] ?? "")) return true;
+function needsLookup(text: string, references: readonly SpaceReference[]): boolean {
+  const covered = new Set<number>();
+  let end = 0;
+  for (const ref of references) {
+    if (ref.start < end || !fits(text, ref)) return true;
+    end = ref.end;
+    if (ref.kind === "channel" && !WORD_CHARACTER.test(text[end] ?? "")) covered.add(ref.start);
+  }
+  for (let at = text.indexOf("#"); at >= 0; at = text.indexOf("#", at + 1)) {
+    if (!covered.has(at) && at + 1 < text.length && !/\s/u.test(text[at + 1]!)) return true;
   }
   return false;
 }
 
-/** `references` and a channel reference for every uncovered "#name" of a private text channel, ascending. */
+/** Channel names may start with punctuation or emoji and may contain spaces. */
 export function withPrivateChannelSpans(
   text: string,
   references: readonly SpaceReference[],
@@ -48,27 +40,49 @@ export function withPrivateChannelSpans(
 ): SpaceReference[] {
   const byName = new Map<string, ChannelFacts>();
   for (const channel of channels) {
-    if (channel.isPrivate && channel.name.length > 0 && !byName.has(channel.name)) byName.set(channel.name, channel);
+    if (channel.isPrivate && channel.name && !byName.has(channel.name)) byName.set(channel.name, channel);
   }
-  const lengths = [...new Set([...byName.keys()].map((name) => name.length))].sort((left, right) => right - left);
-  const added: SpaceReference[] = [];
-  if (lengths.length > 0) {
-    let skipUntil = -1;
-    for (const { at, limit } of openHashes(text, references)) {
-      if (at < skipUntil) continue;
-      for (const length of lengths) {
-        const end = at + 1 + length;
-        if (end > limit) continue;
-        const channel = byName.get(text.slice(at + 1, end));
-        if (channel === undefined || WORD_CHARACTER.test(text[end] ?? "")) continue;
-        added.push({ start: at, end, kind: "channel", id: channel.channelId });
-        skipUntil = end;
-        break;
-      }
+  // At most 100 distinct lengths (ROOM_CHANNEL_NAME_BYTES).
+  const lengths = [...new Set([...byName.keys()].map(name => name.length))].sort((a, b) => b - a);
+  const matches: SpaceReference[] = [];
+  const recovered = new Map<string, number>();
+  for (let at = text.indexOf("#"); at >= 0; at = text.indexOf("#", at + 1)) {
+    for (const length of lengths) {
+      const end = at + 1 + length;
+      if (end > text.length || WORD_CHARACTER.test(text[end] ?? "")) continue;
+      const channel = byName.get(text.slice(at + 1, end));
+      if (!channel) continue;
+      const id = channel.channelId;
+      matches.push({ start: at, end, kind: "channel", id });
+      recovered.set(id, (recovered.get(id) ?? 0) + 1);
+      at = end - 1;
+      break;
     }
   }
-  if (added.length === 0) return [...references];
-  return [...references, ...added].sort((left, right) => left.start - right.start);
+
+  const result: SpaceReference[] = [];
+  let next = 0;
+  const append = (ref: SpaceReference) => {
+    if ((result.at(-1)?.end ?? 0) > ref.start) throw new SendIntentError("invalid_send_request");
+    result.push(ref);
+  };
+  for (const ref of [...references].sort((a, b) => a.start - b.start)) {
+    if (!fits(text, ref)) {
+      if (ref.kind === "channel" && recovered.get(ref.id) === 1) continue;
+      throw new SendIntentError("invalid_send_request");
+    }
+    while (next < matches.length && matches[next]!.end <= ref.start) append(matches[next++]!);
+    const match = matches[next];
+    if (match && match.start < ref.end) {
+      // A longer private name wins over an obsolete partial span. A
+      // conflicting overlap cannot safely be represented on the wire.
+      if (match.start !== ref.start || ref.end > match.end) throw new SendIntentError("invalid_send_request");
+      continue;
+    }
+    append(ref);
+  }
+  while (next < matches.length) append(matches[next++]!);
+  return result;
 }
 
 export interface ChannelSource {
@@ -92,7 +106,7 @@ export async function redactReferences(
   references: readonly SpaceReference[],
   source: ChannelSource,
 ): Promise<SpaceReference[]> {
-  if (!hasUncoveredChannelName(text, references)) return [...references];
+  if (!needsLookup(text, references)) return [...references];
   let channels = source.known(spaceId);
   if (channels === null) {
     await source.load(spaceId).catch(() => undefined);
@@ -100,4 +114,25 @@ export async function redactReferences(
   }
   if (channels === null) throw CHANNELS_UNKNOWN;
   return withPrivateChannelSpans(text, references, channels);
+}
+
+/** A generated text file cannot rely on native message authoring to mask names. */
+export async function redactedFileText(
+  spaceId: string,
+  text: string,
+  picks: readonly SpaceReference[],
+  source: ChannelSource,
+): Promise<string> {
+  if (!text.includes("#")) return text;
+  const spans = await redactReferences(spaceId, text, [], source);
+  const publicIds = new Set(source.known(spaceId)?.filter(channel => !channel.isPrivate).map(channel => channel.channelId));
+  const hidden = [...spans, ...picks.filter(ref => ref.kind === "channel" && !publicIds.has(ref.id))]
+    .sort((a, b) => a.start - b.start);
+  const parts = [];
+  let end = 0;
+  for (const ref of hidden) {
+    if (ref.start >= end) parts.push(text.slice(end, ref.start), "#…");
+    end = Math.max(end, ref.end);
+  }
+  return parts.join("") + text.slice(end);
 }

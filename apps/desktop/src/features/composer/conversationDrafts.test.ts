@@ -6,11 +6,52 @@ import { describe, expect, it } from "vitest";
 import type { SpaceReference } from "../../state/sendIntents";
 
 import { createConversationDrafts, freeDraft } from "./conversationDrafts";
+import { createCompositionCut } from "./compositionCut";
 
 const KEY = "space:s:c";
 const ref = (start: number, name: string, id: string): SpaceReference => ({ start, end: start + 1 + name.length, kind: "channel", id });
 
 describe("a conversation's draft", () => {
+  it("ignores a submitted IME commit, then accepts a new composition even in the same task", () => {
+    const cut = createCompositionCut();
+    const drafts = createConversationDrafts();
+    const input = (text: string) => { if (cut.accepts()) drafts.setFree(KEY, text); };
+    cut.start();
+    input("first");
+    const sent = drafts.submit(KEY)!;
+    cut.cut();
+    cut.end();
+    input("first");
+    expect(freeDraft(drafts.read(KEY)).text).toBe("");
+    cut.start();
+    input("ka");
+    expect(freeDraft(drafts.read(KEY)).text).toBe("ka");
+    drafts.accept(KEY, sent.id);
+    cut.end();
+    input("か");
+    expect(drafts.read(KEY).text).toBe("か");
+  });
+
+  it("keeps a later pick in field coordinates when an earlier submission settles", () => {
+    const drafts = createConversationDrafts();
+    drafts.setFree(KEY, "first");
+    const sent = drafts.submit(KEY)!;
+    drafts.setFree(KEY, "#ne hi");
+    drafts.replace(KEY, 0, 4, "#news ", { reference: ref(0, "news", "n") });
+    drafts.accept(KEY, sent.id);
+    expect(freeDraft(drafts.read(KEY))).toEqual({ text: "#news hi", references: [ref(0, "news", "n")] });
+  });
+  it("never evicts an unsent draft to make room for completed picks", () => {
+    const drafts = createConversationDrafts();
+    drafts.type("dm", "important");
+    for (let i = 0; i < 201; i++) {
+      const key = String(i);
+      const add = { reference: { start: 0, end: 4, kind: "member" as const, id: "a" } };
+      drafts.replace(key, 0, 0, "@Ann ", add);
+      drafts.accept(key, drafts.submit(key)!.id);
+    }
+    expect(drafts.read("dm").text).toBe("important");
+  });
   it("locks what Enter took until it is kept, and keeps typing after it", () => {
     const drafts = createConversationDrafts();
     drafts.type(KEY, "first");

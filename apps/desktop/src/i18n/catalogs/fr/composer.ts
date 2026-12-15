@@ -46,14 +46,13 @@ export const composerMessages = {
   mentionOnline: "En ligne",
   emojiSuggestionLabel: "Suggestions d'émojis",
 
-  // Kept sends this version cannot read, offered for discard when they fill the device's waiting
-  // messages (`composer/unreadableSends.ts`).
+  pendingLoadFailed: "Impossible de charger les messages enregistrés. L’envoi reprendra après leur chargement.",
   unreadableSends: {
     title: (count: number) =>
       count === 1 ? "1 message enregistré est illisible pour cette version" : `${count} messages enregistrés sont illisibles pour cette version`,
-    description: "Ils occupent la place où les nouveaux messages sont gardés jusqu'à leur envoi. Supprime-les pour envoyer le tien.",
+    description: "L’envoi a échoué. Tu peux conserver ces messages pour une version compatible ou les supprimer.",
     discard: "Les supprimer",
-    discarded: "Place libérée. Renvoie ton message.",
+    discarded: "Messages illisibles supprimés.",
     discardFailed: "Ils n'ont pas pu être supprimés. Réessaie.",
   },
 

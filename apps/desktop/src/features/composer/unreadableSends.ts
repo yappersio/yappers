@@ -1,10 +1,5 @@
-// Kept sends this version cannot read (FE-02, G0 finding 4): a row the native store opened for this
-// device but whose intent `decodeSendIntent` refuses -- written by a later version, or damaged. Such
-// a row is never sent, shown as a message or dropped on its own: a compatible version may still read
-// it. It does take one of the device's waiting-message slots (`hub_store`'s pending-send quota), so
-// when a send is refused because they are full and some of them are rows like this, the reader is
-// told so and offered to discard them; that frees the space, and the refused draft -- given back to
-// the composer whole -- can be sent again.
+// Unreadable intents stay sealed for recovery. Only an explicit discard
+// removes them. A failed discard offers another try for the remaining IDs.
 
 import { createStore } from "zustand/vanilla";
 
@@ -53,12 +48,9 @@ export interface UnreadableSendsCopy {
 
 const TOAST_KEY = "unreadable-pending-sends";
 
-/**
- * After a send was refused with `errorCode`: when the waiting messages are full and some of them
- * cannot be read here, says so and offers to discard those (a toast that stays until answered).
- */
+/** Offer recovery on detection and again if storage fills up. */
 export function offerUnreadableSendsRecovery(errorCode: string, copy: UnreadableSendsCopy): void {
-  if (errorCode !== "pending_sends_full") return;
+  if (errorCode !== "pending_sends_full" && errorCode !== "send_unreadable") return;
   const count = unreadableSends.getState().requestIds.length;
   if (count === 0) return;
   const offer = toast.show({
@@ -74,6 +66,7 @@ export function offerUnreadableSendsRecovery(errorCode: string, copy: Unreadable
         toast.dismiss(offer);
         void discardUnreadableSends().then((done) => {
           toast.show({ tone: done ? "positive" : "danger", title: done ? copy.discarded : copy.discardFailed, owner: "composer" });
+          if (!done) offerUnreadableSendsRecovery("send_unreadable", copy);
         });
       },
     },

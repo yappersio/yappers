@@ -3,7 +3,7 @@
 // this device keeps the message, under the send queue's invariants (`state/sendQueue.ts`):
 //
 // - Enter locks the draft's free text as a submission (`conversationDrafts.ts`): it stays in the
-//   draft, visibly waiting, until the device keeps it, and Enter cannot take it twice. Typing goes
+//   draft until the device keeps it, and Enter cannot take it twice. Typing goes
 //   on after it; a later Enter submits only what was typed since.
 // - Submissions of one conversation reach storage in Enter order. Each one's courtesy check (the
 //   Space's word filter) starts at once, but its keep waits for every earlier submission to be kept
@@ -19,10 +19,13 @@
 // field, so a composition begun later is never cut.
 
 import { newSendRequestId } from "../../bridge/pendingSendsBridge";
+import type { SpaceReference } from "../../state/sendIntents";
 
 import { conversationDrafts, type ConversationDrafts, type Submission } from "./conversationDrafts";
 
 export interface PreparedSend {
+  /** Also return newly resolved spans to the draft if saving fails. */
+  references?: readonly SpaceReference[];
   /** The complete send intent (target and text): what makes two submissions the same message. */
   intent: string;
   /** Keeps the message on this device under `requestId` and queues it (FE-02); rejects when it could not be kept. */
@@ -35,7 +38,7 @@ export interface TextSendFlow {
   /** The courtesy check of the submission; false stops it and gives its text back. */
   check?(submission: Submission): Promise<boolean>;
   /** The send of the submission, prepared once its turn comes. */
-  prepare(submission: Submission): PreparedSend;
+  prepare(submission: Submission): PreparedSend | Promise<PreparedSend>;
   /** Discards a request natively; resolves once that is acknowledged (also when nothing was kept). */
   forget(requestId: string): Promise<unknown>;
 }
@@ -56,6 +59,7 @@ export interface TextSends {
 interface Unsettled {
   requestId: string;
   intent: string;
+  cancelling?: boolean;
 }
 
 export function createTextSends(
@@ -63,32 +67,9 @@ export function createTextSends(
   newRequestId: () => string = newSendRequestId,
 ): TextSends {
   const order = new Map<string, Promise<void>>();
-  const open = new Map<string, Unsettled[]>();
-
-  /** The request this intent goes under; earlier requests of other intents are discarded first. */
-  async function settle(flow: TextSendFlow, intent: string): Promise<string> {
-    let reuse: string | null = null;
-    for (const held of [...(open.get(flow.key) ?? [])]) {
-      if (held.intent === intent && reuse === null) {
-        reuse = held.requestId;
-        continue;
-      }
-      await flow.forget(held.requestId);
-      open.set(flow.key, (open.get(flow.key) ?? []).filter((kept) => kept !== held));
-    }
-    return reuse ?? newRequestId();
-  }
-
-  function remember(key: string, requestId: string, intent: string) {
-    const list = (open.get(key) ?? []).filter((held) => held.requestId !== requestId);
-    open.set(key, [...list, { requestId, intent }]);
-  }
-
-  function settled(key: string, requestId: string) {
-    const list = (open.get(key) ?? []).filter((held) => held.requestId !== requestId);
-    if (list.length === 0) open.delete(key);
-    else open.set(key, list);
-  }
+  // Only one keep per conversation can be unsettled. A replacement must
+  // finish cancelling it before it can acquire a request of its own.
+  const open = new Map<string, Unsettled>();
 
   return {
     async send(flow) {
@@ -99,48 +80,45 @@ export function createTextSends(
       const mine = new Promise<void>((resolve) => { finish = resolve; });
       const turn = before.then(() => mine);
       order.set(flow.key, turn);
-      const checked = flow.check === undefined ? Promise.resolve(true) : flow.check(submission);
-      // Awaited below, after the earlier submissions; a failure before then is not unhandled.
-      void checked.catch(() => undefined);
+      let prepared: PreparedSend | undefined;
       try {
+        const checked = flow.check?.(submission);
+        // A fast rejection may precede this submission's turn.
+        void checked?.catch(() => undefined);
         await before;
-        let passed: boolean;
-        try {
-          passed = await checked;
-        } catch (error) {
-          if (drafts.isPending(flow.key, submission.id)) drafts.release(flow.key, submission.id);
-          throw error;
-        }
+        const passed = checked === undefined || await checked;
         // An earlier submission was refused: this one, which may not overtake it, is draft text again.
         if (!drafts.isPending(flow.key, submission.id)) return "cancelled";
         if (!passed) {
           drafts.release(flow.key, submission.id);
           return "blocked";
         }
-        const prepared = flow.prepare(submission);
-        let requestId: string;
-        try {
-          requestId = await settle(flow, prepared.intent);
-        } catch (error) {
-          drafts.release(flow.key, submission.id);
-          throw error;
+        prepared = await flow.prepare(submission);
+        if (!drafts.isPending(flow.key, submission.id)) return "cancelled";
+        const previous = open.get(flow.key);
+        if (previous && (previous.cancelling || previous.intent !== prepared.intent)) {
+          // Once cancellation starts, even reverting the edit must finish
+          // removing the old marker before a fresh request can be saved.
+          previous.cancelling = true;
+          await flow.forget(previous.requestId);
+          open.delete(flow.key);
+          if (!drafts.isPending(flow.key, submission.id)) return "cancelled";
         }
-        try {
-          await prepared.keep(requestId);
-        } catch (error) {
-          remember(flow.key, requestId, prepared.intent);
-          drafts.release(flow.key, submission.id);
-          throw error;
-        }
-        settled(flow.key, requestId);
+        const requestId = open.get(flow.key)?.requestId ?? newRequestId();
+        open.set(flow.key, { requestId, intent: prepared.intent });
+        await prepared.keep(requestId);
+        open.delete(flow.key);
         drafts.accept(flow.key, submission.id);
         return "sent";
+      } catch (error) {
+        drafts.release(flow.key, submission.id, prepared?.references);
+        throw error;
       } finally {
         finish();
         if (order.get(flow.key) === turn) order.delete(flow.key);
       }
     },
-    unsettled: (key) => (open.get(key) ?? []).map((held) => held.requestId),
+    unsettled: (key) => open.has(key) ? [open.get(key)!.requestId] : [],
   };
 }
 

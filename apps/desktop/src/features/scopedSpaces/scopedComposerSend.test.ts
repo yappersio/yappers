@@ -4,9 +4,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createConversationDrafts } from "../composer/conversationDrafts";
+import { hydrateDurableSends } from "../composer/durableSends";
+import { listPendingSends } from "../../bridge/pendingSendsBridge";
+import { SEND_DISCARD_FAILED } from "../../state/sendQueue";
 import type { SpaceReference } from "../../state/sendIntents";
 import {
-  CHANNEL, NEWS, PEER, STAFF, channelComposer, conversationComposer, holdWrites, installNative, keptIntents, knowChannels,
+  ACCOUNT, CHANNEL, NEWS, PEER, SPACE, STAFF, channelComposer, conversationComposer, holdWrites, installNative, keptIntents, knowChannels,
   native, restart, session, settle,
 } from "../../test/sendWorld";
 
@@ -26,6 +29,149 @@ const span = (start: number, name: string, id: string): SpaceReference =>
   ({ start, end: start + 1 + name.length, kind: "channel", id });
 
 const sent = () => native.sends.map(({ text, references }) => ({ text, references }));
+
+describe("desktop send regressions", () => {
+  it.each([".staff", "🔒staff", "staff"])("keeps #%s through a rename before dispatch", async name => {
+    native.channels = [{ channelId: STAFF, name, isPrivate: true }];
+    const text = `see #${name}`;
+    const references = [span(4, name, STAFF)];
+    const world = session({ heldAtStart: true });
+    const view = channelComposer(world, CHANNEL);
+    view.type(text);
+    await view.enter();
+    expect(keptIntents()[0]?.intent).toMatchObject({ references });
+    expect(native.channelReads).toBe(1);
+    knowChannels([{ channelId: STAFF, name: "team", isPrivate: true }]);
+    world.scoped.release();
+    await settle();
+    expect(sent()).toEqual([{ text, references }]);
+  });
+
+  it.each([false, true])("uses the saved private span with a warm cache, restart=%s", async reload => {
+    knowChannels([{ channelId: STAFF, name: ".staff", isPrivate: true }]);
+    const world = session({ heldAtStart: true });
+    const view = channelComposer(world, CHANNEL);
+    view.type("see #.staff");
+    await view.enter();
+    knowChannels([{ channelId: STAFF, name: "team", isPrivate: true }]);
+    if (reload) await restart();
+    else world.scoped.release();
+    await settle();
+    expect(sent()).toEqual([{ text: "see #.staff", references: [span(4, ".staff", STAFF)] }]);
+  });
+
+  it("repairs a version 1 picker offset before treating it as coverage", async () => {
+    const text = "#news hi #staff";
+    const intent = JSON.stringify({ v: 1, kind: "space", spaceId: SPACE, channelId: CHANNEL, text,
+      references: [span(0, "news", NEWS), span(7, "staff", STAFF)] });
+    native.rows.push({ requestId: "a".repeat(32), intent, createdAtMs: 1, state: "queued", errorCode: null });
+    knowChannels([{ channelId: STAFF, name: "staff", isPrivate: true }]);
+    await restart();
+    expect(sent()).toEqual([{ text, references: [span(0, "news", NEWS), span(9, "staff", STAFF)] }]);
+  });
+
+  it.each(["dm", "space"])("a stale startup snapshot cannot restore a replaced %s", async kind => {
+    const world = session({ heldAtStart: true });
+    const view = kind === "dm" ? conversationComposer(world, PEER) : channelComposer(world, CHANNEL);
+    let finish!: (rows: typeof native.rows) => void;
+    const loading = hydrateDurableSends(ACCOUNT, { list: () => new Promise(resolve => { finish = resolve; }) },
+      world, () => true);
+    view.type("original");
+    native.commitThenFail = true;
+    await expect(view.enter()).rejects.toBeDefined();
+    const stale = await listPendingSends();
+    view.type("replacement");
+    await view.enter();
+    finish(stale);
+    await loading;
+    await settle();
+    expect(native.sends.map(send => send.text)).toEqual(["replacement"]);
+  });
+
+  it("a cancelled reply stays cancelled across a restart even when deletion fails", async () => {
+    const view = channelComposer(session(), CHANNEL);
+    view.reply({ targetId: "9".repeat(64), authorAccountId: PEER, authorName: "Ada", own: false, excerpt: "q", hasAttachments: false });
+    view.type("answer");
+    native.commitThenFail = true;
+    await expect(view.enter()).rejects.toBeDefined();
+    view.reply(null);
+    native.discardFails = true;
+    await expect(view.enter()).rejects.toBeDefined();
+    const world = await restart();
+    expect(native.sends).toEqual([]);
+    expect(native.rows[0]?.errorCode).toBe(SEND_DISCARD_FAILED);
+    expect(Object.values(world.scoped.store.getState().status)[0]?.discard).toBe("failed");
+  });
+
+  it("leaves a lost acknowledgement with the draft on owner remount", async () => {
+    const world = session();
+    const view = conversationComposer(world, PEER);
+    view.type("original");
+    native.commitThenFail = true;
+    await expect(view.enter()).rejects.toBeDefined();
+    await hydrateDurableSends(ACCOUNT, { list: listPendingSends }, world, () => true);
+    await settle();
+    expect(native.sends).toEqual([]);
+    view.type("replacement");
+    await view.enter();
+    await restart();
+    expect(native.sends.map(send => send.text)).toEqual(["replacement"]);
+  });
+
+  it("keeps saving after a failed load and resumes in the original order", async () => {
+    const old = channelComposer(session({ heldAtStart: true }), CHANNEL);
+    old.type("first");
+    await old.enter();
+    const world = session({ heldAtStart: true });
+    await expect(hydrateDurableSends(ACCOUNT, { list: async () => { throw Error("storage"); } },
+      world, () => true)).rejects.toThrow("storage");
+    const view = channelComposer(world, CHANNEL);
+    view.type("second");
+    await view.enter();
+    await settle();
+    expect(keptIntents().map(row => row.intent?.text)).toEqual(["first", "second"]);
+    expect(native.sends).toEqual([]);
+    await hydrateDurableSends(ACCOUNT, { list: listPendingSends }, world, () => true);
+    await settle();
+    expect(native.sends.map(send => send.text)).toEqual(["first", "second"]);
+  });
+
+  it("only notifies the member picked in this submission", async () => {
+    const world = session({ heldAtStart: true });
+    const view = channelComposer(world, CHANNEL);
+    for (const [name, id] of [["Ann", PEER], ["Anna", ACCOUNT]] as const) {
+      const pick = { reference: { start: 0, end: name.length + 1, kind: "member" as const, id } };
+      world.drafts.replace(view.key, 0, 0, `@${name} `, pick);
+      await view.enter();
+    }
+    expect(keptIntents()[1]?.intent).toMatchObject({ mentions: [ACCOUNT] });
+    await restart();
+    expect(native.sends.map(send => send.mentions)).toEqual([[PEER], [ACCOUNT]]);
+  });
+
+  it("a lost save response keeps a typed private reference even after a rename", async () => {
+    knowChannels([{ channelId: STAFF, name: "staff", isPrivate: true }]);
+    const view = channelComposer(session(), CHANNEL);
+    view.type("  see #staff");
+    native.commitThenFail = true;
+    await expect(view.enter()).rejects.toBeDefined();
+    const id = native.rows[0]!.requestId;
+    knowChannels([{ channelId: STAFF, name: "team", isPrivate: true }]);
+    await view.enter();
+    await settle();
+    expect(native.sends).toMatchObject([{ requestId: id, references: [span(4, "staff", STAFF)] }]);
+  });
+
+  it("refuses to guess when the bad version 1 offset cannot be repaired", async () => {
+    const intent = JSON.stringify({ v: 1, kind: "space", spaceId: SPACE, channelId: CHANNEL,
+      text: "old #staff", references: [span(2, "staff", STAFF)] });
+    native.rows.push({ requestId: "a".repeat(32), intent, createdAtMs: 1, state: "queued", errorCode: null });
+    knowChannels([]);
+    const world = await restart();
+    expect(native.sends).toEqual([]);
+    expect(Object.values(world.scoped.store.getState().status)[0]?.state).toBe("failed");
+  });
+});
 
 function deferredCheck() {
   let pass!: (passed: boolean) => void;
@@ -77,9 +223,9 @@ describe("finding 2: the draft's span survives an edit across a remount, and a t
     const view = channelComposer(world, CHANNEL);
     view.pick("staff", STAFF);
     // An edit has its own draft; a remount gives it a new one; cancelling drops it.
-    const firstEdit = createConversationDrafts(1);
+    const firstEdit = createConversationDrafts();
     firstEdit.type("edit", "an older message");
-    const remountedEdit = createConversationDrafts(1);
+    const remountedEdit = createConversationDrafts();
     remountedEdit.type("edit", "an older message");
     remountedEdit.forget("edit");
     expect(world.drafts.read(view.key)).toMatchObject({ text: "#staff ", references: [span(0, "staff", STAFF)] });
@@ -94,8 +240,7 @@ describe("finding 2: the draft's span survives an edit across a remount, and a t
     const view = channelComposer(world, CHANNEL);
     view.type("see #staff");
     expect(await view.enter()).toBe("sent");
-    // Nothing known when it was kept; the restart's send reads the channel list first.
-    expect(keptIntents()[0]?.intent).not.toHaveProperty("references");
+    expect(keptIntents()[0]?.intent).toMatchObject({ references: [span(4, "staff", STAFF)] });
     await restart();
     expect(native.channelReads).toBe(1);
     expect(sent()).toEqual([{ text: "see #staff", references: [span(4, "staff", STAFF)] }]);
@@ -144,7 +289,7 @@ describe("finding 3: a retry never duplicates or changes a message the device ma
     await expect(view.enter()).rejects.toBeDefined();
     view.type("hello, fixed");
     native.discardFails = true;
-    await expect(view.enter()).rejects.toEqual({ code: "pending_send_storage_failed" });
+    await expect(view.enter()).rejects.toEqual({ code: SEND_DISCARD_FAILED });
     expect(view.text).toBe("hello, fixed");
     await settle();
     expect(native.sends).toEqual([]);

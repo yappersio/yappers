@@ -36,6 +36,7 @@ import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
 import { holdsSentDraft } from "../composer/sentDraft";
 import { useCompositionCut } from "../composer/compositionCut";
+import { SEND_DISCARD_FAILED } from "../../state/sendQueue";
 import { textSends } from "../composer/textSend";
 import { conversationDrafts, freeDraft } from "../composer/conversationDrafts";
 import { offerUnreadableSendsRecovery } from "../composer/unreadableSends";
@@ -147,7 +148,8 @@ export function MessageComposer({
   );
   // A Yapp's sendToChat text not merged in yet (the effect below takes it) shows already.
   const openingAppDraft = peekWebxdcDraft(appDraftTarget);
-  const draft = openingAppDraft === null ? shown.text : mergeWebxdcDraftText(shown.text, openingAppDraft.text);
+  const editable = freeDraft(shown).text;
+  const draft = openingAppDraft === null ? editable : mergeWebxdcDraftText(editable, openingAppDraft.text);
   const [noticeKey, setNoticeKey] = useState(key);
   // A note of this composer's own (the files the send would refuse), until the files change.
   const [notice, setNotice] = useState<string | null>(null);
@@ -163,7 +165,7 @@ export function MessageComposer({
   const currentKey = useRef(key);
   currentKey.current = key;
   function setDraft(value: string) {
-    conversationDrafts.type(draftKey, value);
+    conversationDrafts.setFree(draftKey, value);
   }
   /**
    * Clears what a command or a file send took, once it went: the free text (after any message still
@@ -189,7 +191,7 @@ export function MessageComposer({
         incoming = drainWebxdcDraft(appDraftTarget)
       ) {
         if (incoming.text.length > 0) {
-          conversationDrafts.type(draftKey, mergeWebxdcDraftText(conversationDrafts.read(draftKey).text, incoming.text));
+          conversationDrafts.setFree(draftKey, mergeWebxdcDraftText(freeDraft(conversationDrafts.read(draftKey)).text, incoming.text));
         }
         if (incoming.selection !== null) dmTray.adoptExternal(target, incoming.selection);
       }
@@ -261,6 +263,7 @@ export function MessageComposer({
   usePerfReportDelivery(key, addFiles);
 
   const onPaste = useComposerPaste({
+    contextKey: draftKey,
     value: draft,
     setValue: setDraft,
     edit,
@@ -374,7 +377,7 @@ export function MessageComposer({
     // The answer this message carries; the strip closes with the send.
     const answered = reply === null ? {} : { replyTo: reply };
     if (withFiles) {
-      if (tooLarge || asking.current) return;
+      if (tooLarge || asking.current || shown.pending.length) return;
       const held = dmTray.store.getState().trays[dmTrayKey(target)]?.selection ?? null;
       const submitted = taken;
       asking.current = true;
@@ -391,7 +394,7 @@ export function MessageComposer({
           return dmTray.send(target, async files => {
             if (unstripped === "sendAnyway") files = { ...files, selection: { ...files.selection, allowUnstripped: true } };
             await sendDirectFiles({ accountId, peerAccountId, files, ...answered }, submitted.trim());
-            if (reply !== null) composerReplies.clear(key);
+            if (reply !== null && composerReplies.store.getState().replies[key] === reply) composerReplies.clear(key);
             clearSubmitted(taken);
             typing.stop();
           });
@@ -423,6 +426,10 @@ export function MessageComposer({
       },
       (error: unknown) => {
         const code = commandErrorCode(error);
+        if (code === SEND_DISCARD_FAILED) {
+          toast.show({ tone: "danger", title: composerText.discardSendFailed, owner: "composer" });
+          return;
+        }
         if (here()) setNotice(text.sendFailed(code));
         offerUnreadableSendsRecovery(code, composerText.unreadableSends);
       },
@@ -461,7 +468,7 @@ export function MessageComposer({
           mention.follow(next);
         }}
         onSubmit={submit}
-        sendBlocked={tray.work?.kind === "adding"}
+        sendBlocked={tray.work?.kind === "adding" || (withFiles && shown.pending.length > 0)}
         sendState={tray.work?.kind === "sending" ? "sending" : "idle"}
         readOnly={false}
         feedback={feedback}

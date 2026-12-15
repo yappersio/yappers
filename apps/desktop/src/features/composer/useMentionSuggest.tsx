@@ -36,7 +36,6 @@ import { applyEmojiShortcode, emojiShortcodeMatches, findEmojiShortcodeToken,
   replaceCompletedEmoji } from "./emojiShortcodeModel";
 import { readRecentEmoji, recordRecentEmoji, selectEmojiTone } from "./emojiModel";
 import { pickedReference } from "./referenceModel";
-import type { PickedPerson } from "./conversationDrafts";
 import type { SpaceReference } from "../../state/sendIntents";
 import { getLoadedEmojiCatalog, loadEmojiCatalog, useEmojiCatalog, type EmojiCatalog } from "./emojiCatalog";
 import { emojiToneStore, useEmojiTone } from "./emojiToneStore";
@@ -44,10 +43,8 @@ import { createPendingEmojiInput, type PendingEmojiTicket } from "./emojiPending
 
 /** The picks of the draft a composer edits, and how a pick is written into it. */
 export interface DraftPicks {
-  references: readonly SpaceReference[];
-  people: ReadonlyMap<string, string>;
   /** Replaces `[start, end)` of the draft with `insert`, recording `add`; false when the draft refuses it. */
-  replace(start: number, end: number, insert: string, add?: { reference: SpaceReference; person?: PickedPerson }): boolean;
+  replace(start: number, end: number, insert: string, add?: { reference: SpaceReference }): boolean;
 }
 
 export interface MentionSuggest {
@@ -66,16 +63,6 @@ export interface MentionSuggest {
     "aria-activedescendant"?: string;
   };
   open: boolean;
-  /**
-   * The people picked from the list whose "@name" `text` still holds, at most `MAX_PICKED_MENTIONS`
-   * of them (P-PRESENCE-SCALE D4: each is told of the message). Picks start over with each context.
-   */
-  picked(text: string): string[];
-  /**
-   * #220: the channel and member references picked from the list whose spans `text` still holds,
-   * in ascending order.
-   */
-  references(text: string): SpaceReference[];
 }
 
 /** The most picked people one message tells (`MENTION_NOTICE_ACCOUNTS`). */
@@ -111,12 +98,14 @@ export function handleMentionSuggestionKey(event: SuggestionKey, {
   }
 }
 
-/** The people picked whose "@name" `text` still holds, at most `MAX_PICKED_MENTIONS` (pure). */
-export function pickedMentions(people: ReadonlyMap<string, string>, text: string): string[] {
-  return [...people]
-    .filter(([, name]) => text.includes(`@${name}`))
-    .map(([accountId]) => accountId)
-    .slice(0, MAX_PICKED_MENTIONS);
+/** Only the surviving member spans of this message can produce notices. */
+export function pickedMentions(references: readonly SpaceReference[]): string[] {
+  const ids = new Set<string>();
+  for (const ref of references) {
+    if (ref.kind === "member") ids.add(ref.id);
+    if (ids.size === MAX_PICKED_MENTIONS) break;
+  }
+  return [...ids];
 }
 
 /** What a pick does to `value`: the exact replacement, the reference it records, and the result. */
@@ -125,7 +114,6 @@ export interface PickedReplacement {
   end: number;
   insert: string;
   reference: SpaceReference | null;
-  person?: PickedPerson;
   value: string;
   caret: number;
 }
@@ -157,7 +145,6 @@ export function pickedReplacement(
     end: value.length - (result.value.length - result.caret),
     insert: result.value.slice(token.start, result.caret),
     reference,
-    ...("accountId" in candidate ? { person: { accountId: candidate.accountId, name: candidate.name } } : {}),
     value: result.value,
     caret: result.caret,
   };
@@ -201,8 +188,6 @@ export function useMentionSuggest({
   const latest = useRef({ enabled, contextKey });
   latest.current = { enabled, contextKey };
   const tone = useEmojiTone();
-  const picks = useRef(draft);
-  picks.current = draft;
   useEffect(() => () => { lifetime.current.cancel(); pending.current = null; }, [contextKey]);
 
   // The list stands above the composer's bar, which exists once the input does.
@@ -271,8 +256,7 @@ export function useMentionSuggest({
       lifetime.current.cancel(); pending.current = null;
       if ("char" in candidate) recordRecentEmoji(candidate.char);
       if (draft !== undefined) {
-        const add = picked.reference === null ? undefined
-          : { reference: picked.reference, ...(picked.person === undefined ? {} : { person: picked.person }) };
+        const add = picked.reference === null ? undefined : { reference: picked.reference };
         if (!draft.replace(picked.start, picked.end, picked.insert, add)) return;
       }
       const result = picked;
@@ -378,16 +362,7 @@ export function useMentionSuggest({
     />
   );
 
-  const picked = useCallback((text: string) => pickedMentions(picks.current?.people ?? new Map(), text), []);
-
-  const references = useCallback(
-    (text: string) => (picks.current?.references ?? []).filter((reference) => reference.end <= text.length),
-    [],
-  );
-
   return {
-    picked,
-    references,
     list,
     follow,
     onKeyDown,

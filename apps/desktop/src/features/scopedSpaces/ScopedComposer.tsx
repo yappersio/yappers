@@ -33,6 +33,7 @@ import { insertDroppedText } from "../../shared/ui/composite/composerDropModel";
 import type { ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { useCompositionCut } from "../composer/compositionCut";
+import { SEND_DISCARD_FAILED } from "../../state/sendQueue";
 import { textSends } from "../composer/textSend";
 import { conversationDrafts, createConversationDrafts, freeDraft } from "../composer/conversationDrafts";
 import { offerUnreadableSendsRecovery } from "../composer/unreadableSends";
@@ -56,14 +57,14 @@ import { ExpressionPicker, type PickedGif } from "../expressions/ExpressionPicke
 import type { PickedSticker } from "../expressions/StickerTab";
 import { mentionCandidates } from "../composer/mentionModel";
 import { channelCandidates } from "../composer/channelModel";
-import { referencesForSend } from "../composer/referenceModel";
+import { adjustReferences, referencesForSend } from "../composer/referenceModel";
 import { insertText } from "../composer/pasteModel";
 import { composerReplies } from "../composer/replyStore";
 import { currentSelection, useDraftEditor } from "../composer/useDraftEditor";
 import { useComposerPaste } from "../composer/useComposerPaste";
 import { useDropImport } from "../composer/useDropImport";
 import { useFileDrop } from "../composer/useFileDrop";
-import { useMentionSuggest } from "../composer/useMentionSuggest";
+import { pickedMentions, useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
 import { OnboardingPendingBar } from "./onboarding/OnboardingPendingBar";
 
@@ -74,7 +75,8 @@ import {
   removeScopedAttachmentFile,
   sendScopedAttachmentsAction,
 } from "./scopedAttachmentActions";
-import { scopedSendKey, scopedSendQueue } from "./scopedSendQueue";
+import { scopedChannelSource, scopedSendKey } from "./scopedSendQueue";
+import { redactReferences, redactedFileText } from "./sendRedaction";
 import { scopedTextSendFlow } from "./scopedTextSend";
 import { editScopedMessageAction } from "./scopedSpaceActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
@@ -289,7 +291,7 @@ export function ScopedComposer({
   // after the composer went never copies a stale draft over it. An edit has its own draft beside it
   // and never moves the channel's (G0 finding 2).
   const draftKey = scopedDraftKey(spaceId, scopeId);
-  const [editDrafts] = useState(() => createConversationDrafts(1));
+  const [editDrafts] = useState(() => createConversationDrafts());
   const owner = editing === null ? conversationDrafts : editDrafts;
   const ownerKey = editing === null ? draftKey : EDIT_DRAFT;
   const shown = useSyncExternalStore(
@@ -299,13 +301,9 @@ export function ScopedComposer({
   );
   // A Yapp's sendToChat text not merged in yet (the effect below takes it on mount) shows already.
   const openingAppDraft = editing === null ? peekWebxdcDraft(appDraftTarget) : null;
-  const value = openingAppDraft === null ? shown.text : mergeWebxdcDraftText(shown.text, openingAppDraft.text);
-  const setValue = useCallback((next: string | ((current: string) => string)) => {
-    const current = owner.read(ownerKey).text;
-    owner.type(ownerKey, typeof next === "function" ? next(current) : next);
-  }, [owner, ownerKey]);
-  /** Sets the text after any submission still waiting to be kept. */
-  const setFreeText = useCallback((next: string) => owner.setFree(ownerKey, next), [owner, ownerKey]);
+  const editable = freeDraft(shown).text;
+  const value = openingAppDraft === null ? editable : mergeWebxdcDraftText(editable, openingAppDraft.text);
+  const setValue = useCallback((next: string) => owner.setFree(ownerKey, next), [owner, ownerKey]);
   const [sendState, setSendState] = useState<ComposerSendState>("idle");
   const [feedback, setFeedback] = useState<ComposerFeedback | null>(null);
   const [selection, publishSelection] = useState<SpaceAttachmentSelection | null>(null);
@@ -377,7 +375,7 @@ export function ScopedComposer({
         incoming = drainWebxdcDraft(appDraftTarget)
       ) {
         if (incoming.text.length > 0) {
-          conversationDrafts.type(draftKey, mergeWebxdcDraftText(conversationDrafts.read(draftKey).text, incoming.text));
+          conversationDrafts.setFree(draftKey, mergeWebxdcDraftText(freeDraft(conversationDrafts.read(draftKey)).text, incoming.text));
         }
         if (incoming.selection !== null) {
           if (selectionRef.current === null) setSelection(incoming.selection);
@@ -492,8 +490,6 @@ export function ScopedComposer({
     edit,
     contextKey: `${accountId}:${spaceId}:${scopeId}`,
     draft: {
-      references: shown.references,
-      people: shown.people,
       replace: (start, end, insert, add) => owner.replace(ownerKey, start, end, insert, add),
     },
   });
@@ -523,7 +519,7 @@ export function ScopedComposer({
   const roles = rolesEntry?.kind === "roles" ? rolesEntry.roles : null;
   const [commandForm, setCommandForm] = useState<SlashItem | null>(null);
   const runPicked = useCallback((item: SlashItem) => {
-    setFreeText("");
+    setValue("");
     if (item.command.options.length > 0) {
       setCommandForm(item);
       return;
@@ -540,7 +536,7 @@ export function ScopedComposer({
     }).catch((error: unknown) => {
       toast.show({ tone: "danger", title: text.errorMessage(commandErrorCode(error)) });
     });
-  }, [channelId, spaceId, text, thread]);
+  }, [channelId, setValue, spaceId, text, thread]);
   const slash = useSlashCommands({
     enabled: !readOnly && editing === null,
     value,
@@ -651,6 +647,7 @@ export function ScopedComposer({
   }
 
   const onPaste = useComposerPaste({
+    contextKey: ownerKey,
     value,
     setValue,
     edit,
@@ -658,6 +655,15 @@ export function ScopedComposer({
     counter: COUNTER,
     limitLabel: composerText.limitCharacters(numbers.format(SCOPED_MESSAGE_MAX_LENGTH)),
     longText: editing === null && canAttach,
+    async fileText(next) {
+      try {
+        const picks = adjustReferences(value, next, freeDraft(shown).references);
+        return await redactedFileText(spaceId, next, picks, scopedChannelSource);
+      } catch (error) {
+        setFeedback({ tone: "danger", text: text.errorMessage(commandErrorCode(error)) });
+        return null;
+      }
+    },
     addFiles,
   });
 
@@ -755,10 +761,10 @@ export function ScopedComposer({
 
   async function submit() {
     // What Enter takes: the edit's text, or the draft's text after any submission still being kept.
-    const submittedDraft = editing === null ? freeDraft(shown) : { text: value, references: shown.references };
+    const submittedDraft = freeDraft(owner.read(ownerKey));
     const submitted = submittedDraft.text;
     const trimmed = submitted.trim();
-    if (busy || readOnly) {
+    if (busy || readOnly || (selection !== null && shown.pending.length > 0)) {
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "ignored-busy" });
       return;
     }
@@ -777,7 +783,18 @@ export function ScopedComposer({
     }
     // #220: the channel and member spans the pickers wrote, in the trimmed text's units; the word
     // filter's check counts the people and roles they name (external findings 5, B10).
-    const references = referencesForSend(submitted, trimmed, submittedDraft.references);
+    let references = referencesForSend(submitted, trimmed, submittedDraft.references);
+    // Edits and file captions bypass the durable text queue.
+    if (editing !== null || selection !== null) {
+      try {
+        references = await redactReferences(spaceId, trimmed, references, scopedChannelSource);
+      } catch (error) {
+        setFeedback({ tone: "danger", text: text.errorMessage(commandErrorCode(error)) });
+        return;
+      }
+      if (!mounted.current || latestValue.current !== submitted || latest.current.editing !== editing ||
+          selectionRef.current !== selection) return;
+    }
     if (editing !== null) {
       if (!(await wordFilter.passes(trimmed, submitted, references))) return;
       if (trimmed.length === 0 || editing.content.kind !== "available") return;
@@ -816,8 +833,6 @@ export function ScopedComposer({
     }
     // The answer this message carries; a reply begun while it sends is not this one's to clear.
     const answered = reply;
-    // The people picked in the mention list and still named in the text, with or without files.
-    const mentions = mention.picked(trimmed);
     if (selection === null) {
       // FE-02, G0 (send queue invariants, `state/sendQueue.ts`): Enter locks the draft's free text as
       // a submission. Its word-filter check starts now; it is kept on this device in Enter order, and
@@ -832,12 +847,15 @@ export function ScopedComposer({
           channelId,
           ...(thread === undefined ? {} : { thread }),
           replyTo: answered,
-          people: shown.people,
           judge: (checked, checkedReferences) => wordFilter.judge(checked, checkedReferences),
         }));
         if (outcome !== "sent") return;
       } catch (error) {
         const code = commandErrorCode(error);
+        if (code === SEND_DISCARD_FAILED) {
+          toast.show({ tone: "danger", title: composerText.discardSendFailed, owner: "composer" });
+          return;
+        }
         if (lifetime.current(visible)) {
           setFeedback({ tone: "danger", text: text.sendFailed(text.errorMessage(code)) });
         }
@@ -867,7 +885,7 @@ export function ScopedComposer({
       trimmed.length > 0 ? trimmed : null,
       selection,
       answered?.targetId ?? null,
-      mentions,
+      pickedMentions(references),
       references,
       unstripped === "sendAnyway",
       thread ?? null,
@@ -989,7 +1007,7 @@ export function ScopedComposer({
         onPickedFiles={async files => { await addFiles(files.map(browserFileSource)); }}
         attachBusy={picking || adding}
         attachBlockedReason={newcomer !== null && canAttach ? text.attachNewcomer(newcomer) : null}
-        sendBlocked={adding || newcomerBlocked !== null}
+        sendBlocked={adding || newcomerBlocked !== null || (selection !== null && shown.pending.length > 0)}
         maxLength={SCOPED_MESSAGE_MAX_LENGTH}
         counter={COUNTER}
         placeholder={placeholder ?? (isMobileRuntime() ? messages.messages.mobileComposerPlaceholder : text.composerPlaceholder(channelName))}

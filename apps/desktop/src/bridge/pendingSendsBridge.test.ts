@@ -14,6 +14,12 @@ beforeEach(() => {
 });
 
 describe("the pending sends bridge (FE-02)", () => {
+  it("keeps a failed seal visible for recovery alongside readable rows", async () => {
+    const failed = { requestId: REQUEST, intent: "", state: "failed", errorCode: "send_unreadable", createdAtMs: 5 };
+    const readable = { ...failed, requestId: "a".repeat(32), intent: "{}", state: "queued", errorCode: null };
+    vi.mocked(invoke).mockResolvedValue([failed, readable]);
+    expect(await listPendingSends()).toEqual([failed, readable]);
+  });
   it("makes request ids the native side takes, and refuses others before invoking", async () => {
     const id = newSendRequestId();
     expect(isSendRequestId(id)).toBe(true);

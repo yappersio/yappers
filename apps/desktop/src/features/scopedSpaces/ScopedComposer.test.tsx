@@ -5,6 +5,9 @@ import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 import type { ComposerReply } from "../composer/replyModel";
+import { conversationDrafts } from "../composer/conversationDrafts";
+import type { ComposerPasteOptions } from "../composer/useComposerPaste";
+import { confirmQueue } from "../../shared/ui/overlay/useConfirm";
 import { drainWebxdcDraft, receiveWebxdcDraft } from "../webxdc/webxdcDraft";
 
 import {
@@ -13,6 +16,7 @@ import {
   releaseScopedComposerSelection,
   setScopedComposerSelection,
   ScopedComposer,
+  scopedDraftKey,
 } from "./ScopedComposer";
 import { discardScopedAttachmentSelection, pickScopedAttachments } from "./scopedAttachmentActions";
 
@@ -39,6 +43,44 @@ beforeEach(() => {
 const ACCOUNT_ID = "f".repeat(64);
 const SPACE_ID = "a".repeat(64);
 const CHANNEL_ID = "b".repeat(64);
+
+const paste = vi.hoisted(() => ({
+  addFiles: vi.fn<ComposerPasteOptions["addFiles"]>(),
+  handler: null as ReturnType<typeof import("../composer/useComposerPaste").useComposerPaste> | null,
+}));
+vi.mock("../composer/useComposerPaste", async load => {
+  const original = await load<typeof import("../composer/useComposerPaste")>();
+  return { ...original, useComposerPaste(options: ComposerPasteOptions) {
+    paste.handler = original.useComposerPaste({ ...options, addFiles: paste.addFiles });
+    return paste.handler;
+  } };
+});
+
+it.each(["before", "after"])("only stages editable text when confirming a paste %s a pending save", async when => {
+  const key = scopedDraftKey(SPACE_ID, CHANNEL_ID);
+  const long = "x".repeat(2001);
+  try {
+    conversationDrafts.replace(key, 0, 0, "#staff ", { reference: { kind: "channel", id: CHANNEL_ID, start: 0, end: 6 } });
+    const pending = conversationDrafts.submit(key)!;
+    conversationDrafts.setFree(key, "abc");
+    paste.addFiles.mockReset().mockResolvedValue({ kind: "added" });
+    const field = textContent(byRole(render(), "textbox", "Message #news")!);
+    paste.handler!({
+      clipboardData: { files: [], getData: () => long },
+      currentTarget: { selectionStart: field.length - 2, selectionEnd: field.length - 1 },
+      preventDefault() {},
+    } as unknown as Parameters<NonNullable<typeof paste.handler>>[0]);
+    if (when === "after") conversationDrafts.accept(key, pending.id);
+    confirmQueue.settle(confirmQueue.head()!.id, { status: "confirmed" });
+    await vi.waitFor(() => expect(paste.addFiles).toHaveBeenCalledOnce());
+    expect(await paste.addFiles.mock.calls[0]![0][0]!.content.text()).toBe(`a${long}c`);
+    if (when === "before") conversationDrafts.accept(key, pending.id);
+    expect(conversationDrafts.read(key).text).toBe("");
+  } finally {
+    conversationDrafts.forget(key);
+    confirmQueue.drain();
+  }
+});
 
 describe("ScopedComposer attachment lifetime", () => {
   const picked = {

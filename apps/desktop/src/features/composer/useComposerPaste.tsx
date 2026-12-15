@@ -15,7 +15,7 @@ import { counterView, type ComposerCounter } from "../../shared/ui/composite/sen
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 
 import { browserFileSource, textFileSource, type AddOutcome, type PastedSource } from "./composerFiles";
-import { LONG_TEXT_FILE_NAME, draftAfterPaste, insertText, routePaste } from "./pasteModel";
+import { LONG_TEXT_FILE_NAME, insertText, routePaste } from "./pasteModel";
 
 /** How much of a long text the prompt shows. */
 const PREVIEW_CHARS = 400;
@@ -30,6 +30,7 @@ export function longTextPreview(text: string): string {
 }
 
 export interface ComposerPasteOptions {
+  contextKey?: string;
   /** The draft now. */
   value: string;
   setValue(next: string): void;
@@ -42,6 +43,8 @@ export interface ComposerPasteOptions {
   limitLabel: string;
   /** Whether a long text may go as a file (not while an edit is open). */
   longText: boolean;
+  /** Plain files have no reference spans. A Space must redact private names itself. */
+  fileText?(next: string): Promise<string | null>;
   /** Puts files into the tray; says itself how that went to the reader. */
   addFiles(files: PastedSource[]): Promise<AddOutcome>;
 }
@@ -65,7 +68,8 @@ export function useComposerPaste(
 
   const offerFile = useCallback(
     async (pasted: string, next: string, start: number, end: number) => {
-      const { maxLength, counter, limitLabel } = latest.current;
+      const { maxLength, counter, limitLabel, value, fileText, contextKey } = latest.current;
+      const isCurrent = () => mounted.current && contextKey === latest.current.contextKey;
       const fits = !counterView(next, maxLength, counter).over;
       const characters = numbers.format(characterLength(next));
       const answer = await confirm({
@@ -86,19 +90,22 @@ export function useComposerPaste(
         confirmLabel: text.sendAsFile,
         cancelLabel: fits ? text.keepAsText : text.dontPaste,
         // The composer went away (a channel switch) while the prompt was open: nothing to do.
-        target: { key: "composer-long-text", isCurrent: () => mounted.current },
+        target: { key: "composer-long-text", isCurrent },
       });
-      if (!mounted.current) return;
-      // The draft as it stands now: the prompt held the pasted text, not a snapshot of the draft.
+      if (!isCurrent()) return;
       const now = latest.current.value;
       if (answer.status === "confirmed") {
-        const whole = draftAfterPaste(now, pasted, start, end);
+        // Only stage the exact selection offered. A refused send may have
+        // restored other text ahead of it while the dialog was open.
+        const whole = fileText ? await fileText(next) : next;
+        if (whole === null || !isCurrent()) return;
         const outcome = await latest.current.addFiles([textFileSource(whole, LONG_TEXT_FILE_NAME)]);
-        if (outcome.kind === "added" && mounted.current && latest.current.value === now) {
+        if (outcome.kind === "added" && isCurrent() && latest.current.value === value) {
           latest.current.setValue("");
         }
       } else if (answer.status === "cancelled" && fits) {
-        const kept = insertText(now, pasted, start, end);
+        const offset = value.length && now.endsWith(value) ? now.length - value.length : 0;
+        const kept = insertText(now, pasted, start + offset, end + offset);
         latest.current.edit(kept.value, kept.caret);
       }
     },

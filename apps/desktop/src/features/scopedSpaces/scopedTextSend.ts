@@ -10,7 +10,8 @@ import { pickedMentions } from "../composer/useMentionSuggest";
 import type { SpaceReference } from "../../state/sendIntents";
 import type { SendQueue } from "../../state/sendQueue";
 
-import { scopedSendQueue, type ScopedSendTarget } from "./scopedSendQueue";
+import { scopedChannelSource, scopedSendQueue, type ScopedSendTarget } from "./scopedSendQueue";
+import { CHANNELS_UNKNOWN, redactReferences } from "./sendRedaction";
 
 export interface ScopedTextSend {
   key: string;
@@ -19,8 +20,6 @@ export interface ScopedTextSend {
   thread?: string;
   /** The message answered, as Enter found it. */
   replyTo: ComposerReply | null;
-  /** The people picked in the draft. */
-  people: ReadonlyMap<string, string>;
   /** The word filter's look at the submitted text; absent, nothing is checked. */
   judge?(text: string, references: readonly SpaceReference[]): Promise<boolean>;
   queue?: SendQueue<ScopedSendTarget>;
@@ -36,9 +35,16 @@ export function scopedTextSendFlow(send: ScopedTextSend): TextSendFlow {
       check: (submission) => send.judge!(submission.text, referencesOf(submission)),
     }),
     forget: (requestId) => queue.forget(requestId),
-    prepare(submission) {
-      const references = referencesOf(submission);
-      const mentions = pickedMentions(send.people, submission.text);
+    async prepare(submission) {
+      const picks = referencesOf(submission);
+      // Complete the target before comparing, saving or dispatching it. When
+      // offline, keep the draft durable and require the lookup at dispatch.
+      const references = await redactReferences(send.spaceId, submission.text, picks, scopedChannelSource)
+        .catch(error => {
+          if (error !== CHANNELS_UNKNOWN) throw error;
+          return picks;
+        });
+      const mentions = pickedMentions(references);
       const target: ScopedSendTarget = {
         spaceId: send.spaceId,
         channelId: send.channelId,
@@ -48,6 +54,7 @@ export function scopedTextSendFlow(send: ScopedTextSend): TextSendFlow {
         ...(references.length === 0 ? {} : { references }),
       };
       return {
+        references,
         intent: JSON.stringify([target, submission.text]),
         keep: (requestId) => queue.submit(target, submission.text, requestId),
       };

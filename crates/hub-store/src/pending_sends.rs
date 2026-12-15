@@ -27,10 +27,13 @@ use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{Store, StoreError, schema};
 
-/// The most unsent messages one owner keeps.
+/// The most active unsent messages one owner keeps.
 ///
 /// bound: live -- work in flight; freed when it is sent or settles.
 pub const MAX_PENDING_SENDS_PER_OWNER: usize = 256;
+// Keep up to one previous queue of unreadable intents sealed for recovery
+// without exhausting the slots for new sends. No row format change.
+const MAX_STORED_SENDS: usize = 2 * MAX_PENDING_SENDS_PER_OWNER;
 /// The most bytes one sealed send intent may take.
 ///
 /// bound: object -- the size of one item; nothing accumulates.
@@ -177,7 +180,9 @@ impl Store {
                 }
                 None => {
                     let (count, last) = owner_rows(&rows, owner)?;
-                    if count >= MAX_PENDING_SENDS_PER_OWNER {
+                    if count >= MAX_PENDING_SENDS_PER_OWNER
+                        && !has_recovery_space(&rows, owner, count)?
+                    {
                         return Err(PendingSendError::QuotaExceeded);
                     }
                     let seq = next_seq(last)?;
@@ -460,7 +465,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
         let owner = &key[..OWNER_BYTES];
         let count = owners.entry(owner.to_vec()).or_default();
         *count += 1;
-        if *count > MAX_PENDING_SENDS_PER_OWNER {
+        if *count > MAX_STORED_SENDS {
             return Err(StoreError::Corrupt("pending sends exceed their bound"));
         }
         let mut request_key = owner.to_vec();
@@ -560,6 +565,30 @@ fn request_key(owner: PendingSendOwner, request_id: SendRequestId) -> [u8; REQUE
     key[..OWNER_BYTES].copy_from_slice(&owner_prefix(owner));
     key[OWNER_BYTES..].copy_from_slice(request_id.as_bytes());
     key
+}
+
+/// Only a full queue needs to count recovery rows. Ordinary failed sends
+/// still occupy their slots and retain their position.
+fn has_recovery_space(
+    rows: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    owner: PendingSendOwner,
+    count: usize,
+) -> Result<bool, PendingSendError> {
+    if count >= MAX_STORED_SENDS {
+        return Ok(false);
+    }
+    let (start, end) = seq_range(owner);
+    let mut active = count;
+    for entry in rows.range(start.as_slice()..=end.as_slice())? {
+        let (_, value) = entry?;
+        if decode_row(value.value())?.error_code.as_deref() == Some("send_unreadable") {
+            active -= 1;
+            if active < MAX_PENDING_SENDS_PER_OWNER {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// How many rows the owner holds in a seq-keyed table, and the last one's seq.

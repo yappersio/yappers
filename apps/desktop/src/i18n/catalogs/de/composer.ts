@@ -46,16 +46,15 @@ export const composerMessages = {
   mentionOnline: "Online",
   emojiSuggestionLabel: "Emoji-Vorschläge",
 
-  // Kept sends this version cannot read, offered for discard when they fill the device's waiting
-  // messages (`composer/unreadableSends.ts`).
+  pendingLoadFailed: "Gespeicherte Nachrichten konnten nicht geladen werden. Der Versand pausiert bis zum Laden.",
   unreadableSends: {
     title: (count: number) =>
       count === 1
         ? "1 gespeicherte Nachricht kann von dieser Version nicht gelesen werden"
         : `${count} gespeicherte Nachrichten können von dieser Version nicht gelesen werden`,
-    description: "Sie belegen den Platz, in dem neue Nachrichten bis zum Senden aufbewahrt werden. Verwirf sie, um deine zu senden.",
+    description: "Der Versand ist fehlgeschlagen. Du kannst die Nachrichten für eine kompatible Version behalten oder verwerfen.",
     discard: "Verwerfen",
-    discarded: "Platz frei. Sende deine Nachricht erneut.",
+    discarded: "Unlesbare Nachrichten verworfen.",
     discardFailed: "Sie konnten nicht verworfen werden. Versuche es erneut.",
   },
 
