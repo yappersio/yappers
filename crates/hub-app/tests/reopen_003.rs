@@ -54,6 +54,7 @@ type Hash = [u8; 32];
 const MARKER: &str = "TEST-0.0.3";
 const TEST_PASSWORD: &str = "G0-disposable-profile";
 const PAGE: usize = 100;
+const TEST_DRAFT: &str = "TEST unsent composer draft";
 const BACKUP_SETTINGS: &str = "backup-settings.json";
 const BACKUP_PREFERENCES: &str = "backup-preferences.json";
 const BACKUP_ANCHOR: &str = "restore-backup-anchor.bin";
@@ -124,6 +125,37 @@ struct SettingsDocument<T> {
     value: T,
 }
 
+/// The version-1 direct-send shape used by the desktop composer fixture.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FixtureDirectIntent {
+    v: u8,
+    kind: FixtureSendKind,
+    peer_account_id: String,
+    text: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum FixtureSendKind {
+    Direct,
+}
+
+fn direct_intent(bytes: &[u8]) -> Check<(AccountId, Hash)> {
+    let intent: FixtureDirectIntent =
+        serde_json::from_slice(bytes).map_err(|_| "pending composer intent is unreadable")?;
+    if intent.v != 1 || intent.text.is_empty() {
+        return Err("pending composer intent cannot hydrate");
+    }
+    let peer = data_encoding::HEXLOWER
+        .decode(intent.peer_account_id.as_bytes())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(AccountId::from_bytes)
+        .ok_or("pending composer intent has an invalid peer")?;
+    Ok((peer, *blake3::hash(intent.text.as_bytes()).as_bytes()))
+}
+
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct SelectedBackup {
@@ -181,6 +213,20 @@ fn plain_path(path: &Path, directory: bool, problem: &'static str) -> Check<Path
 
 fn require_fixture(path: &Path) -> Check<PathBuf> {
     let directory = plain_path(path, true, "fixture is missing")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if directory
+            .metadata()
+            .map_err(|_| "cannot check fixture permissions")?
+            .permissions()
+            .mode()
+            & 0o077
+            != 0
+        {
+            return Err("fixture must be private to its owner");
+        }
+    }
     let marker = plain_path(
         &directory.join(MARKER),
         false,
@@ -350,11 +396,19 @@ fn payload_digest(
     delivery: DeliveryId,
     sealed: &[u8],
 ) -> Check<Hash> {
+    Ok(*blake3::hash(&open_payload(device, owner, delivery, sealed)?).as_bytes())
+}
+
+fn open_payload(
+    device: &DeviceKeyBundle,
+    owner: AccountId,
+    delivery: DeliveryId,
+    sealed: &[u8],
+) -> Check<Vec<u8>> {
     let sealed =
         SealedOutboxPayload::decode(sealed).map_err(|_| "pending payload seal is invalid")?;
-    let payload = open_outbox_payload(device, owner, delivery, &sealed)
-        .map_err(|_| "pending payload did not open for the expected device")?;
-    Ok(*blake3::hash(&payload).as_bytes())
+    open_outbox_payload(device, owner, delivery, &sealed)
+        .map_err(|_| "pending payload did not open for the expected device")
 }
 
 fn open_fixture(directory: &Path) -> Check<Arc<HubApp>> {
@@ -389,6 +443,14 @@ fn backup(owner: AccountId, bytes: &[u8], expected: Hash) -> Check<Backup> {
         version: signed.metadata.backup_version,
         ciphertext: signed.ciphertext_hash,
     })
+}
+
+fn held_backup(owner: AccountId, meta: &hub_store::HeldBackupMeta, bytes: &[u8]) -> Check<Backup> {
+    let signed = backup(owner, bytes, meta.ciphertext_hash)?;
+    if signed.version != meta.backup_version {
+        return Err("held backup metadata version disagrees with its signed file");
+    }
+    Ok(signed)
 }
 
 fn dm_records(
@@ -553,9 +615,8 @@ fn capture(app: &Arc<HubApp>) -> Check<Records> {
         let held = buddies
             .held_files(owner)
             .map_err(|_| "cannot read held backup slots")?;
-        let read_slot = |(meta, bytes): (hub_store::HeldBackupMeta, Vec<u8>)| {
-            backup(owner, &bytes, meta.ciphertext_hash)
-        };
+        let read_slot =
+            |(meta, bytes): (hub_store::HeldBackupMeta, Vec<u8>)| held_backup(owner, &meta, &bytes);
         let chained = held.chained.map(read_slot).transpose()?;
         let other = held.other.map(read_slot).transpose()?;
         if chained.is_some() || other.is_some() {
@@ -576,12 +637,20 @@ fn capture(app: &Arc<HubApp>) -> Check<Records> {
         .map_err(|_| "cannot read pending sends")?;
     let mut pending_sends = blake3::Hasher::new();
     for row in &pending {
-        let digest = payload_digest(
+        let payload = open_payload(
             device,
             owner,
             DeliveryId::from_bytes(*row.request_id.as_bytes()),
             &row.sealed,
         )?;
+        let (peer, text_digest) = direct_intent(&payload)?;
+        if !view.peers().contains_key(&peer)
+            || !views
+                .accepted_contact_since_published(owner, peer)
+                .map_err(|_| "cannot read pending composer contact")?
+        {
+            return Err("pending composer intent does not target an accepted fixture peer");
+        }
         add_record(
             &mut pending_sends,
             &(
@@ -589,7 +658,8 @@ fn capture(app: &Arc<HubApp>) -> Check<Records> {
                 row.created_at_ms,
                 row.state == PendingSendState::Failed,
                 row.error_code.as_deref(),
-                digest,
+                peer,
+                text_digest,
             ),
         )?;
     }
@@ -746,20 +816,25 @@ fn reopen_003() -> Check<()> {
 }
 
 fn validate_release(fixture: &Path, baseline: &Path, recording: bool) -> Check<()> {
+    validate_release_from(fixture, baseline, recording, &env::temp_dir())
+}
+
+fn validate_release_from(
+    fixture: &Path,
+    baseline: &Path,
+    recording: bool,
+    temp_root: &Path,
+) -> Check<()> {
     if recording {
         return Err("baseline recording is unavailable during release validation");
     }
     let fixture = require_fixture(fixture)?;
     let mut expected = validate_fixture(&fixture, baseline)?;
-    let scratch = scratch_directory(&env::temp_dir())?;
-    if scratch
-        .path()
-        .canonicalize()
-        .map_err(|_| "cannot resolve scratch path")?
-        .starts_with(&fixture)
-    {
+    let temp_root = plain_path(temp_root, true, "scratch root is missing or unsafe")?;
+    if temp_root.starts_with(&fixture) {
         return Err("scratch must be independent of the fixture");
     }
+    let scratch = scratch_directory(&temp_root)?;
     copy_fixture(&fixture, scratch.path())?;
     let snapshot = || {
         let app = open_fixture(scratch.path())?;
@@ -789,7 +864,7 @@ fn fixture_validator_rejects_missing_fixture() {
 fn fixture_validator_rejects_missing_logical_record() {
     let directory = tempfile::tempdir().unwrap();
     let fixture = directory.path().join("fixture");
-    fs::create_dir(&fixture).unwrap();
+    private_directory(&fixture).unwrap();
     let expected = directory.path().join("expected.json");
     fs::write(fixture.join(MARKER), "disposable fixture\n").unwrap();
     private_file(&expected).unwrap().write_all(b"{}").unwrap();
@@ -801,7 +876,7 @@ fn fixture_validator_rejects_missing_logical_record() {
 
 #[test]
 fn fixture_validator_rejects_a_baseline_inside_the_fixture() {
-    let fixture = tempfile::tempdir().unwrap();
+    let fixture = scratch_directory(&env::temp_dir()).unwrap();
     fs::write(fixture.path().join(MARKER), "disposable fixture\n").unwrap();
     let baseline = fixture.path().join("expected.json");
     fs::write(&baseline, "{}").unwrap();
@@ -813,7 +888,7 @@ fn fixture_validator_rejects_a_baseline_inside_the_fixture() {
 
 #[test]
 fn fixture_validator_copies_backup_evidence() {
-    let source = tempfile::tempdir().unwrap();
+    let source = scratch_directory(&env::temp_dir()).unwrap();
     let copy = scratch_directory(&env::temp_dir()).unwrap();
     fs::create_dir(source.path().join("vault")).unwrap();
     for file in [
@@ -856,7 +931,28 @@ fn fixture_validator_copies_backup_evidence() {
             0o600
         );
     }
-    assert!(scratch_directory(Path::new(env!("CARGO_MANIFEST_DIR"))).is_err());
+    let checkout = scratch_directory(&env::temp_dir()).unwrap();
+    fs::create_dir(checkout.path().join(".git")).unwrap();
+    assert_eq!(
+        scratch_directory(checkout.path()).err(),
+        Some("fixture and baseline must be outside the checkout")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_validator_rejects_shared_source() {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = scratch_directory(&env::temp_dir()).unwrap();
+    let fixture = parent.path().join("fixture");
+    private_directory(&fixture).unwrap();
+    fs::write(fixture.join(MARKER), "disposable fixture\n").unwrap();
+    fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&fixture, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        require_fixture(&fixture).err(),
+        Some("fixture must be private to its owner")
+    );
 }
 
 #[test]
@@ -1111,11 +1207,18 @@ async fn seed_profile(
         .create_space(&account.device, "TEST 0.0.3 Space", 3_100)
         .unwrap();
     let request = hub_store::SendRequestId::from_bytes([7; 16]);
+    let intent = serde_json::to_vec(&FixtureDirectIntent {
+        v: 1,
+        kind: FixtureSendKind::Direct,
+        peer_account_id: data_encoding::HEXLOWER.encode(peer.owner.as_bytes()),
+        text: TEST_DRAFT.to_owned(),
+    })
+    .unwrap();
     let sealed = hub_crypto::seal_outbox_payload(
         &account.device,
         account.owner,
         DeliveryId::from_bytes(*request.as_bytes()),
-        br#"{"text":"TEST unsent composer draft"}"#,
+        &intent,
         &mut hub_crypto::OsEntropy,
     )
     .unwrap()
@@ -1248,9 +1351,38 @@ async fn fixture_validator_populated_profiles() -> Check<()> {
         assert_eq!(expected.dm.count, 1);
         assert!(expected.pending_deliveries.count > 0);
         assert_eq!(expected.pending_sends.count, 1);
+        let mut pending = blake3::Hasher::new();
+        add_record(
+            &mut pending,
+            &(
+                request.as_bytes(),
+                3_200_u64,
+                selected,
+                None::<&str>,
+                peer.owner,
+                *blake3::hash(TEST_DRAFT.as_bytes()).as_bytes(),
+            ),
+        )?;
+        assert_eq!(
+            expected.pending_sends.digest,
+            *pending.finalize().as_bytes()
+        );
         assert_eq!(expected.contacts.count, 1);
         assert_eq!(expected.spaces.count, 1);
         assert!(!expected.held_backups.is_empty());
+        let (mut meta, bytes) = account
+            .app
+            .store()
+            .backup_buddies()
+            .held_files(account.owner)
+            .unwrap()
+            .chained
+            .unwrap();
+        meta.backup_version.counter += 1;
+        assert_eq!(
+            held_backup(account.owner, &meta, &bytes).err(),
+            Some("held backup metadata version disagrees with its signed file")
+        );
         assert_eq!(expected.selected_backups.len(), usize::from(selected));
         assert!(
             expected.backup_floors.signed.is_some() && expected.backup_floors.adopted.is_some()
@@ -1334,7 +1466,7 @@ async fn fixture_validator_populated_profiles() -> Check<()> {
 fn fixture_validator_reopens_an_independent_test_copy() -> Check<()> {
     let directory = tempfile::tempdir().map_err(|_| "cannot create disposable TEST profile")?;
     let source = directory.path().join("source");
-    fs::create_dir(&source).map_err(|_| "cannot create source directory")?;
+    private_directory(&source).map_err(|_| "cannot create source directory")?;
     fs::write(source.join(MARKER), "disposable fixture\n").map_err(|_| "cannot mark fixture")?;
     hub_store::data_key::unlock_or_create_with_password(
         &source,
@@ -1355,6 +1487,22 @@ fn fixture_validator_reopens_an_independent_test_copy() -> Check<()> {
     private_file(&baseline)
         .and_then(|mut file| file.write_all(serialized.to_string().as_bytes()))
         .map_err(|_| "cannot write TEST baseline")?;
+    #[cfg(unix)]
+    {
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .open(source.join(".hub.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let directory = fs::File::open(&source).unwrap();
+        let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        directory.set_modified(stamp).unwrap();
+        assert_eq!(
+            validate_release_from(&source, &baseline, false, &source),
+            Err("scratch must be independent of the fixture")
+        );
+        assert_eq!(directory.metadata().unwrap().modified().unwrap(), stamp);
+    }
     let copy = directory.path().join("copy");
     fs::create_dir(&copy).map_err(|_| "cannot create copy directory")?;
     copy_fixture(&require_fixture(&source)?, &copy)?;

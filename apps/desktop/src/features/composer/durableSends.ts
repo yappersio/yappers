@@ -10,11 +10,7 @@
 
 import { useEffect } from "react";
 
-import {
-  discardPendingSend,
-  listPendingSends,
-  type PendingSendRecord,
-} from "../../bridge/pendingSendsBridge";
+import { listPendingSends, type PendingSendRecord } from "../../bridge/pendingSendsBridge";
 import { planHydration } from "../../state/sendIntents";
 import type { SendQueue } from "../../state/sendQueue";
 import { directSendQueue, type DirectSendTarget } from "../messages/directSendQueue";
@@ -27,14 +23,12 @@ export interface DurableSendQueues {
 
 export interface DurableSendSource {
   list(): Promise<PendingSendRecord[]>;
-  discard(requestId: string): Promise<unknown>;
 }
 
 /**
  * Puts `accountId`'s kept messages back into `queues`, unless `active` says the
- * account changed meanwhile; a kept row that does not read is dropped. Then
- * releases the queues -- also when the list failed -- unless the account
- * changed, whose own reload releases them.
+ * account changed meanwhile. Unreadable rows stay in durable storage. The
+ * queues release when the read finishes or fails, unless the account changed.
  */
 export async function hydrateDurableSends(
   accountId: string,
@@ -77,7 +71,6 @@ async function reloadDurableSends(
   );
   queues.direct.hydrate(plan.direct);
   queues.scoped.hydrate(plan.space);
-  for (const requestId of plan.unreadable) void source.discard(requestId).catch(() => undefined);
 }
 
 /** The account whose rows the queues hold. */
@@ -103,7 +96,7 @@ export function useDurableSendsOwner(accountId: string): void {
     let current = true;
     void hydrateDurableSends(
       accountId,
-      { list: listPendingSends, discard: discardPendingSend },
+      { list: listPendingSends },
       queues,
       () => current && queuedAccount === accountId,
     ).catch(() => undefined);

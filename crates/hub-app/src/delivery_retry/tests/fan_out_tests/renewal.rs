@@ -5,8 +5,10 @@ use hub_core::{
     codec::CanonicalBytes,
     direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage},
     mailbox::{
+        copy::Copy,
         grants::GrantKind,
         ids::{CopyId, StoreId},
+        inbox::AckDisposition,
         ops::FrameKind,
         replies::{ControlState, PutState},
         requests::{Auth, AuthRole, ControlMutation, GrantBatch, Put},
@@ -471,6 +473,7 @@ async fn a_restart_continues_the_persisted_renewal_without_another_carrier() {
 }
 
 const DAY: u64 = 24 * 60 * 60 * 1_000;
+type CommittedCopies = Mutex<Vec<(StoreId, CanonicalBytes<Copy, 278762>)>>;
 
 fn custody_clock(at: u64) -> ClockSample {
     ClockSample {
@@ -570,6 +573,8 @@ fn custody_store(fixture: &FanOutFixture, directory: &std::path::Path, id: Store
         .own_grant_decision(peer, id, GrantKind::WRITE, ticket.grant_id)
         .unwrap()
         .unwrap();
+    let receive_ticket = mail.owned_contact_ticket(peer, sender, id).unwrap();
+    assert_eq!(receive_ticket.grant_id, ticket.grant_id);
     let grant_result = store
         .grant_batch(
             &actor,
@@ -600,9 +605,11 @@ fn durable_puts(
     stores: &Arc<[(StoreId, Store); 2]>,
     delivery: hub_core::ids::DeliveryId,
     now: u64,
+    copies: &Arc<CommittedCopies>,
 ) -> MailboxTransportHook {
     let app = Arc::clone(&fixture.app);
     let stores = Arc::clone(stores);
+    let copies = Arc::clone(copies);
     Arc::new(move || {
         let outbox = app.store().outbox().get(delivery).unwrap().unwrap();
         let repo = app.store().mailbox();
@@ -654,6 +661,7 @@ fn durable_puts(
             assert_eq!(reply.state, PutState::COMMITTED);
             assert_eq!(store.statistics().unwrap().resident_items, before + 1);
         }
+        copies.lock().unwrap().push((ticket.store_id, put.copy));
         Box::pin(async { true })
     })
 }
@@ -839,43 +847,52 @@ fn mutually_accepted_custody_pair(text: &str, expiry: u64) -> FanOutFixture {
     }
 }
 
-async fn assert_receipt_disabled_admission(
-    fixture: &FanOutFixture,
-    packets: [&PacketEnvelope; 2],
-    text: &str,
-) {
-    use hub_net::{FriendPacketService, FriendPacketServiceError};
-    let recipient = crate::FriendPacketIngress::with_clock(
+async fn admit_committed_copies(fixture: &FanOutFixture, copies: &CommittedCopies, now: u64) {
+    use crate::mailbox::{
+        fetch::{FetchCoordinator, FetchReceiver},
+        receive::RepositoryFetchReceiver,
+    };
+    let account = fixture.peer.root.account_id();
+    let mut recipient = RepositoryFetchReceiver::new(
         Arc::clone(&fixture.peer_app),
+        account,
         Arc::clone(&fixture.peer.device),
-        hub_core::manifest::ManifestProofBytes::new(
-            hub_core::codec::encode_canonical_body(&fixture.peer.proof).unwrap(),
-        )
-        .unwrap(),
-        || NOW_MS + 45 * DAY - 1,
+        Vec::new(),
+        Arc::new(move || Some(now)),
     )
     .unwrap();
-    let sender = hub_net::AuthenticatedTransportPeer::from_endpoint_id(IrohEndpointId::from_bytes(
-        *fixture.local.endpoint_secret.public().as_bytes(),
-    ));
-    assert!(!recipient.allow_positive_receipt());
-    for packet in packets {
-        let authority = fixture
-            .app
-            .prepare_packet_authority(packet, &fixture.local.device)
+    let coordinator = FetchCoordinator::new(account);
+    let opportunity = coordinator.begin().unwrap();
+    let committed = std::mem::take(&mut *copies.lock().unwrap());
+    assert_eq!(committed.len(), 2);
+    let repo = fixture.peer_app.store().mailbox();
+    for (store, copy) in committed {
+        let header = copy.decode().unwrap().header.decode().unwrap();
+        assert!(now < header.not_after);
+        recipient
+            .receive(store, copy, opportunity.lease())
+            .await
             .unwrap();
-        let body = hub_core::friend::FriendPacketBody {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            authority: authority.carrier,
-            packet: packet.clone(),
-        };
-        let evidence = finalized_authority(&body.authority, &authority.page_plan);
-        assert!(matches!(
-            recipient.handle(sender, body, evidence).await,
-            Err(FriendPacketServiceError::ReceiptSuppressed)
-        ));
+        assert_eq!(
+            repo.held_disposition(account, store, header.copy_id)
+                .unwrap(),
+            Some(AckDisposition::STORED),
+            "recipient must have admitted the exact committed mailbox copy"
+        );
     }
+    assert!(
+        repo.receipt_intent_page(account, None, 64)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+}
+
+fn assert_recipient_message(
+    fixture: &FanOutFixture,
+    delivery: hub_core::ids::DeliveryId,
+    text: &str,
+) {
     let page = fixture
         .peer_app
         .message_history()
@@ -890,7 +907,7 @@ async fn assert_receipt_disabled_admission(
     let [message] = page.messages.as_slice() else {
         panic!("both revisions must leave one recipient DM")
     };
-    assert_eq!(message.delivery_id, packets[0].delivery_id);
+    assert_eq!(message.delivery_id, delivery);
     assert_eq!(message.text, text);
 }
 
@@ -909,12 +926,13 @@ async fn custody_003_renews_once_after_both_stores_and_sender_reopen() {
         let id = Fixture::stores()[index];
         (id, custody_store(&fixture, directories[index].path(), id))
     }));
+    let copies = Arc::new(CommittedCopies::default());
     let endpoint = fixture.endpoint().await;
     fixture
         .flush_with(
             &endpoint,
             offline_dials(),
-            durable_puts(&fixture, &stores, delivery, NOW_MS),
+            durable_puts(&fixture, &stores, delivery, NOW_MS, &copies),
             DeliveryRetryBatch::route(NOW_MS, 100, true),
             Some(true),
         )
@@ -930,6 +948,8 @@ async fn custody_003_renews_once_after_both_stores_and_sender_reopen() {
     assert!(!first_intent.row.receipts_allowed);
     assert_eq!(first_intent.row.intrinsic_expiry_ms, Some(expiry));
     assert_durable_custody(&fixture.app, first_key, &stores);
+    admit_committed_copies(&fixture, &copies, NOW_MS + 1).await;
+    assert_recipient_message(&fixture, delivery, text);
     assert_eq!(
         fixture
             .app
@@ -990,7 +1010,7 @@ async fn custody_003_renews_once_after_both_stores_and_sender_reopen() {
         .flush_with(
             &endpoint,
             offline_dials(),
-            durable_puts(&fixture, &stores, delivery, renewal_at),
+            durable_puts(&fixture, &stores, delivery, renewal_at, &copies),
             DeliveryRetryBatch::route(renewal_at, 100, true),
             Some(true),
         )
@@ -998,6 +1018,7 @@ async fn custody_003_renews_once_after_both_stores_and_sender_reopen() {
     let second = fixture.app.store().outbox().get(delivery).unwrap().unwrap();
     let second_key = send_key(&second.envelope);
     assert_durable_custody(&fixture.app, second_key, &stores);
+    admit_committed_copies(&fixture, &copies, renewal_at + 1).await;
     assert_eq!(
         second_key,
         SendKey {
@@ -1048,7 +1069,7 @@ async fn custody_003_renews_once_after_both_stores_and_sender_reopen() {
         )
         .await;
     assert_eq!(repeats.load(Ordering::Acquire), 0);
-    assert_receipt_disabled_admission(&fixture, [&first.envelope, &second.envelope], text).await;
+    assert_recipient_message(&fixture, delivery, text);
     assert_eq!(fixture.state(), OutboxState::Pending);
     assert!(
         fixture

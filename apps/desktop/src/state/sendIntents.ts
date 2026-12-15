@@ -4,8 +4,7 @@
 // channel, the text, the message it answers and, in a channel, the people the
 // mention picker picked. The native side keeps them sealed and never reads
 // them; this module writes and reads them, refusing anything malformed, and
-// plans a restart's hydration: the kept rows of each queue in their order, and
-// the ones that do not read, which are dropped.
+// plans a restart's hydration from the readable rows of each queue in order.
 
 import type { PendingSendRecord } from "../bridge/pendingSendsBridge";
 import type { ComposerReply } from "../features/composer/replyModel";
@@ -163,8 +162,6 @@ export function decodeSendIntent(raw: string): SendIntent | null {
 export interface HydrationPlan<DirectTarget, SpaceTarget> {
   direct: HydratedSend<DirectTarget>[];
   space: HydratedSend<SpaceTarget>[];
-  /** Kept rows that do not read: dropped, so nothing shows a message it cannot send. */
-  unreadable: string[];
 }
 
 /**
@@ -177,16 +174,13 @@ export function planHydration<DirectTarget, SpaceTarget>(
   directTarget: (intent: DirectSendIntent) => DirectTarget,
   spaceTarget: (intent: SpaceSendIntent) => SpaceTarget,
 ): HydrationPlan<DirectTarget, SpaceTarget> {
-  const plan: HydrationPlan<DirectTarget, SpaceTarget> = { direct: [], space: [], unreadable: [] };
+  const plan: HydrationPlan<DirectTarget, SpaceTarget> = { direct: [], space: [] };
   const seen = new Set<string>();
   for (const record of records) {
     if (seen.has(record.requestId)) continue;
     seen.add(record.requestId);
     const intent = decodeSendIntent(record.intent);
-    if (intent === null) {
-      plan.unreadable.push(record.requestId);
-      continue;
-    }
+    if (intent === null) continue;
     const kept = {
       requestId: record.requestId,
       text: intent.text,

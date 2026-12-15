@@ -82,7 +82,7 @@ describe("send intents (FE-02)", () => {
     expect(decodeSendIntent(raw)).toBeNull();
   });
 
-  it("plan a restart's rows per queue in their order and state, once each, dropping what does not read", () => {
+  it("plans readable rows per queue in their order and state, once each", () => {
     const direct = encodeSendIntent({ kind: "direct", peerAccountId: PEER, text: "dm" });
     const space = (text: string) => encodeSendIntent({ kind: "space", spaceId: SPACE, channelId: CHANNEL, text });
     const plan = planHydration(
@@ -98,7 +98,6 @@ describe("send intents (FE-02)", () => {
       (intent) => ({ peer: intent.peerAccountId }),
       (intent) => ({ channel: intent.channelId }),
     );
-    expect(plan.unreadable).toEqual(["a3"]);
     expect(plan.direct).toEqual([
       { requestId: "a2", target: { peer: PEER }, text: "dm", createdAtMs: 7, state: "queued", errorCode: null },
     ]);

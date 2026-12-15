@@ -48,33 +48,41 @@ function record(requestId: string, intent: string, state: "queued" | "failed" = 
 }
 
 describe("the kept messages a restart puts back (FE-02)", () => {
-  it("go back into each queue under the ready account, in order; one that does not read is dropped", async () => {
+  it("puts readable sends back in order and preserves unreadable durable rows", async () => {
     const target = queues();
-    const discard = vi.fn(async () => true);
+    const releaseDraft = JSON.stringify({ v: 1, kind: "direct", peerAccountId: PEER, text: "TEST unsent composer draft" });
+    const kept = [
+      record("01", releaseDraft, "failed"),
+      record("02", encodeSendIntent({ kind: "space", spaceId: SPACE, channelId: CHANNEL, text: "space" })),
+      record("03", '{"text":"TEST unsent composer draft"}'),
+      record("04", releaseDraft),
+      record("05", JSON.stringify({ v: 2, kind: "direct", peerAccountId: PEER, text: "newer format" }), "failed"),
+    ];
+    const source = {
+      list: async () => [...kept],
+      discard: vi.fn(async (requestId: string) => {
+        const index = kept.findIndex((row) => row.requestId === requestId);
+        if (index !== -1) kept.splice(index, 1);
+        return index !== -1;
+      }),
+    };
     await hydrateDurableSends(
       ACCOUNT,
-      {
-        list: async () => [
-          record("01", encodeSendIntent({ kind: "direct", peerAccountId: PEER, text: "dm one" }), "failed"),
-          record("02", encodeSendIntent({ kind: "space", spaceId: SPACE, channelId: CHANNEL, text: "space" })),
-          record("03", "not an intent"),
-          record("04", encodeSendIntent({ kind: "direct", peerAccountId: PEER, text: "dm two" })),
-        ],
-        discard,
-      },
+      source,
       target,
       () => true,
     );
     const direct = target.direct.store.getState();
     const dmRows = direct.rows[directSendKey(ACCOUNT, PEER)] ?? [];
     expect(dmRows.map((row) => [row.requestId, row.text, row.target.accountId])).toEqual([
-      ["01", "dm one", ACCOUNT],
-      ["04", "dm two", ACCOUNT],
+      ["01", "TEST unsent composer draft", ACCOUNT],
+      ["04", "TEST unsent composer draft", ACCOUNT],
     ]);
     expect(dmRows.map((row) => direct.status[row.localId]?.state)).toEqual(["failed", "queued"]);
     const spaceRows = target.scoped.store.getState().rows[scopedSendKey(SPACE, CHANNEL)] ?? [];
     expect(spaceRows.map((row) => row.text)).toEqual(["space"]);
-    expect(discard).toHaveBeenCalledWith("03");
+    expect(source.discard).not.toHaveBeenCalled();
+    expect((await source.list()).map((row) => row.requestId)).toEqual(["01", "02", "03", "04", "05"]);
   });
 
   it("go out before what was written during the reload, which waits for it", async () => {
@@ -84,7 +92,7 @@ describe("the kept messages a restart puts back (FE-02)", () => {
     let finish: (records: PendingSendRecord[]) => void = () => undefined;
     const reload = hydrateDurableSends(
       ACCOUNT,
-      { list: () => new Promise((resolve) => (finish = resolve)), discard: async () => true },
+      { list: () => new Promise((resolve) => (finish = resolve)) },
       target,
       () => true,
     );
@@ -103,7 +111,7 @@ describe("the kept messages a restart puts back (FE-02)", () => {
     await expect(
       hydrateDurableSends(
         ACCOUNT,
-        { list: async () => Promise.reject(new Error("storage")), discard: async () => true },
+        { list: async () => Promise.reject(new Error("storage")) },
         target,
         () => true,
       ),
@@ -118,7 +126,6 @@ describe("the kept messages a restart puts back (FE-02)", () => {
       ACCOUNT,
       {
         list: async () => [record("01", encodeSendIntent({ kind: "direct", peerAccountId: PEER, text: "dm" }))],
-        discard: async () => true,
       },
       target,
       () => false,
@@ -135,7 +142,7 @@ describe("the kept messages a restart puts back (FE-02)", () => {
     target.scoped.enqueue({ spaceId: SPACE, channelId: CHANNEL }, "after the switch");
     await settle();
     expect(sent).toEqual([]);
-    await hydrateDurableSends("f".repeat(64), { list: async () => [], discard: async () => true }, target, () => true);
+    await hydrateDurableSends("f".repeat(64), { list: async () => [] }, target, () => true);
     await settle();
     expect(sent).toEqual(["after the switch"]);
   });
