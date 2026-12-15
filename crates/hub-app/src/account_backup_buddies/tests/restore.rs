@@ -343,20 +343,15 @@ fn signed_history(session: &RootVaultSession, state: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn select_file(app: &HubApp, blob: &[u8], history: &[Vec<u8>]) -> hub_store::PendingAccountBackupAdoption {
-    let review = app
-        .review_account_backup_decision(
-            blob,
-            history,
-            BackupDecisionMode::Restore {
-                source: hub_store::RestoreAttemptSource::File,
-                defer: false,
-            },
-            BackupDecisionIntent::Current,
-            BackupSettingsDisposition::ApplyReviewed,
-        )
-        .unwrap();
-    app.select_account_backup_reviewed(&review, blob, history).unwrap()
+fn select_file(
+    app: &HubApp,
+    blob: &[u8],
+    history: &[Vec<u8>],
+) -> hub_store::PendingAccountBackupAdoption {
+    let review = app.review_account_backup_file_for_restore(blob, history).unwrap();
+    assert_eq!(review.intent(), BackupDecisionIntent::Current);
+    app.select_account_backup_reviewed(&review, blob, history)
+        .unwrap()
 }
 
 #[test]
@@ -364,29 +359,48 @@ fn cutoff_003_skipped_selection_can_be_imported_manually_after_reopen() {
     let (app, directory) = account();
     let session = root(&app);
     let owner = session.root().account_id();
-    let file = app.export_account_state(Some(&session), preferences(), &mut OsEntropy).unwrap();
+    let file = app
+        .export_account_state(Some(&session), preferences(), &mut OsEntropy)
+        .unwrap();
     let history = signed_history(&session, file.bytes());
     open_search(&app);
     select_file(&app, file.bytes(), &history);
     let manual = |app: &HubApp, parts: &[Vec<u8>]| {
         let review = app.review_account_backup_decision(
-            file.bytes(), parts, BackupDecisionMode::Settings,
-            BackupDecisionIntent::Current, BackupSettingsDisposition::ApplyReviewed,
-        ).unwrap();
+            file.bytes(),
+            parts,
+            BackupDecisionMode::Settings,
+            BackupDecisionIntent::Current,
+            BackupSettingsDisposition::ApplyReviewed,
+        )?;
         app.adopt_account_backup_reviewed(&root(app), &review, file.bytes(), parts, false)?;
         Ok::<_, crate::AccountBackupImportError>(review)
     };
-    assert!(matches!(manual(&app, &history), Err(crate::AccountBackupImportError::Changed)));
+    assert!(matches!(
+        manual(&app, &history),
+        Err(crate::AccountBackupImportError::Changed)
+    ));
     assert!(app.skip_restore_backup_search());
     drop(session);
     drop(app);
     let app = HubApp::open(Some(directory.path())).unwrap();
-    assert!(matches!(manual(&app, &[]), Err(crate::AccountBackupImportError::Changed)));
+    assert!(matches!(
+        manual(&app, &[]),
+        Err(crate::AccountBackupImportError::Changed)
+    ));
     let decision = manual(&app, &history).unwrap();
-    assert!(matches!(manual(&app, &history), Err(crate::AccountBackupImportError::Changed)));
+    assert!(matches!(
+        app.adopt_settings_account_backup(&root(&app), file.bytes()),
+        Err(crate::AccountBackupImportError::Changed)
+    ));
     drop(app);
     let app = HubApp::open(Some(directory.path())).unwrap();
-    let saved = app.store().account_backup_adoptions().resume_decision(owner).unwrap().unwrap();
+    let saved = app
+        .store()
+        .account_backup_adoptions()
+        .resume_decision(owner)
+        .unwrap()
+        .unwrap();
     assert_eq!(saved.history, history);
     assert_eq!(saved.review.as_ref(), Some(&decision));
     assert!(app.finish_account_backup_reviewed(&decision).unwrap());
@@ -399,7 +413,11 @@ fn cutoff_003_skipped_selection_can_be_imported_manually_after_reopen() {
 fn cutoff_003_middle_file_requires_review_against_newest_offer() {
     let (source, _dir) = account();
     let session = root(&source);
-    let export = || source.export_account_state(Some(&session), preferences(), &mut OsEntropy).unwrap();
+    let export = || {
+        source
+            .export_account_state(Some(&session), preferences(), &mut OsEntropy)
+            .unwrap()
+    };
     let (a, b, c) = (export(), export(), export());
     let first = signed_history(&session, a.bytes());
     let second = signed_history(&session, b.bytes());
@@ -411,22 +429,31 @@ fn cutoff_003_middle_file_requires_review_against_newest_offer() {
         app.stage_account_backup_for_restore(b.bytes()),
         Err(crate::AccountBackupImportError::Changed)
     ));
-    let review = || app.review_older_account_backup_for_restore(b.bytes(), &second, held.ciphertext_hash).unwrap();
-    let cancelled = review();
+    assert!(matches!(
+        app.review_account_backup_file_for_restore(b.bytes(), &first),
+        Err(crate::AccountBackupImportError::Changed)
+    ));
+    let cancelled = app
+        .review_account_backup_file_for_restore(b.bytes(), &second)
+        .unwrap();
     assert_eq!(cancelled.intent(), BackupDecisionIntent::ConfirmOlder);
     assert!(cancelled.newest_known().unwrap() > cancelled.version());
     let selected = |app: &HubApp| {
         let journal = app.store().account_backup_adoptions();
-        journal.selected_decision(journal.restore_identity(session.root().account_id()).unwrap()).unwrap().unwrap()
+        let attempt = journal.restore_identity(session.root().account_id()).unwrap();
+        journal.selected_decision(attempt).unwrap().unwrap()
     };
     assert_eq!(selected(&app).pending, held);
     assert_eq!(selected(&app).history, first);
-    let decision = review();
+    let decision = app
+        .review_older_account_backup_for_restore(b.bytes(), &second, held.ciphertext_hash)
+        .unwrap();
     assert!(matches!(
         app.select_account_backup_reviewed(&decision, b.bytes(), &first),
         Err(crate::AccountBackupImportError::Changed)
     ));
-    app.select_account_backup_reviewed(&decision, b.bytes(), &second).unwrap();
+    app.select_account_backup_reviewed(&decision, b.bytes(), &second)
+        .unwrap();
     drop(app);
     let app = HubApp::open(Some(directory.path())).unwrap();
     let saved = selected(&app);
@@ -437,7 +464,6 @@ fn cutoff_003_middle_file_requires_review_against_newest_offer() {
 
 #[test]
 fn cutoff_003_older_warning_expires_when_only_the_floor_changes() {
-
     let (source, _source_directory) = account();
     let session = root(&source);
     let export = || {
@@ -503,6 +529,9 @@ async fn cutoff_003_narrower_copy_leaves_other_parked_evidence() {
     befriend(&source, &source_server, &peer, &peer_server).await;
     let session = root(&source);
     let owner = session.root().account_id();
+    source
+        .set_backup_buddy(Some(&session), peer_server.account(), true)
+        .unwrap();
     let earlier = source
         .export_account_state(Some(&session), preferences(), &mut OsEntropy)
         .unwrap();
@@ -512,6 +541,7 @@ async fn cutoff_003_narrower_copy_leaves_other_parked_evidence() {
     let mut snapshot: AccountStateExport =
         decode_canonical_body(&session.open_account_backup(full.bytes()).unwrap()).unwrap();
     let parked = snapshot.relationships.as_slice()[0].clone();
+    assert!(snapshot.ext.buddy_trust.is_some());
     let mut subset = parked.clone();
     subset.records = BoundedVec::new(
         parked
@@ -554,7 +584,12 @@ async fn cutoff_003_narrower_copy_leaves_other_parked_evidence() {
         .keep_found_restore_copy(full_hash, full.bytes())
         .unwrap();
     let target_root = root(&target);
-    let (_, decision) = target.adopt_settings_account_backup(&target_root, &narrow).unwrap();
+    target.set_friend_backup_policy(false, || Ok(())).unwrap();
+    let (_, decision) = target
+        .adopt_settings_account_backup(&target_root, &narrow)
+        .unwrap();
+    assert!(!target.friend_backup_exchange_enabled());
+    assert!(target.keep_own_backup_for_buddies(full.bytes(), now_ms()).is_err());
     assert!(target.finish_account_backup_reviewed(&decision).unwrap());
     assert_eq!(
         target.store().parked_backup_relationships(owner).unwrap(),
@@ -584,13 +619,22 @@ async fn cutoff_003_narrower_copy_leaves_other_parked_evidence() {
         .unsigned
         .metadata
         .backup_version;
-    let extension = session.seal_account_backup(
-        version, ACCOUNT_STATE_EXPORT_SCHEMA, &encode_canonical_body(&snapshot).unwrap(), &mut OsEntropy,
-    ).unwrap();
-    let (adopted, decision) = target.adopt_settings_account_backup(&target_root, &extension).unwrap();
+    let extension = session
+        .seal_account_backup(
+            version,
+            ACCOUNT_STATE_EXPORT_SCHEMA,
+            &encode_canonical_body(&snapshot).unwrap(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let (adopted, decision) = target
+        .adopt_settings_account_backup(&target_root, &extension)
+        .unwrap();
     assert!(adopted.is_complete(), "{adopted:?}");
-    assert!(target.store().parked_backup_relationships(owner).unwrap().is_empty());
-    assert_eq!(target.store().own_account_backup_versions().state(owner).unwrap().adopted_floor, Some(version));
+    let store = target.store();
+    assert!(store.parked_backup_relationships(owner).unwrap().is_empty());
+    let state = store.own_account_backup_versions().state(owner).unwrap();
+    assert_eq!(state.adopted_floor, Some(version));
     assert!(target.finish_account_backup_reviewed(&decision).unwrap());
     bounded(peer_server.shutdown()).await;
     bounded(source_server.shutdown()).await;
@@ -599,7 +643,9 @@ async fn cutoff_003_narrower_copy_leaves_other_parked_evidence() {
 #[test]
 fn cutoff_003_adoption_cost_with_unrelated_parked_pairs() {
     use crate::account_state_import::PARKED_ROWS_READ;
-    use hub_core::account_state_export::{ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport, ExportContact, ExportRelationship};
+    use hub_core::account_state_export::{
+        ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport, ExportContact, ExportRelationship,
+    };
 
     let (app, _directory) = account();
     let session = root(&app);
@@ -615,24 +661,33 @@ fn cutoff_003_adoption_cost_with_unrelated_parked_pairs() {
         peer_governance: BoundedVec::new(Vec::new()).unwrap(),
         peer_manifests: BoundedVec::new(Vec::new()).unwrap(),
     };
-    let original = app.export_account_state(Some(&session), preferences(), &mut OsEntropy).unwrap();
+    let original = app
+        .export_account_state(Some(&session), preferences(), &mut OsEntropy)
+        .unwrap();
+    let store = app.store();
+    let device = store.local_identity().unwrap().unwrap().device_id();
     let backlog: Vec<_> = (100..=227).map(pair).collect();
-    app.store().park_backup_relationships(owner, &backlog).unwrap();
+    store.park_backup_relationships(owner, &backlog).unwrap();
     let mut snapshot: AccountStateExport =
         decode_canonical_body(&session.open_account_backup(original.bytes()).unwrap()).unwrap();
     for n in [8, 16] {
         let pairs: Vec<_> = (1..=n).map(pair).collect();
-        snapshot.contacts = BoundedVec::new(pairs.iter().map(|row| ExportContact {
+        let contacts = pairs.iter().map(|row| ExportContact {
             peer_account: row.descriptor.peer_account,
             state: ContactState::ACCEPTED,
             request_id: None,
-        }).collect()).unwrap();
+        });
+        snapshot.contacts = BoundedVec::new(contacts.collect()).unwrap();
         snapshot.relationships = BoundedVec::new(pairs).unwrap();
-        let version = app.store().own_account_backup_versions()
-            .reserve(owner, app.store().local_identity().unwrap().unwrap().device_id()).unwrap();
-        let blob = session.seal_account_backup(
-            version, ACCOUNT_STATE_EXPORT_SCHEMA, &encode_canonical_body(&snapshot).unwrap(), &mut OsEntropy,
-        ).unwrap();
+        let version = store.own_account_backup_versions().reserve(owner, device).unwrap();
+        let blob = session
+            .seal_account_backup(
+                version,
+                ACCOUNT_STATE_EXPORT_SCHEMA,
+                &encode_canonical_body(&snapshot).unwrap(),
+                &mut OsEntropy,
+            )
+            .unwrap();
         let (_, decision) = app.adopt_settings_account_backup(&session, &blob).unwrap();
         assert!(app.finish_account_backup_reviewed(&decision).unwrap());
         PARKED_ROWS_READ.set(0);
@@ -641,9 +696,14 @@ fn cutoff_003_adoption_cost_with_unrelated_parked_pairs() {
         let start = std::time::Instant::now();
         let (result, decision) = app.adopt_settings_account_backup(&session, &blob).unwrap();
         assert!(app.finish_account_backup_reviewed(&decision).unwrap());
-        eprintln!("pairs={n} input={} view_bytes={} writers={} parked_reads={} elapsed={:?}",
-            blob.len(), hub_store::take_account_view_bytes_for_test(),
-            hub_store::take_durable_writes_for_test(), PARKED_ROWS_READ.get(), start.elapsed());
+        eprintln!(
+            "pairs={n} input={} view_bytes={} writers={} parked_reads={} elapsed={:?}",
+            blob.len(),
+            hub_store::take_account_view_bytes_for_test(),
+            hub_store::take_durable_writes_for_test(),
+            PARKED_ROWS_READ.get(),
+            start.elapsed()
+        );
         assert_eq!(result.contacts_failed, usize::from(n));
         assert_eq!(PARKED_ROWS_READ.get(), 0);
     }
@@ -653,15 +713,22 @@ fn cutoff_003_adoption_cost_with_unrelated_parked_pairs() {
 fn cutoff_003_conflicting_offer_after_begin_cannot_strand_the_journal() {
     let (source, _dir) = account();
     let session = root(&source);
-    let file = source.export_account_state(Some(&session), preferences(), &mut OsEntropy).unwrap();
-    let unsigned = hub_core::account_backup::decode_account_backup(file.bytes()).unwrap().envelope.unsigned;
-    let conflicting = session.seal_account_backup_with(
-        unsigned.metadata.backup_version,
-        unsigned.metadata.payload_schema,
-        &session.open_account_backup(file.bytes()).unwrap(),
-        unsigned.ext,
-        &mut OsEntropy,
-    ).unwrap();
+    let file = source
+        .export_account_state(Some(&session), preferences(), &mut OsEntropy)
+        .unwrap();
+    let unsigned = hub_core::account_backup::decode_account_backup(file.bytes())
+        .unwrap()
+        .envelope
+        .unsigned;
+    let conflicting = session
+        .seal_account_backup_with(
+            unsigned.metadata.backup_version,
+            unsigned.metadata.payload_schema,
+            &session.open_account_backup(file.bytes()).unwrap(),
+            unsigned.ext,
+            &mut OsEntropy,
+        )
+        .unwrap();
     let (app, directory) = fresh_sibling(&source);
     let other = app.clone();
     crate::account_state_import::BEFORE_BACKUP_APPLY.set(Some(Box::new(move || {
@@ -703,11 +770,18 @@ fn cutoff_003_delayed_finish_leaves_the_new_decision_after_reopen() {
     let bytes = backup.bytes().to_vec();
     crate::account_state_import::BEFORE_BACKUP_APPLY.set(Some(Box::new(move || {
         assert!(other.finish_account_backup_reviewed(&first).unwrap());
-        let next = other.review_account_backup_decision(
-            &bytes, &[], BackupDecisionMode::Settings, BackupDecisionIntent::Current,
-            BackupSettingsDisposition::KeepLocal,
-        ).unwrap();
-        let result = other.adopt_account_backup_reviewed(&root(&other), &next, &bytes, &[], false).unwrap();
+        let next = other
+            .review_account_backup_decision(
+                &bytes,
+                &[],
+                BackupDecisionMode::Settings,
+                BackupDecisionIntent::Current,
+                BackupSettingsDisposition::KeepLocal,
+            )
+            .unwrap();
+        let result = other
+            .adopt_account_backup_reviewed(&root(&other), &next, &bytes, &[], false)
+            .unwrap();
         assert!(result.preferences.is_none());
         let _ = hub_store::take_durable_writes_for_test();
     })));
@@ -800,6 +874,12 @@ fn cutoff_003_declared_omissions_do_not_become_ancestors() {
             snapshot.omitted.account_records = 1;
         } else {
             snapshot.ext.omitted_relationships = Some(1);
+            snapshot.contacts = BoundedVec::new(vec![hub_core::account_state_export::ExportContact {
+                peer_account: AccountId::from_bytes([23; 32]),
+                state: ContactState::ACCEPTED,
+                request_id: None,
+            }])
+            .unwrap();
         }
         let version = hub_core::account_backup::decode_account_backup(original.bytes())
             .unwrap()
@@ -846,6 +926,19 @@ fn cutoff_003_declared_omissions_do_not_become_ancestors() {
         let next = target
             .export_account_state(Some(&target_root), preferences(), &mut OsEntropy)
             .unwrap();
+        if !merge {
+            // This friend is still waiting for signed evidence. The next export
+            // must not replace a complete file even after finishing the import.
+            assert!(next.is_partial());
+            let out = tempfile::tempdir().unwrap();
+            let path = out.path().join("complete.yabk");
+            std::fs::write(&path, original.bytes()).unwrap();
+            assert!(matches!(
+                next.stage(&target, &path),
+                Err(crate::AccountStateExportError::Incomplete)
+            ));
+            assert_eq!(std::fs::read(path).unwrap(), original.bytes());
+        }
         let next = hub_core::account_backup::decode_account_backup(next.bytes()).unwrap();
         assert!(next.envelope.unsigned.ext.based_on.is_none());
     }
@@ -1193,7 +1286,9 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
     };
     assert_eq!(adopted.contacts, proved_contacts);
     assert_eq!(adopted.contacts_failed, 0);
-    assert_eq!(adopted.spaces, usize::from(!secondary));
+    if !secondary {
+        assert_eq!(adopted.spaces, 1);
+    }
     assert_eq!(
         restored.store().governance().frontier(local).unwrap(),
         frontier

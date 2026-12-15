@@ -32,11 +32,13 @@ use hub_core::{
         decode_account_backup,
     },
     account_state_export::{
-        ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport, ExportPreferences, ExportRelationship,
+        ACCOUNT_HISTORY_EXPORT_SCHEMA, ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport,
+        ExportPreferences, ExportRelationship,
     },
     codec::{CanonicalWireError, decode_canonical_body},
     governance::SignedOp,
     ids::{AccountId, DocumentId, OperationId},
+    relationship_publication::RelationshipDocumentRecord,
     wire::DocumentKind,
 };
 use hub_crypto::{RootVaultSession, account_backup::verify_account_backup};
@@ -46,7 +48,10 @@ use hub_store::{
     PendingAccountBackupAdoption, RestoreAttemptSource, ReviewedBackupDecision,
 };
 use hub_viewbase::{CompleteGovernance, DocumentCatalog, ManifestCatalog};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::{Arc, Mutex, PoisonError, Weak},
+};
 
 /// How a backup's signed version compares with the newest one this device knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,29 +182,56 @@ impl HubApp {
         &self,
         blob: &[u8],
     ) -> Result<PendingAccountBackupAdoption, AccountBackupImportError> {
-        let account = self.restoring_backup_owner(blob)?;
-        self.observe_restore_backup_floor(account, blob)?;
+        let review = self.review_account_backup_file_for_restore(blob, &[])?;
+        if review.intent() != BackupDecisionIntent::Current {
+            // Never return a different file as a successful pick. In particular the held
+            // file can itself be older than this pick and the floor can be newer than both.
+            return Err(AccountBackupImportError::Changed);
+        }
+        self.select_account_backup_reviewed(&review, blob, &[])
+    }
+
+    /// The picker keeps this decision with the file and ordered history. For ConfirmOlder
+    /// it must wait for consent before calling select_account_backup_reviewed.
+    pub fn review_account_backup_file_for_restore(
+        &self,
+        blob: &[u8],
+        history: &[Vec<u8>],
+    ) -> Result<ReviewedBackupDecision, AccountBackupImportError> {
+        self.review_backup_file(blob, history, file_decision_mode())
+    }
+
+    fn review_backup_file(
+        &self,
+        blob: &[u8],
+        history: &[Vec<u8>],
+        mode: BackupDecisionMode,
+    ) -> Result<ReviewedBackupDecision, AccountBackupImportError> {
         let review = self.review_account_backup_decision(
             blob,
-            &[],
-            file_decision_mode(),
+            history,
+            mode,
             BackupDecisionIntent::Current,
             BackupSettingsDisposition::ApplyReviewed,
         )?;
-        let journal = self.store().account_backup_adoptions();
         if review
             .newest_known()
             .is_some_and(|floor| floor > review.version())
         {
-            return journal
-                .pending(account)?
-                .ok_or(AccountBackupImportError::Changed);
+            return self
+                .store()
+                .account_backup_adoptions()
+                .review_decision(
+                    self.restoring_backup_owner(blob)?,
+                    blob,
+                    history,
+                    mode,
+                    BackupDecisionIntent::ConfirmOlder,
+                    BackupSettingsDisposition::KeepLocal,
+                )
+                .map_err(map_backup_decision_error);
         }
-        let held = journal.pending(account)?;
-        if let Some(held) = held.filter(|held| held.begun() && held.blob() == blob) {
-            return Ok(held);
-        }
-        self.select_account_backup_reviewed(&review, blob, &[])
+        Ok(review)
     }
 
     /// Checks the exact file and captures its selection, attempt and floors for the caller
@@ -217,7 +249,23 @@ impl HubApp {
         if verified.envelope().unsigned.metadata.payload_schema != ACCOUNT_STATE_EXPORT_SCHEMA {
             return Err(AccountBackupImportError::Unsupported);
         }
-        self.check_account_backup_history(history)?;
+        let state = &verified.envelope().unsigned;
+        for part in history {
+            let verified = verify_account_backup(part, owner)?;
+            let part = &verified.envelope().unsigned;
+            if part.metadata.payload_schema != ACCOUNT_HISTORY_EXPORT_SCHEMA {
+                return Err(AccountBackupImportError::Malformed);
+            }
+            if part.metadata.backup_version != state.metadata.backup_version
+                || part.ext.author_device_generation != state.ext.author_device_generation
+            {
+                return Err(AccountBackupImportError::Changed);
+            }
+        }
+        // Bind the signed bytes before J1 snapshots the floor. Its writer compares
+        // that floor at begin. A competitor either wins first or cannot install a
+        // conflicting hash afterwards, even across a crash. This never sets lineage.
+        self.remember_backup_floor(owner, &verified)?;
         self.store()
             .account_backup_adoptions()
             .review_decision(owner, blob, history, mode, intent, settings)
@@ -277,14 +325,8 @@ impl HubApp {
             .filter(|held| held.ciphertext_hash == expected_ciphertext_hash && !held.begun())
             .ok_or(AccountBackupImportError::Changed)?;
         self.observe_restore_backup_floor(account, held.blob())?;
-        let review = self.review_account_backup_decision(
-            blob,
-            history,
-            file_decision_mode(),
-            BackupDecisionIntent::ConfirmOlder,
-            BackupSettingsDisposition::KeepLocal,
-        )?;
-        if review.version() >= held.backup_version
+        let review = self.review_account_backup_file_for_restore(blob, history)?;
+        if review.intent() != BackupDecisionIntent::ConfirmOlder
             || journal.pending(account)?.as_ref() != Some(&held)
         {
             return Err(AccountBackupImportError::Changed);
@@ -302,46 +344,51 @@ impl HubApp {
         Err(AccountBackupImportError::Changed)
     }
 
+    // A separate Settings action can take over a skipped file, but it must carry
+    // forward that file's exact history. Never strand a different selection's parts.
+    fn settings_history(
+        &self,
+        owner: AccountId,
+        held: &PendingAccountBackupAdoption,
+        blob: &[u8],
+    ) -> Result<Vec<Vec<u8>>, AccountBackupImportError> {
+        if held.begun() {
+            return Err(AccountBackupImportError::Changed);
+        }
+        if !held.chosen() && held.blob() != blob {
+            return Ok(Vec::new());
+        }
+        let window = self.store().restore_backup_search_window()?;
+        let now = hub_core::time::unix_now_ms_saturating();
+        if !window.is_some_and(|w| w.skipped || w.until_ms <= now) {
+            return Err(AccountBackupImportError::Changed);
+        }
+        let journal = self.store().account_backup_adoptions();
+        let Some(saved) = journal.selected_decision(journal.restore_identity(owner)?)? else {
+            return Ok(Vec::new());
+        };
+        if saved.pending != *held || (held.blob() != blob && !saved.history.is_empty()) {
+            return Err(AccountBackupImportError::Changed);
+        }
+        Ok(saved.history)
+    }
+
     fn review_settings_backup(
         &self,
         owner: AccountId,
         blob: &[u8],
-        version: AccountBackupVersion,
-    ) -> Result<ReviewedBackupDecision, AccountBackupImportError> {
+    ) -> Result<(ReviewedBackupDecision, Vec<Vec<u8>>), AccountBackupImportError> {
         let journal = self.store().account_backup_adoptions();
         let held = journal.pending(owner)?;
-        if held
-            .as_ref()
-            .is_some_and(|held| held.chosen() || held.begun() || held.blob() == blob)
-        {
-            return Err(AccountBackupImportError::Changed);
-        }
-        let mut review = journal
-            .review_decision(
-                owner,
-                blob,
-                &[],
-                BackupDecisionMode::Settings,
-                BackupDecisionIntent::Current,
-                BackupSettingsDisposition::ApplyReviewed,
-            )
-            .map_err(map_backup_decision_error)?;
-        if review.newest_known().is_some_and(|floor| floor > version) {
-            review = journal
-                .review_decision(
-                    owner,
-                    blob,
-                    &[],
-                    BackupDecisionMode::Settings,
-                    BackupDecisionIntent::ConfirmOlder,
-                    BackupSettingsDisposition::KeepLocal,
-                )
-                .map_err(map_backup_decision_error)?;
-        }
+        let history = match &held {
+            Some(held) => self.settings_history(owner, held, blob)?,
+            None => Vec::new(),
+        };
+        let review = self.review_backup_file(blob, &history, BackupDecisionMode::Settings)?;
         if journal.pending(owner)? != held {
             return Err(AccountBackupImportError::Changed);
         }
-        Ok(review)
+        Ok((review, history))
     }
 
     fn review_current_restore(
@@ -390,9 +437,7 @@ impl HubApp {
                 Vec::new(),
             )
         };
-        let review = journal
-            .review_decision(owner, blob, &history, mode, intent, settings)
-            .map_err(map_backup_decision_error)?;
+        let review = self.review_account_backup_decision(blob, &history, mode, intent, settings)?;
         if journal.pending(owner)?.as_ref() != Some(&held) {
             return Err(AccountBackupImportError::Changed);
         }
@@ -413,7 +458,8 @@ impl HubApp {
         if review.mode() == BackupDecisionMode::Settings
             && let Some(held) = journal.pending(owner)?
         {
-            if held.chosen() || held.begun() {
+            let saved = self.settings_history(owner, &held, blob)?;
+            if held.blob() == blob && (held.chosen() || !saved.is_empty()) && saved != history {
                 return Err(AccountBackupImportError::Changed);
             }
             if held.blob() != blob {
@@ -440,10 +486,18 @@ impl HubApp {
         if verified.envelope().unsigned.metadata.payload_schema != ACCOUNT_STATE_EXPORT_SCHEMA {
             return Err(AccountBackupImportError::Unsupported);
         }
+        self.remember_backup_floor(owner, &verified)
+    }
+
+    fn remember_backup_floor(
+        &self,
+        owner: AccountId,
+        verified: &hub_crypto::account_backup::VerifiedAccountBackup<'_>,
+    ) -> Result<(), AccountBackupImportError> {
         match self
             .store()
             .own_account_backup_versions()
-            .observe_signed_floor(owner, &verified)
+            .observe_signed_floor(owner, verified)
         {
             Ok(_) | Err(hub_store::OwnAccountBackupVersionError::Rollback) => Ok(()),
             // A valid older copy may be selected deliberately, but a same-version different
@@ -457,7 +511,7 @@ impl HubApp {
 
     /// A copy a friend served while this device restores: kept for adoption unless the journal
     /// already holds the same or a higher version, as the newest valid copy wins, or an older
-    /// copy the person chose explicitly (`confirm_older_account_backup_for_restore`). Several
+    /// copy the person chose explicitly (`select_account_backup_reviewed`). Several
     /// friends answer at once: the Store compares and replaces in one write transaction, so the
     /// order the offers commit in never matters. Returns whether it was kept.
     pub(crate) fn offer_retrieved_backup_for_restore(
@@ -670,12 +724,36 @@ impl HubApp {
         if relation == AccountBackupVersionRelation::Conflict {
             return Err(AccountBackupImportError::Conflict);
         }
-        // J1 compares and commits the exact decision in its own transaction. Reading and
-        // validating ordered history here does not hold the app's shared backup mutex.
+        let raises_floor = matches!(
+            relation,
+            AccountBackupVersionRelation::Newer | AccountBackupVersionRelation::NoKnownFloor
+        );
+        if let AdoptionMode::Reviewed { review, .. } = mode
+            && (raises_floor
+                || review.version() != version
+                || review.ciphertext_hash() != ciphertext_hash)
+        {
+            // A decision made without binding the signed floor needs a fresh review.
+            return Err(AccountBackupImportError::Changed);
+        }
+        let imports = self.backup_imports(owner);
+        if !snapshot.relationships.is_empty() {
+            imports.load_parking(self.store())?;
+        }
+        #[cfg(test)]
+        if matches!(mode, AdoptionMode::Replay(_)) {
+            pause_before_backup_apply();
+        }
+        // Finish cannot retire this decision (and hence allow a replacement) between
+        // checking it and applying it. Read the bound history outside the app lock.
+        let _active = imports
+            .completion
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         let review = match mode {
             AdoptionMode::Settings => {
-                let review = self.review_settings_backup(owner, blob, version)?;
-                self.begin_backup_reviewed(owner, &review, blob, &[], false)?;
+                let (review, history) = self.review_settings_backup(owner, blob)?;
+                self.begin_backup_reviewed(owner, &review, blob, &history, false)?;
                 Some(review)
             }
             AdoptionMode::Restore(expected) => {
@@ -691,40 +769,44 @@ impl HubApp {
                 self.begin_backup_reviewed(owner, review, blob, history, confirm_deferred)?;
                 Some(review.clone())
             }
-            AdoptionMode::Replay(review) => review.cloned(),
+            AdoptionMode::Replay(saved) => {
+                let journal = self.store().account_backup_adoptions();
+                let current = match saved {
+                    Some(decision) => journal.reviewed_history(decision)?.is_some(),
+                    None => journal.resume_decision(owner)?.is_some_and(|row| {
+                        row.review.is_none() && row.pending.blob() == blob
+                    }),
+                };
+                if !current {
+                    return Err(AccountBackupImportError::Changed);
+                }
+                saved.cloned()
+            }
             AdoptionMode::Merge => None,
         };
         #[cfg(test)]
-        if let Some(pause) = BEFORE_BACKUP_APPLY.take() {
-            pause();
-        }
+        pause_before_backup_apply();
         let _operation = self
             .account_backup_operations
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.store().local_identity()? != Some(identity) {
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.store().local_identity()? != Some(identity)
+            || self.store().database_generation() != imports.generation
+        {
             return Err(AccountBackupImportError::Changed);
+        }
+        if raises_floor && matches!(mode, AdoptionMode::Replay(_) | AdoptionMode::Merge) {
+            self.remember_backup_floor(owner, &verified)?;
         }
         let settings = review.as_ref().map_or(
             BackupSettingsDisposition::KeepLocal,
             ReviewedBackupDecision::settings_disposition,
         );
-        let returning = if matches!(mode, AdoptionMode::Merge) {
+        let mut returning = if matches!(mode, AdoptionMode::Merge) {
             Some(merge::Returning::of(self, owner, &snapshot)?)
         } else {
             None
         };
-        if relation != AccountBackupVersionRelation::Older {
-            // The highest verified version known: this device's next export reserves above it.
-            match self
-                .store()
-                .own_account_backup_versions()
-                .observe_signed_floor(owner, &verified)
-            {
-                Ok(_) | Err(hub_store::OwnAccountBackupVersionError::Rollback) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
         // A merge keeps no journal row: it is idempotent and its copy waits in memory, so an
         // interrupted merge never resumes as a restore (whose friends and settings are unfiltered).
         if returning.is_none()
@@ -749,54 +831,46 @@ impl HubApp {
             snapshot.relationships.as_slice(),
         );
         let mut lanes_merged = 0;
-        let mut lanes_left = returning
+        let mut lanes_left = 0;
+        let blocked = if returning
             .as_ref()
-            .map_or(0, |returning| returning.pairs_left_alone.len());
-        let parked: HashMap<_, _> = self
-            .store()
-            .parked_backup_relationships(owner)?
-            .into_iter()
-            .map(|pair| {
-                #[cfg(test)]
-                PARKED_ROWS_READ.set(PARKED_ROWS_READ.get() + 1);
-                (pair.descriptor.peer_account, pair)
-            })
-            .collect();
+            .is_some_and(|merge| !merge.pairs_left_alone.is_empty())
+        {
+            self.store().account_blocks(owner)?
+        } else {
+            Default::default()
+        };
         let mut refused = Vec::new();
         let mut parking_candidates = BTreeSet::new();
-        // A merge brings nothing to the pair of a peer blocked here or removed since the copy:
-        // this device's newer records of it stand (the merge residual).
-        let merged_relationships =
-            snapshot
-                .relationships
-                .as_slice()
-                .iter()
-                .filter(|relationship| {
-                    returning.as_ref().is_none_or(|returning| {
-                        !returning
-                            .pairs_left_alone
-                            .contains(&relationship.descriptor.peer_account)
-                    })
-                });
-        for relationship in merged_relationships {
+        for relationship in snapshot.relationships.as_slice() {
             let peer = relationship.descriptor.peer_account;
+            let parked = imports.parked_pair(peer);
             let openings = rebuilt.records.get(&peer).map_or(&[][..], Vec::as_slice);
             let unresolved = rebuilt.unresolved.get(&peer).copied().unwrap_or_default();
+            // Buffered events already have IDs. A proof alone can make them effective,
+            // but never use it to undo a block, a removal, or a retired incarnation.
+            if let Some(merge) = &returning
+                && merge.pairs_left_alone.contains(&peer)
+                && (parked.is_none()
+                    || unresolved != 0
+                    || blocked.contains_key(&peer)
+                    || !self
+                        .missing_parked_opening(relationship, &rebuilt)
+                        .unwrap_or(false))
+            {
+                lanes_left += 1;
+                continue;
+            }
             match self.merge_backup_relationship(owner, relationship, openings) {
                 Ok(merged) if unresolved == 0 => {
                     lanes_merged += merged;
-                    if let Some(previous) = parked.get(&peer) {
-                        if covers_parked_relationship(relationship, openings, previous)
-                            && self
-                                .parked_records_are_held(previous)
-                                .unwrap_or_else(|error| {
-                                    tracing::warn!(
-                                        ?error,
-                                        ?peer,
-                                        "backup: parked evidence could not be checked"
-                                    );
-                                    false
-                                })
+                    if let Some(previous) = parked {
+                        if self
+                            .parked_records_are_held(relationship, &previous)
+                            .unwrap_or_else(|error| {
+                                tracing::warn!(?error, ?peer, "backup: parked evidence unchecked");
+                                false
+                            })
                         {
                             parking_candidates.insert(peer);
                         } else {
@@ -808,7 +882,7 @@ impl HubApp {
                     }
                 }
                 Ok(_) => {
-                    if !parked.contains_key(&peer) {
+                    if parked.is_none() {
                         refused.push(relationship.clone());
                     }
                     lanes_left += unresolved;
@@ -819,7 +893,7 @@ impl HubApp {
                 Err(error) => {
                     tracing::warn!(?error, ?peer, "backup relationship not restored");
                     let lanes = rebuilt.lane_counts.get(&peer).copied().unwrap_or_default();
-                    if !parked.contains_key(&peer) {
+                    if parked.is_none() {
                         refused.push(relationship.clone());
                     }
                     lanes_left += lanes.max(unresolved).max(1);
@@ -834,7 +908,7 @@ impl HubApp {
             self.store()
                 .keep_found_restore_copy(ciphertext_hash, blob)?;
         }
-        self.store().park_backup_relationships(owner, &refused)?;
+        imports.park(self.store(), &refused)?;
         if snapshot.omitted.account_records > 0 {
             *left_out.entry(OMITTED_BY_SEALER).or_default() +=
                 snapshot.omitted.account_records as usize;
@@ -863,8 +937,12 @@ impl HubApp {
         let candidates = parking_candidates.len();
         parking_candidates.retain(|peer| accepted_peers.contains(peer));
         lanes_left += candidates - parking_candidates.len();
-        self.store()
-            .unpark_backup_relationships(owner, &parking_candidates)?;
+        imports.unpark(self.store(), &parking_candidates)?;
+        if let Some(merge) = &mut returning {
+            merge.friends.extend(
+                parking_candidates.intersection(&merge.pairs_left_alone).copied(),
+            );
+        }
         let (contacts, contacts_waiting, contacts_failed) = self.restore_backup_contact_list(
             root,
             identity,
@@ -956,15 +1034,23 @@ impl HubApp {
         &self,
         ciphertext_hash: [u8; 32],
     ) -> Result<bool, AccountBackupImportError> {
-        let _operation = self
-            .account_backup_operations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let owner = self
             .store()
             .local_identity()?
             .ok_or(AccountBackupImportError::NoAccount)?
             .account_id();
+        let imports = self.backup_imports(owner);
+        let _active = imports
+            .completion
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let _operation = self
+            .account_backup_operations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.store().local_identity()?.map(|id| id.account_id()) != Some(owner) {
+            return Ok(false);
+        }
         let journal = self.store().account_backup_adoptions();
         if !journal
             .pending(owner)?
@@ -986,6 +1072,16 @@ impl HubApp {
         &self,
         review: &ReviewedBackupDecision,
     ) -> Result<bool, AccountBackupImportError> {
+        let owner = self
+            .store()
+            .local_identity()?
+            .ok_or(AccountBackupImportError::NoAccount)?
+            .account_id();
+        let imports = self.backup_imports(owner);
+        let _active = imports
+            .completion
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         self.store()
             .account_backup_adoptions()
             .finish_reviewed(review)
@@ -1010,23 +1106,118 @@ impl HubApp {
         })
     }
 
-    fn parked_records_are_held(
+    fn backup_imports(&self, owner: AccountId) -> Arc<BackupImports> {
+        static OPEN: Mutex<Vec<Arc<BackupImports>>> = Mutex::new(Vec::new());
+        let generation = self.store().database_generation();
+        let store = Arc::downgrade(&self.store);
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        open.retain(|entry| {
+            entry.store.strong_count() != 0
+                && (!entry.store.ptr_eq(&store) || entry.generation == generation)
+        });
+        if let Some(entry) = open
+            .iter()
+            .find(|entry| entry.store.ptr_eq(&store) && entry.owner == owner)
+        {
+            return Arc::clone(entry);
+        }
+        let entry = Arc::new(BackupImports {
+            store,
+            owner,
+            generation,
+            completion: Default::default(),
+            parked: Default::default(),
+        });
+        open.push(entry.clone());
+        entry
+    }
+
+    fn held_pair_records(
         &self,
-        parked: &ExportRelationship,
-    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        pair: &ExportRelationship,
+    ) -> Result<Vec<RelationshipDocumentRecord>, Box<dyn std::error::Error + Send + Sync>> {
         use hub_viewbase::relationship_document::RelationshipDocument;
 
-        let descriptor = hub_store::RelationshipDocumentDescriptor::new(parked.descriptor.clone())?;
+        let descriptor = hub_store::RelationshipDocumentDescriptor::new(pair.descriptor.clone())?;
         let Some(snapshot) = self.store().documents().get_relationship(&descriptor)? else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
         let mut document = RelationshipDocument::load_at(
-            parked.descriptor.clone(),
+            pair.descriptor.clone(),
             &snapshot.heads,
             &snapshot.bytes,
         )?;
-        let records = document.records()?;
-        Ok(covers_parked_records(records.iter(), parked))
+        Ok(document.records()?)
+    }
+
+    fn missing_parked_opening(
+        &self,
+        pair: &ExportRelationship,
+        rebuilt: &freeze_openings::RebuiltFreezeOpenings,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        use hub_core::relationship::SignedRelationshipEvent;
+        use hub_core::relationship_publication::RelationshipDocumentRecordKind as Kind;
+        let owner = pair.descriptor.owner_account;
+        let peer = pair.descriptor.peer_account;
+        if self.store().relationships().pair_is_retired(owner, peer)? {
+            return Ok(false);
+        }
+        let records = self.held_pair_records(pair)?;
+        let mut held = HashSet::new();
+        for record in &records {
+            if record.record_kind == Kind::RELATIONSHIP_EVENT {
+                let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())?;
+                if event.unsigned.id_body.event_kind
+                    == hub_core::wire::RelationshipEventKind::CONTACT_REMOVED
+                {
+                    return Ok(false);
+                }
+            } else if record.record_kind == Kind::FREEZE_OPENING {
+                held.extend(record.freeze_evidence_id);
+            }
+        }
+        let openings = rebuilt.records.get(&peer).into_iter().flatten();
+        Ok(!records.is_empty()
+            && pair
+                .records
+                .as_slice()
+                .iter()
+                .chain(openings)
+                .filter_map(|record| record.freeze_evidence_id)
+                .any(|id| rebuilt.proved.contains(&id) && !held.contains(&id)))
+    }
+
+    fn parked_records_are_held(
+        &self,
+        pair: &ExportRelationship,
+        parked: &ParkedEvidence,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        let owner = pair.descriptor.owner_account;
+        let peer = pair.descriptor.peer_account;
+        if fingerprint(&pair.descriptor)? != parked.descriptor {
+            return Ok(false);
+        }
+        let records = self.held_pair_records(pair)?;
+        if records.is_empty() || !parked.records.is_subset(&fingerprints(&records)?) {
+            return Ok(false);
+        }
+        if !parked.governance.is_empty() {
+            let Some(snapshot) = self.store().peer_governance().snapshot(owner, peer)? else {
+                return Ok(false);
+            };
+            if !parked.governance.is_subset(&fingerprints(&snapshot.operations)?) {
+                return Ok(false);
+            }
+        }
+        for &(id, expected) in &parked.manifests {
+            let Some(manifest) = self.store().manifests().get_trusted(peer, id)? else {
+                return Ok(false);
+            };
+            if fingerprint(&manifest)? != expected {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Merges each verified carried operation as sibling sync would. Every account-core
@@ -1311,39 +1502,108 @@ enum AdoptionMode<'a> {
     Merge,
 }
 
-fn covers_parked_relationship(
-    incoming: &ExportRelationship,
-    openings: &[hub_core::relationship_publication::RelationshipDocumentRecord],
-    parked: &ExportRelationship,
-) -> bool {
-    if incoming.descriptor != parked.descriptor
-        || incoming.peer_governance != parked.peer_governance
-        || incoming.peer_manifests != parked.peer_manifests
-    {
-        return false;
-    }
-    covers_parked_records(incoming.records.as_slice().iter().chain(openings), parked)
+// Only this importer writes parking. The Store exposes an owner range, so index it
+// lazily once per open database, outside the app mutex. Keep fingerprints, never the
+// documents or the Store itself. A reopened database always gets a fresh index.
+struct BackupImports {
+    store: Weak<hub_store::Store>,
+    owner: AccountId,
+    generation: u64,
+    completion: std::sync::RwLock<()>,
+    parked: std::sync::OnceLock<Mutex<HashMap<AccountId, Arc<ParkedEvidence>>>>,
 }
 
-fn covers_parked_records<'a>(
-    records: impl Iterator<Item = &'a hub_core::relationship_publication::RelationshipDocumentRecord>,
-    parked: &ExportRelationship,
-) -> bool {
-    use hub_core::relationship_publication::RelationshipDocumentRecord;
-    let key = |record: &RelationshipDocumentRecord| {
-        (
-            record.record_kind.code(),
-            record.event_id,
-            record.freeze_evidence_id,
-            blake3::hash(record.value.as_slice()),
-        )
-    };
-    let evidence: HashMap<_, _> = records.map(|record| (key(record), record)).collect();
-    parked.records.as_slice().iter().all(|record| {
-        evidence
-            .get(&key(record))
-            .is_some_and(|held| *held == record)
-    })
+impl BackupImports {
+    fn load_parking(&self, store: &hub_store::Store) -> Result<(), hub_store::StoreError> {
+        if self.parked.get().is_none() {
+            let rows = store.backup_recovery_rows(self.owner)?.parked;
+            #[cfg(test)]
+            PARKED_ROWS_READ.set(PARKED_ROWS_READ.get() + rows.len());
+            let mut index = HashMap::with_capacity(rows.len());
+            for row in rows {
+                index.insert(row.descriptor.peer_account, Arc::new(ParkedEvidence::of(&row)?));
+            }
+            let _ = self.parked.set(Mutex::new(index));
+        }
+        Ok(())
+    }
+
+    fn parked_pair(&self, peer: AccountId) -> Option<Arc<ParkedEvidence>> {
+        self.parked
+            .get()?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&peer)
+            .cloned()
+    }
+
+    fn park(
+        &self,
+        store: &hub_store::Store,
+        pairs: &[ExportRelationship],
+    ) -> Result<(), hub_store::StoreError> {
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let mut added = Vec::with_capacity(pairs.len());
+        for pair in pairs {
+            added.push((pair.descriptor.peer_account, Arc::new(ParkedEvidence::of(pair)?)));
+        }
+        store.park_backup_relationships(self.owner, pairs)?;
+        if let Some(index) = self.parked.get() {
+            index.lock().unwrap_or_else(PoisonError::into_inner).extend(added);
+        }
+        Ok(())
+    }
+
+    fn unpark(
+        &self,
+        store: &hub_store::Store,
+        peers: &BTreeSet<AccountId>,
+    ) -> Result<(), hub_store::StoreError> {
+        store.unpark_backup_relationships(self.owner, peers)?;
+        if let Some(index) = self.parked.get() {
+            let mut index = index.lock().unwrap_or_else(PoisonError::into_inner);
+            for peer in peers {
+                index.remove(peer);
+            }
+        }
+        Ok(())
+    }
+}
+
+struct ParkedEvidence {
+    descriptor: blake3::Hash,
+    records: HashSet<blake3::Hash>,
+    governance: HashSet<blake3::Hash>,
+    manifests: Vec<(hub_core::ids::ManifestId, blake3::Hash)>,
+}
+
+impl ParkedEvidence {
+    fn of(pair: &ExportRelationship) -> Result<Self, hub_store::StoreError> {
+        let mut manifests = Vec::new();
+        for manifest in pair.peer_manifests.as_slice() {
+            manifests.push((manifest.manifest_id, fingerprint(manifest)?));
+        }
+        Ok(Self {
+            descriptor: fingerprint(&pair.descriptor)?,
+            records: fingerprints(pair.records.as_slice())?,
+            governance: fingerprints(pair.peer_governance.as_slice())?,
+            manifests,
+        })
+    }
+}
+
+fn fingerprint(value: &impl serde::Serialize) -> Result<blake3::Hash, hub_store::StoreError> {
+    let bytes = postcard::to_allocvec(value)
+        .map_err(|_| hub_store::StoreError::Corrupt("parked backup evidence"))?;
+    Ok(blake3::hash(&bytes))
+}
+
+fn fingerprints<T: serde::Serialize>(
+    rows: &[T],
+) -> Result<HashSet<blake3::Hash>, hub_store::StoreError> {
+    rows.iter().map(fingerprint).collect()
 }
 
 #[cfg(test)]
@@ -1351,6 +1611,13 @@ thread_local! {
     pub(crate) static PARKED_ROWS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static BEFORE_BACKUP_APPLY: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn pause_before_backup_apply() {
+    if let Some(pause) = BEFORE_BACKUP_APPLY.take() {
+        pause();
+    }
 }
 
 /// HUNT-sync-backup-4: a test can hold one restore adoption right before its journal write, so

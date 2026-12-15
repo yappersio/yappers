@@ -6,7 +6,7 @@
 use super::*;
 use hub_core::{
     codec::decode_canonical_body_preserving_unknown,
-    ids::{DeviceId, GovernanceOpId, RelationshipEventId},
+    ids::{DeviceId, GovernanceOpId, RelationshipEventId, RelationshipFreezeEvidenceId},
     mailbox::request::RequestPlain,
     relationship::{RelationshipContactAccepted, SignedRelationshipEvent},
     relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
@@ -20,11 +20,15 @@ use std::collections::{HashMap, HashSet};
 
 type Generation = (DeviceId, u32);
 type Lane = (AccountId, AccountId, DeviceId, u32, RelationshipEventId);
-type CarriedOpenings = HashMap<GovernanceOpId, Vec<(Lane, RelationshipLaneFreezeOpening)>>;
+type CarriedOpenings = HashMap<
+    GovernanceOpId,
+    Vec<(Lane, RelationshipFreezeEvidenceId, RelationshipLaneFreezeOpening)>,
+>;
 
 #[derive(Default)]
 pub(super) struct RebuiltFreezeOpenings {
     pub(super) records: BTreeMap<AccountId, Vec<RelationshipDocumentRecord>>,
+    pub(super) proved: HashSet<RelationshipFreezeEvidenceId>,
     pub(super) unresolved: HashMap<AccountId, usize>,
     pub(super) lane_counts: HashMap<AccountId, usize>,
 }
@@ -137,9 +141,9 @@ pub(super) fn rebuild(
                     acceptors_covered |= *includes_acceptors;
                     let id = constraint.governance_op_id;
                     if reconstructed.insert(id) {
-                        let held = verified_openings
-                            .entry(id)
-                            .or_insert_with(|| proved_lanes(&carried, id, map.root()));
+                        let held = verified_openings.entry(id).or_insert_with(|| {
+                            proved_lanes(&carried, id, map.root(), &mut rebuilt.proved)
+                        });
                         for head in heads {
                             let lane = head_lane(head);
                             if held.contains(&lane) {
@@ -149,6 +153,7 @@ pub(super) fn rebuild(
                             if let Some(record) =
                                 opening_record(pairs[&peer], id, map, head.clone())
                             {
+                                rebuilt.proved.extend(record.freeze_evidence_id);
                                 rebuilt.records.entry(peer).or_default().push(record);
                             } else {
                                 *rebuilt.unresolved.entry(peer).or_default() += 1;
@@ -166,7 +171,12 @@ pub(super) fn rebuild(
                     for constraint in constraints {
                         let id = constraint.governance_op_id;
                         let held = verified_openings.entry(id).or_insert_with(|| {
-                            proved_lanes(&carried, id, constraint.relationship_lane_map_root)
+                            proved_lanes(
+                                &carried,
+                                id,
+                                constraint.relationship_lane_map_root,
+                                &mut rebuilt.proved,
+                            )
                         });
                         covered.extend(held.iter().copied());
                     }
@@ -216,16 +226,18 @@ fn proved_lanes(
     carried: &CarriedOpenings,
     id: GovernanceOpId,
     root: SparseMerkleRoot,
+    proved: &mut HashSet<RelationshipFreezeEvidenceId>,
 ) -> HashSet<Lane> {
     carried
         .get(&id)
         .into_iter()
         .flatten()
-        .filter_map(|(lane, opening)| {
-            opening
-                .verify_membership_for_root(root)
-                .unwrap_or(false)
-                .then_some(*lane)
+        .filter_map(|(lane, evidence_id, opening)| {
+            if !opening.verify_membership_for_root(root).unwrap_or(false) {
+                return None;
+            }
+            proved.insert(*evidence_id);
+            Some(*lane)
         })
         .collect()
 }
@@ -273,9 +285,10 @@ fn index_pair(
                 requests.insert(node, (signer.device_id, signer.device_generation));
             }
         } else if record.record_kind == RelationshipDocumentRecordKind::FREEZE_OPENING
+            && let Some(id) = record.freeze_evidence_id
             && let Ok(opening) = decode_canonical_body::<RelationshipLaneFreezeOpening>(bytes)
         {
-            openings.push(opening);
+            openings.push((id, opening));
         }
     }
     let held: HashMap<_, _> = lanes
@@ -283,7 +296,7 @@ fn index_pair(
         .flatten()
         .map(|event| (event.unsigned.event_id, event))
         .collect();
-    for opening in openings {
+    for (id, opening) in openings {
         let head = &opening.lane_head;
         if let Some(event) = held.get(&head.event_id)
             && head.validate_event(event).is_ok()
@@ -291,7 +304,7 @@ fn index_pair(
             carried
                 .entry(opening.revoke_governance_op_id)
                 .or_default()
-                .push((head_lane(head), opening));
+                .push((head_lane(head), id, opening));
         }
     }
     for (&lane, events) in &lanes {
