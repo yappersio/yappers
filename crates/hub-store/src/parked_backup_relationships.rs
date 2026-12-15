@@ -3,8 +3,8 @@
 //! it, and a buddy would trade the richer copy for it. The copy's original signed records are
 //! parked here instead, and every export carries them until a later adoption merges the pair.
 //!
-//! One row per owner and peer: a format byte, then the relationship as the copy held it. A row
-//! this build cannot read is dropped on read; it was a copy of signed records, never authority.
+//! Each owner and peer has one row with a format byte and the original relationship.
+//! List reads skip unreadable rows. Imports must preserve their occupied keys for repair.
 use std::collections::BTreeSet;
 
 use hub_core::{account_state_export::ExportRelationship, ids::AccountId};
@@ -36,6 +36,36 @@ fn decode(bytes: &[u8]) -> Option<ExportRelationship> {
 }
 
 impl Store {
+    /// Visit only parked rows for the incoming peers. An occupied but unreadable key
+    /// is reported with no evidence, so an import cannot replace or unpark it. A
+    /// missing key gets no callback. Storage failures still abort the read.
+    pub fn visit_parked_backup_relationships(
+        &self,
+        owner: AccountId,
+        peers: impl IntoIterator<Item = AccountId>,
+        mut visit: impl FnMut(AccountId, Option<ExportRelationship>),
+    ) -> Result<(), StoreError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::PARKED_BACKUP_RELATIONSHIPS)?;
+        for peer in peers {
+            let Some(row) = table.get(key(owner, peer).as_slice())? else {
+                continue;
+            };
+            let pair = row
+                .value()
+                .strip_prefix(&[ROW_FORMAT])
+                .and_then(|body| postcard::take_from_bytes::<ExportRelationship>(body).ok())
+                .filter(|(pair, tail)| {
+                    tail.is_empty()
+                        && pair.descriptor.owner_account == owner
+                        && pair.descriptor.peer_account == peer
+                })
+                .map(|(pair, _)| pair);
+            visit(peer, pair);
+        }
+        Ok(())
+    }
+
     /// The relationships parked for `owner`, by peer.
     pub fn parked_backup_relationships(
         &self,

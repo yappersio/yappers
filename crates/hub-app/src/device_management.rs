@@ -200,31 +200,6 @@ impl<'app> DeviceManagementUseCases<'app> {
         target_device_id: DeviceId,
         target_device_generation: u32,
     ) -> Result<PreparedDeviceRevoke, DeviceManagementError> {
-        self.prepare_freeze(target_device_id, target_device_generation, None)
-    }
-
-    /// Prepares a removal that restates the relationship cutoffs of a generation the account
-    /// already removed, as `lane_heads`, when the openings of its earlier removal are lost. It
-    /// is signed with that removal in its history and never replaces it: a lane that holds the
-    /// removal's own opening keeps that cutoff (`hub_viewbase` lane reduction). Its account-core
-    /// cutoff must equal an earlier removal's exactly. Refused while any other device of the
-    /// account is active or pending, which could still hold the openings, and for a generation
-    /// the device has a later one of.
-    pub(crate) fn prepare_restated_removal(
-        &self,
-        target_device_id: DeviceId,
-        target_device_generation: u32,
-        lane_heads: Vec<RelationshipLaneHead>,
-    ) -> Result<PreparedDeviceRevoke, DeviceManagementError> {
-        self.prepare_freeze(target_device_id, target_device_generation, Some(lane_heads))
-    }
-
-    fn prepare_freeze(
-        &self,
-        target_device_id: DeviceId,
-        target_device_generation: u32,
-        restated_lane_heads: Option<Vec<RelationshipLaneHead>>,
-    ) -> Result<PreparedDeviceRevoke, DeviceManagementError> {
         let identity = self
             .app
             .activate_local_account()?
@@ -249,30 +224,7 @@ impl<'app> DeviceManagementUseCases<'app> {
                     .find(|generation| generation.device_generation == target_device_generation)
             })
             .ok_or(DeviceManagementError::DeviceGenerationUnknown)?;
-        let restating = restated_lane_heads.is_some();
-        if restating {
-            if generation.active || generation.pending || generation.freezes.is_empty() {
-                return Err(DeviceManagementError::DeviceGenerationNotRemoved);
-            }
-            let devices = &complete.reduction().devices;
-            if devices
-                .iter()
-                .filter(|device| device.device_id == target_device_id)
-                .flat_map(|device| &device.generations)
-                .any(|later| later.device_generation > target_device_generation)
-            {
-                return Err(DeviceManagementError::DeviceGenerationNotLatest);
-            }
-            if devices.iter().any(|device| {
-                device.generations.iter().any(|other| {
-                    (other.active || other.pending)
-                        && (device.device_id, other.device_generation)
-                            != (identity.device_id(), identity.device_generation())
-                })
-            }) {
-                return Err(DeviceManagementError::OtherDevicesActive);
-            }
-        } else if !(generation.active || generation.pending) {
+        if !(generation.active || generation.pending) {
             return Err(DeviceManagementError::DeviceGenerationNotActive);
         }
 
@@ -297,24 +249,12 @@ impl<'app> DeviceManagementUseCases<'app> {
             });
         let (frozen_seq, frozen_head) =
             source_head.map_or((0, None), |head| (head.source_seq, Some(head.operation_id)));
-        // A restatement keeps an earlier removal's account-core cutoff exactly.
-        if restating
-            && !generation
-                .freezes
-                .iter()
-                .any(|freeze| freeze.frozen_seq == frozen_seq && freeze.frozen_head == frozen_head)
-        {
-            return Err(DeviceManagementError::StaleAccountView);
-        }
-        let relationship_freezes = match restated_lane_heads {
-            Some(heads) => relationship_freezes::bind(checkpoint, heads)?,
-            None => relationship_freezes::prepare(
-                self.app,
-                checkpoint,
-                target_device_id,
-                target_device_generation,
-            )?,
-        };
+        let relationship_freezes = relationship_freezes::prepare(
+            self.app,
+            checkpoint,
+            target_device_id,
+            target_device_generation,
+        )?;
         let account_documents = checkpoint
             .frontier
             .documents
@@ -404,24 +344,6 @@ impl<'app> DeviceManagementUseCases<'app> {
         if root.unlocked_elapsed() >= ROOT_REVOKE_SESSION_TTL {
             return Err(DeviceManagementError::RootSessionExpired);
         }
-        self.commit_freeze(root, prepared)
-    }
-
-    /// Commits [`Self::prepare_restated_removal`] under `root`, which the backup adoption
-    /// restating it already holds open; the person's removal ceremony is not repeated.
-    pub(crate) fn commit_restated_removal(
-        &self,
-        root: &RootVaultSession,
-        prepared: PreparedDeviceRevoke,
-    ) -> Result<DeviceRevokeReport, DeviceManagementError> {
-        self.commit_freeze(root, prepared)
-    }
-
-    fn commit_freeze(
-        &self,
-        root: &RootVaultSession,
-        prepared: PreparedDeviceRevoke,
-    ) -> Result<DeviceRevokeReport, DeviceManagementError> {
         if root.root().account_id() != prepared.account_id {
             return Err(DeviceManagementError::WrongRootAccount);
         }
@@ -600,12 +522,6 @@ pub enum DeviceManagementError {
     DeviceGenerationUnknown,
     #[error("device generation is not active")]
     DeviceGenerationNotActive,
-    #[error("device generation is not removed")]
-    DeviceGenerationNotRemoved,
-    #[error("the device has a later generation")]
-    DeviceGenerationNotLatest,
-    #[error("another device of the account is active or pending")]
-    OtherDevicesActive,
     #[error("the currently running local device cannot revoke itself")]
     CannotRevokeLocalDevice,
     #[error("account view is stale relative to current governance")]

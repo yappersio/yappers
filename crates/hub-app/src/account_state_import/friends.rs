@@ -139,14 +139,15 @@ impl HubApp {
     /// restore an ignore keeps in force for an account this device holds no row of (its old
     /// request did not come back); a merge into a working device brings back none, so an
     /// ignore removed here stays removed. A statement counts only once its root signature
-    /// verifies, and only above the one this device holds.
+    /// verifies, and only above the one this device holds. Returns the count of
+    /// ignores left out because the existing local row could not be read.
     pub(super) fn restore_backup_policies(
         &self,
         owner: AccountId,
         snapshot: &AccountStateExport,
         restored: &hub_core::account_view::AccountViewCheckpoint,
         merge: bool,
-    ) -> Result<(), AccountBackupImportError> {
+    ) -> Result<u32, AccountBackupImportError> {
         let held = &restored.snapshot.id_body.contacts;
         let ignores: BTreeMap<_, _> = snapshot
             .ext
@@ -163,7 +164,7 @@ impl HubApp {
             })
             .map(|ignore| (ignore.account_id, ignore.ignored_at_ms))
             .collect();
-        self.store().keep_restored_ignores(owner, &ignores)?;
+        let skipped = self.store().merge_backup_ignores(owner, &ignores)?;
         for statement in snapshot
             .ext
             .buddy_trust
@@ -177,6 +178,6 @@ impl HubApp {
                 tracing::warn!(%error, "backup: a carried buddy statement is left out");
             }
         }
-        Ok(())
+        Ok(skipped)
     }
 }

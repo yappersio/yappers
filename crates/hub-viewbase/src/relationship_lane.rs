@@ -1370,3 +1370,138 @@ fn sort_output(output: &mut RelationshipLaneReduction) {
     output.buffered.sort_by_key(|event| event.event_id);
     output.rejected.sort_by_key(|event| event.event_id);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_core::{
+        bounded::{BoundedBytes, BoundedVec},
+        ids::FriendRequestId,
+        relationship::{
+            RelationshipContactRemoved, RelationshipEventIdExtensions, RelationshipEventUnsigned,
+            derive_relationship_event_id,
+        },
+        relationship_smt::{
+            RelationshipLaneHead, RelationshipLaneMap, derive_relationship_lane_map_key,
+        },
+        wire::{Ed25519Signature, RelationshipEventKind, WireVersion},
+    };
+
+    #[test]
+    fn relationship_lane_guessed_cutoff_cannot_admit_a_later_event() {
+        let peer = AccountId::from_bytes([2; 32]);
+        let accepted = RelationshipEventId::from_bytes([4; 32]);
+        let event = |lane_seq, previous_event_id| {
+            let body = RelationshipContactRemoved {
+                version: WireVersion::new(),
+                request_id: FriendRequestId::from_bytes([5; 16]),
+                peer_account: peer,
+                accepted_event_id: accepted,
+                ext: Default::default(),
+            };
+            let id_body = RelationshipEventIdBody {
+                version: WireVersion::new(),
+                account_id: AccountId::from_bytes([1; 32]),
+                peer_account: peer,
+                author_device_id: DeviceId::from_bytes([3; 32]),
+                author_device_generation: 1,
+                author_manifest_id: ManifestId::from_bytes([6; 32]),
+                lane_seq,
+                previous_event_id,
+                causal_parents: BoundedVec::new(vec![accepted]).unwrap(),
+                created_at_ms: u64::from(lane_seq),
+                event_kind: RelationshipEventKind::CONTACT_REMOVED,
+                event_body: BoundedBytes::new(encode_canonical_body(&body).unwrap()).unwrap(),
+                ext: RelationshipEventIdExtensions::at(accepted, 0, None),
+            };
+            SignedRelationshipEvent {
+                version: WireVersion::new(),
+                unsigned: RelationshipEventUnsigned {
+                    version: WireVersion::new(),
+                    event_id: derive_relationship_event_id(&id_body).unwrap(),
+                    id_body,
+                },
+                // At this stage the reducer is given an already validated lane graph.
+                device_signature: Ed25519Signature::from_bytes([7; 64]),
+            }
+        };
+        let first = event(1, None);
+        let later = event(2, Some(first.unsigned.event_id));
+        let selector = RelationshipLaneSelector::of(&first);
+        let removal = GovernanceOpId::from_bytes([8; 32]);
+        let opening = |event: &SignedRelationshipEvent| {
+            let lane_head = RelationshipLaneHead {
+                version: WireVersion::new(),
+                account_id: selector.event_account,
+                peer_account: selector.peer_account,
+                device_id: selector.device_id,
+                device_generation: selector.device_generation,
+                incarnation: selector.incarnation,
+                lane_seq: event.unsigned.id_body.lane_seq,
+                event_id: event.unsigned.event_id,
+            };
+            let map = RelationshipLaneMap::from_heads(std::slice::from_ref(&lane_head)).unwrap();
+            let map_key = derive_relationship_lane_map_key(&lane_head.key_body()).unwrap();
+            (
+                map.root(),
+                RelationshipLaneFreezeOpening {
+                    version: WireVersion::new(),
+                    revoke_governance_op_id: removal,
+                    map_key,
+                    proof: map.opening(map_key).unwrap(),
+                    lane_head,
+                },
+            )
+        };
+        let (root, original) = opening(&first);
+        let (_, guessed) = opening(&later);
+        let freeze = FreezeConstraint {
+            governance_op_id: removal,
+            frozen_seq: 0,
+            frozen_head: None,
+            relationship_lane_map_root: root,
+            room_lane_map_root: None,
+            revoked_at_ms: 1,
+        };
+        let reduce = |openings: &[RelationshipLaneFreezeOpening]| {
+            let graph = LaneGraph {
+                complete: [&first, &later]
+                    .into_iter()
+                    .map(|event| (event.unsigned.event_id, event.clone()))
+                    .collect(),
+            };
+            let mut result =
+                RelationshipLaneReduction::from_test(selector, Vec::new(), vec![removal], 2, true);
+            reduce_frozen(
+                selector,
+                graph,
+                std::slice::from_ref(&freeze),
+                &[],
+                openings,
+                &mut result,
+            );
+            result
+        };
+        let without_proof = reduce(&[]);
+        assert!(without_proof.accepted().is_empty());
+        assert_eq!(without_proof.buffered.len(), 2);
+        let guessed = reduce(&[guessed]);
+        assert!(guessed.accepted().is_empty());
+        assert_eq!(guessed.rejected.len(), 2);
+        assert!(
+            guessed
+                .rejected
+                .iter()
+                .all(|event| event.reason == RelationshipLaneRejectionReason::InvalidFreezeOpening)
+        );
+        let proved = reduce(&[original]);
+        assert_eq!(proved.accepted(), std::slice::from_ref(&first));
+        assert_eq!(
+            proved.rejected,
+            vec![RejectedRelationshipEvent {
+                event_id: later.unsigned.event_id,
+                reason: RelationshipLaneRejectionReason::FreezeExcluded,
+            }]
+        );
+    }
+}
