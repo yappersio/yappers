@@ -73,6 +73,37 @@ function composer(sends: TextSends = createTextSends()) {
 }
 
 describe("a sent text never comes back (finding #63)", () => {
+  it("leaves a reference-bearing draft untouched when its deferred clear cannot follow a durable write", async () => {
+    const view = composer();
+    const ack = deferred();
+    const flow = {
+      key: KEY, submitted: SENT, field: view.field,
+      kept: { update: () => undefined },
+      isCurrent: () => true, keep: () => ack.promise,
+      clearAfterKeep: true,
+    };
+    const sending = view.sends.send(flow);
+    ack.reject({ code: "pending_sends_full" });
+    await expect(sending).rejects.toEqual({ code: "pending_sends_full" });
+    expect(view.field.value).toBe(SENT);
+    expect(view.field.revision).toBe(0);
+  });
+
+  it("clears the saved prefix of a reference-bearing draft and keeps the words typed during its write", async () => {
+    const view = composer();
+    const ack = deferred();
+    const sending = view.sends.send({
+      key: KEY, submitted: SENT, field: view.field, kept: { update: () => undefined },
+      isCurrent: () => true, keep: () => ack.promise, clearAfterKeep: true,
+    });
+    expect(view.field.value).toBe(SENT);
+    view.type(`${SENT} following text`);
+    ack.resolve();
+    await expect(sending).resolves.toBe("sent");
+    expect(view.field.value).toBe("following text");
+    expect(view.remount()).toBe("following text");
+  });
+
   it("clears at Enter, so typing straight after it begins the next message", async () => {
     const view = composer();
     const ack = deferred();

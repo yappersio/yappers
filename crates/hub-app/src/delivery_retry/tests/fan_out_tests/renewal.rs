@@ -16,7 +16,7 @@ use hub_core::{
     },
     wire::Ed25519Signature,
 };
-use hub_crypto::mailbox::{MailboxSigningKey, slot_id};
+use hub_crypto::mailbox::{MailboxSigningKey, SealedOuter, open_outer, slot_id};
 use hub_mailbox_store::{ClockSample, RequestContext, Store, StoreConfig};
 use hub_store::{
     UNDELIVERED_AFTER_MS,
@@ -473,7 +473,8 @@ async fn a_restart_continues_the_persisted_renewal_without_another_carrier() {
 }
 
 const DAY: u64 = 24 * 60 * 60 * 1_000;
-type CommittedCopies = Mutex<Vec<(StoreId, CanonicalBytes<Copy, 278762>)>>;
+type CommittedCopy = (StoreId, CanonicalBytes<Copy, 278762>);
+type CommittedCopies = Mutex<Vec<CommittedCopy>>;
 
 fn custody_clock(at: u64) -> ClockSample {
     ClockSample {
@@ -847,12 +848,46 @@ fn mutually_accepted_custody_pair(text: &str, expiry: u64) -> FanOutFixture {
     }
 }
 
-async fn admit_committed_copies(fixture: &FanOutFixture, copies: &CommittedCopies, now: u64) {
+async fn admit_committed_copies(
+    fixture: &FanOutFixture,
+    committed: &[CommittedCopy],
+    packet: &PacketEnvelope,
+    now: u64,
+) -> Result<(), &'static str> {
     use crate::mailbox::{
         fetch::{FetchCoordinator, FetchReceiver},
         receive::RepositoryFetchReceiver,
     };
     let account = fixture.peer.root.account_id();
+    let repo = fixture.peer_app.store().mailbox();
+    assert_eq!(committed.len(), 2);
+    assert_ne!(committed[0].0, committed[1].0);
+    let expected = hub_core::codec::encode_canonical_body(packet).unwrap();
+    // Admission can derive both stores' ACKs from one copy. Authenticate every
+    // ciphertext against its own store and compare the exact packet before admitting any.
+    for (store, copy) in committed {
+        let copy = copy.decode().unwrap();
+        let header = copy.header.decode().unwrap();
+        assert!(now < header.not_after);
+        let keys = repo
+            .receive_key_candidates(account, *store, header.grant_id, header.epoch)
+            .unwrap();
+        let sealed = SealedOuter {
+            enc: copy.enc,
+            ciphertext: copy.ciphertext.as_slice().to_vec(),
+        };
+        let opened = keys
+            .iter()
+            .find_map(|key| {
+                open_outer(key.outer_key(), *store, copy.header.as_bytes(), &sealed).ok()
+            })
+            .ok_or("committed copy could not be opened")?;
+        if opened.kind() != hub_core::mailbox::copy::InnerKind::PACKET
+            || opened.artifact() != expected.as_slice()
+        {
+            return Err("committed copy contains a different packet");
+        }
+    }
     let mut recipient = RepositoryFetchReceiver::new(
         Arc::clone(&fixture.peer_app),
         account,
@@ -863,12 +898,8 @@ async fn admit_committed_copies(fixture: &FanOutFixture, copies: &CommittedCopie
     .unwrap();
     let coordinator = FetchCoordinator::new(account);
     let opportunity = coordinator.begin().unwrap();
-    let committed = std::mem::take(&mut *copies.lock().unwrap());
-    assert_eq!(committed.len(), 2);
-    let repo = fixture.peer_app.store().mailbox();
-    for (store, copy) in committed {
+    for (store, copy) in committed.iter().cloned() {
         let header = copy.decode().unwrap().header.decode().unwrap();
-        assert!(now < header.not_after);
         recipient
             .receive(store, copy, opportunity.lease())
             .await
@@ -886,6 +917,7 @@ async fn admit_committed_copies(fixture: &FanOutFixture, copies: &CommittedCopie
             .entries
             .is_empty()
     );
+    Ok(())
 }
 
 fn assert_recipient_message(
@@ -948,7 +980,31 @@ async fn custody_003_renews_once_after_both_stores_and_sender_reopen() {
     assert!(!first_intent.row.receipts_allowed);
     assert_eq!(first_intent.row.intrinsic_expiry_ms, Some(expiry));
     assert_durable_custody(&fixture.app, first_key, &stores);
-    admit_committed_copies(&fixture, &copies, NOW_MS + 1).await;
+    let first_copies = std::mem::take(&mut *copies.lock().unwrap());
+    let mut corrupted = first_copies.clone();
+    let mut body = corrupted[1].1.decode().unwrap();
+    let mut ciphertext = body.ciphertext.as_slice().to_vec();
+    ciphertext[0] ^= 1;
+    body.ciphertext = hub_core::bounded::BoundedBytes::new(ciphertext).unwrap();
+    corrupted[1].1 = CanonicalBytes::from_value(&body).unwrap();
+    assert_eq!(
+        admit_committed_copies(&fixture, &corrupted, &first.envelope, NOW_MS + 1).await,
+        Err("committed copy could not be opened"),
+    );
+    let (first_store, exact) = &first_copies[0];
+    let first_id = exact.decode().unwrap().header.decode().unwrap().copy_id;
+    assert_eq!(
+        fixture
+            .peer_app
+            .store()
+            .mailbox()
+            .held_disposition(peer, *first_store, first_id)
+            .unwrap(),
+        None,
+    );
+    admit_committed_copies(&fixture, &first_copies, &first.envelope, NOW_MS + 1)
+        .await
+        .unwrap();
     assert_recipient_message(&fixture, delivery, text);
     assert_eq!(
         fixture
@@ -1018,7 +1074,10 @@ async fn custody_003_renews_once_after_both_stores_and_sender_reopen() {
     let second = fixture.app.store().outbox().get(delivery).unwrap().unwrap();
     let second_key = send_key(&second.envelope);
     assert_durable_custody(&fixture.app, second_key, &stores);
-    admit_committed_copies(&fixture, &copies, renewal_at + 1).await;
+    let renewed_copies = std::mem::take(&mut *copies.lock().unwrap());
+    admit_committed_copies(&fixture, &renewed_copies, &second.envelope, renewal_at + 1)
+        .await
+        .unwrap();
     assert_eq!(
         second_key,
         SendKey {

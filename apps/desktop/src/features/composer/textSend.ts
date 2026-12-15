@@ -1,8 +1,9 @@
 // A text message leaving a composer (finding #63, 2026-12-14). Both chat composers (`ScopedComposer`,
 // `MessageComposer`) send text through `textSends.send`:
 //
-// - The sent text leaves the field and the kept draft at Enter, before the message is kept on this
-//   device (FE-02). Clearing only once it was kept, and only if the field still held exactly it,
+// - A draft with reference spans stays in place until the message is kept on this device. Its
+//   picks survive a rejected write. Other text leaves the field and kept draft at Enter (FE-02).
+//   Clearing only once it was kept, and only if the field still held exactly it,
 //   left it in place whenever a key landed during a slow keep: the next Enter sent it again with the
 //   new words after it. Words typed onto the sent text before the clear stay, without it.
 // - Every chat's draft has a revision. A send starts a new one, and so does giving the text back
@@ -32,6 +33,8 @@ export interface TextSendFlow {
   isCurrent(): boolean;
   /** Keeps the message on this device and queues it (FE-02); rejects when it could not be kept. */
   keep(): Promise<unknown>;
+  /** Leave the field and its picks intact until storage accepts a reference-bearing draft. */
+  clearAfterKeep?: boolean;
 }
 
 /** A kept draft and the revision it was written under. */
@@ -87,15 +90,20 @@ export function createTextSends(): TextSends {
     async send(flow) {
       if (flying.has(flow.key)) return "busy";
       flying.add(flow.key);
-      const sent = next(flow.key);
-      flow.field.update((field) => afterSent(flow.submitted, field), sent);
-      flow.kept.update((kept) => afterSent(flow.submitted, kept), sent);
       try {
-        await flow.keep();
-      } catch (error) {
-        const back = next(flow.key);
-        (flow.isCurrent() ? flow.field : flow.kept).update((field) => restoreUnsent(flow.submitted, field), back);
-        throw error;
+        if (flow.clearAfterKeep) await flow.keep();
+        const sent = next(flow.key);
+        flow.field.update((field) => afterSent(flow.submitted, field), sent);
+        flow.kept.update((kept) => afterSent(flow.submitted, kept), sent);
+        if (!flow.clearAfterKeep) {
+          try {
+            await flow.keep();
+          } catch (error) {
+            const back = next(flow.key);
+            (flow.isCurrent() ? flow.field : flow.kept).update((field) => restoreUnsent(flow.submitted, field), back);
+            throw error;
+          }
+        }
       } finally {
         flying.delete(flow.key);
       }

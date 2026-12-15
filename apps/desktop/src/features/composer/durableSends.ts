@@ -67,6 +67,7 @@ async function reloadDurableSends(
       ...(intent.thread === undefined ? {} : { thread: intent.thread }),
       ...(intent.replyTo === undefined ? {} : { replyTo: intent.replyTo }),
       ...(intent.mentions === undefined ? {} : { mentions: intent.mentions }),
+      ...(intent.references === undefined ? {} : { references: intent.references }),
     }),
   );
   queues.direct.hydrate(plan.direct);

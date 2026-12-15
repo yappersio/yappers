@@ -14,8 +14,6 @@ const INTENT_VERSION = 1;
 const ACCOUNT_ID = /^[0-9a-f]{64}$/u;
 /** The most people one message's mentions tell (as `scopedSendMessage` allows). */
 const MAX_MENTIONS = 8;
-/** The most references one message carries (hub-core's `CHANNEL_MESSAGE_REFERENCES`). */
-const MAX_REFERENCES = 24;
 
 /** One reference the composer picked; spans are UTF-16 code units of the text. */
 export interface SpaceReference {
@@ -132,10 +130,12 @@ export function decodeSendIntent(raw: string): SendIntent | null {
     ) {
       return null;
     }
+    // Native authoring needs every picked span for privacy redaction before it limits
+    // references by kind in the signed message.
     const readReferences =
       intent.references === undefined
         ? []
-        : Array.isArray(intent.references) && intent.references.length <= MAX_REFERENCES
+        : Array.isArray(intent.references)
           ? intent.references.map(readReference)
           : null;
     if (readReferences === null || readReferences.some((reference) => reference === null)) {

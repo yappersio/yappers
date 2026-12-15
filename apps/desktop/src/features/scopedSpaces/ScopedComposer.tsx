@@ -835,10 +835,8 @@ export function ScopedComposer({
     // The people picked in the mention list and still named in the text, with or without files.
     const mentions = mention.picked(trimmed);
     if (selection === null) {
-      // FE-02: kept on this device first, then queued. #63: the text leaves the field and the kept
-      // draft at once and comes back only if it could not be kept, so a quit or a crash still never
-      // loses it, a key typed during a slow keep never leaves the sent text behind, and Enter never
-      // sends it twice (`composer/textSend.ts`). The next message can follow while this one sends.
+      // FE-02: the send waits for durable storage. Keep the picks in the draft until then,
+      // so a refused write leaves its channel reference spans available for the next attempt.
       const visible = lifetime.capture();
       try {
         const outcome = await textSends.send({
@@ -855,6 +853,7 @@ export function ScopedComposer({
           },
           kept: { update: (change, draft) => keepDraft(spaceId, scopeId, change(scopedDraft(spaceId, scopeId)), draft) },
           isCurrent: () => lifetime.current(visible),
+          clearAfterKeep: references.length > 0,
           keep: () => scopedSendQueue.submit({
             spaceId,
             channelId,
