@@ -61,6 +61,8 @@ export interface SpaceSendIntent {
   mentions?: readonly string[];
   /** #220: the references the composer recorded, spans in UTF-16 units of `text`. */
   references?: readonly SpaceReference[];
+  /** Without a check at Enter, unmatched names stay blocked on restart. */
+  channelsChecked?: boolean;
 }
 
 export type SendIntent = DirectSendIntent | SpaceSendIntent;
@@ -133,6 +135,7 @@ export function encodeSendIntent(intent: SendIntent): string {
       ...reply,
       ...(mentions.length === 0 ? {} : { mentions }),
       ...withReferences(intent.text, references),
+      ...(intent.channelsChecked && { channelsChecked: true }),
     });
     const all = intent.references ?? [];
     const whole = JSON.stringify(space(all));
@@ -268,6 +271,7 @@ export function decodeSendIntent(raw: string): SendIntent | null {
   if (intent.kind === "space") {
     if (!isId(intent.spaceId) || !isId(intent.channelId)) return null;
     if (intent.thread !== undefined && !isId(intent.thread)) return null;
+    if (intent.channelsChecked !== undefined && typeof intent.channelsChecked !== "boolean") return null;
     const mentions = intent.mentions;
     if (
       mentions !== undefined &&
@@ -289,6 +293,7 @@ export function decodeSendIntent(raw: string): SendIntent | null {
       ...reply,
       ...(mentions === undefined || mentions.length === 0 ? {} : { mentions: [...(mentions as string[])] }),
       ...(references.length === 0 ? {} : { references }),
+      ...(intent.channelsChecked && { channelsChecked: true }),
     };
   }
   return null;

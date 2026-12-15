@@ -61,6 +61,7 @@ export async function hydrateDurableSends(
       ...(intent.replyTo === undefined ? {} : { replyTo: intent.replyTo }),
       ...(intent.mentions === undefined ? {} : { mentions: intent.mentions }),
       ...(intent.references === undefined ? {} : { references: intent.references }),
+      ...(intent.channelsChecked && { channelsChecked: true }),
     }),
   );
   queues.direct.hydrate(plan.direct);

@@ -57,6 +57,8 @@ export interface ScopedSendTarget {
   mentions?: readonly string[];
   /** #220: the references the composer recorded, spans in UTF-16 units of the text. */
   references?: readonly SpaceReference[];
+  /** Enter checked all typed channel names before saving. */
+  channelsChecked?: boolean;
 }
 
 export type ScopedPendingSend = PendingSend<ScopedSendTarget>;
@@ -117,7 +119,10 @@ export const scopedChannelSource: ChannelSource = {
     if (entry?.kind !== "channels") return null;
     return entry.status === "ready" || entry.status === "refreshing" || entry.channels.length > 0 ? entry.channels : null;
   },
-  load: (spaceId) => fetchScopedSpaceChannels(scopedSpaceQueryStore, spaceId),
+  async load(spaceId) {
+    await fetchScopedSpaceChannels(scopedSpaceQueryStore, spaceId);
+    if (scopedSpaceQueryStore.getState().entries[scopedChannelsKey(spaceId)]?.status !== "ready") throw { code: "scoped_busy" };
+  },
 };
 
 /**
@@ -130,7 +135,9 @@ export async function sendScoped(
   text: string,
   requestId: string | null = null,
 ): Promise<ScopedMessageSentResponse> {
-  const references = await redactReferences(target.spaceId, text, target.references ?? [], scopedChannelSource);
+  // An unchecked name may have been private and renamed during an outage.
+  const requireKnown = requestId !== null && !target.channelsChecked;
+  const references = await redactReferences(target.spaceId, text, target.references ?? [], scopedChannelSource, requireKnown);
   const args = [
     target.spaceId,
     target.channelId,

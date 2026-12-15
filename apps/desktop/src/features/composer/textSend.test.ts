@@ -106,6 +106,26 @@ describe("a text send", () => {
     expect(kept).toEqual([["request-2", "hello, fixed"]]);
   });
 
+  it("shares an erasure's pending discard with Enter even if the same text was retyped", async () => {
+    const { sends, flow, kept, forgotten, type } = setup();
+    const deleting = deferred();
+    type("same");
+    await expect(sends.send(flow({
+      keep: async () => { throw Error("lost response"); },
+      forget: async id => { forgotten.push(id); await deleting.promise; },
+    }))).rejects.toThrow("lost response");
+    type("");
+    type("same");
+    const retry = sends.send(flow());
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(forgotten).toEqual(["request-1"]);
+    expect(kept).toEqual([]);
+    deleting.resolve();
+    expect(await retry).toBe("sent");
+    expect(kept).toEqual([["request-2", "same"]]);
+  });
+
   it("lets go of the draft only once the keep resolves (finding 5)", async () => {
     const { sends, flow, text, type } = setup();
     const slow = deferred();

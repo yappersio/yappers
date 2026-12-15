@@ -316,6 +316,51 @@ describe("the durable send queue (FE-02)", () => {
 
 
 describe("acknowledged durable cancellation", () => {
+  it("does not acknowledge forget on a restored cancellation until deletion succeeds", async () => {
+    const { queue, store, rows } = durableQueue();
+    queue.hydrate([{ requestId: "r1", target: TARGET, text: "old", createdAtMs: 1,
+      state: "failed", errorCode: SEND_DISCARD_FAILED }]);
+    const discard = store.durability.discard;
+    store.durability.discard = async () => { throw Error("storage"); };
+    await expect(queue.forget("r1")).rejects.toEqual({ code: SEND_DISCARD_FAILED });
+    expect(rows()).toHaveLength(1);
+    store.durability.discard = discard;
+    await queue.forget("r1");
+    expect(store.discarded).toEqual(["r1"]);
+    expect(rows()).toEqual([]);
+  });
+
+  it("ignores a snapshot taken after forget starts but before deletion is acknowledged", async () => {
+    const { queue, calls, store, rows } = durableQueue();
+    store.refuseWith({ code: "pending_send_storage_failed" });
+    await expect(queue.submit(TARGET, "original", "r1")).rejects.toBeDefined();
+    const deleting = queue.forget("r1");
+    queue.hold();
+    const snapshot = { requestId: "r1", target: TARGET, text: "original", createdAtMs: 1,
+      state: "queued" as const, errorCode: null };
+    await deleting;
+    queue.hydrate([snapshot]);
+    queue.release();
+    await settle();
+    expect(calls).toEqual([]);
+    expect(rows()).toEqual([]);
+  });
+
+  it("retries a failed forget across reload even without a local put", async () => {
+    const { queue, store, rows } = durableQueue();
+    const discard = store.durability.discard;
+    store.durability.discard = async () => { throw Error("storage"); };
+    await expect(queue.forget("r1")).rejects.toEqual({ code: SEND_DISCARD_FAILED });
+    queue.hold();
+    queue.hydrate([{ requestId: "r1", target: TARGET, text: "old", createdAtMs: 1,
+      state: "failed", errorCode: SEND_DISCARD_FAILED }]);
+    queue.release();
+    store.durability.discard = discard;
+    await queue.forget("r1");
+    expect(store.discarded).toEqual(["r1"]);
+    expect(rows()).toEqual([]);
+  });
+
   it("reports failed deletion and keeps the live row blocked, but resumes a queued record if both cancellation writes failed", async () => {
     const records: HydratedSend<string>[] = [];
     const send = vi.fn<() => Promise<string>>(async () => { throw { code: "send_failed" }; });

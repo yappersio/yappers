@@ -11,7 +11,7 @@ import type { SpaceReference } from "../../state/sendIntents";
 import type { SendQueue } from "../../state/sendQueue";
 
 import { scopedChannelSource, scopedSendQueue, type ScopedSendTarget } from "./scopedSendQueue";
-import { CHANNELS_UNKNOWN, redactReferences } from "./sendRedaction";
+import { ChannelsUnknown, redactReferences } from "./sendRedaction";
 
 export interface ScopedTextSend {
   key: string;
@@ -39,10 +39,12 @@ export function scopedTextSendFlow(send: ScopedTextSend): TextSendFlow {
       const picks = referencesOf(submission);
       // Complete the target before comparing, saving or dispatching it. When
       // offline, keep the draft durable and require the lookup at dispatch.
+      let channelsChecked = submission.text.includes("#");
       const references = await redactReferences(send.spaceId, submission.text, picks, scopedChannelSource)
         .catch(error => {
-          if (error !== CHANNELS_UNKNOWN) throw error;
-          return picks;
+          if (!(error instanceof ChannelsUnknown)) throw error;
+          channelsChecked = false;
+          return error.references;
         });
       const mentions = pickedMentions(references);
       const target: ScopedSendTarget = {
@@ -52,6 +54,7 @@ export function scopedTextSendFlow(send: ScopedTextSend): TextSendFlow {
         ...(send.replyTo === null ? {} : { replyTo: send.replyTo }),
         ...(mentions.length === 0 ? {} : { mentions }),
         ...(references.length === 0 ? {} : { references }),
+        ...(channelsChecked && { channelsChecked }),
       };
       return {
         references,

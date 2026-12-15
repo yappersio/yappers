@@ -31,6 +31,149 @@ const span = (start: number, name: string, id: string): SpaceReference =>
 const sent = () => native.sends.map(({ text, references }) => ({ text, references }));
 
 describe("desktop send regressions", () => {
+  it.each([["staff", "Staff"], ["staff", "STAFF"], ["café", "CAFE\u0301"], ["cafe\u0301", "café"]])(
+    "preserves the typed UTF-16 span for private %s written as %s", async (name, typed) => {
+      native.channels = [{ channelId: STAFF, name, isPrivate: true }];
+      const view = channelComposer(session({ heldAtStart: true }), CHANNEL);
+      const text = `🔎 #${typed} now`;
+      const references = [span(3, typed, STAFF)];
+      view.type(text);
+      await view.enter();
+      expect(keptIntents()[0]?.intent).toMatchObject({ text, references });
+      knowChannels([{ channelId: STAFF, name: "renamed", isPrivate: true }]);
+      await restart();
+      expect(sent()).toEqual([{ text, references }]);
+    },
+  );
+
+  it("refuses a decomposed private name too large for a native span", async () => {
+    native.channels = [{ channelId: STAFF, name: "é".repeat(50), isPrivate: true }];
+    const view = channelComposer(session(), CHANNEL);
+    view.type(`#${"e\u0301".repeat(50)}`);
+    await expect(view.enter()).rejects.toMatchObject({ code: "invalid_send_request" });
+    expect(native.rows).toEqual([]);
+    expect(native.sends).toEqual([]);
+  });
+
+  it.each([false, true])("holds an unchecked name after an offline rename, restart=%s", async reload => {
+    let world = session({ heldAtStart: true });
+    const view = channelComposer(world, CHANNEL);
+    view.type("see #staff");
+    await view.enter();
+    view.type("later");
+    await view.enter();
+    native.channels = [{ channelId: STAFF, name: "team", isPrivate: true }];
+    if (reload) world = await restart();
+    else world.scoped.release();
+    await settle();
+    expect(sent()).toEqual([]);
+    const first = world.scoped.store.getState().rows[`${SPACE}:${CHANNEL}`]![0]!;
+    expect(world.scoped.store.getState().status[first.localId]?.state).toBe("failed");
+    native.channels = [{ channelId: STAFF, name: "staff", isPrivate: true }];
+    world.scoped.retry(first.localId);
+    await settle();
+    expect(sent()).toEqual([{ text: "see #staff", references: [span(4, "staff", STAFF)] },
+      { text: "later", references: [] }]);
+  });
+
+  it("refreshes a cached public name before keeping a newly private channel", async () => {
+    knowChannels([{ channelId: STAFF, name: "staff", isPrivate: false }]);
+    native.channels = [{ channelId: STAFF, name: "staff", isPrivate: true }];
+    const view = channelComposer(session({ heldAtStart: true }), CHANNEL);
+    view.type("#staff");
+    await view.enter();
+    expect(keptIntents()[0]?.intent).toMatchObject({ references: [span(0, "staff", STAFF)] });
+  });
+
+  it.each([1, 2])("holds an older v%i row without evidence of a channel check", async v => {
+    const intent = JSON.stringify({ v, kind: "space", spaceId: SPACE, channelId: CHANNEL, text: "see #staff" });
+    native.rows.push({ requestId: "a".repeat(32), intent, createdAtMs: 1, state: "queued", errorCode: null });
+    native.channels = [{ channelId: STAFF, name: "renamed", isPrivate: true }];
+    await restart();
+    expect(sent()).toEqual([]);
+    expect(native.rows[0]?.errorCode).toBe("scoped_channel_unverified");
+  });
+
+  it("allows a public name verified after an outage", async () => {
+    const view = channelComposer(session({ heldAtStart: true }), CHANNEL);
+    view.type("see #News");
+    await view.enter();
+    native.channels = [{ channelId: NEWS, name: "news", isPrivate: false }];
+    await restart();
+    expect(sent()).toEqual([{ text: "see #News", references: [] }]);
+  });
+
+  it("retains cached private spans but distrusts missing names when refreshing fails", async () => {
+    knowChannels([{ channelId: STAFF, name: "staff", isPrivate: true }]);
+    const view = channelComposer(session({ heldAtStart: true }), CHANNEL);
+    view.type("#staff and #missing");
+    await view.enter();
+    expect(keptIntents()[0]?.intent).toMatchObject({ references: [span(0, "staff", STAFF)] });
+    native.channels = [{ channelId: STAFF, name: "renamed", isPrivate: true }];
+    await restart();
+    expect(sent()).toEqual([]);
+    expect(native.rows[0]?.state).toBe("failed");
+  });
+
+  it("resumes a refused save only once the same intent is explicitly retried", async () => {
+    const view = conversationComposer(session({ heldAtStart: true }), PEER);
+    view.type("again");
+    native.commitThenFail = true;
+    await expect(view.enter()).rejects.toBeDefined();
+    const requestId = native.rows[0]!.requestId;
+    expect(native.rows[0]?.state).toBe("failed");
+    await view.enter();
+    expect(native.rows).toMatchObject([{ requestId, state: "queued" }]);
+    await restart();
+    expect(native.sends).toMatchObject([{ requestId, text: "again" }]);
+  });
+
+  it("keeps a longer public pick alongside an unpicked name and a private match", async () => {
+    native.channels = [{ channelId: STAFF, name: "staff", isPrivate: true },
+      { channelId: NEWS, name: "staff room", isPrivate: false }];
+    const view = channelComposer(session({ heldAtStart: true }), CHANNEL);
+    view.pick("staff room", NEWS);
+    view.type(`${view.text}and #general #staff`);
+    const text = view.text;
+    await view.enter();
+    await restart();
+    expect(sent()).toEqual([{ text, references: [span(0, "staff room", NEWS), span(text.lastIndexOf("#"), "staff", STAFF)] }]);
+  });
+
+  it.each(["dm", "space"])("cancels a refused but committed %s as soon as its text is erased", async kind => {
+    const world = session();
+    const view = kind === "dm" ? conversationComposer(world, PEER) : channelComposer(world, CHANNEL);
+    view.type("never mind");
+    native.commitThenFail = true;
+    await expect(view.enter()).rejects.toBeDefined();
+    expect(native.rows).toHaveLength(1);
+    view.type("");
+    // Restart can read the row before the asynchronous deletion finishes.
+    await restart();
+    expect(native.sends).toEqual([]);
+    expect(native.rows).toEqual([]);
+    expect(world.sends.unsettled(view.key)).toEqual([]);
+  });
+
+  it("keeps a replacement draft and blocks the erased request even if deletion fails", async () => {
+    const world = session();
+    const view = channelComposer(world, CHANNEL);
+    view.type("original");
+    native.commitThenFail = true;
+    await expect(view.enter()).rejects.toBeDefined();
+    native.discardFails = true;
+    world.drafts.setFree(view.key, "new draft");
+    await settle();
+    expect(native.rows[0]?.errorCode).toBe(SEND_DISCARD_FAILED);
+    await hydrateDurableSends(ACCOUNT, { list: listPendingSends }, world, () => true);
+    native.discardFails = false;
+    await view.enter();
+    await settle();
+    await restart();
+    expect(native.sends.map(send => send.text)).toEqual(["new draft"]);
+    expect(native.rows).toEqual([]);
+  });
+
   it.each([".staff", "🔒staff", "staff"])("keeps #%s through a rename before dispatch", async name => {
     native.channels = [{ channelId: STAFF, name, isPrivate: true }];
     const text = `see #${name}`;

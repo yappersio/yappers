@@ -13,7 +13,8 @@
 //    its message instead of sending another; the queue holds a request in one
 //    row at most. A refused keep that may have committed leaves its id with
 //    the conversation: the same intent goes under it again, and before any
-//    other intent is kept the old request is discarded natively.
+//    other intent is kept the old request is discarded natively. Erasing
+//    the returned text also starts that discard, without another Enter.
 // 3. The draft lets go only after the device accepted. Enter locks the text
 //    in the conversation's draft (`composer/conversationDrafts.ts`); it leaves
 //    the draft once `submit` resolves (the native write is done) and is draft
@@ -22,7 +23,8 @@
 //    completed by `redactReferences` (`scopedSpaces/sendRedaction.ts`) when it
 //    is kept and when it is sent: a private channel's "#name" always carries
 //    its span, and the send waits for the Space's channel list before a
-//    "#name" no span covers goes out.
+//    "#name" no span covers goes out. A name left unchecked at Enter
+//    must resolve to a channel before dispatch.
 // 5. References persist with the intent. The kept intent holds every channel
 //    span (`sendIntents.ts`, refused rather than kept short), so a restart
 //    sends exactly what Enter would have sent.
@@ -209,8 +211,8 @@ export function createSendQueue<Target, Result>(
   // after a replacement has deleted it. The composer owns those requests until
   // this read has been reconciled.
   const changedDuringLoad = new Set<string>();
-  // A failed keep may have committed. Until the draft is retried or
-  // replaced, even a later owner remount must leave it to the composer.
+  // A failed keep may have committed. Until retry or deletion succeeds,
+  // even a later owner remount must leave it to the composer.
   const uncertain = new Set<string>();
   // Per local id: settles after the write has completed or the rejected row has been removed.
   const keepings = new Map<string, Promise<void>>();
@@ -379,7 +381,7 @@ export function createSendQueue<Target, Result>(
     return localId;
   }
 
-  return {
+  const sendQueue: SendQueue<Target> = {
     store,
     onLocalSend(key, listener) {
       const notify = (sent: string) => { if (sent === key) listener(); };
@@ -399,7 +401,15 @@ export function createSendQueue<Target, Result>(
         if (keepings.has(existing.localId)) await writes.get(requestId);
         return existing.localId;
       }
-      const write = durability.put(requestId, target, text);
+      // A refused write may already be on disk. Block automatic delivery
+      // before returning editable text, even if erasure races a crash.
+      const write = durability.put(requestId, target, text).then(async () => {
+        // An idempotent put leaves a previous failure marker in place.
+        if (uncertain.has(requestId)) await durability.mark(requestId, false, null);
+      }).catch(async error => {
+        await durability.mark(requestId, true, dependencies.errorCodeOf(error)).catch(() => undefined);
+        throw error;
+      });
       const keeping = write.then(
         () => { uncertain.delete(requestId); },
         () => {
@@ -418,9 +428,17 @@ export function createSendQueue<Target, Result>(
     },
     async forget(requestId) {
       const durability = dependencies.durability;
-      if (durability === undefined || requests.has(requestId)) return;
-      if (held) changedDuringLoad.add(requestId);
-      await (writes.get(requestId) ?? Promise.resolve()).catch(() => undefined);
+      if (durability === undefined) return;
+      const row = requests.get(requestId);
+      if (row) {
+        if (!store.getState().status[row.localId]?.discard) return;
+        const deleted = await sendQueue.discard(row.localId).catch(() => false);
+        if (!deleted) throw { code: SEND_DISCARD_FAILED };
+        return;
+      }
+      uncertain.add(requestId);
+      const writing = writes.get(requestId);
+      if (writing) await writing.catch(() => undefined);
       // Like explicit discard, leave a retry-discard marker if deletion fails.
       await durability.mark(requestId, true, SEND_DISCARD_FAILED).catch(() => undefined);
       try {
@@ -428,6 +446,8 @@ export function createSendQueue<Target, Result>(
       } catch {
         throw { code: SEND_DISCARD_FAILED };
       }
+      // A reload can start after forget did and still list the deleted row.
+      if (held) changedDuringLoad.add(requestId);
       uncertain.delete(requestId);
     },
     hydrate(sends) {
@@ -519,6 +539,7 @@ export function createSendQueue<Target, Result>(
       remove(key, settled);
     },
   };
+  return sendQueue;
 }
 
 /** Whether a row was sent and its message is in `confirmedIds` (the page holds it). */

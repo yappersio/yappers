@@ -95,13 +95,27 @@ export function useComposerPaste(
       if (!isCurrent()) return;
       const now = latest.current.value;
       if (answer.status === "confirmed") {
-        // Only stage the exact selection offered. A refused send may have
-        // restored other text ahead of it while the dialog was open.
-        const whole = fileText ? await fileText(next) : next;
+        // A refused submission can return ahead of the original field and
+        // typing can follow it. If we cannot identify it, stage only the paste.
+        const hasOriginal = (field: string) => {
+          const at = field.indexOf(value);
+          return value !== "" && at >= 0 && at === field.lastIndexOf(value);
+        };
+        let includeDraft = hasOriginal(now);
+        let whole: string | null = includeDraft ? next : pasted;
+        if (fileText) {
+          whole = await fileText(whole);
+          if (whole !== null && isCurrent() && includeDraft && !hasOriginal(latest.current.value)) {
+            includeDraft = false;
+            whole = await fileText(pasted);
+          }
+        }
         if (whole === null || !isCurrent()) return;
         const outcome = await latest.current.addFiles([textFileSource(whole, LONG_TEXT_FILE_NAME)]);
-        if (outcome.kind === "added" && isCurrent() && latest.current.value === value) {
-          latest.current.setValue("");
+        if (outcome.kind === "added" && isCurrent() && includeDraft) {
+          const current = latest.current.value;
+          const at = current.endsWith(`\n${value}`) ? current.length - value.length : current.indexOf(value);
+          if (at >= 0) latest.current.setValue(current.slice(0, at) + current.slice(at + value.length));
         }
       } else if (answer.status === "cancelled" && fits) {
         const offset = value.length && now.endsWith(value) ? now.length - value.length : 0;

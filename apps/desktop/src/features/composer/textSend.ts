@@ -11,8 +11,8 @@
 // - A submission is kept under a send request id. One that was refused may still have committed
 //   natively, so its id stays this conversation's until settled: a later submission with the same
 //   complete intent goes under it again (native storage keeps a request once, and sends it once);
-//   one with any other intent first has the old request discarded natively, and waits -- refused,
-//   its text kept -- while that discard fails. A blocked check settles nothing.
+//   erasing the returned text or submitting any other intent discards the old request natively.
+//   Until that succeeds, the new text stays in the draft. A blocked check settles nothing.
 // - Kept: the text leaves the draft. Refused: it is draft text again, ahead of what was typed since.
 //
 // An IME composing at Enter is the composer's to cut (`compositionCut.ts`); nothing here touches the
@@ -59,7 +59,9 @@ export interface TextSends {
 interface Unsettled {
   requestId: string;
   intent: string;
+  unsubscribe?: () => void;
   cancelling?: boolean;
+  deletion?: Promise<void>;
 }
 
 export function createTextSends(
@@ -70,6 +72,20 @@ export function createTextSends(
   // Only one keep per conversation can be unsettled. A replacement must
   // finish cancelling it before it can acquire a request of its own.
   const open = new Map<string, Unsettled>();
+
+  // An edit can race the next Enter. Share one deletion, and keep the
+  // cancellation binding even if the reader types the old text again.
+  function cancel(flow: TextSendFlow, request: Unsettled) {
+    request.unsubscribe?.();
+    delete request.unsubscribe;
+    request.cancelling = true;
+    return request.deletion ??= flow.forget(request.requestId).then(() => {
+      open.delete(flow.key);
+    }, error => {
+      delete request.deletion;
+      throw error;
+    });
+  }
 
   return {
     async send(flow) {
@@ -97,16 +113,27 @@ export function createTextSends(
         if (!drafts.isPending(flow.key, submission.id)) return "cancelled";
         const previous = open.get(flow.key);
         if (previous && (previous.cancelling || previous.intent !== prepared.intent)) {
-          // Once cancellation starts, even reverting the edit must finish
-          // removing the old marker before a fresh request can be saved.
-          previous.cancelling = true;
-          await flow.forget(previous.requestId);
-          open.delete(flow.key);
+          await cancel(flow, previous);
           if (!drafts.isPending(flow.key, submission.id)) return "cancelled";
+        } else {
+          previous?.unsubscribe?.();
         }
         const requestId = open.get(flow.key)?.requestId ?? newRequestId();
-        open.set(flow.key, { requestId, intent: prepared.intent });
-        await prepared.keep(requestId);
+        const request: Unsettled = { requestId, intent: prepared.intent };
+        open.set(flow.key, request);
+        try {
+          await prepared.keep(requestId);
+        } catch (error) {
+          // Watch only the returned submission. A retry locks it again,
+          // and later typing may already be present after its line break.
+          request.unsubscribe = drafts.subscribe(flow.key, () => {
+            const draft = drafts.read(flow.key);
+            if (!draft.pending.length && !draft.text.startsWith(submission.draft.text)) {
+              void cancel(flow, request).catch(() => undefined);
+            }
+          });
+          throw error;
+        }
         open.delete(flow.key);
         drafts.accept(flow.key, submission.id);
         return "sent";

@@ -150,6 +150,29 @@ describe("Send as message.txt", () => {
     confirmQueue.settle(prompt().id, { status: "confirmed" });
     await settled();
     expect(await addFiles.mock.calls[0]![0][0]!.content.text()).toBe(`a${LONG}c`);
+    expect(setValue).toHaveBeenCalledWith("#staff \n");
+  });
+
+  it("leaves an edited draft intact and stages only the paste if the original text changed", async () => {
+    const { options: opts, addFiles, setValue } = options({ value: "abc" });
+    handlerFor(opts)(pasteEvent({ text: LONG, start: 3 }).event);
+    opts.value = "a new bc";
+    confirmQueue.settle(prompt().id, { status: "confirmed" });
+    await settled();
+    expect(await addFiles.mock.calls[0]![0][0]!.content.text()).toBe(LONG);
+    expect(setValue).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the draft after asynchronous file redaction", async () => {
+    const { options: opts, addFiles, setValue } = options({ value: "abc" });
+    opts.fileText = async text => {
+      opts.value = "a new bc";
+      return text.replace("#staff", "#…");
+    };
+    handlerFor(opts)(pasteEvent({ text: `#staff${LONG}`, start: 3 }).event);
+    confirmQueue.settle(prompt().id, { status: "confirmed" });
+    await settled();
+    expect((await addFiles.mock.calls[0]![0][0]!.content.text()).slice(0, 3)).toBe("#…x");
     expect(setValue).not.toHaveBeenCalled();
   });
   it("stages the whole draft as that file, and clears the field once the tray has it", async () => {
@@ -192,7 +215,8 @@ describe("Send as message.txt", () => {
     confirmQueue.settle(prompt().id, { status: "confirmed" });
     await settled();
     expect(addFiles).toHaveBeenCalledTimes(1);
-    expect(setValue).not.toHaveBeenCalled();
+    expect(await addFiles.mock.calls[0]![0][0]!.content.text()).toBe(`before ${LONG}`);
+    expect(setValue).toHaveBeenCalledWith("and then some more");
   });
 });
 
