@@ -88,10 +88,12 @@ impl AccountRestoreServiceRuntime {
         };
         let (sender, status) = watch::channel(initial.clone().into());
         drop(service);
+        // Open the search at local handoff, even when the mailbox is unreachable. Keep the
+        // registered owner so a window failure uses the normal retry path during app startup.
+        let window = app
+            .require_restore_backup_search_window()
+            .map_err(|_| Reason::ActivationFailed);
         drop(slot);
-        // RS-4: the device is in, as itself: its trusted friends' backup search opens now, not
-        // only at Ready, which needs a reachable mailbox.
-        app.open_restore_backup_search(unix_now_ms_saturating());
         let task = tokio::spawn(run(
             app,
             endpoint,
@@ -102,6 +104,7 @@ impl AccountRestoreServiceRuntime {
             cancel.clone(),
             initial,
             sender,
+            window,
         ));
         Ok(Some(Self {
             cancel,
@@ -130,6 +133,18 @@ impl AccountRestoreServiceRuntime {
             task.await.map_err(|_| AccountRestoreError::OwnerStopped)?;
         }
         Ok(())
+    }
+}
+
+impl crate::HubApp {
+    pub(in crate::account_restore) fn require_restore_backup_search_window(
+        &self,
+    ) -> hub_store::StoreResult<()> {
+        // The opener reports and logs failed reads and writes. A readable, expired window
+        // still belongs to this restore and the opener leaves its choices intact.
+        self.open_restore_backup_search(unix_now_ms_saturating())
+            .then_some(())
+            .ok_or(hub_store::StoreError::IdentityInitConflict)
     }
 }
 
@@ -207,6 +222,7 @@ async fn run(
     cancel: CancellationToken,
     mut status: hub_store::AccountRestoreJournalStatus,
     sender: watch::Sender<AccountRestoreStatus>,
+    mut window: Result<(), Reason>,
 ) {
     let mut failures = 0_u32;
     publish(&app, &sender, &status);
@@ -214,8 +230,11 @@ async fn run(
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
-            result = attempt(&app, &endpoint, identity, &device, &keys,
-                owner, &cancel, &mut status) => result,
+            result = async {
+                window?;
+                attempt(&app, &endpoint, identity, &device, &keys, owner, &cancel, &mut status)
+                    .await
+            } => result,
         };
         match result {
             Ok(()) => break,
@@ -249,6 +268,11 @@ async fn run(
                 tokio::select! {
                     _ = cancel.cancelled() => break,
                     _ = tokio::time::sleep(delay) => {}
+                }
+                if window.is_err() {
+                    window = with_current(&app, owner, identity, keys.nonce, &cancel, || {
+                        app.require_restore_backup_search_window()
+                    });
                 }
             }
         }
@@ -395,7 +419,9 @@ async fn attempt(
         }
         // RS-7: the search file is written before Ready commits, so a crash between them
         // never leaves a Ready restore without its backup search.
-        app.open_restore_backup_search(unix_now_ms_saturating());
+        #[cfg(test)]
+        crate::account_restore_tests::damage_window_at_service_ready(app);
+        app.require_restore_backup_search_window()?;
         app.store()
             .complete_account_restore(status.attempt_generation)
     })?;
