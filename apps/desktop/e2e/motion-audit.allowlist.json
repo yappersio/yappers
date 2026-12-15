@@ -1,6 +1,10 @@
 {
   "entries": [
     {
+      "key": "src/styles/features/soundboard.css|transition|box-shadow|.soundboard-pad-main",
+      "reason": "A soundboard pad's press sinks it onto its shelf: the inset shelf shadow shrinks with the transform-only press over one micro step. No geometry moves; drawing the shelf as a separate layer would duplicate every pad state's paint recipe for a press that lasts a tap."
+    },
+    {
       "key": "src/styles/components/primitives.css|transition|box-shadow|.hub-scope-button.hub-part-root::before",
       "reason": "The secondary button's resting edge and shadow fade between two paints on hover. No geometry moves and the button's press is already transform-only; converting the edge to a second pseudo-element would duplicate every variant's paint recipe for a hover-only fade."
     },
