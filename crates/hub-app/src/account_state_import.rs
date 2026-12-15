@@ -694,6 +694,10 @@ impl HubApp {
             AdoptionMode::Replay(review) => review.cloned(),
             AdoptionMode::Merge => None,
         };
+        #[cfg(test)]
+        if let Some(pause) = BEFORE_BACKUP_APPLY.take() {
+            pause();
+        }
         let _operation = self
             .account_backup_operations
             .lock()
@@ -752,7 +756,11 @@ impl HubApp {
             .store()
             .parked_backup_relationships(owner)?
             .into_iter()
-            .map(|pair| (pair.descriptor.peer_account, pair))
+            .map(|pair| {
+                #[cfg(test)]
+                PARKED_ROWS_READ.set(PARKED_ROWS_READ.get() + 1);
+                (pair.descriptor.peer_account, pair)
+            })
             .collect();
         let mut refused = Vec::new();
         let mut parking_candidates = BTreeSet::new();
@@ -1336,6 +1344,13 @@ fn covers_parked_records<'a>(
             .get(&key(record))
             .is_some_and(|held| *held == record)
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PARKED_ROWS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static BEFORE_BACKUP_APPLY: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// HUNT-sync-backup-4: a test can hold one restore adoption right before its journal write, so
