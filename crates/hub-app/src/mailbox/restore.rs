@@ -1,5 +1,6 @@
 //! Words-only recovery uses complete paged records and one gathered governance union.
 use super::authority::{AuthorityError, reader::RecordReader};
+use hub_core::sibling_locator::SiblingLocatorRecoveryHead;
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body},
     ids::AccountId,
@@ -42,12 +43,17 @@ pub struct RecoveryCandidate {
     revision: u64,
 }
 impl RecoveryCandidate {
-    /// C4b: whether `locator` names a newer recovery record of this candidate's store: the
-    /// mailbox served an old one.
-    pub(crate) fn older_than(&self, locator: &hub_core::sibling_locator::SiblingLocator) -> bool {
-        locator
-            .recovery_head(self.source)
-            .is_some_and(|head| head.refuses(self.source, self.record_id, self.revision))
+    /// The signed head opened with this candidate.
+    pub(crate) fn recovery_head(&self) -> SiblingLocatorRecoveryHead {
+        SiblingLocatorRecoveryHead {
+            store: self.source,
+            record_id: self.record_id,
+            revision: self.revision,
+        }
+    }
+    /// A record refused by its own authority cannot raise a restore floor.
+    pub(crate) fn has_current_publisher(&self) -> Result<bool, RestoreError> {
+        selection::current_publisher(self, &self.authority)
     }
     /// Complete accepted governance contributed by this source, including retained revocations.
     pub fn authority(&self) -> &ValidatedMailboxAuthority {

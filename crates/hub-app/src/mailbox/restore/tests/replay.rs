@@ -1,20 +1,6 @@
 //! C4b: a mailbox that serves an older recovery record than the one the account's sibling
 //! locator names is refused; the named record and anything newer stand.
 use super::*;
-use hub_core::sibling_locator::{SiblingLocator, SiblingLocatorRecoveryHead};
-
-fn locator(heads: Vec<SiblingLocatorRecoveryHead>) -> SiblingLocator {
-    SiblingLocator {
-        version: hub_core::wire::WireVersion::new(),
-        issued_at_ms: 1,
-        device_id: hub_core::ids::DeviceId::from_bytes([1; 32]),
-        device_generation: 1,
-        endpoint_id: hub_core::ids::IrohEndpointId::from_bytes([2; 32]),
-        relay_url: None,
-        recovery: hub_core::bounded::BoundedVec::new(heads).unwrap(),
-        ext: Default::default(),
-    }
-}
 
 #[test]
 fn an_old_recovery_record_a_mailbox_serves_is_refused() {
@@ -28,19 +14,63 @@ fn an_old_recovery_record_a_mailbox_serves_is_refused() {
         |_| Some(owner_service().public_key()),
     )
     .unwrap();
-    let (store, record_id, revision) = (candidate.source, candidate.record_id, candidate.revision);
-    let head = |record_id, revision| SiblingLocatorRecoveryHead {
-        store,
-        record_id,
-        revision,
+    let binding = f
+        .store
+        .account_backup_adoptions()
+        .restore_identity(f.local.account())
+        .unwrap();
+    let head = candidate.recovery_head();
+    assert!(
+        !f.store
+            .verified_recovery_head_refuses(binding, head)
+            .unwrap()
+    );
+    assert!(
+        f.store
+            .observe_verified_recovery_head(binding, head)
+            .unwrap()
+    );
+    assert!(
+        !f.store
+            .verified_recovery_head_refuses(binding, head)
+            .unwrap()
+    );
+    let fork = SiblingLocatorRecoveryHead {
+        record_id: [0xee; 32],
+        ..head
     };
-    // The account's devices already published a later record: this one is a replay.
-    assert!(candidate.older_than(&locator(vec![head([0xee; 32], revision + 1)])));
-    // Another record at the same revision is no current one either.
-    assert!(candidate.older_than(&locator(vec![head([0xee; 32], revision)])));
-    // The very record the locator names, or an older floor, stands.
-    assert!(!candidate.older_than(&locator(vec![head(record_id, revision)])));
-    assert!(!candidate.older_than(&locator(vec![head([0xee; 32], revision - 1)])));
-    // A locator naming no head of this store judges nothing.
-    assert!(!candidate.older_than(&locator(Vec::new())));
+    assert!(
+        f.store
+            .verified_recovery_head_refuses(binding, fork)
+            .unwrap()
+    );
+    assert!(
+        !f.store
+            .observe_verified_recovery_head(binding, fork)
+            .unwrap()
+    );
+    assert!(
+        f.store
+            .verified_recovery_head_refuses(binding, head)
+            .unwrap()
+    );
+    let newer = SiblingLocatorRecoveryHead {
+        revision: head.revision + 1,
+        ..fork
+    };
+    assert!(
+        f.store
+            .observe_verified_recovery_head(binding, newer)
+            .unwrap()
+    );
+    assert!(
+        f.store
+            .verified_recovery_head_refuses(binding, head)
+            .unwrap()
+    );
+    assert!(
+        !f.store
+            .verified_recovery_head_refuses(binding, newer)
+            .unwrap()
+    );
 }

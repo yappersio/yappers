@@ -9,7 +9,7 @@
 )]
 use super::*;
 use hub_core::governance::GovernanceRefs;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 /// Downloads one finite pass, then retains a shared worker permit through all
 /// signature checks, root signing and durable reconciliation after cancellation.
@@ -22,22 +22,28 @@ pub(in crate::account_restore) async fn refresh_initialized_history(
     cancel: &CancellationToken,
 ) -> Result<(), AccountRestoreReason> {
     let stores = crate::account_restore::mailbox::source_ids(app, identity.account_id()).await?;
-    let locator = app
-        .account_restore
-        .sibling
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    let gathered =
-        crate::account_restore::mailbox::gather(app, keys, endpoint, &stores, locator.as_ref())
-            .await?;
+    let floor_identity = crate::run_store_work(|| {
+        app.store()
+            .account_backup_adoptions()
+            .restore_identity(identity.account_id())
+    })
+    .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+    let gathered = crate::account_restore::mailbox::gather_with_floors(
+        app,
+        keys,
+        endpoint,
+        &stores,
+        floor_identity,
+        &[],
+    )
+    .await?;
     let uncertainty = gathered.uncertainty();
-    if gathered.candidates.is_empty() {
-        return Err(uncertainty.unwrap_or(AccountRestoreReason::HistoryNotFound));
-    }
     app.account_restore
         .freshness_uncertain
         .store(uncertainty.is_some(), Ordering::Release);
+    if gathered.candidates.is_empty() {
+        return Err(uncertainty.unwrap_or(AccountRestoreReason::HistoryNotFound));
+    }
     let resources = app
         .mailbox_resources
         .get(identity.account_id())
@@ -65,6 +71,12 @@ fn install(
     if !active(app, owner, cancel) {
         return Err(AccountRestoreReason::ActivationFailed);
     }
+    if gathered.anchor_pending {
+        app.account_restore
+            .backup_anchor
+            .ensure(app.store(), identity.account_id())
+            .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+    }
     let local =
         crate::pairing_authorization::load_current_governance(app.store(), identity.account_id())
             .map_err(|_| AccountRestoreReason::InvalidHistory)?;
@@ -88,6 +100,40 @@ fn install(
     let catalog = app
         .mailbox_catalog()
         .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+    let current = local
+        .complete()
+        .authority_snapshot()
+        .map_err(|_| AccountRestoreReason::InvalidHistory)?;
+    let remote = &proof.snapshot().manifest;
+    let mut union = HashMap::with_capacity(local.operations().len());
+    let mut operations = local.operations().to_vec();
+    for op in local.operations() {
+        union.insert(op.unsigned.governance_op_id, op);
+    }
+    for op in proof.governance() {
+        match union.entry(op.unsigned.governance_op_id) {
+            std::collections::hash_map::Entry::Occupied(entry) if *entry.get() != op => {
+                return Err(AccountRestoreReason::InvalidHistory);
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(op);
+                operations.push(op.clone());
+            }
+            std::collections::hash_map::Entry::Occupied(_) => {}
+        }
+    }
+    for op in gathered
+        .candidates
+        .iter()
+        .flat_map(|candidate| candidate.authority().operations())
+    {
+        if union
+            .get(&op.unsigned.governance_op_id)
+            .is_some_and(|known| *known != op)
+        {
+            return Err(AccountRestoreReason::InvalidHistory);
+        }
+    }
     let recovery = crate::mailbox::restore::prepare_recovery(
         app.store(),
         identity.account_id(),
@@ -97,43 +143,21 @@ fn install(
         |store| catalog.pin(store).map(|pin| pin.service_key()),
     )
     .map_err(|_| AccountRestoreReason::InvalidHistory)?;
-    {
-        let _slot = app
-            .account_restore
-            .cancel
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if !active(app, owner, cancel) {
-            return Err(AccountRestoreReason::ActivationFailed);
-        }
-        recovery
-            .commit(app.store())
-            .map_err(|_| AccountRestoreReason::InvalidHistory)?;
-    }
-    let current = local
-        .complete()
-        .authority_snapshot()
-        .map_err(|_| AccountRestoreReason::InvalidHistory)?;
-    let remote = &proof.snapshot().manifest;
-    let needs_descendant = proof.governance().iter().any(|remote_op| {
-        !local
-            .operations()
-            .iter()
-            .any(|local_op| local_op == remote_op)
-    }) || (current.manifest().id_body.generation
-        == remote.id_body.generation
-        && current.manifest().manifest_id != remote.manifest_id);
+    let needs_descendant = operations.len() > local.operations().len()
+        || (current.manifest().id_body.generation == remote.id_body.generation
+            && current.manifest().manifest_id != remote.manifest_id);
     if needs_descendant {
-        let mut union = local
-            .operations()
-            .iter()
-            .chain(proof.governance())
-            .map(|op| (op.unsigned.governance_op_id, op.clone()))
-            .collect::<BTreeMap<_, _>>();
-        let operations = std::mem::take(&mut union).into_values().collect::<Vec<_>>();
         let complete =
             hub_viewbase::validate_complete_governance(identity.account_id(), &operations)
                 .map_err(|_| AccountRestoreReason::InvalidHistory)?;
+        if !crate::governance_checkpoint_writer::retains_recovery_history(
+            local.operations(),
+            local.complete().reduction(),
+            &operations,
+            complete.reduction(),
+        ) {
+            return Err(AccountRestoreReason::MailboxUnavailable);
+        }
         let union_authority = complete
             .authority_snapshot()
             .map_err(|_| AccountRestoreReason::InvalidHistory)?;
@@ -180,6 +204,9 @@ fn install(
             if !active(app, owner, cancel) {
                 return Err(AccountRestoreReason::ActivationFailed);
             }
+            recovery
+                .commit(app.store())
+                .map_err(|_| AccountRestoreReason::InvalidHistory)?;
             app.store()
                 .repair_initialized_account_recovery(
                     &proof,
@@ -200,6 +227,9 @@ fn install(
         if !active(app, owner, cancel) {
             return Err(AccountRestoreReason::ActivationFailed);
         }
+        recovery
+            .commit(app.store())
+            .map_err(|_| AccountRestoreReason::InvalidHistory)?;
         app.store()
             .refresh_initialized_account_recovery_route(
                 &proof,

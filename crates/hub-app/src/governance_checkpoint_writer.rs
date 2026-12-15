@@ -13,14 +13,17 @@
 //! device did. No checkpoint is written while an own device is pending activation: its
 //! activation would be concurrent with the checkpoint.
 
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use hub_core::{governance::GovernanceEnvelope, ids::AccountId};
 use hub_crypto::{DeviceKeyBundle, RootSigningKey};
 use hub_store::Store;
 use hub_viewbase::{
-    CompleteGovernance, ManifestCatalog, governance_checkpoint_due, sign_governance_checkpoint,
-    validate_complete_governance,
+    CompleteGovernance, GovernanceReduction, ManifestCatalog, governance_checkpoint_due,
+    sign_governance_checkpoint, validate_complete_governance,
 };
 
 use crate::pairing_authorization::{GovernanceSnapshot, load_current_governance};
@@ -352,41 +355,157 @@ fn checkpoint_seen_due(
     .map(Some)
 }
 
-/// F2: whether a words restore's mailbox re-read (`fresh`, read right before the commit) is to
-/// be selected over its first read (`first`): it validates and accepts strictly more governance
-/// operations. Both counts start from a checkpoint's stated count, so a checkpoint-rooted read
-/// compares with a full one. A checkpoint the account's devices wrote while the restore gathered
-/// then roots the restored device's authorization, so a device that already dropped what it
-/// covers still merges it; a replayed older record never wins.
-pub(crate) fn prefer_reread(
+/// Checks that a replacement retains the known frontier and exact removal evidence.
+/// An identical valid history is sufficient for a newer record of the same store.
+pub(crate) fn recovery_history_covers(
     account_id: AccountId,
     first: &[GovernanceEnvelope],
     fresh: &[GovernanceEnvelope],
 ) -> bool {
-    let count = |operations: &[GovernanceEnvelope]| {
-        validate_complete_governance(account_id, operations)
-            .ok()
-            .map(|complete| complete.reduction().accepted_count)
+    let (Ok(first_complete), Ok(fresh_complete)) = (
+        validate_complete_governance(account_id, first),
+        validate_complete_governance(account_id, fresh),
+    ) else {
+        return false;
     };
-    match (count(first), count(fresh)) {
-        (Some(first), Some(fresh)) => fresh > first,
-        (None, Some(_)) => true,
-        _ => false,
+    retains_recovery_history(
+        first,
+        first_complete.reduction(),
+        fresh,
+        fresh_complete.reduction(),
+    )
+}
+
+/// Checks ancestry and exact removal coverage in already reduced histories.
+pub(crate) fn retains_recovery_history(
+    first: &[GovernanceEnvelope],
+    prior: &GovernanceReduction,
+    fresh: &[GovernanceEnvelope],
+    next: &GovernanceReduction,
+) -> bool {
+    if !prior.rejected.is_empty() || !next.rejected.is_empty() {
+        return false;
     }
+    let index: HashMap<_, _> = fresh
+        .iter()
+        .map(|op| (op.unsigned.governance_op_id, op))
+        .collect();
+    if first.iter().any(|op| {
+        index
+            .get(&op.unsigned.governance_op_id)
+            .is_some_and(|fresh| *fresh != op)
+    }) {
+        return false;
+    }
+    let mut ancestors = HashSet::new();
+    let mut pending = next.governance_heads.clone();
+    while let Some(id) = pending.pop() {
+        if ancestors.insert(id)
+            && let Some(op) = index.get(&id)
+        {
+            pending.extend(op.unsigned.id_body.parents.as_slice());
+        }
+    }
+    if !prior
+        .governance_heads
+        .iter()
+        .all(|id| ancestors.contains(id))
+        || !retains_removals(prior, next)
+    {
+        return false;
+    }
+    if first
+        .iter()
+        .all(|op| index.contains_key(&op.unsigned.governance_op_id))
+    {
+        return true;
+    }
+    // Verify a pruned checkpoint with the known history present, including its
+    // signed coverage commitment and device table, through the shared reducer.
+    let union = fresh
+        .iter()
+        .chain(
+            first
+                .iter()
+                .filter(|op| !index.contains_key(&op.unsigned.governance_op_id)),
+        )
+        .cloned()
+        .collect::<Vec<_>>();
+    validate_complete_governance(prior.account_id, &union).is_ok_and(|complete| {
+        let combined = complete.reduction();
+        combined.rejected.is_empty()
+            && combined.governance_heads == next.governance_heads
+            && combined.accepted_digest == next.accepted_digest
+    })
+}
+
+fn retains_removals(prior: &GovernanceReduction, next: &GovernanceReduction) -> bool {
+    let removals: HashSet<_> = next
+        .removed_generations
+        .iter()
+        .flat_map(|(id, generations)| generations.iter().map(move |generation| (id, generation)))
+        .collect();
+    if prior.removed_generations.iter().any(|(id, generations)| {
+        generations
+            .iter()
+            .any(|generation| !removals.contains(&(id, generation)))
+    }) {
+        return false;
+    }
+    let mut freezes = HashMap::new();
+    let mut restatements = HashMap::new();
+    for device in &next.devices {
+        for generation in &device.generations {
+            for freeze in &generation.freezes {
+                freezes.insert(
+                    (
+                        device.device_id,
+                        generation.device_generation,
+                        freeze.governance_op_id,
+                    ),
+                    freeze,
+                );
+            }
+            for restatement in &generation.restatements {
+                restatements.insert(
+                    (
+                        device.device_id,
+                        generation.device_generation,
+                        restatement.freeze.governance_op_id,
+                    ),
+                    restatement,
+                );
+            }
+        }
+    }
+    prior.devices.iter().all(|device| {
+        device.generations.iter().all(|generation| {
+            generation.freezes.iter().all(|freeze| {
+                freezes.get(&(
+                    device.device_id,
+                    generation.device_generation,
+                    freeze.governance_op_id,
+                )) == Some(&freeze)
+            }) && generation.restatements.iter().all(|restatement| {
+                restatements.get(&(
+                    device.device_id,
+                    generation.device_generation,
+                    restatement.freeze.governance_op_id,
+                )) == Some(&restatement)
+            })
+        })
+    })
 }
 
 /// m2: which of the `fetched` closures refuses an authorization signed over `chosen`'s heads
-/// because it pruned them: a closure rooted at a newer checkpoint (strictly more accepted
-/// operations) whose base those heads lie below. Every holder of it drops such an
-/// authorization's parents, so it would never merge; the restore signs over that closure's
-/// heads instead. Of several, the newest (most accepted operations, the first on a tie).
+/// because it pruned them. The candidate must prove descent and retain removals.
 pub(crate) fn pruned_past(
     account_id: AccountId,
     chosen: &[GovernanceEnvelope],
     fetched: &[&[GovernanceEnvelope]],
 ) -> Option<usize> {
-    let chosen = validate_complete_governance(account_id, chosen).ok()?;
-    let chosen = chosen.reduction();
+    let complete = validate_complete_governance(account_id, chosen).ok()?;
+    let prior = complete.reduction();
     let mut best: Option<(usize, usize)> = None;
     for (index, operations) in fetched.iter().enumerate() {
         let Ok(complete) = validate_complete_governance(account_id, operations) else {
@@ -394,8 +513,8 @@ pub(crate) fn pruned_past(
         };
         let reduction = complete.reduction();
         if reduction.base_checkpoint.is_some()
-            && reduction.accepted_count > chosen.accepted_count
-            && reduction.below_base(&chosen.governance_heads)
+            && reduction.below_base(&prior.governance_heads)
+            && retains_recovery_history(chosen, prior, operations, reduction)
             && best.is_none_or(|(_, count)| reduction.accepted_count > count)
         {
             best = Some((index, reduction.accepted_count));
@@ -549,11 +668,11 @@ mod tests {
             .merge_closure(&fresh, &fresh_heads)
             .unwrap();
 
-        // The commit selects the re-read: it accepts strictly more; a replayed older record
-        // (the stale read offered as the re-read) never wins.
-        assert!(prefer_reread(account, &stale, &fresh));
-        assert!(!prefer_reread(account, &fresh, &stale));
-        assert!(!prefer_reread(account, &fresh, &fresh));
+        // The intermediate closure opens the checkpoint's signed ancestry.
+        assert!(recovery_history_covers(account, &moved, &fresh));
+        assert!(!recovery_history_covers(account, &stale, &fresh));
+        assert!(!recovery_history_covers(account, &fresh, &stale));
+        assert!(recovery_history_covers(account, &fresh, &fresh));
 
         let restored = device(90);
         let authorize = |operations: &[GovernanceEnvelope]| {
@@ -637,7 +756,7 @@ mod tests {
         let newest = pruned_closure(&root, &live, &newest_full);
 
         let fetched: [&[GovernanceEnvelope]; 4] = [&stale, &older_pruned, &newer, &newest];
-        assert_eq!(pruned_past(account, &stale, &fetched), Some(3));
+        assert_eq!(pruned_past(account, &stale, &fetched), Some(1));
         assert_eq!(pruned_past(account, &newest, &fetched), None);
         // A full copy holds the selected heads' past; it prunes nothing.
         assert_eq!(pruned_past(account, &stale, &[&newest_full]), None);
@@ -647,12 +766,15 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let pruned = Store::open(Some(directory.path())).unwrap();
-        let heads = validate_complete_governance(account, &newest)
+        let heads = validate_complete_governance(account, &older_pruned)
             .unwrap()
             .reduction()
             .governance_heads
             .clone();
-        pruned.governance().merge_closure(&newest, &heads).unwrap();
+        pruned
+            .governance()
+            .merge_closure(&older_pruned, &heads)
+            .unwrap();
         let restored = device(90);
         let authorize = |operations: &[GovernanceEnvelope]| {
             let complete = validate_complete_governance(account, operations).unwrap();
@@ -680,8 +802,32 @@ mod tests {
         );
         pruned
             .governance()
-            .append(&authorize(&newest), &heads)
+            .append(&authorize(&older_pruned), &heads)
             .unwrap();
+    }
+
+    #[test]
+    fn floor_003_longer_branch_cannot_erase_known_removal() {
+        let root = root();
+        let live = device(1);
+        let genesis = root
+            .authorize_device(
+                &live,
+                IrohEndpointId::from_bytes([1; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        let mut s12 = vec![genesis.clone()];
+        let mut s11 = vec![genesis];
+        extend(&root, &mut s12, 1, 10);
+        extend(&root, &mut s11, 3, 20);
+        let account = root.account_id();
+        assert!(s11.len() > s12.len());
+        assert!(!recovery_history_covers(account, &s12, &s11));
+        let fork = pruned_closure(&root, &live, &s11);
+        assert!(!recovery_history_covers(account, &s12, &fork));
+        assert_eq!(pruned_past(account, &s12, &[&fork]), None);
     }
 
     /// The words-restore wiring's writer: over a long own history it closes the governance with

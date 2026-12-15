@@ -137,28 +137,65 @@ pub(crate) async fn publish(
     Ok(PublishOutcome::Published)
 }
 
-/// The newest record of the epochs around `now_ms` (the next one too, so a restoring clock
-/// that runs behind still finds it); `None` when none stands.
-pub(crate) async fn fetch<R>(
+/// The newest route and all independently opened head observations. Adjacent
+/// epochs share the restore deadline, but each keeps its own result.
+async fn fetch_with_heads<R>(
     registry: &R,
     keys: &SiblingLocatorKeys,
     now_ms: u64,
-) -> Result<Option<SiblingLocator>, SiblingLocatorError>
+) -> Option<(SiblingLocator, Vec<SiblingLocatorRecoveryHead>)>
 where
     R: ShortCodeRegistry + ?Sized,
 {
     let epoch = sibling_locator_epoch(now_ms);
-    let mut newest: Option<SiblingLocator> = None;
-    for epoch in [epoch.saturating_add(1), epoch, epoch.saturating_sub(1)] {
-        if let Some(locator) = read(registry, keys, epoch).await?
-            && newest
-                .as_ref()
-                .is_none_or(|held| locator.issued_at_ms > held.issued_at_ms)
-        {
-            newest = Some(locator);
+    let deadline = Instant::now() + RESTORE_TIMEOUT;
+    let lookup = |day| async move {
+        match tokio::time::timeout_at(deadline, read(registry, keys, day)).await {
+            Ok(Ok(locator)) => locator,
+            Ok(Err(error)) => {
+                tracing::debug!(day, %error, "restore: sibling locator lookup failed");
+                None
+            }
+            Err(_) => {
+                tracing::debug!(day, "restore: sibling locator lookup timed out");
+                None
+            }
         }
-    }
-    Ok(newest)
+    };
+    let (today, tomorrow, yesterday) = tokio::join!(
+        biased;
+        lookup(epoch),
+        lookup(epoch.saturating_add(1)),
+        async {
+            if let Some(day) = epoch.checked_sub(1) {
+                lookup(day).await
+            } else {
+                None
+            }
+        }
+    );
+    let locators = [yesterday, tomorrow, today];
+    let heads = locators
+        .iter()
+        .flatten()
+        .flat_map(|locator| locator.recovery.as_slice().iter().copied())
+        .collect();
+    let route = locators
+        .into_iter()
+        .flatten()
+        .max_by_key(|locator| locator.issued_at_ms)?;
+    Some((route, heads))
+}
+
+#[cfg(test)]
+async fn fetch<R: ShortCodeRegistry + ?Sized>(
+    registry: &R,
+    keys: &SiblingLocatorKeys,
+    now_ms: u64,
+) -> Result<Option<SiblingLocator>, SiblingLocatorError> {
+    Ok(fetch_with_heads(registry, keys, now_ms)
+        .await
+        .map(|(locator, _)| locator))
 }
 
 /// The newest recovery record this device published to each of the account's own stores.
@@ -319,36 +356,18 @@ async fn run(
 
 /// A words-only restore's read of the record, bounded by [`RESTORE_TIMEOUT`]; kept on the app
 /// for the sibling sync's dial after Ready. `None` when none stands or the read failed.
-pub(crate) async fn restore<R>(
+pub(super) async fn restore_with_heads<R>(
     app: &HubApp,
     registry: &R,
     keys: &SiblingLocatorKeys,
-) -> Option<SiblingLocator>
+) -> Option<(SiblingLocator, Vec<SiblingLocatorRecoveryHead>)>
 where
     R: ShortCodeRegistry + ?Sized,
 {
-    let fetched = tokio::time::timeout(
-        RESTORE_TIMEOUT,
-        fetch(registry, keys, hub_core::time::unix_now_ms_saturating()),
-    )
-    .await;
-    let locator = match fetched {
-        Ok(Ok(Some(locator))) => locator,
-        Ok(Ok(None)) => {
-            tracing::info!("restore: no sibling locator stands for this account");
-            return None;
-        }
-        Ok(Err(error)) => {
-            tracing::info!(%error, "restore: reading the sibling locator failed");
-            return None;
-        }
-        Err(_) => {
-            tracing::info!("restore: reading the sibling locator timed out");
-            return None;
-        }
-    };
+    let (locator, heads) =
+        fetch_with_heads(registry, keys, hub_core::time::unix_now_ms_saturating()).await?;
     tracing::info!(
-        heads = locator.recovery.len(),
+        heads = heads.len(),
         relay = locator.relay_url.is_some(),
         "restore: found a sibling of this account"
     );
@@ -356,7 +375,18 @@ where
         .sibling
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(locator.clone());
-    Some(locator)
+    Some((locator, heads))
+}
+
+#[cfg(test)]
+async fn restore<R: ShortCodeRegistry + ?Sized>(
+    app: &HubApp,
+    registry: &R,
+    keys: &SiblingLocatorKeys,
+) -> Option<SiblingLocator> {
+    restore_with_heads(app, registry, keys)
+        .await
+        .map(|(locator, _)| locator)
 }
 
 impl HubApp {
@@ -387,3 +417,127 @@ impl HubApp {
 #[cfg(test)]
 #[path = "sibling_locator_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod floor_tests {
+    use super::*;
+    use hub_net::short_code_registry::{
+        ShortCodePublishReport, ShortCodeRegistryError, ShortCodeRegistryFuture,
+    };
+
+    struct AdjacentDays {
+        today: [u8; 32],
+        yesterday: [u8; 32],
+        sealed: Vec<u8>,
+        tomorrow: Option<([u8; 32], Vec<u8>)>,
+    }
+
+    impl ShortCodeRegistry for AdjacentDays {
+        fn publish<'a>(
+            &'a self,
+            _seed: &'a [u8; 32],
+            _payload: &'a [u8],
+        ) -> ShortCodeRegistryFuture<'a, Result<ShortCodePublishReport, ShortCodeRegistryError>>
+        {
+            Box::pin(async { Err(ShortCodeRegistryError::Unreachable) })
+        }
+
+        fn resolve<'a>(
+            &'a self,
+            seed: &'a [u8; 32],
+        ) -> ShortCodeRegistryFuture<'a, Result<Option<Vec<u8>>, ShortCodeRegistryError>> {
+            Box::pin(async move {
+                if *seed == self.today {
+                    Ok(Some(self.sealed.clone()))
+                } else if *seed == self.yesterday {
+                    std::future::pending().await
+                } else if let Some((_, sealed)) =
+                    self.tomorrow.as_ref().filter(|(day, _)| day == seed)
+                {
+                    Ok(Some(sealed.clone()))
+                } else {
+                    Err(ShortCodeRegistryError::Unreachable)
+                }
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[allow(clippy::unwrap_used)]
+    async fn floor_003_final_read_keeps_s12() {
+        let now = 1_800_000_000_000;
+        let epoch = sibling_locator_epoch(now);
+        let mnemonic = hub_crypto::AccountMnemonic::import(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .unwrap();
+        let keys = mnemonic
+            .derive_restore_rendezvous()
+            .unwrap()
+            .sibling_locator_keys();
+        let head = SiblingLocatorRecoveryHead {
+            store: StoreId::from_bytes([1; 16]),
+            record_id: [12; 32],
+            revision: 12,
+        };
+        let written = SiblingLocator {
+            version: WireVersion::new(),
+            issued_at_ms: now,
+            device_id: DeviceId::from_bytes([1; 32]),
+            device_generation: 1,
+            endpoint_id: IrohEndpointId::from_bytes([2; 32]),
+            relay_url: None,
+            recovery: BoundedVec::new(vec![head]).unwrap(),
+            ext: Default::default(),
+        };
+        let registry = AdjacentDays {
+            today: *keys.seed(epoch),
+            yesterday: *keys.seed(epoch - 1),
+            sealed: keys
+                .seal(
+                    epoch,
+                    &encode_canonical_body(&written).unwrap(),
+                    &mut OsEntropy,
+                )
+                .unwrap(),
+            tomorrow: None,
+        };
+        let (found, heads) = tokio::time::timeout(
+            RESTORE_TIMEOUT + Duration::from_secs(1),
+            fetch_with_heads(&registry, &keys, now),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(heads, [head]);
+        let floor = found.recovery_head(head.store).unwrap();
+        assert!(floor.refuses(head.store, [11; 32], 11));
+        assert!(floor.refuses(head.store, [13; 32], 12));
+        assert!(!floor.refuses(head.store, head.record_id, 12));
+
+        let stale = SiblingLocatorRecoveryHead {
+            record_id: [11; 32],
+            revision: 11,
+            ..head
+        };
+        let mut later = written;
+        later.issued_at_ms += 1;
+        later.recovery = BoundedVec::new(vec![stale]).unwrap();
+        let registry = AdjacentDays {
+            tomorrow: Some((
+                *keys.seed(epoch + 1),
+                keys.seal(
+                    epoch + 1,
+                    &encode_canonical_body(&later).unwrap(),
+                    &mut OsEntropy,
+                )
+                .unwrap(),
+            )),
+            ..registry
+        };
+        let (route, heads) = fetch_with_heads(&registry, &keys, now).await.unwrap();
+        assert_eq!(route.issued_at_ms, later.issued_at_ms);
+        assert!(heads.contains(&head));
+        assert!(heads.contains(&stale));
+    }
+}

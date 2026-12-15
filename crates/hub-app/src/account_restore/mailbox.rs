@@ -11,14 +11,20 @@ use super::*;
 use crate::mailbox::restore::{
     RecoveryCandidate, RecoveryDownload, RecoveryDownloadError, download_recovery,
 };
-use hub_core::mailbox::ids::StoreId;
+use hub_core::{mailbox::ids::StoreId, sibling_locator::SiblingLocatorRecoveryHead};
+use hub_store::RestoreDecisionIdentity;
+use std::collections::HashSet;
 
 /// Complete candidates and scoped uncertainty from one finite restore pass.
 pub(super) struct GatheredMailboxRecovery {
+    /// Exact sources to use again in this pass's final read.
+    pub(super) stores: Vec<StoreId>,
     /// Fully opened records; publisher checks still need the gathered union.
     pub(super) candidates: Vec<RecoveryCandidate>,
     /// Every partial or unreachable selected source in this finite pass.
     pub(super) issues: Vec<RecoverySourceIssue>,
+    /// History can still be read while a failed backup anchor write awaits retry.
+    pub(super) anchor_pending: bool,
 }
 
 /// A source can remain incomplete independently of every other configured source.
@@ -27,11 +33,22 @@ pub(super) enum RecoverySourceIssue {
     Pending(StoreId),
     /// This source failed independently; other sources were still attempted.
     Unavailable(StoreId, RecoveryDownloadError),
-    /// C4b: this source served a recovery record older than the one the account's sibling
-    /// locator names: a replay, never installed.
+    /// This source served a record refused by the same-store verified floor.
     Replayed(StoreId),
+    /// An authenticated freshness observation could not be stored or checked.
+    FloorUnavailable(StoreId),
 }
 impl GatheredMailboxRecovery {
+    /// An unresolved replay or storage failure rules out an unguarded friend fallback.
+    pub(super) fn freshness_blocked(&self) -> bool {
+        self.issues.iter().any(|issue| {
+            matches!(
+                issue,
+                RecoverySourceIssue::Replayed(_) | RecoverySourceIssue::FloorUnavailable(_)
+            )
+        })
+    }
+
     /// Initialized reconciliation keeps its existing retry/status owner while a
     /// selected source is pending, instead of asserting complete freshness.
     pub(super) fn uncertainty(&self) -> Option<AccountRestoreReason> {
@@ -45,6 +62,9 @@ impl GatheredMailboxRecovery {
                 }
                 RecoverySourceIssue::Replayed(store) => {
                     tracing::warn!(?store, "recovery source served an old recovery record")
+                }
+                RecoverySourceIssue::FloorUnavailable(store) => {
+                    tracing::warn!(?store, "recovery source freshness could not be established")
                 }
             }
             match issue {
@@ -156,13 +176,14 @@ fn choose_owned_sources(mut owned: Vec<(StoreId, Option<usize>, u64)>) -> Vec<St
 
 /// Each source continues only while durable pages advance, within its explicit byte allowance.
 /// A stalled source returns to the owner's capped backoff without blocking another source.
-/// C4b: a record older than the head `locator` names for its store is refused as a replay.
-pub(super) async fn gather(
+/// Every pass checks the same durable, per-store freshness observations.
+pub(super) async fn gather_with_floors(
     app: &Arc<crate::HubApp>,
     keys: &Arc<RestoreCredentials>,
     endpoint: &hub_net::IrohEndpoint,
     stores: &[StoreId],
-    locator: Option<&hub_core::sibling_locator::SiblingLocator>,
+    identity: RestoreDecisionIdentity,
+    locator_heads: &[SiblingLocatorRecoveryHead],
 ) -> Result<GatheredMailboxRecovery, AccountRestoreReason> {
     if stores.is_empty()
         || stores.len() > 3
@@ -177,10 +198,19 @@ pub(super) async fn gather(
     }
     let attempt = hub_store::mailbox::acquisition::recovery_attempt(&keys.nonce);
     let mut result = GatheredMailboxRecovery {
+        stores: stores.to_vec(),
         candidates: Vec::new(),
         issues: Vec::new(),
+        anchor_pending: false,
     };
+    let failed = remember_locator_heads(app.store(), identity, locator_heads);
     for source in stores {
+        if failed.contains(source) {
+            result
+                .issues
+                .push(RecoverySourceIssue::FloorUnavailable(*source));
+            continue;
+        }
         let mut resume = None;
         let mut previous = 0;
         for _ in 0..=hub_store::mailbox::restore::MAX_STAGED_RECORD_PAGES {
@@ -196,18 +226,14 @@ pub(super) async fn gather(
             match download_recovery(app, endpoint, input).await {
                 Ok(turn) => {
                     if let Some(candidate) = turn.candidate {
-                        if locator.is_some_and(|locator| candidate.older_than(locator)) {
-                            result.issues.push(RecoverySourceIssue::Replayed(*source));
-                        } else {
-                            // RT-12: the newest backup the record names anchors this restore.
-                            if let Some(version) = candidate.newest_backup() {
-                                app.account_restore.backup_anchor.observe(
-                                    app.store(),
-                                    keys.root.root().account_id(),
-                                    version,
-                                );
+                        match crate::run_store_work(|| {
+                            accept_candidate(app, identity, keys, &candidate)
+                        }) {
+                            Ok(anchor_pending) => {
+                                result.anchor_pending |= anchor_pending;
+                                result.candidates.push(candidate);
                             }
-                            result.candidates.push(candidate);
+                            Err(issue) => result.issues.push(issue),
                         }
                         break;
                     }
@@ -234,6 +260,80 @@ pub(super) async fn gather(
         }
     }
     Ok(result)
+}
+
+/// Keeps authenticated locator evidence even when source enumeration fails.
+pub(super) fn remember_locator_heads(
+    store: &hub_store::Store,
+    identity: RestoreDecisionIdentity,
+    heads: &[SiblingLocatorRecoveryHead],
+) -> HashSet<StoreId> {
+    crate::run_store_work(|| {
+        heads.iter().filter_map(|&head| {
+            store.observe_verified_recovery_head(identity, head).err().map(|error| {
+                tracing::warn!(%error, store = ?head.store, "restore: could not save a locator head");
+                head.store
+            })
+        }).collect()
+    })
+}
+
+#[cfg(test)]
+async fn gather(
+    app: &Arc<crate::HubApp>,
+    keys: &Arc<RestoreCredentials>,
+    endpoint: &hub_net::IrohEndpoint,
+    stores: &[StoreId],
+    locator: Option<&hub_core::sibling_locator::SiblingLocator>,
+) -> Result<GatheredMailboxRecovery, AccountRestoreReason> {
+    let identity = app
+        .store()
+        .account_backup_adoptions()
+        .restore_identity(keys.root.root().account_id())
+        .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+    let heads = locator.map_or(&[][..], |locator| locator.recovery.as_slice());
+    gather_with_floors(app, keys, endpoint, stores, identity, heads).await
+}
+
+fn accept_candidate(
+    app: &crate::HubApp,
+    identity: RestoreDecisionIdentity,
+    keys: &RestoreCredentials,
+    candidate: &RecoveryCandidate,
+) -> Result<bool, RecoverySourceIssue> {
+    let head = candidate.recovery_head();
+    let store = head.store;
+    let publisher = candidate.has_current_publisher().unwrap_or(false);
+    let stands = if publisher {
+        app.store().observe_verified_recovery_head(identity, head)
+    } else {
+        app.store()
+            .verified_recovery_head_refuses(identity, head)
+            .map(|refused| !refused)
+    }
+    .map_err(|error| {
+        tracing::warn!(%error, ?store, "restore: could not check a recovery head");
+        RecoverySourceIssue::FloorUnavailable(store)
+    })?;
+    if !stands {
+        return Err(RecoverySourceIssue::Replayed(store));
+    }
+    // A rejected publisher may still carry useful governance. Only a current
+    // publisher with an admitted head can raise the backup anchor.
+    let anchor_pending = if publisher && let Some(version) = candidate.newest_backup() {
+        app.account_restore.backup_anchor.observe(
+            app.store(),
+            keys.root.root().account_id(),
+            version,
+        );
+        !app.store()
+            .account_backup_adoptions()
+            .restore_anchor(identity)
+            .is_ok_and(|saved| saved.is_some_and(|floor| floor >= version))
+    } else {
+        false
+    };
+    Ok(anchor_pending)
 }
 
 /// A verified current reader must exist before the restore journal can become Ready.

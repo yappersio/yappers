@@ -76,6 +76,12 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         listened,
     } = input;
     set_phase(app, owner, cancel, sender, status, Phase::FetchingHistory)?;
+    let floor_identity = crate::run_store_work(|| {
+        app.store()
+            .account_backup_adoptions()
+            .restore_identity(status.account_id)
+    })
+    .map_err(|_| Reason::MailboxUnavailable)?;
     // RT-2 (fix 5): whatever the network says, this account's later grants and locators are
     // of a new seal epoch no grant issued before the restore opens.
     crate::account_restore::friends::continue_after_words_restore(app, None);
@@ -155,12 +161,13 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         // refuse an old record a mailbox replays, and its sibling is the first dial after Ready.
         let locator_keys = secrets.sibling_locator_keys();
         let locator_registry = registry.clone();
+        let locator_heads = std::sync::OnceLock::new();
         let mailbox_read = async {
             let _permit = mailbox_permit;
             let locator = async {
                 match locator_registry.as_ref() {
                     Some(registry) => {
-                        crate::account_restore::sibling_locator::restore(
+                        crate::account_restore::sibling_locator::restore_with_heads(
                             app,
                             registry.as_ref(),
                             &locator_keys,
@@ -174,12 +181,26 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                 crate::account_restore::mailbox::source_ids(app, account),
                 locator
             );
-            crate::account_restore::mailbox::gather(
+            let heads =
+                locator_heads.get_or_init(|| locator.map_or_else(Vec::new, |(_, heads)| heads));
+            let stores = match stores {
+                Ok(stores) => stores,
+                Err(error) => {
+                    let _ = crate::account_restore::mailbox::remember_locator_heads(
+                        app.store(),
+                        floor_identity,
+                        heads,
+                    );
+                    return Err(error);
+                }
+            };
+            crate::account_restore::mailbox::gather_with_floors(
                 app,
                 keys,
                 &endpoint,
-                &stores?,
-                locator.as_ref(),
+                &stores,
+                floor_identity,
+                heads,
             )
             .await
         };
@@ -289,10 +310,15 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                         .proven_holders
                         .note(app.store().data_dir(), candidate.clone(), holder);
                     // RT-12: the grant it answers under may name a newer backup than it holds.
-                    if let Some(version) = current_candidate.newest_backup() {
-                        app.account_restore
-                            .backup_anchor
-                            .observe(app.store(), status.account_id, version);
+                    if let Some(version) = current_candidate.newest_backup()
+                        && let Err(error) = crate::run_store_work(|| {
+                            app.account_restore.backup_anchor.raise(
+                                app.store(), status.account_id, version,
+                            )
+                        })
+                    {
+                        tracing::warn!(?error, "restore: could not save the friend backup anchor");
+                        break Err(Reason::MailboxUnavailable);
                     }
                     // One pair owns two transport slots and both response bounds until
                     // its last child completes or is aborted and joined. A failed history
@@ -415,23 +441,29 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         }
         backups.abort_all();
         while backups.join_next().await.is_some() {}
-        // F2: the first mailbox read may predate a checkpoint the account's devices wrote and
-        // then pruned below while this restore gathered. Read the mailbox once more right before
-        // the commit signs anything; the commit prefers that read when it selects a strictly
-        // longer governance (`prefer_reread`), so a replayed older record never wins. A failed
-        // or slow re-read keeps the first.
+        // The final pass can find a checkpoint published during gathering. It
+        // uses the same binding and any heads the first pass saved.
         match result {
-            Ok(mut sources) if sources.mailbox.is_some() => {
+            Ok(mut sources) => {
                 let reread = tokio::time::timeout(MAILBOX_REREAD, async {
-                    let stores = crate::account_restore::mailbox::source_ids(app, account).await?;
-                    crate::account_restore::mailbox::gather(app, keys, &endpoint, &stores, None)
-                        .await
+                    let stores = match &sources.mailbox {
+                        Some(first) => first.stores.clone(),
+                        None => crate::account_restore::mailbox::source_ids(app, account).await?,
+                    };
+                    crate::account_restore::mailbox::gather_with_floors(
+                        app,
+                        keys,
+                        &endpoint,
+                        &stores,
+                        floor_identity,
+                        locator_heads.get().map_or(&[][..], Vec::as_slice),
+                    )
+                    .await
                 })
                 .await;
-                if let Ok(Ok(fresh)) = reread
-                    && !fresh.candidates.is_empty()
-                {
-                    sources.reread = Some(fresh);
+                match reread {
+                    Ok(Ok(fresh)) => sources.reread = Some(fresh),
+                    _ => sources.reread_incomplete = true,
                 }
                 Ok(sources)
             }
@@ -461,6 +493,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         words_install::Commit {
             status: status.clone(),
             sources,
+            floor_identity,
             owner,
             cancel: cancel.clone(),
             sender: sender.clone(),
