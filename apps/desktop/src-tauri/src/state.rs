@@ -2376,6 +2376,7 @@ impl DesktopState {
         progress: Option<&dyn Fn(bool)>,
     ) -> Result<Self, DesktopOpenError> {
         let app = HubApp::open_with_compaction(data_dir, progress)?;
+        backup_production::load_backup_policy(&app);
         let app = Arc::new(app);
         #[cfg(feature = "runtime-e2e")]
         crate::runtime_e2e::install_registry(&app);

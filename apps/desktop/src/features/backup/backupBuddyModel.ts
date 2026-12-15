@@ -37,8 +37,17 @@ export function holdingBuddies(status: AccountBackupStatus | null): BackupBuddyS
 }
 
 export function backupIsStale(status: AccountBackupStatus, now: number): boolean {
-  if (!status.enabled || !status.ownBackup || !status.buddies.some(buddy => buddy.trusted)) return false;
-  const checks = status.buddies.filter(buddy => buddy.trusted && buddy.trustsBack && buddy.verifiedAtMs !== null).map(buddy => buddy.verifiedAtMs!);
-  const latest = checks.length ? Math.max(...checks) : status.ownBackup.createdAtMs;
+  if (!status.enabled || !status.ownBackup) return false;
+  let trusted = false;
+  let latestCheck: number | null = null;
+  for (const buddy of status.buddies) {
+    if (!buddy.trusted) continue;
+    trusted = true;
+    if (buddy.trustsBack && buddy.verifiedAtMs !== null) {
+      latestCheck = Math.max(latestCheck ?? buddy.verifiedAtMs, buddy.verifiedAtMs);
+    }
+  }
+  if (!trusted) return false;
+  const latest = latestCheck ?? status.ownBackup.createdAtMs;
   return now - latest >= 14 * 24 * 60 * 60 * 1000;
 }

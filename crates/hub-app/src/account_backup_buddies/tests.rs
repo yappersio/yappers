@@ -11,6 +11,46 @@ use std::{sync::Arc, time::Duration};
 
 const PASSWORD: &str = "backup-buddy-test";
 
+#[test]
+fn off_003_import_off_blocks_later_grant() {
+    let (app, _directory) = account();
+    let (friend, _friend_directory) = account();
+    let local = app.store().local_identity().unwrap().unwrap().account_id();
+    let friend_root = root(&friend);
+    let peer = friend_root.root().account_id();
+    let sign = |granted| {
+        friend_root
+            .root()
+            .sign_backup_trust(BackupTrustUnsigned {
+                version: WireVersion::new(),
+                grantor: peer,
+                grantee: local,
+                sequence: if granted { 1 } else { 2 },
+                granted,
+                ext: Default::default(),
+            })
+            .unwrap()
+    };
+    let grant = sign(true);
+    let withdraw = sign(false);
+    let transfer = app.friend_backup_transfer().unwrap();
+    app.set_friend_backup_policy(false, || Ok(())).unwrap();
+    assert!(transfer.is_cancelled());
+    assert!(app.with_friend_backup_exchange(|| ()).is_none());
+    assert!(matches!(
+        app.record_backup_trust_at(local, &grant, now_ms()),
+        Err(BackupBuddyStoreError::NotTrusted)
+    ));
+    // A device catalog can still retain the signed grant as evidence.
+    app.record_backup_trust(local, &grant).unwrap();
+    assert!(!app.friend_backup_exchange_enabled());
+    app.record_backup_trust_at(local, &withdraw, now_ms())
+        .unwrap();
+    let standing = app.store().backup_buddies().trust(local, peer).unwrap();
+    assert_eq!(standing.peer, Some(withdraw));
+    assert!(app.friend_backup_transfer().is_none());
+}
+
 fn preferences() -> ExportPreferences {
     ExportPreferences {
         language: BoundedString::new("en".to_owned()).unwrap(),

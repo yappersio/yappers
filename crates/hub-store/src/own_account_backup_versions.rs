@@ -25,7 +25,7 @@ fn seal_carries_lineage(
         || ext.fresh_start.is_some()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OwnAccountBackupSignedFloor {
     pub version: AccountBackupVersion,
     pub ciphertext_hash: [u8; 32],
@@ -254,6 +254,16 @@ impl OwnAccountBackupVersionRepository<'_> {
         Ok(outcome)
     }
 
+    /// A partial export may be saved explicitly as a file. Keep the promotion floor without
+    /// using this partial copy as the lineage of the next backup.
+    pub fn observe_partial_export_signed_floor(
+        &self,
+        binding: &OwnAccountBackupExportBinding,
+        verified: &VerifiedAccountBackup<'_>,
+    ) -> Result<OwnAccountBackupObserveOutcome, OwnAccountBackupVersionError> {
+        self.observe_signed_floor_inner(binding.identity.account_id(), verified, Some(binding))
+    }
+
     /// Records that this device's state now builds on `version`: an adoption installed it, or
     /// this device sealed it. Never lowers the floor.
     pub fn observe_adopted(
@@ -425,7 +435,7 @@ fn reserve_in_write(
     })
 }
 
-fn read_state(
+pub(crate) fn read_state(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     owner: AccountId,
 ) -> Result<OwnAccountBackupVersionState, OwnAccountBackupVersionError> {
@@ -527,6 +537,26 @@ pub fn durable_account_export_replace(
     let parent = to
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    Ok(crate::durable_fs::sync_parent(parent).is_ok())
+}
+
+/// Publishes a partial backup only to an unused path. The caller owns the staged path.
+pub fn durable_account_export_publish_new(
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> Result<bool, std::io::Error> {
+    #[cfg(windows)]
+    {
+        crate::durable_fs::move_file(from, to, crate::durable_fs::MoveFileMode::PublishNew)?;
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::hard_link(from, to)?;
+    }
+    let parent = to
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(std::path::Path::new("."));
     Ok(crate::durable_fs::sync_parent(parent).is_ok())
 }

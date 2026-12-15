@@ -68,3 +68,8 @@ it("waits fourteen days from the newest backup or verification, and needs select
   expect(backupIsStale(status([buddy()]), now)).toBe(false);
   expect(backupIsStale(status([verified], false), now)).toBe(false);
 });
+
+it("checks every trusted friend without passing the list as function arguments", () => {
+  const verified = buddy({ trusted: true, trustsBack: true, verifiedAtMs: now });
+  expect(backupIsStale(status(Array(200_000).fill(verified)), now)).toBe(false);
+});

@@ -190,7 +190,10 @@ fn three_thousand_friends_and_one_thousand_twenty_four_spaces_always_fit_the_sea
         bytes.len(),
         3_000 - saved
     );
-    // The 16 MiB cap holds the oversized low-priority documents too; nothing is omitted.
+    let previously_omitted = snapshot.ext.omitted_relationships;
+    crate::account_state_export::budget::fit(&mut snapshot, &activity).unwrap();
+    assert_eq!(snapshot.ext.omitted_relationships, previously_omitted);
+    // The 16 MiB cap holds the oversized low-priority documents too.
     snapshot.preferences.desktop_documents = BoundedVec::new(
         (0..8)
             .map(|n| ExportPreferenceDocument {

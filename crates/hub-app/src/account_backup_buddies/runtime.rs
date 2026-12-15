@@ -113,16 +113,23 @@ async fn meet_due(
     // copy this device held for them goes. A friendship the view merely lost -- the freeze
     // window after a device removal, until its cutoffs arrive -- keeps its copy and is not met
     // for now; only an explicit ending drops a copy.
-    let mut former = std::collections::BTreeSet::new();
-    let mut absent = std::collections::BTreeSet::new();
-    if let Ok(friends) = app.backup_friends(account) {
-        for buddy in status
-            .buddies
-            .iter()
-            .filter(|buddy| !friends.contains(&buddy.account))
-        {
-            schedule.remove(&buddy.account);
-            if !app.backup_friend_ended(account, buddy.account) {
+    let mut former = std::collections::HashSet::new();
+    let mut absent = std::collections::HashSet::new();
+    if let Ok(contacts) = app.backup_contact_states(account) {
+        for buddy in &status.buddies {
+            let state = contacts.get(&buddy.account).copied();
+            if matches!(
+                state,
+                Some(
+                    hub_core::wire::ContactState::ACCEPTED | hub_core::wire::ContactState::PENDING
+                )
+            ) {
+                continue;
+            }
+            if !buddy.withdrawn {
+                schedule.remove(&buddy.account);
+            }
+            if !app.backup_friend_ended(account, buddy.account, state) {
                 absent.insert(buddy.account);
                 continue;
             }
@@ -138,13 +145,17 @@ async fn meet_due(
                 app.notify_backup_buddies_changed(account);
             }
         }
+    } else {
+        schedule.clear();
+        return false;
     }
-    schedule.retain(|peer, _| {
-        status
-            .buddies
-            .iter()
-            .any(|buddy| buddy.account == *peer && (buddy.trusted || buddy.trusts_back))
-    });
+    let scheduled: std::collections::HashSet<_> = status
+        .buddies
+        .iter()
+        .filter(|buddy| buddy.trusted || (buddy.withdrawn && (buddy.eligible || buddy.trusts_back)))
+        .map(|buddy| buddy.account)
+        .collect();
+    schedule.retain(|peer, _| scheduled.contains(peer));
     // A buddy either side still trusts is met: to hand over and check the backup, to learn
     // whether trust is returned, or to deliver a revocation so the friend drops the copy.
     // #53: a friend who trusts this account but whom this account never answered has no
@@ -153,10 +164,14 @@ async fn meet_due(
     for buddy in status
         .buddies
         .iter()
-        .filter(|buddy| buddy.trusted || buddy.trusts_back)
-        .filter(|buddy| !former.contains(&buddy.account) && !absent.contains(&buddy.account))
+        .filter(|buddy| scheduled.contains(&buddy.account))
+        .filter(|buddy| {
+            buddy.withdrawn
+                || (!former.contains(&buddy.account) && !absent.contains(&buddy.account))
+        })
     {
-        if !has_own_statement(app, account, buddy.account) {
+        let transfer = app.friend_backup_transfer();
+        if buddy.trusted && transfer.is_none() {
             schedule.remove(&buddy.account);
             continue;
         }
@@ -188,6 +203,7 @@ async fn meet_due(
             && own.is_some_and(|own| {
                 buddy.verified.is_some_and(|verified| {
                     verified.backup_version == own.backup_version
+                        && verified.ciphertext_hash == own.ciphertext_hash
                         && wall_clock_ms().saturating_sub(verified.verified_at_ms)
                             < VERIFIED_FOR.as_millis() as u64
                 })
@@ -204,11 +220,22 @@ async fn meet_due(
             );
             continue;
         }
-        let result = tokio::time::timeout(
+        let meeting = tokio::time::timeout(
             MEETING_TIMEOUT,
             meet(app, endpoint, buddy.account, wall_clock_ms()),
-        )
-        .await;
+        );
+        let result = if let Some(transfer) = transfer.filter(|_| buddy.trusted) {
+            tokio::select! {
+                biased;
+                () = transfer.cancelled() => {
+                    schedule.remove(&buddy.account);
+                    continue;
+                }
+                result = meeting => result,
+            }
+        } else {
+            meeting.await
+        };
         tracing::info!(
             peer = ?buddy.account,
             outcome = ?result.as_ref().map(|met| met.as_ref().map_err(ToString::to_string)),
@@ -257,14 +284,6 @@ async fn meet_due(
         schedule.insert(buddy.account, next);
     }
     true
-}
-
-/// Whether this account has a standing statement (a grant or a revocation) about `peer`.
-fn has_own_statement(app: &HubApp, account: AccountId, peer: AccountId) -> bool {
-    app.store()
-        .backup_buddies()
-        .trust(account, peer)
-        .is_ok_and(|standing| standing.own.is_some())
 }
 
 /// Check timestamps are shown to the user as "verified 2 h ago"; they are wall-clock times

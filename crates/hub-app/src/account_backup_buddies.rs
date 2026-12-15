@@ -16,9 +16,13 @@ use hub_core::{
 };
 use hub_crypto::RootVaultSession;
 use hub_store::{BackupBuddyStoreError, BackupHolderCheck, HeldBackupMeta, HoldOutcome};
-use std::sync::PoisonError;
 #[cfg(feature = "swarm-hooks")]
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::PoisonError,
+};
+use tokio_util::sync::CancellationToken;
 
 use crate::HubApp;
 
@@ -54,6 +58,20 @@ pub(crate) use protocol::{
 };
 pub(crate) use runtime::BackupBuddyRuntime;
 
+pub(crate) struct FriendBackupPolicy {
+    enabled: bool,
+    transfer: CancellationToken,
+}
+
+impl Default for FriendBackupPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            transfer: CancellationToken::new(),
+        }
+    }
+}
+
 /// One friend this account exchanges backup trust with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackupBuddy {
@@ -62,6 +80,8 @@ pub struct BackupBuddy {
     pub trusted: bool,
     /// The friend's standing statement grants trust back.
     pub trusts_back: bool,
+    pub eligible: bool,
+    pub withdrawn: bool,
     /// The newest copy of this account's backup the friend proved it holds.
     pub verified: Option<BackupHolderCheck>,
     /// The copy this device holds of the friend's backup.
@@ -83,6 +103,8 @@ pub enum BackupBuddyError {
     WaitingForUnlock,
     #[error("only an accepted friend can be a backup buddy")]
     NotAFriend,
+    #[error("friend backup transfers are disabled")]
+    Disabled,
     #[error(transparent)]
     Buddies(#[from] BackupBuddyStoreError),
     #[error(transparent)]
@@ -94,6 +116,54 @@ pub enum BackupBuddyError {
 }
 
 impl HubApp {
+    pub fn friend_backup_exchange_enabled(&self) -> bool {
+        self.friend_backup_policy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .enabled
+    }
+
+    /// Commits the settings choice and changes effective authorization under one guard.
+    pub fn set_friend_backup_policy(
+        &self,
+        enabled: bool,
+        persist: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let mut policy = self
+            .friend_backup_policy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        persist()?;
+        if enabled != policy.enabled {
+            if enabled {
+                policy.transfer = CancellationToken::new();
+            } else {
+                policy.transfer.cancel();
+            }
+            policy.enabled = enabled;
+            self.backup_buddy_wake.notify_one();
+        }
+        Ok(())
+    }
+
+    /// Final authorization for a friend hold, outgoing offer or recorded possession proof.
+    /// The callback is a short commit only. Network and staging work stay outside this guard.
+    pub fn with_friend_backup_exchange<T>(&self, commit: impl FnOnce() -> T) -> Option<T> {
+        let policy = self
+            .friend_backup_policy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        policy.enabled.then(commit)
+    }
+
+    fn friend_backup_transfer(&self) -> Option<CancellationToken> {
+        let policy = self
+            .friend_backup_policy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        policy.enabled.then(|| policy.transfer.clone())
+    }
+
     /// Grants or revokes this account's trust in `peer` with a statement the unlocked root
     /// signs. Granting needs an accepted, unblocked friend; revoking always works.
     pub fn set_backup_buddy(
@@ -139,7 +209,15 @@ impl HubApp {
             granted,
             ext: OpaqueExtensions::default(),
         })?;
-        Ok(self.record_backup_trust_at(local, &statement, now_ms)?)
+        let outcome = if granted {
+            self.with_friend_backup_exchange(|| {
+                self.record_backup_trust_evidence_at(local, &statement, now_ms)
+            })
+            .ok_or(BackupBuddyError::Disabled)??
+        } else {
+            self.record_backup_trust_evidence_at(local, &statement, now_ms)?
+        };
+        Ok(outcome)
     }
 
     /// The next automatic trust renewal for `peer` is due at `now_ms`, and starts its ten
@@ -193,11 +271,31 @@ impl HubApp {
         local: AccountId,
         statement: &hub_core::account_backup_buddy::SignedBackupTrust,
     ) -> Result<hub_store::BackupTrustRecordOutcome, BackupBuddyStoreError> {
-        self.record_backup_trust_at(local, statement, hub_core::time::unix_now_ms_saturating())
+        self.record_backup_trust_evidence_at(
+            local,
+            statement,
+            hub_core::time::unix_now_ms_saturating(),
+        )
     }
 
     /// [`Self::record_backup_trust`] at the time the statement was received.
     pub(crate) fn record_backup_trust_at(
+        &self,
+        local: AccountId,
+        statement: &hub_core::account_backup_buddy::SignedBackupTrust,
+        now_ms: u64,
+    ) -> Result<hub_store::BackupTrustRecordOutcome, BackupBuddyStoreError> {
+        if statement.unsigned.granted {
+            return self
+                .with_friend_backup_exchange(|| {
+                    self.record_backup_trust_evidence_at(local, statement, now_ms)
+                })
+                .ok_or(BackupBuddyStoreError::NotTrusted)?;
+        }
+        self.record_backup_trust_evidence_at(local, statement, now_ms)
+    }
+
+    fn record_backup_trust_evidence_at(
         &self,
         local: AccountId,
         statement: &hub_core::account_backup_buddy::SignedBackupTrust,
@@ -263,10 +361,24 @@ impl HubApp {
             .ok_or(BackupBuddyError::NoAccount)?;
         let local = identity.account_id();
         let buddies = self.store().backup_buddies();
-        let checks = buddies.holder_checks()?;
-        let held = buddies.held_copies()?;
+        let checks: HashMap<_, _> = buddies
+            .holder_checks()?
+            .into_iter()
+            .map(|check| (check.holder, check))
+            .collect();
+        let held: HashMap<_, _> = buddies
+            .held_copies()?
+            .into_iter()
+            .map(|copy| (copy.owner, copy))
+            .collect();
+        let eligible: HashSet<_> = self
+            .backup_contact_states(local)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(peer, state)| (state == ContactState::ACCEPTED).then_some(peer))
+            .collect();
         let mut status = BackupBuddiesStatus {
-            own_backup: held.iter().find(|copy| copy.owner == local).copied(),
+            own_backup: held.get(&local).copied(),
             buddies: Vec::new(),
         };
         for (account, standing) in buddies.standings(local)? {
@@ -277,31 +389,49 @@ impl HubApp {
                     .peer
                     .as_ref()
                     .is_some_and(|peer| peer.unsigned.granted),
-                verified: checks.iter().find(|check| check.holder == account).copied(),
-                holding: held.iter().find(|copy| copy.owner == account).copied(),
+                eligible: eligible.contains(&account),
+                withdrawn: standing
+                    .own
+                    .as_ref()
+                    .is_some_and(|statement| !statement.unsigned.granted),
+                verified: checks.get(&account).copied(),
+                holding: held.get(&account).copied(),
             });
         }
         Ok(status)
     }
 
-    /// RS-6: the friends this account has not ended: accepted or pending (a re-link after a
-    /// restore), never ignored or blocked, read once. Missing from this set is not by itself an
-    /// ending; [`Self::backup_friend_ended`] decides whether a held copy goes.
-    pub(crate) fn backup_friends(
+    /// The account's latest own grants, including signed evidence from its other devices.
+    pub fn trusted_backup_buddies(
         &self,
         local: AccountId,
-    ) -> Result<std::collections::BTreeSet<AccountId>, BackupBuddyError> {
+    ) -> Result<Vec<AccountId>, BackupBuddyError> {
+        Ok(self
+            .store()
+            .backup_buddies()
+            .standings(local)?
+            .into_iter()
+            .filter_map(|(peer, standing)| standing.own_granted().then_some(peer))
+            .collect())
+    }
+
+    fn backup_contact_states(
+        &self,
+        local: AccountId,
+    ) -> Result<HashMap<AccountId, ContactState>, BackupBuddyError> {
         let blocks = self.store().account_blocks(local)?;
         let view = self.current_view(local)?;
         Ok(view
             .contacts()
-            .filter(|contact| {
-                matches!(
-                    contact.state,
-                    ContactState::ACCEPTED | ContactState::PENDING
-                ) && !blocks.contains_key(&contact.peer_account)
+            .map(|contact| {
+                let state = if blocks.contains_key(&contact.peer_account) {
+                    ContactState::BLOCKED
+                } else {
+                    contact.state
+                };
+                (contact.peer_account, state)
             })
-            .map(|contact| contact.peer_account)
+            .chain(blocks.keys().map(|peer| (*peer, ContactState::BLOCKED)))
             .collect())
     }
 
@@ -309,22 +439,15 @@ impl HubApp {
     /// block, an ignored or blocked contact, a retired pair, or a signed removal. A friendship
     /// the view merely lost -- the freeze window after a device removal -- is not an ending, so
     /// the copy held for that friend stays.
-    pub(crate) fn backup_friend_ended(&self, local: AccountId, peer: AccountId) -> bool {
-        if self
-            .store()
-            .account_block(local, peer)
-            .is_ok_and(|block| block.is_some())
-        {
-            return true;
-        }
-        let ignored_or_blocked = self.current_view(local).is_ok_and(|view| {
-            view.contact(peer).is_some_and(|contact| {
-                matches!(contact.state, ContactState::IGNORED | ContactState::BLOCKED)
-            })
-        });
+    fn backup_friend_ended(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        state: Option<ContactState>,
+    ) -> bool {
         // L11: a retired pair is deleted whole; its retired-set entries remain, so a pair
         // retired and not asked again since is still known ended.
-        ignored_or_blocked
+        matches!(state, Some(ContactState::IGNORED | ContactState::BLOCKED))
             || self
                 .store()
                 .relationships()

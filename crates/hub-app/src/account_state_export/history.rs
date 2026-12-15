@@ -17,10 +17,28 @@ use hub_crypto::DeviceKeyBundle;
 /// The encoded rows one part takes at most: a part's ceiling less its own fields.
 pub(crate) const HISTORY_PART_ROW_BYTES: usize = MAX_ACCOUNT_STATE_EXPORT_BYTES - 256;
 
+fn consume_page<T>(
+    after: u64,
+    next_seq: u64,
+    head_seq: u64,
+    entries: impl IntoIterator<Item = Result<T, AccountStateExportError>>,
+    mut append: impl FnMut(T) -> Result<(), AccountStateExportError>,
+) -> Result<Option<u64>, AccountStateExportError> {
+    for entry in entries {
+        append(entry?)?;
+    }
+    if next_seq >= head_seq {
+        return Ok(None);
+    }
+    if next_seq <= after {
+        return Err(AccountStateExportError::Incomplete);
+    }
+    Ok(Some(next_seq))
+}
+
 /// The history parts of the file sealed at `version`: every row of this device's history log
 /// for `owner` that `device` opens, split so each part's rows take at most `part_row_bytes`.
-/// A row this device cannot open is left out, as a sibling page leaves it out. No history, no
-/// part.
+/// Refuses the export when a log row cannot be opened.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn seal_history_parts(
     app: &HubApp,
@@ -78,18 +96,19 @@ pub(super) fn seal_history_parts(
                 DM_HISTORY_PAGE_BODY_BYTES,
             )
             .map_err(|_| AccountStateExportError::Incomplete)?;
-        for stored in &page.entries {
-            let entry = match app.message_history().history_entry(device, stored) {
-                Ok(entry) => entry,
-                Err(error) => {
+        let entries = page.entries.iter().map(|stored| {
+            app.message_history()
+                .history_entry(device, stored)
+                .map_err(|error| {
                     tracing::warn!(
                         %error,
                         seq = stored.history_seq(),
-                        "account backup: an unreadable history row was left out"
+                        "account backup: could not export a history row"
                     );
-                    continue;
-                }
-            };
+                    AccountStateExportError::Incomplete
+                })
+        });
+        let next = consume_page(after, page.next_seq, page.head_seq, entries, |entry| {
             let bytes = postcard::experimental::serialized_size(&entry)
                 .map_err(|_| AccountStateExportError::Snapshot)?;
             if !open.is_empty() && open_bytes.saturating_add(bytes) > part_row_bytes {
@@ -101,11 +120,10 @@ pub(super) fn seal_history_parts(
             }
             open_bytes = open_bytes.saturating_add(bytes);
             open.push(entry);
-        }
-        if page.next_seq >= page.head_seq || page.next_seq <= after {
-            break;
-        }
-        after = page.next_seq;
+            Ok(())
+        })?;
+        let Some(next) = next else { break };
+        after = next;
     }
     match (closed, open.is_empty()) {
         (None, true) => {}
@@ -118,4 +136,31 @@ pub(super) fn seal_history_parts(
         }
     }
     Ok(sealed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_003_refuses_unreadable_and_nonadvancing_history_pages() {
+        for entries in [
+            vec![Err(AccountStateExportError::Incomplete)],
+            vec![Ok(1), Err(AccountStateExportError::Incomplete), Ok(3)],
+        ] {
+            let mut appended = Vec::new();
+            assert!(matches!(
+                consume_page(0, 3, 3, entries, |entry| {
+                    appended.push(entry);
+                    Ok(())
+                }),
+                Err(AccountStateExportError::Incomplete)
+            ));
+            assert!(!appended.contains(&3));
+        }
+        assert!(matches!(
+            consume_page(2, 2, 3, std::iter::empty::<Result<u64, _>>(), |_| Ok(())),
+            Err(AccountStateExportError::Incomplete)
+        ));
+    }
 }

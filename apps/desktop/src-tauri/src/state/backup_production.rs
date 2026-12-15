@@ -46,6 +46,19 @@ fn save_backup_settings(data_dir: &Path, enabled: bool) -> std::io::Result<()> {
     )
 }
 
+pub(super) fn load_backup_policy(app: &hub_app::HubApp) {
+    let path = app.store().data_dir().join(SETTINGS_FILE);
+    let enabled = match read_sealed_settings_file::<BackupSettingsFile>(&path) {
+        Ok(Some(settings)) => settings.protect_trusted_friends,
+        Ok(None) => true,
+        Err(error) => {
+            eprintln!("Hub desktop backup setting was not read, treated as off: {error}");
+            false
+        }
+    };
+    let _ = app.set_friend_backup_policy(enabled, || Ok(()));
+}
+
 /// Imports a salvaged backup setting through this owner's typed reader and writer.
 pub(super) fn import_backup_settings(data_dir: &Path, from: &Path) -> bool {
     let Ok(Some(settings)) = read_sealed_settings_file::<BackupSettingsFile>(from) else {
@@ -84,20 +97,19 @@ impl DesktopState {
     /// "Protect my trusted friends": on unless the user turned it off. An unreadable setting
     /// fails closed (off): it may hold the user's "off".
     pub(crate) fn backup_friends_enabled(&self) -> bool {
-        let path = self.app.store().data_dir().join(SETTINGS_FILE);
-        match read_sealed_settings_file::<BackupSettingsFile>(&path) {
-            Ok(Some(settings)) => settings.protect_trusted_friends,
-            Ok(None) => true,
-            Err(read_error) => {
-                eprintln!("Hub desktop backup setting was not read, treated as off: {read_error}");
-                false
-            }
-        }
+        self.app.friend_backup_exchange_enabled()
     }
 
     pub(crate) async fn set_backup_friends_enabled(&self, enabled: bool) -> Result<(), Error> {
         let _operation = self.operations.write().await;
-        save_backup_settings(self.app.store().data_dir(), enabled)
+        self.persist_backup_friends_policy(enabled)
+    }
+
+    pub(super) fn persist_backup_friends_policy(&self, enabled: bool) -> Result<(), Error> {
+        self.app
+            .set_friend_backup_policy(enabled, || {
+                save_backup_settings(self.app.store().data_dir(), enabled)
+            })
             .map_err(|_| error("backup_setting_unavailable"))?;
         self.backup_production.wake.notify_one();
         Ok(())
@@ -167,10 +179,12 @@ impl DesktopState {
         let Ok(StartupAccount::Ready(identity)) = self.ready_account() else {
             return false;
         };
-        let trusted = self
-            .app
-            .backup_buddies_status()
-            .is_ok_and(|status| status.buddies.iter().any(|buddy| buddy.trusted));
+        let trusted = self.app.backup_buddies_status().is_ok_and(|status| {
+            status
+                .buddies
+                .iter()
+                .any(|buddy| buddy.eligible && buddy.trusted)
+        });
         if !trusted {
             return false;
         }
@@ -251,7 +265,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(dir.path())).unwrap();
         assert!(state.backup_friends_enabled());
+        drop(state);
         std::fs::write(dir.path().join(SETTINGS_FILE), b"{not json").unwrap();
+        let state = DesktopState::open(Some(dir.path())).unwrap();
         assert!(!state.backup_friends_enabled());
         state.set_backup_friends_enabled(true).await.unwrap();
         assert!(state.backup_friends_enabled());

@@ -11,8 +11,6 @@ fn error(code: &'static str) -> Error {
 
 /// A buddy's proof counts as current for this long; older ones read as stale in the UI.
 const CHECK_CURRENT_MS: u64 = 14 * 24 * 60 * 60 * 1000;
-/// Friends one change names at most; turning backups to friends off names every trusted one.
-const MAX_PEERS_PER_CHANGE: usize = hub_core::limits::MAX_RELATIONSHIP_PEERS;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,6 +85,7 @@ impl From<hub_store::BackupTrustRecordOutcome> for BackupTrustChange {
 
 /// One outcome for a bulk change: an applied statement wins, then a stale refusal, then a
 /// no-op only when every peer was already at the requested standing.
+#[cfg(test)]
 fn merge_all(
     outcomes: impl IntoIterator<Item = hub_store::BackupTrustRecordOutcome>,
 ) -> BackupTrustChange {
@@ -121,6 +120,7 @@ impl DesktopState {
             .backup_buddies_status()
             .map_err(|_| error("backup_status_unavailable"))?;
         let own = status.own_backup;
+        let enabled = self.backup_friends_enabled();
         let buddies = status
             .buddies
             .into_iter()
@@ -131,19 +131,24 @@ impl DesktopState {
                 verified_at_ms: buddy
                     .verified
                     .filter(|verified| {
-                        own.is_some_and(|own| verified.backup_version == own.backup_version)
+                        enabled
+                            && buddy.eligible
+                            && buddy.trusted
+                            && buddy.trusts_back
+                            && now_ms.saturating_sub(verified.verified_at_ms) < CHECK_CURRENT_MS
+                            && own.is_some_and(|own| {
+                                verified.backup_version == own.backup_version
+                                    && verified.ciphertext_hash == own.ciphertext_hash
+                            })
                     })
                     .map(|verified| verified.verified_at_ms),
                 holding_bytes: buddy.holding.map(|held| held.file_len),
             })
             .collect::<Vec<_>>();
-        let unverified = own.is_some()
+        let unverified = enabled
+            && own.is_some()
             && buddies.iter().any(|buddy| buddy.trusted)
-            && !buddies.iter().any(|buddy| {
-                buddy
-                    .verified_at_ms
-                    .is_some_and(|at| now_ms.saturating_sub(at) < CHECK_CURRENT_MS)
-            });
+            && !buddies.iter().any(|buddy| buddy.verified_at_ms.is_some());
         let held = buddies.iter().filter_map(|buddy| buddy.holding_bytes);
         let held_for_others = held.clone().count();
         let held_bytes = held.map(u64::from).sum();
@@ -155,7 +160,7 @@ impl DesktopState {
                 bytes: own.file_len,
             }),
             buddies,
-            enabled: self.backup_friends_enabled(),
+            enabled,
             waiting_for_unlock: self.backup_waiting_for_unlock(),
             held_for_others,
             held_bytes,
@@ -173,7 +178,9 @@ impl DesktopState {
         trusted: bool,
         password: Option<zeroize::Zeroizing<String>>,
     ) -> Result<BackupTrustChange, Error> {
-        if peers.is_empty() || peers.len() > MAX_PEERS_PER_CHANGE {
+        // Turning Off is a signed bulk withdrawal against the native standing, after the
+        // local setting has been persisted. An empty grant is invalid.
+        if peers.is_empty() && trusted {
             return Err(error("backup_buddy_invalid"));
         }
         let peers = peers
@@ -187,12 +194,32 @@ impl DesktopState {
         let root = self.unlock_backup_root(prepared.identity, password).await?;
         let result = async {
             self.require_account_backup_binding(&prepared).await?;
+            let turn_off = peers.is_empty();
+            if turn_off {
+                self.set_backup_friends_enabled(false).await?;
+            }
+            self.require_account_backup_binding(&prepared).await?;
             hub_app::run_store_work(|| {
-                let outcomes = peers
-                    .iter()
-                    .map(|peer| self.app.set_backup_buddy(Some(&root), *peer, trusted))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok::<BackupTrustChange, hub_app::BackupBuddyError>(merge_all(outcomes))
+                let peers = if turn_off {
+                    self.app
+                        .trusted_backup_buddies(prepared.identity.account_id())?
+                } else {
+                    peers
+                };
+                let mut result = BackupTrustChange::AlreadyKnown;
+                let mut failure = None;
+                for peer in peers {
+                    match self.app.set_backup_buddy(Some(&root), peer, trusted) {
+                        Ok(outcome) => result = result.merge(outcome.into()),
+                        Err(error) => {
+                            failure.get_or_insert(error);
+                        }
+                    }
+                }
+                if let Some(error) = failure {
+                    return Err(error);
+                }
+                Ok::<_, hub_app::BackupBuddyError>(result)
             })
             .map_err(|error_value| {
                 error(match error_value {

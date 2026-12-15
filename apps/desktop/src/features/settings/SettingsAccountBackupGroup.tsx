@@ -121,29 +121,30 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
   }
   function toggleFriendBackups(on: boolean) {
     if (on) { void setEnabled(true); return; }
-    const trusted = (status?.buddies ?? []).filter((buddy) => buddy.trusted).map((buddy) => buddy.accountId);
-    if (trusted.length === 0) { void setEnabled(false); return; }
-    // Turning off stops every buddy: each drops the other's copy, so it asks first.
+    const own = generation.current;
     void confirm({
       title: text.accountBackupFriendsOffTitle,
-      description: text.accountBackupFriendsOffDescription,
+      description: text.accountBackupWarning,
       confirmLabel: text.accountBackupFriendsOffConfirm,
       tone: "danger",
     }).then(async (answer) => {
-      if (answer.status !== "confirmed") return;
-      const revoked = await run("buddy", (secret) => settled(setBackupBuddies(accountId, trusted, false, secret)));
+      if (answer.status !== "confirmed" || generation.current !== own) return;
+      const revoked = await run("buddy", (secret) => settled(setBackupBuddies(accountId, [], false, secret)));
       if (revoked === null) return;
+      void refreshStatus();
       if (!revoked.ok) { setFailure(text.accountBackupBuddyFailed(revoked.code)); return; }
+      setStatus(revoked.value.status);
       const notice = backupTrustNotice(revoked.value.outcome);
-      await setEnabled(false);
       if (notice !== null) setNotice(messages.backupBuddy[notice]);
     });
   }
 
   const nowMs = Date.now();
   const friends = contacts.filter((contact) => contact.state === "accepted");
-  // A friend trusted earlier but no longer a contact still shows, so trust can be withdrawn.
-  const others = (status?.buddies ?? []).filter((buddy) => buddy.trusted && !friends.some((friend) => friend.accountId === buddy.accountId));
+  const friendIds = new Set(friends.map((friend) => friend.accountId));
+  const buddiesById = new Map(status?.buddies.map((buddy) => [buddy.accountId, buddy]));
+  const others = (status?.buddies ?? []).filter((buddy) => buddy.trusted && !friendIds.has(buddy.accountId));
+  const canRetryWithdrawal = status?.enabled === false && status.buddies.some((buddy) => buddy.trusted);
   const friendBackups = status?.enabled ?? false;
   const describe = (buddy: BackupBuddyStatus | undefined, name: string): string | undefined => {
     if (buddy === undefined) return undefined;
@@ -170,7 +171,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
     return parts.length === 0 ? undefined : parts.join(". ");
   };
   const buddySwitch = (peer: string, name: string) => {
-    const buddy = status?.buddies.find((entry) => entry.accountId === peer);
+    const buddy = buddiesById.get(peer);
     const trusted = buddy?.trusted ?? false;
     return (
       <HubSwitch key={peer} checked={trusted} busy={busy === "buddy"} label={name} description={describe(buddy, name)}
@@ -221,6 +222,8 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
       {/* The no-guarantee warning leads the backup group above; the switch does not repeat it. */}
       <HubSwitch checked={friendBackups} disabled={status === null || busy !== null} label={text.accountBackupFriendsToggle}
         onCheckedChange={toggleFriendBackups} />
+      {canRetryWithdrawal && <HubButton variant="secondary" disabled={busy !== null}
+        onClick={() => toggleFriendBackups(false)}>{text.accountBackupFriendsOffConfirm}</HubButton>}
       {notice !== null && <HubCallout tone="info">{notice}</HubCallout>}
       {friendBackups && (friends.length === 0 && others.length === 0
         ? <HubCallout tone="info">{text.accountBackupNoFriends}</HubCallout>

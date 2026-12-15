@@ -68,7 +68,8 @@ pub mod dm_history_share;
 pub mod reporting;
 pub use account_backup_adoption::{
     AccountBackupAdoptionError, AccountBackupAdoptionRepository, AccountBackupOffer,
-    PendingAccountBackupAdoption,
+    BackupDecisionIntent, BackupDecisionMode, BackupSettingsDisposition,
+    PendingAccountBackupAdoption, ResumableBackupDecision, ReviewedBackupDecision,
 };
 pub use dm_history_share::{
     DmHistoryShareApproval, DmHistoryShareCommit, FirstSeenDevice, IncomingShare,
@@ -381,7 +382,7 @@ pub use own_account_backup_versions::{
     OwnAccountBackupExportBinding, OwnAccountBackupObserveOutcome,
     OwnAccountBackupPreparedPromotion, OwnAccountBackupSignedFloor, OwnAccountBackupVersionError,
     OwnAccountBackupVersionRepository, OwnAccountBackupVersionState,
-    durable_account_export_replace,
+    durable_account_export_publish_new, durable_account_export_replace,
 };
 pub use own_room_link_keys::{
     MAX_OWN_ROOM_LINK_KEYS, MAX_OWN_ROOM_LINK_KEYS_PER_ROOM, OwnRoomLinkKey, OwnRoomLinkKeyError,

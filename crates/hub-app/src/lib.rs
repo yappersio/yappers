@@ -951,6 +951,7 @@ pub struct HubApp {
     account_backup_operations: Mutex<()>,
     /// Wakes the backup-buddy meetings when trust or this account's own backup changes.
     backup_buddy_wake: tokio::sync::Notify,
+    friend_backup_policy: std::sync::Mutex<account_backup_buddies::FriendBackupPolicy>,
     /// The trust sequence a holder reported ours was below, until a local statement passes it.
     backup_trust_floors: Mutex<
         std::collections::BTreeMap<(hub_core::ids::AccountId, hub_core::ids::AccountId), u64>,
@@ -1278,6 +1279,7 @@ impl HubApp {
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
             backup_buddy_wake: tokio::sync::Notify::new(),
+            friend_backup_policy: std::sync::Mutex::default(),
             backup_trust_floors: Mutex::new(std::collections::BTreeMap::new()),
             backup_trust_renewals: Mutex::new(std::collections::BTreeMap::new()),
             physical_blob_operations: tokio::sync::Mutex::new(()),

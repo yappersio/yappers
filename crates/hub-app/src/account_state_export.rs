@@ -13,7 +13,7 @@ use hub_core::{
 use hub_crypto::{EntropySource, RootVaultSession, account_backup::verify_account_backup};
 use hub_store::{LocalIdentity, OwnAccountBackupVersionError};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Write,
     path::Path,
 };
@@ -28,17 +28,23 @@ pub(crate) use history::HISTORY_PART_ROW_BYTES;
 pub enum AccountStateExportSaveOutcome {
     Saved,
     PromotedDurabilityUnconfirmed,
+    PartialSaved { durable: bool },
 }
 pub struct PendingAccountStateExport {
     bytes: Vec<u8>,
     /// The sealed DM-history parts a file export carries after the state part.
     history: Vec<Vec<u8>>,
     binding: hub_store::OwnAccountBackupExportBinding,
+    partial: bool,
 }
 impl PendingAccountStateExport {
     /// The state part: the whole copy backup buddies hold, never more than one part.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+    /// Whether the export budget omitted recoverable state.
+    pub fn is_partial(&self) -> bool {
+        self.partial
     }
     /// The sealed history parts, in file order; empty for a buddy-only backup.
     pub fn history_parts(&self) -> &[Vec<u8>] {
@@ -59,30 +65,34 @@ impl PendingAccountStateExport {
         app: &HubApp,
         destination: &Path,
     ) -> Result<StagedAccountStateExport, AccountStateExportError> {
-        let _operation = app
-            .account_backup_operations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let identity = app
             .store()
             .local_identity()?
             .ok_or(AccountStateExportError::Authority)?;
         app.require_export_authority(identity)?;
         let verified = verify_account_backup(&self.bytes, identity.account_id())?;
-        let floor = app
-            .store()
-            .own_account_backup_versions()
-            .state(identity.account_id())?
-            .signed_floor
-            .ok_or(AccountStateExportError::Stale)?;
-        if floor.version != verified.envelope().unsigned.metadata.backup_version
-            || floor.ciphertext_hash != verified.envelope().unsigned.ciphertext_hash
-        {
-            return Err(AccountStateExportError::Stale);
+        if !self.partial {
+            let unsigned = &verified.envelope().unsigned;
+            let expected = hub_store::OwnAccountBackupSignedFloor {
+                version: unsigned.metadata.backup_version,
+                ciphertext_hash: unsigned.ciphertext_hash,
+            };
+            if app
+                .store()
+                .own_account_backup_versions()
+                .state(identity.account_id())?
+                .signed_floor
+                != Some(expected)
+            {
+                return Err(AccountStateExportError::Stale);
+            }
         }
         let admitted =
             hub_store::admit_account_export_destination(app.store().data_dir(), destination)?;
         let destination = admitted.path();
+        if self.partial && destination.try_exists()? {
+            return Err(AccountStateExportError::Incomplete);
+        }
         let parent = destination
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -94,6 +104,11 @@ impl PendingAccountStateExport {
         }
         staged.as_file().sync_all()?;
         let staged_path = staged.into_temp_path();
+        if self.partial {
+            app.store()
+                .own_account_backup_versions()
+                .observe_partial_export_signed_floor(&self.binding, &verified)?;
+        }
         let prepared = app
             .store()
             .own_account_backup_versions()
@@ -102,6 +117,7 @@ impl PendingAccountStateExport {
             prepared,
             admitted,
             staged_path,
+            partial: self.partial,
         })
     }
     /// Synchronous convenience API; native callers stage, then promote briefly.
@@ -120,6 +136,7 @@ pub struct StagedAccountStateExport {
     prepared: hub_store::OwnAccountBackupPreparedPromotion,
     admitted: hub_store::AdmittedAccountExportDestination,
     staged_path: tempfile::TempPath,
+    partial: bool,
 }
 impl StagedAccountStateExport {
     pub fn promote(
@@ -129,6 +146,7 @@ impl StagedAccountStateExport {
         // The Store's short identity/floor writer is sufficient. Taking App's
         // backup-operation mutex here could queue a native guard behind another
         // export's encryption/full-file staging and recreate the long lock.
+        let partial = self.partial;
         let durable = app
             .store()
             .own_account_backup_versions()
@@ -138,9 +156,21 @@ impl StagedAccountStateExport {
                     .map_err(|error| {
                         std::io::Error::new(std::io::ErrorKind::PermissionDenied, error)
                     })?;
-                hub_store::durable_account_export_replace(&self.staged_path, self.admitted.path())
+                if partial {
+                    hub_store::durable_account_export_publish_new(
+                        &self.staged_path,
+                        self.admitted.path(),
+                    )
+                } else {
+                    hub_store::durable_account_export_replace(
+                        &self.staged_path,
+                        self.admitted.path(),
+                    )
+                }
             })?;
-        Ok(if durable {
+        Ok(if partial {
+            AccountStateExportSaveOutcome::PartialSaved { durable }
+        } else if durable {
             AccountStateExportSaveOutcome::Saved
         } else {
             AccountStateExportSaveOutcome::PromotedDurabilityUnconfirmed
@@ -158,7 +188,7 @@ pub enum AccountStateExportError {
     Authority,
     #[error("account backup source changed; retry with a fresh snapshot")]
     Stale,
-    #[error("account backup relationship evidence is incomplete")]
+    #[error("account backup evidence is incomplete")]
     Incomplete,
     #[error("account backup exceeds the encoded blob limit")]
     TooLarge,
@@ -322,34 +352,42 @@ impl HubApp {
             .collect();
         // BKP-03: this account's own signed buddy statements, so a restored device lists its
         // buddies before any of them is reachable.
-        let buddy_trust = budget::own_statements(
-            self.store()
-                .backup_buddies()
-                .standings(identity.account_id())
-                .map_err(|_| AccountStateExportError::Incomplete)?
-                .into_iter()
-                .filter_map(|(_, standing)| standing.own)
-                .collect(),
-        );
+        let statements = self
+            .store()
+            .backup_buddies()
+            .standings(identity.account_id())
+            .map_err(|_| AccountStateExportError::Incomplete)?
+            .into_iter()
+            .filter_map(|(_, standing)| standing.own)
+            .collect::<Vec<_>>();
+        let statement_count = statements.len();
+        let buddy_trust = budget::own_statements(statements);
+        let omitted_statements = (statement_count - buddy_trust.len()) as u32;
+        let accepted: HashSet<_> = body
+            .contacts
+            .as_slice()
+            .iter()
+            .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
+            .map(|contact| contact.peer_account)
+            .collect();
+        let peer_evidence: HashMap<_, _> = prepared
+            .evidence
+            .peer_governance()
+            .iter()
+            .map(|peer| (peer.peer_account, peer))
+            .collect();
         let mut relationships = Vec::new();
         for document in prepared.evidence.documents() {
             let Some(descriptor) = &document.descriptor.relationship else {
                 continue;
             };
-            if !body.contacts.as_slice().iter().any(|contact| {
-                contact.peer_account == descriptor.peer_account
-                    && contact.state == hub_core::wire::ContactState::ACCEPTED
-            }) {
+            if !accepted.contains(&descriptor.peer_account) {
                 continue;
             }
             let mut saved =
                 hub_viewbase::RelationshipDocument::load(descriptor.clone(), &document.bytes)
                     .map_err(|_| AccountStateExportError::Incomplete)?;
-            let peer = prepared
-                .evidence
-                .peer_governance()
-                .iter()
-                .find(|peer| peer.peer_account == descriptor.peer_account);
+            let peer = peer_evidence.get(&descriptor.peer_account).copied();
             relationships.push(ExportRelationship {
                 descriptor: descriptor.clone(),
                 records: BoundedVec::new(
@@ -370,7 +408,7 @@ impl HubApp {
         }
         // R-H1: a pair an adoption could not merge rides along as the copy held it, until a
         // later adoption merges it. A pair with a document on this device is its own.
-        let documented: BTreeSet<hub_core::ids::AccountId> = prepared
+        let documented: HashSet<_> = prepared
             .evidence
             .documents()
             .iter()
@@ -386,7 +424,14 @@ impl HubApp {
                 relationships.push(parked);
             }
         }
-        relationships.sort_by_key(|relationship| relationship.descriptor.peer_account);
+        let carried: HashSet<_> = relationships
+            .iter()
+            .filter(|pair| !pair.records.is_empty())
+            .map(|pair| pair.descriptor.peer_account)
+            .collect();
+        if accepted.iter().any(|peer| !carried.contains(peer)) {
+            return Err(AccountStateExportError::Incomplete);
+        }
         let applied_checkpoint = prepared
             .applied_checkpoint
             .as_ref()
@@ -519,46 +564,55 @@ impl HubApp {
                 .ok_or(AccountStateExportError::Incomplete)?,
             None => None,
         };
-        let mut contact_reachability = Vec::new();
+        let mut contact_reachability = HashMap::new();
         for contact in body
             .contacts
             .as_slice()
             .iter()
             .filter(|contact| contacts.contains_key(&contact.peer_account))
         {
-            let endpoints =
-                match prepared.evidence.peer_governance().iter().find(|peer| {
-                    peer.peer_account == contact.peer_account && peer.frontier.is_some()
-                }) {
-                    Some(peer) => current_peer_endpoints(peer.peer_account, &peer.operations)?,
-                    None => Vec::new(),
-                };
-            contact_reachability.push(ExportContactReachability {
-                account_id: contact.peer_account,
-                endpoints: BoundedVec::new(endpoints)
-                    .map_err(|_| AccountStateExportError::Snapshot)?,
-            });
+            let endpoints = match peer_evidence
+                .get(&contact.peer_account)
+                .filter(|peer| peer.frontier.is_some())
+            {
+                Some(peer) => current_peer_endpoints(peer.peer_account, &peer.operations)?,
+                None => Vec::new(),
+            };
+            contact_reachability.insert(
+                contact.peer_account,
+                ExportContactReachability {
+                    account_id: contact.peer_account,
+                    endpoints: BoundedVec::new(endpoints)
+                        .map_err(|_| AccountStateExportError::Snapshot)?,
+                },
+            );
         }
         for row in &pending_friends {
-            if contact_reachability.iter().any(|route| {
-                route.account_id == row.contact.peer_account && !route.endpoints.is_empty()
-            }) {
+            if contact_reachability
+                .get(&row.contact.peer_account)
+                .is_some_and(|route| !route.endpoints.is_empty())
+            {
                 continue;
             }
-            contact_reachability.retain(|route| route.account_id != row.contact.peer_account);
             let endpoints: std::collections::BTreeSet<_> = row
                 .requests
                 .as_slice()
                 .iter()
                 .map(|request| request.unsigned.service_endpoint_id)
                 .collect();
-            contact_reachability.push(ExportContactReachability {
-                account_id: row.contact.peer_account,
-                endpoints: BoundedVec::new(endpoints.into_iter().collect())
-                    .map_err(|_| AccountStateExportError::Snapshot)?,
-            });
+            contact_reachability.insert(
+                row.contact.peer_account,
+                ExportContactReachability {
+                    account_id: row.contact.peer_account,
+                    endpoints: BoundedVec::new(endpoints.into_iter().collect())
+                        .map_err(|_| AccountStateExportError::Snapshot)?,
+                },
+            );
         }
-        contact_reachability.sort_by_key(|route| route.account_id);
+        let mut contact_reachability: Vec<_> = contact_reachability.into_values().collect();
+        budget::radix_order(&mut contact_reachability, |route| {
+            *route.account_id.as_bytes()
+        });
         // #181: the names the friend list shows now (card, request, or an earlier backup's),
         // so a restored list shows them before any card arrives.
         let projected = self
@@ -583,7 +637,32 @@ impl HubApp {
             })
             .filter(|name| !name.display_name.is_empty())
             .collect::<Vec<_>>();
-        contact_names.sort_by_key(|name| name.account_id);
+        budget::radix_order(&mut contact_names, |name| *name.account_id.as_bytes());
+        let now = self
+            .message_clock()
+            .now_ms(hub_core::time::unix_now_ms_saturating());
+        let mut activity = BTreeMap::new();
+        for relationship in &relationships {
+            let peer = relationship.descriptor.peer_account;
+            let last = self
+                .store()
+                .message_archive()
+                .newest_shown_created_at(identity.account_id(), peer, now)
+                .map_err(|_| AccountStateExportError::Incomplete)?
+                .unwrap_or_else(|| relationship.records.as_slice().iter()
+                    .filter(|record| record.record_kind == hub_core::relationship_publication::RelationshipDocumentRecordKind::RELATIONSHIP_EVENT)
+                    .filter_map(|record| hub_core::codec::decode_canonical_body::<hub_core::relationship::SignedRelationshipEvent>(record.value.as_slice()).ok())
+                    .map(|event| event.unsigned.id_body.created_at_ms.min(now)).max().unwrap_or(0));
+            activity.insert(peer, last);
+        }
+        let excess_relationships = relationships
+            .len()
+            .saturating_sub(hub_core::account_state_export::MAX_EXPORT_RELATIONSHIPS)
+            as u32;
+        if excess_relationships > 0 {
+            budget::prioritize_relationships(&mut relationships, &activity);
+            relationships.truncate(hub_core::account_state_export::MAX_EXPORT_RELATIONSHIPS);
+        }
         let mut snapshot = AccountStateExport {
             version: WireVersion::new(),
             owner: identity.account_id(),
@@ -612,11 +691,15 @@ impl HubApp {
             account_carry: BoundedVec::new(carry.into_values().collect())
                 .map_err(|_| AccountStateExportError::Snapshot)?,
             applied_checkpoint,
-            omitted: Default::default(),
+            omitted: hub_core::account_state_export::ExportOmissions {
+                metadata: omitted_statements,
+                ..Default::default()
+            },
             origin_descriptors: BoundedVec::new(origin_descriptors)
                 .map_err(|_| AccountStateExportError::Snapshot)?,
             ext: hub_core::account_state_export::AccountStateExportExt {
                 created_at_ms: Some(hub_core::time::unix_now_ms_saturating()),
+                omitted_relationships: (excess_relationships > 0).then_some(excess_relationships),
                 contact_names: (!contact_names.is_empty())
                     .then(|| BoundedVec::new(contact_names))
                     .transpose()
@@ -632,24 +715,12 @@ impl HubApp {
                 ..Default::default()
             },
         };
-        let now = self
-            .message_clock()
-            .now_ms(hub_core::time::unix_now_ms_saturating());
-        let mut activity = BTreeMap::new();
-        for relationship in snapshot.relationships.as_slice() {
-            let peer = relationship.descriptor.peer_account;
-            let last = self
-                .store()
-                .message_archive()
-                .newest_shown_created_at(identity.account_id(), peer, now)
-                .map_err(|_| AccountStateExportError::Incomplete)?
-                .unwrap_or_else(|| relationship.records.as_slice().iter()
-                    .filter(|record| record.record_kind == hub_core::relationship_publication::RelationshipDocumentRecordKind::RELATIONSHIP_EVENT)
-                    .filter_map(|record| hub_core::codec::decode_canonical_body::<hub_core::relationship::SignedRelationshipEvent>(record.value.as_slice()).ok())
-                    .map(|event| event.unsigned.id_body.created_at_ms.min(now)).max().unwrap_or(0));
-            activity.insert(peer, last);
-        }
         budget::fit(&mut snapshot, &activity)?;
+        let partial = snapshot.omitted != Default::default()
+            || snapshot
+                .ext
+                .omitted_relationships
+                .is_some_and(|count| count != 0);
         // Canonical encoder measures before allocating its large output; plaintext is zeroized.
         let plaintext = Zeroizing::new(encode_canonical_body(&snapshot).map_err(
             |error| match error {
@@ -710,15 +781,18 @@ impl HubApp {
         )?;
         let verified = verify_account_backup(&bytes, identity.account_id())?;
         // CAS catches authority/source/frontier changes during sealing in one short writer.
-        self.store()
-            .own_account_backup_versions()
-            .observe_export_signed_floor(&binding, &verified)?;
-        // RT-12: the recovery record names the newest backup; this one republishes it.
-        self.signal_mailbox_work(identity.account_id());
+        if !partial {
+            self.store()
+                .own_account_backup_versions()
+                .observe_export_signed_floor(&binding, &verified)?;
+            // RT-12: the recovery record names the newest backup; this one republishes it.
+            self.signal_mailbox_work(identity.account_id());
+        }
         Ok(PendingAccountStateExport {
             bytes,
             history: Vec::new(),
             binding,
+            partial,
         })
     }
     fn require_export_authority(
@@ -783,6 +857,72 @@ mod tests {
             desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
             ext: hub_core::codec::OpaqueExtensions::default(),
         }
+    }
+
+    #[test]
+    fn export_003_no_silent_replacement() {
+        let profile = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(profile.path())).unwrap();
+        let password = VaultPassword::new("test-export-partial");
+        app.create_account(InitialVaultProtector::Password(&password))
+            .unwrap();
+        let owner = app.store().local_identity().unwrap().unwrap().account_id();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(VaultKey::new(owner, VaultRecordKind::Root), &password, 1)
+            .unwrap();
+        let mut pending = app
+            .export_account_state(Some(&root), prefs(), &mut OsEntropy)
+            .unwrap();
+        pending.partial = true;
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("backup");
+        std::fs::write(&destination, b"complete copy").unwrap();
+        assert!(matches!(
+            pending.stage(&app, &destination),
+            Err(AccountStateExportError::Incomplete)
+        ));
+        assert_eq!(std::fs::read(destination).unwrap(), b"complete copy");
+        let new_path = dir.path().join("partial");
+        assert!(matches!(
+            pending.save(&app, &new_path),
+            Ok(AccountStateExportSaveOutcome::PartialSaved { .. })
+        ));
+        assert_eq!(std::fs::read(new_path).unwrap(), pending.file_bytes());
+        let raced = dir.path().join("raced");
+        let staged = pending.stage(&app, &raced).unwrap();
+        std::fs::write(&raced, b"another complete copy").unwrap();
+        assert!(staged.promote(&app).is_err());
+        assert_eq!(std::fs::read(raced).unwrap(), b"another complete copy");
+    }
+
+    #[test]
+    fn export_003_file_failure_keeps_local_hold() {
+        let profile = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(profile.path())).unwrap();
+        let password = VaultPassword::new("test-export-hold");
+        app.create_account(InitialVaultProtector::Password(&password))
+            .unwrap();
+        let owner = app.store().local_identity().unwrap().unwrap().account_id();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(VaultKey::new(owner, VaultRecordKind::Root), &password, 1)
+            .unwrap();
+        let pending = app
+            .export_account_state(Some(&root), prefs(), &mut OsEntropy)
+            .unwrap();
+        app.keep_own_backup_for_buddies(pending.bytes(), 1).unwrap();
+        let destination = profile.path().join("missing-directory").join("backup");
+        assert!(pending.save(&app, &destination).is_err());
+        let held = app
+            .store()
+            .backup_buddies()
+            .held_file(owner)
+            .unwrap()
+            .unwrap();
+        assert_eq!(held.1, pending.bytes());
     }
     #[test]
     fn root_export_roundtrip_keeps_identity_and_reserves_monotonic_versions() {

@@ -118,6 +118,9 @@ impl DesktopState {
         destination: Option<&Path>,
         password: Option<zeroize::Zeroizing<String>>,
     ) -> Result<Option<hub_app::AccountStateExportSaveOutcome>, AccountExportCommandError> {
+        if destination.is_none() && !self.backup_friends_enabled() {
+            return Err(error("backup_setting_unavailable"));
+        }
         // Revalidate the captured account/session after the dialog and before any
         // root unlock. Platform prompt/password KDF runs with operations released.
         let identity = {
@@ -352,16 +355,31 @@ impl DesktopState {
                         .export_account_state(Some(&root), preferences, &mut OsEntropy),
                 }
                 .map_err(map_export_error)?;
-                // Every sealed backup is also the newest copy handed to backup buddies. A file
-                // export still saves when that copy cannot be kept.
-                let now = now_ms();
-                let kept = self.app.keep_own_backup_for_buddies(pending.bytes(), now);
                 match destination {
-                    Some(destination) => pending
-                        .stage(&self.app, destination)
-                        .map(Some)
-                        .map_err(map_export_error),
-                    None => kept
+                    Some(destination) => {
+                        // The Android document provider owns the final write. Until it can
+                        // enforce an unused destination, a partial copy stays local.
+                        #[cfg(target_os = "android")]
+                        if pending.is_partial() {
+                            return Err(error("account_export_incomplete"));
+                        }
+                        if !pending.is_partial() {
+                            let _ = self
+                                .app
+                                .keep_own_backup_for_buddies(pending.bytes(), now_ms());
+                        }
+                        pending
+                            .stage(&self.app, destination)
+                            .map(Some)
+                            .map_err(map_export_error)
+                    }
+                    None if pending.is_partial() => Err(error("account_export_incomplete")),
+                    None if !self.backup_friends_enabled() => {
+                        Err(error("backup_setting_unavailable"))
+                    }
+                    None => self
+                        .app
+                        .keep_own_backup_for_buddies(pending.bytes(), now_ms())
                         .map(|_| None)
                         .map_err(|_| error("account_export_write_failed")),
                 }

@@ -25,13 +25,14 @@ const HISTORY_PART_PREFIX: &[u8] = b"history-part/";
 const FOUND_COPY_PREFIX: &[u8] = b"found-copy/";
 /// #65: beside the window, an additive row this build adds; older builds never read it.
 const ATTEMPT_KEY: &[u8] = b"attempt";
+const ACTIVE_RESTORE_DECISION_KEY: &[u8] = b"restore-decision/1";
 const ATTEMPT_BYTES: usize = 10;
 const ROW_BYTES: usize = 17;
 const SKIPPED: u8 = 1;
 const STARTED_EMPTY: u8 = 2;
 
 /// The backup search window of this device's restore.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RestoreBackupSearchWindow {
     pub opened_ms: u64,
     pub until_ms: u64,
@@ -68,7 +69,7 @@ impl RestoreBackupSearchWindow {
 }
 
 /// #65: the source the person chose with the recovery words for this device's restore.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RestoreAttemptSource {
     /// Another signed-in device brings the account back.
     Device,
@@ -106,7 +107,7 @@ impl RestoreAttemptSource {
 /// #65: what one restore attempt decided, bound to its window by `opened_ms`: the source the
 /// person chose, and whether the restore is settled (a sibling converged, a copy installed or
 /// the person went on), so no prompt offers itself for it again. Never a fresh start.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RestoreAttempt {
     pub opened_ms: u64,
     pub source: Option<RestoreAttemptSource>,
@@ -236,6 +237,156 @@ pub(crate) fn abandon_in_write(write: &redb::WriteTransaction) -> Result<(), Sto
         table.remove(key.as_slice())?;
     }
     table.remove(HISTORY_ASKS_KEY)?;
+    let decision = table
+        .get(ACTIVE_RESTORE_DECISION_KEY)?
+        .map(|row| row.value().to_vec());
+    if let Some(decision) = decision
+        && let Some((owner, anchor)) = scoped_restore_keys(&decision)
+    {
+        let active = crate::account_backup_adoption::active_key(owner);
+        let selected = table
+            .get(active.as_slice())?
+            .map(|row| row.value().to_vec());
+        if let Some(selected) = selected
+            && scoped_restore_keys(&selected).is_some_and(|(selected_owner, selected_anchor)| {
+                selected_owner == owner && selected_anchor == anchor
+            })
+        {
+            remove_decision(&mut table, &selected, owner)?;
+            table.remove(active.as_slice())?;
+        }
+        table.remove(anchor.as_slice())?;
+        table.remove(ACTIVE_RESTORE_DECISION_KEY)?;
+    }
+    Ok(())
+}
+
+fn scoped_restore_keys(decision: &[u8]) -> Option<(AccountId, Vec<u8>)> {
+    let body = decision.strip_prefix(b"decision/1/")?;
+    let [owner @ .., 1] = body.get(..85)? else {
+        return None;
+    };
+    if body.len() != 133 {
+        return None;
+    }
+    let owner = AccountId::from_bytes(owner.get(..32)?.try_into().ok()?);
+    Some((
+        owner,
+        [b"decision-anchor/1/".as_slice(), &body[..85]].concat(),
+    ))
+}
+
+pub(crate) fn index_restore_decision(
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    key: &[u8],
+) -> Result<(), StoreError> {
+    table.insert(ACTIVE_RESTORE_DECISION_KEY, key)?;
+    Ok(())
+}
+
+pub(crate) fn window_and_attempt(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+) -> Result<(Option<RestoreBackupSearchWindow>, Option<RestoreAttempt>), StoreError> {
+    let window = table
+        .get(KEY)?
+        .map(|row| {
+            RestoreBackupSearchWindow::decode(row.value())
+                .ok_or(StoreError::Corrupt("restore backup search window"))
+        })
+        .transpose()?;
+    let attempt = table
+        .get(ATTEMPT_KEY)?
+        .map(|row| {
+            RestoreAttempt::decode(row.value()).ok_or(StoreError::Corrupt("restore attempt"))
+        })
+        .transpose()?;
+    Ok((window, attempt))
+}
+
+pub(crate) fn keep_found_in_write(
+    write: &redb::WriteTransaction,
+    ciphertext_hash: [u8; 32],
+    blob: &[u8],
+) -> Result<(), StoreError> {
+    write
+        .open_table(schema::RESTORE_BACKUP_SEARCH)?
+        .insert(found_copy_key(&ciphertext_hash).as_slice(), blob)?;
+    Ok(())
+}
+
+fn decision_history_prefix(key: &[u8]) -> Vec<u8> {
+    [b"decision-history/1/".as_slice(), key].concat()
+}
+
+pub(crate) fn stage_decision_history(
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    key: &[u8],
+    parts: &[Vec<u8>],
+) -> Result<(), StoreError> {
+    let mut part_key = decision_history_prefix(key);
+    let prefix_len = part_key.len();
+    for (index, part) in parts.iter().enumerate() {
+        let index = u32::try_from(index).map_err(|_| StoreError::Corrupt("history part"))?;
+        part_key.truncate(prefix_len);
+        part_key.extend_from_slice(&index.to_be_bytes());
+        table.insert(part_key.as_slice(), part.as_slice())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn decision_history(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    key: &[u8],
+) -> Result<Vec<Vec<u8>>, StoreError> {
+    let prefix = decision_history_prefix(key);
+    let mut parts = Vec::new();
+    for row in table.range(prefix.as_slice()..)? {
+        let (key, part) = row?;
+        let Some(index) = key.value().strip_prefix(prefix.as_slice()) else {
+            break;
+        };
+        if index != (parts.len() as u32).to_be_bytes() {
+            return Err(StoreError::Corrupt("reviewed history order"));
+        }
+        parts.push(part.value().to_vec());
+    }
+    Ok(parts)
+}
+
+pub(crate) fn remove_decision(
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    key: &[u8],
+    owner: AccountId,
+) -> Result<(), StoreError> {
+    let prefix = [b"decision/1/".as_slice(), owner.as_bytes()].concat();
+    if !key.starts_with(&prefix) || key.len() != prefix.len() + 32 + 4 + 8 + 8 + 1 + 32 + 16 {
+        return Err(StoreError::Corrupt("active backup decision"));
+    }
+    for key in prefixed_keys(table, &decision_history_prefix(key))? {
+        table.remove(key.as_slice())?;
+    }
+    table.remove(key)?;
+    Ok(())
+}
+
+pub(crate) fn settle_decision_attempt(
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    opened_ms: u64,
+    source: RestoreAttemptSource,
+) -> Result<(), StoreError> {
+    let (window, _) = window_and_attempt(table)?;
+    if window.is_some_and(|window| window.opened_ms == opened_ms) {
+        table.insert(
+            ATTEMPT_KEY,
+            RestoreAttempt {
+                opened_ms,
+                source: Some(source),
+                settled: true,
+            }
+            .encode()
+            .as_slice(),
+        )?;
+    }
     Ok(())
 }
 
@@ -282,9 +433,36 @@ impl Store {
         window: RestoreBackupSearchWindow,
     ) -> Result<(), StoreError> {
         let write = crate::durable_write(&self.database())?;
-        write
-            .open_table(schema::RESTORE_BACKUP_SEARCH)?
-            .insert(KEY, window.encode().as_slice())?;
+        {
+            let mut table = write.open_table(schema::RESTORE_BACKUP_SEARCH)?;
+            let (previous, attempt) = window_and_attempt(&table)?;
+            if previous.is_some_and(|old| old.opened_ms == window.opened_ms && old.skipped)
+                && !window.skipped
+            {
+                return Err(StoreError::IdentityInitConflict);
+            }
+            if window.skipped && !previous.is_some_and(|old| old.skipped) {
+                if attempt
+                    .is_some_and(|attempt| attempt.opened_ms == window.opened_ms && attempt.settled)
+                {
+                    return Err(StoreError::IdentityInitConflict);
+                }
+                let owner = crate::identity_init::current_identity_marker(self)?
+                    .map(|identity| identity.account_id())
+                    .or(self
+                        .pending_account_restore()?
+                        .map(|pending| pending.account_id));
+                if let Some(owner) = owner {
+                    let adoptions = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
+                    if let Some(row) = adoptions.get(owner.as_bytes().as_slice())?
+                        && crate::account_backup_adoption::begun_row(owner, row.value())?
+                    {
+                        return Err(StoreError::IdentityInitConflict);
+                    }
+                }
+            }
+            table.insert(KEY, window.encode().as_slice())?;
+        }
         write.commit()?;
         Ok(())
     }
@@ -401,9 +579,7 @@ impl Store {
         blob: &[u8],
     ) -> Result<(), StoreError> {
         let write = crate::durable_write(&self.database())?;
-        write
-            .open_table(schema::RESTORE_BACKUP_SEARCH)?
-            .insert(found_copy_key(&ciphertext_hash).as_slice(), blob)?;
+        keep_found_in_write(&write, ciphertext_hash, blob)?;
         write.commit()?;
         Ok(())
     }
