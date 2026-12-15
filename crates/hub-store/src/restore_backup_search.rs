@@ -492,8 +492,7 @@ pub(crate) fn settle_decision_attempt(
     let (window, attempt) = window_and_attempt(table)?;
     // Closing the window or continuing in the background never revokes a begun
     // installation. A different window or source still owns its own settlement.
-    if window.is_none_or(|w| w.opened_ms != expected.opened_ms || w.skipped)
-        || expected.skipped
+    if window.is_none_or(|w| w.opened_ms != expected.opened_ms || w.skipped != expected.skipped)
         || attempt.is_some_and(|a| {
             a.source.is_some_and(|s| s != source) || (a.settled && a.source.is_none())
         })
@@ -508,7 +507,7 @@ pub(crate) fn settle_decision_attempt(
     Ok(true)
 }
 
-fn prefixed_keys(
+pub(crate) fn prefixed_keys(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     prefix: &[u8],
 ) -> Result<Vec<Vec<u8>>, StoreError> {
@@ -526,7 +525,17 @@ fn prefixed_keys(
 /// A found copy waiting for its merge: its ciphertext hash and the file.
 pub type FoundRestoreCopy = ([u8; 32], Vec<u8>);
 
-fn found_copy_key(ciphertext_hash: &[u8; 32]) -> Vec<u8> {
+pub(crate) fn forget_found_index(
+    search: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    identity: crate::RestoreDecisionIdentity,
+    key: &[u8],
+) -> Result<(), StoreError> {
+    let index = [member_prefix(identity).as_slice(), key].concat();
+    search.remove(index.as_slice())?;
+    Ok(())
+}
+
+pub(crate) fn found_copy_key(ciphertext_hash: &[u8; 32]) -> Vec<u8> {
     [FOUND_COPY_PREFIX, ciphertext_hash.as_slice()].concat()
 }
 
@@ -728,6 +737,31 @@ impl Store {
         Ok(())
     }
 
+    /// Snapshot only identifiers. Recovery reads one encrypted file at a time.
+    pub fn found_restore_hashes(&self) -> Result<Vec<[u8; 32]>, StoreError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::RESTORE_BACKUP_SEARCH)?;
+        let mut hashes = Vec::new();
+        for row in table.range(FOUND_COPY_PREFIX..)? {
+            let (key, _) = row?;
+            let Some(hash) = key.value().strip_prefix(FOUND_COPY_PREFIX) else {
+                break;
+            };
+            if let Ok(hash) = hash.try_into() {
+                hashes.push(hash);
+            }
+        }
+        Ok(hashes)
+    }
+
+    pub fn found_restore_copy(&self, hash: [u8; 32]) -> Result<Option<Vec<u8>>, StoreError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::RESTORE_BACKUP_SEARCH)?;
+        Ok(table
+            .get(found_copy_key(&hash).as_slice())?
+            .map(|blob| blob.value().to_vec()))
+    }
+
     /// The found copies that wait to be merged, by ciphertext hash.
     pub fn found_restore_copies(&self) -> Result<Vec<FoundRestoreCopy>, StoreError> {
         let read = self.database().begin_read()?;
@@ -761,7 +795,8 @@ impl Store {
     pub fn has_found_restore_copies(&self) -> Result<bool, StoreError> {
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::RESTORE_BACKUP_SEARCH)?;
-        Ok(!prefixed_keys(&table, FOUND_COPY_PREFIX)?.is_empty())
+        let first = table.range(FOUND_COPY_PREFIX..)?.next().transpose()?;
+        Ok(first.is_some_and(|(key, _)| key.value().starts_with(FOUND_COPY_PREFIX)))
     }
 
     /// Whether any history part waits for its import.

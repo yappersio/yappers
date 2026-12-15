@@ -292,7 +292,8 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                     if let Some(version) = current_candidate.newest_backup() {
                         app.account_restore
                             .backup_anchor
-                            .raise(app.store().data_dir(), version);
+                            .raise(app.store(), status.account_id, version)
+                            .map_err(|_| Reason::DiscoveryUnavailable)?;
                     }
                     // One pair owns two transport slots and both response bounds until
                     // its last child completes or is aborted and joined. A failed history
@@ -333,17 +334,22 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                         (endpoint.clone(), candidate.clone());
                     backups.spawn(async move {
                         let _permit = backup_permit;
-                        let _ = tokio::time::timeout(
-                            FRIEND_FETCH_TIMEOUT,
-                            crate::account_backup_buddies::retrieve_backup_for_restore(
-                                &backup_app,
-                                &backup_endpoint,
-                                backup_candidate,
-                                backup_keys.root.root(),
-                                claimant,
-                            ),
-                        )
-                        .await;
+                        let _ = tokio::time::timeout(FRIEND_FETCH_TIMEOUT, async {
+                            // Retry a failed durable receive on the same route within
+                            // the original deadline and permit.
+                            let mut delays = crate::account_restore::backup_search::RETRIEVE_RETRY_DELAYS.iter();
+                            loop {
+                                let result = crate::account_backup_buddies::retrieve_backup_for_restore(
+                                    &backup_app, &backup_endpoint, backup_candidate.clone(),
+                                    backup_keys.root.root(), claimant,
+                                ).await;
+                                if result != crate::account_backup_buddies::RetrieveOutcome::Failed {
+                                    break;
+                                }
+                                let Some(delay) = delays.next() else { break };
+                                tokio::time::sleep(*delay).await;
+                            }
+                        }).await;
                     });
                     active.spawn(async move {
                         let _permit = permit;

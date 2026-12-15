@@ -285,7 +285,7 @@ impl DesktopState {
     ///
     /// #180: the person never waits on the network. When no friendship rests only on a target,
     /// the signed removal is committed here and the call returns once it is durable; the
-    /// network publication and the backup re-adoption follow in the background
+    /// network publication follows in the background
     /// ([`Self::finish_device_removal`]). When one does (a device restored from the recovery
     /// words), those friends must re-sync before the removal is signed, so its lane map covers
     /// the lanes they hold; the call then returns at once with the targets `pending`, and the
@@ -409,9 +409,9 @@ impl DesktopState {
     }
 
     /// #180: the part of [`Self::remove_devices`] the person does not wait for: the friends'
-    /// re-sync and the signed removal when they were needed, then the network publication and
-    /// the backup re-adoption. The device list shows each step (`removal`). Returns the
-    /// revision of the last change, for the embedder to announce.
+    /// re-sync and the signed removal when they were needed, then network publication.
+    /// The device list shows each step (`removal`). Returns the revision of the last
+    /// change, for the embedder to announce.
     pub async fn finish_device_removal(&self, follow_up: DeviceRemovalFollowUp) -> u64 {
         let DeviceRemovalFollowUp {
             context,
@@ -453,7 +453,6 @@ impl DesktopState {
         }
         self.refresh_network_after_mutation_for_generation(context.network_generation)
             .await;
-        self.readopt_restored_backup().await;
         let published: Vec<_> = targets
             .into_iter()
             .filter(|(device_id, generation)| {
@@ -490,37 +489,6 @@ impl DesktopState {
             .map_err(|_| DesktopStateError::StateUnavailable)? = None;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok((reports.len(), failure.is_some(), revision))
-    }
-}
-
-impl DesktopState {
-    /// The restore step removes the old devices before it finishes the backup install: a
-    /// removed device's lane cutoffs that the backup could not rebuild while the device was
-    /// still listed are restated now that no other device is (adoption is idempotent).
-    async fn readopt_restored_backup(&self) {
-        let Ok(Some(_)) = self.app.pending_account_backup_adoption() else {
-            return;
-        };
-        let Ok(root) = self.app.unlock_local_root_platform_user().await else {
-            tracing::info!(
-                "restore: the backup was not adopted again after the device removal; the root did not open"
-            );
-            return;
-        };
-        let adopted = hub_app::run_store_work(|| self.app.readopt_begun_restore_backup(&root));
-        root.lock();
-        match adopted {
-            Ok(true) => {
-                tracing::info!("restore: adopted the backup again after removing the old devices");
-            }
-            Ok(false) => {}
-            Err(error) => {
-                tracing::info!(
-                    ?error,
-                    "restore: adopting the backup again after the device removal failed"
-                );
-            }
-        }
     }
 }
 

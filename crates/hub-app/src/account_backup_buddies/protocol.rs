@@ -904,7 +904,7 @@ pub(crate) async fn fetch_backup_copy(
 /// copies it holds of `owner`'s backup, with a request the recovered root signs for this
 /// `claimant` endpoint. A5: each verified copy goes to the adoption journal unless a copy at
 /// least as new is already there, and every one is kept for the merge after the install
-/// (`HubApp::merge_found_restore_copies`), so the copy the journal passes over is merged too.
+/// by the restore worker, so the copy the journal passes over is merged too.
 pub(crate) async fn retrieve_backup_for_restore(
     app: &HubApp,
     endpoint: &IrohEndpoint,
@@ -934,10 +934,11 @@ pub(crate) async fn retrieve_backup_for_restore(
                 );
                 continue;
             }
+            // A successful receive is replayable, even if the journal already holds
+            // a different copy. A failed save follows the ordinary fetch retry path.
             let kept = app
                 .offer_retrieved_backup_for_restore(&file)
                 .map_err(|_| BackupExchangeError::State)?;
-            app.keep_found_restore_copy(held.ciphertext_hash, file.clone());
             tracing::info!(
                 version = held.backup_version.counter,
                 bytes = file.len(),

@@ -18,8 +18,8 @@ pub(crate) mod service;
 pub(crate) mod sibling_locator;
 pub(crate) mod spaces;
 pub use backup_search::{
-    BackupMergeReview, RestoreAskPhase, RestoreBackupAskOutcome, RestoreBackupPreview,
-    RestoreBackupSearchStatus,
+    BackupMergeReview, RestoreAskPhase, RestoreBackupAction, RestoreBackupAskOutcome,
+    RestoreBackupPreview, RestoreBackupSearchStatus,
 };
 pub use relink::RestoreAnsweredFriend;
 pub use runtime::{AccountRestoreError, AccountRestoreLocalHandoff, AccountRestoreRuntime};
@@ -293,12 +293,13 @@ impl crate::HubApp {
     /// embedder hands off locally once the device is authorized
     /// ([`Self::account_restore_start_empty_requested`]); the mailbox inbox, a device holding
     /// data and a trusted friend's copy then sync in through the normal paths. After Ready the
-    /// backup search stops holding the person, but keeps looking and installing, and keeps this
-    /// device's backups back: a found copy installs as before, and no empty backup ever
+    /// backup search stops holding the person. Found copies wait for review,
+    /// and this device's backups stay held back so no empty backup ever
     /// replaces a richer copy a friend holds (it is never marked a fresh start).
     pub fn start_account_restore_empty(&self) {
-        self.account_restore.start_empty.set(true);
-        self.background_restore_backup_search();
+        if self.background_restore_backup_search() {
+            self.account_restore.start_empty.set(true);
+        }
     }
 
     /// Whether the person chose "Start empty" for the current restore.

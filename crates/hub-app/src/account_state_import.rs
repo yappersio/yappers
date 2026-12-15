@@ -267,6 +267,11 @@ impl HubApp {
                 return Err(AccountBackupImportError::Changed);
             }
         }
+        if matches!(mode, BackupDecisionMode::Restore { .. }) {
+            self.account_restore
+                .backup_anchor
+                .ensure(self.store(), owner)?;
+        }
         // Bind the signed bytes before J1 snapshots the floor. Its writer compares
         // that floor at begin. A competitor either wins first or cannot install a
         // conflicting hash afterwards, even across a crash. This never sets lineage.
@@ -612,11 +617,7 @@ impl HubApp {
             Err(error) => return Err(error),
         }
         before_commit();
-        Ok(self
-            .store()
-            .account_backup_adoptions()
-            .offer(account, blob)?
-            .journaled())
+        self.keep_found_restore_copy(account, ciphertext_hash, blob)
     }
 
     /// The installed or restoring account, which must own `blob`.
@@ -673,6 +674,7 @@ impl HubApp {
         Ok((adoption, review.ok_or(AccountBackupImportError::Changed)?))
     }
 
+    #[cfg(test)]
     pub(crate) fn adopt_account_backup_if_current(
         &self,
         root: &RootVaultSession,
@@ -1161,7 +1163,7 @@ impl HubApp {
         // J1's writer refuses any row with an active decision, including the same file.
         let finished = journal.finish(owner, ciphertext_hash)?;
         if finished {
-            self.forget_restore_backup_preferences();
+            self.forget_restore_backup_preferences(None);
         }
         Ok(finished)
     }
@@ -1190,10 +1192,15 @@ impl HubApp {
             .completion
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        self.store()
+        let finished = self
+            .store()
             .account_backup_adoptions()
             .finish_reviewed(review)
-            .map_err(map_backup_decision_error)
+            .map_err(map_backup_decision_error)?;
+        if finished {
+            self.forget_restore_backup_preferences(Some(review));
+        }
+        Ok(finished)
     }
 
     /// Governance and the manifests it validates, as this device holds them now.
@@ -1722,16 +1729,6 @@ fn restore_adoption_pauses()
         std::sync::Mutex<HashMap<Option<AccountId>, RestoreAdoptionPause>>,
     > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
     &PAUSES
-}
-
-/// Arms the pause: returns when the adoption reached the journal write, and
-/// the sender that lets it continue.
-#[cfg(test)]
-pub(crate) fn pause_next_restore_adoption_at_begin() -> (
-    std::sync::mpsc::Receiver<()>,
-    std::sync::mpsc::SyncSender<()>,
-) {
-    pause_restore_adoption_at_begin(None)
 }
 
 #[cfg(test)]

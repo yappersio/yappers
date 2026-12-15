@@ -1377,7 +1377,9 @@ async fn restored_device_adopts_the_lost_devices_backup_without_new_authority() 
             )
             .await
             .unwrap();
-        let adoption = restored.adopt_account_backup(Some(&root), &backup).unwrap();
+        let (adoption, decision) = restored
+            .adopt_settings_account_backup(&root, &backup)
+            .unwrap();
         assert_eq!(
             adoption.relation,
             crate::AccountBackupVersionRelation::NoKnownFloor
@@ -1407,11 +1409,7 @@ async fn restored_device_adopts_the_lost_devices_backup_without_new_authority() 
             .signed_floor
             .unwrap();
         assert_eq!(floor.version, adoption.version);
-        assert!(
-            restored
-                .finish_account_backup_adoption(adoption.ciphertext_hash)
-                .unwrap()
-        );
+        assert!(restored.finish_account_backup_reviewed(&decision).unwrap());
         root.lock();
         fixture.holder_router.shutdown().await.unwrap();
         fixture.holder_node.shutdown().await;
@@ -1595,9 +1593,11 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
             .pending_account_backup_adoption()
             .unwrap()
             .expect("the adoption waits for the preferences");
+        let installed = restored.installed_restore_backup().unwrap();
+        assert_eq!(installed.key.ciphertext_hash, pending.ciphertext_hash);
         assert!(
             restored
-                .finish_account_backup_adoption(pending.ciphertext_hash)
+                .finish_installed_restore_backup(installed.key)
                 .unwrap()
         );
         assert!(restored.restore_backup_preferences().is_none(), "finished");

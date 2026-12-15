@@ -100,7 +100,7 @@ async fn a_friends_copy_lists_and_merges_only_what_this_device_lacks() {
     assert_eq!(merged.preferences, Some(preferences()));
     // Review M1: a merge keeps no journal row, so an interruption never resumes it as a restore.
     assert!(target.pending_account_backup_adoption().unwrap().is_none());
-    assert!(!target.readopt_begun_restore_backup(&target_root).unwrap());
+    assert!(target.restore_backup_preferences().is_none());
     let listed = listed_spaces(&target);
     assert!(
         listed.contains(&only_here),

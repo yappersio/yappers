@@ -203,7 +203,8 @@ pub(super) async fn gather(
                             if let Some(version) = candidate.newest_backup() {
                                 app.account_restore
                                     .backup_anchor
-                                    .raise(app.store().data_dir(), version);
+                                    .raise(app.store(), keys.root.root().account_id(), version)
+                                    .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
                             }
                             result.candidates.push(candidate);
                         }

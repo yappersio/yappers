@@ -230,13 +230,12 @@ impl HubApp {
         let mut entropy = OsEntropy;
         let blob =
             root.seal_account_backup(version, ACCOUNT_STATE_EXPORT_SCHEMA, body, &mut entropy)?;
-        let adoption = if restore {
-            self.adopt_account_backup(Some(root), &blob)?
-        } else {
-            self.merge_account_backup(root, &blob)?
-        };
-        if restore {
-            self.finish_account_backup_adoption(adoption.ciphertext_hash)?;
+        if !restore {
+            return self.merge_account_backup(root, &blob);
+        }
+        let (adoption, decision) = self.adopt_settings_account_backup(root, &blob)?;
+        if !self.finish_account_backup_reviewed(&decision)? {
+            return Err(AccountBackupImportError::Changed);
         }
         Ok(adoption)
     }
