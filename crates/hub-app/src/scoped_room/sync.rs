@@ -6362,6 +6362,8 @@ const PULL_SERVE_LANE: usize = 4;
 /// How long a pull waits for the pull lane before it is answered empty and not complete
 /// (external findings 5, C15): a full lane answers at once instead of holding the session.
 const PULL_SERVE_WAIT: Duration = Duration::from_millis(500);
+/// S2: the longest a `WantOps` answer waits for one of the device's read permits.
+const WANT_OPS_SERVE_WAIT: Duration = Duration::from_secs(2);
 
 /// How many authority answers, `WantOps` answers and key bundle reads the device serves at
 /// once across all its sessions, each on tokio's blocking pool (external findings 5, C16,
@@ -7167,10 +7169,24 @@ async fn serve_want_ops(
     peer: &mut PeerKnowledge,
     operation_ids: &[RoomOperationId],
 ) -> Result<(), ScopedSyncError> {
-    let permit = Arc::clone(&app.scoped_room_runtime.serve_lanes.reads)
-        .acquire_owned()
-        .await
-        .map_err(|_| ScopedSyncError::TaskPanicked)?;
+    // 0.0.3 review S2: the device's few read permits are shared by every session; a peer
+    // asking back to back no longer holds this session's turn without bound. Past the wait the
+    // round goes unanswered, and the peer asks again at its next anti-entropy round.
+    let permit = match tokio::time::timeout(
+        WANT_OPS_SERVE_WAIT,
+        Arc::clone(&app.scoped_room_runtime.serve_lanes.reads).acquire_owned(),
+    )
+    .await
+    {
+        Ok(permit) => permit.map_err(|_| ScopedSyncError::TaskPanicked)?,
+        Err(_) => {
+            tracing::debug!(
+                ?room_id,
+                "scoped sync: a WantOps round waited past its turn"
+            );
+            return Ok(());
+        }
+    };
     let mut knowledge = std::mem::take(peer);
     let app = Arc::clone(app);
     let queue = queue.downgrade();
