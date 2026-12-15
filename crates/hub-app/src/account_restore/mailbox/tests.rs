@@ -156,7 +156,13 @@ fn metadata(app: &crate::HubApp, account: AccountId) -> RecoveryMetadata {
         )
         .unwrap(),
         contacts: BoundedVec::new(contacts).unwrap(),
-        ext: Default::default(),
+        ext: hub_core::mailbox::records::RecoveryMetadataExtensions {
+            newest_backup: Some(hub_core::account_backup::AccountBackupVersion {
+                counter: 23,
+                author_device_id: hub_core::ids::DeviceId::from_bytes([5; 32]),
+            }),
+            ..Default::default()
+        },
     }
 }
 async fn publish(app: &Arc<crate::HubApp>, node: &LocalDeviceNode) -> u32 {
@@ -297,11 +303,21 @@ async fn one_progressing_gather_finishes_a_real_large_record_and_reuses_it_for_a
         .mailbox()
         .recovery_download_progress(account)
         .unwrap();
+    app.account_restore.backup_anchor.fail_next_raise();
     let result = gather(&app, &keys, node.endpoint(), &stores, None)
         .await
         .unwrap();
     assert!(result.issues.is_empty());
     assert_eq!(result.candidates.len(), 1);
+    let journal = app.store().account_backup_adoptions();
+    let identity = journal.restore_identity(account).unwrap();
+    let floor = result.candidates[0].newest_backup().unwrap();
+    assert_eq!(journal.restore_anchor(identity).unwrap(), None);
+    app.account_restore
+        .backup_anchor
+        .ensure(app.store(), account)
+        .unwrap();
+    assert_eq!(journal.restore_anchor(identity).unwrap(), Some(floor));
     let original = result.candidates[0].job();
     assert_eq!(
         app.store()

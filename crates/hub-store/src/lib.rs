@@ -111,8 +111,9 @@ pub mod dm_history_share;
 pub mod reporting;
 pub use account_backup_adoption::{
     AccountBackupAdoptionError, AccountBackupAdoptionRepository, AccountBackupOffer,
-    BackupDecisionIntent, BackupDecisionMode, BackupSettingsDisposition,
-    PendingAccountBackupAdoption, RestoreDecisionIdentity, ResumableBackupDecision, ReviewedBackupDecision,
+    BackupDecisionIntent, BackupDecisionMode, BackupSettingsDisposition, InstalledRestoreBackup,
+    PendingAccountBackupAdoption, RestoreBranchState, RestoreCopyKey, RestoreDecisionIdentity,
+    ResumableBackupDecision, ReviewedBackupDecision,
 };
 pub use dm_history_share::{
     DmHistoryShareApproval, DmHistoryShareCommit, FirstSeenDevice, IncomingShare,

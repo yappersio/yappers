@@ -1,95 +1,214 @@
-//! RT-12: the newest backup version a words-only restore learned of. The mailbox recovery
-//! record and every admitted holder's grant name the newest backup the account's root-holding
-//! device knew; the highest one is kept here, so the backup search never installs an older copy
-//! a former or malicious holder serves without the person's confirmation. Kept on disk as well
-//! as in memory, like the proven holders (`super::relink`): the app restarts after the recovery
-//! screen, before the search runs.
-use std::path::Path;
+//! Migrate the old sealed discovery floor before the first admission.
+//! Only J1's attempt-bound key is written. A failed raise stays pending in this
+//! process and prevents admission until its durable retry succeeds.
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use hub_core::account_backup::AccountBackupVersion;
+use hub_core::{account_backup::AccountBackupVersion, ids::AccountId};
+use hub_store::{RestoreDecisionIdentity, Store};
 
-/// The anchor file, under the app's data directory.
+use crate::{AccountBackupImportError, HubApp};
+
 const BACKUP_ANCHOR_FILE: &str = "restore-backup-anchor.bin";
 
-/// The highest backup version this restore learned of; `None` until one is learned.
 #[derive(Default)]
-pub(crate) struct BackupAnchor(Mutex<Option<AccountBackupVersion>>);
+pub(crate) struct BackupAnchor {
+    state: Mutex<AnchorState>,
+    #[cfg(test)]
+    fail_next: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Default)]
+struct AnchorState {
+    // Keep an observation even if the first read of the attempt itself fails.
+    // Abandon clears both slots before different words can use this directory.
+    unbound: Option<(AccountId, AccountBackupVersion)>,
+    floor: Option<(RestoreDecisionIdentity, AccountBackupVersion)>,
+}
 
 impl BackupAnchor {
-    /// Raises the anchor to `version` when it is higher than the one kept; never lowers it.
-    pub(crate) fn raise(&self, data_dir: &Path, version: AccountBackupVersion) {
-        if self.get(data_dir).is_some_and(|current| current >= version) {
-            return;
-        }
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if held.is_some_and(|current| current >= version) {
-            return;
-        }
-        *held = Some(version);
-        if let Err(error) = save(data_dir, version) {
-            tracing::debug!(%error, "restore backup anchor was not saved");
+    #[cfg(test)]
+    pub(crate) fn fail_next_raise(&self) {
+        self.fail_next
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The history and routes are independently useful. A failed floor write
+    /// stays pending for the next observation or the mandatory admission check.
+    pub(super) fn observe(&self, store: &Store, owner: AccountId, version: AccountBackupVersion) {
+        if let Err(error) = crate::run_store_work(|| self.raise(store, owner, version)) {
+            tracing::warn!(?error, "restore: retrying discovery floor before admission");
         }
     }
 
-    /// The anchor, in memory or saved by an earlier run.
-    pub(crate) fn get(&self, data_dir: &Path) -> Option<AccountBackupVersion> {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *held = (*held).max(load(data_dir));
-        *held
+    pub(crate) fn raise(
+        &self,
+        store: &Store,
+        owner: AccountId,
+        version: AccountBackupVersion,
+    ) -> Result<(), AccountBackupImportError> {
+        self.persist(store, owner, Some(version))
     }
 
-    /// Forgets the anchor: the restore it was learned for was abandoned.
+    pub(crate) fn ensure(
+        &self,
+        store: &Store,
+        owner: AccountId,
+    ) -> Result<(), AccountBackupImportError> {
+        self.persist(store, owner, None)
+    }
+
+    fn persist(
+        &self,
+        store: &Store,
+        owner: AccountId,
+        observed: Option<AccountBackupVersion>,
+    ) -> Result<(), AccountBackupImportError> {
+        let journal = store.account_backup_adoptions();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let pending = state
+            .unbound
+            .filter(|(id, _)| *id == owner)
+            .map(|(_, floor)| floor);
+        let latest = observed.max(pending);
+        state.unbound = latest.map(|floor| (owner, floor));
+        let attempt = journal.restore_identity(owner)?;
+        let remembered = state
+            .floor
+            .filter(|(id, _)| *id == attempt)
+            .map(|(_, floor)| floor);
+        let newest = latest.max(remembered);
+        state.floor = newest.map(|floor| (attempt, floor));
+        state.unbound = None;
+        let saved = journal.restore_anchor(attempt)?;
+        // Discovery runs during words recovery. Durably raise its observation
+        // even when a damaged previous document would prevent *installation*.
+        // Admission below is the only operation allowed to mark the cutover.
+        if observed.is_some() {
+            if let Some(version) = newest
+                && saved.is_none_or(|floor| version > floor)
+            {
+                #[cfg(test)]
+                if self
+                    .fail_next
+                    .swap(false, std::sync::atomic::Ordering::Relaxed)
+                {
+                    return Err(hub_store::StoreError::IdentityInitConflict.into());
+                }
+                journal.raise_restore_anchor(attempt, version)?;
+            }
+            return Ok(());
+        }
+        let imported = journal.anchor_imported(attempt)?;
+        let old = if imported {
+            None
+        } else {
+            legacy_floor(store.data_dir())?
+        };
+        if let Some(version) = newest.max(saved).max(old) {
+            state.floor = Some((attempt, version));
+            if !imported {
+                journal.import_restore_anchor(attempt, version)?;
+                if old.is_some()
+                    && let Err(error) = archive_legacy(store.data_dir())
+                {
+                    // The committed marker already protects this attempt.
+                    tracing::warn!(?error, "restore: could not archive the imported anchor");
+                }
+            } else if saved.is_none_or(|old| version > old) {
+                journal.raise_restore_anchor(attempt, version)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// An abandoned attempt cannot lend its unbound floor to different words.
     pub(crate) fn clear(&self, data_dir: &Path) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        let _ = std::fs::remove_file(data_dir.join(BACKUP_ANCHOR_FILE));
-    }
-}
-
-fn save(data_dir: &Path, version: AccountBackupVersion) -> std::io::Result<()> {
-    let bytes = postcard::to_allocvec(&version).map_err(std::io::Error::other)?;
-    hub_store::data_key::write_document(data_dir, BACKUP_ANCHOR_FILE, &bytes)
-}
-
-/// The saved anchor; none when the file is missing or unreadable.
-fn load(data_dir: &Path) -> Option<AccountBackupVersion> {
-    hub_store::data_key::read_document(data_dir, BACKUP_ANCHOR_FILE)
-        .and_then(|bytes| postcard::from_bytes(&bytes).ok())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::BackupAnchor;
-    use hub_core::account_backup::AccountBackupVersion;
-
-    fn version(counter: u64) -> AccountBackupVersion {
-        AccountBackupVersion {
-            counter,
-            author_device_id: hub_core::ids::DeviceId::from_bytes([4; 32]),
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        *state = AnchorState::default();
+        if let Err(error) = archive_legacy(data_dir) {
+            tracing::warn!(?error, "restore: could not archive the abandoned anchor");
         }
     }
+}
 
-    /// RT-12: the anchor only rises, survives a restart, and goes with an abandoned restore.
-    #[test]
-    fn the_backup_anchor_only_rises_and_survives_a_restart() {
-        let directory = tempfile::tempdir().unwrap();
-        let anchor = BackupAnchor::default();
-        assert_eq!(anchor.get(directory.path()), None);
-        anchor.raise(directory.path(), version(5));
-        anchor.raise(directory.path(), version(3));
-        assert_eq!(
-            anchor.get(directory.path()),
-            Some(version(5)),
-            "never lowered"
-        );
-        let restarted = BackupAnchor::default();
-        assert_eq!(restarted.get(directory.path()), Some(version(5)));
-        restarted.raise(directory.path(), version(7));
-        assert_eq!(
-            BackupAnchor::default().get(directory.path()),
-            Some(version(7))
-        );
-        restarted.clear(directory.path());
-        assert_eq!(BackupAnchor::default().get(directory.path()), None);
+impl HubApp {
+    /// Explicit recovery after a failed restore review. Keep the original
+    /// sealed bytes for repair. A valid floor, missing key or I/O failure
+    /// cannot be bypassed here. A repaired file needs only a normal retry.
+    pub fn ignore_damaged_restore_backup_anchor(
+        &self,
+    ) -> Result<Option<PathBuf>, AccountBackupImportError> {
+        let guard = self
+            .account_restore
+            .backup_anchor
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let dir = self.store().data_dir();
+        match legacy_floor(dir) {
+            Ok(_) => return Ok(None),
+            Err(AccountBackupImportError::Io(error))
+                if error.kind() == std::io::ErrorKind::InvalidData => {}
+            Err(AccountBackupImportError::Store(hub_store::StoreError::Corrupt(
+                "restore backup anchor",
+            ))) => {}
+            Err(error) => return Err(error),
+        }
+        let archived = archive_legacy(dir)?;
+        drop(guard);
+        self.retry_restore_backup_search();
+        Ok(archived)
     }
+}
+
+fn legacy_exists(path: &Path) -> Result<bool, AccountBackupImportError> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => Err(hub_store::StoreError::Corrupt("restore anchor file").into()),
+    }
+}
+
+/// Reserve a fresh directory so rename never overwrites an earlier archive.
+/// Keep the original basename, which is bound into the sealed document.
+fn archive_legacy(data_dir: &Path) -> Result<Option<PathBuf>, AccountBackupImportError> {
+    let path = data_dir.join(BACKUP_ANCHOR_FILE);
+    if !legacy_exists(&path)? {
+        return Ok(None);
+    }
+    let mut suffix = [0; 16];
+    hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut suffix)
+        .map_err(|_| AccountBackupImportError::Changed)?;
+    let archive = data_dir.join(format!(
+        "restore-anchor-{:032x}",
+        u128::from_le_bytes(suffix)
+    ));
+    std::fs::create_dir(&archive)?;
+    let saved = archive.join(BACKUP_ANCHOR_FILE);
+    std::fs::rename(path, &saved)?;
+    hub_store::sync_directory(&archive)?;
+    hub_store::sync_directory(data_dir)?;
+    Ok(Some(saved))
+}
+
+fn legacy_floor(data_dir: &Path) -> Result<Option<AccountBackupVersion>, AccountBackupImportError> {
+    let path = data_dir.join(BACKUP_ANCHOR_FILE);
+    if !legacy_exists(&path)? {
+        return Ok(None);
+    }
+    let key = hub_store::data_key::for_data_dir(data_dir)?;
+    let Some(bytes) = key
+        .sealed_files(hub_crypto::DataPurpose::JsonDocs)
+        .read(&path, BACKUP_ANCHOR_FILE)?
+    else {
+        return Err(AccountBackupImportError::Changed);
+    };
+    let (version, tail) = postcard::take_from_bytes(&bytes)
+        .map_err(|_| hub_store::StoreError::Corrupt("restore backup anchor"))?;
+    if !tail.is_empty() {
+        return Err(hub_store::StoreError::Corrupt("restore backup anchor").into());
+    }
+    Ok(Some(version))
 }

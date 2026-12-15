@@ -21,6 +21,8 @@ pub enum AccountCommand {
     Import,
     /// Activate and inspect the durable local account.
     Status,
+    /// Archive an unreadable legacy restore anchor and retry without its unknown floor.
+    IgnoreDamagedRestoreAnchor,
 }
 
 pub async fn run(command: AccountCommand, output: OutputMode) -> Result<(), AccountCommandError> {
@@ -28,6 +30,18 @@ pub async fn run(command: AccountCommand, output: OutputMode) -> Result<(), Acco
         AccountCommand::Create => create(output).await,
         AccountCommand::Import => import(output).await,
         AccountCommand::Status => status(output),
+        AccountCommand::IgnoreDamagedRestoreAnchor => {
+            let app = HubApp::open(None)?;
+            let archived = app.ignore_damaged_restore_backup_anchor()?;
+            if output.is_json() {
+                write_json(&serde_json::json!({ "archived_anchor": archived }))?;
+            } else if let Some(path) = archived {
+                println!("archived_anchor={}", path.display());
+            } else {
+                println!("archived_anchor=none");
+            }
+            Ok(())
+        }
     }
 }
 
@@ -259,6 +273,8 @@ pub enum AccountCommandError {
     Initialization(#[from] hub_app::AccountInitializationError),
     #[error(transparent)]
     Activation(#[from] LocalAccountActivationError),
+    #[error(transparent)]
+    RestoreAnchor(#[from] hub_app::AccountBackupImportError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]

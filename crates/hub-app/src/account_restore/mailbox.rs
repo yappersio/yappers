@@ -201,9 +201,11 @@ pub(super) async fn gather(
                         } else {
                             // RT-12: the newest backup the record names anchors this restore.
                             if let Some(version) = candidate.newest_backup() {
-                                app.account_restore
-                                    .backup_anchor
-                                    .raise(app.store().data_dir(), version);
+                                app.account_restore.backup_anchor.observe(
+                                    app.store(),
+                                    keys.root.root().account_id(),
+                                    version,
+                                );
                             }
                             result.candidates.push(candidate);
                         }

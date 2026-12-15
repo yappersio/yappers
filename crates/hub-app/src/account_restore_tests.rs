@@ -377,6 +377,7 @@ async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never
                     nonce,
                     holder_identity.iroh_endpoint_id(),
                     (direct_addresses.clone(), relay_urls.clone()),
+                    None,
                 );
                 if write_wire_body(
                     stream.send_mut(),
@@ -589,12 +590,14 @@ fn friend_hint(
         hub_core::manifest::DirectAddresses,
         hub_core::manifest::RelayUrls,
     ),
+    newest_backup: Option<hub_core::account_backup::AccountBackupVersion>,
 ) -> hub_core::restore_locator::RecoveryHolderHint {
     let secrets = AccountMnemonic::import(WORDS)
         .unwrap()
         .derive_restore_rendezvous()
         .unwrap();
-    let grant = secrets.grant_for(holder).unwrap();
+    let mut grant = secrets.grant_for(holder).unwrap();
+    grant.newest_backup = newest_backup;
     let issued_at_ms = hub_core::time::unix_now_ms_saturating();
     let locator = hub_core::restore_locator::RestoreLocatorBody {
         ext: Default::default(),
@@ -1033,6 +1036,11 @@ async fn the_freshest_friend_history_wins_the_grace_window() {
         crate::AccountRestoreRuntime::start(Arc::clone(&restored), EndpointMode::LocalOnly)
             .await
             .unwrap();
+    let floor = hub_core::account_backup::AccountBackupVersion {
+        counter: 23,
+        author_device_id: hub_core::ids::DeviceId::from_bytes([5; 32]),
+    };
+    restored.account_restore.backup_anchor.fail_next_raise();
     let hint = |index: usize| {
         let (_, _, identity, node, _) = &holders[index];
         friend_hint(
@@ -1041,6 +1049,7 @@ async fn the_freshest_friend_history_wins_the_grace_window() {
             nonce,
             identity.iroh_endpoint_id(),
             crate::account_restore::friends::route_hints(node.endpoint()),
+            (index == 0).then_some(floor),
         )
     };
     // The friend with the older history answers first.
@@ -1077,6 +1086,9 @@ async fn the_freshest_friend_history_wins_the_grace_window() {
     });
     let recovered =
         crate::pairing_authorization::load_current_governance(restored.store(), account).unwrap();
+    let journal = restored.store().account_backup_adoptions();
+    let binding = journal.restore_identity(account).unwrap();
+    assert_eq!(journal.restore_anchor(binding).unwrap(), Some(floor));
     assert!(
         recovered.operations().contains(&newer_op),
         "the newer history won"
@@ -1274,6 +1286,7 @@ async fn joined_friend_restore_fixture_with(
                     nonce,
                     holder_identity.iroh_endpoint_id(),
                     (direct_addresses.clone(), relay_urls.clone()),
+                    None,
                 );
                 if write_wire_body(
                     stream.send_mut(),
@@ -1377,10 +1390,21 @@ async fn restored_device_adopts_the_lost_devices_backup_without_new_authority() 
             )
             .await
             .unwrap();
-        let adoption = restored.adopt_account_backup(Some(&root), &backup).unwrap();
+        assert!(restored.open_restore_backup_search(hub_core::time::unix_now_ms_saturating()));
+        restored
+            .offer_retrieved_backup_for_restore(&backup)
+            .unwrap();
+        let held = restored.pending_account_backup_adoption().unwrap().unwrap();
+        let (adoption, decision) = restored
+            .adopt_restore_account_backup(&root, &backup, held.ciphertext_hash)
+            .unwrap();
         assert_eq!(
             adoption.relation,
-            crate::AccountBackupVersionRelation::NoKnownFloor
+            crate::AccountBackupVersionRelation::Current
+        );
+        assert_eq!(
+            restored.restore_attempt_source(),
+            Some(hub_store::RestoreAttemptSource::Friend)
         );
         assert!(adoption.account_records_merged > 0);
         assert!(adoption.preferences.is_some());
@@ -1407,11 +1431,7 @@ async fn restored_device_adopts_the_lost_devices_backup_without_new_authority() 
             .signed_floor
             .unwrap();
         assert_eq!(floor.version, adoption.version);
-        assert!(
-            restored
-                .finish_account_backup_adoption(adoption.ciphertext_hash)
-                .unwrap()
-        );
+        assert!(restored.finish_account_backup_reviewed(&decision).unwrap());
         root.lock();
         fixture.holder_router.shutdown().await.unwrap();
         fixture.holder_node.shutdown().await;
@@ -1563,6 +1583,7 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
             locator.nonce,
             fixture.holder_identity.iroh_endpoint_id(),
             friends::route_hints(holder_node.endpoint()),
+            None,
         );
         assert!(send_friend_hint_to(node.endpoint().addr(), holder_node.endpoint(), &hint).await);
         tokio::time::timeout(Duration::from_secs(90), async {
@@ -1595,9 +1616,11 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
             .pending_account_backup_adoption()
             .unwrap()
             .expect("the adoption waits for the preferences");
+        let installed = restored.installed_restore_backup().unwrap();
+        assert_eq!(installed.key.ciphertext_hash, pending.ciphertext_hash);
         assert!(
             restored
-                .finish_account_backup_adoption(pending.ciphertext_hash)
+                .finish_installed_restore_backup(installed.key)
                 .unwrap()
         );
         assert!(restored.restore_backup_preferences().is_none(), "finished");
@@ -2351,7 +2374,23 @@ async fn abandoned_restore_returns_to_no_account_and_admits_other_words() {
     app.import_account(WORDS, InitialVaultProtector::Password(&password))
         .unwrap();
     app.unlock_app_password(password, 1).await.unwrap();
+    let anchor = directory.path().join("restore-backup-anchor.bin");
+    std::fs::write(&anchor, b"damaged anchor").unwrap();
     app.abandon_account_restore().await.unwrap();
+    assert!(
+        !anchor.exists(),
+        "a damaged floor must not block different words"
+    );
+    assert!(
+        std::fs::read_dir(directory.path())
+            .unwrap()
+            .flatten()
+            .any(|entry| {
+                std::fs::read(entry.path().join("restore-backup-anchor.bin"))
+                    .is_ok_and(|bytes| bytes == b"damaged anchor")
+            }),
+        "the damaged bytes must survive abandonment"
+    );
     assert!(app.account_restore_status().unwrap().is_none());
     assert!(app.store().pending_restore_material().unwrap().is_none());
     assert!(app.store().local_identity().unwrap().is_none());

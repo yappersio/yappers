@@ -102,12 +102,16 @@ async fn a_restore_fetches_both_copies_and_merges_them() {
     );
     // 0.0.3 review H7: the second copy waits in the store, not in this process alone, so a
     // kill before the merge loses nothing.
-    assert_eq!(target.found_restore_copies_in_memory_for_test(), 0);
     assert!(
         !target.store().found_restore_copies().unwrap().is_empty(),
         "the found copies are kept durably"
     );
-    assert!(target.install_found_restore_backup(&target_root).unwrap());
+    target.open_restore_backup_search(now_ms());
+    assert!(
+        target
+            .apply_search_candidate_for_test(&target_root)
+            .unwrap()
+    );
     assert_eq!(
         target.has_found_restore_copies_for_test(),
         0,

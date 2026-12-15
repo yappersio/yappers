@@ -172,4 +172,12 @@ mod tests {
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
     }
+
+    #[test]
+    fn damaged_anchor_recovery_is_an_explicit_account_command() {
+        use clap::Parser;
+        assert!(
+            Cli::try_parse_from(["hub-dev", "account", "ignore-damaged-restore-anchor"]).is_ok()
+        );
+    }
 }
