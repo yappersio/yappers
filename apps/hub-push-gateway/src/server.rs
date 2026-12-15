@@ -85,12 +85,20 @@ enum Sender {
     Store(StoreKey),
 }
 
+/// V2: a quarter of a device token's hourly wakes for one mailbox, at least one.
+fn mailbox_share(per_hour: u32) -> u32 {
+    (per_hour / 4).max(1)
+}
+
 pub struct Gateway {
     keys: Vec<PushGatewaySecret>,
     pusher: Arc<dyn Pusher>,
     pins: HashMap<IrohEndpointId, Pin>,
     message_rates: [Rate; 2],
     call_rates: [Rate; 2],
+    /// 0.0.3 review V2: what one mailbox may spend of one device token's hourly budget.
+    mailbox_message_rates: [Rate; 1],
+    mailbox_call_rates: [Rate; 1],
     state: Mutex<Limits>,
     admission: Arc<Admission>,
     stats: Arc<crate::stats::PushStats>,
@@ -108,6 +116,10 @@ struct Limits {
     /// Shared by unproven stores only.
     newcomer_ingress: Limiter<()>,
     tokens: Limiter<[u8; 32]>,
+    /// V2: one bucket per (mailbox, token), so a mailbox holding a device's sealed
+    /// registration (a hostile one the person once joined among them) cannot spend that
+    /// device's whole budget and turn honest mailboxes' wakes into RETRY.
+    mailbox_tokens: Limiter<[u8; 32]>,
 }
 
 fn now_ms() -> u64 {
@@ -153,12 +165,21 @@ impl Gateway {
                 Rate::spaced(Duration::from_millis(limits.call_spacing_ms)),
                 Rate::per(limits.calls_per_hour, Duration::from_secs(3_600)),
             ],
+            mailbox_message_rates: [Rate::per(
+                mailbox_share(limits.messages_per_hour),
+                Duration::from_secs(3_600),
+            )],
+            mailbox_call_rates: [Rate::per(
+                mailbox_share(limits.calls_per_hour),
+                Duration::from_secs(3_600),
+            )],
             state: Mutex::new(Limits {
                 replay: ReplayWindow::new(REPLAY_WINDOW, REPLAY_CAPACITY, REPLAY_PER_MAILBOX),
                 pinned: Limiter::new(pins.len().max(1)),
                 trust: Trust::new(INTRODUCTION_CAPACITY, STORE_CAPACITY),
                 newcomer_ingress: Limiter::new(1),
                 tokens: Limiter::new(TOKEN_CAPACITY),
+                mailbox_tokens: Limiter::new(TOKEN_CAPACITY),
             }),
             pins,
         }
@@ -211,6 +232,7 @@ impl Gateway {
     /// and its charge goes back to the store's budget (MBX-08).
     async fn wake(
         &self,
+        mailbox: IrohEndpointId,
         registration: hub_core::push::PushRegistrationPlain,
         class: PushWakeClass,
     ) -> (PushWakeResult, bool) {
@@ -224,17 +246,29 @@ impl Gateway {
         let class = target.class;
         let token_key = target.rate_key();
         self.stats.wake(target.platform, class, target.token);
-        let rates = if class == PushWakeClass::CALL {
-            &self.call_rates
+        let (rates, mailbox_rates) = if class == PushWakeClass::CALL {
+            (&self.call_rates, &self.mailbox_call_rates)
         } else {
-            &self.message_rates
+            (&self.message_rates, &self.mailbox_message_rates)
         };
-        if self
-            .limits()
-            .tokens
-            .take(token_key, rates, 1.0, Instant::now())
-            .is_err()
-        {
+        let mailbox_key = *blake3::Hasher::new()
+            .update(mailbox.as_bytes())
+            .update(&token_key)
+            .finalize()
+            .as_bytes();
+        let admitted = {
+            let now = Instant::now();
+            let mut limits = self.limits();
+            // The token's own budget is checked first, uncharged, so a wake the token's
+            // spacing coalesces spends nothing of this mailbox's share.
+            limits.tokens.wait_existing(token_key, 1.0, now).is_zero()
+                && limits
+                    .mailbox_tokens
+                    .take(mailbox_key, mailbox_rates, 1.0, now)
+                    .is_ok()
+                && limits.tokens.take(token_key, rates, 1.0, now).is_ok()
+        };
+        if !admitted {
             self.stats.coalesced();
             return (PushWakeResult::RETRY, true);
         }
@@ -468,10 +502,12 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
             let _permit = permit;
             match registration {
                 Ok(registration) => {
-                    let (result, coalesced) =
-                        tokio::time::timeout_at(deadline, gateway.wake(registration, class))
-                            .await
-                            .unwrap_or((PushWakeResult::RETRY, false));
+                    let (result, coalesced) = tokio::time::timeout_at(
+                        deadline,
+                        gateway.wake(mailbox, registration, class),
+                    )
+                    .await
+                    .unwrap_or((PushWakeResult::RETRY, false));
                     // NONE is answered without a provider send and proves nothing
                     // about this store's tokens or standing.
                     (
@@ -836,6 +872,52 @@ mod tests {
             [PushWakeResult::SENT, PushWakeResult::REJECTED]
         );
         assert_eq!(fixture.pushed.0.lock().unwrap().len(), 2);
+    }
+
+    /// 0.0.3 review V2: one mailbox holding a device's sealed registration spends at most a
+    /// quarter of that device's hourly wakes; another mailbox's wakes to the same device still
+    /// go out.
+    #[tokio::test]
+    async fn one_mailbox_cannot_spend_a_devices_whole_wake_budget() {
+        let fixture = fixture_with(
+            LimitsSection {
+                message_spacing_ms: 1,
+                messages_per_hour: 8,
+                ..LimitsSection::default()
+            },
+            &[],
+        );
+        let plain = |token: u8| PushRegistrationPlain {
+            version: WireVersion::new(),
+            platform: PushPlatform::FCM,
+            environment: PushEnvironment::PRODUCTION,
+            token: BoundedBytes::new(vec![token; 40]).unwrap(),
+            voip_token: None,
+            created_at_ms: 0,
+            ext: PushRegistrationPlainExt::default(),
+        };
+        let hostile = IrohEndpointId::from_bytes([31; 32]);
+        let honest = IrohEndpointId::from_bytes([32; 32]);
+        let mut sent = 0;
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_millis(3)).await;
+            let (result, _) = fixture
+                .gateway
+                .wake(hostile, plain(1), PushWakeClass::MESSAGE)
+                .await;
+            sent += usize::from(result == PushWakeResult::SENT);
+        }
+        assert_eq!(sent, 2, "a quarter of eight");
+        tokio::time::sleep(Duration::from_millis(3)).await;
+        let (result, _) = fixture
+            .gateway
+            .wake(honest, plain(1), PushWakeClass::MESSAGE)
+            .await;
+        assert_eq!(
+            result,
+            PushWakeResult::SENT,
+            "the honest mailbox still wakes the device"
+        );
     }
 
     /// MBX-08: a wake that meets its token's spacing makes no provider request, so it is
