@@ -5,16 +5,20 @@
 //! For a headless seed, use the same password to seal the folder's data key.
 //! For a desktop seed, run both builds with access to the TEST keystore credential.
 //!
-//! On the old build, run this ignored test with HUB_003_FIXTURE, HUB_003_EXPECTED and
-//! HUB_003_RECORD_BASELINE=1. The baseline path must be new. Preserve it independently
-//! of the profile. On the candidate, unset HUB_003_RECORD_BASELINE and run the ignored
-//! test with the two paths. Run once per fixture. Both modes open a private scratch copy.
+//! Record the baseline in the release seeding harness while the TEST account is open.
+//! Preserve that baseline outside the profile. The candidate's ignored test validates
+//! the two input paths and opens only an independent, private scratch copy.
+//! The separate `fixture_validator_populated_profiles` test can seed an empty,
+//! mode-700 `pkg-G0-fixture` directory via `HUB_003_SEED_DIR` on release e7ef0c183.
+//! When compiling that test against the release, record an empty found-copy collection,
+//! since the release does not yet expose that repository.
 
 use std::{
     collections::HashSet,
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use hub_app::HubApp;
@@ -23,14 +27,26 @@ use hub_core::{
     governance::GovernanceRefs,
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId},
     receipt::ReceiptUnsigned,
-    wire::{ReceiptStatus, WireVersion},
+    wire::{PacketKind, ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
-    DeviceKeyBundle, VaultPassword, VaultRecordKind, account_backup::verify_account_backup,
-    open_local_message_body, verify_receipt_for_manifest, verify_root_governance,
+    DeviceKeyBundle, SealedOutboxPayload, VaultPassword, VaultRecordKind,
+    account_backup::verify_account_backup, open_local_message_body, open_outbox_payload,
+    verify_receipt_for_manifest, verify_root_governance,
 };
-use hub_store::{PendingSendOwner, VaultKey, mailbox::receipt_intent::ReceiptPreference};
+use hub_store::{
+    PendingSendOwner, PendingSendState, VaultKey, mailbox::receipt_intent::ReceiptPreference,
+};
 use serde::{Deserialize, Serialize};
+
+#[path = "../src/friend_test_support/setup.rs"]
+#[allow(
+    dead_code,
+    reason = "shared signed fixture controls also used by other test targets"
+)]
+mod friend_setup;
+#[path = "support/request_admission.rs"]
+mod request_admission;
 
 type Check<T> = Result<T, &'static str>;
 type Hash = [u8; 32];
@@ -38,6 +54,9 @@ type Hash = [u8; 32];
 const MARKER: &str = "TEST-0.0.3";
 const TEST_PASSWORD: &str = "G0-disposable-profile";
 const PAGE: usize = 100;
+const BACKUP_SETTINGS: &str = "backup-settings.json";
+const BACKUP_PREFERENCES: &str = "backup-preferences.json";
+const BACKUP_ANCHOR: &str = "restore-backup-anchor.bin";
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +78,8 @@ struct Records {
     chat_lock_entry_hidden: bool,
     chat_lock_has_code: bool,
     backup_reservations: u64,
+    backup_floors: BackupFloors,
+    backup_documents: BackupDocuments,
     queue_clock_ms: u64,
 }
 
@@ -78,6 +99,33 @@ struct Backup {
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+struct BackupFloors {
+    signed: Option<Backup>,
+    adopted: Option<AccountBackupVersion>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct BackupDocuments {
+    settings: Option<BackupSettings>,
+    preferences: Option<Hash>,
+    anchor: Option<AccountBackupVersion>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct BackupSettings {
+    protect_trusted_friends: bool,
+}
+
+#[derive(Deserialize)]
+struct SettingsDocument<T> {
+    version: u16,
+    value: T,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct SelectedBackup {
     backup: Backup,
     chosen: bool,
@@ -93,8 +141,25 @@ struct HeldSlots {
 }
 
 fn validate_fixture(fixture: &Path, expected: &Path) -> Check<Records> {
-    require_fixture(fixture)?;
+    let fixture = require_fixture(fixture)?;
     let expected = plain_path(expected, false, "baseline is missing or unsafe")?;
+    if expected.starts_with(fixture) {
+        return Err("baseline must be kept independently of the fixture");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if expected
+            .metadata()
+            .map_err(|_| "cannot check baseline permissions")?
+            .permissions()
+            .mode()
+            & 0o077
+            != 0
+        {
+            return Err("baseline must be private to its owner");
+        }
+    }
     let bytes = fs::read(expected).map_err(|_| "baseline is unreadable")?;
     serde_json::from_slice(&bytes).map_err(|_| "baseline is missing a required logical record")
 }
@@ -132,6 +197,18 @@ fn require_fixture(path: &Path) -> Check<PathBuf> {
 }
 
 fn copy_fixture(source: &Path, destination: &Path) -> Check<()> {
+    let lock = plain_path(
+        &source.join(".hub.lock"),
+        false,
+        "fixture instance lock is missing or unsafe",
+    )?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock)
+        .map_err(|_| "cannot open fixture instance lock")?;
+    lock.try_lock()
+        .map_err(|_| "fixture is in use or cannot be locked")?;
     for required in [
         "hub.redb",
         "identity.current",
@@ -139,8 +216,14 @@ fn copy_fixture(source: &Path, destination: &Path) -> Check<()> {
     ] {
         copy_file(source, destination, required)?;
     }
-    for optional in ["queue-clock", "time-floor"] {
-        if source.join(optional).symlink_metadata().is_ok() {
+    for optional in [
+        "queue-clock",
+        "time-floor",
+        BACKUP_SETTINGS,
+        BACKUP_PREFERENCES,
+        BACKUP_ANCHOR,
+    ] {
+        if file_is_present(&source.join(optional))? {
             copy_file(source, destination, optional)?;
         }
     }
@@ -150,7 +233,7 @@ fn copy_fixture(source: &Path, destination: &Path) -> Check<()> {
         "fixture vault directory is missing",
     )?;
     let target_vault = destination.join("vault");
-    fs::create_dir(&target_vault).map_err(|_| "cannot make scratch vault directory")?;
+    private_directory(&target_vault).map_err(|_| "cannot make scratch vault directory")?;
     for item in fs::read_dir(&vault).map_err(|_| "fixture vault directory is unreadable")? {
         let item = item.map_err(|_| "fixture vault entry is unreadable")?;
         let Some(name) = item.file_name().into_string().ok() else {
@@ -167,6 +250,49 @@ fn copy_fixture(source: &Path, destination: &Path) -> Check<()> {
     Ok(())
 }
 
+fn file_is_present(path: &Path) -> Check<bool> {
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => Err("fixture entry is not a regular file"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err("cannot inspect fixture file"),
+    }
+}
+
+fn private_directory(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+fn private_file(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+fn scratch_directory(root: &Path) -> Check<tempfile::TempDir> {
+    let root = plain_path(root, true, "scratch root is missing or unsafe")?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    builder
+        .tempdir_in(root)
+        .map_err(|_| "cannot create private scratch directory")
+}
+
 fn copy_file(source: &Path, destination: &Path, name: &str) -> Check<()> {
     let input = plain_path(
         &source.join(name),
@@ -175,13 +301,63 @@ fn copy_file(source: &Path, destination: &Path, name: &str) -> Check<()> {
     )?;
     let mut input = fs::File::open(input).map_err(|_| "fixture file is unreadable")?;
     // create_new makes a new inode even when the supplied fixture itself used hard links.
-    let mut output = fs::File::create_new(destination.join(name))
+    let mut output = private_file(&destination.join(name))
         .map_err(|_| "cannot create an independent scratch file")?;
     io::copy(&mut input, &mut output).map_err(|_| "cannot copy fixture file")?;
     Ok(())
 }
 
-fn open_fixture(directory: &Path) -> Check<HubApp> {
+fn read_document<T>(
+    directory: &Path,
+    name: &str,
+    decode: impl FnOnce(&[u8]) -> Check<T>,
+) -> Check<Option<T>> {
+    if !file_is_present(&directory.join(name))? {
+        return Ok(None);
+    }
+    let bytes = hub_store::data_key::read_document(directory, name)
+        .ok_or("sealed backup document did not open")?;
+    decode(&bytes).map(Some)
+}
+
+fn decode_settings<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Check<T> {
+    let document: SettingsDocument<T> =
+        serde_json::from_slice(bytes).map_err(|_| "backup settings document is invalid")?;
+    if document.version != 1 {
+        return Err("unsupported backup settings document version");
+    }
+    Ok(document.value)
+}
+
+fn backup_documents(directory: &Path) -> Check<BackupDocuments> {
+    Ok(BackupDocuments {
+        settings: read_document(directory, BACKUP_SETTINGS, decode_settings)?,
+        preferences: read_document(directory, BACKUP_PREFERENCES, |bytes| {
+            let value = decode_settings::<serde_json::Value>(bytes)?;
+            let canonical =
+                serde_json::to_vec(&value).map_err(|_| "cannot encode backup preferences")?;
+            Ok(*blake3::hash(&canonical).as_bytes())
+        })?,
+        anchor: read_document(directory, BACKUP_ANCHOR, |bytes| {
+            postcard::from_bytes(bytes).map_err(|_| "backup anchor is invalid")
+        })?,
+    })
+}
+
+fn payload_digest(
+    device: &DeviceKeyBundle,
+    owner: AccountId,
+    delivery: DeliveryId,
+    sealed: &[u8],
+) -> Check<Hash> {
+    let sealed =
+        SealedOutboxPayload::decode(sealed).map_err(|_| "pending payload seal is invalid")?;
+    let payload = open_outbox_payload(device, owner, delivery, &sealed)
+        .map_err(|_| "pending payload did not open for the expected device")?;
+    Ok(*blake3::hash(&payload).as_bytes())
+}
+
+fn open_fixture(directory: &Path) -> Check<Arc<HubApp>> {
     let record = hub_store::data_key::read_data_key_record(directory)
         .ok_or("fixture data-key vault is missing or unreadable")?;
     if record.protector_kind() == hub_crypto::VaultProtectorKind::PasswordArgon2id {
@@ -191,7 +367,9 @@ fn open_fixture(directory: &Path) -> Check<HubApp> {
         )
         .map_err(|_| "fixture data-key vault did not unlock")?;
     }
-    HubApp::open(Some(directory)).map_err(|_| "fixture startup failed")
+    HubApp::open(Some(directory))
+        .map(Arc::new)
+        .map_err(|_| "fixture startup failed")
 }
 
 fn add_record<T: Serialize>(hasher: &mut blake3::Hasher, value: &T) -> Check<()> {
@@ -254,7 +432,7 @@ fn dm_records(
     })
 }
 
-fn capture(app: &HubApp) -> Check<Records> {
+fn capture(app: &Arc<HubApp>) -> Check<Records> {
     let store = app.store();
     let identity = app
         .activate_local_account()
@@ -324,13 +502,19 @@ fn capture(app: &HubApp) -> Check<Records> {
         )?;
     }
     let mut spaces = blake3::Hasher::new();
-    for entry in view.space_directory().as_slice() {
+    let memberships = app
+        .scoped_rooms()
+        .list_spaces()
+        .map_err(|_| "cannot read Space membership")?;
+    for entry in &memberships {
         add_record(
             &mut spaces,
             &(
                 entry.room_id,
-                entry.membership_operation_id,
-                entry.joined_at_ms,
+                entry.owner_account_id,
+                entry.is_member,
+                entry.is_owner,
+                entry.is_admin,
             ),
         )?;
     }
@@ -392,13 +576,20 @@ fn capture(app: &HubApp) -> Check<Records> {
         .map_err(|_| "cannot read pending sends")?;
     let mut pending_sends = blake3::Hasher::new();
     for row in &pending {
+        let digest = payload_digest(
+            device,
+            owner,
+            DeliveryId::from_bytes(*row.request_id.as_bytes()),
+            &row.sealed,
+        )?;
         add_record(
             &mut pending_sends,
             &(
                 row.request_id.as_bytes(),
                 row.created_at_ms,
+                row.state == PendingSendState::Failed,
                 row.error_code.as_deref(),
-                *blake3::hash(&row.sealed).as_bytes(),
+                digest,
             ),
         )?;
     }
@@ -412,6 +603,16 @@ fn capture(app: &HubApp) -> Check<Records> {
             .map_err(|_| "cannot read pending deliveries")?;
         for delivery in deliveries {
             let packet = &delivery.envelope;
+            let source = if packet.kind == PacketKind::GENERIC {
+                let source = store
+                    .outbox()
+                    .payload_source(packet.delivery_id)
+                    .map_err(|_| "cannot read pending delivery source")?
+                    .ok_or("pending delivery source is missing")?;
+                Some(payload_digest(device, owner, packet.delivery_id, &source)?)
+            } else {
+                None
+            };
             add_record(
                 &mut delivery_digest,
                 &(
@@ -419,6 +620,7 @@ fn capture(app: &HubApp) -> Check<Records> {
                     packet.delivery_revision,
                     packet.packet_id,
                     packet.expires_at_ms,
+                    source,
                 ),
             )?;
             delivery_count += 1;
@@ -431,6 +633,10 @@ fn capture(app: &HubApp) -> Check<Records> {
         .chat_locks()
         .try_settings(owner)
         .map_err(|_| "cannot read chat lock preferences")?;
+    let versions = store
+        .own_account_backup_versions()
+        .state(owner)
+        .map_err(|_| "cannot read backup versions")?;
     Ok(Records {
         owner,
         device: identity.device_id(),
@@ -454,7 +660,7 @@ fn capture(app: &HubApp) -> Check<Records> {
             digest: *delivery_digest.finalize().as_bytes(),
         },
         spaces: RecordDigest {
-            count: view.space_directory().len() as u64,
+            count: memberships.len() as u64,
             digest: *spaces.finalize().as_bytes(),
         },
         read_receipts_enabled: store
@@ -464,11 +670,15 @@ fn capture(app: &HubApp) -> Check<Records> {
             == ReceiptPreference::Enabled,
         chat_lock_entry_hidden: chat.entry_hidden,
         chat_lock_has_code: chat.code.is_some(),
-        backup_reservations: store
-            .own_account_backup_versions()
-            .state(owner)
-            .map_err(|_| "cannot read backup counter")?
-            .reserved_counter,
+        backup_reservations: versions.reserved_counter,
+        backup_floors: BackupFloors {
+            signed: versions.signed_floor.map(|floor| Backup {
+                version: floor.version,
+                ciphertext: floor.ciphertext_hash,
+            }),
+            adopted: versions.adopted_floor,
+        },
+        backup_documents: backup_documents(store.data_dir())?,
         queue_clock_ms: store.queue_clock().total_ms(),
     })
 }
@@ -481,6 +691,40 @@ fn compare(expected: &Records, mut reopened: Records) -> Check<()> {
     }
     reopened.queue_clock_ms = expected.queue_clock_ms;
     reopened.backup_reservations = expected.backup_reservations;
+    for (same, error) in [
+        (
+            reopened.dm == expected.dm,
+            "reopened DM archive differs from baseline",
+        ),
+        (
+            reopened.contacts == expected.contacts,
+            "reopened contact evidence differs from baseline",
+        ),
+        (
+            reopened.spaces == expected.spaces,
+            "reopened Space membership differs from baseline",
+        ),
+        (
+            reopened.pending_sends == expected.pending_sends,
+            "reopened pending sends differ from baseline",
+        ),
+        (
+            reopened.pending_deliveries == expected.pending_deliveries,
+            "reopened pending deliveries differ from baseline",
+        ),
+        (
+            reopened.backup_documents == expected.backup_documents,
+            "reopened backup documents differ from baseline",
+        ),
+        (
+            reopened.backup_floors == expected.backup_floors,
+            "reopened backup floors differ from baseline",
+        ),
+    ] {
+        if !same {
+            return Err(error);
+        }
+    }
     if reopened != *expected {
         return Err("reopened logical records differ from the private 0.0.3 baseline");
     }
@@ -494,8 +738,20 @@ fn reopen_003() -> Check<()> {
         PathBuf::from(env::var_os("HUB_003_FIXTURE").ok_or("HUB_003_FIXTURE is required")?);
     let baseline =
         PathBuf::from(env::var_os("HUB_003_EXPECTED").ok_or("HUB_003_EXPECTED is required")?);
-    let fixture = require_fixture(&fixture)?;
-    let scratch = tempfile::tempdir().map_err(|_| "cannot create scratch fixture directory")?;
+    validate_release(
+        &fixture,
+        &baseline,
+        env::var_os("HUB_003_RECORD_BASELINE").is_some(),
+    )
+}
+
+fn validate_release(fixture: &Path, baseline: &Path, recording: bool) -> Check<()> {
+    if recording {
+        return Err("baseline recording is unavailable during release validation");
+    }
+    let fixture = require_fixture(fixture)?;
+    let mut expected = validate_fixture(&fixture, baseline)?;
+    let scratch = scratch_directory(&env::temp_dir())?;
     if scratch
         .path()
         .canonicalize()
@@ -504,46 +760,25 @@ fn reopen_003() -> Check<()> {
     {
         return Err("scratch must be independent of the fixture");
     }
-    let recording = env::var("HUB_003_RECORD_BASELINE").as_deref() == Ok("1");
-    let expected = if recording {
-        None
-    } else {
-        Some(validate_fixture(&fixture, &baseline)?)
-    };
     copy_fixture(&fixture, scratch.path())?;
     let snapshot = || {
         let app = open_fixture(scratch.path())?;
         capture(&app)
     };
     let after = snapshot()?;
-    if let Some(mut expected) = expected {
-        let queue_clock_ms = after.queue_clock_ms;
-        let backup_reservations = after.backup_reservations;
-        compare(&expected, after)?;
-        expected.queue_clock_ms = queue_clock_ms;
-        expected.backup_reservations = backup_reservations;
-        return compare(&expected, snapshot()?);
-    }
-    let parent = baseline
-        .parent()
-        .ok_or("baseline needs an explicit directory")?;
-    let parent = plain_path(parent, true, "baseline directory is missing or unsafe")?;
-    if parent.starts_with(&fixture) {
-        return Err("baseline must be kept independently of the fixture");
-    }
-    let name = baseline.file_name().ok_or("baseline needs a file name")?;
-    let encoded = serde_json::to_vec_pretty(&after).map_err(|_| "cannot encode baseline")?;
-    let mut file = fs::File::create_new(parent.join(name))
-        .map_err(|_| "cannot create baseline; use a new private path")?;
-    file.write_all(&encoded)
-        .map_err(|_| "cannot write baseline")
+    let queue_clock_ms = after.queue_clock_ms;
+    let backup_reservations = after.backup_reservations;
+    compare(&expected, after)?;
+    expected.queue_clock_ms = queue_clock_ms;
+    expected.backup_reservations = backup_reservations;
+    compare(&expected, snapshot()?)
 }
 
 #[test]
 fn fixture_validator_rejects_missing_fixture() {
     let directory = tempfile::tempdir().unwrap();
     let expected = directory.path().join("expected.json");
-    fs::write(&expected, "{}").unwrap();
+    private_file(&expected).unwrap().write_all(b"{}").unwrap();
     assert_eq!(
         validate_fixture(&directory.path().join("missing"), &expected).err(),
         Some("fixture is missing")
@@ -553,13 +788,546 @@ fn fixture_validator_rejects_missing_fixture() {
 #[test]
 fn fixture_validator_rejects_missing_logical_record() {
     let directory = tempfile::tempdir().unwrap();
+    let fixture = directory.path().join("fixture");
+    fs::create_dir(&fixture).unwrap();
     let expected = directory.path().join("expected.json");
-    fs::write(directory.path().join(MARKER), "disposable fixture\n").unwrap();
-    fs::write(&expected, "{}").unwrap();
+    fs::write(fixture.join(MARKER), "disposable fixture\n").unwrap();
+    private_file(&expected).unwrap().write_all(b"{}").unwrap();
     assert_eq!(
-        validate_fixture(directory.path(), &expected).err(),
+        validate_fixture(&fixture, &expected).err(),
         Some("baseline is missing a required logical record")
     );
+}
+
+#[test]
+fn fixture_validator_rejects_a_baseline_inside_the_fixture() {
+    let fixture = tempfile::tempdir().unwrap();
+    fs::write(fixture.path().join(MARKER), "disposable fixture\n").unwrap();
+    let baseline = fixture.path().join("expected.json");
+    fs::write(&baseline, "{}").unwrap();
+    assert_eq!(
+        validate_fixture(fixture.path(), &baseline).err(),
+        Some("baseline must be kept independently of the fixture")
+    );
+}
+
+#[test]
+fn fixture_validator_copies_backup_evidence() {
+    let source = tempfile::tempdir().unwrap();
+    let copy = scratch_directory(&env::temp_dir()).unwrap();
+    fs::create_dir(source.path().join("vault")).unwrap();
+    for file in [
+        "hub.redb",
+        "identity.current",
+        hub_store::data_key::DATA_KEY_FILE,
+        ".hub.lock",
+        "backup-settings.json",
+        "backup-preferences.json",
+        "restore-backup-anchor.bin",
+    ] {
+        fs::write(source.path().join(file), file).unwrap();
+    }
+    copy_fixture(source.path(), copy.path()).unwrap();
+    for file in [
+        "backup-settings.json",
+        "backup-preferences.json",
+        "restore-backup-anchor.bin",
+    ] {
+        assert!(
+            copy.path().join(file).is_file(),
+            "{file} must accompany the copy"
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            copy.path().metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            copy.path()
+                .join(BACKUP_SETTINGS)
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    assert!(scratch_directory(Path::new(env!("CARGO_MANIFEST_DIR"))).is_err());
+}
+
+#[test]
+fn fixture_validator_requires_a_closed_profile_and_existing_baseline() {
+    let directory = scratch_directory(&env::temp_dir()).unwrap();
+    let fixture = directory.path().join("fixture");
+    private_directory(&fixture).unwrap();
+    fs::write(fixture.join(MARKER), "disposable fixture\n").unwrap();
+    let baseline = directory.path().join("missing.json");
+    assert_eq!(
+        validate_release(&fixture, &baseline, true),
+        Err("baseline recording is unavailable during release validation")
+    );
+    assert_eq!(
+        validate_release(&fixture, &baseline, false),
+        Err("baseline is missing or unsafe")
+    );
+    assert!(!baseline.exists());
+    assert_eq!(
+        copy_fixture(&fixture, directory.path()),
+        Err("fixture instance lock is missing or unsafe")
+    );
+    assert!(!fixture.join(".hub.lock").exists());
+    let lock = private_file(&fixture.join(".hub.lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert_eq!(
+        copy_fixture(&fixture, directory.path()),
+        Err("fixture is in use or cannot be locked")
+    );
+}
+
+struct SeedAccount {
+    app: Arc<HubApp>,
+    owner: AccountId,
+    device: Arc<DeviceKeyBundle>,
+}
+
+impl SeedAccount {
+    fn new(path: &Path) -> Self {
+        private_directory(path).unwrap();
+        let password = VaultPassword::new(TEST_PASSWORD);
+        hub_store::data_key::unlock_or_create_with_password(path, &password).unwrap();
+        let app = open_fixture(path).unwrap();
+        app.create_account(hub_app::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let device = app.unlock_local_device_password(&password, 0).unwrap();
+        let owner = device.identity().account_id();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(VaultKey::new(owner, VaultRecordKind::Root), &password, 0)
+            .unwrap();
+        let mnemonic = hub_crypto::AccountMnemonic::import(&root.backup_words()).unwrap();
+        let authority = app.current_manifest_authority(owner).unwrap();
+        friend_setup::install_local(
+            &app,
+            &mnemonic,
+            device.signing_device(),
+            authority.operations(),
+        );
+        Self {
+            app,
+            owner,
+            device: device.into_shared_signing_device(),
+        }
+    }
+
+    fn authority(&self) -> hub_app::CurrentManifestAuthority {
+        self.app.current_manifest_authority(self.owner).unwrap()
+    }
+
+    fn card(&self) -> hub_core::hub_card::HubCard {
+        self.app
+            .store()
+            .hub_cards()
+            .local_route_card(self.owner)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn pending_owner(&self) -> PendingSendOwner {
+        PendingSendOwner {
+            account_id: self.owner,
+            device_id: self.device.device_id(),
+            device_generation: self.device.generation(),
+        }
+    }
+}
+
+async fn seed_contact(local: &SeedAccount, peer: &SeedAccount) {
+    for (account, other) in [(local, peer), (peer, local)] {
+        let authority = other.authority();
+        let root = other
+            .app
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(other.owner, VaultRecordKind::Root),
+                &VaultPassword::new(TEST_PASSWORD),
+                0,
+            )
+            .unwrap();
+        let mnemonic = hub_crypto::AccountMnemonic::import(&root.backup_words()).unwrap();
+        friend_setup::install_peer(
+            &account.app,
+            &mnemonic,
+            &other.device,
+            authority.operations(),
+        );
+    }
+    let request = peer
+        .app
+        .friend_authoring()
+        .request(
+            peer.device.as_ref(),
+            peer.authority(),
+            &peer.card(),
+            &local.card(),
+            hub_core::friend::FriendDisplayName::new("TEST peer".to_owned()).unwrap(),
+            1_000,
+            &mut hub_crypto::OsEntropy,
+        )
+        .unwrap();
+    request_admission::admit(
+        Arc::clone(&local.app),
+        &local.device,
+        &request.request,
+        peer.authority().operations(),
+        1_500,
+    )
+    .await
+    .unwrap();
+    local
+        .app
+        .friend_authoring()
+        .accept(
+            local.device.as_ref(),
+            local.authority(),
+            &local.card(),
+            peer.owner,
+            request.request_id,
+            2_500,
+            &mut hub_crypto::OsEntropy,
+        )
+        .unwrap();
+}
+
+fn seed_backup(account: &SeedAccount, selected: bool) {
+    use hub_core::{
+        account_state_export::ExportPreferences,
+        bounded::{BoundedString, BoundedVec},
+    };
+    let store = account.app.store();
+    let root = store
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(account.owner, VaultRecordKind::Root),
+            &VaultPassword::new(TEST_PASSWORD),
+            0,
+        )
+        .unwrap();
+    let export = account
+        .app
+        .export_account_state(
+            Some(&root),
+            ExportPreferences {
+                language: BoundedString::new("en".to_owned()).unwrap(),
+                theme: BoundedString::new("dark".to_owned()).unwrap(),
+                requests_with_code: None,
+                requests_from_spaces: None,
+                protect_trusted_friends: Some(!selected),
+                nicknames: BoundedVec::new(vec![]).unwrap(),
+                spaces: BoundedVec::new(vec![]).unwrap(),
+                desktop_documents: BoundedVec::new(vec![]).unwrap(),
+                ext: Default::default(),
+            },
+            &mut hub_crypto::OsEntropy,
+        )
+        .unwrap();
+    let verified = verify_account_backup(export.bytes(), account.owner).unwrap();
+    let version = verified.envelope().unsigned.metadata.backup_version;
+    let versions = store.own_account_backup_versions();
+    versions
+        .observe_signed_floor(account.owner, &verified)
+        .unwrap();
+    versions.observe_adopted(account.owner, version).unwrap();
+    store
+        .backup_buddies()
+        .hold(account.owner, account.owner, export.bytes(), 2_600)
+        .unwrap();
+    if selected {
+        store
+            .account_backup_adoptions()
+            .pick(account.owner, export.bytes())
+            .unwrap();
+    }
+    let directory = store.data_dir();
+    for (name, value) in [
+        (
+            BACKUP_SETTINGS,
+            serde_json::json!({"protectTrustedFriends": !selected}),
+        ),
+        (
+            BACKUP_PREFERENCES,
+            serde_json::json!({
+                "accountId": data_encoding::HEXLOWER.encode(account.owner.as_bytes()),
+                "language": "en", "theme": "dark", "documents": [], "spaces": []
+            }),
+        ),
+    ] {
+        hub_store::data_key::write_document(
+            directory,
+            name,
+            &serde_json::to_vec(&serde_json::json!({"version": 1, "value": value})).unwrap(),
+        )
+        .unwrap();
+    }
+    hub_store::data_key::write_document(
+        directory,
+        BACKUP_ANCHOR,
+        &postcard::to_allocvec(&version).unwrap(),
+    )
+    .unwrap();
+}
+
+async fn seed_profile(
+    account: &SeedAccount,
+    peer: &SeedAccount,
+    selected: bool,
+) -> hub_store::SendRequestId {
+    use hub_core::{
+        direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage},
+        wire::ContentType,
+    };
+    seed_contact(account, peer).await;
+    account
+        .app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&account.device),
+            account.authority(),
+            peer.owner,
+            ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned()).unwrap(),
+            &DirectMessage::encode_text("TEST 0.0.3 queued DM", None, [63; 16]).unwrap(),
+            3_000,
+            &mut hub_crypto::OsEntropy,
+        )
+        .unwrap();
+    account
+        .app
+        .scoped_rooms()
+        .create_space(&account.device, "TEST 0.0.3 Space", 3_100)
+        .unwrap();
+    let request = hub_store::SendRequestId::from_bytes([7; 16]);
+    let sealed = hub_crypto::seal_outbox_payload(
+        &account.device,
+        account.owner,
+        DeliveryId::from_bytes(*request.as_bytes()),
+        br#"{"text":"TEST unsent composer draft"}"#,
+        &mut hub_crypto::OsEntropy,
+    )
+    .unwrap()
+    .encode()
+    .unwrap();
+    let store = account.app.store();
+    store
+        .put_pending_send(account.pending_owner(), request, 3_200, &sealed)
+        .unwrap();
+    if selected {
+        store
+            .mark_pending_send(
+                account.pending_owner(),
+                request,
+                PendingSendState::Failed,
+                None,
+            )
+            .unwrap();
+    }
+    store
+        .mailbox()
+        .set_receipt_preference(account.owner, ReceiptPreference::Disabled)
+        .unwrap();
+    seed_backup(account, selected);
+    request
+}
+
+fn write_baseline(path: &Path, records: &Records) -> Check<()> {
+    let mut file = private_file(path).map_err(|_| "cannot create independent TEST baseline")?;
+    let bytes = serde_json::to_vec_pretty(records).map_err(|_| "cannot encode TEST baseline")?;
+    file.write_all(&bytes)
+        .map_err(|_| "cannot write TEST baseline")
+}
+
+fn enqueue_dm_without_source(app: &Arc<HubApp>, peer: &SeedAccount, owner: PendingSendOwner) {
+    use hub_core::{
+        direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage},
+        wire::{ContentType, PayloadClass},
+    };
+    let local = app.current_manifest_authority(owner.account_id).unwrap();
+    let peer_authority = peer.authority();
+    let password = VaultPassword::new(TEST_PASSWORD);
+    let device = app.unlock_local_device_password(&password, 0).unwrap();
+    let sender = hub_store::SenderSelector {
+        account_id: owner.account_id,
+        device_id: owner.device_id,
+        device_generation: owner.device_generation,
+    };
+    // Use the signed legacy-free outbox primitive to inject the missing source
+    // fault in this scratch copy. The app authoring gate always seals a source.
+    app.store()
+        .outbox()
+        .enqueue_new(
+            sender,
+            peer.owner,
+            &mut hub_crypto::OsEntropy,
+            |allocation, entropy| {
+                hub_crypto::encrypt_packet_with_nonce(
+                    device.signing_device(),
+                    local.manifest(),
+                    peer_authority.manifest(),
+                    hub_crypto::PacketMetadata {
+                        delivery_id: allocation.delivery_id,
+                        delivery_revision: allocation.delivery_revision,
+                        packet_seq: allocation.packet_seq,
+                        created_at_ms: 3_300,
+                        expires_at_ms: None,
+                        kind: PacketKind::GENERIC,
+                        content_type: ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                            .unwrap(),
+                        schema_version: 1,
+                        payload_class: PayloadClass::INLINE,
+                    },
+                    allocation.nonce,
+                    &DirectMessage::encode_text("TEST outbox source fault", None, [64; 16])
+                        .unwrap(),
+                    entropy,
+                )
+            },
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn fixture_validator_populated_profiles() -> Check<()> {
+    let scratch = scratch_directory(&env::temp_dir())?;
+    let release_root = env::var_os("HUB_003_SEED_DIR").map(PathBuf::from);
+    let root = if let Some(root) = &release_root {
+        let revision = std::process::Command::new("git")
+            .args(["rev-parse", "--short=9", "HEAD"])
+            .output()
+            .map_err(|_| "cannot verify fixture seeding revision")?;
+        if !revision.status.success() || revision.stdout.strip_suffix(b"\n") != Some(b"e7ef0c183") {
+            return Err("persistent TEST profiles must be seeded by release 0.0.3");
+        }
+        let root = plain_path(root, true, "disposable TEST output directory is missing")?;
+        if root.file_name().and_then(|name| name.to_str()) != Some("pkg-G0-fixture")
+            || fs::read_dir(&root)
+                .map_err(|_| "cannot inspect TEST output directory")?
+                .next()
+                .is_some()
+        {
+            return Err("persistent TEST output needs an empty pkg-G0-fixture directory");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if root
+                .metadata()
+                .map_err(|_| "cannot check TEST output permissions")?
+                .permissions()
+                .mode()
+                & 0o777
+                != 0o700
+            {
+                return Err("persistent TEST output directory must have mode 700");
+            }
+        }
+        root
+    } else {
+        scratch.path().to_path_buf()
+    };
+    let peer = SeedAccount::new(&scratch.path().join("peer"));
+    for (label, selected) in [("queued", false), ("selected", true)] {
+        let source = root.join(label);
+        let baseline = root.join(format!("{label}.json"));
+        let account = SeedAccount::new(&source);
+        let request = seed_profile(&account, &peer, selected).await;
+        let expected = capture(&account.app)?;
+        assert_eq!(expected.dm.count, 1);
+        assert!(expected.pending_deliveries.count > 0);
+        assert_eq!(expected.pending_sends.count, 1);
+        assert_eq!(expected.contacts.count, 1);
+        assert_eq!(expected.spaces.count, 1);
+        assert!(!expected.held_backups.is_empty());
+        assert_eq!(expected.selected_backups.len(), usize::from(selected));
+        assert!(
+            expected.backup_floors.signed.is_some() && expected.backup_floors.adopted.is_some()
+        );
+        assert!(expected.backup_reservations > 0);
+        write_baseline(&baseline, &expected)?;
+        drop(account);
+        private_file(&source.join(MARKER))
+            .unwrap()
+            .write_all(b"disposable fixture\n")
+            .unwrap();
+        if release_root.is_some() {
+            continue;
+        }
+        validate_release(&source, &baseline, false)?;
+        let copy = scratch_directory(&env::temp_dir())?;
+        copy_fixture(&source, copy.path())?;
+        let app = open_fixture(copy.path())?;
+        let owner = PendingSendOwner {
+            account_id: expected.owner,
+            device_id: expected.device,
+            device_generation: expected.generation,
+        };
+        fs::remove_file(copy.path().join(BACKUP_SETTINGS)).unwrap();
+        assert_eq!(
+            compare(&expected, capture(&app)?),
+            Err("reopened backup documents differ from baseline")
+        );
+        copy_file(&source, copy.path(), BACKUP_SETTINGS)?;
+        let state = if selected {
+            PendingSendState::Failed
+        } else {
+            PendingSendState::Queued
+        };
+        let changed = if selected {
+            PendingSendState::Queued
+        } else {
+            PendingSendState::Failed
+        };
+        app.store()
+            .mark_pending_send(owner, request, changed, None)
+            .unwrap();
+        assert_eq!(
+            compare(&expected, capture(&app)?),
+            Err("reopened pending sends differ from baseline")
+        );
+        app.store()
+            .mark_pending_send(owner, request, state, None)
+            .unwrap();
+        app.store().discard_pending_send(owner, request).unwrap();
+        assert_eq!(
+            compare(&validate_fixture(&source, &baseline)?, capture(&app)?),
+            Err("reopened pending sends differ from baseline")
+        );
+        let before_floor_change = capture(&app)?;
+        let floor = expected.backup_floors.adopted.unwrap();
+        app.store()
+            .own_account_backup_versions()
+            .observe_adopted(
+                expected.owner,
+                AccountBackupVersion {
+                    counter: floor.counter + 1,
+                    ..floor
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            compare(&before_floor_change, capture(&app)?),
+            Err("reopened backup floors differ from baseline")
+        );
+        enqueue_dm_without_source(&app, &peer, owner);
+        assert_eq!(
+            capture(&app).err(),
+            Some("pending delivery source is missing")
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -584,7 +1352,9 @@ fn fixture_validator_reopens_an_independent_test_copy() -> Check<()> {
     let baseline = directory.path().join("expected.json");
     let mut serialized =
         serde_json::to_value(&expected).map_err(|_| "cannot encode TEST baseline")?;
-    fs::write(&baseline, serialized.to_string()).map_err(|_| "cannot write TEST baseline")?;
+    private_file(&baseline)
+        .and_then(|mut file| file.write_all(serialized.to_string().as_bytes()))
+        .map_err(|_| "cannot write TEST baseline")?;
     let copy = directory.path().join("copy");
     fs::create_dir(&copy).map_err(|_| "cannot create copy directory")?;
     copy_fixture(&require_fixture(&source)?, &copy)?;
