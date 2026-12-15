@@ -315,9 +315,13 @@ impl DesktopState {
                         {
                             return Err(hub_app::AccountBackupImportError::Changed);
                         }
-                    } else if !held.chosen() && !self.app.store().has_staged_backup_history()? {
-                        // Before J1, a newest file had no chosen bit. Its signed history
-                        // is checked below before the legacy selection can be taken over.
+                    } else if !held.chosen()
+                        && !self
+                            .app
+                            .has_matching_staged_backup_history(owner, held.blob())?
+                    {
+                        // Before J1 a newest file had no chosen bit. Unrelated staged
+                        // history cannot authorize taking over an unconfirmed offer.
                         return Err(hub_app::AccountBackupImportError::Changed);
                     }
                 }
@@ -329,15 +333,6 @@ impl DesktopState {
                         &file.history,
                     )?;
                     return Ok((adoption, Some(*review)));
-                }
-                if file.history.is_empty() && self.app.store().has_staged_backup_history()? {
-                    // Refuse mismatched unbound parts before begin so a different file
-                    // cannot strand the journal in a permanently unfinishable state.
-                    let legacy = hub_app::AccountBackupFile {
-                        state: file.state.clone(),
-                        history: self.app.store().staged_backup_history()?,
-                    };
-                    legacy.validate_history(&root)?;
                 }
                 self.app
                     .adopt_settings_backup_file(&root, &file)
@@ -706,11 +701,11 @@ impl DesktopState {
             return Err(error("account_import_file_changed"));
         }
         if !saved.history.is_empty()
-            || self
-                .app
-                .store()
-                .has_staged_backup_history()
-                .map_err(|_| error("account_import_failed"))?
+            || hub_app::run_store_work(|| {
+                self.app
+                    .has_matching_staged_backup_history(owner, saved.pending.blob())
+            })
+            .map_err(map_import_error)?
         {
             drop(saved.history);
             self.require_account_backup_binding(&prepared).await?;
@@ -814,8 +809,10 @@ mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
 
-    #[tokio::test]
-    async fn file_003_cancel_unlock_then_resume_and_finish_the_begun_copy() {
+    async fn export_with_history(
+        state: &DesktopState,
+        id: hub_store::LocalIdentity,
+    ) -> (hub_app::PendingAccountStateExport, Vec<u8>) {
         use hub_core::{
             account_state_export::AccountHistoryPart,
             bounded::{BoundedString, BoundedVec},
@@ -824,13 +821,6 @@ mod tests {
             ids::AccountId,
             wire::WireVersion,
         };
-        let dir = tempfile::tempdir().unwrap();
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("local.yabk");
-        let state = DesktopState::open(Some(dir.path())).unwrap();
-        state.create_account().await.unwrap();
-        let id = state.app.store().local_identity().unwrap().unwrap();
-        let owner = encode_id(id.account_id().as_bytes());
         let root = state.unlock_backup_root(id, None).await.unwrap();
         let export = state
             .app
@@ -884,6 +874,96 @@ mod tests {
             )
             .unwrap();
         root.lock();
+        (export, sealed)
+    }
+
+    #[tokio::test]
+    async fn file_003_stale_history_allows_state_only_settings_import_and_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("state.yabk");
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state.create_account().await.unwrap();
+        let id = state.app.store().local_identity().unwrap().unwrap();
+        let owner = encode_id(id.account_id().as_bytes());
+        let (_, stale) = export_with_history(&state, id).await;
+        let (newer, _) = export_with_history(&state, id).await;
+        let parts = vec![stale];
+        let store = state.app.store();
+        store.stage_backup_history(&parts).unwrap();
+        std::fs::write(&path, newer.bytes()).unwrap();
+
+        for source in [BackupImportSource::File(&path), BackupImportSource::Pending] {
+            if matches!(source, BackupImportSource::Pending) {
+                // Simulate a 0.0.3 begin with no reviewed history.
+                store
+                    .account_backup_adoptions()
+                    .begin(id.account_id(), newer.bytes())
+                    .unwrap();
+            }
+            let prepared = state
+                .prepare_account_backup_action(owner.clone())
+                .await
+                .unwrap();
+            let BackupImportResponse::Imported(result) =
+                state.import_backup(prepared, source, None).await.unwrap()
+            else {
+                panic!("unrelated history must not require discard");
+            };
+            assert_eq!(result.history.parts, 0);
+            assert!(!result.history.incomplete);
+            state
+                .finish_settings_import(
+                    owner.clone(),
+                    result.ciphertext_hash,
+                    result.finish_id,
+                    false,
+                )
+                .await
+                .unwrap();
+            assert!(!state.backup_import_pending().unwrap());
+            assert_eq!(store.staged_backup_history().unwrap(), parts);
+        }
+
+        // A skipped, unchosen offer still needs the person's approval. The stale
+        // parts are not evidence that they picked this file in 0.0.3.
+        store
+            .write_restore_backup_search_window(hub_store::RestoreBackupSearchWindow {
+                opened_ms: 1,
+                until_ms: u64::MAX,
+                skipped: true,
+                started_empty: false,
+            })
+            .unwrap();
+        let journal = store.account_backup_adoptions();
+        journal.offer(id.account_id(), newer.bytes()).unwrap();
+        let prepared = state.prepare_account_backup_action(owner).await.unwrap();
+        assert_eq!(
+            state
+                .import_backup(prepared, BackupImportSource::Pending, None)
+                .await
+                .unwrap_err()
+                .code,
+            "account_import_file_changed"
+        );
+        assert!(!journal.pending(id.account_id()).unwrap().unwrap().begun());
+        assert_eq!(store.staged_backup_history().unwrap(), parts);
+    }
+
+    #[tokio::test]
+    async fn file_003_cancel_unlock_then_resume_and_finish_the_begun_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("local.yabk");
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state.create_account().await.unwrap();
+        let id = state.app.store().local_identity().unwrap().unwrap();
+        let owner = encode_id(id.account_id().as_bytes());
+        let (export, sealed) = export_with_history(&state, id).await;
+        let verified =
+            hub_crypto::account_backup::verify_account_backup(export.bytes(), id.account_id())
+                .unwrap();
+        let header = &verified.envelope().unsigned;
         std::fs::write(&path, [export.bytes(), &sealed].concat()).unwrap();
         let prepared = state
             .prepare_account_backup_action(owner.clone())

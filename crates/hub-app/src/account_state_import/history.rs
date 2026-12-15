@@ -8,13 +8,14 @@ use std::{collections::HashSet, io::Read, path::Path, sync::Arc};
 
 use hub_core::{
     account_backup::{
-        ACCOUNT_BACKUP_HEADER_BYTES, MAX_ACCOUNT_BACKUP_BYTES, MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES,
-        account_backup_part_len, split_account_backup_file,
+        ACCOUNT_BACKUP_HEADER_BYTES, AccountBackupUnsigned, MAX_ACCOUNT_BACKUP_BYTES,
+        MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES, account_backup_part_len, split_account_backup_file,
     },
     account_state_export::{
         ACCOUNT_HISTORY_EXPORT_SCHEMA, ACCOUNT_STATE_EXPORT_SCHEMA, AccountHistoryPart,
     },
     codec::{CanonicalWireError, decode_canonical_body},
+    ids::AccountId,
 };
 use hub_crypto::{DeviceKeyBundle, RootVaultSession, account_backup::verify_account_backup};
 
@@ -125,7 +126,7 @@ impl AccountBackupFile {
         &self,
         root: &RootVaultSession,
     ) -> Result<(), AccountBackupImportError> {
-        open_history(root, &self.state, &self.history).map(|_| ())
+        open_history(root, &self.state, &self.history, HistoryOrigin::File).map(|_| ())
     }
 }
 
@@ -144,6 +145,13 @@ impl HubApp {
         AccountBackupImportError,
     > {
         if file.history.is_empty() {
+            // Check matching legacy history before begin, while a refusal can still
+            // leave the journal untouched.
+            let staged = self.store().staged_backup_history()?;
+            if !staged.is_empty() {
+                open_history(root, &file.state, &staged, HistoryOrigin::Unbound)?;
+            }
+            drop(staged);
             return self.adopt_settings_account_backup(root, &file.state);
         }
         let review = self.review_backup_file(
@@ -214,6 +222,20 @@ impl HubApp {
         self.replay_history(root, device, row, false).await
     }
 
+    /// Check the signed binding without unlocking a root just for unrelated 0.0.3 parts.
+    pub fn has_matching_staged_backup_history(
+        &self,
+        owner: AccountId,
+        state: &[u8],
+    ) -> Result<bool, AccountBackupImportError> {
+        let parts = self.store().staged_backup_history()?;
+        if parts.is_empty() {
+            return Ok(false);
+        }
+        let verified = verify_account_backup(state, owner)?;
+        history_matches(&verified.envelope().unsigned, &parts)
+    }
+
     #[cfg(test)]
     pub(crate) async fn fail_last_backup_history_entry(
         &self,
@@ -249,13 +271,18 @@ impl HubApp {
             mut history,
             ..
         } = row;
-        let legacy = history.is_empty() && self.store().has_staged_backup_history()?;
-        if legacy {
-            history = crate::run_store_work(|| self.store().staged_backup_history())?;
-        }
-        let (source, opened, incomplete) =
-            crate::run_store_work(|| open_history(root, pending.blob(), &history))?;
-        let legacy_hashes = legacy.then(|| {
+        let legacy = history.is_empty();
+        let (source, opened, incomplete) = crate::run_store_work(|| {
+            let origin = if legacy {
+                history = self.store().staged_backup_history()?;
+                HistoryOrigin::Unbound
+            } else {
+                HistoryOrigin::File
+            };
+            open_history(root, pending.blob(), &history, origin)
+        })?;
+        // Only an admitted batch can be retired or offered for explicit discard.
+        let legacy_hashes = (legacy && !opened.is_empty()).then(|| {
             history
                 .iter()
                 .map(|blob| *blake3::hash(blob).as_bytes())
@@ -370,31 +397,22 @@ type OpenedHistory = (
     bool,
 );
 
-/// Verify the whole sequence before admitting even its first row. A forward gap or a missing
-/// terminal is salvageable. Duplicates, inversions and rows past the terminal are ambiguous.
-fn open_history(
-    root: &RootVaultSession,
-    state: &[u8],
+enum HistoryOrigin {
+    File,
+    Unbound,
+}
+
+/// Check the whole signed batch before decrypting any part. Only a version or
+/// generation mismatch distinguishes another export from a damaged one.
+fn history_matches(
+    state: &AccountBackupUnsigned,
     history: &[Vec<u8>],
-) -> Result<OpenedHistory, AccountBackupImportError> {
-    let owner = root.root().account_id();
-    let verified = verify_account_backup(state, owner)?;
-    let state = &verified.envelope().unsigned;
+) -> Result<bool, AccountBackupImportError> {
     if state.metadata.payload_schema != ACCOUNT_STATE_EXPORT_SCHEMA {
         return Err(AccountBackupImportError::Unsupported);
     }
-    let source = admission::CopySource::Backup {
-        device_id: state.metadata.backup_version.author_device_id,
-        generation: state.ext.author_device_generation.unwrap_or(1),
-    };
-    let mut opened = Vec::with_capacity(history.len());
-    let mut next = 0_u64;
-    let mut ended = false;
-    let mut gap = false;
-    let mut previous = None;
-    let mut exported = None;
     for blob in history {
-        let verified = verify_account_backup(blob, owner)?;
+        let verified = verify_account_backup(blob, state.metadata.owner)?;
         let unsigned = &verified.envelope().unsigned;
         if unsigned.metadata.payload_schema != ACCOUNT_HISTORY_EXPORT_SCHEMA {
             return Err(AccountBackupImportError::Malformed);
@@ -402,8 +420,48 @@ fn open_history(
         if unsigned.metadata.backup_version != state.metadata.backup_version
             || unsigned.ext.author_device_generation != state.ext.author_device_generation
         {
-            return Err(AccountBackupImportError::Changed);
+            return Ok(false);
         }
+    }
+    Ok(true)
+}
+
+/// Verify the whole sequence before admitting even its first row. A forward gap or a missing
+/// terminal is salvageable. Duplicates, inversions and rows past the terminal are ambiguous.
+fn open_history(
+    root: &RootVaultSession,
+    state: &[u8],
+    history: &[Vec<u8>],
+    origin: HistoryOrigin,
+) -> Result<OpenedHistory, AccountBackupImportError> {
+    let owner = root.root().account_id();
+    let verified = verify_account_backup(state, owner)?;
+    let state = &verified.envelope().unsigned;
+    let source = admission::CopySource::Backup {
+        device_id: state.metadata.backup_version.author_device_id,
+        generation: state.ext.author_device_generation.unwrap_or(1),
+    };
+    if !history_matches(state, history)? {
+        return match origin {
+            HistoryOrigin::File => Err(AccountBackupImportError::Changed),
+            // 0.0.3 staged parts before unlock and could replace just the state
+            // with a friend's offer. Leave the whole batch for its original state.
+            HistoryOrigin::Unbound => {
+                tracing::info!(
+                    retained_parts = history.len(),
+                    "keeping unrelated staged backup history for repair"
+                );
+                Ok((source, Vec::new(), false))
+            }
+        };
+    }
+    let mut opened = Vec::with_capacity(history.len());
+    let mut next = 0_u64;
+    let mut ended = false;
+    let mut gap = false;
+    let mut previous = None;
+    let mut exported = None;
+    for blob in history {
         let plaintext = root.open_account_backup(blob)?;
         let part: AccountHistoryPart =
             decode_canonical_body(&plaintext).map_err(|error| match error {
