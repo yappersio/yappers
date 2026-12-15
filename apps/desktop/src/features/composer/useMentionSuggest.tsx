@@ -36,11 +36,19 @@ import { applyEmojiShortcode, emojiShortcodeMatches, findEmojiShortcodeToken,
   replaceCompletedEmoji } from "./emojiShortcodeModel";
 import { readRecentEmoji, recordRecentEmoji, selectEmojiTone } from "./emojiModel";
 import { pickedReference } from "./referenceModel";
-import { createPickTracker, type ComposerDraft } from "./composerDraft";
+import type { PickedPerson } from "./conversationDrafts";
 import type { SpaceReference } from "../../state/sendIntents";
 import { getLoadedEmojiCatalog, loadEmojiCatalog, useEmojiCatalog, type EmojiCatalog } from "./emojiCatalog";
 import { emojiToneStore, useEmojiTone } from "./emojiToneStore";
 import { createPendingEmojiInput, type PendingEmojiTicket } from "./emojiPendingInput";
+
+/** The picks of the draft a composer edits, and how a pick is written into it. */
+export interface DraftPicks {
+  references: readonly SpaceReference[];
+  people: ReadonlyMap<string, string>;
+  /** Replaces `[start, end)` of the draft with `insert`, recording `add`; false when the draft refuses it. */
+  replace(start: number, end: number, insert: string, add?: { reference: SpaceReference; person?: PickedPerson }): boolean;
+}
 
 export interface MentionSuggest {
   /** The list, to put in the composer's tree. */
@@ -68,13 +76,6 @@ export interface MentionSuggest {
    * in ascending order.
    */
   references(text: string): SpaceReference[];
-  /** The draft `text` makes with the picked references adjusted to it (a send's view of the field). */
-  draftOf(text: string): ComposerDraft;
-  /**
-   * The field now holds `draft` (a send cleared it or gave it back, a kept draft reopened): its
-   * references are the picks, set as given rather than guessed from a diff.
-   */
-  adopt(draft: ComposerDraft): void;
 }
 
 /** The most picked people one message tells (`MENTION_NOTICE_ACCOUNTS`). */
@@ -110,6 +111,58 @@ export function handleMentionSuggestionKey(event: SuggestionKey, {
   }
 }
 
+/** The people picked whose "@name" `text` still holds, at most `MAX_PICKED_MENTIONS` (pure). */
+export function pickedMentions(people: ReadonlyMap<string, string>, text: string): string[] {
+  return [...people]
+    .filter(([, name]) => text.includes(`@${name}`))
+    .map(([accountId]) => accountId)
+    .slice(0, MAX_PICKED_MENTIONS);
+}
+
+/** What a pick does to `value`: the exact replacement, the reference it records, and the result. */
+export interface PickedReplacement {
+  start: number;
+  end: number;
+  insert: string;
+  reference: SpaceReference | null;
+  person?: PickedPerson;
+  value: string;
+  caret: number;
+}
+
+/**
+ * The replacement picking `candidate` for `token` makes in `value` (pure): from the token's start
+ * to where the text after the caret begins, so every span after it moves by exactly that edit.
+ */
+export function pickedReplacement(
+  value: string,
+  token: { kind: "emoji" | "channel" | "mention"; start: number; end: number; query: string; closed?: boolean },
+  candidate: SuggestionCandidate,
+): PickedReplacement | null {
+  const result = token.kind === "emoji" && "char" in candidate
+    ? applyEmojiShortcode(value, token as Parameters<typeof applyEmojiShortcode>[1], candidate)
+    : token.kind === "channel" && "channelId" in candidate
+      ? applyChannel(value, token, candidate)
+      : token.kind === "mention" && "accountId" in candidate
+        ? applyMention(value, token, candidate) : null;
+  if (result === null) return null;
+  const reference =
+    token.kind === "channel" && "channelId" in candidate
+      ? pickedReference(token.start, "#", candidate.name, "channel", candidate.channelId)
+      : token.kind === "mention" && "accountId" in candidate
+        ? pickedReference(token.start, "@", candidate.name, "member", candidate.accountId)
+        : null;
+  return {
+    start: token.start,
+    end: value.length - (result.value.length - result.caret),
+    insert: result.value.slice(token.start, result.caret),
+    reference,
+    ...("accountId" in candidate ? { person: { accountId: candidate.accountId, name: candidate.name } } : {}),
+    value: result.value,
+    caret: result.caret,
+  };
+}
+
 export function useMentionSuggest({
   enabled,
   value,
@@ -118,7 +171,7 @@ export function useMentionSuggest({
   channels = [],
   edit,
   contextKey = "",
-  opening,
+  draft,
 }: {
   /** False where nothing can be mentioned (an edit, a channel the reader may not write in). */
   enabled: boolean;
@@ -130,8 +183,12 @@ export function useMentionSuggest({
   /** Writes a picked name into the draft (`useDraftEditor`). */
   edit(next: string, caret: number): void;
   contextKey?: string;
-  /** The draft the composer opened with: its picks are the picks from the first render on. */
-  opening?: ComposerDraft;
+  /**
+   * The draft's picks, as its owner holds them (`conversationDrafts.ts`): a pick is written into it
+   * as the exact replacement of the "#" or "@" being typed, so every span after it moves by exactly
+   * that edit (G0 finding 1). Without it, picks are not recorded.
+   */
+  draft?: DraftPicks;
 }): MentionSuggest {
   const listId = useId();
   const [caret, setCaret] = useState(0);
@@ -144,16 +201,8 @@ export function useMentionSuggest({
   const latest = useRef({ enabled, contextKey });
   latest.current = { enabled, contextKey };
   const tone = useEmojiTone();
-  // #220: the spans the "#" and "@" pickers wrote, and the people picked, following the draft.
-  const tracker = useRef<ReturnType<typeof createPickTracker> | null>(null);
-  tracker.current ??= createPickTracker(opening?.text === value ? opening : undefined);
-  const picks = tracker.current;
-  picks.draftOf(value);
-  // A new context starts the picks over. An Activity re-show runs this again for the same context:
-  // the picks it held while hidden are still the draft's, and stay.
-  useEffect(() => {
-    picks.enter(contextKey, { text: value, references: [] });
-  }, [contextKey]);
+  const picks = useRef(draft);
+  picks.current = draft;
   useEffect(() => () => { lifetime.current.cancel(); pending.current = null; }, [contextKey]);
 
   // The list stands above the composer's bar, which exists once the input does.
@@ -217,25 +266,16 @@ export function useMentionSuggest({
   const pick = useCallback(
     (candidate: SuggestionCandidate) => {
       if (token === null || ("char" in candidate && candidate.group === 2)) return;
-      const result = token.kind === "emoji" && "char" in candidate
-        ? applyEmojiShortcode(value, token, candidate)
-        : token.kind === "channel" && "channelId" in candidate
-          ? applyChannel(value, token, candidate)
-          : token.kind === "mention" && "accountId" in candidate
-            ? applyMention(value, token, candidate) : null;
-      if (result === null) return;
+      const picked = pickedReplacement(value, token, candidate);
+      if (picked === null) return;
       lifetime.current.cancel(); pending.current = null;
       if ("char" in candidate) recordRecentEmoji(candidate.char);
-      const reference =
-        token.kind === "channel" && "channelId" in candidate
-          ? pickedReference(token.start, "#", candidate.name, "channel", candidate.channelId)
-          : token.kind === "mention" && "accountId" in candidate
-            ? pickedReference(token.start, "@", candidate.name, "member", candidate.accountId)
-            : null;
-      if (reference !== null) {
-        picks.pick(value, result.value, reference,
-          "accountId" in candidate ? { accountId: candidate.accountId, name: candidate.name } : undefined);
+      if (draft !== undefined) {
+        const add = picked.reference === null ? undefined
+          : { reference: picked.reference, ...(picked.person === undefined ? {} : { person: picked.person }) };
+        if (!draft.replace(picked.start, picked.end, picked.insert, add)) return;
       }
+      const result = picked;
       setCaret(result.caret);
       // The name written stays a match for itself: the list must not open again on it.
       const after = token.kind === "channel" ? findChannelToken(result.value, result.caret)
@@ -244,7 +284,7 @@ export function useMentionSuggest({
       setClosed(after === null ? null : { start: after.start, query: after.query, kind: afterKind });
       edit(result.value, result.caret);
     },
-    [edit, token, value],
+    [draft, edit, token, value],
   );
 
   const dismiss = useCallback(() => {
@@ -338,24 +378,16 @@ export function useMentionSuggest({
     />
   );
 
-  const picked = useCallback(
-    (text: string) =>
-      [...picks.people()]
-        .filter(([, name]) => text.includes(`@${name}`))
-        .map(([accountId]) => accountId)
-        .slice(0, MAX_PICKED_MENTIONS),
+  const picked = useCallback((text: string) => pickedMentions(picks.current?.people ?? new Map(), text), []);
+
+  const references = useCallback(
+    (text: string) => (picks.current?.references ?? []).filter((reference) => reference.end <= text.length),
     [],
   );
-
-  const references = useCallback((text: string) => [...picks.draftOf(text).references], [picks]);
-  const draftOf = useCallback((text: string) => picks.draftOf(text), [picks]);
-  const adopt = useCallback((draft: ComposerDraft) => picks.adopt(draft), [picks]);
 
   return {
     picked,
     references,
-    draftOf,
-    adopt,
     list,
     follow,
     onKeyDown,

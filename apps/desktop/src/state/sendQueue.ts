@@ -1,5 +1,34 @@
+// THE SEND QUEUE'S INVARIANTS (G0). Every path that takes a text message from
+// a composer to the network -- Enter, Retry, Discard, a restart's reload --
+// keeps all five; `sendQueue.invariants.test.ts` drives the real modules
+// through the risky sequences and checks them after every step.
+//
+// 1. Order per conversation. A conversation's messages are kept natively,
+//    sent and reloaded in the order their Enter came: submissions wait for
+//    the earlier ones to be kept or refused (`composer/textSend.ts`), rows
+//    send one at a time in order, a failed row holds the later ones, and a
+//    restart's rows go before this session's.
+// 2. Exactly once by request id. A kept message has one send request id; the
+//    native store keeps a request once and a committed request answers with
+//    its message instead of sending another; the queue holds a request in one
+//    row at most. A refused keep that may have committed leaves its id with
+//    the conversation: the same intent goes under it again, and before any
+//    other intent is kept the old request is discarded natively.
+// 3. The draft lets go only after the device accepted. Enter locks the text
+//    in the conversation's draft (`composer/conversationDrafts.ts`); it leaves
+//    the draft once `submit` resolves (the native write is done) and is draft
+//    text again when refused. At no moment is a message in neither place.
+// 4. Redaction at the one send boundary. A channel message's references are
+//    completed by `redactReferences` (`scopedSpaces/sendRedaction.ts`) when it
+//    is kept and when it is sent: a private channel's "#name" always carries
+//    its span, and the send waits for the Space's channel list before a
+//    "#name" no span covers goes out.
+// 5. References persist with the intent. The kept intent holds every channel
+//    span (`sendIntents.ts`, refused rather than kept short), so a restart
+//    sends exactly what Enter would have sent.
+//
 // The message send queue (MC3 finding F2: "nothing the user types is ever
-// lost"). A composer hands its text over and clears at once; the queue sends
+// lost"). A composer hands its text over once it is kept; the queue sends
 // each target's messages one at a time, in the order they were written,
 // whatever the composer does meanwhile (another message, a channel switch).
 // Every message waiting or on its way shows as a pending row in its timeline
@@ -129,8 +158,11 @@ export interface SendQueue<Target> {
    * with the message it committed, so it never goes out twice.
    */
   submit(target: Target, text: string, requestId?: string): Promise<string>;
-  /** A request id the composer gave up on (`textSend.ts`): unless a row holds it, it is discarded natively, best effort. */
-  forget(requestId: string): void;
+  /**
+   * A request id the composer gave up on (`textSend.ts`): unless a row holds it, it is discarded
+   * natively. Resolves once that is acknowledged (also when nothing was kept); rejects when it fails.
+   */
+  forget(requestId: string): Promise<void>;
   /** Puts kept messages back after a restart, before the rows this session wrote, skipping any already here. */
   hydrate(sends: readonly HydratedSend<Target>[]): void;
   /** Sends nothing more until `release`; a send already on its way finishes. Rows still queue. */
@@ -366,16 +398,14 @@ export function createSendQueue<Target, Result>(
       await write;
       return localId;
     },
-    forget(requestId) {
+    async forget(requestId) {
       const durability = dependencies.durability;
       if (durability === undefined) return;
       for (const rows of Object.values(store.getState().rows)) {
         if (rows.some((row) => row.requestId === requestId)) return;
       }
-      void (writes.get(requestId) ?? Promise.resolve())
-        .catch(() => undefined)
-        .then(() => durability.discard(requestId))
-        .catch(() => undefined);
+      await (writes.get(requestId) ?? Promise.resolve()).catch(() => undefined);
+      await durability.discard(requestId);
     },
     hydrate(sends) {
       const state = store.getState();

@@ -40,27 +40,46 @@ export function adjustReferences(
   // in [lowest, prefix] fits both the shared prefix and the shared suffix.
   const lowest = Math.max(0, shortest - suffix);
   const tailOf = (editStart: number) => Math.min(suffix, shortest - editStart);
-  const dropped = (editStart: number) => {
-    const editEnd = previous.length - tailOf(editStart);
-    return references.filter((reference) => editStart < reference.end && editEnd > reference.start).length;
-  };
-  // In that range the edit keeps one width, and the count of spans it overlaps only changes where an
-  // edit boundary meets a span's: every stretch of equal count begins at one of these starts.
+  // In that range the edit keeps one width, and the spans it overlaps at a start `a` are those
+  // starting before `a + width` less those ending by `a` -- two binary searches over the spans'
+  // sorted bounds. The count only changes where an edit boundary meets a span's, so only those
+  // starts are tried: O(n log n) in the references, never a pass over them per candidate (G0 6).
   const width = previous.length - shortest;
-  const candidates = new Set<number>([prefix, lowest]);
-  for (const reference of references) {
-    candidates.add(reference.end);
-    candidates.add(reference.start - width);
-    candidates.add(reference.start - width + 1);
-  }
   let editStart = prefix;
-  let fewest = dropped(prefix);
-  for (const candidate of candidates) {
-    if (candidate < lowest || candidate > prefix || fewest === 0) continue;
-    const count = dropped(candidate);
-    if (count < fewest) {
-      fewest = count;
-      editStart = candidate;
+  if (lowest < prefix && references.length > 0) {
+    const starts: number[] = [];
+    const ends: number[] = [];
+    for (const reference of references) {
+      starts.push(reference.start);
+      ends.push(reference.end);
+    }
+    starts.sort((left, right) => left - right);
+    ends.sort((left, right) => left - right);
+    const below = (sorted: number[], bound: number) => {
+      let low = 0;
+      let high = sorted.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (sorted[middle]! < bound) low = middle + 1;
+        else high = middle;
+      }
+      return low;
+    };
+    const dropped = (start: number) => below(starts, start + width) - below(ends, start + 1);
+    let fewest = dropped(prefix);
+    const consider = (candidate: number) => {
+      if (candidate < lowest || candidate > prefix || fewest === 0) return;
+      const count = dropped(candidate);
+      if (count < fewest) {
+        fewest = count;
+        editStart = candidate;
+      }
+    };
+    consider(lowest);
+    for (let index = 0; index < starts.length && fewest > 0; index += 1) {
+      consider(ends[index]!);
+      consider(starts[index]! - width);
+      consider(starts[index]! - width + 1);
     }
   }
   const editEnd = previous.length - tailOf(editStart);

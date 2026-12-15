@@ -9,9 +9,9 @@ import { createSendQueue } from "../../state/sendQueue";
 import { directSendDependencies, directSendKey } from "../messages/directSendQueue";
 import { scopedSendDependencies, scopedSendKey, sendScoped, type ScopedSendTarget } from "../scopedSpaces/scopedSendQueue";
 
-import { plainDraft } from "./composerDraft";
+import { createConversationDrafts } from "./conversationDrafts";
 import { hydrateDurableSends, switchDurableSendAccount, type DurableSendQueues } from "./durableSends";
-import { createTextSends, type DraftField, type KeptDraft } from "./textSend";
+import { createTextSends } from "./textSend";
 import { discardUnreadableSends, unreadableSends } from "./unreadableSends";
 
 vi.mock("@tauri-apps/api/core", async (load) => ({
@@ -131,18 +131,21 @@ describe("the kept messages a restart puts back (FE-02)", () => {
     // Every opaque row is listed for the reader, none dropped.
     expect(listed).toHaveLength(count);
 
-    const sends = createTextSends();
-    let draft = "ordinary draft";
-    const field: DraftField = { update: (change) => { draft = change(plainDraft(draft)).text; return true; } };
-    sends.attach("test", field);
-    const kept: KeptDraft = { read: () => plainDraft(""), write: () => undefined };
-    const submit = () => {
-      const submitted = draft;
-      return sends.send({ key: "test", submitted: plainDraft(submitted), kept, keep: () => target.scoped.submit(scope, submitted) });
-    };
+    const drafts = createConversationDrafts();
+    drafts.type("test", "ordinary draft");
+    const sends = createTextSends(drafts, () => `draft-${(next += 1)}`);
+    const submit = () => sends.send({
+      key: "test",
+      forget: (requestId) => target.scoped.forget(requestId),
+      prepare: (submission) => ({
+        intent: submission.text,
+        keep: (requestId) => target.scoped.submit(scope, submission.text, requestId),
+      }),
+    });
+    const draft = () => drafts.read("test").text;
     if (count === 256) {
       await expect(submit()).rejects.toEqual({ code: "pending_sends_full" });
-      expect(draft).toBe("ordinary draft");
+      expect(draft()).toBe("ordinary draft");
       expect(send).not.toHaveBeenCalled();
       expect(target.scoped.store.getState().rows).toEqual({});
       expect(records.map((row) => row.intent)).toEqual(Array(count).fill(opaque));
@@ -154,7 +157,7 @@ describe("the kept messages a restart puts back (FE-02)", () => {
       expect(unreadableSends.getState().requestIds).toEqual([]);
     }
     await expect(submit()).resolves.toBe("sent");
-    expect(draft).toBe("");
+    expect(draft()).toBe("");
     await settle();
     expect(send).toHaveBeenCalledExactlyOnceWith(scope, "ordinary draft", `draft-${next}`);
     const restarted = makeQueues();

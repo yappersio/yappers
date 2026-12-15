@@ -21,8 +21,9 @@ afterEach(() => {
 async function load() {
   useSlot(SLOT);
   vi.resetModules();
-  const [recents, drafts, conversations, summaries, preferences, purge, scoped] = await Promise.all([
+  const [recents, drafts, draftKeys, conversations, summaries, preferences, purge, scoped] = await Promise.all([
     import("../../app/command/recents"),
+    import("../composer/conversationDrafts"),
     import("../messages/dmDrafts"),
     import("../messages/conversationStore"),
     import("../messages/useDmSummaries"),
@@ -31,7 +32,7 @@ async function load() {
     import("../../shared/storage/scopedStorage"),
   ]);
   return {
-    ...recents, ...drafts, ...conversations, ...summaries, ...preferences, ...purge,
+    ...recents, ...drafts, ...draftKeys, ...conversations, ...summaries, ...preferences, ...purge,
     accountStorage: scoped.accountStorage,
   };
 }
@@ -39,7 +40,7 @@ async function load() {
 describe("purging a locked chat's local traces", () => {
   it("drops its conversation, summary, draft, command recent and last chat", async () => {
     const {
-      accountStorage, conversationStore, dmDrafts, dmSummaryStore, keepDmDraft, purgeChatLockTraces,
+      accountStorage, conversationDrafts, conversationStore, dmDraftKey, dmSummaryStore, purgeChatLockTraces,
       readChatPreferences, readCommandRecents, recordCommandRecent, updateChatPreferences,
     } = await load();
     conversationStore.setState({
@@ -50,7 +51,7 @@ describe("purging a locked chat's local traces", () => {
       accountId: ACCOUNT,
       entries: { [PEER]: { peerAccountId: PEER, locked: true, preview: "MARKER" } as never },
     });
-    keepDmDraft(`${ACCOUNT}:${PEER}`, "MARKER draft");
+    conversationDrafts.type(dmDraftKey(`${ACCOUNT}:${PEER}`), "MARKER draft");
     recordCommandRecent(accountStorage, ACCOUNT, `message:${PEER}`, 1_000);
     updateChatPreferences(ACCOUNT, (prefs) => ({ ...prefs, lastChat: KEY }));
 
@@ -58,7 +59,7 @@ describe("purging a locked chat's local traces", () => {
 
     expect(conversationStore.getState().entries[`${ACCOUNT}:${PEER}`]).toBeUndefined();
     expect(dmSummaryStore.getState().entries[PEER]).toBeUndefined();
-    expect(dmDrafts.has(`${ACCOUNT}:${PEER}`)).toBe(false);
+    expect(conversationDrafts.read(dmDraftKey(`${ACCOUNT}:${PEER}`)).text).toBe("");
     expect(readCommandRecents(accountStorage, ACCOUNT).some((item) => item.destinationId === `message:${PEER}`)).toBe(false);
     expect(readChatPreferences(ACCOUNT).lastChat).toBeNull();
     expect(JSON.stringify({ ...conversationStore.getState(), ...dmSummaryStore.getState() })).not.toContain("MARKER");
