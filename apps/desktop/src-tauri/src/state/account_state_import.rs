@@ -880,14 +880,25 @@ mod tests {
     #[tokio::test]
     async fn file_003_stale_history_allows_state_only_settings_import_and_resume() {
         let dir = tempfile::tempdir().unwrap();
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("state.yabk");
         let state = DesktopState::open(Some(dir.path())).unwrap();
         state.create_account().await.unwrap();
         let id = state.app.store().local_identity().unwrap().unwrap();
-        let owner = encode_id(id.account_id().as_bytes());
         let (_, stale) = export_with_history(&state, id).await;
-        let (newer, _) = export_with_history(&state, id).await;
+
+        // Start over in 0.0.3 could leave these same bytes under a different account.
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = DesktopState::open(Some(other_dir.path())).unwrap();
+        other.create_account().await.unwrap();
+        assert_state_only_import_and_resume(&other, stale.clone()).await;
+        assert_state_only_import_and_resume(&state, stale).await;
+    }
+
+    async fn assert_state_only_import_and_resume(state: &DesktopState, stale: Vec<u8>) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("state.yabk");
+        let id = state.app.store().local_identity().unwrap().unwrap();
+        let owner = encode_id(id.account_id().as_bytes());
+        let (newer, _) = export_with_history(state, id).await;
         let parts = vec![stale];
         let store = state.app.store();
         store.stage_backup_history(&parts).unwrap();

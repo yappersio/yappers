@@ -485,24 +485,37 @@ async fn history_003_unbound_parts_must_match_the_begun_signed_state() {
     let first = multipart(&old);
     let other = multipart(&old);
     let session = root(&restored);
-    restored
-        .app
-        .store()
-        .stage_backup_history(&other.history)
-        .unwrap();
-    let begun = restored
-        .app
-        .store()
+    let store = restored.app.store();
+    let begun = store
         .account_backup_adoptions()
         .begin(restored.account, &first.state)
         .unwrap();
-    let report = restored
-        .app
-        .import_staged_backup_history(&session, &restored.device)
-        .await
-        .unwrap();
-    assert_eq!(report, crate::AccountHistoryImport::default());
-    assert!(shown(&restored, peer.account).is_empty());
+
+    // Even a matching prefix must stay untouched when a later part cannot be bound.
+    let mut damaged = first.history[1].clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    for staged in [
+        vec![first.history[0].clone(), damaged],
+        vec![first.state.clone()],
+        vec![vec![0xff]],
+        other.history.clone(),
+    ] {
+        store.stage_backup_history(&staged).unwrap();
+        assert!(
+            !restored
+                .app
+                .has_matching_staged_backup_history(restored.account, &first.state)
+                .unwrap()
+        );
+        let report = restored
+            .app
+            .import_staged_backup_history(&session, &restored.device)
+            .await
+            .unwrap();
+        assert_eq!(report, crate::AccountHistoryImport::default());
+        assert!(shown(&restored, peer.account).is_empty());
+        assert_eq!(store.staged_backup_history().unwrap(), staged);
+    }
     assert!(
         restored
             .app
@@ -688,8 +701,6 @@ fn history_requests(device: &TestDevice) -> Vec<AccountId> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_003_stale_parts_allow_friend_asks_and_installed_copy_finish() {
-    use crate::account_restore::backup_search::restore_history;
-
     let mut devices = account(REQUESTER_WORDS, &[116, 117]).await;
     let restored = devices.pop().unwrap();
     let old = devices.pop().unwrap();
@@ -705,10 +716,46 @@ async fn history_003_stale_parts_allow_friend_asks_and_installed_copy_finish() {
         .pick(restored.account, &stale.state)
         .unwrap();
     app.stage_account_backup_history(&stale.history).unwrap();
-    assert!(
-        app.offer_retrieved_backup_for_restore(&newer.state)
-            .unwrap()
-    );
+    assert_asks_and_finish(restored, peer, &newer.state, stale.history).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn history_003_other_account_parts_allow_friend_asks_and_installed_copy_finish() {
+    let mut devices = account(REQUESTER_WORDS, &[119, 120]).await;
+    let restored = devices.pop().unwrap();
+    let old = devices.pop().unwrap();
+    let peer = account(FRIEND_WORDS, &[121]).await.pop().unwrap();
+    write_history(&peer, restored.account);
+    let mixed = AccountBackupFile {
+        state: multipart(&old).state,
+        history: multipart(&peer).history,
+    };
+    assert!(!mixed.history.is_empty());
+    // The same parts in an explicitly selected file must still fail validation.
+    assert!(matches!(
+        mixed.validate_history(&root(&restored)),
+        Err(crate::AccountBackupImportError::Changed)
+    ));
+    // Simulate the global rows left after abandoning the other account's restore in 0.0.3.
+    restored
+        .app
+        .store()
+        .stage_backup_history(&mixed.history)
+        .unwrap();
+    assert!(restored.app.open_restore_backup_search(now_ms()));
+    assert_asks_and_finish(restored, peer, &mixed.state, mixed.history).await;
+}
+
+async fn assert_asks_and_finish(
+    restored: TestDevice,
+    peer: TestDevice,
+    state: &[u8],
+    staged: Vec<Vec<u8>>,
+) {
+    use crate::account_restore::backup_search::restore_history;
+
+    let app = &restored.app;
+    assert!(app.offer_retrieved_backup_for_restore(state).unwrap());
 
     // An offer has no begun decision. The worker must still schedule the ask pass.
     assert!(
@@ -719,6 +766,10 @@ async fn history_003_stale_parts_allow_friend_asks_and_installed_copy_finish() {
     let session = root(&restored);
     assert!(app.apply_search_candidate_for_test(&session).unwrap());
     let delivery = app.installed_restore_backup().unwrap();
+    assert!(
+        !app.has_matching_staged_backup_history(restored.account, state)
+            .unwrap()
+    );
     befriend(&restored, &peer);
     assert!(
         restore_history(app, restored.identity(), &restored.device)
@@ -745,7 +796,7 @@ async fn history_003_stale_parts_allow_friend_asks_and_installed_copy_finish() {
     assert_eq!(report, crate::AccountHistoryImport::default());
     assert!(app.finish_installed_restore_backup(delivery.key).unwrap());
     assert!(app.pending_account_backup_adoption().unwrap().is_none());
-    assert_eq!(app.store().staged_backup_history().unwrap(), stale.history);
+    assert_eq!(app.store().staged_backup_history().unwrap(), staged);
     assert!(shown(&restored, peer.account).is_empty());
     assert_eq!(history_requests(&restored), vec![peer.account]);
 }

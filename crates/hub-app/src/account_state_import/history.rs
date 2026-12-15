@@ -17,7 +17,10 @@ use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body},
     ids::AccountId,
 };
-use hub_crypto::{DeviceKeyBundle, RootVaultSession, account_backup::verify_account_backup};
+use hub_crypto::{
+    DeviceKeyBundle, RootVaultSession,
+    account_backup::{AccountBackupCryptoError, verify_account_backup},
+};
 
 use super::{AccountBackupImportError, map_backup_format_error};
 use crate::{HubApp, StateInvalidationScope, dm_history::admission};
@@ -233,7 +236,8 @@ impl HubApp {
             return Ok(false);
         }
         let verified = verify_account_backup(state, owner)?;
-        history_matches(&verified.envelope().unsigned, &parts)
+        let state = &verified.envelope().unsigned;
+        history_matches(state, &parts, HistoryOrigin::Unbound)
     }
 
     #[cfg(test)]
@@ -397,25 +401,36 @@ type OpenedHistory = (
     bool,
 );
 
+#[derive(Clone, Copy)]
 enum HistoryOrigin {
     File,
     Unbound,
 }
 
-/// Check the whole signed batch before decrypting any part. Only a version or
-/// generation mismatch distinguishes another export from a damaged one.
+/// Check the whole signed batch before decrypting any part. The global 0.0.3
+/// rows can outlive their account. Only use them if every part verifies as
+/// history for this state. A bad part in the selected file is still an error.
 fn history_matches(
     state: &AccountBackupUnsigned,
     history: &[Vec<u8>],
+    origin: HistoryOrigin,
 ) -> Result<bool, AccountBackupImportError> {
     if state.metadata.payload_schema != ACCOUNT_STATE_EXPORT_SCHEMA {
         return Err(AccountBackupImportError::Unsupported);
     }
+    let invalid_part = |error| match origin {
+        HistoryOrigin::Unbound => Ok(false),
+        HistoryOrigin::File => Err(error),
+    };
     for blob in history {
-        let verified = verify_account_backup(blob, state.metadata.owner)?;
+        let verified = match verify_account_backup(blob, state.metadata.owner) {
+            Ok(verified) => verified,
+            Err(AccountBackupCryptoError::OwnerMismatch) => return Ok(false),
+            Err(error) => return invalid_part(error.into()),
+        };
         let unsigned = &verified.envelope().unsigned;
         if unsigned.metadata.payload_schema != ACCOUNT_HISTORY_EXPORT_SCHEMA {
-            return Err(AccountBackupImportError::Malformed);
+            return invalid_part(AccountBackupImportError::Malformed);
         }
         if unsigned.metadata.backup_version != state.metadata.backup_version
             || unsigned.ext.author_device_generation != state.ext.author_device_generation
@@ -441,11 +456,9 @@ fn open_history(
         device_id: state.metadata.backup_version.author_device_id,
         generation: state.ext.author_device_generation.unwrap_or(1),
     };
-    if !history_matches(state, history)? {
+    if !history_matches(state, history, origin)? {
         return match origin {
             HistoryOrigin::File => Err(AccountBackupImportError::Changed),
-            // 0.0.3 staged parts before unlock and could replace just the state
-            // with a friend's offer. Leave the whole batch for its original state.
             HistoryOrigin::Unbound => {
                 tracing::info!(
                     retained_parts = history.len(),
