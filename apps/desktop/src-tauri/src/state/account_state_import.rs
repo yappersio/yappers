@@ -466,6 +466,138 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     #[tokio::test]
+    async fn file_003_cancel_unlock_then_resume_and_finish_the_begun_copy() {
+        use hub_core::{
+            account_state_export::AccountHistoryPart,
+            bounded::{BoundedString, BoundedVec},
+            codec::encode_canonical_body,
+            dm_history::{DecodedDmHistoryEntry, DmHistoryEntry, DmHistoryRead},
+            ids::AccountId,
+            wire::WireVersion,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("local.yabk");
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state.create_account().await.unwrap();
+        let id = state.app.store().local_identity().unwrap().unwrap();
+        let owner = encode_id(id.account_id().as_bytes());
+        let root = state.unlock_backup_root(id, None).await.unwrap();
+        let export = state
+            .app
+            .export_account_state(
+                Some(&root),
+                ExportPreferences {
+                    language: BoundedString::new("en".to_owned()).unwrap(),
+                    theme: BoundedString::new("system".to_owned()).unwrap(),
+                    requests_with_code: None,
+                    requests_from_spaces: None,
+                    protect_trusted_friends: None,
+                    nicknames: BoundedVec::new(vec![]).unwrap(),
+                    spaces: BoundedVec::new(vec![]).unwrap(),
+                    desktop_documents: BoundedVec::new(vec![]).unwrap(),
+                    ext: Default::default(),
+                },
+                &mut hub_crypto::OsEntropy,
+            )
+            .unwrap();
+        let verified =
+            hub_crypto::account_backup::verify_account_backup(export.bytes(), id.account_id())
+                .unwrap();
+        let header = &verified.envelope().unsigned;
+        let history = AccountHistoryPart {
+            version: WireVersion::new(),
+            owner: id.account_id(),
+            exported_at_ms: 12,
+            index: 0,
+            last: true,
+            entries: BoundedVec::new(vec![
+                DmHistoryEntry::encode(
+                    1,
+                    AccountId::from_bytes([4; 32]),
+                    &DecodedDmHistoryEntry::Read(DmHistoryRead {
+                        through_created_at_ms: 10,
+                        ext: Default::default(),
+                    }),
+                )
+                .unwrap(),
+            ])
+            .unwrap(),
+            ext: Default::default(),
+        };
+        let sealed = root
+            .seal_account_backup_with(
+                header.metadata.backup_version,
+                2,
+                &encode_canonical_body(&history).unwrap(),
+                header.ext.clone(),
+                &mut hub_crypto::OsEntropy,
+            )
+            .unwrap();
+        root.lock();
+        std::fs::write(&path, [export.bytes(), &sealed].concat()).unwrap();
+        let prepared = state
+            .prepare_account_backup_action(owner.clone())
+            .await
+            .unwrap();
+        let cancelled = state
+            .import_backup(
+                prepared,
+                BackupImportSource::File(&path),
+                Some(zeroize::Zeroizing::new(String::new())),
+            )
+            .await;
+        assert_eq!(cancelled.unwrap_err().code, "account_export_waiting_unlock");
+        assert!(!state.app.store().has_staged_backup_history().unwrap());
+        assert!(!state.backup_import_pending().unwrap());
+
+        let prepared = state
+            .prepare_account_backup_action(owner.clone())
+            .await
+            .unwrap();
+        let imported = state
+            .import_backup(prepared, BackupImportSource::File(&path), None)
+            .await
+            .unwrap();
+        let first = serde_json::to_value(imported).unwrap();
+        assert_eq!(first["history"]["entries"], 1);
+        assert!(state.backup_import_pending().unwrap());
+        let hash = first["ciphertextHash"].as_str().unwrap().to_owned();
+        assert!(
+            state
+                .finish_backup_import(owner.clone(), hash.clone())
+                .await
+                .is_err()
+        );
+        drop(state);
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        let prepared = state
+            .prepare_account_backup_action(owner.clone())
+            .await
+            .unwrap();
+        let resumed = state
+            .import_backup(prepared, BackupImportSource::Pending, None)
+            .await
+            .unwrap();
+        let resumed = serde_json::to_value(resumed).unwrap();
+        assert_eq!(resumed["history"]["entries"], 1);
+        assert_eq!(resumed["ciphertextHash"], first["ciphertextHash"]);
+        let finish_id = resumed["finishId"].as_str().unwrap().to_owned();
+        assert!(
+            state
+                .finish_settings_import(owner.clone(), "00".repeat(32), finish_id.clone(), false)
+                .await
+                .is_err()
+        );
+        assert!(state.backup_import_pending().unwrap());
+        state
+            .finish_settings_import(owner, hash, finish_id, false)
+            .await
+            .unwrap();
+        assert!(!state.backup_import_pending().unwrap());
+    }
+
+    #[tokio::test]
     async fn wrong_account_and_stale_dialog_never_read_or_adopt_backup_state() {
         let dir = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(dir.path())).unwrap();

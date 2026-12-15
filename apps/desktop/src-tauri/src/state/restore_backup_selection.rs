@@ -229,6 +229,102 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn file_003_b_cancel_cannot_change_a() {
+        use hub_core::{account_backup::AccountBackupVersion, ids::DeviceId};
+        use hub_crypto::{AccountMnemonic, OsEntropy, UnlockThrottle, VaultPassword, VaultRecord};
+        let words = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let password = VaultPassword::new("restore-selection-binding");
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let owner = state
+            .app
+            .import_account(words, hub_app::InitialVaultProtector::Password(&password))
+            .unwrap()
+            .pending()
+            .unwrap()
+            .account_id;
+        *state.account.lock().unwrap() = StartupAccount::Restoring(owner);
+        state
+            .app_unlock("restore-selection-binding".to_owned())
+            .await
+            .unwrap();
+        let root = VaultRecord::seal_root_password(
+            &AccountMnemonic::import(words).unwrap(),
+            &password,
+            &mut OsEntropy,
+        )
+        .unwrap()
+        .unlock_root_password(&password, &mut UnlockThrottle::default(), 1_000)
+        .unwrap();
+        let part = |counter, schema| {
+            root.seal_account_backup(
+                AccountBackupVersion {
+                    counter,
+                    author_device_id: DeviceId::from_bytes([5; 32]),
+                },
+                schema,
+                b"opened only after restore",
+                &mut OsEntropy,
+            )
+            .unwrap()
+        };
+        let a = part(3, 1);
+        let b = part(2, 1);
+        let ah = part(3, 2);
+        let bh = part(2, 2);
+        let path = directory.path().join("backup.yabk");
+        let journal = state.app.store().account_backup_adoptions();
+        let selected = || {
+            journal
+                .selected_decision(journal.restore_identity(owner).unwrap())
+                .unwrap()
+                .unwrap()
+        };
+        let account = encode_id(owner.as_bytes());
+        let pick = |binding| state.stage_restore_backup(binding, &path);
+        std::fs::write(&path, [&a[..], &ah[..]].concat()).unwrap();
+        let binding = state.prepare_restore_backup(account.clone()).await.unwrap();
+        assert!(matches!(
+            pick(binding).await.unwrap(),
+            RestoreBackupStageResponse::Staged { .. }
+        ));
+        let held = selected();
+        assert_eq!(held.pending.blob(), a);
+        assert_eq!(held.history, vec![ah.clone()]);
+        std::fs::write(&path, [&b[..], &ah[..]].concat()).unwrap();
+        assert!(
+            pick(state.prepare_restore_backup(account.clone()).await.unwrap())
+                .await
+                .is_err()
+        );
+        std::fs::write(&path, [&b[..], &bh[..]].concat()).unwrap();
+        for confirm in [false, true] {
+            let binding = state.prepare_restore_backup(account.clone()).await.unwrap();
+            let RestoreBackupStageResponse::Older { selection_id, .. } =
+                pick(binding).await.unwrap()
+            else {
+                panic!("older file needs consent");
+            };
+            assert_eq!(selected().review, held.review);
+            assert_eq!(selected().history, held.history);
+            let result = state
+                .resolve_restore_backup_selection(selection_id, confirm)
+                .await
+                .unwrap();
+            if confirm {
+                assert_eq!(result.as_deref(), Some("2"));
+                assert_eq!(selected().pending.blob(), b);
+                assert_eq!(selected().history, vec![bh.clone()]);
+            } else {
+                assert!(result.is_none());
+                assert_eq!(selected().review, held.review);
+                assert_eq!(selected().history, held.history);
+            }
+        }
+        assert!(!state.app.store().has_staged_backup_history().unwrap());
+    }
+
+    #[tokio::test]
     async fn stale_restore_selection_rejects_before_opening_a_nonexistent_path() {
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();

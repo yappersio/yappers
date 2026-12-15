@@ -311,6 +311,225 @@ async fn a_history_with_a_missing_part_leaves_the_conversation_uncovered() {
     );
 }
 
+fn multipart(old: &TestDevice) -> AccountBackupFile {
+    let pending = old
+        .app
+        .export_account_backup_file_in_parts(
+            Some(&root(old)),
+            &old.device,
+            preferences(),
+            512,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    AccountBackupFile::parse(&pending.file_bytes()).unwrap()
+}
+
+fn begin_file(
+    restored: &TestDevice,
+    file: &AccountBackupFile,
+) -> hub_store::ReviewedBackupDecision {
+    let review = restored
+        .app
+        .review_account_backup_decision(
+            &file.state,
+            &file.history,
+            hub_store::BackupDecisionMode::Settings,
+            hub_store::BackupDecisionIntent::Current,
+            hub_store::BackupSettingsDisposition::ApplyReviewed,
+        )
+        .unwrap();
+    restored
+        .app
+        .adopt_account_backup_reviewed(&root(restored), &review, &file.state, &file.history, false)
+        .unwrap();
+    review
+}
+
+fn reopen(device: &mut TestDevice, other: &TestDevice) {
+    let path = device.app.store().data_dir().to_owned();
+    device.app = other.app.clone();
+    device.app = std::sync::Arc::new(crate::HubApp::open(Some(&path)).unwrap());
+}
+
+#[tokio::test]
+async fn history_003_retry() {
+    let mut devices = account(REQUESTER_WORDS, &[101, 102]).await;
+    let mut restored = devices.pop().unwrap();
+    let old = devices.pop().unwrap();
+    let peer = account(FRIEND_WORDS, &[103]).await.pop().unwrap();
+    write_history(&old, peer.account);
+    let file = multipart(&old);
+    let review = begin_file(&restored, &file);
+    reopen(&mut restored, &old);
+    let session = root(&restored);
+    let (_, saved) = restored
+        .app
+        .resume_account_backup(&session, &file.state)
+        .unwrap();
+    assert_eq!(saved.as_ref(), Some(&review));
+    let result = restored
+        .app
+        .fail_last_backup_history_entry(&session, &restored.device)
+        .await;
+    assert!(matches!(
+        result,
+        Err(crate::AccountBackupImportError::History)
+    ));
+    assert!(!shown(&restored, peer.account).is_empty());
+    assert_eq!(
+        restored
+            .app
+            .store()
+            .account_backup_adoptions()
+            .reviewed_history(&review)
+            .unwrap()
+            .as_ref(),
+        Some(&file.history)
+    );
+    session.lock();
+
+    reopen(&mut restored, &old);
+    let session = root(&restored);
+    let (_, saved) = restored
+        .app
+        .resume_account_backup(&session, &file.state)
+        .unwrap();
+    assert_eq!(saved.as_ref(), Some(&review));
+    let restored_once = restored
+        .app
+        .import_staged_backup_history(&session, &restored.device)
+        .await
+        .unwrap();
+    assert_eq!(restored_once.parts, file.history.len());
+    assert!(!restored_once.incomplete);
+    assert_eq!(shown(&restored, peer.account), shown(&old, peer.account));
+    let again = restored
+        .app
+        .import_staged_backup_history(&session, &restored.device)
+        .await
+        .unwrap();
+    assert_eq!(again.imported, 0);
+    assert_eq!(shown(&restored, peer.account), shown(&old, peer.account));
+    assert!(
+        restored
+            .app
+            .store()
+            .restore_history_asks()
+            .unwrap()
+            .unwrap()
+            .covered
+            .is_empty()
+    );
+    assert!(
+        restored
+            .app
+            .finish_account_backup_reviewed(&review)
+            .unwrap()
+    );
+    assert!(
+        restored
+            .app
+            .store()
+            .account_backup_adoptions()
+            .reviewed_history(&review)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn history_003_never_sorts_a_duplicate_or_an_early_terminal_into_a_valid_file() {
+    let mut devices = account(REQUESTER_WORDS, &[104, 105]).await;
+    let restored = devices.pop().unwrap();
+    let old = devices.pop().unwrap();
+    let peer = account(FRIEND_WORDS, &[106]).await.pop().unwrap();
+    write_history(&old, peer.account);
+    let file = multipart(&old);
+    let session = root(&restored);
+    let mut corrupt = file.clone();
+    corrupt.history.swap(0, 1);
+    let review = begin_file(&restored, &corrupt);
+    assert!(
+        restored
+            .app
+            .import_staged_backup_history(&session, &restored.device)
+            .await
+            .is_err()
+    );
+    assert!(shown(&restored, peer.account).is_empty());
+    assert!(
+        restored
+            .app
+            .store()
+            .account_backup_adoptions()
+            .reviewed_history(&review)
+            .unwrap()
+            .is_some()
+    );
+    let mut repeated = file.clone();
+    repeated.history.push(file.history.last().unwrap().clone());
+    assert!(repeated.validate_history(&session).is_err());
+    let mut foreign = multipart(&old);
+    foreign.history.extend(file.history);
+    assert!(foreign.validate_history(&session).is_err());
+}
+
+#[tokio::test]
+async fn history_003_unbound_parts_must_match_the_begun_signed_state() {
+    let mut devices = account(REQUESTER_WORDS, &[107, 108]).await;
+    let restored = devices.pop().unwrap();
+    let old = devices.pop().unwrap();
+    let peer = account(FRIEND_WORDS, &[109]).await.pop().unwrap();
+    write_history(&old, peer.account);
+    let first = multipart(&old);
+    let other = multipart(&old);
+    let session = root(&restored);
+    restored
+        .app
+        .store()
+        .stage_backup_history(&other.history)
+        .unwrap();
+    restored
+        .app
+        .store()
+        .account_backup_adoptions()
+        .begin(restored.account, &first.state)
+        .unwrap();
+    assert!(
+        restored
+            .app
+            .import_staged_backup_history(&session, &restored.device)
+            .await
+            .is_err()
+    );
+    assert!(shown(&restored, peer.account).is_empty());
+    assert_eq!(
+        restored.app.store().staged_backup_history().unwrap(),
+        other.history
+    );
+    restored
+        .app
+        .store()
+        .stage_backup_history(&first.history)
+        .unwrap();
+    let report = restored
+        .app
+        .import_staged_backup_history(&session, &restored.device)
+        .await
+        .unwrap();
+    assert_eq!(report.parts, first.history.len());
+    assert!(
+        restored
+            .app
+            .store()
+            .staged_backup_history()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(shown(&restored, peer.account), shown(&old, peer.account));
+}
+
 fn history_requests(device: &TestDevice) -> Vec<AccountId> {
     let (pending, _) = device
         .app
