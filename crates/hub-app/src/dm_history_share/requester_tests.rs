@@ -428,6 +428,40 @@ async fn a_page_with_the_friends_edit_imports_the_edit_and_ends_done() {
 
 /// The approving device is offline; the pull dials the friend's other current device and gets
 /// the whole range there instead of backing off at the first failed dial.
+/// 0.0.3 review H5: a share that fits in one page published only its share status, so an open
+/// chat stayed as it was though the row said Done. The last page refreshes the conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_one_page_share_refreshes_the_open_conversation() {
+    let requester = account(REQUESTER_WORDS, &[68]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[78]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let _server = FriendServer::start(&friend);
+    archive_message_at(&friend, requester.account, 7, now_ms() - day());
+    let until = now_ms();
+    let request_id = [0x62; 16];
+    let grant = signed_grant_range(
+        &friend,
+        &requester,
+        request_id,
+        super::grant_since_ms(7, until),
+        until,
+    );
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&getting_row(
+            &requester, &friend, request_id, 7, grant, until,
+        ))
+        .unwrap();
+    let mut invalidations = requester.app.subscribe_state_invalidations();
+    pull(&requester, &friend).await;
+    let mut refreshed = false;
+    while let Ok(notice) = invalidations.try_recv() {
+        refreshed |= format!("{:?}", notice.scopes).contains("Conversation");
+    }
+    assert!(refreshed, "the conversation refreshed after the one page");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_next_device_is_dialed_when_the_signing_device_is_offline() {
     let requester = account(REQUESTER_WORDS, &[77]).await.pop().unwrap();

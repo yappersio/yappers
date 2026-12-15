@@ -425,6 +425,20 @@ async fn pull_device(
                         return Ok(DeviceResult::Cancelled);
                     }
                     publish(app, identity.account_id(), peer_account);
+                    // 0.0.3 review H5: the last page refreshes the open conversation and the
+                    // activity like every other page, or a one-page share showed Done while
+                    // the chat stayed as it was until something else moved it.
+                    if imported > 0 {
+                        let _ = app.publish_state_invalidation(
+                            identity.account_id(),
+                            [
+                                crate::StateInvalidationScope::Conversation {
+                                    peer_account_id: peer_account,
+                                },
+                                crate::StateInvalidationScope::Activity,
+                            ],
+                        );
+                    }
                     let _ = send.send_mut().finish();
                     return Ok(DeviceResult::Done(row));
                 }
