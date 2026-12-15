@@ -204,9 +204,13 @@ manual_key_path = "$RELAY_CERTS/default.key"
 
 # iroh-relay 1.3.0 enforces receive bytes per client connection only.
 # This is neither a total connection cap nor an aggregate egress budget.
+# The project nodes' bandwidth is included in the VPS price (#67, owner 2026-12): 8 MiB/s
+# with a 32 MiB burst, so a screen share or file over the relay is not throttled into the
+# relay-queue stall that drops other relayed links (review L1). Self-hosted installers keep
+# 2 MiB/s. iroh-relay has no load-adaptive per-client rate; that needs our own relay build.
 [limits.client.rx]
-bytes_per_second = 2097152
-max_burst_bytes = 8388608
+bytes_per_second = 8388608
+max_burst_bytes = 33554432
 EOF
 }
 
