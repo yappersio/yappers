@@ -2157,16 +2157,18 @@ impl GossipDriver {
             .operations
             .iter()
             .any(|live| changes_readers(&live.operation));
-        let new_lane = admission
+        let new_lanes: Vec<RoomScopeIdBody> = admission
             .operations
             .iter()
-            .any(|live| self.new_writer_lane_changes_readers(&live.operation));
+            .filter(|live| self.new_writer_lane_changes_readers(&live.operation))
+            .map(|live| live.operation.unsigned.id_body.scope.clone())
+            .collect();
         if authority_changed {
             self.refresh_peers(&mut actions).await;
-        } else if new_lane {
+        } else if !new_lanes.is_empty() {
             // Cache freshness alone must not pull the latest message ahead of
             // its newly authored ANCHORED predecessor on the repair class.
-            self.refresh_peers_with_heads(&mut actions, false).await;
+            self.add_writer_lanes(&mut actions, &new_lanes).await;
         }
         let origin = admission.origin;
         let now = gossip_now();
@@ -2696,6 +2698,90 @@ impl GossipDriver {
                         "scoped gossip: reading what a peer may see failed; keeping its topics"
                     );
                 }
+            }
+        }
+    }
+
+    /// 0.0.3 review S1: a member's first message in a channel adds one writer lane, and only
+    /// that lane changes who reads what. Each registered peer gets one point visibility check
+    /// ([`sync::writer_lane_visible`]) and a sorted insert, instead of a recompute of its whole
+    /// visible set (every channel's lanes, thousands in a large Space) on this room's one
+    /// gossip task. A peer that would gain a whole topic, or whose check fails, is recomputed
+    /// through the ordinary path, as before.
+    async fn add_writer_lanes(
+        &mut self,
+        actions: &mut Vec<RoomGossipAction>,
+        lanes: &[RoomScopeIdBody],
+    ) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let Ok(state) = governance::state(&app, self.room_id) else {
+            self.refresh_peers_with_heads(actions, false).await;
+            return;
+        };
+        let peers: Vec<AccountId> = self.peers.keys().copied().collect();
+        let mut recompute = BTreeSet::new();
+        for lane in lanes {
+            let (Some(channel), Some(account), Some(membership)) = (
+                lane.channel_id,
+                lane.subject_account_id,
+                lane.authority_grant_id,
+            ) else {
+                recompute.extend(peers.iter().copied());
+                continue;
+            };
+            let (Ok(scope_id), Ok(Some(topic))) = (
+                derive_room_scope_id(lane),
+                derive_room_scoped_gossip_topic(lane),
+            ) else {
+                continue;
+            };
+            for peer in &peers {
+                if recompute.contains(peer) {
+                    continue;
+                }
+                match sync::writer_lane_visible(
+                    app.store(),
+                    &state,
+                    self.room_id,
+                    channel,
+                    account,
+                    membership,
+                    *peer,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(_) => {
+                        recompute.insert(*peer);
+                        continue;
+                    }
+                }
+                let Some(peer_state) = self.peers.get_mut(peer) else {
+                    continue;
+                };
+                match peer_state.topics.get_mut(&topic) {
+                    Some(scopes) => {
+                        if let Err(at) = scopes.binary_search(&scope_id) {
+                            scopes.insert(at, scope_id);
+                        }
+                    }
+                    // A whole new topic for this peer: neighbours and queues change too.
+                    None => {
+                        recompute.insert(*peer);
+                    }
+                }
+            }
+        }
+        for peer in recompute {
+            match sync::visible_scopes_for_peer(&app, self.room_id, peer) {
+                Ok(visible) => self.update_peer(peer, &visible, false, actions).await,
+                Err(error) => tracing::debug!(
+                    room = ?self.room_id,
+                    ?peer,
+                    ?error,
+                    "scoped gossip: reading what a peer may see failed; keeping its topics"
+                ),
             }
         }
     }
