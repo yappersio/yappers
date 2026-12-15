@@ -1,4 +1,5 @@
-import { textSends } from "../composer/textSend";
+import { plainDraft } from "../composer/composerDraft";
+import { textSends, type KeptDraft } from "../composer/textSend";
 
 /** Shared text and version: a completion from an old composer cannot clear a reopened draft. */
 export const dmDrafts = new Map<string, { value: string; generation: number; revision: number }>();
@@ -16,7 +17,7 @@ export function dmDraftRevision(key: string): number {
 
 /** The kept draft of `key` as a composer opening it reads it; one written before a send is not (#63). */
 export function dmDraft(key: string): string {
-  return textSends.restore(dmSendKey(key), dmDrafts.get(key));
+  return textSends.restore(dmSendKey(key), dmDrafts.get(key)).text;
 }
 
 /**
@@ -29,6 +30,21 @@ export function keepDmDraft(key: string, value: string, revision: number = dmDra
   dmDrafts.set(key, { value, generation: ++generation, revision });
   if (dmDrafts.size > 100) dmDrafts.delete(dmDrafts.keys().next().value!);
 }
+
+/** The kept draft as a send reads and writes it (a DM's draft has no references). */
+export function dmKeptDraft(key: string): KeptDraft {
+  return {
+    read: () => plainDraft(dmDraft(key)),
+    write: (draft, revision) => {
+      if (draft.text.length === 0) {
+        if (textSends.accepts(dmSendKey(key), revision)) dmDrafts.delete(key);
+        return;
+      }
+      keepDmDraft(key, draft.text, revision);
+    },
+  };
+}
+
 export function clearDmDraft(key: string, submittedGeneration: number | undefined): boolean {
   if (dmDrafts.get(key)?.generation !== submittedGeneration) return false;
   dmDrafts.delete(key);

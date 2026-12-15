@@ -36,6 +36,7 @@ import { applyEmojiShortcode, emojiShortcodeMatches, findEmojiShortcodeToken,
   replaceCompletedEmoji } from "./emojiShortcodeModel";
 import { readRecentEmoji, recordRecentEmoji, selectEmojiTone } from "./emojiModel";
 import { adjustReferences, pickedReference } from "./referenceModel";
+import { fittingReferences, type ComposerDraft } from "./composerDraft";
 import type { SpaceReference } from "../../state/sendIntents";
 import { getLoadedEmojiCatalog, loadEmojiCatalog, useEmojiCatalog, type EmojiCatalog } from "./emojiCatalog";
 import { emojiToneStore, useEmojiTone } from "./emojiToneStore";
@@ -67,6 +68,13 @@ export interface MentionSuggest {
    * in ascending order.
    */
   references(text: string): SpaceReference[];
+  /** The draft `text` makes with the picked references adjusted to it (a send's view of the field). */
+  draftOf(text: string): ComposerDraft;
+  /**
+   * The field now holds `draft` (a send cleared it or gave it back, a kept draft reopened): its
+   * references are the picks, set as given rather than guessed from a diff.
+   */
+  adopt(draft: ComposerDraft): void;
 }
 
 /** The most picked people one message tells (`MENTION_NOTICE_ACCOUNTS`). */
@@ -145,11 +153,16 @@ export function useMentionSuggest({
       references: adjustReferences(chosen.current.value, value, chosen.current.references),
     };
   }
+  // A new context starts the picks over. An Activity re-show runs this again for the same context:
+  // the picks it held while hidden are still the draft's, and stay.
+  const context = useRef<string | null>(null);
   useEffect(() => {
+    if (context.current === contextKey) return;
+    context.current = contextKey;
     chosen.current = { value, references: [] };
     picks.current.clear();
   }, [contextKey]);
-  useEffect(() => () => { lifetime.current.cancel(); pending.current = null; picks.current.clear(); }, [contextKey]);
+  useEffect(() => () => { lifetime.current.cancel(); pending.current = null; }, [contextKey]);
 
   // The list stands above the composer's bar, which exists once the input does.
   useLayoutEffect(() => {
@@ -355,9 +368,25 @@ export function useMentionSuggest({
     [],
   );
 
+  const draftOf = useCallback((text: string): ComposerDraft => {
+    const held = chosen.current;
+    const adjusted = held.value === text ? held.references : adjustReferences(held.value, text, held.references);
+    return { text, references: fittingReferences(text, adjusted) };
+  }, []);
+
+  const adopt = useCallback((draft: ComposerDraft) => {
+    chosen.current = { value: draft.text, references: fittingReferences(draft.text, draft.references) };
+    // A person picked in a draft given back is told again (`picked` still checks the text names them).
+    for (const reference of chosen.current.references) {
+      if (reference.kind === "member") picks.current.set(reference.id, draft.text.slice(reference.start + 1, reference.end));
+    }
+  }, []);
+
   return {
     picked,
     references,
+    draftOf,
+    adopt,
     list,
     follow,
     onKeyDown,

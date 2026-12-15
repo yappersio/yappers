@@ -9,8 +9,10 @@ import { createSendQueue } from "../../state/sendQueue";
 import { directSendDependencies, directSendKey } from "../messages/directSendQueue";
 import { scopedSendDependencies, scopedSendKey, sendScoped, type ScopedSendTarget } from "../scopedSpaces/scopedSendQueue";
 
+import { plainDraft } from "./composerDraft";
 import { hydrateDurableSends, switchDurableSendAccount, type DurableSendQueues } from "./durableSends";
-import { createTextSends } from "./textSend";
+import { createTextSends, type DraftField, type KeptDraft } from "./textSend";
+import { discardUnreadableSends, unreadableSends } from "./unreadableSends";
 
 vi.mock("@tauri-apps/api/core", async (load) => ({
   ...await load<typeof import("@tauri-apps/api/core")>(),
@@ -92,17 +94,22 @@ describe("the kept messages a restart puts back (FE-02)", () => {
 
   it.each([255, 256])("keeps opaque rows and protects an ordinary draft with %i durable slots occupied", async (count) => {
     const scope = { spaceId: SPACE, channelId: CHANNEL };
-    const opaque = JSON.stringify({ v: 2, kind: "space", text: "future format" });
+    const opaque = JSON.stringify({ v: 3, kind: "space", text: "future format" });
     const records = Array.from({ length: count }, (_, index) => record(`opaque-${index}`, opaque));
     const send = vi.fn<(target: ScopedSendTarget, text: string, requestId: string | null) => Promise<ScopedMessageSentResponse>>()
       .mockRejectedValue({ code: "scoped_storage_unavailable" });
-    const discard = vi.fn();
+    const discard = vi.fn(async (requestId: string) => {
+      const index = records.findIndex((row) => row.requestId === requestId);
+      if (index !== -1) records.splice(index, 1);
+      return index !== -1;
+    });
+    let next = 0;
     const makeQueues = () => ({
       ...queues(),
       scoped: createSendQueue({
         ...scopedSendDependencies(send, vi.fn(), {
           keeps: () => true,
-          newRequestId: () => "draft",
+          newRequestId: () => `draft-${(next += 1)}`,
           put: async (id, dest, text) => {
             if (records.length === 256) throw { code: "pending_sends_full" };
             records.push(record(id, encodeSendIntent({ kind: "space", ...dest, text })));
@@ -118,38 +125,59 @@ describe("the kept messages a restart puts back (FE-02)", () => {
       }),
     });
     const source = { list: async () => records };
+    let listed: readonly string[] = [];
     const target = makeQueues();
-    await hydrateDurableSends(ACCOUNT, source, target, () => true);
+    await hydrateDurableSends(ACCOUNT, source, target, () => true, (requestIds) => { listed = requestIds; });
+    // Every opaque row is listed for the reader, none dropped.
+    expect(listed).toHaveLength(count);
 
-    const submitted = "ordinary draft";
-    let draft = submitted;
-    const submission = createTextSends().send({
-      key: "test", submitted,
-      field: { update: (change) => { draft = change(draft); } },
-      kept: { update: () => undefined },
-      isCurrent: () => true,
-      keep: () => target.scoped.submit(scope, submitted),
-    });
+    const sends = createTextSends();
+    let draft = "ordinary draft";
+    const field: DraftField = { update: (change) => { draft = change(plainDraft(draft)).text; return true; } };
+    sends.attach("test", field);
+    const kept: KeptDraft = { read: () => plainDraft(""), write: () => undefined };
+    const submit = () => {
+      const submitted = draft;
+      return sends.send({ key: "test", submitted: plainDraft(submitted), kept, keep: () => target.scoped.submit(scope, submitted) });
+    };
     if (count === 256) {
-      await expect(submission).rejects.toEqual({ code: "pending_sends_full" });
+      await expect(submit()).rejects.toEqual({ code: "pending_sends_full" });
       expect(draft).toBe("ordinary draft");
       expect(send).not.toHaveBeenCalled();
       expect(target.scoped.store.getState().rows).toEqual({});
-    } else {
-      await expect(submission).resolves.toBe("sent");
-      expect(draft).toBe("");
-      await settle();
-      expect(send).toHaveBeenCalledExactlyOnceWith(scope, "ordinary draft", "draft");
-      const restarted = makeQueues();
-      await hydrateDurableSends(ACCOUNT, source, restarted, () => true);
-      const snapshot = restarted.scoped.store.getState();
-      const [row] = snapshot.rows[scopedSendKey(SPACE, CHANNEL)] ?? [];
-      expect(row?.requestId).toBe("draft");
-      expect(snapshot.status[row!.localId]?.state).toBe("failed");
-      expect(send).toHaveBeenCalledTimes(1);
+      expect(records.map((row) => row.intent)).toEqual(Array(count).fill(opaque));
+      expect(discard).not.toHaveBeenCalled();
+      // G0 finding 4: the reader discards the rows this version cannot read; the given-back draft goes.
+      unreadableSends.setState({ requestIds: listed, discarding: false });
+      expect(await discardUnreadableSends(discard)).toBe(true);
+      expect(records).toEqual([]);
+      expect(unreadableSends.getState().requestIds).toEqual([]);
     }
-    expect(records.slice(0, count).map((row) => row.intent)).toEqual(Array(count).fill(opaque));
-    expect(discard).not.toHaveBeenCalled();
+    await expect(submit()).resolves.toBe("sent");
+    expect(draft).toBe("");
+    await settle();
+    expect(send).toHaveBeenCalledExactlyOnceWith(scope, "ordinary draft", `draft-${next}`);
+    const restarted = makeQueues();
+    await hydrateDurableSends(ACCOUNT, source, restarted, () => true, () => undefined);
+    const snapshot = restarted.scoped.store.getState();
+    const [row] = snapshot.rows[scopedSendKey(SPACE, CHANNEL)] ?? [];
+    expect(row?.requestId).toBe(`draft-${next}`);
+    expect(snapshot.status[row!.localId]?.state).toBe("failed");
+    expect(send).toHaveBeenCalledTimes(1);
+    if (count === 255) {
+      expect(records.slice(0, count).map((row) => row.intent)).toEqual(Array(count).fill(opaque));
+      expect(discard).not.toHaveBeenCalled();
+    }
+  });
+
+  it("keeps the unreadable rows whose discard failed, for another try", async () => {
+    unreadableSends.setState({ requestIds: ["a", "b", "c"], discarding: false });
+    const discard = vi.fn(async (requestId: string) => {
+      if (requestId === "b") throw { code: "pending_send_storage_failed" };
+      return true;
+    });
+    expect(await discardUnreadableSends(discard)).toBe(false);
+    expect(unreadableSends.getState()).toEqual({ requestIds: ["b"], discarding: false });
   });
 
   it("puts readable sends back in order and preserves unreadable durable rows", async () => {
@@ -160,7 +188,7 @@ describe("the kept messages a restart puts back (FE-02)", () => {
       record("02", encodeSendIntent({ kind: "space", spaceId: SPACE, channelId: CHANNEL, text: "space" })),
       record("03", '{"text":"TEST unsent composer draft"}'),
       record("04", releaseDraft),
-      record("05", JSON.stringify({ v: 2, kind: "direct", peerAccountId: PEER, text: "newer format" }), "failed"),
+      record("05", JSON.stringify({ v: 3, kind: "direct", peerAccountId: PEER, text: "newer format" }), "failed"),
     ];
     const source = {
       list: async () => [...kept],
@@ -170,12 +198,9 @@ describe("the kept messages a restart puts back (FE-02)", () => {
         return index !== -1;
       }),
     };
-    await hydrateDurableSends(
-      ACCOUNT,
-      source,
-      target,
-      () => true,
-    );
+    let listed: readonly string[] = [];
+    await hydrateDurableSends(ACCOUNT, source, target, () => true, (requestIds) => { listed = requestIds; });
+    expect(listed).toEqual(["03", "05"]);
     const direct = target.direct.store.getState();
     const dmRows = direct.rows[directSendKey(ACCOUNT, PEER)] ?? [];
     expect(dmRows.map((row) => [row.requestId, row.text, row.target.accountId])).toEqual([

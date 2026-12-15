@@ -1,12 +1,15 @@
 // Finding #63: after Enter the sent text stayed in the composer or came back, and Enter sent it again.
-// Each case drives the send flow both composers use (`ScopedComposer`, `MessageComposer`): a field
-// and a kept draft that carry the revision they were written under, as the components hold them, a
-// keep that answers when the test says so, and the keyboard's or an IME's input meanwhile.
+// G0: a send given back while its chat was left or reopened lost what was typed since, or came back
+// in a composer that could no longer show it. Each case drives the send flow both composers use
+// (`ScopedComposer`, `MessageComposer`): a field registered while it shows the chat and a kept draft,
+// both carrying the revision they were written under as the components hold them, a keep that
+// answers when the test says so, and the keyboard's or an IME's input meanwhile.
 
 import { describe, expect, it } from "vitest";
 
+import { plainDraft, type ComposerDraft } from "./composerDraft";
 import { createCompositionCut } from "./compositionCut";
-import { createTextSends, type DraftSlot, type RevisedDraft, type TextSends } from "./textSend";
+import { createTextSends, type DraftField, type KeptDraft, type RevisedDraft, type TextSends } from "./textSend";
 
 const SENT = "kanka cozunurluk kısmıs ya";
 const KEY = "space:channel";
@@ -18,43 +21,53 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-/** One composer: its field, its chat's kept draft, the keyboard and an IME. */
-function composer(sends: TextSends = createTextSends()) {
-  let current = true;
+/** A chat's kept draft, refusing a write made under an older revision as `keepScopedDraft`/`keepDmDraft` do. */
+function keptStore(sends: TextSends, opening: string) {
+  const store: { draft: RevisedDraft | undefined } = { draft: { value: opening, revision: sends.current(KEY) } };
+  const write = (draft: ComposerDraft, revision: number) => {
+    if (!sends.accepts(KEY, revision)) return;
+    store.draft = draft.text.length === 0 ? undefined : { value: draft.text, references: draft.references, revision };
+  };
+  const kept: KeptDraft = { read: () => sends.restore(KEY, store.draft), write };
+  return { store, kept, write };
+}
+
+/** One composer: its field (registered while it shows the chat), the chat's kept draft, the keyboard and an IME. */
+function composer(sends: TextSends = createTextSends(), shared?: ReturnType<typeof keptStore>) {
   const composition = createCompositionCut();
-  // The kept draft refuses a write made under an older revision, as `keepDraft`/`keepDmDraft` do.
-  const store: { draft: RevisedDraft | undefined } = { draft: { value: SENT, revision: sends.current(KEY) } };
-  const write = (value: string, revision: number) => {
-    if (sends.accepts(KEY, revision)) store.draft = { value, revision };
-  };
+  const { store, kept, write } = shared ?? keptStore(sends, SENT);
+  let shown = true;
+  const opening = sends.restore(KEY, store.draft).text;
   const field = {
-    value: SENT,
+    value: opening,
     revision: sends.current(KEY),
-    update(change: (current: string) => string, revision: number) {
+    update(change: (current: ComposerDraft) => ComposerDraft, revision: number) {
+      if (!shown) return false;
       composition.cut();
-      field.value = change(field.value);
+      field.value = change(plainDraft(field.value)).text;
       field.revision = revision;
-      write(field.value, revision);
+      write(plainDraft(field.value), revision);
+      return true;
     },
-  };
-  const kept: DraftSlot = {
-    update: (change, revision) => write(change(store.draft?.value ?? ""), revision),
-  };
+  } satisfies DraftField & { value: string; revision: number };
+  const detach = sends.attach(KEY, field);
   return {
     sends,
     field,
     store,
+    shared: { store, kept, write },
     composition,
     /** A write of the kept draft, under the revision its writer saw. */
-    write,
-    leave() { current = false; },
+    write: (value: string, revision: number) => write(plainDraft(value), revision),
+    /** The composer goes (a channel switch, Activity hiding it). */
+    leave() { shown = false; detach(); },
     /** The composer mounting again for the chat: what its field starts with. */
-    remount() { return sends.restore(KEY, store.draft); },
+    remount() { return sends.restore(KEY, store.draft).text; },
     /** A keystroke, a paste or an IME commit: the field's change as onValueChange takes it. */
     type(next: string) {
       if (!composition.accepts()) return;
       field.value = next;
-      write(next, field.revision);
+      write(plainDraft(next), field.revision);
     },
     /** Enter: what the composer submits, with a keep that answers when `ack` settles. */
     enter(ack: Promise<void> | (() => Promise<void>)) {
@@ -62,10 +75,8 @@ function composer(sends: TextSends = createTextSends()) {
       if (submitted.trim().length === 0) return Promise.resolve("empty" as const);
       return sends.send({
         key: KEY,
-        submitted,
-        field,
+        submitted: plainDraft(submitted),
         kept,
-        isCurrent: () => current,
         keep: () => (typeof ack === "function" ? ack() : ack),
       });
     },
@@ -73,37 +84,6 @@ function composer(sends: TextSends = createTextSends()) {
 }
 
 describe("a sent text never comes back (finding #63)", () => {
-  it("leaves a reference-bearing draft untouched when its deferred clear cannot follow a durable write", async () => {
-    const view = composer();
-    const ack = deferred();
-    const flow = {
-      key: KEY, submitted: SENT, field: view.field,
-      kept: { update: () => undefined },
-      isCurrent: () => true, keep: () => ack.promise,
-      clearAfterKeep: true,
-    };
-    const sending = view.sends.send(flow);
-    ack.reject({ code: "pending_sends_full" });
-    await expect(sending).rejects.toEqual({ code: "pending_sends_full" });
-    expect(view.field.value).toBe(SENT);
-    expect(view.field.revision).toBe(0);
-  });
-
-  it("clears the saved prefix of a reference-bearing draft and keeps the words typed during its write", async () => {
-    const view = composer();
-    const ack = deferred();
-    const sending = view.sends.send({
-      key: KEY, submitted: SENT, field: view.field, kept: { update: () => undefined },
-      isCurrent: () => true, keep: () => ack.promise, clearAfterKeep: true,
-    });
-    expect(view.field.value).toBe(SENT);
-    view.type(`${SENT} following text`);
-    ack.resolve();
-    await expect(sending).resolves.toBe("sent");
-    expect(view.field.value).toBe("following text");
-    expect(view.remount()).toBe("following text");
-  });
-
   it("clears at Enter, so typing straight after it begins the next message", async () => {
     const view = composer();
     const ack = deferred();
@@ -122,10 +102,7 @@ describe("a sent text never comes back (finding #63)", () => {
     const ack = deferred();
     // The keyboard's input landed between Enter and the clear, onto the text the field still showed.
     view.field.value = `${SENT} compresslemis`;
-    const sending = view.sends.send({
-      key: KEY, submitted: SENT, field: view.field, kept: { update: () => undefined },
-      isCurrent: () => true, keep: () => ack.promise,
-    });
+    const sending = view.sends.send({ key: KEY, submitted: plainDraft(SENT), kept: view.shared.kept, keep: () => ack.promise });
     ack.resolve();
     await sending;
     expect(view.field.value).toBe("compresslemis");
@@ -138,7 +115,7 @@ describe("a sent text never comes back (finding #63)", () => {
     const sending = view.enter(ack.promise);
     // An older render's or callback's write, made under the revision before the send.
     view.write(SENT, before);
-    expect(view.store.draft?.value).toBe("");
+    expect(view.store.draft).toBeUndefined();
     expect(view.remount()).toBe("");
     ack.resolve();
     await sending;
@@ -149,12 +126,10 @@ describe("a sent text never comes back (finding #63)", () => {
   it("does not restore a kept draft written before the send", () => {
     const sends = createTextSends();
     const stale: RevisedDraft = { value: SENT, revision: sends.current(KEY) };
-    void sends.send({
-      key: KEY, submitted: SENT, field: { update: () => undefined }, kept: { update: () => undefined },
-      isCurrent: () => false, keep: () => new Promise(() => undefined),
-    });
-    expect(sends.restore(KEY, stale)).toBe("");
-    expect(sends.restore(KEY, { value: "typed since", revision: sends.current(KEY) })).toBe("typed since");
+    const { kept } = keptStore(sends, "");
+    void sends.send({ key: KEY, submitted: plainDraft(SENT), kept, keep: () => new Promise(() => undefined) });
+    expect(sends.restore(KEY, stale).text).toBe("");
+    expect(sends.restore(KEY, { value: "typed since", revision: sends.current(KEY) }).text).toBe("typed since");
   });
 
   it("drops an IME's commit of the composition that was open at the send, and counts typing after it", async () => {
@@ -242,5 +217,57 @@ describe("a sent text never comes back (finding #63)", () => {
     await first;
     expect(sends).toEqual(["first"]);
     expect(view.field.value).toBe("another");
+  });
+});
+
+describe("a send whose chat was left or reopened meanwhile (G0)", () => {
+  it("keeps what was typed after Enter when the chat was left and the keep is accepted (finding 3)", async () => {
+    const view = composer();
+    const ack = deferred();
+    const sending = view.enter(ack.promise);
+    view.type("next message");
+    view.leave();
+    ack.resolve();
+    await sending;
+    expect(view.remount()).toBe("next message");
+  });
+
+  it("gives the text back ahead of what was typed after Enter when the chat was left (finding 3)", async () => {
+    const view = composer();
+    const refused = deferred();
+    const sending = view.enter(refused.promise);
+    view.type("second");
+    view.leave();
+    refused.reject({ code: "pending_sends_full" });
+    await expect(sending).rejects.toEqual({ code: "pending_sends_full" });
+    expect(view.remount()).toBe(`${SENT}\nsecond`);
+  });
+
+  it("never shows an accepted send again in the composer that reopened during its keep (finding 2)", async () => {
+    const first = composer();
+    const ack = deferred();
+    const keeps: string[] = [];
+    const sending = first.enter(ack.promise.then(() => { keeps.push(SENT); }));
+    first.leave();
+    const reopened = composer(first.sends, first.shared);
+    expect(reopened.field.value).toBe("");
+    ack.resolve();
+    await sending;
+    expect(reopened.field.value).toBe("");
+    expect(await reopened.enter(Promise.resolve())).toBe("empty");
+    expect(keeps).toEqual([SENT]);
+  });
+
+  it("gives a refused send back into the composer that reopened during its keep (finding 2)", async () => {
+    const first = composer();
+    const refused = deferred();
+    const sending = first.enter(refused.promise);
+    first.leave();
+    const reopened = composer(first.sends, first.shared);
+    reopened.type("typed here");
+    refused.reject({ code: "pending_send_storage_failed" });
+    await expect(sending).rejects.toEqual({ code: "pending_send_storage_failed" });
+    expect(reopened.field.value).toBe(`${SENT}\ntyped here`);
+    expect(reopened.remount()).toBe(`${SENT}\ntyped here`);
   });
 });

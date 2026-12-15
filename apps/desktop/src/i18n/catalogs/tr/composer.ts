@@ -40,6 +40,16 @@ export const composerMessages: MessageCatalog["composer"] = {
 
   emojiSuggestionLabel: "Emoji \u00f6nerileri",
 
+  // Kept sends this version cannot read, offered for discard when they fill the device's waiting
+  // messages (`composer/unreadableSends.ts`).
+  unreadableSends: {
+    title: (count: number) => `${count} kayıtlı mesaj bu sürümde okunamıyor`,
+    description: "Gönderilene kadar yeni mesajların tutulduğu yeri kaplıyorlar. Seninkini göndermek için onları sil.",
+    discard: "Onları sil",
+    discarded: "Yer açıldı. Mesajını yeniden gönder.",
+    discardFailed: "Silinemediler. Tekrar dene.",
+  },
+
   // Files that are pasted or dropped (X4, B4).
   attachmentWaiting: "Önce başarısız mesajı yeniden dene veya sil. Dosyaların ve açıklaman burada duruyor.",
   preparingFile: "Dosya hazırlanıyor",

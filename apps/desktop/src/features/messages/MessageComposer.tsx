@@ -36,7 +36,9 @@ import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
 import { holdsSentDraft } from "../composer/sentDraft";
 import { useCompositionCut } from "../composer/compositionCut";
-import { textSends } from "../composer/textSend";
+import { textSends, type DraftField } from "../composer/textSend";
+import { plainDraft } from "../composer/composerDraft";
+import { offerUnreadableSendsRecovery } from "../composer/unreadableSends";
 import { directSendKey, directSendQueue, sendDirectFiles } from "./directSendQueue";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
 import type { WebxdcDraftTarget } from "../../bridge/webxdcBridge";
@@ -70,6 +72,7 @@ import {
   dmDraft,
   dmDraftRevision,
   dmDrafts,
+  dmKeptDraft,
   dmSendKey,
   keepDmDraft,
 } from "./dmDrafts";
@@ -216,6 +219,29 @@ export function MessageComposer({
   const root = useRef<HTMLDivElement | null>(null);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
+  const draftRevisionRef = useRef(draftRevision);
+  draftRevisionRef.current = draftRevision;
+  // While it shows `key` this composer is that conversation's field for its sends (`composer/textSend.ts`):
+  // a send clears it and gives a refused message back into it. One that comes back after the
+  // conversation's draft moved on without it (given back while it was hidden) shows the kept draft.
+  useEffect(() => {
+    const field: DraftField = {
+      update(change, revision) {
+        if (!mounted.current || currentKey.current !== key) return false;
+        // An IME still composing here is composing the sent text; its commit does not come back.
+        composition.cut();
+        const next = change(plainDraft(latestDraft.current)).text;
+        latestDraft.current = next;
+        keepDmDraft(key, next, revision);
+        setDraftValue(next);
+        setDraftRevision(revision);
+        return true;
+      },
+    };
+    const revision = dmDraftRevision(key);
+    if (revision > draftRevisionRef.current) field.update(() => plainDraft(dmDraft(key)), revision);
+    return textSends.attach(dmSendKey(key), field);
+  }, [composition, key]);
 
   // A reply (test round 1, T20): the rows of this conversation offer Reply while the composer takes them.
   const strip = useReplyStrip({ conversationKey: key, takesReplies: true, showing: true, inputRef: input });
@@ -413,31 +439,18 @@ export function MessageComposer({
       return;
     }
     if (encodeMessageDraft(draft).kind === "invalid") return;
-    // FE-02: kept on this device first, then queued. #63: the text leaves the field and the kept
-    // draft at once and comes back only if it could not be kept, so a quit or a crash still never
-    // loses it, a key typed during a slow keep never leaves the sent text behind, and Enter never
-    // sends it twice (`composer/textSend.ts`). The next message can follow while this one sends.
+    // FE-02: kept on this device first, then queued. #63, G0: the text leaves the field and the kept
+    // draft at once and comes back only if it could not be kept -- into whichever composer shows the
+    // conversation then, or its kept draft, ahead of what was typed since -- so a quit or a crash
+    // never loses it, a key typed during a slow keep never leaves the sent text behind, and Enter
+    // never sends it twice (`composer/textSend.ts`). The next message can follow once it is kept.
     const submitted = draft;
     const answeredReply = reply;
     const here = () => mounted.current && currentKey.current === key;
     void textSends.send({
       key: dmSendKey(key),
-      submitted,
-      field: {
-        update: (change, revision) => {
-          if (!here()) return;
-          // An IME still composing here is composing the sent text; its commit does not come back.
-          composition.cut();
-          setDraftValue((current) => {
-            const next = change(current);
-            keepDmDraft(key, next, revision);
-            return next;
-          });
-          setDraftRevision(revision);
-        },
-      },
-      kept: { update: (change, revision) => keepDmDraft(key, change(dmDraft(key)), revision) },
-      isCurrent: here,
+      submitted: plainDraft(submitted),
+      kept: dmKeptDraft(key),
       keep: () => directSendQueue.submit({ accountId, peerAccountId, ...answered }, submitted),
     }).then(
       (outcome) => {
@@ -449,7 +462,9 @@ export function MessageComposer({
         if (TRACE_LATENCY) traceLatency("composer.submit", { length: submitted.length, outcome: "queued", direct: true });
       },
       (error: unknown) => {
-        if (here()) setNotice(text.sendFailed(commandErrorCode(error)));
+        const code = commandErrorCode(error);
+        if (here()) setNotice(text.sendFailed(code));
+        offerUnreadableSendsRecovery(code, composerText.unreadableSends);
       },
     );
   }

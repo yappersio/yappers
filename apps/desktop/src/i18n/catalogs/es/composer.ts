@@ -46,6 +46,17 @@ export const composerMessages = {
   mentionOnline: "En línea",
   emojiSuggestionLabel: "Sugerencias de emoji",
 
+  // Kept sends this version cannot read, offered for discard when they fill the device's waiting
+  // messages (`composer/unreadableSends.ts`).
+  unreadableSends: {
+    title: (count: number) =>
+      count === 1 ? "1 mensaje guardado no se puede leer en esta versión" : `${count} mensajes guardados no se pueden leer en esta versión`,
+    description: "Ocupan el espacio donde se guardan los mensajes nuevos hasta enviarse. Descártalos para enviar el tuyo.",
+    discard: "Descartarlos",
+    discarded: "Espacio liberado. Vuelve a enviar tu mensaje.",
+    discardFailed: "No se pudieron descartar. Inténtalo de nuevo.",
+  },
+
   // Files that are pasted or dropped (X4, B4).
   attachmentWaiting: "Reintenta o descarta primero el mensaje fallido anterior. Tus archivos y texto siguen aquí.",
   preparingFile: "Preparando archivo",

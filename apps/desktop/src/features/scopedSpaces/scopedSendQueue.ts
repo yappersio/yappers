@@ -7,9 +7,10 @@
 // passes it as `replyTo`, and the pending row quotes it until the page holds
 // the message.
 //
-// FE-02: every message is kept on this device before the composer clears
+// FE-02: every message is kept on this device before it is queued
 // (`scopedSendDurability`, `state/sendQueue.ts`) and goes out naming its send
-// request, whose commit drops the kept row.
+// request, whose commit drops the kept row; a refused keep gives the composer
+// its draft back.
 
 import { useStore } from "zustand";
 

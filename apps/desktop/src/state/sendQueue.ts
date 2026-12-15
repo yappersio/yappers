@@ -21,7 +21,9 @@
 // A queue that starts `heldAtStart` sends nothing until `release`: the launch
 // reload of the kept messages ends first, so a kept row never goes out after a
 // row written meanwhile. A submitted row waits for its native write before
-// sending. When the write fails, the composer gets the error and keeps its draft.
+// sending. When the write fails the row goes and `submit` rejects: nothing
+// goes out that a restart would not find again, and the composer gives the
+// draft back (`features/composer/textSend.ts`).
 //
 // A failure the backend calls `transient` (the Space is still applying a
 // permission change) is tried again a few times after a short wait, the row

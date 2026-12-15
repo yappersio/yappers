@@ -33,7 +33,10 @@ import { insertDroppedText } from "../../shared/ui/composite/composerDropModel";
 import type { ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { useCompositionCut } from "../composer/compositionCut";
-import { textSends, type RevisedDraft } from "../composer/textSend";
+import { textSends, type DraftField } from "../composer/textSend";
+import { EMPTY_DRAFT, type ComposerDraft } from "../composer/composerDraft";
+import { adjustReferences } from "../composer/referenceModel";
+import { offerUnreadableSendsRecovery } from "../composer/unreadableSends";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
 import { PollCreateDialog, type NewPoll } from "../messageBody/PollCreateDialog";
 import { isPerfDiagnostics, startPerfDiagnostics, usePerfReportDelivery } from "../composer/perfDiagnostics";
@@ -73,6 +76,7 @@ import {
   sendScopedAttachmentsAction,
 } from "./scopedAttachmentActions";
 import { scopedSendKey, scopedSendQueue } from "./scopedSendQueue";
+import { keepScopedDraft, scopedDraft, scopedDraftRevision, scopedKeptDraft, scopedSentKey } from "./scopedDrafts";
 import { editScopedMessageAction } from "./scopedSpaceActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { scopedAuthor, scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
@@ -100,10 +104,6 @@ export const SCOPED_MESSAGE_MAX_LENGTH = MESSAGE_TEXT_MAX_CHARACTERS;
  */
 export const SCOPED_MESSAGE_MAX_BYTES = 16_000;
 const COUNTER: ComposerCounter = { showFrom: MESSAGE_COUNTER_FROM, maxBytes: SCOPED_MESSAGE_MAX_BYTES };
-
-/** Drafts per Space and channel for this session, oldest first (bounded). */
-const DRAFTS = 100;
-const drafts = new Map<string, RevisedDraft>();
 
 /** Activity pauses effects without removing state. Each visible lifetime owns its async work. */
 export function createScopedComposerLifetime() {
@@ -150,37 +150,6 @@ export function setScopedComposerSelection(
 ) {
   held.current = selection;
   publish(selection);
-}
-
-function draftKey(spaceId: string, channelId: string): string {
-  return `${spaceId}:${channelId}`;
-}
-
-/** The conversation key a channel's sends and draft revisions go by (`composer/textSend.ts`). */
-function sentKey(spaceId: string, channelId: string): string {
-  return `space:${draftKey(spaceId, channelId)}`;
-}
-
-/** The draft of a channel's composer this session, if any; one written before a send is not (#63). */
-export function scopedDraft(spaceId: string, channelId: string): string {
-  return textSends.restore(sentKey(spaceId, channelId), drafts.get(draftKey(spaceId, channelId)));
-}
-
-/** The chat's draft revision now, for a write that is current by construction. */
-function draftRevision(spaceId: string, channelId: string): number {
-  return textSends.current(sentKey(spaceId, channelId));
-}
-
-/** Keeps a channel's draft; a write made under a revision older than the chat's is ignored (#63). */
-function keepDraft(spaceId: string, channelId: string, value: string, revision: number): void {
-  if (!textSends.accepts(sentKey(spaceId, channelId), revision)) return;
-  const key = draftKey(spaceId, channelId);
-  drafts.delete(key);
-  if (value.length === 0) return;
-  drafts.set(key, { value, revision });
-  if (drafts.size <= DRAFTS) return;
-  const oldest = drafts.keys().next().value;
-  if (oldest !== undefined) drafts.delete(oldest);
 }
 
 /** Each concept's attach and send glyphs (design-system 6.50 lets the skin choose them); the DM composer wears the same. */
@@ -309,11 +278,17 @@ export function ScopedComposer({
   );
   const openingAppDraft = peekWebxdcDraft(appDraftTarget);
   const openingAppDraftApplied = useRef(openingAppDraft);
-  const [value, setValue] = useState(() =>
-    mergeWebxdcDraftText(scopedDraft(spaceId, scopeId), openingAppDraft?.text ?? ""),
-  );
+  // The kept draft this composer opens with, references included (`scopedDrafts.ts`).
+  const [opening] = useState<ComposerDraft>(() => {
+    const kept = scopedDraft(spaceId, scopeId);
+    const text = mergeWebxdcDraftText(kept.text, openingAppDraft?.text ?? "");
+    return { text, references: adjustReferences(kept.text, text, kept.references) };
+  });
+  const [value, setValue] = useState(opening.text);
   // The draft revision `value` belongs to: set with it by a send, so a write from an older render is ignored (#63).
-  const [fieldRevision, setFieldRevision] = useState(() => draftRevision(spaceId, scopeId));
+  const [fieldRevision, setFieldRevision] = useState(() => scopedDraftRevision(spaceId, scopeId));
+  const fieldRevisionRef = useRef(fieldRevision);
+  fieldRevisionRef.current = fieldRevision;
   const [sendState, setSendState] = useState<ComposerSendState>("idle");
   const [feedback, setFeedback] = useState<ComposerFeedback | null>(null);
   const [selection, publishSelection] = useState<SpaceAttachmentSelection | null>(null);
@@ -323,7 +298,8 @@ export function ScopedComposer({
   const [discarding, setDiscarding] = useState(false);
   const [pollOpen, setPollOpen] = useState(false);
   const [pollBusy, setPollBusy] = useState(false);
-  const stash = useRef("");
+  // The draft set aside during an edit, with its references.
+  const stash = useRef<ComposerDraft>(EMPTY_DRAFT);
   const editingId = editing?.messageId ?? null;
   const busy = sendState === "sending" || picking || adding || removingIndex !== null || discarding;
   // The typing signals of a new message: not in a read-only channel, not while editing.
@@ -375,12 +351,6 @@ export function ScopedComposer({
     };
   }, [channelId, lifetime, setSelection, spaceId]);
 
-  // The draft outlives the composer (a channel switch, a Space round trip);
-  // during an edit the draft is the stashed text.
-  useEffect(() => {
-    keepDraft(spaceId, scopeId, editingId === null ? value : stash.current, fieldRevision);
-  }, [editingId, fieldRevision, scopeId, spaceId, value]);
-
   // A Yapp's sendToChat draft lands here: its text after what the reader
   // typed, and its file as the tray's selection. A file that would replace
   // files the reader already picked is let go instead; the reader still sends.
@@ -395,7 +365,9 @@ export function ScopedComposer({
           setValue((current) => {
             const next = mergeWebxdcDraftText(current, incoming.text);
             // Merged into the latest value, so it is the chat's current revision.
-            keepDraft(spaceId, scopeId, next, draftRevision(spaceId, scopeId));
+            if (latest.current.editing === null) {
+              keepScopedDraft(spaceId, scopeId, drafts.current.draftOf(next), scopedDraftRevision(spaceId, scopeId));
+            }
             return next;
           });
         }
@@ -428,11 +400,12 @@ export function ScopedComposer({
     setFeedback(null);
     setSendState("idle");
     if (editing !== null && editing.content.kind === "available") {
-      if (!wasEditing) stash.current = latestValue.current;
+      if (!wasEditing) stash.current = drafts.current.draftOf(latestValue.current);
       setValue(editing.content.text ?? "");
     } else if (editing === null && wasEditing) {
-      setValue(stash.current);
-      stash.current = "";
+      drafts.current.adopt(stash.current);
+      setValue(stash.current.text);
+      stash.current = EMPTY_DRAFT;
     }
   }, [editing, editingId]);
 
@@ -515,6 +488,54 @@ export function ScopedComposer({
     contextKey: `${accountId}:${spaceId}:${scopeId}`,
   });
   followRef.current = mention.follow;
+  // The draft with its picks, for the effects above that run before `mention` is read here.
+  const drafts = useRef(mention);
+  drafts.current = mention;
+
+  // The picks of the kept draft this composer opened with, once the picker started its context
+  // (its effect runs first) and before the draft is kept again below.
+  const adoptedOpening = useRef(false);
+  useEffect(() => {
+    if (adoptedOpening.current) return;
+    adoptedOpening.current = true;
+    if (latestValue.current === opening.text) drafts.current.adopt(opening);
+  }, [opening]);
+
+  // The draft outlives the composer (a channel switch, a Space round trip), references included;
+  // during an edit the draft is the stashed one.
+  const { draftOf } = mention;
+  useEffect(() => {
+    keepScopedDraft(spaceId, scopeId, editingId === null ? draftOf(value) : stash.current, fieldRevision);
+  }, [draftOf, editingId, fieldRevision, scopeId, spaceId, value]);
+
+  // While on screen this composer is the channel's field for its sends (`composer/textSend.ts`): a
+  // send clears it and gives a refused draft back into it, references included. One that comes back
+  // after its channel's draft moved on without it (a draft given back while it was hidden) shows the
+  // kept draft.
+  useEffect(() => {
+    const field: DraftField = {
+      update(change, revision) {
+        if (!mounted.current) return false;
+        // An IME still composing here is composing the sent text; its commit does not come back.
+        composition.cut();
+        if (latest.current.editing !== null) {
+          // The edit keeps the field; the draft it set aside changes.
+          stash.current = change(stash.current);
+          setFieldRevision(revision);
+          return true;
+        }
+        const next = change(drafts.current.draftOf(latestValue.current));
+        drafts.current.adopt(next);
+        latestValue.current = next.text;
+        setValue(next.text);
+        setFieldRevision(revision);
+        return true;
+      },
+    };
+    const revision = scopedDraftRevision(spaceId, scopeId);
+    if (revision > fieldRevisionRef.current) field.update(() => scopedDraft(spaceId, scopeId), revision);
+    return textSends.attach(scopedSentKey(spaceId, scopeId), field);
+  }, [composition, scopeId, spaceId]);
 
   // docs/design/bot-accounts.md, "Commands": the Space's bots and the commands they answer. A "/"
   // that opens the draft lists them; a picked command with options opens its form.
@@ -772,6 +793,8 @@ export function ScopedComposer({
 
   async function submit() {
     const submitted = value;
+    // The draft as Enter found it, with its picks: what a send clears, and gives back if refused.
+    const submittedDraft = mention.draftOf(submitted);
     const trimmed = submitted.trim();
     if (busy || readOnly) {
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "ignored-busy" });
@@ -783,7 +806,7 @@ export function ScopedComposer({
       try {
         // The tour leaves the channel at once: the kept draft is emptied as well as the input.
         await startPerfDiagnostics(confirm, composerText.perfDiagnostics, messages.common.fileFilters.text, replyKey, () => {
-          keepDraft(spaceId, scopeId, "", draftRevision(spaceId, scopeId));
+          keepScopedDraft(spaceId, scopeId, EMPTY_DRAFT, scopedDraftRevision(spaceId, scopeId));
           setValue((current) => (current === submitted ? "" : current));
         });
       } finally {
@@ -793,7 +816,7 @@ export function ScopedComposer({
     }
     // #220: the channel and member spans the pickers wrote, in the trimmed text's units; the word
     // filter's check counts the people and roles they name (external findings 5, B10).
-    const references = referencesForSend(submitted, trimmed, mention.references(submitted));
+    const references = referencesForSend(submitted, trimmed, submittedDraft.references);
     if (!(await wordFilter.passes(trimmed, submitted, references))) return;
     if (editing !== null) {
       if (trimmed.length === 0 || editing.content.kind !== "available") return;
@@ -835,25 +858,16 @@ export function ScopedComposer({
     // The people picked in the mention list and still named in the text, with or without files.
     const mentions = mention.picked(trimmed);
     if (selection === null) {
-      // FE-02: the send waits for durable storage. Keep the picks in the draft until then,
-      // so a refused write leaves its channel reference spans available for the next attempt.
+      // FE-02, #63, G0: the draft and its picks leave the field and the kept draft at once, and the
+      // message is kept on this device before it is queued. A refused keep gives the whole draft back,
+      // references included, to whichever composer shows this channel then, or to its kept draft; an
+      // accepted one never comes back, so Enter cannot send it twice (`composer/textSend.ts`).
       const visible = lifetime.capture();
       try {
         const outcome = await textSends.send({
-          key: sentKey(spaceId, scopeId),
-          submitted,
-          field: {
-            update: (change, draft) => {
-              if (!lifetime.current(visible)) return;
-              // An IME still composing here is composing the sent text; its commit does not come back.
-              composition.cut();
-              setValue(change);
-              setFieldRevision(draft);
-            },
-          },
-          kept: { update: (change, draft) => keepDraft(spaceId, scopeId, change(scopedDraft(spaceId, scopeId)), draft) },
-          isCurrent: () => lifetime.current(visible),
-          clearAfterKeep: references.length > 0,
+          key: scopedSentKey(spaceId, scopeId),
+          submitted: submittedDraft,
+          kept: scopedKeptDraft(spaceId, scopeId),
           keep: () => scopedSendQueue.submit({
             spaceId,
             channelId,
@@ -865,9 +879,11 @@ export function ScopedComposer({
         });
         if (outcome === "busy") return;
       } catch (error) {
+        const code = commandErrorCode(error);
         if (lifetime.current(visible)) {
-          setFeedback({ tone: "danger", text: text.sendFailed(text.errorMessage(commandErrorCode(error))) });
+          setFeedback({ tone: "danger", text: text.sendFailed(text.errorMessage(code)) });
         }
+        offerUnreadableSendsRecovery(code, composerText.unreadableSends);
         return;
       }
       if (answered !== null && composerReplies.store.getState().replies[replyKey] === answered) {

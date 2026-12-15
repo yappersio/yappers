@@ -6,7 +6,9 @@
 // remain blocked for explicit Retry or Retry discard. The queues send little
 // until the kept messages are back -- they start held -- so a kept row always
 // goes out before a row written meanwhile; the read's end releases the queues,
-// and so does its failure, so this session's rows still go.
+// and so does its failure, so this session's rows still go. A row this version
+// cannot read stays kept and is listed for the reader to discard if it ever
+// stands in the way of a new message (`unreadableSends.ts`).
 
 import { useEffect } from "react";
 
@@ -15,6 +17,8 @@ import { planHydration } from "../../state/sendIntents";
 import type { SendQueue } from "../../state/sendQueue";
 import { directSendQueue, type DirectSendTarget } from "../messages/directSendQueue";
 import { scopedSendQueue, type ScopedSendTarget } from "../scopedSpaces/scopedSendQueue";
+
+import { setUnreadableSends } from "./unreadableSends";
 
 export interface DurableSendQueues {
   direct: SendQueue<DirectSendTarget>;
@@ -25,19 +29,24 @@ export interface DurableSendSource {
   list(): Promise<PendingSendRecord[]>;
 }
 
+/** Where the rows that do not read are listed (tests pass their own). */
+export type UnreadableSink = (requestIds: readonly string[]) => void;
+
 /**
  * Puts `accountId`'s kept messages back into `queues`, unless `active` says the
- * account changed meanwhile. Unreadable rows stay in durable storage. The
- * queues release when the read finishes or fails, unless the account changed.
+ * account changed meanwhile. Unreadable rows stay in durable storage and go to
+ * `unreadable`. The queues release when the read finishes or fails, unless the
+ * account changed.
  */
 export async function hydrateDurableSends(
   accountId: string,
   source: DurableSendSource,
   queues: DurableSendQueues,
   active: () => boolean,
+  unreadable: UnreadableSink = setUnreadableSends,
 ): Promise<void> {
   try {
-    await reloadDurableSends(accountId, source, queues, active);
+    await reloadDurableSends(accountId, source, queues, active, unreadable);
   } finally {
     if (active()) {
       queues.direct.release();
@@ -51,6 +60,7 @@ async function reloadDurableSends(
   source: DurableSendSource,
   queues: DurableSendQueues,
   active: () => boolean,
+  unreadable: UnreadableSink,
 ): Promise<void> {
   const records = await source.list();
   if (!active()) return;
@@ -72,6 +82,7 @@ async function reloadDurableSends(
   );
   queues.direct.hydrate(plan.direct);
   queues.scoped.hydrate(plan.space);
+  unreadable(plan.unreadable);
 }
 
 /** The account whose rows the queues hold. */
@@ -84,6 +95,7 @@ let queuedAccount: string | null = null;
  */
 export function switchDurableSendAccount(accountId: string, queues: DurableSendQueues): void {
   if (queuedAccount === accountId) return;
+  setUnreadableSends([]);
   queues.direct.hold();
   queues.scoped.hold();
   queuedAccount = accountId;

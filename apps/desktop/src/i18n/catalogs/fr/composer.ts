@@ -46,6 +46,17 @@ export const composerMessages = {
   mentionOnline: "En ligne",
   emojiSuggestionLabel: "Suggestions d'émojis",
 
+  // Kept sends this version cannot read, offered for discard when they fill the device's waiting
+  // messages (`composer/unreadableSends.ts`).
+  unreadableSends: {
+    title: (count: number) =>
+      count === 1 ? "1 message enregistré est illisible pour cette version" : `${count} messages enregistrés sont illisibles pour cette version`,
+    description: "Ils occupent la place où les nouveaux messages sont gardés jusqu'à leur envoi. Supprime-les pour envoyer le tien.",
+    discard: "Les supprimer",
+    discarded: "Place libérée. Renvoie ton message.",
+    discardFailed: "Ils n'ont pas pu être supprimés. Réessaie.",
+  },
+
   // Files that are pasted or dropped (X4, B4).
   attachmentWaiting: "Réessaie ou abandonne d'abord le message en échec. Tes fichiers et ta légende sont toujours là.",
   preparingFile: "Préparation du fichier",
