@@ -5,6 +5,7 @@ import {
   getNativeSharePreview, PREVIEW_HEIGHT, PREVIEW_WIDTH, type NativePreview,
 } from "../../bridge/screenShareBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import type { ShareControllerState } from "./shareController";
 import { followPreview, previewPixels } from "./previewPixels";
 
@@ -21,7 +22,7 @@ export function ShareSourceCard({ source, surface }: { source?: Source; surface?
   return (
     <span className="share-source-card">
       <Icon size={28} aria-hidden="true" />
-      <bdi data-truncate="" title={title}>{title}</bdi>
+      <HubTooltip label={title}><bdi data-truncate="">{title}</bdi></HubTooltip>
       <span>{text.liveBadge}{source && ` · ${text.sourceSize(source.width, source.height)}`}</span>
     </span>
   );

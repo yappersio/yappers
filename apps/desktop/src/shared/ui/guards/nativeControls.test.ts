@@ -18,6 +18,10 @@ describe("scanSourceForNativeControls", () => {
     expect(hits.map((hit) => hit.rule)).toEqual(["title-attribute"]);
   });
 
+  it("allows an iframe's title, its accessible name (#72)", () => {
+    expect(scanSourceForNativeControls('<iframe title="Player" src="x" />', "f.tsx")).toEqual([]);
+  });
+
   it("never flags a component prop named title, even on a component named Title", () => {
     const source = [
       '<HubDialog title={title} subtitle="s">',

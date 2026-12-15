@@ -55,7 +55,7 @@
 
   .hub-scope-friend-safety.hub-part-word > [data-type="space-title"] {
     font: var(--hub-type-body);
-    font-size: min(1.125rem, 9.5cqi);
+    font-size: min(var(--hub-font-size-xl), 9.5cqi);
     letter-spacing: normal;
     white-space: nowrap;
     overflow-wrap: normal;

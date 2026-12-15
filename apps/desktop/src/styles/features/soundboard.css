@@ -245,7 +245,7 @@
   display: grid;
   place-items: center;
   align-self: center;
-  font-size: 26px;
+  font-size: calc(var(--hub-font-size-3xl) + 2px);
   line-height: 1;
 }
 
@@ -262,7 +262,7 @@
   font: var(--hub-type-meta);
   font-stretch: var(--hub-type-meta-stretch);
   letter-spacing: var(--hub-type-meta-tracking);
-  line-height: 1.2;
+  line-height: var(--hub-line-control);
 }
 
 /* The state glyph at the top, between the corner keys; the refused pad's wait across its middle. */

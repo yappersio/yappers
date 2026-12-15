@@ -1158,7 +1158,7 @@
 }
 
 .hub-scope-webxdc-sessions.hub-part-row[data-unseen="true"] .hub-part-name {
-  font-weight: 650;
+  font-weight: calc(var(--hub-font-weight-semibold) + 50);
 }
 
 .hub-scope-webxdc-sessions:is(.hub-part-where, .hub-part-when) {

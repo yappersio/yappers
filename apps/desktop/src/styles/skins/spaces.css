@@ -1147,7 +1147,7 @@
       color: var(--hub-accent-ink);
       font: var(--hub-type-badge);
       /* The line fills the fixed height, so the caps sit in its middle, not at its top (#64). */
-      line-height: 18px;
+      line-height: var(--hub-line-sm);
       font-stretch: var(--hub-type-badge-stretch);
       letter-spacing: var(--hub-type-badge-tracking);
       text-transform: uppercase;
@@ -2020,7 +2020,7 @@
       color: var(--hub-attention-ink);
       font: var(--hub-type-badge);
       /* The line fills the fixed height, so the caps sit in its middle, not at its top (#64). */
-      line-height: 16px;
+      line-height: var(--hub-line-xs);
       font-stretch: var(--hub-type-badge-stretch);
       letter-spacing: var(--hub-type-badge-tracking);
       text-transform: uppercase;

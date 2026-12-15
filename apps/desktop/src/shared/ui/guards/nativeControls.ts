@@ -175,7 +175,8 @@ function scanJsxTags(source: string, file: string): NativeControlHit[] {
       hits.push({ file, line: tag.line, rule: "svg-title", text });
     }
     const attrNamesOnly = withoutExpressions(withoutQuotedValues(tag.attrText));
-    if (TITLE_ATTR.test(attrNamesOnly)) {
+    // An iframe's title is its accessible name (WCAG 4.1.2), never a hover tooltip: allowed.
+    if (TITLE_ATTR.test(attrNamesOnly) && tag.tagName !== "iframe") {
       hits.push({ file, line: tag.line, rule: "title-attribute", text });
     }
     if (POPOVER_ATTR.test(attrNamesOnly)) {
