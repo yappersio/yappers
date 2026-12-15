@@ -18,6 +18,11 @@ export function pickedReference(
 /**
  * `references` after `previous` became `next`: one whose span an edit overlaps is dropped; one
  * after the edit shifts by the length change; one before it stays.
+ *
+ * Two texts often allow more than one single edit between them: deleting "#news \n" from
+ * "#news \n#staff " reads equally as deleting "news \n#" after the shared leading "#". Of the
+ * edits the texts allow, the one that keeps the most references is taken (G0 finding 2: the greedy
+ * reading dropped the surviving private channel's span, and its name went out in clear text).
  */
 export function adjustReferences(
   previous: string,
@@ -25,19 +30,40 @@ export function adjustReferences(
   references: readonly SpaceReference[],
 ): SpaceReference[] {
   if (previous === next) return [...references];
-  let prefix = 0;
   const shortest = Math.min(previous.length, next.length);
+  let prefix = 0;
   while (prefix < shortest && previous[prefix] === next[prefix]) prefix += 1;
   let suffix = 0;
-  while (
-    suffix < shortest - prefix &&
-    previous[previous.length - 1 - suffix] === next[next.length - 1 - suffix]
-  ) {
-    suffix += 1;
-  }
-  const editStart = prefix;
-  const editEnd = previous.length - suffix;
+  while (suffix < shortest && previous[previous.length - 1 - suffix] === next[next.length - 1 - suffix]) suffix += 1;
   const delta = next.length - previous.length;
+  // The edit starts at `editStart` in both texts and keeps `previous`'s last `tail` units: any start
+  // in [lowest, prefix] fits both the shared prefix and the shared suffix.
+  const lowest = Math.max(0, shortest - suffix);
+  const tailOf = (editStart: number) => Math.min(suffix, shortest - editStart);
+  const dropped = (editStart: number) => {
+    const editEnd = previous.length - tailOf(editStart);
+    return references.filter((reference) => editStart < reference.end && editEnd > reference.start).length;
+  };
+  // In that range the edit keeps one width, and the count of spans it overlaps only changes where an
+  // edit boundary meets a span's: every stretch of equal count begins at one of these starts.
+  const width = previous.length - shortest;
+  const candidates = new Set<number>([prefix, lowest]);
+  for (const reference of references) {
+    candidates.add(reference.end);
+    candidates.add(reference.start - width);
+    candidates.add(reference.start - width + 1);
+  }
+  let editStart = prefix;
+  let fewest = dropped(prefix);
+  for (const candidate of candidates) {
+    if (candidate < lowest || candidate > prefix || fewest === 0) continue;
+    const count = dropped(candidate);
+    if (count < fewest) {
+      fewest = count;
+      editStart = candidate;
+    }
+  }
+  const editEnd = previous.length - tailOf(editStart);
   const kept: SpaceReference[] = [];
   for (const reference of references) {
     if (editStart < reference.end && editEnd > reference.start) continue;

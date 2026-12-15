@@ -486,20 +486,12 @@ export function ScopedComposer({
     channels: channelOptions,
     edit,
     contextKey: `${accountId}:${spaceId}:${scopeId}`,
+    opening,
   });
   followRef.current = mention.follow;
   // The draft with its picks, for the effects above that run before `mention` is read here.
   const drafts = useRef(mention);
   drafts.current = mention;
-
-  // The picks of the kept draft this composer opened with, once the picker started its context
-  // (its effect runs first) and before the draft is kept again below.
-  const adoptedOpening = useRef(false);
-  useEffect(() => {
-    if (adoptedOpening.current) return;
-    adoptedOpening.current = true;
-    if (latestValue.current === opening.text) drafts.current.adopt(opening);
-  }, [opening]);
 
   // The draft outlives the composer (a channel switch, a Space round trip), references included;
   // during an edit the draft is the stashed one.
@@ -514,10 +506,11 @@ export function ScopedComposer({
   // kept draft.
   useEffect(() => {
     const field: DraftField = {
-      update(change, revision) {
+      update(change, revision, cause) {
         if (!mounted.current) return false;
-        // An IME still composing here is composing the sent text; its commit does not come back.
-        composition.cut();
+        // An IME still composing at Enter is composing the sent text; its commit does not come back.
+        // One begun since is the person's typing, also when a refused draft comes back (G0 finding 4).
+        if (cause === "sent") composition.cut();
         if (latest.current.editing !== null) {
           // The edit keeps the field; the draft it set aside changes.
           stash.current = change(stash.current);
@@ -533,7 +526,7 @@ export function ScopedComposer({
       },
     };
     const revision = scopedDraftRevision(spaceId, scopeId);
-    if (revision > fieldRevisionRef.current) field.update(() => scopedDraft(spaceId, scopeId), revision);
+    if (revision > fieldRevisionRef.current) field.update(() => scopedDraft(spaceId, scopeId), revision, "returned");
     return textSends.attach(scopedSentKey(spaceId, scopeId), field);
   }, [composition, scopeId, spaceId]);
 
@@ -817,8 +810,8 @@ export function ScopedComposer({
     // #220: the channel and member spans the pickers wrote, in the trimmed text's units; the word
     // filter's check counts the people and roles they name (external findings 5, B10).
     const references = referencesForSend(submitted, trimmed, submittedDraft.references);
-    if (!(await wordFilter.passes(trimmed, submitted, references))) return;
     if (editing !== null) {
+      if (!(await wordFilter.passes(trimmed, submitted, references))) return;
       if (trimmed.length === 0 || editing.content.kind !== "available") return;
       setSendState("sending");
       setFeedback(null);
@@ -858,26 +851,30 @@ export function ScopedComposer({
     // The people picked in the mention list and still named in the text, with or without files.
     const mentions = mention.picked(trimmed);
     if (selection === null) {
-      // FE-02, #63, G0: the draft and its picks leave the field and the kept draft at once, and the
-      // message is kept on this device before it is queued. A refused keep gives the whole draft back,
-      // references included, to whichever composer shows this channel then, or to its kept draft; an
-      // accepted one never comes back, so Enter cannot send it twice (`composer/textSend.ts`).
+      // FE-02, #63, G0: the draft and its picks leave the field and the kept draft at once; then the
+      // word filter looks at what was submitted and the message is kept on this device before it is
+      // queued, under a request id a given-back draft keeps. A blocked or refused send gives the whole
+      // draft back, references included, to whichever composer shows this channel then, or to its
+      // kept draft; an accepted one never comes back, so Enter cannot send it twice, and nothing this
+      // composer awaited before the flow owns the send (`composer/textSend.ts`).
       const visible = lifetime.capture();
       try {
         const outcome = await textSends.send({
           key: scopedSentKey(spaceId, scopeId),
           submitted: submittedDraft,
           kept: scopedKeptDraft(spaceId, scopeId),
-          keep: () => scopedSendQueue.submit({
+          check: () => wordFilter.judge(trimmed, references),
+          forget: (requestId) => scopedSendQueue.forget(requestId),
+          keep: (requestId) => scopedSendQueue.submit({
             spaceId,
             channelId,
             ...(thread === undefined ? {} : { thread }),
             ...(answered === null ? {} : { replyTo: answered }),
             ...(mentions.length === 0 ? {} : { mentions }),
             ...(references.length === 0 ? {} : { references }),
-          }, trimmed),
+          }, trimmed, requestId),
         });
-        if (outcome === "busy") return;
+        if (outcome === "blocked") return;
       } catch (error) {
         const code = commandErrorCode(error);
         if (lifetime.current(visible)) {
@@ -895,6 +892,7 @@ export function ScopedComposer({
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "queued" });
       return;
     }
+    if (!(await wordFilter.passes(trimmed, submitted, references))) return;
     // A file whose details cannot be removed goes only if the sender agrees.
     const unstripped = await askAboutUnstrippedAttachments(confirm, messages.composer.unstrippedAttachments,
       { kind: "spaceChannel", spaceId, channelId }, selection);

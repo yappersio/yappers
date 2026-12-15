@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import { plainDraft, type ComposerDraft } from "./composerDraft";
 import { createCompositionCut } from "./compositionCut";
-import { createTextSends, type DraftField, type KeptDraft, type RevisedDraft, type TextSends } from "./textSend";
+import { createTextSends, type DraftCause, type DraftField, type KeptDraft, type RevisedDraft, type TextSends } from "./textSend";
 
 const SENT = "kanka cozunurluk kısmıs ya";
 const KEY = "space:channel";
@@ -41,9 +41,10 @@ function composer(sends: TextSends = createTextSends(), shared?: ReturnType<type
   const field = {
     value: opening,
     revision: sends.current(KEY),
-    update(change: (current: ComposerDraft) => ComposerDraft, revision: number) {
+    update(change: (current: ComposerDraft) => ComposerDraft, revision: number, cause?: DraftCause) {
       if (!shown) return false;
-      composition.cut();
+      // As both composers: the clear at Enter cuts an open composition, a given-back draft does not.
+      if (cause !== "returned") composition.cut();
       field.value = change(plainDraft(field.value)).text;
       field.revision = revision;
       write(plainDraft(field.value), revision);
@@ -70,14 +71,19 @@ function composer(sends: TextSends = createTextSends(), shared?: ReturnType<type
       write(plainDraft(next), field.revision);
     },
     /** Enter: what the composer submits, with a keep that answers when `ack` settles. */
-    enter(ack: Promise<void> | (() => Promise<void>)) {
+    enter(ack: Promise<void> | (() => Promise<void>), more: { check?: () => Promise<boolean>; requests?: string[]; forgotten?: string[] } = {}) {
       const submitted = field.value;
       if (submitted.trim().length === 0) return Promise.resolve("empty" as const);
       return sends.send({
         key: KEY,
         submitted: plainDraft(submitted),
         kept,
-        keep: () => (typeof ack === "function" ? ack() : ack),
+        ...(more.check === undefined ? {} : { check: more.check }),
+        forget: (requestId) => { more.forgotten?.push(requestId); },
+        keep: (requestId) => {
+          more.requests?.push(requestId);
+          return typeof ack === "function" ? ack() : ack;
+        },
       });
     },
   };
@@ -203,20 +209,21 @@ describe("a sent text never comes back (finding #63)", () => {
     expect(left.remount()).toBe(SENT);
   });
 
-  it("sends once however slow the acknowledgement: Enter meanwhile has nothing to send, and a second send waits", async () => {
+  it("sends once however slow the keep: Enter meanwhile has nothing to send, and a new message goes as its own", async () => {
     const view = composer();
     const ack = deferred();
     const sends: string[] = [];
     const first = view.enter(ack.promise.then(() => { sends.push("first"); }));
     expect(view.field.value).toBe("");
     expect(await view.enter(Promise.resolve())).toBe("empty");
+    // The inherited edge case: a second Enter during a slow keep used to do nothing at all.
     view.type("another");
-    expect(await view.enter(() => { sends.push("second"); return Promise.resolve(); })).toBe("busy");
-    expect(view.field.value).toBe("another");
+    expect(await view.enter(() => { sends.push("another"); return Promise.resolve(); })).toBe("sent");
+    expect(view.field.value).toBe("");
     ack.resolve();
     await first;
-    expect(sends).toEqual(["first"]);
-    expect(view.field.value).toBe("another");
+    expect(sends).toEqual(["another", "first"]);
+    expect(view.field.value).toBe("");
   });
 });
 
@@ -269,5 +276,92 @@ describe("a send whose chat was left or reopened meanwhile (G0)", () => {
     await expect(sending).rejects.toEqual({ code: "pending_send_storage_failed" });
     expect(reopened.field.value).toBe(`${SENT}\ntyped here`);
     expect(reopened.remount()).toBe(`${SENT}\ntyped here`);
+  });
+});
+
+describe("the check and the keep belong to one send (G0 findings 1 and 4)", () => {
+  it.each(["first check first", "second check first"])(
+    "sends each submission once and leaves the next draft whole when a check answers late (%s)",
+    async (order) => {
+      const first = composer();
+      first.type("go");
+      const checkFirst = deferred();
+      const keeps: string[] = [];
+      const sending = first.enter(() => { keeps.push("go"); return Promise.resolve(); },
+        { check: () => checkFirst.promise.then(() => true) });
+      // The channel is left and opened again while the check is out: its field is empty.
+      first.leave();
+      const reopened = composer(first.sends, first.shared);
+      expect(reopened.field.value).toBe("");
+      expect(await reopened.enter(Promise.resolve())).toBe("empty");
+      reopened.type("goodbye");
+      const checkSecond = deferred();
+      const second = reopened.enter(() => { keeps.push("goodbye"); return Promise.resolve(); },
+        { check: () => checkSecond.promise.then(() => true) });
+      reopened.type("next");
+      if (order === "first check first") { checkFirst.resolve(); await sending; checkSecond.resolve(); await second; }
+      else { checkSecond.resolve(); await second; checkFirst.resolve(); await sending; }
+      expect([...keeps].sort()).toEqual(["go", "goodbye"]);
+      expect(reopened.field.value).toBe("next");
+      expect(reopened.remount()).toBe("next");
+    },
+  );
+
+  it("gives a draft the check stopped back, without keeping it", async () => {
+    const view = composer();
+    const keeps: string[] = [];
+    view.type("blocked words");
+    const outcome = await view.enter(() => { keeps.push("x"); return Promise.resolve(); }, { check: async () => false });
+    expect(outcome).toBe("blocked");
+    expect(keeps).toEqual([]);
+    expect(view.field.value).toBe("blocked words");
+  });
+
+  it("keeps a composition begun after Enter when the refused draft comes back (finding 4)", async () => {
+    for (const commit of ["with compositionend", "after compositionend"]) {
+      const view = composer();
+      view.type("first");
+      const refused = deferred();
+      const sending = view.enter(refused.promise);
+      expect(view.field.value).toBe("");
+      view.composition.start();
+      view.type("ka");
+      refused.reject({ code: "pending_sends_full" });
+      await expect(sending).rejects.toEqual({ code: "pending_sends_full" });
+      expect(view.field.value).toBe("first\nka");
+      view.composition.end();
+      if (commit === "after compositionend") view.composition.settle();
+      view.type("first\nか");
+      view.composition.settle();
+      expect(view.field.value).toBe("first\nか");
+    }
+  });
+});
+
+describe("a given-back draft keeps its send request (inherited edge case: a keep reported failed after it committed)", () => {
+  it("goes again under the same request id when sent unchanged, so a committed keep is the same message", async () => {
+    let next = 0;
+    const view = composer(createTextSends(() => `request-${(next += 1)}`));
+    view.type("hello");
+    const requests: string[] = [];
+    const forgotten: string[] = [];
+    await expect(view.enter(Promise.reject({ code: "pending_send_storage_failed" }), { requests, forgotten })).rejects.toBeDefined();
+    expect(view.field.value).toBe("hello");
+    await view.enter(Promise.resolve(), { requests, forgotten });
+    expect(requests).toEqual(["request-1", "request-1"]);
+    expect(forgotten).toEqual([]);
+  });
+
+  it("lets the earlier request go when the given-back draft is sent changed", async () => {
+    let next = 0;
+    const view = composer(createTextSends(() => `request-${(next += 1)}`));
+    view.type("hello");
+    const requests: string[] = [];
+    const forgotten: string[] = [];
+    await expect(view.enter(Promise.reject({ code: "pending_send_storage_failed" }), { requests, forgotten })).rejects.toBeDefined();
+    view.type("hello again");
+    await view.enter(Promise.resolve(), { requests, forgotten });
+    expect(requests).toEqual(["request-1", "request-2"]);
+    expect(forgotten).toEqual(["request-1"]);
   });
 });

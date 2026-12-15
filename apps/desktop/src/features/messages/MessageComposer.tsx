@@ -226,10 +226,11 @@ export function MessageComposer({
   // conversation's draft moved on without it (given back while it was hidden) shows the kept draft.
   useEffect(() => {
     const field: DraftField = {
-      update(change, revision) {
+      update(change, revision, cause) {
         if (!mounted.current || currentKey.current !== key) return false;
-        // An IME still composing here is composing the sent text; its commit does not come back.
-        composition.cut();
+        // An IME still composing at Enter is composing the sent text; its commit does not come back.
+        // One begun since is the person's typing, also when a refused message comes back.
+        if (cause === "sent") composition.cut();
         const next = change(plainDraft(latestDraft.current)).text;
         latestDraft.current = next;
         keepDmDraft(key, next, revision);
@@ -239,7 +240,7 @@ export function MessageComposer({
       },
     };
     const revision = dmDraftRevision(key);
-    if (revision > draftRevisionRef.current) field.update(() => plainDraft(dmDraft(key)), revision);
+    if (revision > draftRevisionRef.current) field.update(() => plainDraft(dmDraft(key)), revision, "returned");
     return textSends.attach(dmSendKey(key), field);
   }, [composition, key]);
 
@@ -451,10 +452,11 @@ export function MessageComposer({
       key: dmSendKey(key),
       submitted: plainDraft(submitted),
       kept: dmKeptDraft(key),
-      keep: () => directSendQueue.submit({ accountId, peerAccountId, ...answered }, submitted),
+      forget: (requestId) => directSendQueue.forget(requestId),
+      keep: (requestId) => directSendQueue.submit({ accountId, peerAccountId, ...answered }, submitted, requestId),
     }).then(
       (outcome) => {
-        if (outcome === "busy") return;
+        if (outcome !== "sent") return;
         if (answeredReply !== null && composerReplies.store.getState().replies[key] === answeredReply) {
           composerReplies.clear(key);
         }

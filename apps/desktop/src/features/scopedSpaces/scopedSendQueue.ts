@@ -42,6 +42,8 @@ import type { SpaceReference } from "../../state/sendIntents";
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import { threadScopeId } from "./threads/threadModel";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { scopedChannelsKey } from "./scopedSpaceQueryRuntime";
+import { withPrivateChannelSpans } from "./sendRedaction";
 
 export interface ScopedSendTarget {
   spaceId: string;
@@ -117,9 +119,16 @@ export function scopedSendDependencies(
   };
 }
 
+/** The text channels of `spaceId` this reader sees, as the Space's channel list last read them. */
+function knownChannels(spaceId: string) {
+  const entry = scopedSpaceQueryStore.getState().entries[scopedChannelsKey(spaceId)];
+  return entry?.kind === "channels" ? entry.channels : [];
+}
+
 /**
  * Sends one queued message, as an answer when its target carries the message it answers, naming
- * its kept send request when it has one (FE-02).
+ * its kept send request when it has one (FE-02). The one boundary every channel text send passes:
+ * a private channel's "#name" no picked span covers gets one here (`sendRedaction.ts`).
  */
 export function sendScoped(
   target: ScopedSendTarget,
@@ -132,7 +141,7 @@ export function sendScoped(
     text,
     target.replyTo?.targetId ?? null,
     target.mentions ?? [],
-    target.references ?? [],
+    withPrivateChannelSpans(text, target.references ?? [], knownChannels(target.spaceId)),
     requestId,
   ] as const;
   return target.thread === undefined ? scopedSendMessage(...args) : scopedSendMessage(...args, target.thread);

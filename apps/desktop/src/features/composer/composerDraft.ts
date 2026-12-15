@@ -5,6 +5,7 @@
 
 import type { SpaceReference } from "../../state/sendIntents";
 
+import { adjustReferences } from "./referenceModel";
 import { holdsSentDraft } from "./sentDraft";
 
 export interface ComposerDraft {
@@ -75,4 +76,61 @@ export function afterSent(submitted: ComposerDraft, current: ComposerDraft): Com
 export function restoreUnsent(submitted: ComposerDraft, current: ComposerDraft): ComposerDraft {
   if (current.text.trim().length === 0) return submitted;
   return joinDrafts(submitted, current);
+}
+
+/**
+ * The references the "#" and "@" pickers recorded in a composer's draft, and the people picked
+ * (`useMentionSuggest` holds one). It starts from the draft the composer opens with, so whatever
+ * reads it first on a mount -- the edit that sets the draft aside, the effect that keeps it --
+ * finds that draft's picks (G0 finding 3).
+ */
+export interface PickTracker {
+  /** The draft the field's `text` makes: the picks adjusted to it. */
+  draftOf(text: string): ComposerDraft;
+  /** The field holds `draft` now, picks as given rather than guessed from a diff. */
+  adopt(draft: ComposerDraft): void;
+  /** A pick in the draft `from` wrote `text` with `reference`, replacing any pick it overlaps. */
+  pick(from: string, text: string, reference: SpaceReference, person?: { accountId: string; name: string }): void;
+  /** A new context (another chat) starts over from `draft`; the same context keeps its picks. */
+  enter(context: string, draft: ComposerDraft): void;
+  /** The people picked, with the names their "@" wrote. */
+  people(): ReadonlyMap<string, string>;
+}
+
+export function createPickTracker(opening: ComposerDraft = EMPTY_DRAFT): PickTracker {
+  let held: ComposerDraft = { text: opening.text, references: fittingReferences(opening.text, opening.references) };
+  let context: string | null = null;
+  const picked = new Map<string, string>();
+  const notePeople = (draft: ComposerDraft) => {
+    for (const reference of draft.references) {
+      if (reference.kind === "member") picked.set(reference.id, draft.text.slice(reference.start + 1, reference.end));
+    }
+  };
+  notePeople(held);
+  const draftOf = (text: string): ComposerDraft => {
+    if (held.text !== text) held = { text, references: fittingReferences(text, adjustReferences(held.text, text, held.references)) };
+    return held;
+  };
+  return {
+    draftOf,
+    adopt(draft) {
+      held = { text: draft.text, references: fittingReferences(draft.text, draft.references) };
+      notePeople(held);
+    },
+    pick(from, text, reference, person) {
+      const before = draftOf(from).references.filter((kept) => kept.end <= reference.start || kept.start >= reference.end);
+      held = { text, references: fittingReferences(text, [...before, reference]) };
+      if (person !== undefined) picked.set(person.accountId, person.name);
+    },
+    enter(next, draft) {
+      if (context === next) return;
+      const first = context === null;
+      context = next;
+      if (first) return;
+      picked.clear();
+      held = { text: draft.text, references: fittingReferences(draft.text, draft.references) };
+      notePeople(held);
+    },
+    people: () => picked,
+  };
 }

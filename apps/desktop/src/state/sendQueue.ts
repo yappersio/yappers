@@ -122,11 +122,15 @@ export interface SendQueue<Target> {
   /** Queues `text` for `target` and starts sending; returns the row's local id. Only this session holds it. */
   enqueue(target: Target, text: string): string;
   /**
-   * Shows a pending row while native storage saves the send (FE-02). Resolves to the
-   * local id once the write succeeds. When storage rejects the send, removes the pending
-   * row and rejects so the caller can preserve the draft.
+   * Shows a pending row while native storage saves the send (FE-02) under `requestId` (a new one
+   * when absent). Resolves to the local id once the write succeeds. When storage rejects the send,
+   * removes the pending row and rejects so the caller can preserve the draft. Submitting a request
+   * id kept or sent already is the same request: native storage keeps it once and its send answers
+   * with the message it committed, so it never goes out twice.
    */
-  submit(target: Target, text: string): Promise<string>;
+  submit(target: Target, text: string, requestId?: string): Promise<string>;
+  /** A request id the composer gave up on (`textSend.ts`): unless a row holds it, it is discarded natively, best effort. */
+  forget(requestId: string): void;
   /** Puts kept messages back after a restart, before the rows this session wrote, skipping any already here. */
   hydrate(sends: readonly HydratedSend<Target>[]): void;
   /** Sends nothing more until `release`; a send already on its way finishes. Rows still queue. */
@@ -339,10 +343,15 @@ export function createSendQueue<Target, Result>(
     enqueue(target, text) {
       return queue(target, text, null);
     },
-    async submit(target, text) {
+    async submit(target, text, given) {
       const durability = dependencies.durability;
       if (durability === undefined || !durability.keeps(target)) return queue(target, text, null);
-      const requestId = durability.newRequestId();
+      const requestId = given ?? durability.newRequestId();
+      // The same request submitted again while its row is here is that row.
+      for (const rows of Object.values(store.getState().rows)) {
+        const held = rows.find((row) => row.requestId === requestId);
+        if (held !== undefined) return held.localId;
+      }
       const write = durability.put(requestId, target, text);
       const keeping = write.then(
         () => undefined,
@@ -356,6 +365,17 @@ export function createSendQueue<Target, Result>(
       });
       await write;
       return localId;
+    },
+    forget(requestId) {
+      const durability = dependencies.durability;
+      if (durability === undefined) return;
+      for (const rows of Object.values(store.getState().rows)) {
+        if (rows.some((row) => row.requestId === requestId)) return;
+      }
+      void (writes.get(requestId) ?? Promise.resolve())
+        .catch(() => undefined)
+        .then(() => durability.discard(requestId))
+        .catch(() => undefined);
     },
     hydrate(sends) {
       const state = store.getState();
