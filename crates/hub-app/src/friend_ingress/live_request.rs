@@ -91,16 +91,20 @@ impl FriendRequestIngress {
             .store()
             .account_views()
             .accepted_contact_since_published(account, request.sender)?;
+        // 0.0.3 review A8: a replayed copy of a request already held is answered as a
+        // duplicate without spending its sender's intake quota.
+        let duplicate = repo.live_request_is_duplicate(&prepared)?;
         let admit = known
-            || *admitted.get_or_insert_with(|| {
-                self.admits_request_source(
-                    account,
-                    request.sender,
-                    body.ext.work.as_ref(),
-                    (&request.request_id, request.created_at),
-                    now,
-                )
-            });
+            || !duplicate
+                && *admitted.get_or_insert_with(|| {
+                    self.admits_request_source(
+                        account,
+                        request.sender,
+                        body.ext.work.as_ref(),
+                        (&request.request_id, request.created_at),
+                        now,
+                    )
+                });
         let staged = repo.stage_live_request(prepared, admit)?;
         // Test 0.0.1 #62: every live request's intake shows in the log.
         let outcome = match staged {

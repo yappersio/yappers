@@ -36,6 +36,46 @@ pub enum LiveRequestStage {
     Refused,
 }
 
+/// Whether `prepared` is a request already held: its exact node, its exact control row (a
+/// different row under the same key is refused), or the same logical request in verified
+/// mailbox evidence.
+fn is_duplicate(
+    tx: &redb::WriteTransaction,
+    prepared: &PreparedLiveRequest,
+) -> MailboxResult<bool> {
+    if crate::relationship::request_nodes::rows::contains_exact(
+        tx,
+        prepared.row.account,
+        prepared.row.peer,
+        prepared.node,
+        prepared.row.body.as_slice(),
+    )? {
+        return Ok(true);
+    }
+    let key = key(prepared.row.account, prepared.node);
+    let old = tx
+        .open_table(schema::MAILBOX_CONTROL)?
+        .get(key.as_slice())?
+        .map(|v| v.value().to_vec());
+    if let Some(old) = old {
+        let old = decode_canonical_body::<ClientControlSemanticRow>(&old)?;
+        same(&old, &prepared.row)?;
+        return Ok(true);
+    }
+    // Already verified mailbox evidence also owns this exact logical request.
+    let semantic_key = super::semantic::key(&prepared.row);
+    if let Some(old) = tx
+        .open_table(schema::MAILBOX_CONTROL)?
+        .get(semantic_key.as_slice())?
+    {
+        let old = decode_canonical_body::<ClientControlSemanticRow>(old.value())?;
+        if same(&old, &prepared.row).is_ok() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn prefix(account: AccountId) -> Vec<u8> {
     [b"live-request/".as_slice(), account.as_bytes()].concat()
 }
@@ -128,6 +168,18 @@ impl MailboxRepository<'_> {
         })
     }
 
+    /// 0.0.3 review A8: whether `prepared` is a request already held here, so a replayed
+    /// copy is answered as a duplicate before it spends its sender's intake quota. Nothing is
+    /// written.
+    pub fn live_request_is_duplicate(&self, prepared: &PreparedLiveRequest) -> MailboxResult<bool> {
+        let database = self.store.database();
+        let tx = crate::durable_write(&database)?;
+        let duplicate = is_duplicate(&tx, prepared)?;
+        // Nothing was written: dropping the transaction aborts it.
+        drop(tx);
+        Ok(duplicate)
+    }
+
     /// Commits admitted exact R before transport EOF. Private policy, block and
     /// intake-cap refusals retain no new row and convey the same empty completion.
     /// No row here is serialized into DeviceSync or interpreted as ContactView.
@@ -141,35 +193,8 @@ impl MailboxRepository<'_> {
         prepared
             .local
             .check(self.store, database.generation(), &tx)?;
-        if crate::relationship::request_nodes::rows::contains_exact(
-            &tx,
-            prepared.row.account,
-            prepared.row.peer,
-            prepared.node,
-            prepared.row.body.as_slice(),
-        )? {
+        if is_duplicate(&tx, &prepared)? {
             return Ok(LiveRequestStage::Duplicate);
-        }
-        let key = key(prepared.row.account, prepared.node);
-        let old = tx
-            .open_table(schema::MAILBOX_CONTROL)?
-            .get(key.as_slice())?
-            .map(|v| v.value().to_vec());
-        if let Some(old) = old {
-            let old = decode_canonical_body::<ClientControlSemanticRow>(&old)?;
-            same(&old, &prepared.row)?;
-            return Ok(LiveRequestStage::Duplicate);
-        }
-        // Already verified mailbox evidence also owns this exact logical request.
-        let semantic_key = super::semantic::key(&prepared.row);
-        if let Some(old) = tx
-            .open_table(schema::MAILBOX_CONTROL)?
-            .get(semantic_key.as_slice())?
-        {
-            let old = decode_canonical_body::<ClientControlSemanticRow>(old.value())?;
-            if same(&old, &prepared.row).is_ok() {
-                return Ok(LiveRequestStage::Duplicate);
-            }
         }
         let blocked = crate::account_blocks::is_blocked_in_write(
             &tx,
@@ -183,6 +208,7 @@ impl MailboxRepository<'_> {
             tx.commit()?;
             return Ok(LiveRequestStage::Refused);
         }
+        let key = key(prepared.row.account, prepared.node);
         crate::mailbox::control::persistence::put(
             &tx,
             schema::MAILBOX_CONTROL,
