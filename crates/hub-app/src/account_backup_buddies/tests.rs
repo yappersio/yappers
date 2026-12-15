@@ -11,6 +11,196 @@ use std::{sync::Arc, time::Duration};
 
 const PASSWORD: &str = "backup-buddy-test";
 
+#[test]
+fn off_003_waits_for_an_admitted_commit_and_refuses_late_work() {
+    let (app, _dir) = account();
+    let (entered, started) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let (written, finished) = std::sync::mpsc::channel();
+    let timeout = Duration::from_secs(5);
+    let token = app.friend_backup_transfer().unwrap();
+    std::thread::scope(|scope| {
+        let worker = app.clone();
+        scope.spawn(move || {
+            worker
+                .with_friend_backup_exchange(|| {
+                    entered.send(()).unwrap();
+                    resume.recv_timeout(timeout).unwrap();
+                })
+                .unwrap()
+        });
+        started.recv_timeout(timeout).unwrap();
+        let writer = app.clone();
+        scope.spawn(move || {
+            writer
+                .set_friend_backup_policy(false, || {
+                    written.send(()).unwrap();
+                    Ok(())
+                })
+                .unwrap()
+        });
+        let deadline = std::time::Instant::now() + timeout;
+        while !token.is_cancelled() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(token.is_cancelled());
+        assert!(app.with_friend_backup_exchange(|| ()).is_none());
+        assert!(finished.try_recv().is_err());
+        release.send(()).unwrap();
+        finished.recv_timeout(timeout).unwrap();
+    });
+    assert!(!app.friend_backup_exchange_enabled());
+}
+
+#[test]
+fn off_003_policy_reads_and_cancellation_stay_live_during_io() {
+    let (app, _dir) = account();
+    let token = app.friend_backup_transfer().unwrap();
+    app.with_friend_backup_exchange(|| {
+        assert!(app.friend_backup_policy.try_lock().is_ok());
+    })
+    .unwrap();
+    app.set_friend_backup_policy(false, || {
+        assert!(app.friend_backup_policy.try_lock().is_ok());
+        assert!(!app.friend_backup_exchange_enabled());
+        assert!(token.is_cancelled());
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn off_003_withdrawal_loses_its_deadline_after_a_successful_exchange() {
+    let (owner, _dir) = account();
+    let (friend, _friend_dir) = account();
+    let local = bounded(BuddyServer::start(owner.clone())).await;
+    let remote = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &local, &friend, &remote).await;
+    let signer = root(&owner);
+    owner
+        .set_backup_buddy(Some(&signer), remote.account(), true)
+        .unwrap();
+    owner.set_friend_backup_policy(false, || Ok(())).unwrap();
+    owner
+        .set_backup_buddy(Some(&signer), remote.account(), false)
+        .unwrap();
+    let mut schedule = std::collections::BTreeMap::new();
+    for _ in 0..2 {
+        assert!(
+            bounded(runtime::meet_due_for_test(
+                &owner,
+                local.node.endpoint(),
+                local.account(),
+                &mut schedule
+            ))
+            .await
+        );
+        assert!(runtime::next_due(&schedule).is_none());
+    }
+    let trust = friend
+        .store()
+        .backup_buddies()
+        .trust(remote.account(), local.account())
+        .unwrap();
+    assert!(!trust.peer.unwrap().unsigned.granted);
+    bounded(remote.shutdown()).await;
+    bounded(local.shutdown()).await;
+}
+
+#[test]
+fn off_003_uncertain_persistence_cancels_transfers_and_preserves_withdrawals() {
+    let (app, directory) = account();
+    let transfer = app.friend_backup_transfer().unwrap();
+    let path = directory.path().join("test-policy");
+    let result = app.set_friend_backup_policy(false, || {
+        std::fs::write(&path, b"off")?;
+        Err(std::io::Error::other("directory sync failed"))
+    });
+    assert!(result.is_err());
+    assert!(!app.friend_backup_exchange_enabled());
+    assert!(transfer.is_cancelled());
+    let peer = AccountId::from_bytes([42; 32]);
+    let root = root(&app);
+    let owner = root.root().account_id();
+    app.set_backup_buddy(Some(&root), peer, false).unwrap();
+    let status = app.backup_buddies_status().unwrap();
+    let withdrawal = app.backup_meeting(owner, &status.buddies[0]).unwrap();
+    let grant = root
+        .root()
+        .sign_backup_trust(BackupTrustUnsigned {
+            version: WireVersion::new(),
+            grantor: owner,
+            grantee: peer,
+            sequence: now_ms() + 1000,
+            granted: true,
+            ext: Default::default(),
+        })
+        .unwrap();
+    app.record_backup_trust(owner, &grant).unwrap();
+    assert!(withdrawal.is_cancelled());
+    assert!(app.backup_meeting(owner, &status.buddies[0]).is_none());
+    let updated = app.backup_buddies_status().unwrap();
+    assert!(app.backup_meeting(owner, &updated.buddies[0]).is_none());
+    assert!(
+        app.with_friend_backup_exchange(|| panic!("late commit"))
+            .is_none()
+    );
+}
+
+#[test]
+fn off_003_import_off_blocks_later_grant() {
+    let (app, _directory) = account();
+    let (friend, _friend_directory) = account();
+    let local = app.store().local_identity().unwrap().unwrap().account_id();
+    let friend_root = root(&friend);
+    let peer = friend_root.root().account_id();
+    let sign = |granted| {
+        friend_root
+            .root()
+            .sign_backup_trust(BackupTrustUnsigned {
+                version: WireVersion::new(),
+                grantor: peer,
+                grantee: local,
+                sequence: if granted { 1 } else { 2 },
+                granted,
+                ext: Default::default(),
+            })
+            .unwrap()
+    };
+    let grant = sign(true);
+    let withdraw = sign(false);
+    let exported = app
+        .export_account_state(Some(&root(&app)), preferences(), &mut OsEntropy)
+        .unwrap();
+    let transfer = app.friend_backup_transfer().unwrap();
+    app.set_friend_backup_policy(false, || Ok(())).unwrap();
+    assert!(transfer.is_cancelled());
+    assert!(
+        app.keep_own_backup_for_buddies(exported.bytes(), now_ms())
+            .is_err()
+    );
+    assert!(
+        app.store()
+            .backup_buddies()
+            .held_file(local)
+            .unwrap()
+            .is_none()
+    );
+    assert!(app.with_friend_backup_exchange(|| ()).is_none());
+    assert!(matches!(
+        app.record_backup_trust_at(local, &grant, now_ms()),
+        Err(BackupBuddyStoreError::NotTrusted)
+    ));
+    // A device catalog can still retain the signed grant as evidence.
+    app.record_backup_trust(local, &grant).unwrap();
+    assert!(!app.friend_backup_exchange_enabled());
+    app.record_backup_trust_at(local, &withdraw, now_ms())
+        .unwrap();
+    let standing = app.store().backup_buddies().trust(local, peer).unwrap();
+    assert_eq!(standing.peer, Some(withdraw));
+    assert!(app.friend_backup_transfer().is_none());
+}
+
 fn preferences() -> ExportPreferences {
     ExportPreferences {
         language: BoundedString::new("en".to_owned()).unwrap(),

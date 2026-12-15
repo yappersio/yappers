@@ -25,7 +25,7 @@ fn seal_carries_lineage(
         || ext.fresh_start.is_some()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OwnAccountBackupSignedFloor {
     pub version: AccountBackupVersion,
     pub ciphertext_hash: [u8; 32],
@@ -105,6 +105,7 @@ impl OwnAccountBackupExportBinding {
 pub struct OwnAccountBackupPreparedPromotion {
     binding: OwnAccountBackupExportBinding,
     floor: OwnAccountBackupSignedFloor,
+    partial: bool,
 }
 
 pub struct OwnAccountBackupVersionRepository<'store> {
@@ -254,6 +255,18 @@ impl OwnAccountBackupVersionRepository<'_> {
         Ok(outcome)
     }
 
+    /// Explicit partial files consume their reservation but never become a recovery
+    /// advertisement, even when the file is successfully published.
+    pub fn prepare_partial_export_promotion(
+        &self,
+        binding: &OwnAccountBackupExportBinding,
+        verified: &VerifiedAccountBackup<'_>,
+    ) -> Result<OwnAccountBackupPreparedPromotion, OwnAccountBackupVersionError> {
+        let mut prepared = self.prepare_export_promotion(binding, verified)?;
+        prepared.partial = true;
+        Ok(prepared)
+    }
+
     /// Records that this device's state now builds on `version`: an adoption installed it, or
     /// this device sealed it. Never lowers the floor.
     pub fn observe_adopted(
@@ -292,6 +305,7 @@ impl OwnAccountBackupVersionRepository<'_> {
         }
         Ok(OwnAccountBackupPreparedPromotion {
             binding: binding.clone(),
+            partial: false,
             floor: OwnAccountBackupSignedFloor {
                 version: unsigned.metadata.backup_version,
                 ciphertext_hash: unsigned.ciphertext_hash,
@@ -333,7 +347,16 @@ impl OwnAccountBackupVersionRepository<'_> {
             let write = self.store.database().begin_write()?;
             require_export_binding(self.store, &write, binding)?;
             let table = write.open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)?;
-            if read_state(&table, owner)?.signed_floor != Some(prepared.floor) {
+            let state = read_state(&table, owner)?;
+            let current = if prepared.partial {
+                let version = prepared.floor.version;
+                version.author_device_id == binding.identity.device_id()
+                    && state.reserved_counter == version.counter
+                    && state.newest_known().is_none_or(|known| known < version)
+            } else {
+                state.signed_floor == Some(prepared.floor)
+            };
+            if !current {
                 return Err(OwnAccountBackupVersionError::StaleSnapshot);
             }
         }
@@ -425,7 +448,7 @@ fn reserve_in_write(
     })
 }
 
-fn read_state(
+pub(crate) fn read_state(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     owner: AccountId,
 ) -> Result<OwnAccountBackupVersionState, OwnAccountBackupVersionError> {
@@ -527,6 +550,27 @@ pub fn durable_account_export_replace(
     let parent = to
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    Ok(crate::durable_fs::sync_parent(parent).is_ok())
+}
+
+/// Publishes a partial backup only to an unused path, consuming the staged file.
+pub fn durable_account_export_publish_new(
+    from: tempfile::TempPath,
+    to: &std::path::Path,
+) -> Result<bool, std::io::Error> {
+    #[cfg(windows)]
+    {
+        crate::durable_fs::move_file(&from, to, crate::durable_fs::MoveFileMode::PublishNew)?;
+    }
+    #[cfg(not(windows))]
+    {
+        // Prefer the platform's exclusive rename, including volumes without hard links.
+        from.persist_noclobber(to).map_err(|err| err.error)?;
+    }
+    let parent = to
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(std::path::Path::new("."));
     Ok(crate::durable_fs::sync_parent(parent).is_ok())
 }

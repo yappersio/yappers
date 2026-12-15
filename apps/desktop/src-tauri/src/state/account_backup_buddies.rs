@@ -11,8 +11,6 @@ fn error(code: &'static str) -> Error {
 
 /// A buddy's proof counts as current for this long; older ones read as stale in the UI.
 const CHECK_CURRENT_MS: u64 = 14 * 24 * 60 * 60 * 1000;
-/// Friends one change names at most; turning backups to friends off names every trusted one.
-const MAX_PEERS_PER_CHANGE: usize = hub_core::limits::MAX_RELATIONSHIP_PEERS;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +25,7 @@ pub struct OwnBackupResponse {
 pub struct BackupBuddyResponse {
     account_id: String,
     trusted: bool,
+    withdrawn: bool,
     trusts_back: bool,
     /// When the friend last proved it holds this account's newest backup.
     verified_at_ms: Option<u64>,
@@ -38,8 +37,10 @@ pub struct BackupBuddyResponse {
 #[serde(rename_all = "camelCase")]
 pub struct AccountBackupStatusResponse {
     import_pending: bool,
+    import_unavailable: bool,
     own_backup: Option<OwnBackupResponse>,
     buddies: Vec<BackupBuddyResponse>,
+    buddy_pages: Vec<Vec<BackupBuddyResponse>>,
     /// "Protect my trusted friends: keep and send backups".
     enabled: bool,
     /// A due backup waits for the root to be unlocked.
@@ -87,6 +88,7 @@ impl From<hub_store::BackupTrustRecordOutcome> for BackupTrustChange {
 
 /// One outcome for a bulk change: an applied statement wins, then a stale refusal, then a
 /// no-op only when every peer was already at the requested standing.
+#[cfg(test)]
 fn merge_all(
     outcomes: impl IntoIterator<Item = hub_store::BackupTrustRecordOutcome>,
 ) -> BackupTrustChange {
@@ -121,41 +123,61 @@ impl DesktopState {
             .backup_buddies_status()
             .map_err(|_| error("backup_status_unavailable"))?;
         let own = status.own_backup;
-        let buddies = status
+        let enabled = self.backup_friends_enabled();
+        let mut buddies = status
             .buddies
             .into_iter()
             .map(|buddy| BackupBuddyResponse {
                 account_id: encode_id(buddy.account.as_bytes()),
                 trusted: buddy.trusted,
+                withdrawn: buddy.withdrawn,
                 trusts_back: buddy.trusts_back,
                 verified_at_ms: buddy
                     .verified
                     .filter(|verified| {
-                        own.is_some_and(|own| verified.backup_version == own.backup_version)
+                        enabled
+                            && buddy.eligible
+                            && buddy.trusted
+                            && buddy.trusts_back
+                            && now_ms
+                                .checked_sub(verified.verified_at_ms)
+                                .is_some_and(|age| age < CHECK_CURRENT_MS)
+                            && own.is_some_and(|own| {
+                                verified.backup_version == own.backup_version
+                                    && verified.ciphertext_hash == own.ciphertext_hash
+                            })
                     })
                     .map(|verified| verified.verified_at_ms),
                 holding_bytes: buddy.holding.map(|held| held.file_len),
             })
             .collect::<Vec<_>>();
-        let unverified = own.is_some()
+        let unverified = enabled
+            && own.is_some()
             && buddies.iter().any(|buddy| buddy.trusted)
-            && !buddies.iter().any(|buddy| {
-                buddy
-                    .verified_at_ms
-                    .is_some_and(|at| now_ms.saturating_sub(at) < CHECK_CURRENT_MS)
-            });
+            && !buddies.iter().any(|buddy| buddy.verified_at_ms.is_some());
         let held = buddies.iter().filter_map(|buddy| buddy.holding_bytes);
         let held_for_others = held.clone().count();
         let held_bytes = held.map(u64::from).sum();
+        let import = self.backup_import_pending();
+        // Keep the legacy bridge's first page valid. Every subsequent page has
+        // the same row schema and can be consumed without a spread or truncation.
+        let mut buddy_pages = Vec::new();
+        while buddies.len() > 65_536 {
+            let start = ((buddies.len() - 1) / 65_536) * 65_536;
+            buddy_pages.push(buddies.split_off(start));
+        }
+        buddy_pages.reverse();
         Ok(AccountBackupStatusResponse {
-            import_pending: self.backup_import_pending()?,
+            import_unavailable: import.is_err(),
+            import_pending: import.unwrap_or(false),
+            buddy_pages,
             own_backup: own.map(|own| OwnBackupResponse {
                 version_counter: own.backup_version.counter.to_string(),
                 created_at_ms: own.received_at_ms,
                 bytes: own.file_len,
             }),
             buddies,
-            enabled: self.backup_friends_enabled(),
+            enabled,
             waiting_for_unlock: self.backup_waiting_for_unlock(),
             held_for_others,
             held_bytes,
@@ -173,7 +195,9 @@ impl DesktopState {
         trusted: bool,
         password: Option<zeroize::Zeroizing<String>>,
     ) -> Result<BackupTrustChange, Error> {
-        if peers.is_empty() || peers.len() > MAX_PEERS_PER_CHANGE {
+        // Turning Off is a signed bulk withdrawal against the native standing, after the
+        // local setting has been persisted. An empty grant is invalid.
+        if peers.is_empty() && trusted {
             return Err(error("backup_buddy_invalid"));
         }
         let peers = peers
@@ -184,15 +208,68 @@ impl DesktopState {
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| error("backup_buddy_invalid"))?;
         let prepared = self.prepare_account_backup_action(account_id).await?;
-        let root = self.unlock_backup_root(prepared.identity, password).await?;
+        let turn_off = peers.is_empty();
+        if turn_off {
+            // The choice is local. Only the withdrawal statements require a root.
+            let _operation = self.operations.write().await;
+            self.require_app_unlocked()
+                .map_err(|_| error("account_export_waiting_unlock"))?;
+            if self
+                .app
+                .store()
+                .local_identity()
+                .map_err(|_| error("account_export_stale"))?
+                != Some(prepared.identity)
+            {
+                return Err(error("account_export_stale"));
+            }
+            self.persist_backup_friends_policy(false)?;
+            if hub_app::run_store_work(|| {
+                self.app
+                    .trusted_backup_buddies(prepared.identity.account_id())
+            })
+            .map_err(|_| error("backup_buddy_failed"))?
+            .is_empty()
+            {
+                return Ok(BackupTrustChange::AlreadyKnown);
+            }
+        }
+        let no_password = password.is_none();
+        let root = match self.unlock_backup_root(prepared.identity, password).await {
+            Ok(root) => root,
+            // The status still exposes all unsigned grants, so a later unlock can retry.
+            Err(_) if turn_off && no_password => {
+                self.require_account_backup_binding(&prepared).await?;
+                return Ok(BackupTrustChange::AlreadyKnown);
+            }
+            Err(e) => return Err(e),
+        };
         let result = async {
             self.require_account_backup_binding(&prepared).await?;
+            if turn_off && self.backup_friends_enabled() {
+                return Err(error("account_export_stale"));
+            }
             hub_app::run_store_work(|| {
-                let outcomes = peers
-                    .iter()
-                    .map(|peer| self.app.set_backup_buddy(Some(&root), *peer, trusted))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok::<BackupTrustChange, hub_app::BackupBuddyError>(merge_all(outcomes))
+                let peers = if turn_off {
+                    self.app
+                        .trusted_backup_buddies(prepared.identity.account_id())?
+                } else {
+                    peers
+                };
+                let mut result = BackupTrustChange::AlreadyKnown;
+                let mut failure = None;
+                for peer in peers {
+                    match self.app.set_backup_buddy(Some(&root), peer, trusted) {
+                        Ok(outcome) => result = result.merge(outcome.into()),
+                        Err(error) => {
+                            failure.get_or_insert(error);
+                        }
+                    }
+                }
+                if let Some(error) = failure {
+                    return Err(error);
+                }
+                Ok::<_, hub_app::BackupBuddyError>(result)
             })
             .map_err(|error_value| {
                 error(match error_value {
@@ -266,6 +343,128 @@ impl DesktopState {
 mod tests {
     use super::*;
     use hub_store::BackupTrustRecordOutcome;
+
+    #[tokio::test]
+    async fn off_003_root_unavailable_saves_off_before_signing_zero_or_many_withdrawals() {
+        for count in [0_u8, 3] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = DesktopState::open(Some(dir.path())).unwrap();
+            let password = || Some(zeroize::Zeroizing::new("root-unavailable-test".to_owned()));
+            state
+                .create_account_with_password(Some("root-unavailable-test".to_owned()))
+                .await
+                .unwrap();
+            let identity = state.app.store().local_identity().unwrap().unwrap();
+            let owner = identity.account_id();
+            let root = state
+                .unlock_backup_root(identity, password())
+                .await
+                .unwrap();
+            for marker in 1..=count {
+                let signed = root
+                    .root()
+                    .sign_backup_trust(hub_core::account_backup_buddy::BackupTrustUnsigned {
+                        version: hub_core::wire::WireVersion::new(),
+                        grantor: owner,
+                        grantee: hub_core::ids::AccountId::from_bytes([marker; 32]),
+                        sequence: 1,
+                        granted: true,
+                        ext: Default::default(),
+                    })
+                    .unwrap();
+                state
+                    .app
+                    .store()
+                    .backup_buddies()
+                    .record_trust(owner, &signed)
+                    .unwrap();
+            }
+            root.lock();
+            drop(state);
+            let state = DesktopState::open(Some(dir.path())).unwrap();
+            state
+                .app_unlock("root-unavailable-test".to_owned())
+                .await
+                .unwrap();
+            state.app.release_unlock_root();
+            assert!(state.unlock_backup_root(identity, None).await.is_err());
+            let id = encode_id(owner.as_bytes());
+            state
+                .set_desktop_backup_buddies(id.clone(), vec![], false, None)
+                .await
+                .unwrap();
+            let status = state.account_backup_status(10).unwrap();
+            assert!(!status.enabled);
+            assert_eq!(
+                status.buddies.iter().filter(|buddy| buddy.trusted).count(),
+                usize::from(count)
+            );
+            drop(state);
+            let state = DesktopState::open(Some(dir.path())).unwrap();
+            assert!(!state.backup_friends_enabled());
+            state
+                .app_unlock("root-unavailable-test".to_owned())
+                .await
+                .unwrap();
+            state
+                .set_desktop_backup_buddies(id, vec![], false, password())
+                .await
+                .unwrap();
+            let status = state.account_backup_status(11).unwrap();
+            assert_eq!(
+                status
+                    .buddies
+                    .iter()
+                    .filter(|buddy| buddy.withdrawn)
+                    .count(),
+                usize::from(count)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn off_003_damaged_adoption_preserves_status_and_off_control() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state
+            .create_account_with_password(Some("damaged-adoption-test".to_owned()))
+            .await
+            .unwrap();
+        let owner = state
+            .app
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id();
+        state
+            .app
+            .store()
+            .account_backup_adoptions()
+            .write_raw_for_test(owner, b"torn")
+            .unwrap();
+        drop(state);
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state
+            .app_unlock("damaged-adoption-test".to_owned())
+            .await
+            .unwrap();
+        let status = state.account_backup_status(10).unwrap();
+        assert!(status.enabled && status.import_unavailable && !status.import_pending);
+        state
+            .set_desktop_backup_buddies(encode_id(owner.as_bytes()), vec![], false, None)
+            .await
+            .unwrap();
+        assert!(!state.account_backup_status(11).unwrap().enabled);
+        assert!(
+            state
+                .app
+                .store()
+                .account_backup_adoptions()
+                .pending(owner)
+                .is_err()
+        );
+    }
 
     /// LOW-3: a single already-standing statement reaches the UI as `AlreadyKnown`, and a bulk
     /// change reports an applied statement over a stale refusal over a no-op.

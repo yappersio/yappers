@@ -6,7 +6,43 @@ use hub_core::{
     domain::{AccountCheckpoint, AccountOperationPayload},
 };
 use serde::Serialize;
-use std::cmp::Reverse;
+
+/// Stable fixed-width byte ordering for canonical owner lists and their priorities.
+pub(crate) fn radix_order<T, const N: usize>(values: &mut Vec<T>, key: impl Fn(&T) -> [u8; N]) {
+    if values.len() < 2 {
+        return;
+    }
+    let keys: Vec<_> = values.iter().map(key).collect();
+    let mut order: Vec<_> = (0..values.len()).collect();
+    let mut scratch = vec![0; values.len()];
+    for byte in (0..N).rev() {
+        let mut offsets = [0; 256];
+        for index in &order {
+            offsets[usize::from(keys[*index][byte])] += 1;
+        }
+        let mut next = 0;
+        for offset in &mut offsets {
+            let count = *offset;
+            *offset = next;
+            next += count;
+        }
+        for index in &order {
+            let bucket = &mut offsets[usize::from(keys[*index][byte])];
+            scratch[*bucket] = *index;
+            *bucket += 1;
+        }
+        std::mem::swap(&mut order, &mut scratch);
+    }
+    let mut original: Vec<_> = std::mem::take(values).into_iter().map(Some).collect();
+    values.extend(order.into_iter().filter_map(|index| original[index].take()));
+}
+
+pub(super) fn peer_priority(peer: hub_core::ids::AccountId, activity: u64) -> [u8; 40] {
+    let mut key = [0; 40];
+    key[..8].copy_from_slice(&(!activity).to_be_bytes());
+    key[8..].copy_from_slice(peer.as_bytes());
+    key
+}
 
 /// The room the signed friendship history keeps however large the rest of the copy grows.
 pub(crate) const RELATIONSHIP_BYTES: usize = 512 * 1024;
@@ -41,20 +77,10 @@ fn retain<T: Serialize, const N: usize>(
 
 pub(crate) fn fit(
     snapshot: &mut AccountStateExport,
-    activity: &BTreeMap<hub_core::ids::AccountId, u64>,
+    activity: &HashMap<hub_core::ids::AccountId, u64>,
 ) -> Result<(), AccountStateExportError> {
     let mut relationships = std::mem::take(&mut snapshot.relationships).into_inner();
-    relationships.sort_by_key(|pair| {
-        (
-            Reverse(
-                activity
-                    .get(&pair.descriptor.peer_account)
-                    .copied()
-                    .unwrap_or(0),
-            ),
-            pair.descriptor.peer_account,
-        )
-    });
+    prioritize_relationships(&mut relationships, activity);
     // 0.0.3 review B1: the signed friendship history used to be cut to a fixed 512 KiB even
     // when the whole copy fit the envelope, and the cut went unreported. It now takes all the
     // room the rest of the copy leaves (at least its fixed reserve), and what still does not
@@ -64,24 +90,37 @@ pub(crate) fn fit(
         BoundedVec::new(relationships).map_err(|_| AccountStateExportError::Snapshot)?;
     let mut relationship_left = RELATIONSHIP_BYTES
         .max(hub_core::account_state_export::MAX_ACCOUNT_STATE_EXPORT_BYTES.saturating_sub(others));
-    let omitted_relationships = retain(&mut snapshot.relationships, &mut relationship_left)?;
+    let omitted_relationships = snapshot
+        .ext
+        .omitted_relationships
+        .unwrap_or(0)
+        .checked_add(retain(&mut snapshot.relationships, &mut relationship_left)?)
+        .ok_or(AccountStateExportError::Incomplete)?;
     snapshot.ext.omitted_relationships =
         (omitted_relationships > 0).then_some(omitted_relationships);
     let mut relationships = std::mem::take(&mut snapshot.relationships).into_inner();
-    relationships.sort_by_key(|pair| pair.descriptor.peer_account);
+    radix_order(&mut relationships, |pair| {
+        *pair.descriptor.peer_account.as_bytes()
+    });
     snapshot.relationships =
         BoundedVec::new(relationships).map_err(|_| AccountStateExportError::Snapshot)?;
-    // Route hints are advisory. Two independently addressable devices fit even at a full list.
-    let mut routes = std::mem::take(&mut snapshot.contact_reachability).into_inner();
-    for route in &mut routes {
-        let mut endpoints = std::mem::take(&mut route.endpoints).into_inner();
-        endpoints.truncate(2);
-        route.endpoints =
-            BoundedVec::new(endpoints).map_err(|_| AccountStateExportError::Snapshot)?;
-    }
-    snapshot.contact_reachability =
-        BoundedVec::new(routes).map_err(|_| AccountStateExportError::Snapshot)?;
     snapshot.omitted.metadata += contact_names(snapshot, activity)?;
+    // Keep every route that fits. If the envelope overflows, retain the two
+    // canonical hints per peer and count each discarded endpoint.
+    if size(snapshot)? > hub_core::account_state_export::MAX_ACCOUNT_STATE_EXPORT_BYTES {
+        let mut routes = std::mem::take(&mut snapshot.contact_reachability).into_inner();
+        for route in &mut routes {
+            let mut endpoints = std::mem::take(&mut route.endpoints).into_inner();
+            snapshot.omitted.metadata = snapshot.omitted.metadata
+                .checked_add(endpoints.len().saturating_sub(2) as u32)
+                .ok_or(AccountStateExportError::Incomplete)?;
+            endpoints.truncate(2);
+            route.endpoints =
+                BoundedVec::new(endpoints).map_err(|_| AccountStateExportError::Snapshot)?;
+        }
+        snapshot.contact_reachability =
+            BoundedVec::new(routes).map_err(|_| AccountStateExportError::Snapshot)?;
+    }
     if size(snapshot)? <= hub_core::account_state_export::MAX_ACCOUNT_STATE_EXPORT_BYTES {
         return Ok(());
     }
@@ -105,8 +144,8 @@ pub(crate) fn fit(
     if size(&snapshot.profile)? + size(&snapshot.photo)? <= left {
         left -= size(&snapshot.profile)? + size(&snapshot.photo)?;
     } else {
-        snapshot.omitted.metadata += u32::from(snapshot.profile.take().is_some());
-        snapshot.photo = None;
+        snapshot.omitted.metadata += u32::from(snapshot.profile.take().is_some())
+            + u32::from(snapshot.photo.take().is_some());
     }
     snapshot.omitted.metadata += retain(&mut snapshot.blocks, &mut left)?;
     if size(snapshot)? > hub_core::account_state_export::MAX_ACCOUNT_STATE_EXPORT_BYTES {
@@ -124,19 +163,33 @@ pub(crate) fn fit(
     Ok(())
 }
 
+pub(super) fn prioritize_relationships(
+    relationships: &mut Vec<ExportRelationship>,
+    activity: &HashMap<hub_core::ids::AccountId, u64>,
+) {
+    radix_order(relationships, |pair| {
+        let peer = pair.descriptor.peer_account;
+        peer_priority(peer, activity.get(&peer).copied().unwrap_or(0))
+    });
+}
+
 /// BKP-03: the own buddy statements a copy carries, at most one list's worth: every standing
 /// grant first, then the newest revocations while room remains (a revocation is what beats a
 /// replayed grant), sorted by friend.
 pub(crate) fn own_statements(mut statements: Vec<SignedBackupTrust>) -> Vec<SignedBackupTrust> {
-    statements.sort_by_key(|statement| {
-        (
-            !statement.unsigned.granted,
-            Reverse(statement.unsigned.sequence),
+    radix_order(&mut statements, |statement| {
+        let mut key = [0; 41];
+        key[0] = u8::from(!statement.unsigned.granted);
+        key[1..].copy_from_slice(&peer_priority(
             statement.unsigned.grantee,
-        )
+            statement.unsigned.sequence,
+        ));
+        key
     });
     statements.truncate(hub_core::limits::MAX_RELATIONSHIP_PEERS);
-    statements.sort_by_key(|statement| statement.unsigned.grantee);
+    radix_order(&mut statements, |statement| {
+        *statement.unsigned.grantee.as_bytes()
+    });
     statements
 }
 
@@ -176,16 +229,16 @@ fn policies(
 /// friends first; how many were left out.
 fn contact_names(
     snapshot: &mut AccountStateExport,
-    activity: &BTreeMap<hub_core::ids::AccountId, u64>,
+    activity: &HashMap<hub_core::ids::AccountId, u64>,
 ) -> Result<u32, AccountStateExportError> {
     let Some(names) = snapshot.ext.contact_names.take() else {
         return Ok(0);
     };
     let mut names = names.into_inner();
-    names.sort_by_key(|name| {
-        (
-            Reverse(activity.get(&name.account_id).copied().unwrap_or(0)),
+    radix_order(&mut names, |name| {
+        peer_priority(
             name.account_id,
+            activity.get(&name.account_id).copied().unwrap_or(0),
         )
     });
     // The region's own framing: field number, value length, list length.
@@ -201,7 +254,7 @@ fn contact_names(
     }
     let omitted = (before - kept.len()) as u32;
     let mut names = kept;
-    names.sort_by_key(|name| name.account_id);
+    radix_order(&mut names, |name| *name.account_id.as_bytes());
     snapshot.ext.contact_names = (!names.is_empty())
         .then(|| BoundedVec::new(names))
         .transpose()
@@ -216,7 +269,7 @@ fn account_carry(snapshot: &mut AccountStateExport) -> Result<(), AccountStateEx
     // restored device needs to re-validate the rotation, so their groups are kept first. The
     // applied id is always required, also when its operation is absent or undecodable: the
     // final check then clears it instead of keeping an id the carry cannot back.
-    let mut required: BTreeSet<_> = snapshot.applied_checkpoint.into_iter().collect();
+    let mut required: HashSet<_> = snapshot.applied_checkpoint.into_iter().collect();
     if let Some(checkpoint) = operations
         .iter()
         .find(|operation| Some(operation.unsigned.operation_id) == snapshot.applied_checkpoint)
@@ -238,7 +291,7 @@ fn account_carry(snapshot: &mut AccountStateExport) -> Result<(), AccountStateEx
                 .map(|head| head.operation_id),
         );
     }
-    let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    let mut groups: HashMap<_, Vec<_>> = HashMap::new();
     for operation in operations {
         let body = &operation.unsigned.id_body;
         groups
@@ -251,19 +304,25 @@ fn account_carry(snapshot: &mut AccountStateExport) -> Result<(), AccountStateEx
             .push(operation);
     }
     let mut groups: Vec<_> = groups.into_values().collect();
-    groups.sort_by_key(|records| {
-        (
+    radix_order(&mut groups, |records| {
+        // Preserve the old canonical document/device/generation tie order.
+        let mut key = [0; 77];
+        key[0] = u8::from(
             !records
                 .iter()
                 .any(|op| required.contains(&op.unsigned.operation_id)),
-            Reverse(
-                records
-                    .iter()
-                    .map(|op| op.unsigned.id_body.created_at_ms)
-                    .max()
-                    .unwrap_or(0),
-            ),
-        )
+        );
+        let latest = records
+            .iter()
+            .map(|op| op.unsigned.id_body.created_at_ms)
+            .max()
+            .unwrap_or(0);
+        key[1..9].copy_from_slice(&(!latest).to_be_bytes());
+        let body = &records[0].unsigned.id_body;
+        key[9..41].copy_from_slice(body.document_id.as_bytes());
+        key[41..73].copy_from_slice(body.author_device_id.as_bytes());
+        key[73..].copy_from_slice(&body.author_device_generation.to_be_bytes());
+        key
     });
     let mut left = ACCOUNT_BYTES;
     let mut kept = Vec::new();
@@ -274,28 +333,31 @@ fn account_carry(snapshot: &mut AccountStateExport) -> Result<(), AccountStateEx
             kept.extend(records);
         }
     }
-    kept.sort_by_key(|op| op.unsigned.operation_id);
+    radix_order(&mut kept, |op| *op.unsigned.operation_id.as_bytes());
     snapshot.omitted.account_records += (before - kept.len()) as u32;
     // Rule H (AP-5): the checkpoint is useless without every head operation it covers, so a
     // budget that drops any required group also drops the applied checkpoint.
-    let kept_ids: BTreeSet<_> = kept.iter().map(|op| op.unsigned.operation_id).collect();
+    let kept_ids: HashSet<_> = kept.iter().map(|op| op.unsigned.operation_id).collect();
     if !required
         .iter()
         .all(|operation_id| kept_ids.contains(operation_id))
     {
         snapshot.applied_checkpoint = None;
     }
-    let documents: std::collections::BTreeSet<_> = kept
+    let documents: HashSet<_> = kept
         .iter()
         .map(|op| op.unsigned.id_body.document_id)
         .collect();
-    let origins = std::mem::take(&mut snapshot.origin_descriptors)
-        .into_inner()
-        .into_iter()
-        .filter(|body| {
-            hub_core::governance::derive_document_id(body).is_ok_and(|id| documents.contains(&id))
-        })
-        .collect();
+    let mut origins = Vec::new();
+    for body in std::mem::take(&mut snapshot.origin_descriptors).into_inner() {
+        let id = hub_core::governance::derive_document_id(&body)
+            .map_err(|_| AccountStateExportError::Incomplete)?;
+        if documents.contains(&id) {
+            origins.push(body);
+        } else {
+            snapshot.omitted.metadata += 1;
+        }
+    }
     snapshot.origin_descriptors =
         BoundedVec::new(origins).map_err(|_| AccountStateExportError::Snapshot)?;
     snapshot.account_carry =
@@ -307,6 +369,19 @@ fn account_carry(snapshot: &mut AccountStateExport) -> Result<(), AccountStateEx
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    #[test]
+    fn export_003_fixed_width_order_visits_each_key_once_and_preserves_ties() {
+        for n in [1024_usize, 2048] {
+            let visits = std::cell::Cell::new(0);
+            let mut rows: Vec<_> = (0..n).rev().collect();
+            radix_order(&mut rows, |value| {
+                visits.set(visits.get() + 1);
+                (value % 8).to_be_bytes()
+            });
+            assert_eq!(visits.get(), n);
+            assert!(rows.windows(2).all(|w| (w[0] % 8, w[1]) <= (w[1] % 8, w[0])));
+        }
+    }
     use hub_core::{
         bounded::BoundedBytes,
         domain::{

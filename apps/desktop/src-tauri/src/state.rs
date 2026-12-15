@@ -2377,6 +2377,7 @@ impl DesktopState {
     ) -> Result<Self, DesktopOpenError> {
         let app = HubApp::open_with_compaction(data_dir, progress)?;
         let app = Arc::new(app);
+        let backup_production = backup_production::load_backup_policy(&app);
         #[cfg(feature = "runtime-e2e")]
         crate::runtime_e2e::install_registry(&app);
         let schema_version = app.store().schema_version()?;
@@ -2559,7 +2560,7 @@ impl DesktopState {
             yapp_storage,
             yapp_notify,
             sticker_catalog,
-            backup_production: backup_production::BackupProduction::default(),
+            backup_production,
             mirror_spaces,
             space_wake_wakers,
             syncing_spaces,

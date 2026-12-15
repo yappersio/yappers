@@ -82,7 +82,15 @@ export const settingsMessages = {
   accountBackupFriendsToggle: "Hacer copia de seguridad con amigos",
   accountBackupFriendsOffTitle: "¿Dejar de hacer copia de seguridad con amigos?",
   accountBackupFriendsOffDescription:
-    "Tus amigos de confianza dejan de guardar tu copia de seguridad, y tú dejas de guardar la suya.",
+    "Al desactivar esta opción se dejan de compartir copias en este dispositivo. Al firmar una revocación se eliminan de este dispositivo la copia de ese amigo y los registros de verificación. No se puede confirmar la entrega ni el borrado de copias remotas.",
+  accountBackupWarnings: {
+    importUnavailable: "No se pudo leer la importación pendiente. Aún puedes cambiar los ajustes de las copias de seguridad.",
+    more: "Mostrar más amigos",
+    unsigned: "Algunas solicitudes de revocación aún necesitan tu firma.",
+    unconfirmed: "Solicitudes firmadas. No se ha confirmado la entrega ni el borrado de las copias remotas.",
+    partial: "Se guardó una copia parcial. Faltan algunos registros. Conserva tu copia anterior.",
+    partialUnconfirmed: "Faltan algunos registros y no se pudo confirmar el guardado. Conserva tu copia anterior.",
+  },
   accountBackupFriendsOffConfirm: "Desactivar",
   accountBackupBuddiesTitle: "Compañeros de copia de seguridad",
   accountBackupBuddiesDescription: "Los amigos de confianza guardan las copias cifradas de los demás.",

@@ -22,9 +22,24 @@ import {
   type AccountBackupImportResult, type AccountBackupStatus, type AccountExportResult, type BackupBuddyStatus,
 } from "./accountStateExport";
 import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
-import { backupTrustNotice, buddyProtection } from "../backup/backupBuddyModel";
+import { backupStatusDetails, backupTrustNotice, buddyProtection, partialSaveWarning } from "../backup/backupBuddyModel";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
+const FRIEND_PAGE = 100;
+
+export function BackupExportResult({ result }: { result: AccountExportResult }) {
+  const { messages: { settings } } = useI18n();
+  if (result.kind === "cancelled") return null;
+  if (result.kind === "failed") {
+    const partial = partialSaveWarning(result.code);
+    return <SettingsResult tone={partial === null ? "error" : "warning"}>
+      {partial === null ? settings.accountBackupFailed(result.code) : settings.accountBackupWarnings[partial]}
+    </SettingsResult>;
+  }
+  return <SettingsResult tone={result.durable ? "success" : "warning"}>
+    {result.durable ? settings.accountBackupSaved(result.destination) : settings.accountBackupDurabilityUnconfirmed(result.destination)}
+  </SettingsResult>;
+}
 
 function relativeAgo(nowMs: number, atMs: number, localeTag: string): string | null {
   const ago = lastSeenAgo(nowMs, atMs);
@@ -36,6 +51,20 @@ type Outcome<T> = { ok: true; value: T } | { ok: false; code: string };
 
 function settled<T>(promise: Promise<T>): Promise<Outcome<T>> {
   return promise.then((value) => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const, code: commandErrorCode(error) }));
+}
+
+/** Persist the account-bound choice before any optional withdrawal prompt. */
+export async function turnOffFriendBackups(
+  accountId: string, apply: (status: AccountBackupStatus) => void,
+  requestPassword: () => Promise<string | null>, current: () => boolean,
+) {
+  const stopped = await setBackupBuddies(accountId, [], false, "");
+  if (!current()) return null;
+  apply(stopped.status);
+  if (stopped.status.enabled || !backupStatusDetails(stopped.status).unsigned) return null;
+  const secret = await requestPassword();
+  if (!secret || !current()) return null;
+  return setBackupBuddies(accountId, [], false, secret);
 }
 
 /**
@@ -50,6 +79,7 @@ function settled<T>(promise: Promise<T>): Promise<Outcome<T>> {
  */
 export function SettingsAccountBackupGroup({ accountId }: { accountId: string }) {
   const { messages, preference, localeTag } = useI18n();
+  const copy = messages.settings.accountBackupWarnings;
   const text = messages.settings;
   const confirm = useConfirm();
   const contacts = useCanonicalStore((state) =>
@@ -69,12 +99,14 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
   const [imported, setImported] = useState<AccountBackupImportResult | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [visibleFriends, setVisibleFriends] = useState(FRIEND_PAGE);
   const generation = useRef(0);
   const restore = useStore(restoreAskStore, (state) => state.accountId === accountId && state.available
     ? searchSummary(state.status) : null);
 
   useEffect(() => {
     generation.current += 1;
+    setVisibleFriends(FRIEND_PAGE);
     setExported(null); setImported(null); setFailure(null); setNotice(null); setBusy(null);
     void refreshBackupBuddies().catch(() => {});
     return () => { generation.current += 1; };
@@ -117,33 +149,41 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
   async function setEnabled(enabled: boolean) {
     const next = await run("buddy", () => settled(setBackupFriendsEnabled(enabled)), false);
     if (next === null) return;
-    if (next.ok) { setStatus(next.value); } else setFailure(text.accountBackupBuddyFailed(next.code));
+    if (next.ok) { setStatus(next.value); } else {
+      setFailure(text.accountBackupBuddyFailed(next.code));
+      void refreshStatus();
+    }
   }
   function toggleFriendBackups(on: boolean) {
     if (on) { void setEnabled(true); return; }
-    const trusted = (status?.buddies ?? []).filter((buddy) => buddy.trusted).map((buddy) => buddy.accountId);
-    if (trusted.length === 0) { void setEnabled(false); return; }
-    // Turning off stops every buddy: each drops the other's copy, so it asks first.
+    const own = generation.current;
     void confirm({
       title: text.accountBackupFriendsOffTitle,
       description: text.accountBackupFriendsOffDescription,
       confirmLabel: text.accountBackupFriendsOffConfirm,
       tone: "danger",
     }).then(async (answer) => {
-      if (answer.status !== "confirmed") return;
-      const revoked = await run("buddy", (secret) => settled(setBackupBuddies(accountId, trusted, false, secret)));
+      if (answer.status !== "confirmed" || generation.current !== own) return;
+      const revoked = await run("buddy", () => settled(turnOffFriendBackups(
+        accountId, setStatus, password.request, () => generation.current === own,
+      )), false);
       if (revoked === null) return;
+      void refreshStatus();
       if (!revoked.ok) { setFailure(text.accountBackupBuddyFailed(revoked.code)); return; }
+      if (revoked.value === null) return;
+      setStatus(revoked.value.status);
       const notice = backupTrustNotice(revoked.value.outcome);
-      await setEnabled(false);
       if (notice !== null) setNotice(messages.backupBuddy[notice]);
     });
   }
 
   const nowMs = Date.now();
   const friends = contacts.filter((contact) => contact.state === "accepted");
-  // A friend trusted earlier but no longer a contact still shows, so trust can be withdrawn.
-  const others = (status?.buddies ?? []).filter((buddy) => buddy.trusted && !friends.some((friend) => friend.accountId === buddy.accountId));
+  const friendIds = new Set(friends.map((friend) => friend.accountId));
+  const details = backupStatusDetails(status);
+  const buddiesById = new Map(details.buddies.map((buddy) => [buddy.accountId, buddy]));
+  const others = details.buddies.filter((buddy) => buddy.trusted && !friendIds.has(buddy.accountId));
+  const canRetryWithdrawal = status?.enabled === false && details.unsigned > 0;
   const friendBackups = status?.enabled ?? false;
   const describe = (buddy: BackupBuddyStatus | undefined, name: string): string | undefined => {
     if (buddy === undefined) return undefined;
@@ -170,7 +210,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
     return parts.length === 0 ? undefined : parts.join(". ");
   };
   const buddySwitch = (peer: string, name: string) => {
-    const buddy = status?.buddies.find((entry) => entry.accountId === peer);
+    const buddy = buddiesById.get(peer);
     const trusted = buddy?.trusted ?? false;
     return (
       <HubSwitch key={peer} checked={trusted} busy={busy === "buddy"} label={name} description={describe(buddy, name)}
@@ -197,7 +237,8 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
         <HubButton variant="secondary" onClick={() => void exportBackup()} disabled={busy !== null}>{busy === "export" ? text.accountBackupSaving : text.accountBackupExport}</HubButton>
         <HubButton variant="secondary" onClick={() => importBackup(false)} disabled={busy !== null}>{busy === "import" ? text.accountBackupImporting : text.accountBackupImport}</HubButton>
       </div>
-      {status?.importPending === true && <SettingsResult tone="warning">
+      {details.importUnavailable && <SettingsResult tone="warning">{copy.importUnavailable}</SettingsResult>}
+      {!details.importUnavailable && status?.importPending === true && <SettingsResult tone="warning">
         {text.accountBackupPendingImport}
         <HubButton variant="secondary" size="sm" onClick={() => importBackup(true)} disabled={busy !== null}>{text.accountBackupFinishImport}</HubButton>
       </SettingsResult>}
@@ -209,10 +250,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
         {imported.reload && <HubButton variant="secondary" size="sm" onClick={() => window.location.reload()}>{text.accountBackupImportRestart}</HubButton>}
       </SettingsResult>}
       {imported?.kind === "failed" && <SettingsResult tone="error">{text.accountBackupImportFailed(imported.code)}</SettingsResult>}
-      {exported?.kind === "saved" && <SettingsResult tone={exported.durable ? "success" : "warning"}>
-        {exported.durable ? text.accountBackupSaved(exported.destination) : text.accountBackupDurabilityUnconfirmed(exported.destination)}
-      </SettingsResult>}
-      {exported?.kind === "failed" && <SettingsResult tone="error">{text.accountBackupFailed(exported.code)}</SettingsResult>}
+      {exported !== null && <BackupExportResult result={exported} />}
       {failure !== null && <SettingsResult tone="error">{failure}</SettingsResult>}
       {password.prompt}
     </SettingsGroup>
@@ -221,12 +259,19 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
       {/* The no-guarantee warning leads the backup group above; the switch does not repeat it. */}
       <HubSwitch checked={friendBackups} disabled={status === null || busy !== null} label={text.accountBackupFriendsToggle}
         onCheckedChange={toggleFriendBackups} />
+      {details.unavailable && <SettingsResult tone="warning">{text.accountBackupBuddyFailed("backup_status_unavailable")}</SettingsResult>}
+      {status?.enabled === false && details.unconfirmed > 0 && <SettingsResult tone="warning">{copy.unconfirmed}</SettingsResult>}
+      {canRetryWithdrawal && <SettingsResult tone="warning">{copy.unsigned}</SettingsResult>}
+      {canRetryWithdrawal && <HubButton variant="secondary" disabled={busy !== null}
+        onClick={() => toggleFriendBackups(false)}>{text.accountBackupFriendsOffConfirm}</HubButton>}
       {notice !== null && <HubCallout tone="info">{notice}</HubCallout>}
       {friendBackups && (friends.length === 0 && others.length === 0
         ? <HubCallout tone="info">{text.accountBackupNoFriends}</HubCallout>
         : <>
-          {friends.map((friend) => buddySwitch(friend.accountId, friend.profile?.displayName ?? friend.accountId.slice(0, 12)))}
-          {others.map((buddy) => buddySwitch(buddy.accountId, buddy.accountId.slice(0, 12)))}
+          {friends.slice(0, visibleFriends).map((friend) => buddySwitch(friend.accountId, friend.profile?.displayName ?? friend.accountId.slice(0, 12)))}
+          {others.slice(0, Math.max(0, visibleFriends - friends.length)).map((buddy) => buddySwitch(buddy.accountId, buddy.accountId.slice(0, 12)))}
+          {visibleFriends < friends.length + others.length && <HubButton variant="secondary"
+            onClick={() => setVisibleFriends(count => count + FRIEND_PAGE)}>{copy.more}</HubButton>}
         </>)}
       {status !== null && status.heldForOthers > 0 && <HubCallout tone="info">
         {text.accountBackupHeldTotal(status.heldForOthers, formatBytes(status.heldBytes, localeTag, messages.common.units))}
