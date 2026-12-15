@@ -135,6 +135,8 @@ pub(crate) enum StickerCatalogError {
     HashMismatch,
     InvalidSticker,
     Storage,
+    /// The catalog file is not published (404): nothing to offer yet, never "offline".
+    NotPublished,
 }
 
 impl StickerCatalogError {
@@ -154,6 +156,7 @@ impl StickerCatalogError {
             Self::HashMismatch => "sticker_catalog_hash_mismatch",
             Self::InvalidSticker => "sticker_catalog_sticker_invalid",
             Self::Storage => "sticker_catalog_storage",
+            Self::NotPublished => "sticker_catalog_not_published",
         }
     }
 }

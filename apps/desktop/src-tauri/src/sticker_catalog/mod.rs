@@ -136,6 +136,19 @@ pub(crate) async fn sticker_catalog_fetch(
     fetch_catalog(&state, request).await
 }
 
+/// The catalog while none is published: no packs, the hash of no bytes, and the pinned key
+/// that would sign one.
+fn empty_catalog() -> StickerCatalog {
+    StickerCatalog {
+        packs: Vec::new(),
+        catalog_sha256: crate::signed_catalog::sha256_hex(&[]),
+        key_fingerprint: crate::signed_catalog::pinned_keys()
+            .first()
+            .map(crate::signed_catalog::fingerprint)
+            .unwrap_or_default(),
+    }
+}
+
 /// [`sticker_catalog_fetch`] on the account's state.
 pub(crate) async fn fetch_catalog(
     state: &crate::state::DesktopState,
@@ -153,9 +166,16 @@ pub(crate) async fn fetch_catalog(
         .map_err(|_| command_error(StickerCatalogError::Storage))?;
     let source = HttpsStickerSource::new().map_err(command_error)?;
     let (verified, catalog_sha256, key_fingerprint) =
-        fetch::load_catalog(&source, true, min_generation)
-            .await
-            .map_err(command_error)?;
+        match fetch::load_catalog(&source, true, min_generation).await {
+            Ok(loaded) => loaded,
+            // 0.0.3: no catalog is published yet (yappers.io answers 404). That is an empty
+            // catalog, shown as the dialog's empty state, not an "offline" error.
+            Err(StickerCatalogError::NotPublished) => {
+                session().store(account, Vec::new());
+                return Ok(empty_catalog());
+            }
+            Err(error) => return Err(command_error(error)),
+        };
     state
         .accept_sticker_catalog_generation(verified.generation)
         .map_err(|_| command_error(StickerCatalogError::Storage))?;
@@ -285,6 +305,24 @@ fn validate_canonical(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0.0.3: yappers.io serves no catalog yet (404); the app shows the empty list, which
+    /// the bridge accepts (a 64-hex hash and a fingerprint), instead of "offline".
+    #[test]
+    fn an_unpublished_catalog_is_an_empty_list_the_bridge_accepts() {
+        let empty = empty_catalog();
+        assert!(empty.packs.is_empty());
+        assert_eq!(empty.catalog_sha256.len(), 64);
+        assert!(
+            empty
+                .catalog_sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+        );
+        if !crate::signed_catalog::pinned_keys().is_empty() {
+            assert!(!empty.key_fingerprint.is_empty());
+        }
+    }
 
     fn account(seed: u8) -> AccountId {
         AccountId::from_bytes([seed; 32])

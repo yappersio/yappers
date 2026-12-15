@@ -67,6 +67,9 @@ impl StickerCatalogSource for HttpsStickerSource {
             .send()
             .await
             .map_err(|_| StickerCatalogError::Offline)?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(StickerCatalogError::NotPublished);
+        }
         if response.status().is_redirection() || !response.status().is_success() {
             return Err(StickerCatalogError::Offline);
         }
