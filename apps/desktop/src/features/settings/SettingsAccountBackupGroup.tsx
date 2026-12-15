@@ -17,7 +17,7 @@ import { openRestoreAsk, restoreAskStore } from "../restore/restoreAskStore";
 import { searchSummary } from "../restore/restoreModel";
 import { SettingsGroup, SettingsResult, SettingsRow } from "./SettingsPage";
 import {
-  backUpToBuddies, exportAccountBackup, importAccountBackup, resumeAccountBackupImport,
+  backUpToBuddies, discardIncompleteHistory, exportAccountBackup, importAccountBackup, resumeAccountBackupImport,
   setBackupBuddies, setBackupFriendsEnabled,
   type AccountBackupImportResult, type AccountBackupStatus, type AccountExportResult, type BackupBuddyStatus,
 } from "./accountStateExport";
@@ -128,15 +128,33 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
     const next = await run("export", (secret) => exportAccountBackup(accountId, preference, secret, messages.common.fileFilters.backup));
     if (next !== null) { setExported(next); void refreshStatus(); }
   }
-  function importBackup(resume: boolean) {
+  function importBackup(resume: boolean, replacementId?: string) {
+    const own = generation.current;
+    const current = () => own === generation.current;
     void confirm({
       title: text.accountBackupImportConfirmTitle,
-      description: text.accountBackupImportConfirm,
-      confirmLabel: resume ? text.accountBackupFinishImport : text.accountBackupImportConfirmLabel,
+      description: replacementId ? text.accountBackupDiscardSkipped : text.accountBackupImportConfirm,
+      confirmLabel: replacementId ? text.accountBackupReplaceSkipped
+        : resume ? text.accountBackupFinishImport : text.accountBackupImportConfirmLabel,
+      ...(replacementId ? { tone: "danger" as const } : {}),
     }).then(async (answer) => {
-      if (answer.status !== "confirmed") return;
+      if (answer.status !== "confirmed" || !current()) return;
       const next = await run("import", (secret) =>
-        resume ? resumeAccountBackupImport(accountId, secret) : importAccountBackup(accountId, secret, messages.common.fileFilters.backup));
+        resume ? resumeAccountBackupImport(accountId, secret, replacementId, current)
+          : importAccountBackup(accountId, secret, messages.common.fileFilters.backup, current));
+      if (next !== null) { setImported(next); void refreshStatus(); }
+    });
+  }
+  function discardHistory(partial: Extract<AccountBackupImportResult, { kind: "incomplete" }>) {
+    const own = generation.current;
+    void confirm({
+      title: text.accountBackupDiscardHistory,
+      description: text.accountBackupDiscardHistoryWarning,
+      confirmLabel: text.accountBackupDiscardHistory,
+      tone: "danger",
+    }).then(async (answer) => {
+      if (answer.status !== "confirmed" || own !== generation.current) return;
+      const next = await run("import", () => discardIncompleteHistory(accountId, partial), false);
       if (next !== null) { setImported(next); void refreshStatus(); }
     });
   }
@@ -238,6 +256,17 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
         <HubButton variant="secondary" onClick={() => importBackup(false)} disabled={busy !== null}>{busy === "import" ? text.accountBackupImporting : text.accountBackupImport}</HubButton>
       </div>
       {details.importUnavailable && <SettingsResult tone="warning">{copy.importUnavailable}</SettingsResult>}
+      {imported?.kind === "skipped" && <SettingsResult tone="warning">
+        {text.accountBackupDiscardSkipped}
+        <HubButton variant="secondary" size="sm" disabled={busy !== null}
+          onClick={() => importBackup(true, imported.replacementId)}>{text.accountBackupReplaceSkipped}</HubButton>
+      </SettingsResult>}
+      {imported?.kind === "incomplete" && <SettingsResult tone="warning">
+        {text.accountBackupPartialHistory(imported.history.entries, imported.history.imported, imported.history.refused)}
+        <HubButton variant="secondary" size="sm" disabled={busy !== null}
+          onClick={() => discardHistory(imported)}>{text.accountBackupDiscardHistory}</HubButton>
+        {imported.reload && <HubButton variant="secondary" size="sm" onClick={() => window.location.reload()}>{text.accountBackupImportRestart}</HubButton>}
+      </SettingsResult>}
       {!details.importUnavailable && status?.importPending === true && <SettingsResult tone="warning">
         {text.accountBackupPendingImport}
         <HubButton variant="secondary" size="sm" onClick={() => importBackup(true)} disabled={busy !== null}>{text.accountBackupFinishImport}</HubButton>

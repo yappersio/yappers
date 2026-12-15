@@ -98,7 +98,17 @@ export async function exportAccountBackup(accountId: string, language: LocalePre
   } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
 }
 
+export interface ImportedHistory {
+  parts: number;
+  entries: number;
+  imported: number;
+  refused: number;
+  incomplete: boolean;
+}
+
 export type AccountBackupImportResult =
+  | { kind: "skipped"; replacementId: string }
+  | { kind: "incomplete"; history: ImportedHistory; finishId: string; ciphertextHash: string; reload: boolean }
   | { kind: "cancelled" }
   | {
       kind: "imported";
@@ -119,6 +129,9 @@ export type AccountBackupImportResult =
   | { kind: "failed"; code: string };
 
 interface ImportResponse {
+  owner: string;
+  finishId: string;
+  history: ImportedHistory;
   ciphertextHash: string;
   versionRelation: string;
   contacts: number;
@@ -134,20 +147,35 @@ interface ImportResponse {
   settingsSkipped: string[];
 }
 
-const COUNT_LIMIT = 1_048_576;
+function isImportId(id: unknown): id is string {
+  return typeof id === "string" && /^\d{1,20}:\d{1,20}$/.test(id);
+}
 
-function readImportResponse(value: unknown): ImportResponse {
+function validHistory(value: unknown): value is ImportedHistory {
+  if (!value || typeof value !== "object") return false;
+  const history = value as ImportedHistory;
+  return [history.parts, history.entries, history.imported, history.refused].every(backupCount)
+    && history.parts <= history.entries && (history.parts === 0) === (history.entries === 0)
+    && history.imported <= history.entries - history.refused
+    && typeof history.incomplete === "boolean" && (!history.refused || history.incomplete);
+}
+
+function readImportResponse(accountId: string, value: unknown): ImportResponse {
   if (typeof value !== "object" || value === null) throw { code: "account_import_invalid" };
   const response = value as Record<string, unknown>;
   const counts = [response.contactsWaiting, response.contactsFailed, response.omittedPreferences, response.omittedMetadata, response.contacts, response.blocks, response.spaces, response.recordsLeft, response.lanesLeft];
-  if (typeof response.ciphertextHash !== "string" || !/^[0-9a-f]{64}$/.test(response.ciphertextHash)
-    || typeof response.versionRelation !== "string"
+  if (response.owner !== accountId || !isImportId(response.finishId) || !validHistory(response.history)
+    || typeof response.ciphertextHash !== "string" || !/^[0-9a-f]{64}$/.test(response.ciphertextHash)
+    || typeof response.versionRelation !== "string" || !["unknown", "newer", "current", "older"].includes(response.versionRelation)
     || !Array.isArray(response.settingsSkipped) || !response.settingsSkipped.every(key => typeof key === "string")
-    || !counts.every(count => Number.isSafeInteger(count) && (count as number) >= 0 && (count as number) <= COUNT_LIMIT)) {
+    || !counts.every(backupCount)) {
     throw { code: "account_import_invalid" };
   }
-  const preferences = response.preferences;
-  if (preferences !== null && (typeof preferences !== "object" || !Array.isArray((preferences as { documents?: unknown }).documents))) {
+  const preferences = response.preferences as ImportResponse["preferences"];
+  if (preferences !== null && (typeof preferences !== "object" || response.versionRelation === "older"
+    || typeof preferences.language !== "string" || typeof preferences.theme !== "string"
+    || !Array.isArray(preferences.documents) || !preferences.documents.every(item =>
+      item && typeof item.key === "string" && typeof item.value === "string"))) {
     throw { code: "account_import_invalid" };
   }
   return value as ImportResponse;
@@ -248,10 +276,19 @@ export function completeBackupMerge(accountId: string, merged: BackupMergeResult
 }
 
 /** Stores the imported settings, then ends the import so a restart no longer resumes it. */
-async function completeImport(accountId: string, value: unknown): Promise<AccountBackupImportResult> {
-  const response = readImportResponse(value);
+async function completeImport(accountId: string, value: unknown, current: () => boolean): Promise<AccountBackupImportResult> {
+  if (!current()) return { kind: "cancelled" };
+  if (value && typeof value === "object" && "replacementId" in value) {
+    if (!("owner" in value) || value.owner !== accountId || !isImportId(value.replacementId) || "finishId" in value) {
+      throw { code: "account_import_invalid" };
+    }
+    return { kind: "skipped", replacementId: value.replacementId };
+  }
+  const response = readImportResponse(accountId, value);
   const reload = response.preferences !== null && installImportedPreferences(accountId, response.preferences) > 0;
-  await invoke("finish_account_backup_import", { accountId, ciphertextHash: response.ciphertextHash });
+  const { history, finishId, ciphertextHash } = response;
+  if (history.incomplete) return { kind: "incomplete", history, finishId, ciphertextHash, reload };
+  await invoke("finish_account_backup_import", { accountId, ciphertextHash, finishId });
   return {
     kind: "imported", contacts: response.contacts, waiting: response.contactsWaiting, failed: response.contactsFailed, spaces: response.spaces, blocks: response.blocks,
     left: response.recordsLeft + response.lanesLeft, older: response.versionRelation === "older",
@@ -264,21 +301,36 @@ function rootPasswordArgument(rootPassword: string): string | null {
 }
 
 /** Picks a backup file and adopts it into this account; settings come back from the newest one. */
-export async function importAccountBackup(accountId: string, rootPassword: string, filterName: string): Promise<AccountBackupImportResult> {
+export async function importAccountBackup(accountId: string, rootPassword: string, filterName: string, current: () => boolean = () => true): Promise<AccountBackupImportResult> {
   try {
     const path = isMobileRuntime() ? await openViaAndroidPicker() : undefined;
-    if (path === null) return { kind: "cancelled" };
+    if (path === null || !current()) return { kind: "cancelled" };
     const result = await invoke<unknown>("import_account_backup", { accountId, rootPassword: rootPasswordArgument(rootPassword), filterName, ...(path ? { path } : {}) });
     if (result === null) return { kind: "cancelled" };
-    return await completeImport(accountId, result);
+    return await completeImport(accountId, result, current);
   } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
 }
 
-/** Finishes the import a restart interrupted, or the file chosen during a restore. */
-export async function resumeAccountBackupImport(accountId: string, rootPassword: string): Promise<AccountBackupImportResult> {
+/** Explicitly release the encrypted remainder after displaying the admission counts. */
+export async function discardIncompleteHistory(
+  accountId: string, partial: Extract<AccountBackupImportResult, { kind: "incomplete" }>,
+): Promise<AccountBackupImportResult> {
   try {
-    const result = await invoke<unknown>("resume_account_backup_import", { accountId, rootPassword: rootPasswordArgument(rootPassword) });
-    return await completeImport(accountId, result);
+    await invoke("finish_account_backup_import", {
+      accountId, ciphertextHash: partial.ciphertextHash, finishId: partial.finishId, discardIncomplete: true,
+    });
+    return { kind: "cancelled" };
+  } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
+}
+
+export async function resumeAccountBackupImport(
+  accountId: string, rootPassword: string, replacementId?: string, current: () => boolean = () => true,
+): Promise<AccountBackupImportResult> {
+  try {
+    const result = await invoke<unknown>("resume_account_backup_import", {
+      accountId, rootPassword: rootPasswordArgument(rootPassword), ...(replacementId ? { replacementId } : {}),
+    });
+    return await completeImport(accountId, result, current);
   } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
 }
 

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { expect, it, vi } from "vitest";
-import { loadAccountBackupStatus, resumeAccountBackupImport, setBackupBuddies } from "./accountStateExport";
+import { discardIncompleteHistory, loadAccountBackupStatus, resumeAccountBackupImport, setBackupBuddies } from "./accountStateExport";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -51,6 +51,21 @@ it("file_003 keeps the skipped file until its exact replacement is confirmed", a
   await resumeAccountBackupImport(account, "", "4:6");
   expect(invoke).toHaveBeenNthCalledWith(2, "resume_account_backup_import", {
     accountId: account, rootPassword: null, replacementId: "4:6",
+  });
+});
+
+it("file_003 discards only after a separate acknowledgment and ignores a superseded import", async () => {
+  vi.mocked(invoke).mockReset().mockResolvedValueOnce(imported);
+  await expect(resumeAccountBackupImport(account, "", undefined, () => false)).resolves.toEqual({ kind: "cancelled" });
+  expect(invoke).toHaveBeenCalledTimes(1);
+  const partial = { ...imported, history: { ...imported.history, incomplete: true } };
+  vi.mocked(invoke).mockResolvedValueOnce(partial);
+  const result = await resumeAccountBackupImport(account, "");
+  if (result.kind !== "incomplete") throw new Error("unexpected completion");
+  vi.mocked(invoke).mockRejectedValueOnce({ code: "account_import_selection_changed" });
+  await expect(discardIncompleteHistory(account, result)).resolves.toMatchObject({ kind: "failed" });
+  expect(invoke).toHaveBeenLastCalledWith("finish_account_backup_import", {
+    accountId: account, finishId: imported.finishId, ciphertextHash: imported.ciphertextHash, discardIncomplete: true,
   });
 });
 

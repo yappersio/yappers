@@ -9,6 +9,8 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RestoreBackupBinding {
     session_id: u64,
+    picker_id: u64,
+    attempt_generation: u64,
     account_id: hub_core::ids::AccountId,
     device_id: hub_core::ids::DeviceId,
     device_generation: u32,
@@ -19,17 +21,17 @@ pub(crate) struct RestoreBackupBinding {
 /// the webview; a fresh token binds confirmation to the exact bytes and warned journal row.
 #[derive(Default)]
 pub(super) struct RestoreBackupSelections {
-    next_id: u64,
+    pub(super) next_id: u64,
+    picker_id: u64,
+    pub(super) settings: super::account_state_import::SettingsImportState,
     pending: Option<RestoreBackupCandidate>,
 }
 
 struct RestoreBackupCandidate {
     selection_id: String,
     binding: RestoreBackupBinding,
-    expected_ciphertext_hash: [u8; 32],
-    blob: Vec<u8>,
-    /// The older file's DM history, kept only if the person chooses that file.
-    history: Vec<Vec<u8>>,
+    review: hub_store::ReviewedBackupDecision,
+    file: hub_app::AccountBackupFile,
 }
 
 #[derive(Debug, Serialize)]
@@ -61,10 +63,22 @@ impl DesktopState {
         account_id: String,
     ) -> Result<RestoreBackupBinding, Error> {
         let _operation = self.operations.write().await;
-        let binding = self.current_restore_backup_binding()?;
+        let _claim = self.claim_import()?;
+        let mut binding = self.current_restore_backup_binding()?;
         if encode_id(binding.account_id.as_bytes()) != account_id {
             return Err(error("account_export_stale"));
         }
+        let mut registry = self
+            .restore_backup_selections
+            .lock()
+            .map_err(|_| error("account_import_failed"))?;
+        registry.next_id = registry
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| error("account_import_failed"))?;
+        registry.picker_id = registry.next_id;
+        registry.pending = None;
+        binding.picker_id = registry.picker_id;
         Ok(binding)
     }
 
@@ -95,7 +109,13 @@ impl DesktopState {
         }
         Ok(RestoreBackupBinding {
             session_id: self.session_id,
+            picker_id: self
+                .restore_backup_selections
+                .lock()
+                .map_err(|_| error("account_import_failed"))?
+                .picker_id,
             account_id: status.account_id,
+            attempt_generation: status.attempt_generation,
             device_id: status.device_id,
             device_generation: status.device_generation,
             endpoint_id: status.endpoint_id,
@@ -107,61 +127,76 @@ impl DesktopState {
         binding: RestoreBackupBinding,
         path: &Path,
     ) -> Result<RestoreBackupStageResponse, Error> {
-        let _operation = self.operations.write().await;
+        {
+            let _operation = self.operations.write().await;
+            if self.current_restore_backup_binding()? != binding {
+                return Err(error("account_export_stale"));
+            }
+        }
+        let (file, modified_at_ms) = hub_app::run_store_work(|| {
+            let file = hub_app::read_account_backup_file(path).map_err(map_import_error)?;
+            let modified_at_ms = std::fs::metadata(path)
+                .ok()
+                .and_then(|metadata| metadata.modified().ok())
+                .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+                .filter(|milliseconds| *milliseconds <= 8_640_000_000_000_000);
+            Ok::<_, Error>((file, modified_at_ms))
+        })?;
+        {
+            let _operation = self.operations.write().await;
+            if self.current_restore_backup_binding()? != binding {
+                return Err(error("account_export_stale"));
+            }
+        }
+        let review = hub_app::run_store_work(|| {
+            let review = self
+                .app
+                .review_account_backup_file_for_restore(&file.state, &file.history)?;
+            if review.intent() == hub_store::BackupDecisionIntent::ConfirmOlder
+                && let Some(held) = self
+                    .app
+                    .store()
+                    .account_backup_adoptions()
+                    .pending(binding.account_id)?
+            {
+                return self.app.review_older_account_backup_for_restore(
+                    &file.state,
+                    &file.history,
+                    held.ciphertext_hash,
+                );
+            }
+            Ok(review)
+        })
+        .map_err(map_import_error)?;
+        let operation = self.operations.write().await;
+        let _claim = self.claim_import()?;
         if self.current_restore_backup_binding()? != binding {
             return Err(error("account_export_stale"));
         }
-        // The OS dialog has finished. Reject a stale picker before touching its path; the
-        // bounded file read and journal selection share this ownership check/operations gate.
-        let file = hub_app::run_store_work(|| hub_app::read_account_backup_file(path))
+        // Reserve this picker through the store compare-and-swap without blocking
+        // unrelated desktop operations while the encrypted batch is written.
+        drop(operation);
+        if review.intent() == hub_store::BackupDecisionIntent::Current {
+            let pending = hub_app::run_store_work(|| {
+                self.app
+                    .select_account_backup_reviewed(&review, &file.state, &file.history)
+            })
             .map_err(map_import_error)?;
-        // The file's DM history waits in the store until the restored account imports it, but
-        // only once its state is the one staged (0.0.3 review H1): an older file the person
-        // may still decline, or a state the staging refuses, never replaces the history of
-        // the file staged before. Every part is checked before anything is kept.
-        let blob = file.state;
-        let history = file.history;
-        let verified = hub_crypto::account_backup::verify_account_backup(&blob, binding.account_id)
-            .map_err(|_| error("account_import_invalid"))?;
-        let picked_version = verified.envelope().unsigned.metadata.backup_version;
-        drop(verified);
-        let pending = hub_app::run_store_work(|| {
-            self.app.check_account_backup_history(&history)?;
-            let pending = self.app.stage_account_backup_for_restore(&blob)?;
-            if picked_version >= pending.backup_version {
-                self.app.stage_account_backup_history(&history)?;
-            }
-            Ok(pending)
-        })
-        .map_err(map_import_error)?;
-        let mut selections = self
-            .restore_backup_selections
-            .lock()
-            .map_err(|_| error("account_import_failed"))?;
-        selections.pending = None;
-        if picked_version >= pending.backup_version {
             return Ok(RestoreBackupStageResponse::Staged {
                 version_counter: pending.backup_version.counter.to_string(),
             });
         }
-        selections.next_id = selections
-            .next_id
-            .checked_add(1)
-            .ok_or_else(|| error("account_import_failed"))?;
-        let selection_id = format!("{}:{}", self.session_id, selections.next_id);
-        selections.pending = Some(RestoreBackupCandidate {
+        let selection_id = format!("{}:{}", self.session_id, binding.picker_id);
+        self.restore_backup_selections
+            .lock()
+            .map_err(|_| error("account_import_failed"))?
+            .pending = Some(RestoreBackupCandidate {
             selection_id: selection_id.clone(),
             binding,
-            expected_ciphertext_hash: pending.ciphertext_hash,
-            blob,
-            history,
+            review,
+            file,
         });
-        let modified_at_ms = std::fs::metadata(path)
-            .ok()
-            .and_then(|metadata| metadata.modified().ok())
-            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
-            .filter(|milliseconds| *milliseconds <= 8_640_000_000_000_000);
         Ok(RestoreBackupStageResponse::Older {
             selection_id,
             file_name: path
@@ -179,7 +214,8 @@ impl DesktopState {
         selection_id: String,
         use_older: bool,
     ) -> Result<Option<String>, Error> {
-        let _operation = self.operations.write().await;
+        let operation = self.operations.write().await;
+        let _claim = self.claim_import()?;
         let selected = {
             let mut registry = self
                 .restore_backup_selections
@@ -204,14 +240,13 @@ impl DesktopState {
         if self.current_restore_backup_binding()? != selected.binding {
             return Err(error("account_export_stale"));
         }
+        drop(operation);
         hub_app::run_store_work(|| {
-            let pending = self.app.confirm_older_account_backup_for_restore(
-                &selected.blob,
-                selected.expected_ciphertext_hash,
-            )?;
-            // H1: the chosen older file's history replaces the newer file's only now.
-            self.app.stage_account_backup_history(&selected.history)?;
-            Ok(pending)
+            self.app.select_account_backup_reviewed(
+                &selected.review,
+                &selected.file.state,
+                &selected.file.history,
+            )
         })
         .map(|pending| Some(pending.backup_version.counter.to_string()))
         .map_err(|failure| {

@@ -45,6 +45,7 @@ pub(crate) struct PreparedAccountBackupAction {
 pub(crate) enum BackupImportSource<'a> {
     File(&'a Path),
     Pending,
+    Replace(String),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -62,9 +63,79 @@ pub struct FrontendPreferencesResponse {
     pub(super) documents: Vec<FrontendPreferenceDocumentResponse>,
 }
 
+/// Only this native session may acknowledge the decision whose settings it delivered.
+/// A second begin of the same state can have a different batch or settings disposition.
+#[derive(Default)]
+pub(super) struct SettingsImportState {
+    busy: bool,
+    completion: Option<Completion>,
+    replacement: Option<Replacement>,
+}
+
+struct Completion {
+    id: String,
+    hash: [u8; 32],
+    binding: DeviceUnlockBinding,
+    decision: Option<hub_store::ReviewedBackupDecision>,
+    incomplete: bool,
+    pending_legacy_parts: Vec<[u8; 32]>,
+}
+
+struct Replacement {
+    id: String,
+    binding: DeviceUnlockBinding,
+    review: Box<hub_store::ReviewedBackupDecision>,
+    file: hub_app::AccountBackupFile,
+}
+
+// Exclude overlapping imports and acknowledgments without holding a mutex over I/O or unlock.
+pub(super) struct ImportGuard<'a>(&'a DesktopState);
+
+impl Drop for ImportGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut registry) = self.0.restore_backup_selections.lock() {
+            registry.settings.busy = false;
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum BackupImportResponse {
+    Imported(Box<ImportedFile>),
+    #[serde(rename_all = "camelCase")]
+    Skipped {
+        owner: String,
+        replacement_id: String,
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub struct HistoryResponse {
+    parts: usize,
+    entries: usize,
+    imported: usize,
+    refused: usize,
+    incomplete: bool,
+}
+
+impl From<hub_app::AccountHistoryImport> for HistoryResponse {
+    fn from(history: hub_app::AccountHistoryImport) -> Self {
+        Self {
+            parts: history.parts,
+            entries: history.entries,
+            imported: history.imported,
+            refused: history.refused,
+            incomplete: history.incomplete,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BackupImportResponse {
+pub struct ImportedFile {
+    finish_id: String,
+    history: HistoryResponse,
     owner: String,
     version_counter: String,
     version_relation: &'static str,
@@ -132,63 +203,198 @@ impl DesktopState {
         Ok(())
     }
 
+    pub(super) fn claim_import(&self) -> Result<ImportGuard<'_>, Error> {
+        let mut registry = self
+            .restore_backup_selections
+            .lock()
+            .map_err(|_| error("account_import_failed"))?;
+        if registry.settings.busy {
+            return Err(error("account_import_file_changed"));
+        }
+        registry.settings.busy = true;
+        Ok(ImportGuard(self))
+    }
+
+    fn import_action_id(&self) -> Result<String, Error> {
+        let mut registry = self
+            .restore_backup_selections
+            .lock()
+            .map_err(|_| error("account_import_failed"))?;
+        registry.next_id = registry
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| error("account_import_failed"))?;
+        Ok(format!("{}:{}", self.session_id, registry.next_id))
+    }
+
     pub(crate) async fn import_backup(
         &self,
         prepared: PreparedAccountBackupAction,
         source: BackupImportSource<'_>,
         password: Option<zeroize::Zeroizing<String>>,
     ) -> Result<BackupImportResponse, Error> {
+        let _guard = self.claim_import()?;
         self.require_account_backup_binding(&prepared).await?;
-        // The bounded file read runs off operations, before any key is unlocked. A file's DM
-        // history parts wait in the store until the state is adopted.
-        let new_restore = matches!(source, BackupImportSource::File(_));
-        let blob = hub_app::run_store_work(|| match source {
+        let id = self.import_action_id()?;
+        let owner = prepared.identity.account_id();
+        let mut replacement = None;
+        let mut pending = None;
+        let file = match source {
             BackupImportSource::File(path) => {
-                let file = hub_app::read_account_backup_file(path).map_err(map_import_error)?;
-                self.app
-                    .stage_account_backup_history(&file.history)
-                    .map_err(map_import_error)?;
-                Ok(file.state)
+                hub_app::run_store_work(|| hub_app::read_account_backup_file(path))
+                    .map_err(map_import_error)?
             }
-            BackupImportSource::Pending => self
-                .app
-                .pending_account_backup_adoption()
-                .map_err(map_import_error)?
-                .map(|pending| pending.blob().to_vec())
-                .ok_or_else(|| error("account_import_nothing_pending")),
-        })?;
+            BackupImportSource::Pending => {
+                let held = hub_app::run_store_work(|| self.app.pending_account_backup_adoption())
+                    .map_err(map_import_error)?
+                    .ok_or_else(|| error("account_import_nothing_pending"))?;
+                let file = hub_app::AccountBackupFile {
+                    state: held.blob().to_vec(),
+                    history: Vec::new(),
+                };
+                pending = Some(held);
+                file
+            }
+            BackupImportSource::Replace(token) => {
+                let mut registry = self
+                    .restore_backup_selections
+                    .lock()
+                    .map_err(|_| error("account_import_failed"))?;
+                if registry
+                    .settings
+                    .replacement
+                    .as_ref()
+                    .is_none_or(|r| r.id != token || r.binding != prepared.binding)
+                {
+                    return Err(error("account_import_selection_changed"));
+                }
+                let held = registry
+                    .settings
+                    .replacement
+                    .take()
+                    .ok_or_else(|| error("account_import_selection_changed"))?;
+                replacement = Some(held.review);
+                held.file
+            }
+        };
+        self.require_account_backup_binding(&prepared).await?;
         let root = self.unlock_backup_root(prepared.identity, password).await?;
         let result = async {
             self.require_account_backup_binding(&prepared).await?;
-            let adoption =
-                hub_app::run_store_work(|| self.app.adopt_account_backup(Some(&root), &blob))
+            if !file.history.is_empty() {
+                hub_app::run_store_work(|| file.validate_history(&root))
                     .map_err(map_import_error)?;
-            // Owner decision 2026-12-05: the file's DM history comes back with it, and every
-            // friend is asked once for theirs. The state stands even when this waits.
-            match self.app.unlock_local_device_platform_user().await {
-                Ok(device) => {
-                    // The key lives only for this import and drops with it.
-                    let device = device.into_shared_signing_device();
-                    if let Err(error) = self
-                        .app
-                        .restore_backup_history(&root, &device, new_restore)
-                        .await
+                self.require_account_backup_binding(&prepared).await?;
+            }
+            let result = hub_app::run_store_work(|| {
+                if let Some(held) = &pending {
+                    if self.app.pending_account_backup_adoption()?.as_ref() != Some(held) {
+                        return Err(hub_app::AccountBackupImportError::Changed);
+                    }
+                    if held.begun() {
+                        return self.app.resume_account_backup(&root, &file.state);
+                    }
+                    // Only explicitly picked files can transfer to Settings after Skip.
+                    // The live search owns unconfirmed friend offers.
+                    let journal = self.app.store().account_backup_adoptions();
+                    if let Some(selection) =
+                        journal.selected_decision(journal.restore_identity(owner)?)?
                     {
-                        tracing::warn!(?error, "account import: the DM history was not restored");
+                        let mode = selection
+                            .review
+                            .as_ref()
+                            .map(hub_store::ReviewedBackupDecision::mode);
+                        if selection.pending != *held
+                            || !matches!(
+                                mode,
+                                Some(hub_store::BackupDecisionMode::Restore {
+                                    source: hub_store::RestoreAttemptSource::File,
+                                    ..
+                                })
+                            )
+                        {
+                            return Err(hub_app::AccountBackupImportError::Changed);
+                        }
+                    } else if !held.chosen() && !self.app.store().has_staged_backup_history()? {
+                        // Before J1, a newest file had no chosen bit. Its signed history
+                        // is checked below before the legacy selection can be taken over.
+                        return Err(hub_app::AccountBackupImportError::Changed);
                     }
                 }
-                Err(error) => {
-                    tracing::warn!(
-                        ?error,
-                        "account import: the DM history waits for the device"
-                    );
+                if let Some(review) = replacement {
+                    let adoption = self.app.adopt_settings_replacing_skipped_backup(
+                        &root,
+                        &review,
+                        &file.state,
+                        &file.history,
+                    )?;
+                    return Ok((adoption, Some(*review)));
                 }
-            }
-            Ok(adoption)
+                if file.history.is_empty() && self.app.store().has_staged_backup_history()? {
+                    // Refuse mismatched unbound parts before begin so a different file
+                    // cannot strand the journal in a permanently unfinishable state.
+                    let legacy = hub_app::AccountBackupFile {
+                        state: file.state.clone(),
+                        history: self.app.store().staged_backup_history()?,
+                    };
+                    legacy.validate_history(&root)?;
+                }
+                self.app
+                    .adopt_settings_backup_file(&root, &file)
+                    .map(|(adoption, decision)| (adoption, Some(decision)))
+            });
+            let (adoption, decision) = match result {
+                Ok(value) => value,
+                Err(hub_app::AccountBackupImportError::SkippedSelectionHasHistory {
+                    replacement,
+                    ..
+                }) => {
+                    self.require_account_backup_binding(&prepared).await?;
+                    let mut registry = self
+                        .restore_backup_selections
+                        .lock()
+                        .map_err(|_| error("account_import_failed"))?;
+                    registry.settings.replacement = Some(Replacement {
+                        id: id.clone(),
+                        binding: prepared.binding,
+                        review: replacement,
+                        file,
+                    });
+                    return Ok(None);
+                }
+                Err(failure) => return Err(map_import_error(failure)),
+            };
+            drop(file);
+            self.require_account_backup_binding(&prepared).await?;
+            let device = self
+                .app
+                .unlock_local_device_platform_user()
+                .await
+                .map_err(|_| error("account_export_waiting_unlock"))?
+                .into_shared_signing_device();
+            self.require_account_backup_binding(&prepared).await?;
+            let history = self
+                .app
+                .restore_backup_history(
+                    &root,
+                    &device,
+                    adoption.ciphertext_hash,
+                    decision.as_ref(),
+                    pending.is_none(),
+                )
+                .await
+                .map_err(map_import_error)?;
+            Ok(Some((adoption, decision, history)))
         }
         .await;
         root.lock();
-        let adoption = result?;
+        let Some((adoption, decision, mut history)) = result? else {
+            return Ok(BackupImportResponse::Skipped {
+                owner: encode_id(owner.as_bytes()),
+                replacement_id: id,
+            });
+        };
+        self.require_account_backup_binding(&prepared).await?;
         let mut settings_skipped = Vec::new();
         let preferences = match adoption.preferences {
             Some(preferences) => Some(
@@ -198,7 +404,23 @@ impl DesktopState {
             None => None,
         };
         use hub_app::AccountBackupVersionRelation as V;
-        Ok(BackupImportResponse {
+        self.require_account_backup_binding(&prepared).await?;
+        let mut registry = self
+            .restore_backup_selections
+            .lock()
+            .map_err(|_| error("account_import_failed"))?;
+        registry.settings.replacement = None;
+        registry.settings.completion = Some(Completion {
+            id: id.clone(),
+            hash: adoption.ciphertext_hash,
+            binding: prepared.binding,
+            decision,
+            incomplete: history.incomplete,
+            pending_legacy_parts: std::mem::take(&mut history.pending_legacy_parts),
+        });
+        Ok(BackupImportResponse::Imported(Box::new(ImportedFile {
+            finish_id: id,
+            history: history.into(),
             owner: encode_id(adoption.owner.as_bytes()),
             version_counter: adoption.version.counter.to_string(),
             version_relation: match adoption.relation {
@@ -222,7 +444,7 @@ impl DesktopState {
             lanes_left: adoption.lanes_left,
             preferences,
             settings_skipped,
-        })
+        })))
     }
 
     /// Applies the native settings through their own setters and returns the webview's
@@ -381,18 +603,145 @@ impl DesktopState {
         (frontend_preferences(preferences), filled)
     }
 
-    /// The webview stored the documents of the import with `ciphertext_hash`: its journal ends.
+    /// A Settings response must come back under the same session and delivery ID. In
+    /// particular an old hash cannot authorize discarding another import of the same state.
+    pub(crate) async fn finish_settings_import(
+        &self,
+        account_id: String,
+        ciphertext_hash: String,
+        finish_id: String,
+        discard_incomplete: bool,
+    ) -> Result<(), Error> {
+        let _guard = self.claim_import()?;
+        let hash = super::scoped_spaces::decode_hex_32(&ciphertext_hash)
+            .ok_or_else(|| error("account_import_invalid"))?;
+        let prepared = self.prepare_account_backup_action(account_id).await?;
+        let (decision, legacy) = {
+            let registry = self
+                .restore_backup_selections
+                .lock()
+                .map_err(|_| error("account_import_failed"))?;
+            let held = registry
+                .settings
+                .completion
+                .as_ref()
+                .filter(|held| {
+                    held.id == finish_id
+                        && held.hash == hash
+                        && held.binding == prepared.binding
+                        && held.incomplete == discard_incomplete
+                })
+                .ok_or_else(|| error("account_import_selection_changed"))?;
+            (held.decision.clone(), held.pending_legacy_parts.clone())
+        };
+        self.require_account_backup_binding(&prepared).await?;
+        if !legacy.is_empty() {
+            hub_app::run_store_work(|| {
+                let store = self.app.store();
+                let row = store
+                    .account_backup_adoptions()
+                    .resume_decision(prepared.identity.account_id())
+                    .map_err(|_| error("account_import_failed"))?
+                    .ok_or_else(|| error("account_import_file_changed"))?;
+                if row.pending.ciphertext_hash != hash
+                    || row.review != decision
+                    || !row.history.is_empty()
+                    || !store
+                        .clear_staged_backup_history_if(&legacy)
+                        .map_err(|_| error("account_import_failed"))?
+                {
+                    return Err(error("account_import_file_changed"));
+                }
+                Ok(())
+            })?;
+        }
+        let finished = hub_app::run_store_work(|| match decision.as_ref() {
+            Some(review) => self.app.finish_account_backup_reviewed(review),
+            None => self.app.finish_account_backup_adoption(hash),
+        })
+        .map_err(map_import_error)?;
+        if !finished {
+            return Err(error("account_import_file_changed"));
+        }
+        self.restore_backup_selections
+            .lock()
+            .map_err(|_| error("account_import_failed"))?
+            .settings
+            .completion = None;
+        Ok(())
+    }
+
+    /// Search delivers its own installed key. Never authorize a Settings completion by
+    /// looking up whichever decision happens to have the webview's hash.
     pub(crate) async fn finish_backup_import(
         &self,
         account_id: String,
         ciphertext_hash: String,
     ) -> Result<(), Error> {
+        let _guard = self.claim_import()?;
         let hash = super::scoped_spaces::decode_hex_32(&ciphertext_hash)
             .ok_or_else(|| error("account_import_invalid"))?;
         let prepared = self.prepare_account_backup_action(account_id).await?;
+        let owner = prepared.identity.account_id();
+        let installed = self
+            .app
+            .installed_restore_backup()
+            .filter(|delivery| delivery.key.owner == owner && delivery.key.ciphertext_hash == hash)
+            .ok_or_else(|| error("account_import_file_changed"))?;
+        let saved = hub_app::run_store_work(|| {
+            self.app
+                .store()
+                .account_backup_adoptions()
+                .resume_decision(owner)
+        })
+        .map_err(|_| error("account_import_failed"))?
+        .ok_or_else(|| error("account_import_file_changed"))?;
+        if hub_store::RestoreCopyKey::verify(owner, saved.pending.blob()).ok()
+            != Some(installed.key)
+            || saved
+                .review
+                .as_ref()
+                .is_some_and(|review| review.mode() == hub_store::BackupDecisionMode::Settings)
+        {
+            return Err(error("account_import_file_changed"));
+        }
+        if !saved.history.is_empty()
+            || self
+                .app
+                .store()
+                .has_staged_backup_history()
+                .map_err(|_| error("account_import_failed"))?
+        {
+            drop(saved.history);
+            self.require_account_backup_binding(&prepared).await?;
+            let root = self.unlock_backup_root(prepared.identity, None).await?;
+            let result = async {
+                self.require_account_backup_binding(&prepared).await?;
+                let device = self
+                    .app
+                    .unlock_local_device_platform_user()
+                    .await
+                    .map_err(|_| error("account_export_waiting_unlock"))?
+                    .into_shared_signing_device();
+                self.require_account_backup_binding(&prepared).await?;
+                self.app
+                    .restore_backup_history(&root, &device, hash, saved.review.as_ref(), false)
+                    .await
+                    .map_err(map_import_error)
+            }
+            .await;
+            root.lock();
+            if result?.incomplete {
+                // Settings can resume this exact begun row, report counts and offer discard.
+                return Err(error("account_import_failed"));
+            }
+        }
         self.require_account_backup_binding(&prepared).await?;
-        hub_app::run_store_work(|| self.app.finish_account_backup_adoption(hash))
-            .map_err(map_import_error)?;
+        if !hub_app::run_store_work(|| self.app.finish_installed_restore_backup(installed.key))
+            .map_err(map_import_error)?
+        {
+            return Err(error("account_import_file_changed"));
+        }
         Ok(())
     }
 
@@ -591,10 +940,174 @@ mod tests {
         );
         assert!(state.backup_import_pending().unwrap());
         state
-            .finish_settings_import(owner, hash, finish_id, false)
+            .finish_settings_import(owner.clone(), hash, finish_id, false)
             .await
             .unwrap();
         assert!(!state.backup_import_pending().unwrap());
+
+        // Skip leaves the picked file and all its parts intact. A replacement can
+        // only take them over after a separate, decision-bound confirmation.
+        let window = hub_store::RestoreBackupSearchWindow {
+            opened_ms: 1,
+            until_ms: u64::MAX,
+            skipped: false,
+            started_empty: false,
+        };
+        let store = state.app.store();
+        store.write_restore_backup_search_window(window).unwrap();
+        let parts = [sealed];
+        let pick = state
+            .app
+            .review_account_backup_file_for_restore(export.bytes(), &parts)
+            .unwrap();
+        state
+            .app
+            .select_account_backup_reviewed(&pick, export.bytes(), &parts)
+            .unwrap();
+        store
+            .write_restore_backup_search_window(hub_store::RestoreBackupSearchWindow {
+                skipped: true,
+                ..window
+            })
+            .unwrap();
+        let root = state.unlock_backup_root(id, None).await.unwrap();
+        let mut version = header.metadata.backup_version;
+        version.counter += 1;
+        let replacement = root
+            .seal_account_backup_with(
+                version,
+                header.metadata.payload_schema,
+                &root.open_account_backup(export.bytes()).unwrap(),
+                header.ext.clone(),
+                &mut hub_crypto::OsEntropy,
+            )
+            .unwrap();
+        root.lock();
+        std::fs::write(&path, &replacement).unwrap();
+        let prepared = state
+            .prepare_account_backup_action(owner.clone())
+            .await
+            .unwrap();
+        assert!(
+            state
+                .import_backup(
+                    prepared,
+                    BackupImportSource::File(&path),
+                    Some(zeroize::Zeroizing::new(String::new()))
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .account_backup_adoptions()
+                .reviewed_history(&pick)
+                .unwrap()
+                .unwrap(),
+            parts
+        );
+        let prepared = state
+            .prepare_account_backup_action(owner.clone())
+            .await
+            .unwrap();
+        let response = state
+            .import_backup(prepared, BackupImportSource::File(&path), None)
+            .await
+            .unwrap();
+        let BackupImportResponse::Skipped { replacement_id, .. } = response else {
+            panic!("expected explicit discard");
+        };
+        assert_eq!(
+            store
+                .account_backup_adoptions()
+                .reviewed_history(&pick)
+                .unwrap()
+                .unwrap(),
+            parts
+        );
+        let prepared = state
+            .prepare_account_backup_action(owner.clone())
+            .await
+            .unwrap();
+        assert!(
+            state
+                .import_backup(
+                    prepared,
+                    BackupImportSource::Replace("0:0".to_owned()),
+                    None
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .account_backup_adoptions()
+                .reviewed_history(&pick)
+                .unwrap()
+                .unwrap(),
+            parts
+        );
+        let prepared = state
+            .prepare_account_backup_action(owner.clone())
+            .await
+            .unwrap();
+        let response = state
+            .import_backup(prepared, BackupImportSource::Replace(replacement_id), None)
+            .await
+            .unwrap();
+        let BackupImportResponse::Imported(response) = response else {
+            panic!("expected replacement");
+        };
+        assert_eq!(
+            state
+                .app
+                .pending_account_backup_adoption()
+                .unwrap()
+                .unwrap()
+                .blob(),
+            replacement
+        );
+        assert!(
+            store
+                .account_backup_adoptions()
+                .reviewed_history(&pick)
+                .unwrap()
+                .is_none()
+        );
+
+        // A competing finish followed by another begin of the very same bytes makes
+        // the first review stale. The store returns false, never a successful ack.
+        let original = store
+            .account_backup_adoptions()
+            .resume_decision(id.account_id())
+            .unwrap()
+            .unwrap()
+            .review
+            .unwrap();
+        assert!(state.app.finish_account_backup_reviewed(&original).unwrap());
+        let root = state.unlock_backup_root(id, None).await.unwrap();
+        let (_, next) = state
+            .app
+            .adopt_settings_account_backup(&root, &replacement)
+            .unwrap();
+        root.lock();
+        assert_eq!(
+            state
+                .finish_settings_import(owner, response.ciphertext_hash, response.finish_id, false)
+                .await
+                .unwrap_err()
+                .code,
+            "account_import_file_changed"
+        );
+        assert_eq!(
+            store
+                .account_backup_adoptions()
+                .resume_decision(id.account_id())
+                .unwrap()
+                .unwrap()
+                .review,
+            Some(next)
+        );
     }
 
     #[tokio::test]

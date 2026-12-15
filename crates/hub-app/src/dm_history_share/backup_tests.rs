@@ -513,6 +513,14 @@ async fn history_003_unbound_parts_must_match_the_begun_signed_state() {
         .store()
         .stage_backup_history(&first.history)
         .unwrap();
+    let replay = restored
+        .app
+        .import_staged_backup_history(&session, &restored.device);
+    assert!(crate::HubApp::fail_file_ask_save(replay).await.is_err());
+    assert_eq!(
+        restored.app.store().staged_backup_history().unwrap(),
+        first.history
+    );
     let report = restored
         .app
         .import_staged_backup_history(&session, &restored.device)
@@ -528,6 +536,130 @@ async fn history_003_unbound_parts_must_match_the_begun_signed_state() {
             .is_empty()
     );
     assert_eq!(shown(&restored, peer.account), shown(&old, peer.account));
+}
+
+#[tokio::test]
+async fn history_003_refusal_is_partial_and_retains_the_ordered_batch() {
+    use hub_core::{
+        account_state_export::{ACCOUNT_HISTORY_EXPORT_SCHEMA, AccountHistoryPart},
+        bounded::{BoundedBytes, BoundedVec},
+        codec::{decode_canonical_body, encode_canonical_body},
+    };
+    let mut devices = account(REQUESTER_WORDS, &[110, 111]).await;
+    let restored = devices.pop().unwrap();
+    let old = devices.pop().unwrap();
+    let peer = account(FRIEND_WORDS, &[112]).await.pop().unwrap();
+    write_history(&old, peer.account);
+    let mut file = multipart(&old);
+    let session = root(&old);
+    let last = file.history.pop().unwrap();
+    let verified = hub_crypto::account_backup::verify_account_backup(&last, old.account).unwrap();
+    let unsigned = &verified.envelope().unsigned;
+    let mut part: AccountHistoryPart =
+        decode_canonical_body(&session.open_account_backup(&last).unwrap()).unwrap();
+    let mut rows = part.entries.as_slice().to_vec();
+    // A signed part can contain a row the archive cannot decode.
+    rows.last_mut().unwrap().payload = BoundedBytes::new(vec![0xff]).unwrap();
+    part.entries = BoundedVec::new(rows).unwrap();
+    file.history.push(
+        session
+            .seal_account_backup_with(
+                unsigned.metadata.backup_version,
+                ACCOUNT_HISTORY_EXPORT_SCHEMA,
+                &encode_canonical_body(&part).unwrap(),
+                unsigned.ext.clone(),
+                &mut OsEntropy,
+            )
+            .unwrap(),
+    );
+    let review = begin_file(&restored, &file);
+    let session = root(&restored);
+    let report = restored
+        .app
+        .restore_backup_history(
+            &session,
+            &restored.device,
+            review.ciphertext_hash(),
+            Some(&review),
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(report.incomplete);
+    assert_eq!(report.refused, 1);
+    assert!(report.imported > 0);
+    assert!(
+        restored
+            .app
+            .store()
+            .restore_history_asks()
+            .unwrap()
+            .unwrap()
+            .covered
+            .is_empty()
+    );
+    assert_eq!(
+        restored
+            .app
+            .store()
+            .account_backup_adoptions()
+            .reviewed_history(&review)
+            .unwrap(),
+        Some(file.history)
+    );
+}
+
+#[tokio::test]
+async fn history_003_picked_parts_follow_the_search_begin_and_not_the_picker_review() {
+    let mut devices = account(REQUESTER_WORDS, &[113, 114]).await;
+    let restored = devices.pop().unwrap();
+    let old = devices.pop().unwrap();
+    let peer = account(FRIEND_WORDS, &[115]).await.pop().unwrap();
+    write_history(&old, peer.account);
+    let file = multipart(&old);
+    let app = &restored.app;
+    assert!(app.open_restore_backup_search(now_ms()));
+    let pick = app
+        .review_account_backup_file_for_restore(&file.state, &file.history)
+        .unwrap();
+    app.select_account_backup_reviewed(&pick, &file.state, &file.history)
+        .unwrap();
+    let session = root(&restored);
+    assert!(
+        app.import_staged_backup_history(&session, &restored.device)
+            .await
+            .is_err()
+    );
+    assert!(app.apply_search_candidate_for_test(&session).unwrap());
+    let delivery = app.installed_restore_backup().unwrap();
+    let hash = delivery.key.ciphertext_hash;
+    assert!(
+        app.restore_backup_history(&session, &restored.device, hash, Some(&pick), false)
+            .await
+            .is_err()
+    );
+    assert!(shown(&restored, peer.account).is_empty());
+    let begun = app
+        .store()
+        .account_backup_adoptions()
+        .resume_decision(restored.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(begun.history, file.history);
+    let report = app
+        .restore_backup_history(
+            &session,
+            &restored.device,
+            hash,
+            begun.review.as_ref(),
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.parts, file.history.len());
+    assert!(!report.incomplete);
+    assert_eq!(shown(&restored, peer.account), shown(&old, peer.account));
+    assert!(app.finish_installed_restore_backup(delivery.key).unwrap());
 }
 
 fn history_requests(device: &TestDevice) -> Vec<AccountId> {
@@ -547,7 +679,7 @@ fn history_requests(device: &TestDevice) -> Vec<AccountId> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_restore_asks_each_friend_for_history_exactly_once_from_where_the_backup_ends() {
+async fn history_003_asks_each_friend_once_even_with_old_unprovable_coverage() {
     let restored = account(REQUESTER_WORDS, &[87]).await.pop().unwrap();
     let covered = account(FRIEND_WORDS, &[88]).await.pop().unwrap();
     let uncovered = account(OTHER_FRIEND_WORDS, &[89]).await.pop().unwrap();
@@ -563,8 +695,11 @@ async fn a_restore_asks_each_friend_for_history_exactly_once_from_where_the_back
     assert!(waiting.settles_at_ms.is_some_and(|at| at > now));
     assert!(history_requests(&restored).is_empty());
 
-    // The backup brought one conversation back, up to three days ago.
-    app.note_restored_history([(covered.account, now - 3 * DAY_MS)].into_iter().collect());
+    // A previous 0.0.3 importer asserted coverage based on export time alone.
+    let mut old = app.store().restore_history_asks().unwrap().unwrap();
+    old.covered.insert(covered.account, now - 3 * DAY_MS);
+    old.settled = true;
+    app.store().write_restore_history_asks(&old).unwrap();
     let pass = app.ask_restored_friends_for_history(&restored.device, now);
     assert_eq!(pass.asked, 2);
     let mut asked = history_requests(&restored);
@@ -581,8 +716,8 @@ async fn a_restore_asks_each_friend_for_history_exactly_once_from_where_the_back
     };
     assert_eq!(
         days(covered.account),
-        4 + 7,
-        "from a day before the backup ends, plus the ask's lifetime for a late approval"
+        0,
+        "even a late approval must reach any skipped row"
     );
     assert_eq!(
         days(uncovered.account),

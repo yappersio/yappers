@@ -79,6 +79,12 @@ export const settingsMessages: MessageCatalog["settings"] = {
     commandErrorMessage("tr", code, "settings.accountBackupImportFailed"),
   accountBackupPendingImport: "Bir yedeğin içe aktarılması bekleniyor.",
   accountBackupFinishImport: "İçe aktarmayı bitir",
+  accountBackupDiscardSkipped: "Önceki yedek ve içindeki mesajlar hâlâ bekliyor. Bunları korumak için içe aktarmayı tamamla veya kayıtlı kopyayı silip yeni dosyayı içe aktar.",
+  accountBackupReplaceSkipped: "Sil ve yeni dosyayı içe aktar",
+  accountBackupPartialHistory: (entries: number, imported: number, refused: number) =>
+    `Mesaj geçmişi eksik. ${entries} kayıt incelendi, ${imported} kayıt eklendi ve ${refused} kayıt atlandı. İçe aktarmayı yeniden deneyebilirsin.`,
+  accountBackupDiscardHistory: "Bekleyen kopyayı sil",
+  accountBackupDiscardHistoryWarning: "Kayıtlı yedek ve henüz içe aktarılmamış mesajlar silinecek. Geri yüklenmiş mesajlar korunacak.",
   accountBackupFriendsToggle: "Arkadaşlarla yedekleşme",
   accountBackupFriendsOffTitle: "Yedekleşme kapatılsın mı?",
   accountBackupFriendsOffDescription:

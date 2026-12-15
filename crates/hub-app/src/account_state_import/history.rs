@@ -4,22 +4,17 @@
 //! it. The history parts are kept in the store until the account is installed and its root and
 //! device are open (a file picked during a restore arrives before both), then replayed in log
 //! order through the sibling history admission, which dedupes every row already here.
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io::Read,
-    path::Path,
-    sync::Arc,
-};
+use std::{collections::HashSet, io::Read, path::Path, sync::Arc};
 
 use hub_core::{
     account_backup::{
-        ACCOUNT_BACKUP_HEADER_BYTES, AccountBackupVersion, MAX_ACCOUNT_BACKUP_BYTES,
-        MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES, account_backup_part_len, split_account_backup_file,
+        ACCOUNT_BACKUP_HEADER_BYTES, MAX_ACCOUNT_BACKUP_BYTES, MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES,
+        account_backup_part_len, split_account_backup_file,
     },
-    account_state_export::{ACCOUNT_HISTORY_EXPORT_SCHEMA, AccountHistoryPart},
+    account_state_export::{
+        ACCOUNT_HISTORY_EXPORT_SCHEMA, ACCOUNT_STATE_EXPORT_SCHEMA, AccountHistoryPart,
+    },
     codec::{CanonicalWireError, decode_canonical_body},
-    dm_history::DmHistoryEntryKind,
-    ids::AccountId,
 };
 use hub_crypto::{DeviceKeyBundle, RootVaultSession, account_backup::verify_account_backup};
 
@@ -59,8 +54,11 @@ pub struct AccountHistoryImport {
     pub imported: usize,
     /// Rows the archive refused here; the rest of the history still landed.
     pub refused: usize,
-    /// A part of a file is missing: what was there landed.
+    /// A forward gap, missing terminal or refused row still needs attention.
     pub incomplete: bool,
+    /// Only for an explicit discard of a partially salvaged, unbound 0.0.3 batch.
+    /// The webview receives counts only.
+    pub pending_legacy_parts: Vec<[u8; 32]>,
 }
 
 /// Opens the file and reads it part by part, admitting each part's length from its header and
@@ -121,144 +119,227 @@ fn read_exact(file: &mut impl Read, bytes: &mut [u8]) -> Result<(), AccountBacku
     })
 }
 
-/// One opened history part, with the device that sealed it.
-struct OpenedPart {
-    version: AccountBackupVersion,
-    author_generation: u32,
-    part: AccountHistoryPart,
+impl AccountBackupFile {
+    /// Validate the encrypted sequence before replacing any pending selection in Settings.
+    pub fn validate_history(
+        &self,
+        root: &RootVaultSession,
+    ) -> Result<(), AccountBackupImportError> {
+        open_history(root, &self.state, &self.history).map(|_| ())
+    }
 }
 
 impl HubApp {
-    /// Keeps the history parts of the backup file picked last for the installed or restoring
-    /// account, in place of any kept before; each must be this account's root-signed history
-    /// part. They wait for [`Self::import_staged_backup_history`].
-    pub fn stage_account_backup_history(
+    /// A state-only import may inherit a skipped selection's exact history. An explicit
+    /// multipart file is reviewed with its own ordered parts, including the older-file rule.
+    pub fn adopt_settings_backup_file(
+        &self,
+        root: &RootVaultSession,
+        file: &AccountBackupFile,
+    ) -> Result<
+        (
+            super::AccountBackupAdoption,
+            hub_store::ReviewedBackupDecision,
+        ),
+        AccountBackupImportError,
+    > {
+        if file.history.is_empty() {
+            return self.adopt_settings_account_backup(root, &file.state);
+        }
+        let review = self.review_backup_file(
+            &file.state,
+            &file.history,
+            hub_store::BackupDecisionMode::Settings,
+        )?;
+        let adoption =
+            self.adopt_account_backup_reviewed(root, &review, &file.state, &file.history, false)?;
+        Ok((adoption, review))
+    }
+
+    // Only old test fixtures still produce unbound history. Production selects a whole file.
+    #[cfg(test)]
+    pub(crate) fn stage_account_backup_history(
         &self,
         parts: &[Vec<u8>],
     ) -> Result<usize, AccountBackupImportError> {
-        self.check_account_backup_history(parts)?;
-        self.store().stage_backup_history(parts)?;
-        Ok(parts.len())
-    }
-
-    /// Checks that every part is a DM-history part the restoring owner sealed, without keeping
-    /// anything: a picker checks a file's history before its state is staged, and keeps the
-    /// history only once that state was chosen (0.0.3 review H1).
-    pub fn check_account_backup_history(
-        &self,
-        parts: &[Vec<u8>],
-    ) -> Result<(), AccountBackupImportError> {
-        for part in parts {
-            let owner = self.restoring_backup_owner(part)?;
-            let verified = verify_account_backup(part, owner)?;
+        for blob in parts {
+            let owner = self.restoring_backup_owner(blob)?;
+            let verified = verify_account_backup(blob, owner)?;
             if verified.envelope().unsigned.metadata.payload_schema != ACCOUNT_HISTORY_EXPORT_SCHEMA
             {
                 return Err(AccountBackupImportError::Malformed);
             }
         }
-        Ok(())
+        self.store().stage_backup_history(parts)?;
+        Ok(parts.len())
     }
 
-    /// After a backup file was adopted here: imports its kept DM history, then asks every friend
-    /// for theirs once (owner decision 2026-12-05). `new_restore` for a file the person imports
-    /// now; a restore's own journal copy belongs to the restore that already armed the asks.
+    /// Only the caller which actually adopted this file can deliver its history and settings.
+    /// Keep the reviewed parts with their journal until the webview acknowledges that decision.
     pub async fn restore_backup_history(
         &self,
         root: &RootVaultSession,
         device: &Arc<DeviceKeyBundle>,
+        hash: [u8; 32],
+        review: Option<&hub_store::ReviewedBackupDecision>,
         new_restore: bool,
     ) -> Result<AccountHistoryImport, AccountBackupImportError> {
-        let now_ms = hub_core::time::unix_now_ms_saturating();
-        if new_restore {
-            self.arm_restore_history_asks(now_ms, false);
+        let row = self.history_selection(root)?;
+        if row.pending.ciphertext_hash != hash || row.review.as_ref() != review {
+            return Err(AccountBackupImportError::Changed);
         }
-        let report = self.import_staged_backup_history(root, device).await?;
-        // Whatever the file held is in now; nothing else is coming for this restore.
-        self.note_restored_history(BTreeMap::new());
-        self.ask_restored_friends_for_history(device, now_ms);
-        Ok(report)
+        self.replay_history(root, device, row, new_restore).await
     }
 
-    /// Replays the kept history parts into this device's archive under `root` and `device`, then
-    /// drops them and notes which conversations they brought back for the restore's history
-    /// asks. A part that does not open here fails the import and stays kept; a row the archive
-    /// refuses is counted and skipped.
+    fn history_selection(
+        &self,
+        root: &RootVaultSession,
+    ) -> Result<hub_store::ResumableBackupDecision, AccountBackupImportError> {
+        crate::run_store_work(|| {
+            self.store()
+                .account_backup_adoptions()
+                .resume_decision(root.root().account_id())
+                .map_err(super::map_backup_decision_error)?
+                .ok_or(AccountBackupImportError::Changed)
+        })
+    }
+
+    /// Recovery worker for unbound 0.0.3 rows. Never admits a merely offered file.
     pub async fn import_staged_backup_history(
         &self,
         root: &RootVaultSession,
         device: &Arc<DeviceKeyBundle>,
+    ) -> Result<AccountHistoryImport, AccountBackupImportError> {
+        let row = self.history_selection(root)?;
+        self.replay_history(root, device, row, false).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn fail_last_backup_history_entry(
+        &self,
+        root: &RootVaultSession,
+        device: &Arc<DeviceKeyBundle>,
+    ) -> Result<AccountHistoryImport, AccountBackupImportError> {
+        FAIL_LAST
+            .scope((), self.import_staged_backup_history(root, device))
+            .await
+    }
+
+    async fn replay_history(
+        &self,
+        root: &RootVaultSession,
+        device: &Arc<DeviceKeyBundle>,
+        row: hub_store::ResumableBackupDecision,
+        new_restore: bool,
     ) -> Result<AccountHistoryImport, AccountBackupImportError> {
         let identity = self
             .store()
             .local_identity()?
             .ok_or(AccountBackupImportError::NoAccount)?;
         let owner = identity.account_id();
-        if root.root().account_id() != owner {
+        if root.root().account_id() != owner
+            || device.device_id() != identity.device_id()
+            || device.generation() != identity.device_generation()
+        {
             return Err(AccountBackupImportError::OwnerMismatch);
         }
-        let staged = self.store().staged_backup_history()?;
-        let mut report = AccountHistoryImport::default();
-        if staged.is_empty() {
-            return Ok(report);
+        let hub_store::ResumableBackupDecision {
+            pending,
+            review,
+            mut history,
+            ..
+        } = row;
+        let legacy = history.is_empty() && self.store().has_staged_backup_history()?;
+        if legacy {
+            history = crate::run_store_work(|| self.store().staged_backup_history())?;
         }
-        let mut opened = Vec::with_capacity(staged.len());
-        for blob in &staged {
-            opened.push(open_part(root, owner, blob)?);
-        }
-        opened.sort_by_key(|opened| (opened.version, opened.part.index));
-        report.parts = opened.len();
-        report.incomplete = !complete(&opened);
-        // 0.0.3 review H2: a conversation counts as covered through the export time only when
-        // the file's parts run without a gap and every one of its rows was admitted here. A
-        // missing part or a refused row leaves it uncovered, so the friend's history ask
-        // requests the whole range instead of only what came after the export.
-        let mut covered = BTreeMap::<AccountId, u64>::new();
-        let mut gaps = BTreeSet::<AccountId>::new();
-        for opened in &opened {
-            let source = admission::CopySource::Backup {
-                device_id: opened.version.author_device_id,
-                generation: opened.author_generation,
-            };
-            for entry in opened.part.entries.as_slice() {
+        let (source, opened, incomplete) =
+            crate::run_store_work(|| open_history(root, pending.blob(), &history))?;
+        let legacy_hashes = legacy.then(|| {
+            history
+                .iter()
+                .map(|blob| *blake3::hash(blob).as_bytes())
+                .collect::<Vec<_>>()
+        });
+        drop(history);
+        let mut report = AccountHistoryImport {
+            parts: opened.len(),
+            incomplete,
+            ..Default::default()
+        };
+        let mut changed = HashSet::new();
+        #[cfg(test)]
+        let total: usize = opened
+            .iter()
+            .map(|part| part.entries.as_slice().len())
+            .sum();
+        for part in opened {
+            for entry in part.entries.as_slice() {
                 report.entries += 1;
-                let message = entry.kind == DmHistoryEntryKind::MESSAGE && entry.peer != owner;
+                #[cfg(test)]
+                if report.entries == total && FAIL_LAST.try_with(|_| ()).is_ok() {
+                    return Err(AccountBackupImportError::History);
+                }
+                // Sibling sync can skip an unknown critical field. A file is the only
+                // remaining copy in some restores, so count the skipped row here.
+                if matches!(entry.decode(), Err(CanonicalWireError::Unknown(_))) {
+                    report.refused += 1;
+                    continue;
+                }
                 match admission::apply_entry(self, identity, device, source, entry).await {
                     Ok(imported) => {
-                        if imported {
-                            report.imported += 1;
-                        }
-                        if message {
-                            let until = covered.entry(entry.peer).or_default();
-                            *until = (*until).max(opened.part.exported_at_ms);
-                        }
-                    }
-                    Err(error) if error.refuses_entry() => {
-                        tracing::debug!(%error, "account backup: a history row was refused here");
-                        report.refused += 1;
+                        report.imported += usize::from(imported);
                         if entry.peer != owner {
-                            gaps.insert(entry.peer);
+                            changed.insert(entry.peer);
                         }
                     }
-                    Err(error) => {
-                        tracing::warn!(%error, "account backup: the history import stopped");
-                        return Err(AccountBackupImportError::History);
-                    }
+                    Err(error) if error.refuses_entry() => report.refused += 1,
+                    Err(_) => return Err(AccountBackupImportError::History),
                 }
             }
         }
-        let hashes: Vec<[u8; 32]> = staged
-            .iter()
-            .map(|blob| *blake3::hash(blob).as_bytes())
-            .collect();
-        if !self.store().clear_staged_backup_history_if(&hashes)? {
-            tracing::info!("account backup: another file was picked meanwhile; its history waits");
-        }
-        let changed: Vec<AccountId> = covered.keys().copied().collect();
-        if report.incomplete {
-            covered.clear();
-        }
-        covered.retain(|peer, _| !gaps.contains(peer));
-        self.note_restored_history(covered);
+        report.incomplete |= report.refused != 0;
+        // A hard failure, including a failed ask write, leaves the exact input resumable.
+        // Reviewed bytes retire in J1's finish transaction. Legacy rows have their own CAS.
+        crate::run_store_work(|| {
+            let current = self
+                .store()
+                .account_backup_adoptions()
+                .resume_decision(owner)
+                .map_err(super::map_backup_decision_error)?
+                .ok_or(AccountBackupImportError::Changed)?;
+            if self.store().local_identity()? != Some(identity)
+                || current.pending != pending
+                || current.review != review
+            {
+                return Err(AccountBackupImportError::Changed);
+            }
+            drop(current);
+            self.settle_file_history_asks(new_restore)?;
+            self.try_ask_restored_friends_for_history(
+                device,
+                hub_core::time::unix_now_ms_saturating(),
+            )?;
+            if let Some(hashes) = legacy_hashes {
+                if report.incomplete {
+                    report.pending_legacy_parts = hashes;
+                } else {
+                    // Only legacy rows need a separate clear. Exclude finish between
+                    // this last state comparison and the ordered hash comparison.
+                    let imports = self.backup_imports(owner);
+                    let _active = imports
+                        .completion
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if self.pending_account_backup_adoption()?.as_ref() != Some(&pending)
+                        || !self.store().clear_staged_backup_history_if(&hashes)?
+                    {
+                        return Err(AccountBackupImportError::Changed);
+                    }
+                }
+            }
+            Ok(())
+        })?;
         for peer in changed {
             let _ = self.publish_state_invalidation(
                 owner,
@@ -267,73 +348,89 @@ impl HubApp {
                 }],
             );
         }
-        let _ = self.publish_state_invalidation(
-            owner,
-            [
-                StateInvalidationScope::Activity,
-                StateInvalidationScope::DmHistory,
-            ],
-        );
-        tracing::info!(
-            parts = report.parts,
-            entries = report.entries,
-            imported = report.imported,
-            refused = report.refused,
-            incomplete = report.incomplete,
-            "account backup: restored the DM history"
-        );
+        if report.parts != 0 {
+            let _ = self.publish_state_invalidation(
+                owner,
+                [
+                    StateInvalidationScope::Activity,
+                    StateInvalidationScope::DmHistory,
+                ],
+            );
+        }
         Ok(report)
     }
 }
 
-fn open_part(
-    root: &RootVaultSession,
-    owner: AccountId,
-    blob: &[u8],
-) -> Result<OpenedPart, AccountBackupImportError> {
-    let verified = verify_account_backup(blob, owner)?;
-    let unsigned = &verified.envelope().unsigned;
-    if unsigned.metadata.payload_schema != ACCOUNT_HISTORY_EXPORT_SCHEMA {
-        return Err(AccountBackupImportError::Malformed);
-    }
-    let version = unsigned.metadata.backup_version;
-    let author_generation = unsigned.ext.author_device_generation.unwrap_or(1);
-    let plaintext = root.open_account_backup(blob)?;
-    let part: AccountHistoryPart =
-        decode_canonical_body(&plaintext).map_err(|error| match error {
-            CanonicalWireError::Unknown(_) => AccountBackupImportError::Unsupported,
-            CanonicalWireError::BodyTooLarge { .. } => AccountBackupImportError::TooLarge,
-            _ => AccountBackupImportError::Malformed,
-        })?;
-    if part.owner != owner {
-        return Err(AccountBackupImportError::OwnerMismatch);
-    }
-    Ok(OpenedPart {
-        version,
-        author_generation,
-        part,
-    })
-}
+#[cfg(test)]
+tokio::task_local! { static FAIL_LAST: (); }
 
-/// Whether every version's parts run from 0 to a last part without a gap.
-fn complete(opened: &[OpenedPart]) -> bool {
-    let mut expected: Option<(AccountBackupVersion, u32)> = None;
-    let mut ended = true;
-    for opened in opened {
-        let next = match expected {
-            Some((version, index)) if version == opened.version => index.saturating_add(1),
-            _ => {
-                if !ended {
-                    return false;
-                }
-                0
-            }
-        };
-        if opened.part.index != next {
-            return false;
-        }
-        expected = Some((opened.version, opened.part.index));
-        ended = opened.part.last;
+type OpenedHistory = (
+    admission::CopySource<'static>,
+    Vec<AccountHistoryPart>,
+    bool,
+);
+
+/// Verify the whole sequence before admitting even its first row. A forward gap or a missing
+/// terminal is salvageable. Duplicates, inversions and rows past the terminal are ambiguous.
+fn open_history(
+    root: &RootVaultSession,
+    state: &[u8],
+    history: &[Vec<u8>],
+) -> Result<OpenedHistory, AccountBackupImportError> {
+    let owner = root.root().account_id();
+    let verified = verify_account_backup(state, owner)?;
+    let state = &verified.envelope().unsigned;
+    if state.metadata.payload_schema != ACCOUNT_STATE_EXPORT_SCHEMA {
+        return Err(AccountBackupImportError::Unsupported);
     }
-    ended
+    let source = admission::CopySource::Backup {
+        device_id: state.metadata.backup_version.author_device_id,
+        generation: state.ext.author_device_generation.unwrap_or(1),
+    };
+    let mut opened = Vec::with_capacity(history.len());
+    let mut next = 0_u64;
+    let mut ended = false;
+    let mut gap = false;
+    let mut previous = None;
+    let mut exported = None;
+    for blob in history {
+        let verified = verify_account_backup(blob, owner)?;
+        let unsigned = &verified.envelope().unsigned;
+        if unsigned.metadata.payload_schema != ACCOUNT_HISTORY_EXPORT_SCHEMA {
+            return Err(AccountBackupImportError::Malformed);
+        }
+        if unsigned.metadata.backup_version != state.metadata.backup_version
+            || unsigned.ext.author_device_generation != state.ext.author_device_generation
+        {
+            return Err(AccountBackupImportError::Changed);
+        }
+        let plaintext = root.open_account_backup(blob)?;
+        let part: AccountHistoryPart =
+            decode_canonical_body(&plaintext).map_err(|error| match error {
+                CanonicalWireError::Unknown(_) => AccountBackupImportError::Unsupported,
+                CanonicalWireError::BodyTooLarge { .. } => AccountBackupImportError::TooLarge,
+                _ => AccountBackupImportError::Malformed,
+            })?;
+        if part.owner != owner {
+            return Err(AccountBackupImportError::OwnerMismatch);
+        }
+        let index = u64::from(part.index);
+        let entries = part.entries.as_slice();
+        if ended
+            || index < next
+            || exported.is_some_and(|time| time != part.exported_at_ms)
+            || entries
+                .first()
+                .is_none_or(|entry| previous.is_some_and(|seq| seq >= entry.seq))
+        {
+            return Err(AccountBackupImportError::Malformed);
+        }
+        previous = entries.last().map(|entry| entry.seq);
+        exported = Some(part.exported_at_ms);
+        gap |= index != next;
+        next = index + 1;
+        ended = part.last;
+        opened.push(part);
+    }
+    Ok((source, opened, gap || (!history.is_empty() && !ended)))
 }

@@ -94,6 +94,12 @@ export const settingsMessages = {
     commandErrorMessage("pt-BR", code, "settings.accountBackupImportFailed"),
   accountBackupPendingImport: "Uma importação de backup está aguardando para terminar.",
   accountBackupFinishImport: "Concluir importação",
+  accountBackupDiscardSkipped: "Um backup anterior e suas mensagens ainda estão pendentes. Conclua a importação para mantê-los ou descarte a cópia salva e importe o novo arquivo.",
+  accountBackupReplaceSkipped: "Descartar e importar novo arquivo",
+  accountBackupPartialHistory: (entries: number, imported: number, refused: number) =>
+    `O histórico de mensagens está incompleto. Foram verificados ${entries} registros, adicionados ${imported} e ignorados ${refused}. Você pode tentar importar de novo.`,
+  accountBackupDiscardHistory: "Descartar cópia pendente",
+  accountBackupDiscardHistoryWarning: "O backup salvo e as mensagens que ainda não foram importadas serão removidos. As mensagens já restauradas serão mantidas.",
   accountBackupFriendsToggle: "Fazer backup com amigos",
   accountBackupFriendsOffTitle: "Parar de fazer backup com amigos?",
   accountBackupFriendsOffDescription:

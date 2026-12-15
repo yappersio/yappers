@@ -79,6 +79,12 @@ export const settingsMessages = {
     commandErrorMessage("en", code, "settings.accountBackupImportFailed"),
   accountBackupPendingImport: "Una importación de copia de seguridad está esperando a terminar.",
   accountBackupFinishImport: "Terminar importación",
+  accountBackupDiscardSkipped: "Hay una copia de seguridad anterior con mensajes pendientes. Termina de importarla para conservarlos o descarta la copia guardada e importa el archivo nuevo.",
+  accountBackupReplaceSkipped: "Descartar e importar el archivo nuevo",
+  accountBackupPartialHistory: (entries: number, imported: number, refused: number) =>
+    `El historial de mensajes está incompleto. Se revisaron ${entries} registros, se añadieron ${imported} y se omitieron ${refused}. Puedes volver a importarlo.`,
+  accountBackupDiscardHistory: "Descartar la copia pendiente",
+  accountBackupDiscardHistoryWarning: "Se eliminará la copia guardada con los mensajes que aún no se han importado. Los mensajes ya restaurados se conservarán.",
   accountBackupFriendsToggle: "Hacer copia de seguridad con amigos",
   accountBackupFriendsOffTitle: "¿Dejar de hacer copia de seguridad con amigos?",
   accountBackupFriendsOffDescription:
