@@ -1,23 +1,8 @@
-//! A device's removal commits the cutoff of each relationship lane it wrote, and of each peer
-//! lane that accepted one of its requests, as the root of a lane map signed into governance
-//! (`device_management::relationship_freezes`). The openings that prove each cutoff are written
-//! only into the removing device's relationship documents. A device restored after that one is
-//! gone holds the removal but none of its openings, so every lane of the removed device would
-//! wait for evidence that can no longer arrive, and a backup that device sealed would restore
-//! no friend.
-//!
-//! The openings are a pure function of the committed heads, so they are rebuilt here from the
-//! backup's own signed records: the heads the removing device held, derived exactly as it
-//! derived them, are kept only when their lane map has the root the account root signed. The
-//! lane reducer then checks every rebuilt opening against that root, as it checks any other, so
-//! a record signed after the cutoff stays out and nothing is admitted on this module's word.
-//!
-//! The removing device usually held more than an older backup: lanes other removed devices
-//! signed later, a friend's later acceptance. Then no head set of the backup matches. A
-//! restatement of the removal already in governance is tried next; without one the removal is
-//! returned as unmatched with the heads this backup holds, for the adoption to decide whether
-//! to restate it (`HubApp::restate_lost_removal`). A restatement never replaces the removal:
-//! a lane that holds the removal's own opening keeps its cutoff.
+//! Rebuild relationship freeze openings from a backup only when its candidate heads reproduce
+//! a root already committed by governance. An original opening still takes precedence in the
+//! reducer over one proved by a signed historical restatement. A missing proof leaves the
+//! affected lane waiting for evidence.
+
 use super::*;
 use hub_core::{
     codec::decode_canonical_body_preserving_unknown,
@@ -29,135 +14,159 @@ use hub_core::{
         RelationshipLaneFreezeOpening, RelationshipLaneHead, RelationshipLaneMap,
         derive_relationship_lane_map_key,
     },
-    wire::{RelationshipEventKind, WireVersion},
+    wire::{RelationshipEventKind, SparseMerkleRoot, WireVersion},
 };
+use std::collections::{HashMap, HashSet};
 
-/// The opening records rebuilt for each peer's relationship document, and the account's
-/// removals this backup's records could not match, by whether governance restated them.
+type Generation = (DeviceId, u32);
+type Lane = (AccountId, AccountId, DeviceId, u32, RelationshipEventId);
+type CarriedOpenings = HashMap<GovernanceOpId, Vec<(Lane, RelationshipLaneFreezeOpening)>>;
+
 #[derive(Default)]
 pub(super) struct RebuiltFreezeOpenings {
     pub(super) records: BTreeMap<AccountId, Vec<RelationshipDocumentRecord>>,
-    pub(super) unmatched: Vec<UnmatchedRemoval>,
-    /// Removals already restated whose restatement this backup does not reproduce either.
-    pub(super) unrebuilt_restatements: usize,
+    pub(super) unresolved: HashMap<AccountId, usize>,
+    pub(super) lane_counts: HashMap<AccountId, usize>,
 }
 
-/// A removal, never restated, whose committed lane heads this backup does not reproduce.
-pub(super) struct UnmatchedRemoval {
-    pub(super) governance_op_id: GovernanceOpId,
-    pub(super) device_id: DeviceId,
-    pub(super) device_generation: u32,
-    /// The removal's account-core cutoff.
-    pub(super) frozen_seq: u64,
-    /// The heads of the removed device's lanes and of its requests' acceptance lanes, as this
-    /// backup holds them, derived as the removing device derived its own.
-    pub(super) heads: Vec<RelationshipLaneHead>,
+#[derive(Default)]
+struct GenerationLanes {
+    own: HashSet<Lane>,
+    acceptors: HashSet<Lane>,
 }
 
-/// The decoded parts of one backed-up relationship document.
-struct Pair<'a> {
-    relationship: &'a ExportRelationship,
-    events: BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
-    /// Each request node this account sent, by its node id.
-    sent_requests: Vec<(RelationshipEventId, RequestPlain)>,
-    /// The removals whose openings the backup already carries.
-    carried_removals: BTreeSet<GovernanceOpId>,
-}
-
-/// Rebuilds the openings of every removal in `governance` (the account's own, complete) that
-/// freezes a lane of `relationships` and whose openings the backup does not already carry.
 pub(super) fn rebuild(
     owner: AccountId,
-    governance: &CompleteGovernance,
+    governance: Option<&CompleteGovernance>,
     relationships: &[ExportRelationship],
 ) -> RebuiltFreezeOpenings {
-    let pairs: Vec<_> = relationships
-        .iter()
-        .map(|relationship| decode_pair(owner, relationship))
-        .collect();
-    let carried: BTreeSet<_> = pairs
-        .iter()
-        .flat_map(|pair| pair.carried_removals.iter().copied())
-        .collect();
     let mut rebuilt = RebuiltFreezeOpenings::default();
+    let mut by_generation = HashMap::new();
+    let mut heads = HashMap::new();
+    let mut carried = HashMap::new();
+    let pairs: HashMap<_, _> = relationships
+        .iter()
+        .map(|pair| (pair.descriptor.peer_account, pair))
+        .collect();
+    for (&peer, pair) in &pairs {
+        let count = index_pair(
+            owner,
+            peer,
+            pair,
+            &mut by_generation,
+            &mut heads,
+            &mut carried,
+        );
+        rebuilt.lane_counts.insert(peer, count);
+    }
+    let Some(governance) = governance else {
+        rebuilt.unresolved.extend(
+            rebuilt
+                .lane_counts
+                .iter()
+                .map(|(&peer, &lanes)| (peer, lanes.max(1))),
+        );
+        return rebuilt;
+    };
+
     for device in &governance.reduction().devices {
         for generation in &device.generations {
-            for freeze in &generation.freezes {
-                if carried.contains(&freeze.governance_op_id) {
-                    continue;
-                }
-                let own = own_heads(
-                    owner,
-                    &pairs,
-                    device.device_id,
-                    generation.device_generation,
-                );
-                let acceptors = acceptor_heads(
-                    owner,
-                    &pairs,
-                    device.device_id,
-                    generation.device_generation,
-                );
-                if own.is_empty() && acceptors.is_empty() {
-                    continue;
-                }
-                // The removing device froze a requester's acceptance lane only while that request
-                // was still the contact's current one; a request re-sent since replaced it there.
-                let with_acceptors: Vec<_> = own.iter().chain(&acceptors).cloned().collect();
-                let candidates = if acceptors.is_empty() {
-                    vec![with_acceptors]
-                } else {
-                    vec![with_acceptors, own]
-                };
-                let restatements: Vec<_> = generation
-                    .restatements
+            let Some(lanes) = by_generation.get(&(device.device_id, generation.device_generation))
+            else {
+                continue;
+            };
+            if generation.freezes.is_empty() {
+                continue;
+            }
+            let collect_heads = |lanes: &HashSet<Lane>| {
+                lanes
                     .iter()
-                    .filter(|restatement| restatement.restates.contains(&freeze.governance_op_id))
-                    .map(|restatement| &restatement.freeze)
-                    .collect();
-                let matched = std::iter::once(freeze)
-                    .chain(restatements.iter().copied())
-                    .filter(|removal| !carried.contains(&removal.governance_op_id))
-                    .find_map(|removal| {
-                        candidates.iter().find_map(|heads| {
-                            let map = RelationshipLaneMap::from_heads(heads).ok()?;
-                            (map.root() == removal.relationship_lane_map_root)
-                                .then(|| (removal.governance_op_id, heads.clone(), map))
-                        })
-                    });
-                let Some((removal, heads, map)) = matched else {
-                    if restatements.is_empty() {
-                        rebuilt.unmatched.push(UnmatchedRemoval {
-                            governance_op_id: freeze.governance_op_id,
-                            device_id: device.device_id,
-                            device_generation: generation.device_generation,
-                            frozen_seq: freeze.frozen_seq,
-                            heads: candidates[0].clone(),
-                        });
-                    } else if !restatements
-                        .iter()
-                        .any(|restatement| carried.contains(&restatement.governance_op_id))
-                    {
-                        rebuilt.unrebuilt_restatements += 1;
+                    .filter_map(|lane| heads.get(lane).cloned())
+                    .collect::<Vec<_>>()
+            };
+            let own = collect_heads(&lanes.own);
+            let mut all = collect_heads(&lanes.acceptors);
+            all.extend(own.iter().cloned());
+            let mut candidates = Vec::new();
+            if !lanes.acceptors.is_empty()
+                && all.len() == lanes.own.len() + lanes.acceptors.len()
+                && let Ok(map) = RelationshipLaneMap::from_heads(&all)
+            {
+                candidates.push((all, map));
+            }
+            if own.len() == lanes.own.len()
+                && let Ok(map) = RelationshipLaneMap::from_heads(&own)
+            {
+                candidates.push((own, map));
+            }
+
+            let mut restatements = HashMap::<_, Vec<_>>::new();
+            for restatement in &generation.restatements {
+                for &original in &restatement.restates {
+                    restatements
+                        .entry(original)
+                        .or_default()
+                        .push(&restatement.freeze);
+                }
+            }
+            let mut unmatched = 0;
+            let mut proved = HashMap::<Lane, usize>::new();
+            let mut reconstructed = HashSet::new();
+            for freeze in &generation.freezes {
+                let constraints = std::iter::once(freeze).chain(
+                    restatements
+                        .get(&freeze.governance_op_id)
+                        .into_iter()
+                        .flatten()
+                        .copied(),
+                );
+                let matched = constraints.clone().find_map(|constraint| {
+                    candidates.iter().find_map(|(heads, map)| {
+                        (map.root() == constraint.relationship_lane_map_root)
+                            .then_some((constraint, heads, map))
+                    })
+                });
+                if let Some((constraint, heads, map)) = matched {
+                    let id = constraint.governance_op_id;
+                    if !reconstructed.insert(id) {
+                        continue;
                     }
-                    continue;
-                };
-                for head in heads {
-                    let peer = if head.account_id == owner {
-                        head.peer_account
-                    } else {
-                        head.account_id
-                    };
-                    let Some(pair) = pairs
-                        .iter()
-                        .find(|pair| pair.relationship.descriptor.peer_account == peer)
-                    else {
-                        continue;
-                    };
-                    let Some(record) = opening_record(pair, removal, &map, head) else {
-                        continue;
-                    };
-                    rebuilt.records.entry(peer).or_default().push(record);
+                    let held = proved_lanes(&carried, id, map.root());
+                    for head in heads {
+                        let lane = head_lane(head);
+                        if held.contains(&lane) {
+                            continue;
+                        }
+                        let peer = lane_peer(owner, lane);
+                        if let Some(record) = opening_record(pairs[&peer], id, map, head.clone()) {
+                            rebuilt.records.entry(peer).or_default().push(record);
+                        } else {
+                            *rebuilt.unresolved.entry(peer).or_default() += 1;
+                        }
+                    }
+                } else {
+                    unmatched += 1;
+                    let covered: HashSet<_> = constraints
+                        .flat_map(|constraint| {
+                            proved_lanes(
+                                &carried,
+                                constraint.governance_op_id,
+                                constraint.relationship_lane_map_root,
+                            )
+                        })
+                        .collect();
+                    for lane in covered {
+                        *proved.entry(lane).or_default() += 1;
+                    }
+                }
+            }
+            for &lane in lanes.own.union(&lanes.acceptors) {
+                let missing = unmatched - proved.get(&lane).copied().unwrap_or_default();
+                if missing > 0 {
+                    *rebuilt
+                        .unresolved
+                        .entry(lane_peer(owner, lane))
+                        .or_default() += missing;
                 }
             }
         }
@@ -165,112 +174,131 @@ pub(super) fn rebuild(
     rebuilt
 }
 
-fn decode_pair(owner: AccountId, relationship: &ExportRelationship) -> Pair<'_> {
-    let mut pair = Pair {
-        relationship,
-        events: BTreeMap::new(),
-        sent_requests: Vec::new(),
-        carried_removals: BTreeSet::new(),
-    };
-    for record in relationship.records.as_slice() {
+fn head_lane(head: &RelationshipLaneHead) -> Lane {
+    (
+        head.account_id,
+        head.peer_account,
+        head.device_id,
+        head.device_generation,
+        head.incarnation,
+    )
+}
+
+fn lane_peer(owner: AccountId, lane: Lane) -> AccountId {
+    if lane.0 == owner { lane.1 } else { lane.0 }
+}
+
+fn proved_lanes(
+    carried: &CarriedOpenings,
+    id: GovernanceOpId,
+    root: SparseMerkleRoot,
+) -> HashSet<Lane> {
+    carried
+        .get(&id)
+        .into_iter()
+        .flatten()
+        .filter_map(|(lane, opening)| {
+            opening
+                .verify_membership_for_root(root)
+                .unwrap_or(false)
+                .then_some(*lane)
+        })
+        .collect()
+}
+
+/// Scan a peer's records once. The same acceptor lane can prove requests by several
+/// device generations, but its chain and the request signatures only need reading once.
+fn index_pair(
+    owner: AccountId,
+    peer: AccountId,
+    pair: &ExportRelationship,
+    by_generation: &mut HashMap<Generation, GenerationLanes>,
+    heads: &mut HashMap<Lane, RelationshipLaneHead>,
+    carried: &mut CarriedOpenings,
+) -> usize {
+    let mut lanes: HashMap<Lane, Vec<SignedRelationshipEvent>> = HashMap::new();
+    let mut requests = HashMap::new();
+    let mut openings = Vec::new();
+    for record in pair.records.as_slice() {
         let bytes = record.value.as_slice();
         if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             if let Ok(event) = decode_canonical_body::<SignedRelationshipEvent>(bytes) {
-                pair.events.insert(event.unsigned.event_id, event);
+                let body = &event.unsigned.id_body;
+                if (body.account_id, body.peer_account) == (owner, peer)
+                    || (body.account_id, body.peer_account) == (peer, owner)
+                {
+                    let lane = (
+                        body.account_id,
+                        body.peer_account,
+                        body.author_device_id,
+                        body.author_device_generation,
+                        body.incarnation(),
+                    );
+                    lanes.entry(lane).or_default().push(event);
+                }
             }
         } else if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
             if let (Some(node), Ok((request, _))) = (
                 record.event_id,
                 decode_canonical_body_preserving_unknown::<RequestPlain>(bytes),
             ) && request.sender == owner
+                && request.recipient == peer
+                && let Ok(signer) =
+                    hub_crypto::mailbox::verify_live_request_signature(&request, peer)
             {
-                pair.sent_requests.push((node, request));
+                requests.insert(node, (signer.device_id, signer.device_generation));
             }
         } else if record.record_kind == RelationshipDocumentRecordKind::FREEZE_OPENING
             && let Ok(opening) = decode_canonical_body::<RelationshipLaneFreezeOpening>(bytes)
         {
-            pair.carried_removals
-                .insert(opening.revoke_governance_op_id);
+            openings.push(opening);
         }
     }
-    pair
-}
-
-/// The head of each lane the device wrote: the account's own lanes signed by it.
-fn own_heads(
-    owner: AccountId,
-    pairs: &[Pair<'_>],
-    device_id: DeviceId,
-    device_generation: u32,
-) -> Vec<RelationshipLaneHead> {
-    pairs
-        .iter()
-        .filter_map(|pair| {
-            lane_head(pair.events.values().filter(|event| {
+    let held: HashMap<_, _> = lanes
+        .values()
+        .flatten()
+        .map(|event| (event.unsigned.event_id, event))
+        .collect();
+    for opening in openings {
+        let head = &opening.lane_head;
+        if let Some(event) = held.get(&head.event_id)
+            && head.validate_event(event).is_ok()
+        {
+            carried
+                .entry(opening.revoke_governance_op_id)
+                .or_default()
+                .push((head_lane(head), opening));
+        }
+    }
+    for (&lane, events) in &lanes {
+        if lane.0 == owner {
+            by_generation
+                .entry((lane.2, lane.3))
+                .or_default()
+                .own
+                .insert(lane);
+        } else {
+            for event in events {
                 let body = &event.unsigned.id_body;
-                body.account_id == owner
-                    && body.author_device_id == device_id
-                    && body.author_device_generation == device_generation
-            }))
-        })
-        .collect()
-}
-
-/// The head of each peer lane that accepted a request the device signed.
-fn acceptor_heads(
-    owner: AccountId,
-    pairs: &[Pair<'_>],
-    device_id: DeviceId,
-    device_generation: u32,
-) -> Vec<RelationshipLaneHead> {
-    let mut heads = Vec::new();
-    for pair in pairs {
-        let peer = pair.relationship.descriptor.peer_account;
-        let requested: BTreeSet<_> = pair
-            .sent_requests
-            .iter()
-            .filter(|(_, request)| {
-                hub_crypto::mailbox::verify_live_request_signature(request, request.recipient)
-                    .is_ok_and(|signer| {
-                        signer.device_id == device_id
-                            && signer.device_generation == device_generation
-                    })
-            })
-            .map(|(node, _)| *node)
-            .collect();
-        let lanes: BTreeSet<_> = pair
-            .events
-            .values()
-            .filter(|event| {
-                let body = &event.unsigned.id_body;
-                body.account_id == peer
-                    && body.peer_account == owner
-                    && body.event_kind == RelationshipEventKind::CONTACT_ACCEPTED
-                    && decode_canonical_body::<RelationshipContactAccepted>(
+                if body.event_kind == RelationshipEventKind::CONTACT_ACCEPTED
+                    && let Ok(accepted) = decode_canonical_body::<RelationshipContactAccepted>(
                         body.event_body.as_slice(),
                     )
-                    .is_ok_and(|accepted| requested.contains(&accepted.requested_event_id))
-            })
-            .map(|event| {
-                let body = &event.unsigned.id_body;
-                (body.author_device_id, body.author_device_generation)
-            })
-            .collect();
-        heads.extend(
-            lanes
-                .into_iter()
-                .filter_map(|(lane_device, lane_generation)| {
-                    lane_head(pair.events.values().filter(|event| {
-                        let body = &event.unsigned.id_body;
-                        body.account_id == peer
-                            && body.peer_account == owner
-                            && body.author_device_id == lane_device
-                            && body.author_device_generation == lane_generation
-                    }))
-                }),
-        );
+                    && let Some(generation) = requests.get(&accepted.requested_event_id)
+                {
+                    by_generation
+                        .entry(*generation)
+                        .or_default()
+                        .acceptors
+                        .insert(lane);
+                }
+            }
+        }
+        if let Some(head) = lane_head(events.iter()) {
+            heads.insert(lane, head);
+        }
     }
-    heads
+    lanes.len()
 }
 
 /// The last event of one lane's unforked chain from its start, as the lane reducer accepts
@@ -301,6 +329,7 @@ fn lane_head<'a>(
     }) {
         return None;
     }
+    let mut starts = starts.into_iter().skip(1);
     loop {
         while let Some(&[next]) = successors
             .get(&Some(head.unsigned.event_id))
@@ -313,7 +342,7 @@ fn lane_head<'a>(
         }
         // A later segment starts at a closing event past this chain's end (the holder lacks
         // the events between); one that does not open its next epoch stays a lone start.
-        let Some(next_start) = starts.iter().find(|start| {
+        let Some(next_start) = starts.find(|start| {
             start.unsigned.id_body.lane_position() > head.unsigned.id_body.lane_position()
                 && successors.contains_key(&Some(start.unsigned.event_id))
         }) else {
@@ -329,7 +358,7 @@ fn lane_head<'a>(
         {
             break;
         }
-        head = *next_start;
+        head = next_start;
     }
     let body = &head.unsigned.id_body;
     Some(RelationshipLaneHead {
@@ -345,7 +374,7 @@ fn lane_head<'a>(
 }
 
 fn opening_record(
-    pair: &Pair<'_>,
+    relationship: &ExportRelationship,
     revoke_governance_op_id: GovernanceOpId,
     map: &RelationshipLaneMap,
     head: RelationshipLaneHead,
@@ -358,5 +387,5 @@ fn opening_record(
         proof: map.opening(map_key).ok()?,
         lane_head: head,
     };
-    RelationshipDocumentRecord::freeze_opening(&pair.relationship.descriptor, &opening).ok()
+    RelationshipDocumentRecord::freeze_opening(&relationship.descriptor, &opening).ok()
 }

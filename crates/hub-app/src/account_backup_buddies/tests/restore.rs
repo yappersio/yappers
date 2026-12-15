@@ -114,13 +114,17 @@ async fn restored_friendship(via_buddy: bool) {
             &mut OsEntropy,
         )
         .unwrap();
+    let incomplete_adoption = target
+        .adopt_account_backup(Some(&target_root), &incomplete)
+        .unwrap();
     assert_eq!(
-        target
-            .adopt_account_backup(Some(&target_root), &incomplete)
-            .unwrap()
-            .contacts,
-        0,
+        incomplete_adoption.contacts, 0,
         "a snapshot contact without its request is not a restored friendship"
+    );
+    assert!(
+        target
+            .finish_account_backup_adoption(incomplete_adoption.ciphertext_hash)
+            .unwrap()
     );
     let bytes = if via_buddy {
         owner
@@ -236,20 +240,87 @@ async fn restored_friendship(via_buddy: bool) {
 /// the friend the removed device asked, the friend whose request it accepted, and its Space.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_backup_sealed_by_a_device_removed_since_restores_its_friends_and_spaces() {
-    restore_after_the_author_is_removed(false).await;
+    restore_after_the_author_is_removed(RemovedAuthorCopy::Exact).await;
 }
 
 /// The removing device held more than the older copy restored later: a friendship the removed
-/// device made after sealing it. No head set of the copy reproduces the removal's cutoffs. While
-/// the removing device is still on the account it may hold the openings, so nothing is
-/// restated; once it is removed too, the adoption restates the cutoffs under the unlocked root,
-/// as the copy holds them.
+/// device made after sealing it. The older copy stays unresolved even after the removing
+/// device is gone. The copy whose heads reproduce the commitment brings all three friends back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_older_backup_than_the_removal_saw_restates_its_authors_cutoffs() {
-    restore_after_the_author_is_removed(true).await;
+async fn an_older_backup_than_the_removal_saw_requires_a_proved_opening() {
+    restore_after_the_author_is_removed(RemovedAuthorCopy::Older).await;
 }
 
-async fn restore_after_the_author_is_removed(friend_after_seal: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cutoff_003_offline_author_after_removal() {
+    restore_after_the_author_is_removed(RemovedAuthorCopy::Offline).await;
+}
+
+#[test]
+fn cutoff_003_changed_attempt_cannot_begin_the_reviewed_file() {
+    use hub_store::RestoreBackupSearchWindow;
+    use std::time::Duration;
+
+    let (app, _dir) = account();
+    let root = root(&app);
+    let local = root.root().account_id();
+    let backup = app
+        .export_account_state(Some(&root), preferences(), &mut OsEntropy)
+        .unwrap();
+    let other = app
+        .export_account_state(Some(&root), preferences(), &mut OsEntropy)
+        .unwrap();
+    let now = now_ms();
+    let window = RestoreBackupSearchWindow {
+        opened_ms: now,
+        until_ms: now + 60_000,
+        skipped: false,
+        started_empty: false,
+    };
+    app.store()
+        .write_restore_backup_search_window(window)
+        .unwrap();
+    app.store()
+        .account_backup_adoptions()
+        .offer(local, other.bytes())
+        .unwrap();
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    assert!(matches!(
+        app.adopt_account_backup_if_current(&root, backup.bytes(), held.ciphertext_hash),
+        Err(crate::AccountBackupImportError::Changed)
+    ));
+    let (entered, release) =
+        crate::account_state_import::pause_restore_adoption_at_begin(Some(local));
+    let worker = Arc::clone(&app);
+    let adoption = std::thread::spawn(move || {
+        worker.adopt_account_backup_if_current(&root, held.blob(), held.ciphertext_hash)
+    });
+    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    let changed = app
+        .store()
+        .write_restore_backup_search_window(RestoreBackupSearchWindow {
+            opened_ms: now + 1,
+            ..window
+        });
+    release.send(()).unwrap();
+    changed.unwrap();
+    assert!(matches!(
+        adoption.join().unwrap(),
+        Err(crate::AccountBackupImportError::Changed)
+    ));
+    let still_held = app.pending_account_backup_adoption().unwrap().unwrap();
+    assert_eq!(still_held.blob(), other.bytes());
+    assert!(!still_held.begun());
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RemovedAuthorCopy {
+    Exact,
+    Older,
+    Offline,
+}
+
+async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
     let (author, _author_dir) = account();
     let (asked, _asked_dir) = account();
     let (asker, _asker_dir) = account();
@@ -281,7 +352,7 @@ async fn restore_after_the_author_is_removed(friend_after_seal: bool) {
         .to_vec();
     let identity = author.store().local_identity().unwrap().unwrap();
     let removed = (identity.device_id(), identity.device_generation());
-    let held = if friend_after_seal {
+    let held = if case == RemovedAuthorCopy::Older {
         befriend(&author, &author_server, &later, &later_server).await;
         author
             .export_account_state(Some(&root(&author)), preferences(), &mut OsEntropy)
@@ -296,21 +367,149 @@ async fn restore_after_the_author_is_removed(friend_after_seal: bool) {
     let adopted = survivor
         .adopt_account_backup(Some(&root(&survivor)), &held)
         .unwrap();
-    assert_eq!(adopted.contacts, if friend_after_seal { 3 } else { 2 });
+    let proved_contacts = if case == RemovedAuthorCopy::Older {
+        3
+    } else {
+        2
+    };
+    assert_eq!(adopted.contacts, proved_contacts);
     let (reports, failure) = survivor.devices().revoke_many(root(&survivor), &[removed]);
     assert!(failure.is_none(), "{failure:?}");
     assert_eq!(reports.len(), 1);
 
     let (restored, _restored_dir) = fresh_sibling(&survivor);
     install_derived_manifest_history(&restored, local);
-    if friend_after_seal {
+    if case == RemovedAuthorCopy::Older {
+        let waiting = restored
+            .adopt_account_backup(Some(&root(&restored)), &backup)
+            .unwrap();
+        assert_eq!(waiting.contacts, 0);
+        assert!(waiting.lanes_left > 0);
+    }
+    if case != RemovedAuthorCopy::Exact {
+        let identity = survivor.store().local_identity().unwrap().unwrap();
+        let (_, failure) = restored.devices().revoke_many(
+            root(&restored),
+            &[(identity.device_id(), identity.device_generation())],
+        );
+        assert!(failure.is_none(), "{failure:?}");
+    }
+    if case == RemovedAuthorCopy::Offline {
+        // The original author never receives the removal. A relationship event alone does
+        // not move its account-core source sequence.
+        befriend(&later, &later_server, &author, &author_server).await;
+        let author_root = root(&author);
+        let later_copy = author
+            .export_account_state(Some(&author_root), preferences(), &mut OsEntropy)
+            .unwrap();
+        let open = |blob| {
+            decode_canonical_body::<hub_core::account_state_export::AccountStateExport>(
+                &author_root.open_account_backup(blob).unwrap(),
+            )
+            .unwrap()
+        };
+        let earlier_snapshot = open(backup.as_slice());
+        let later_snapshot = open(later_copy.bytes());
+        let author_seq = |snapshot: &hub_core::account_state_export::AccountStateExport| {
+            snapshot
+                .account_carry
+                .as_slice()
+                .iter()
+                .map(|op| &op.unsigned.id_body)
+                .filter(|body| (body.author_device_id, body.author_device_generation) == removed)
+                .map(|body| body.source_seq)
+                .max()
+                .unwrap_or_default()
+        };
+        assert_eq!(author_seq(&earlier_snapshot), author_seq(&later_snapshot));
+        assert!(author_seq(&later_snapshot) <= reports[0].frozen_seq);
+        assert_eq!(later_snapshot.relationships.len(), 3);
+        let peer = later_server.account();
+        let later_pair = later_snapshot
+            .relationships
+            .as_slice()
+            .iter()
+            .find(|pair| pair.descriptor.peer_account == peer)
+            .unwrap();
+        assert!(later_pair.records.as_slice().iter().any(|record| {
+            decode_canonical_body::<hub_core::relationship::SignedRelationshipEvent>(
+                record.value.as_slice(),
+            )
+            .is_ok_and(|event| {
+                let body = event.unsigned.id_body;
+                body.account_id == local
+                    && (body.author_device_id, body.author_device_generation) == removed
+            })
+        }));
+        let frontier = restored.store().governance().frontier(local).unwrap();
+        let adopted = restored
+            .adopt_account_backup(Some(&root(&restored)), later_copy.bytes())
+            .unwrap();
+        assert_eq!(
+            restored.store().governance().frontier(local).unwrap(),
+            frontier,
+            "adopting the offline copy must not sign a new cutoff"
+        );
+        assert!(
+            !restored
+                .current_checkpoint(local)
+                .unwrap()
+                .snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .iter()
+                .any(|contact| contact.peer_account == peer
+                    && contact.state == ContactState::ACCEPTED)
+        );
+        assert!(adopted.lanes_left > 0);
+        assert!(
+            restored
+                .store()
+                .parked_backup_relationships(local)
+                .unwrap()
+                .iter()
+                .any(|pair| pair.descriptor.peer_account == peer)
+        );
+        assert_eq!(
+            restored
+                .pending_account_backup_adoption()
+                .unwrap()
+                .unwrap()
+                .blob(),
+            later_copy.bytes(),
+        );
+        assert!(
+            restored
+                .store()
+                .own_account_backup_versions()
+                .state(local)
+                .unwrap()
+                .adopted_floor
+                .is_none()
+        );
+        assert!(
+            restored
+                .finish_account_backup_adoption(adopted.ciphertext_hash)
+                .unwrap()
+        );
+        assert!(
+            restored
+                .store()
+                .found_restore_copies()
+                .unwrap()
+                .iter()
+                .any(|(hash, blob)| *hash == adopted.ciphertext_hash && blob == later_copy.bytes())
+        );
+    }
+    if case == RemovedAuthorCopy::Older {
         let frontier = restored.store().governance().frontier(local).unwrap();
         let waiting = restored
             .adopt_account_backup(Some(&root(&restored)), &backup)
             .unwrap();
         assert_eq!(
             waiting.contacts, 0,
-            "the survivor may still hold the openings"
+            "a backup alone cannot extend the removal's commitment"
         );
         // R-H1: an adoption that left the friends' frozen lanes out is no descendant of the
         // copy, so the next backup of this device does not name it.
@@ -328,24 +527,22 @@ async fn restore_after_the_author_is_removed(friend_after_seal: bool) {
             restored.store().governance().frontier(local).unwrap(),
             frontier
         );
-        let identity = survivor.store().local_identity().unwrap().unwrap();
-        let (_, failure) = restored.devices().revoke_many(
-            root(&restored),
-            &[(identity.device_id(), identity.device_generation())],
+        assert!(
+            restored
+                .finish_account_backup_adoption(waiting.ciphertext_hash)
+                .unwrap()
         );
-        assert!(failure.is_none(), "{failure:?}");
     }
     let frontier = restored.store().governance().frontier(local).unwrap();
     let adopted = restored
-        .adopt_account_backup(Some(&root(&restored)), &backup)
+        .adopt_account_backup(Some(&root(&restored)), &held)
         .unwrap();
-    assert_eq!(adopted.contacts, 2);
+    assert_eq!(adopted.contacts, proved_contacts);
     assert_eq!(adopted.contacts_failed, 0);
     assert_eq!(adopted.spaces, 1);
-    // Only the restatement moves governance, and only when the copy cannot rebuild the cutoffs.
     assert_eq!(
-        restored.store().governance().frontier(local).unwrap() != frontier,
-        friend_after_seal
+        restored.store().governance().frontier(local).unwrap(),
+        frontier
     );
     let view = restored.current_checkpoint(local).unwrap();
     for friend in [asked_server.account(), asker_server.account()] {
@@ -374,12 +571,12 @@ async fn restore_after_the_author_is_removed(friend_after_seal: bool) {
         (listed.device_id, listed.device_generation) == removed
             && listed.status == crate::DeviceAuthorityStatus::Revoked
     }));
-    // The same copy adopted again rebuilds the restated cutoffs and restates nothing more.
+    // Resuming the same copy uses the same proved cutoffs.
     let frontier = restored.store().governance().frontier(local).unwrap();
     let again = restored
-        .adopt_account_backup(Some(&root(&restored)), &backup)
+        .adopt_account_backup(Some(&root(&restored)), &held)
         .unwrap();
-    assert_eq!(again.contacts, 2);
+    assert_eq!(again.contacts, proved_contacts);
     assert_eq!(
         restored.store().governance().frontier(local).unwrap(),
         frontier
