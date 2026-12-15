@@ -542,7 +542,7 @@ impl HubApp {
         }
         let now = hub_core::time::unix_now_ms_saturating();
         if action == ReviewAction::ConfirmDeferred {
-            journal.confirm_reviewed(review, blob, history, now)
+            journal.confirm_restore_offer(review, blob, history, now)
         } else {
             journal.begin_reviewed(review, blob, history, now)
         }
@@ -608,12 +608,22 @@ impl HubApp {
             .envelope
             .unsigned
             .ciphertext_hash;
-        if self.account_restore.search.is_unusable(&ciphertext_hash) {
+        if self.account_restore.search.is_unusable(&ciphertext_hash)
+            || self
+                .store()
+                .has_isolated_restore_copy(ciphertext_hash, blob)?
+        {
             return Ok(false);
         }
         match self.observe_restore_backup_floor(account, blob) {
             Ok(()) => {}
-            Err(AccountBackupImportError::Conflict) => return Ok(false),
+            Err(AccountBackupImportError::Conflict) => {
+                // The root signature and state schema were checked before the
+                // floor comparison. Preserve the sealed file off the live queue.
+                self.store()
+                    .isolate_restore_conflict(ciphertext_hash, blob)?;
+                return Ok(false);
+            }
             Err(error) => return Err(error),
         }
         before_commit();

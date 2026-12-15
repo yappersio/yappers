@@ -113,6 +113,92 @@ fn decision_003_ordinary_selection_and_confirmation_cannot_bypass_skip() {
 }
 
 #[test]
+fn decision_003_search_never_takes_over_a_settings_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    install_test_identity(&store);
+    store.write_restore_backup_search_window(WINDOW).unwrap();
+    let journal = store.account_backup_adoptions();
+    let blob = hex_blob(BASE);
+    let review = journal
+        .review_decision(
+            owner(),
+            &blob,
+            &[],
+            BackupDecisionMode::Settings,
+            BackupDecisionIntent::Current,
+            BackupSettingsDisposition::KeepLocal,
+        )
+        .unwrap();
+    journal.begin_reviewed(&review, &blob, &[], 2).unwrap();
+    assert!(journal.pending_restore_offer(owner()).unwrap().is_none());
+    // Settings currently begins directly. Exercise a selected but unbegun
+    // companion as well, without authorizing that state through the writer.
+    let (_, row) = prepare(owner(), &blob, NEWEST_ROW_KIND).unwrap();
+    journal.write_raw_for_test(owner(), &row).unwrap();
+    assert!(journal.pending_restore_offer(owner()).unwrap().is_none());
+    assert_eq!(journal.pending(owner()).unwrap().unwrap().blob(), blob);
+}
+
+#[test]
+fn decision_003_offer_authority_cannot_select_another_copy_or_relabel_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    install_test_identity(&store);
+    store
+        .write_restore_backup_search_window(RestoreBackupSearchWindow {
+            started_empty: true,
+            ..WINDOW
+        })
+        .unwrap();
+    let journal = store.account_backup_adoptions();
+    let base = hex_blob(BASE);
+    journal.offer(owner(), &base).unwrap();
+    let file = file_review(&store, &base, &[], true);
+    assert!(journal.defer_restore_offer(&file, &base, &[], 2).is_err());
+    let friend = |blob: &[u8], defer| {
+        journal
+            .review_decision(
+                owner(),
+                blob,
+                &[],
+                BackupDecisionMode::Restore {
+                    source: RestoreAttemptSource::Friend,
+                    defer,
+                },
+                BackupDecisionIntent::Current,
+                BackupSettingsDisposition::KeepLocal,
+            )
+            .unwrap()
+    };
+    let next = hex_blob(NEXT);
+    assert!(
+        journal
+            .defer_restore_offer(&friend(&next, true), &next, &[], 2)
+            .is_err()
+    );
+    assert!(
+        journal
+            .confirm_restore_offer(&friend(&base, false), &base, &[], 2)
+            .is_err()
+    );
+    journal
+        .defer_restore_offer(&friend(&base, true), &base, &[], 2)
+        .unwrap();
+    let current = friend(&base, false);
+    assert!(
+        journal
+            .confirm_restore_offer(&current, &base, &[], WINDOW.until_ms)
+            .is_err()
+    );
+    assert!(journal.begin_reviewed(&current, &base, &[], 3).is_err());
+    journal
+        .confirm_restore_offer(&current, &base, &[], 3)
+        .unwrap();
+    assert!(journal.finish_reviewed(&current).unwrap());
+}
+
+#[test]
 fn decision_003_status_and_review_do_not_wait_for_the_writer() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(Some(dir.path())).unwrap();

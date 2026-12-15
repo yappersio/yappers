@@ -296,10 +296,14 @@ impl crate::HubApp {
     /// backup search stops holding the person. Found copies wait for review,
     /// and this device's backups stay held back so no empty backup ever
     /// replaces a richer copy a friend holds (it is never marked a fresh start).
-    pub fn start_account_restore_empty(&self) {
-        if self.background_restore_backup_search() {
-            self.account_restore.start_empty.set(true);
+    /// Returns false if the window could not be read or saved. The request
+    /// remains unacknowledged in that case.
+    pub fn start_account_restore_empty(&self) -> bool {
+        if !self.background_restore_backup_search() {
+            return false;
         }
+        self.account_restore.start_empty.set(true);
+        true
     }
 
     /// Whether the person chose "Start empty" for the current restore.

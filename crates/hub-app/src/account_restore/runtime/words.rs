@@ -292,8 +292,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                     if let Some(version) = current_candidate.newest_backup() {
                         app.account_restore
                             .backup_anchor
-                            .raise(app.store(), status.account_id, version)
-                            .map_err(|_| Reason::DiscoveryUnavailable)?;
+                            .observe(app.store(), status.account_id, version);
                     }
                     // One pair owns two transport slots and both response bounds until
                     // its last child completes or is aborted and joined. A failed history

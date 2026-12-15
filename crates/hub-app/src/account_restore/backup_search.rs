@@ -905,15 +905,17 @@ impl HubApp {
     /// One admission policy for a direct ask, the grace timer, and restart.
     /// Read-only status projection never stages a decision or binds a new floor.
     fn restore_candidate(&self, prepare: bool) -> Result<Option<Candidate>, ImportError> {
-        let Some(pending) = self.pending_account_backup_adoption()? else {
+        let Some(identity) = self.store().local_identity()? else {
             return Ok(None);
         };
-        let owner = self
-            .store()
-            .local_identity()?
-            .ok_or(ImportError::NoAccount)?
-            .account_id();
+        let owner = identity.account_id();
         let journal = self.store().account_backup_adoptions();
+        let Some(pending) = journal
+            .pending_restore_offer(owner)
+            .map_err(decision_error)?
+        else {
+            return Ok(None);
+        };
         let key = RestoreCopyKey::verify(owner, pending.blob()).map_err(decision_error)?;
         if self.store().restore_backup_search_window()?.is_none() {
             return Err(ImportError::Changed);
@@ -953,7 +955,7 @@ impl HubApp {
         let prior = saved.as_ref();
         let (source, deferred) = match prior.map(ReviewedBackupDecision::mode) {
             Some(BackupDecisionMode::Restore { source, defer }) => (source, defer),
-            Some(BackupDecisionMode::Settings) => return Err(ImportError::Changed),
+            Some(BackupDecisionMode::Settings) => return Ok(None),
             None if pending.chosen() => (RestoreAttemptSource::File, false),
             None => (RestoreAttemptSource::Friend, false),
         };
@@ -1036,7 +1038,9 @@ impl HubApp {
                 if !selection.holds_reviewed_copy() {
                     return Err(ImportError::Changed);
                 }
-                self.select_account_backup_reviewed(&selection, blob, &history)?;
+                journal
+                    .defer_restore_offer(&selection, blob, &history, unix_now_ms_saturating())
+                    .map_err(decision_error)?;
                 return self.restore_candidate(false);
             }
             if intent != review.intent() || settings != review.settings_disposition() {
@@ -1258,7 +1262,11 @@ impl HubApp {
         self.account_restore.clear_credentials();
         self.set_search_status(Some(installed_status(installed)));
         drop(pending);
-        self.merge_found_restore_copies(root, installed)?;
+        // The install and its delivery are committed. Each remaining branch
+        // owns its retry and retained bytes, even if the snapshot itself fails.
+        if let Err(error) = self.merge_found_restore_copies(root, installed) {
+            tracing::warn!(?error, "restore: installed copy has outstanding branches");
+        }
         Ok(true)
     }
 
@@ -1776,11 +1784,20 @@ impl HubApp {
             action,
             ..Default::default()
         };
-        let installed = self.installed_restore().ok().flatten();
-        let status = installed
-            .map(installed_status)
-            .unwrap_or(RestoreBackupSearchStatus::Ended { installed: false });
-        self.set_search_status(Some(status));
+        // A failed pass (or an empty answer from one holder) says nothing
+        // about an offer another holder may already have committed.
+        let status = match self.store().restore_backup_search_window() {
+            Ok(Some(window)) if window.until_ms > unix_now_ms_saturating() => journal_status(self),
+            Ok(_) => self
+                .installed_restore()
+                .ok()
+                .flatten()
+                .map(installed_status),
+            Err(_) => return self.set_search_status(self.restore_backup_search_status()),
+        };
+        self.set_search_status(Some(
+            status.unwrap_or(RestoreBackupSearchStatus::Ended { installed: false }),
+        ));
     }
 
     fn needs_fetch(&self, identity: LocalIdentity, target: AccountId, address: IrohEndpointAddr) {
@@ -2073,7 +2090,19 @@ fn journal_status(app: &HubApp) -> Option<RestoreBackupSearchStatus> {
             },
         }),
         Ok(None) => app.installed_restore().ok().flatten().map(installed_status),
-        Err(_) => Some(RestoreBackupSearchStatus::Ended { installed: false }),
+        // A torn read during replacement is not evidence of exhaustion.
+        Err(_) => app
+            .installed_restore()
+            .ok()
+            .flatten()
+            .map(installed_status)
+            .or_else(|| {
+                let now = unix_now_ms_saturating();
+                open_window(app, now).map(|window| RestoreBackupSearchStatus::Searching {
+                    until_ms: window.until_ms,
+                    foreground: window_foreground(app, &window, now),
+                })
+            }),
     }
 }
 
@@ -3339,7 +3368,7 @@ mod tests {
                 foreground: true
             })
         );
-        app.start_account_restore_empty();
+        assert!(app.start_account_restore_empty());
         let window = read_window(&app).unwrap();
         assert!(window.started_empty && !window.skipped);
         assert!(
@@ -3359,7 +3388,7 @@ mod tests {
         // Chosen before Ready: the search opens in the background.
         let other = tempfile::tempdir().unwrap();
         let app = HubApp::open(Some(other.path())).unwrap();
-        app.start_account_restore_empty();
+        assert!(app.start_account_restore_empty());
         assert_eq!(read_window(&app), None, "no search before Ready");
         app.open_restore_backup_search(now);
         assert_eq!(app.restore_backup_search_status(), background);

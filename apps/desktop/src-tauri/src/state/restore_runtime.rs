@@ -918,7 +918,9 @@ impl DesktopState {
     /// authority check stays: without a complete verified history the restore keeps waiting.
     pub fn start_account_restore_empty(&self) -> Result<AppSnapshot, DesktopStateError> {
         self.require_app_unlocked()?;
-        self.app.start_account_restore_empty();
+        if !self.app.start_account_restore_empty() {
+            return Err(DesktopStateError::StateUnavailable);
+        }
         let revision = self.announce_restore_progress();
         let account = *self
             .account

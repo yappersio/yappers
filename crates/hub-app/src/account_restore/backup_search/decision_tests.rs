@@ -142,6 +142,8 @@ fn search_003_corrupt_window_is_not_an_acknowledged_skip_or_a_new_search() {
         .write_raw_restore_backup_search_window(&[0; 3])
         .unwrap();
     assert!(!app.skip_restore_backup_search());
+    assert!(!app.start_account_restore_empty());
+    assert!(!app.account_restore_start_empty_requested());
     app.open_restore_backup_search(unix_now_ms_saturating());
     assert!(app.store().restore_backup_search_window().is_err());
     assert!(app.restore_backup_search_status().is_none());
@@ -192,6 +194,49 @@ async fn search_003_picked_file_install_survives_a_conflicting_secondary_branch(
         Some(other)
     );
     assert_eq!(app.installed_restore().unwrap().unwrap().key, winner);
+}
+
+#[tokio::test]
+async fn search_003_direct_install_succeeds_when_a_secondary_merge_needs_retry() {
+    let (_dir, app, _, password) = tests::journaled_search();
+    let session = root(&app, &password);
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let secondary = app.pending_account_backup_adoption().unwrap().unwrap();
+    let body = session.open_account_backup(secondary.blob()).unwrap();
+    let winner = seal(&session, &body, 10, 50);
+    let hash = keep(&app, &winner);
+    app.account_restore
+        .search
+        .found()
+        .interrupt_merge_after_import = Some(true);
+    let outcome = drive(&app, identity, Some(AccountId::from_bytes([3; 32]))).await;
+    assert_eq!(direct_result(outcome), RestoreBackupAskOutcome::Installed);
+    assert_eq!(app.restore_backup_action(), None);
+    let installed = app.installed_restore_backup().unwrap();
+    assert_eq!(installed.key.ciphertext_hash, hash);
+    assert!(
+        app.account_restore
+            .search
+            .found()
+            .dirty
+            .contains(&secondary.ciphertext_hash)
+    );
+    assert_eq!(
+        app.store()
+            .found_restore_copy(secondary.ciphertext_hash)
+            .unwrap()
+            .as_deref(),
+        Some(secondary.blob())
+    );
+    assert!(app.finish_installed_restore_backup(installed.key).unwrap());
+    app.merge_found_restore_copies(&session, installed).unwrap();
+    assert!(
+        app.store()
+            .found_restore_copy(secondary.ciphertext_hash)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(app.installed_restore().unwrap(), Some(installed));
 }
 
 #[tokio::test]
@@ -279,6 +324,28 @@ fn search_003_floor_conflict_is_preserved_without_an_offer_even_after_reopen() {
 }
 
 #[tokio::test]
+async fn search_003_failed_discovery_raise_survives_a_lower_observation_and_reopen() {
+    let (dir, app, _, _) = tests::journaled_search();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let owner = identity.account_id();
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    let newer = AccountBackupVersion {
+        counter: held.backup_version.counter + 5,
+        ..held.backup_version
+    };
+    let anchor = &app.account_restore.backup_anchor;
+    anchor.fail_next_raise();
+    anchor.observe(app.store(), owner, newer);
+    anchor.observe(app.store(), owner, held.backup_version);
+    drop(app);
+    let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+    assert_eq!(drive(&app, identity, None).await, SearchResult::Review);
+    assert!(matches!(app.restore_backup_search_status(),
+        Some(RestoreBackupSearchStatus::ConfirmInstall { newer_known: Some(counter), .. })
+        if counter == newer.counter));
+}
+
+#[tokio::test]
 async fn search_003_failed_pass_keeps_the_offer_visible_and_retryable() {
     let (dir, app, _, _) = tests::journaled_search();
     let identity = app.store().local_identity().unwrap().unwrap();
@@ -322,7 +389,14 @@ fn search_003_unreadable_legacy_anchor_blocks_admission_without_losing_the_file(
             .unwrap()
             .begun()
     );
-    assert_eq!(std::fs::read(path).unwrap(), b"damaged");
+    assert_eq!(std::fs::read(&path).unwrap(), b"damaged");
+    let archived = app.ignore_damaged_restore_backup_anchor().unwrap().unwrap();
+    assert_eq!(std::fs::read(&archived).unwrap(), b"damaged");
+    assert!(!path.exists());
+    drop(app);
+    let app = HubApp::open(Some(dir.path())).unwrap();
+    assert!(app.apply_search_candidate_for_test(&session).unwrap());
+    assert_eq!(std::fs::read(archived).unwrap(), b"damaged");
 }
 
 #[test]
@@ -410,6 +484,12 @@ async fn search_003_legacy_anchor_migrates_once_and_an_older_review_keeps_settin
     let file = "restore-backup-anchor.bin";
     hub_store::data_key::write_document(dir.path(), file, &postcard::to_allocvec(&floor).unwrap())
         .unwrap();
+    assert!(
+        app.ignore_damaged_restore_backup_anchor()
+            .unwrap()
+            .is_none()
+    );
+    assert!(dir.path().join(file).exists());
     // A lower discovery floor already in J1 is not proof that the old file
     // has been considered.
     let journal = app.store().account_backup_adoptions();
