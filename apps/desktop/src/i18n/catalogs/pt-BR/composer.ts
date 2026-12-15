@@ -46,6 +46,16 @@ export const composerMessages = {
   mentionOnline: "On-line",
   emojiSuggestionLabel: "Sugestões de emoji",
 
+  pendingLoadFailed: "Não foi possível carregar as mensagens salvas. O envio será retomado assim que forem carregadas.",
+  unreadableSends: {
+    title: (count: number) =>
+      count === 1 ? "1 mensagem salva não pode ser lida por esta versão" : `${count} mensagens salvas não podem ser lidas por esta versão`,
+    description: "O envio falhou. Você pode manter as mensagens para uma versão compatível ou descartá-las.",
+    discard: "Descartar",
+    discarded: "Mensagens ilegíveis descartadas.",
+    discardFailed: "Não foi possível descartá-las. Tente de novo.",
+  },
+
   // Files that are pasted or dropped (X4, B4).
   attachmentWaiting: "Tente de novo ou descarte a mensagem com falha anterior primeiro. Seus arquivos e sua legenda ainda estão aqui.",
   preparingFile: "Preparando arquivo",

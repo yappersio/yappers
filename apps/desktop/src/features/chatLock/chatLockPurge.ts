@@ -10,7 +10,8 @@ import { readChatPreferences, updateChatPreferences } from "../groups/chatPrefer
 import type { ChatKey } from "../groups/chatModel";
 import { purgeLockedGroupData } from "../groups/groupData";
 import { conversationKey, conversationStore } from "../messages/conversationStore";
-import { dmDrafts } from "../messages/dmDrafts";
+import { conversationDrafts } from "../composer/conversationDrafts";
+import { dmDraftKey } from "../messages/dmDrafts";
 import { dmSummaryStore } from "../messages/useDmSummaries";
 import { workspaceStore } from "../workspaces/state/workspaceStore";
 import { accountStorage } from "../../shared/storage/scopedStorage";
@@ -82,7 +83,7 @@ export function purgeChatLockTraces(accountId: string, keys: ReadonlySet<ChatKey
     if (changed) dmSummaryStore.setState({ entries });
   }
 
-  for (const peer of peers) dmDrafts.delete(conversationKey(accountId, peer));
+  for (const peer of peers) conversationDrafts.forget(dmDraftKey(conversationKey(accountId, peer)));
 
   forgetCommandRecents(accountStorage, accountId, (destination) => {
     if (!destination.startsWith("message:")) return false;

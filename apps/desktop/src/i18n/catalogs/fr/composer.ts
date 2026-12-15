@@ -46,6 +46,16 @@ export const composerMessages = {
   mentionOnline: "En ligne",
   emojiSuggestionLabel: "Suggestions d'émojis",
 
+  pendingLoadFailed: "Impossible de charger les messages enregistrés. L’envoi reprendra après leur chargement.",
+  unreadableSends: {
+    title: (count: number) =>
+      count === 1 ? "1 message enregistré est illisible pour cette version" : `${count} messages enregistrés sont illisibles pour cette version`,
+    description: "L’envoi a échoué. Tu peux conserver ces messages pour une version compatible ou les supprimer.",
+    discard: "Les supprimer",
+    discarded: "Messages illisibles supprimés.",
+    discardFailed: "Ils n'ont pas pu être supprimés. Réessaie.",
+  },
+
   // Files that are pasted or dropped (X4, B4).
   attachmentWaiting: "Réessaie ou abandonne d'abord le message en échec. Tes fichiers et ta légende sont toujours là.",
   preparingFile: "Préparation du fichier",

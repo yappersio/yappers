@@ -10,6 +10,7 @@ import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 
 import { enCatalog } from "../../i18n/catalogs/en";
+import { confirmQueue } from "../../shared/ui/overlay/useConfirm";
 import type { SendStatus } from "../../state/sendQueue";
 import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
 import { SpaceReplyJumpProvider, type SpaceReplyJump } from "../messageBody/replyJump";
@@ -21,7 +22,7 @@ import {
   type ScopedMessageRowProps,
 } from "./ScopedMessageRow";
 import { scopedTimeFormat } from "./scopedTimelineAdapter";
-import { pendingScopedMessage } from "./scopedSendQueue";
+import { pendingScopedMessage, scopedSendQueue } from "./scopedSendQueue";
 
 // Previews stay off until the device setting is read, and static rendering sees only that first
 // state; these tests render with the Standard default, previews on.
@@ -411,6 +412,34 @@ describe("a pending row (a send the queue still holds, MC3 finding F2)", () => {
     expect(html).toContain("Couldn&#x27;t send. The network is unavailable right now.");
     expect(byRole(html, "button", "Retry")).not.toBeNull();
     expect(byRole(html, "button", "Discard")).not.toBeNull();
+  });
+
+  it("asks before treating an unverified #name as visible text on Retry", async () => {
+    const status: SendStatus = { state: "failed", errorCode: "scoped_channel_unverified", confirmationId: null };
+    const previous = scopedSendQueue.store.getState().status;
+    scopedSendQueue.store.setState({ status: { "local-1": status } });
+    const retry = vi.spyOn(scopedSendQueue, "retry").mockImplementation(() => {});
+    try {
+      const element = pendingMessageRow("local-1", row, status, { label: "", dateTime: "" }, enCatalog.scopedSpaces, {
+        composer: enCatalog.composer, reply: undefined, discard: () => {},
+        body: { text: "on my way", body: undefined, embeds: undefined, mentionsReader: false },
+      });
+      const click = elementsWhere(element, button => button.props.children === "Retry")[0]!.props.onClick as () => void;
+      click();
+      expect(retry).not.toHaveBeenCalled();
+      expect(confirmQueue.head()?.request.description).toContain("visible");
+      confirmQueue.settle(confirmQueue.head()!.id, { status: "cancelled" });
+      await Promise.resolve();
+      expect(retry).not.toHaveBeenCalled();
+      click();
+      confirmQueue.settle(confirmQueue.head()!.id, { status: "confirmed" });
+      await Promise.resolve();
+      expect(retry).toHaveBeenCalledWith("local-1", "scoped_channel_unverified");
+    } finally {
+      retry.mockRestore();
+      scopedSendQueue.store.setState({ status: previous });
+      confirmQueue.drain();
+    }
   });
 
   it("is keyed and drawn like the confirmed row it becomes (the same row element)", () => {

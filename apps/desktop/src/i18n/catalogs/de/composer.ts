@@ -46,6 +46,18 @@ export const composerMessages = {
   mentionOnline: "Online",
   emojiSuggestionLabel: "Emoji-Vorschläge",
 
+  pendingLoadFailed: "Gespeicherte Nachrichten konnten nicht geladen werden. Der Versand pausiert bis zum Laden.",
+  unreadableSends: {
+    title: (count: number) =>
+      count === 1
+        ? "1 gespeicherte Nachricht kann von dieser Version nicht gelesen werden"
+        : `${count} gespeicherte Nachrichten können von dieser Version nicht gelesen werden`,
+    description: "Der Versand ist fehlgeschlagen. Du kannst die Nachrichten für eine kompatible Version behalten oder verwerfen.",
+    discard: "Verwerfen",
+    discarded: "Unlesbare Nachrichten verworfen.",
+    discardFailed: "Sie konnten nicht verworfen werden. Versuche es erneut.",
+  },
+
   // Files that are pasted or dropped (X4, B4).
   attachmentWaiting: "Versuche zuerst, die früher fehlgeschlagene Nachricht erneut zu senden oder zu verwerfen. Deine Dateien und die Bildunterschrift sind noch hier.",
   preparingFile: "Datei wird vorbereitet",

@@ -1,14 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 
 import type { PacketDeliveryResponse } from "../../bridge/backend";
 import type { PendingSendRecord } from "../../bridge/pendingSendsBridge";
 import type { ScopedMessageSentResponse } from "../../bridge/scopedMessagesBridge";
-import { encodeSendIntent } from "../../state/sendIntents";
+import { encodeSendIntent, type SpaceReference } from "../../state/sendIntents";
 import { createSendQueue } from "../../state/sendQueue";
 import { directSendDependencies, directSendKey } from "../messages/directSendQueue";
-import { scopedSendDependencies, scopedSendKey } from "../scopedSpaces/scopedSendQueue";
+import { scopedSendDependencies, scopedSendKey, sendScoped, type ScopedSendTarget } from "../scopedSpaces/scopedSendQueue";
 
+import { createConversationDrafts } from "./conversationDrafts";
 import { hydrateDurableSends, switchDurableSendAccount, type DurableSendQueues } from "./durableSends";
+import { createTextSends } from "./textSend";
+import { discardUnreadableSends, unreadableSends } from "./unreadableSends";
+
+vi.mock("@tauri-apps/api/core", async (load) => ({
+  ...await load<typeof import("@tauri-apps/api/core")>(),
+  invoke: vi.fn(),
+}));
 
 vi.mock("../scopedSpaces/scopedChannelMessagesQuery", () => ({
   loadScopedChannelMessages: vi.fn(),
@@ -21,6 +30,7 @@ const ACCOUNT = "a".repeat(64);
 const PEER = "c".repeat(64);
 const SPACE = "d".repeat(64);
 const CHANNEL = "e".repeat(64);
+const PRIVATE_CHANNEL = "b".repeat(64);
 
 function queues(sent: string[] = []): DurableSendQueues {
   const never = <T,>(_target: unknown, text: string) => {
@@ -48,33 +58,159 @@ function record(requestId: string, intent: string, state: "queued" | "failed" = 
 }
 
 describe("the kept messages a restart puts back (FE-02)", () => {
-  it("go back into each queue under the ready account, in order; one that does not read is dropped", async () => {
-    const target = queues();
-    const discard = vi.fn(async () => true);
-    await hydrateDurableSends(
-      ACCOUNT,
-      {
-        list: async () => [
-          record("01", encodeSendIntent({ kind: "direct", peerAccountId: PEER, text: "dm one" }), "failed"),
-          record("02", encodeSendIntent({ kind: "space", spaceId: SPACE, channelId: CHANNEL, text: "space" })),
-          record("03", "not an intent"),
-          record("04", encodeSendIntent({ kind: "direct", peerAccountId: PEER, text: "dm two" })),
-        ],
-        discard,
+  it("passes a private channel reference from hydration through the real Space send bridge", async () => {
+    const target = {
+      ...queues(),
+      scoped: createSendQueue({ ...scopedSendDependencies(sendScoped, vi.fn()), heldAtStart: true }),
+    };
+    const requestId = "1".repeat(32);
+    const references: SpaceReference[] = [{ start: 0, end: 6, kind: "channel", id: PRIVATE_CHANNEL }];
+    const intent = encodeSendIntent({ kind: "space", spaceId: SPACE, channelId: CHANNEL, text: "#staff", references });
+    vi.mocked(invoke).mockClear().mockResolvedValue({ messageId: "1".repeat(64), operationId: "2".repeat(64) });
+    await hydrateDurableSends(ACCOUNT, { list: async () => [record(requestId, intent)] }, target, () => true);
+    expect(invoke).toHaveBeenCalledWith("scoped_send_message", {
+      spaceId: SPACE, channelId: CHANNEL, text: "#staff", replyTo: null, references, requestId,
+    });
+  });
+
+  it.each([["queued", 24], ["queued", 25], ["failed", 25]] as const)(
+    "restores a %s Space intent with %i mixed references",
+    async (state, count) => {
+      const target = queues();
+      const references: SpaceReference[] = Array.from({ length: count }, (_, index) => ({
+        start: index * 3, end: index * 3 + 2,
+        kind: index < 16 ? "channel" : "member", id: index < 16 ? PRIVATE_CHANNEL : PEER,
+      }));
+      const text = "#c ".repeat(16) + "@m ".repeat(count - 16).trimEnd();
+      const intent = encodeSendIntent({ kind: "space", spaceId: SPACE, channelId: CHANNEL, text, references });
+      await hydrateDurableSends(ACCOUNT, { list: async () => [record("01", intent, state)] }, target, () => true);
+      const snapshot = target.scoped.store.getState();
+      const rows = snapshot.rows[scopedSendKey(SPACE, CHANNEL)] ?? [];
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.target.references).toEqual(references);
+      expect(snapshot.status[rows[0]!.localId]?.state).toBe(state === "queued" ? "sending" : "failed");
+    },
+  );
+
+  it.each([255, 256])("quarantines %i opaque rows without sacrificing a new send", async (count) => {
+    const scope = { spaceId: SPACE, channelId: CHANNEL };
+    const opaque = JSON.stringify({ v: 3, kind: "space", text: "future format" });
+    const records = Array.from({ length: count }, (_, index) => record(`opaque-${index}`, opaque));
+    const send = vi.fn<(target: ScopedSendTarget, text: string, requestId: string | null) => Promise<ScopedMessageSentResponse>>()
+      .mockRejectedValue({ code: "scoped_storage_unavailable" });
+    const discard = vi.fn(async (requestId: string) => {
+      const index = records.findIndex((row) => row.requestId === requestId);
+      if (index !== -1) records.splice(index, 1);
+      return index !== -1;
+    });
+    let next = 0;
+    const makeQueues = () => ({
+      ...queues(),
+      scoped: createSendQueue({
+        ...scopedSendDependencies(send, vi.fn(), {
+          keeps: () => true,
+          newRequestId: () => `draft-${(next += 1)}`,
+          put: async (id, dest, text) => {
+            if (records.filter(row => row.errorCode !== "send_unreadable").length >= 256) throw { code: "pending_sends_full" };
+            records.push(record(id, encodeSendIntent({ kind: "space", ...dest, text })));
+          },
+          mark: async (id, failed, code) => {
+            const row = records.find((row) => row.requestId === id)!;
+            row.state = failed ? "failed" : "queued";
+            row.errorCode = code;
+          },
+          discard,
+        }),
+        heldAtStart: true,
+      }),
+    });
+    const source = {
+      list: async () => records,
+      markUnreadable: async (id: string) => {
+        const row = records.find(record => record.requestId === id)!;
+        row.state = "failed";
+        row.errorCode = "send_unreadable";
       },
-      target,
-      () => true,
-    );
+    };
+    let listed: readonly string[] = [];
+    const target = makeQueues();
+    await hydrateDurableSends(ACCOUNT, source, target, () => true, (requestIds) => { listed = requestIds; });
+    // Every opaque row is listed for the reader, none dropped.
+    expect(listed).toHaveLength(count);
+
+    const drafts = createConversationDrafts();
+    drafts.type("test", "ordinary draft");
+    const sends = createTextSends(drafts, () => `draft-${(next += 1)}`);
+    const submit = () => sends.send({
+      key: "test",
+      forget: (requestId) => target.scoped.forget(requestId),
+      prepare: (submission) => ({
+        intent: submission.text,
+        keep: (requestId) => target.scoped.submit(scope, submission.text, requestId),
+      }),
+    });
+    const draft = () => drafts.read("test").text;
+    expect(records.every(row => row.state === "failed" && row.errorCode === "send_unreadable")).toBe(true);
+    await expect(submit()).resolves.toBe("sent");
+    expect(draft()).toBe("");
+    await settle();
+    expect(send).toHaveBeenCalledExactlyOnceWith(scope, "ordinary draft", `draft-${next}`);
+    const restarted = makeQueues();
+    await hydrateDurableSends(ACCOUNT, source, restarted, () => true, () => undefined);
+    const snapshot = restarted.scoped.store.getState();
+    const [row] = snapshot.rows[scopedSendKey(SPACE, CHANNEL)] ?? [];
+    expect(row?.requestId).toBe(`draft-${next}`);
+    expect(snapshot.status[row!.localId]?.state).toBe("failed");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(records.slice(0, count).map((row) => row.intent)).toEqual(Array(count).fill(opaque));
+    expect(discard).not.toHaveBeenCalled();
+    unreadableSends.setState({ requestIds: listed, discarding: false });
+    expect(await discardUnreadableSends(discard)).toBe(true);
+    expect(records.map(row => row.requestId)).toEqual([`draft-${next}`]);
+  });
+
+  it("keeps the unreadable rows whose discard failed, for another try", async () => {
+    unreadableSends.setState({ requestIds: ["a", "b", "c"], discarding: false });
+    const discard = vi.fn(async (requestId: string) => {
+      if (requestId === "b") throw { code: "pending_send_storage_failed" };
+      return true;
+    });
+    expect(await discardUnreadableSends(discard)).toBe(false);
+    expect(unreadableSends.getState()).toEqual({ requestIds: ["b"], discarding: false });
+  });
+
+  it("puts readable sends back in order and preserves unreadable durable rows", async () => {
+    const target = queues();
+    const releaseDraft = JSON.stringify({ v: 1, kind: "direct", peerAccountId: PEER, text: "TEST unsent composer draft" });
+    const kept = [
+      record("01", releaseDraft, "failed"),
+      record("02", encodeSendIntent({ kind: "space", spaceId: SPACE, channelId: CHANNEL, text: "space" })),
+      record("03", '{"text":"TEST unsent composer draft"}'),
+      record("04", releaseDraft),
+      record("05", JSON.stringify({ v: 3, kind: "direct", peerAccountId: PEER, text: "newer format" }), "failed"),
+    ];
+    const source = {
+      list: async () => [...kept],
+      discard: vi.fn(async (requestId: string) => {
+        const index = kept.findIndex((row) => row.requestId === requestId);
+        if (index !== -1) kept.splice(index, 1);
+        return index !== -1;
+      }),
+    };
+    let listed: readonly string[] = [];
+    await hydrateDurableSends(ACCOUNT, source, target, () => true, (requestIds) => { listed = requestIds; });
+    expect(listed).toEqual(["03", "05"]);
     const direct = target.direct.store.getState();
     const dmRows = direct.rows[directSendKey(ACCOUNT, PEER)] ?? [];
     expect(dmRows.map((row) => [row.requestId, row.text, row.target.accountId])).toEqual([
-      ["01", "dm one", ACCOUNT],
-      ["04", "dm two", ACCOUNT],
+      ["01", "TEST unsent composer draft", ACCOUNT],
+      ["04", "TEST unsent composer draft", ACCOUNT],
     ]);
     expect(dmRows.map((row) => direct.status[row.localId]?.state)).toEqual(["failed", "queued"]);
     const spaceRows = target.scoped.store.getState().rows[scopedSendKey(SPACE, CHANNEL)] ?? [];
     expect(spaceRows.map((row) => row.text)).toEqual(["space"]);
-    expect(discard).toHaveBeenCalledWith("03");
+    expect(source.discard).not.toHaveBeenCalled();
+    expect((await source.list()).map((row) => row.requestId)).toEqual(["01", "02", "03", "04", "05"]);
   });
 
   it("go out before what was written during the reload, which waits for it", async () => {
@@ -84,7 +220,7 @@ describe("the kept messages a restart puts back (FE-02)", () => {
     let finish: (records: PendingSendRecord[]) => void = () => undefined;
     const reload = hydrateDurableSends(
       ACCOUNT,
-      { list: () => new Promise((resolve) => (finish = resolve)), discard: async () => true },
+      { list: () => new Promise((resolve) => (finish = resolve)) },
       target,
       () => true,
     );
@@ -96,19 +232,21 @@ describe("the kept messages a restart puts back (FE-02)", () => {
     expect(sent).toEqual(["kept"]);
   });
 
-  it("release the queues even when the reload fails, so this session's rows still go", async () => {
+  it("holds this session's rows until a successful reload", async () => {
     const sent: string[] = [];
     const target = queues(sent);
     target.scoped.enqueue({ spaceId: SPACE, channelId: CHANNEL }, "this session's");
     await expect(
       hydrateDurableSends(
         ACCOUNT,
-        { list: async () => Promise.reject(new Error("storage")), discard: async () => true },
+        { list: async () => Promise.reject(new Error("storage")) },
         target,
         () => true,
       ),
     ).rejects.toThrow("storage");
     await settle();
+    expect(sent).toEqual([]);
+    await hydrateDurableSends(ACCOUNT, { list: async () => [] }, target, () => true);
     expect(sent).toEqual(["this session's"]);
   });
 
@@ -118,7 +256,6 @@ describe("the kept messages a restart puts back (FE-02)", () => {
       ACCOUNT,
       {
         list: async () => [record("01", encodeSendIntent({ kind: "direct", peerAccountId: PEER, text: "dm" }))],
-        discard: async () => true,
       },
       target,
       () => false,
@@ -135,7 +272,7 @@ describe("the kept messages a restart puts back (FE-02)", () => {
     target.scoped.enqueue({ spaceId: SPACE, channelId: CHANNEL }, "after the switch");
     await settle();
     expect(sent).toEqual([]);
-    await hydrateDurableSends("f".repeat(64), { list: async () => [], discard: async () => true }, target, () => true);
+    await hydrateDurableSends("f".repeat(64), { list: async () => [] }, target, () => true);
     await settle();
     expect(sent).toEqual(["after the switch"]);
   });

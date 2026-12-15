@@ -7,9 +7,10 @@
 // passes it as `replyTo`, and the pending row quotes it until the page holds
 // the message.
 //
-// FE-02: every message is kept on this device before the composer clears
+// FE-02: every message is kept on this device before it is queued
 // (`scopedSendDurability`, `state/sendQueue.ts`) and goes out naming its send
-// request, whose commit drops the kept row.
+// request, whose commit drops the kept row; a refused keep gives the composer
+// its draft back.
 
 import { useStore } from "zustand";
 
@@ -41,6 +42,9 @@ import type { SpaceReference } from "../../state/sendIntents";
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import { threadScopeId } from "./threads/threadModel";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { scopedChannelsKey } from "./scopedSpaceQueryRuntime";
+import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
+import { redactReferences, type ChannelSource } from "./sendRedaction";
 
 export interface ScopedSendTarget {
   spaceId: string;
@@ -53,6 +57,8 @@ export interface ScopedSendTarget {
   mentions?: readonly string[];
   /** #220: the references the composer recorded, spans in UTF-16 units of the text. */
   references?: readonly SpaceReference[];
+  /** Enter checked all typed channel names before saving. */
+  channelsChecked?: boolean;
 }
 
 export type ScopedPendingSend = PendingSend<ScopedSendTarget>;
@@ -69,27 +75,17 @@ export function scopedTargetKey(target: ScopedSendTarget): string {
   );
 }
 
-/** FE-02: every channel message is kept natively until it commits. */
+/**
+ * FE-02: every channel message is kept natively until it commits, with its references completed by
+ * the send boundary's rule against the channels known now (send queue invariants 4 and 5).
+ */
 export const scopedSendDurability: SendQueueDurability<ScopedSendTarget> = {
   keeps: () => true,
   newRequestId: newSendRequestId,
   put: (requestId, target, text) =>
     putPendingSend(
       requestId,
-      encodeSendIntent({
-        kind: "space",
-        spaceId: target.spaceId,
-        channelId: target.channelId,
-        ...(target.thread === undefined ? {} : { thread: target.thread }),
-        text,
-        ...(target.replyTo === undefined ? {} : { replyTo: target.replyTo }),
-        ...(target.mentions === undefined || target.mentions.length === 0
-          ? {}
-          : { mentions: target.mentions }),
-        ...(target.references === undefined || target.references.length === 0
-          ? {}
-          : { references: target.references }),
-      }),
+      encodeSendIntent({ kind: "space", ...target, text }),
     ),
   mark: markPendingSend,
   discard: discardPendingSend,
@@ -97,7 +93,7 @@ export const scopedSendDurability: SendQueueDurability<ScopedSendTarget> = {
 
 /** The channel queue's wiring over the bridge and the query store (tests pass their own `send` and durability). */
 export function scopedSendDependencies(
-  send: (target: ScopedSendTarget, text: string, requestId: string | null) => Promise<ScopedMessageSentResponse>,
+  send: SendQueueDependencies<ScopedSendTarget, ScopedMessageSentResponse>["send"],
   refresh: (target: ScopedSendTarget) => void,
   durability?: SendQueueDurability<ScopedSendTarget>,
 ): SendQueueDependencies<ScopedSendTarget, ScopedMessageSentResponse> {
@@ -116,22 +112,40 @@ export function scopedSendDependencies(
   };
 }
 
+/** The Space's channels as its channel list last read them; null while that list was never read. */
+export const scopedChannelSource: ChannelSource = {
+  known(spaceId) {
+    const entry = scopedSpaceQueryStore.getState().entries[scopedChannelsKey(spaceId)];
+    if (entry?.kind !== "channels") return null;
+    return entry.status === "ready" || entry.status === "refreshing" || entry.channels.length > 0 ? entry.channels : null;
+  },
+  async load(spaceId) {
+    await fetchScopedSpaceChannels(scopedSpaceQueryStore, spaceId);
+    if (scopedSpaceQueryStore.getState().entries[scopedChannelsKey(spaceId)]?.status !== "ready") throw { code: "scoped_busy" };
+  },
+};
+
 /**
  * Sends one queued message, as an answer when its target carries the message it answers, naming
- * its kept send request when it has one (FE-02).
+ * its kept send request when it has one (FE-02). The one boundary every channel text send passes:
+ * a private channel's "#name" no picked span covers gets one here (`sendRedaction.ts`).
  */
-export function sendScoped(
+export async function sendScoped(
   target: ScopedSendTarget,
   text: string,
   requestId: string | null = null,
+  confirmedError?: string,
 ): Promise<ScopedMessageSentResponse> {
+  // Confirmation covers only unmatched text. Still look up and mask private names.
+  const requireKnown = requestId !== null && !target.channelsChecked && confirmedError !== "scoped_channel_unverified";
+  const references = await redactReferences(target.spaceId, text, target.references ?? [], scopedChannelSource, requireKnown);
   const args = [
     target.spaceId,
     target.channelId,
     text,
     target.replyTo?.targetId ?? null,
     target.mentions ?? [],
-    target.references ?? [],
+    references,
     requestId,
   ] as const;
   return target.thread === undefined ? scopedSendMessage(...args) : scopedSendMessage(...args, target.thread);

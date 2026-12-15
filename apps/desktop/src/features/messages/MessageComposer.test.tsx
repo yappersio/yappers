@@ -9,6 +9,8 @@ import type { ComposerReply } from "../composer/replyModel";
 import { drainWebxdcDraft, receiveWebxdcDraft } from "../webxdc/webxdcDraft";
 
 import { MessageComposer } from "./MessageComposer";
+import { conversationDrafts } from "../composer/conversationDrafts";
+import { dmDraftKey } from "./dmDrafts";
 import { IDLE_TRAY, useDmTray, type DmTray } from "./dmTrayStore";
 
 // A static render reads a store's initial state only, so the tray of this conversation is scripted,
@@ -50,6 +52,19 @@ beforeEach(() => {
 });
 
 describe("the DM composer's attachments (test round 1, T29h)", () => {
+  it("counts only the next message while a long one is being saved", () => {
+    const key = dmDraftKey(`${ACCOUNT_ID}:${PEER_ID}`);
+    try {
+      conversationDrafts.type(key, "x".repeat(3999));
+      conversationDrafts.submit(key);
+      conversationDrafts.setFree(key, "hi");
+      const html = render();
+      expect(byRole(html, "button", "Send")?.attrs["aria-disabled"]).toBeUndefined();
+      expect(html).not.toContain("4,002");
+    } finally {
+      conversationDrafts.forget(key);
+    }
+  });
   it("offers the attach button, and shows no tray while nothing is picked", () => {
     const html = render();
     expect(byRole(html, "button", "Attach files")).not.toBeNull();

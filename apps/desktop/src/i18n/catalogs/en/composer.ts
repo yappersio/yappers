@@ -46,6 +46,16 @@ export const composerMessages = {
   mentionOnline: "Online",
   emojiSuggestionLabel: "Emoji suggestions",
 
+  pendingLoadFailed: "Couldn't load saved messages. Sending is paused until they load.",
+  unreadableSends: {
+    title: (count: number) =>
+      count === 1 ? "1 saved message can't be read by this version" : `${count} saved messages can't be read by this version`,
+    description: "These messages failed to send. You can keep them for a compatible version or discard them.",
+    discard: "Discard them",
+    discarded: "Unreadable messages discarded.",
+    discardFailed: "They couldn't be discarded. Try again.",
+  },
+
   // Files that are pasted or dropped (X4, B4).
   attachmentWaiting: "Retry or discard the earlier failed message first. Your files and caption are still here.",
   preparingFile: "Preparing file",

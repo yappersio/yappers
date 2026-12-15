@@ -27,6 +27,8 @@ export function createCompositionCut(): CompositionCut {
   return {
     start() {
       composing = true;
+      // A new composition can begin before the previous end timer runs.
+      cutting = "no";
     },
     end() {
       composing = false;
@@ -69,6 +71,8 @@ export function useCompositionCut(input: RefObject<HTMLTextAreaElement | null>):
       document.removeEventListener("compositionstart", start, true);
       document.removeEventListener("compositionend", end, true);
       if (timer !== null) clearTimeout(timer);
+      held.end();
+      held.settle();
     };
   }, [input]);
   return cut.current;

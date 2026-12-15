@@ -1,112 +1,153 @@
-// A text message leaving a composer (finding #63, 2026-12-14). Both chat composers (`ScopedComposer`,
-// `MessageComposer`) send text through `textSends.send`:
+// A text message leaving a composer (finding #63; G0). Both chat composers (`ScopedComposer`,
+// `MessageComposer`) send text through `textSends.send`, which owns the submission from Enter until
+// this device keeps the message, under the send queue's invariants (`state/sendQueue.ts`):
 //
-// - The sent text leaves the field and the kept draft at Enter, before the message is kept on this
-//   device (FE-02). Clearing only once it was kept, and only if the field still held exactly it,
-//   left it in place whenever a key landed during a slow keep: the next Enter sent it again with the
-//   new words after it. Words typed onto the sent text before the clear stay, without it.
-// - Every chat's draft has a revision. A send starts a new one, and so does giving the text back
-//   after a keep that failed; a draft write or a restore made under an older revision (a render, an
-//   async callback or a kept draft from before the send) is ignored, so the sent text cannot come
-//   back from a stale draft. Nothing here reads the text to decide that.
-// - A keep that fails gives the text back: into the field, ahead of anything typed since, or into
-//   the kept draft of a conversation left meanwhile. FE-02 holds: a message is never lost.
-// - One text send per conversation at a time: another waits (answers "busy"), it never doubles.
+// - Enter locks the draft's free text as a submission (`conversationDrafts.ts`): it stays in the
+//   draft until the device keeps it, and Enter cannot take it twice. Typing goes
+//   on after it; a later Enter submits only what was typed since.
+// - Submissions of one conversation reach storage in Enter order. Each one's courtesy check (the
+//   Space's word filter) starts at once, but its keep waits for every earlier submission to be kept
+//   or refused. A refused or blocked one releases itself and every later one, so none overtakes it.
+// - A submission is kept under a send request id. One that was refused may still have committed
+//   natively, so its id stays this conversation's until settled: a later submission with the same
+//   complete intent goes under it again (native storage keeps a request once, and sends it once);
+//   erasing the returned text or submitting any other intent discards the old request natively.
+//   Until that succeeds, the new text stays in the draft. A blocked check settles nothing.
+// - Kept: the text leaves the draft. Refused: it is draft text again, ahead of what was typed since.
 //
-// An IME composing while the text is sent is handled by `compositionCut.ts`.
+// An IME composing at Enter is the composer's to cut (`compositionCut.ts`); nothing here touches the
+// field, so a composition begun later is never cut.
 
-import { holdsSentDraft } from "./sentDraft";
+import { newSendRequestId } from "../../bridge/pendingSendsBridge";
+import type { SpaceReference } from "../../state/sendIntents";
 
-/** The field or the kept draft: changed from its current value, under `revision`. */
-export interface DraftSlot {
-  update(change: (current: string) => string, revision: number): void;
+import { conversationDrafts, type ConversationDrafts, type Submission } from "./conversationDrafts";
+
+export interface PreparedSend {
+  /** Also return newly resolved spans to the draft if saving fails. */
+  references?: readonly SpaceReference[];
+  /** The complete send intent (target and text): what makes two submissions the same message. */
+  intent: string;
+  /** Keeps the message on this device under `requestId` and queues it (FE-02); rejects when it could not be kept. */
+  keep(requestId: string): Promise<unknown>;
 }
 
 export interface TextSendFlow {
-  /** The conversation (its draft revision, one send at a time). */
+  /** The conversation: its draft, its order, its unsettled requests. */
   key: string;
-  submitted: string;
-  field: DraftSlot;
-  kept: DraftSlot;
-  /** The composer that sent is still the one on screen for `key`. */
-  isCurrent(): boolean;
-  /** Keeps the message on this device and queues it (FE-02); rejects when it could not be kept. */
-  keep(): Promise<unknown>;
+  /** The courtesy check of the submission; false stops it and gives its text back. */
+  check?(submission: Submission): Promise<boolean>;
+  /** The send of the submission, prepared once its turn comes. */
+  prepare(submission: Submission): PreparedSend | Promise<PreparedSend>;
+  /** Discards a request natively; resolves once that is acknowledged (also when nothing was kept). */
+  forget(requestId: string): Promise<unknown>;
 }
 
-/** A kept draft and the revision it was written under. */
-export interface RevisedDraft {
-  value: string;
-  revision: number;
-}
-
-/** What stays in the field once `submitted` went: words typed after it, never it (pure). */
-export function afterSent(submitted: string, current: string): string {
-  if (holdsSentDraft(submitted, current)) return "";
-  const sent = submitted.trim();
-  const held = current.trimStart();
-  if (sent.length > 0 && held.startsWith(sent)) return held.slice(sent.length).trimStart();
-  return current;
-}
-
-/** The field or draft after a send that failed: the text first, anything typed since after it (pure). */
-export function restoreUnsent(submitted: string, current: string): string {
-  if (current.trim().length === 0) return submitted;
-  return `${submitted}\n${current}`;
-}
+export type TextSendOutcome = "sent" | "blocked" | "empty" | "cancelled";
 
 export interface TextSends {
-  /** Sends `flow.submitted`; rejects with the keep's error once the text is given back. */
-  send(flow: TextSendFlow): Promise<"sent" | "busy">;
-  /** The chat's draft revision now: what a composer mounting or writing afresh works under. */
-  current(key: string): number;
-  /** Whether a write or restore made under `revision` is still current for `key`. */
-  accepts(key: string, revision: number): boolean;
-  /** A kept draft as a composer mounting reads it: empty when it predates the chat's revision. */
-  restore(key: string, kept: RevisedDraft | undefined): string;
-  sending(key: string): boolean;
+  /**
+   * Submits the conversation's free draft text: "sent" once kept, "blocked" when the check stopped
+   * it, "empty" when there was nothing to send, "cancelled" when an earlier submission was refused
+   * first (its text is draft text again). Rejects with the keep's error once the text is back.
+   */
+  send(flow: TextSendFlow): Promise<TextSendOutcome>;
+  /** The request ids a conversation's refused submissions left unsettled (tests, diagnostics). */
+  unsettled(key: string): readonly string[];
 }
 
-export function createTextSends(): TextSends {
-  const flying = new Set<string>();
-  const revisions = new Map<string, number>();
-  let counter = 0;
+interface Unsettled {
+  requestId: string;
+  intent: string;
+  unsubscribe?: () => void;
+  cancelling?: boolean;
+  deletion?: Promise<void>;
+}
 
-  const current = (key: string) => revisions.get(key) ?? 0;
-  function next(key: string): number {
-    counter += 1;
-    revisions.delete(key);
-    revisions.set(key, counter);
-    // Bounded: a chat not sent in for long falls back to revision 0, which only its own fresh writes use.
-    if (revisions.size > 500) revisions.delete(revisions.keys().next().value!);
-    return counter;
+export function createTextSends(
+  drafts: ConversationDrafts = conversationDrafts,
+  newRequestId: () => string = newSendRequestId,
+): TextSends {
+  const order = new Map<string, Promise<void>>();
+  // Only one keep per conversation can be unsettled. A replacement must
+  // finish cancelling it before it can acquire a request of its own.
+  const open = new Map<string, Unsettled>();
+
+  // An edit can race the next Enter. Share one deletion, and keep the
+  // cancellation binding even if the reader types the old text again.
+  function cancel(flow: TextSendFlow, request: Unsettled) {
+    request.unsubscribe?.();
+    delete request.unsubscribe;
+    request.cancelling = true;
+    return request.deletion ??= flow.forget(request.requestId).then(() => {
+      open.delete(flow.key);
+    }, error => {
+      delete request.deletion;
+      throw error;
+    });
   }
-  const accepts = (key: string, revision: number) => revision >= current(key);
 
   return {
     async send(flow) {
-      if (flying.has(flow.key)) return "busy";
-      flying.add(flow.key);
-      const sent = next(flow.key);
-      flow.field.update((field) => afterSent(flow.submitted, field), sent);
-      flow.kept.update((kept) => afterSent(flow.submitted, kept), sent);
+      const submission = drafts.submit(flow.key);
+      if (submission === null) return "empty";
+      const before = order.get(flow.key) ?? Promise.resolve();
+      let finish!: () => void;
+      const mine = new Promise<void>((resolve) => { finish = resolve; });
+      const turn = before.then(() => mine);
+      order.set(flow.key, turn);
+      let prepared: PreparedSend | undefined;
       try {
-        await flow.keep();
+        const checked = flow.check?.(submission);
+        // A fast rejection may precede this submission's turn.
+        void checked?.catch(() => undefined);
+        await before;
+        const passed = checked === undefined || await checked;
+        // An earlier submission was refused: this one, which may not overtake it, is draft text again.
+        if (!drafts.isPending(flow.key, submission.id)) return "cancelled";
+        if (!passed) {
+          drafts.release(flow.key, submission.id);
+          return "blocked";
+        }
+        prepared = await flow.prepare(submission);
+        if (!drafts.isPending(flow.key, submission.id)) return "cancelled";
+        const previous = open.get(flow.key);
+        if (previous && (previous.cancelling || previous.intent !== prepared.intent)) {
+          await cancel(flow, previous);
+          if (!drafts.isPending(flow.key, submission.id)) return "cancelled";
+        } else {
+          previous?.unsubscribe?.();
+        }
+        const requestId = open.get(flow.key)?.requestId ?? newRequestId();
+        const request: Unsettled = { requestId, intent: prepared.intent };
+        open.set(flow.key, request);
+        try {
+          await prepared.keep(requestId);
+        } catch (error) {
+          // Watch only the returned submission. A retry locks it again,
+          // and later typing may already be present after its line break.
+          request.unsubscribe = drafts.subscribe(flow.key, () => {
+            const draft = drafts.read(flow.key);
+            if (!draft.pending.length && !draft.text.startsWith(submission.draft.text)) {
+              void cancel(flow, request).catch(() => undefined);
+            }
+          });
+          throw error;
+        }
+        open.delete(flow.key);
+        drafts.accept(flow.key, submission.id);
+        return "sent";
       } catch (error) {
-        const back = next(flow.key);
-        (flow.isCurrent() ? flow.field : flow.kept).update((field) => restoreUnsent(flow.submitted, field), back);
+        drafts.release(flow.key, submission.id, prepared?.references);
         throw error;
       } finally {
-        flying.delete(flow.key);
+        finish();
+        if (order.get(flow.key) === turn) order.delete(flow.key);
       }
-      return "sent";
     },
-    current,
-    accepts,
-    restore: (key, kept) => (kept !== undefined && accepts(key, kept.revision) ? kept.value : ""),
-    sending: (key) => flying.has(key),
+    unsettled: (key) => open.has(key) ? [open.get(key)!.requestId] : [],
   };
 }
 
-/** The app's sends, shared by every composer so a remount finds the same revisions. */
+/** The app's sends over the app's drafts. */
 export const textSends = createTextSends();

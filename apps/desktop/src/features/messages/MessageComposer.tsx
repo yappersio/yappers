@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { commandErrorCode, sendDirectGif, sendDirectSticker } from "../../bridge/backend";
@@ -36,7 +36,10 @@ import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
 import { holdsSentDraft } from "../composer/sentDraft";
 import { useCompositionCut } from "../composer/compositionCut";
+import { SEND_DISCARD_FAILED } from "../../state/sendQueue";
 import { textSends } from "../composer/textSend";
+import { conversationDrafts, freeDraft } from "../composer/conversationDrafts";
+import { offerUnreadableSendsRecovery } from "../composer/unreadableSends";
 import { directSendKey, directSendQueue, sendDirectFiles } from "./directSendQueue";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
 import type { WebxdcDraftTarget } from "../../bridge/webxdcBridge";
@@ -64,15 +67,8 @@ import { PollCreateDialog, type NewPoll } from "../messageBody/PollCreateDialog"
 import { sendDirectPoll } from "../../bridge/backend";
 import { appLockCovers } from "../lock/appLockStore";
 
-import {
-  clearDmDraft,
-  discardDmDraft,
-  dmDraft,
-  dmDraftRevision,
-  dmDrafts,
-  dmSendKey,
-  keepDmDraft,
-} from "./dmDrafts";
+import { dmDraftKey } from "./dmDrafts";
+import { directTextSendFlow } from "./directTextSend";
 
 /**
  * The direct-message composer over P1E's `HubComposer` (design-system
@@ -132,8 +128,6 @@ export function MessageComposer({
     () => ({ kind: "dm", peerAccountId }),
     [peerAccountId],
   );
-  const openingAppDraft = peekWebxdcDraft(appDraftTarget);
-  const openingAppDraftApplied = useRef(openingAppDraft);
   const tray = useDmTray(target);
   const [pollOpen, setPollOpen] = useState(false);
   const [pollBusy, setPollBusy] = useState(false);
@@ -143,13 +137,20 @@ export function MessageComposer({
       title: messages.scopedSpaces.pollCreateFailed,
       description: messages.scopedSpaces.errorMessage(code),
     });
-  const [draft, setDraftValue] = useState(() =>
-    mergeWebxdcDraftText(dmDraft(key), openingAppDraft?.text ?? ""),
+  // The conversation's draft is its own (`composer/conversationDrafts.ts`): this composer shows the
+  // conversation it is on and changes its draft only through it, so another conversation, a remount
+  // or a send settling later never copies a stale draft over it.
+  const draftKey = dmDraftKey(key);
+  const shown = useSyncExternalStore(
+    useCallback((listener: () => void) => conversationDrafts.subscribe(draftKey, listener), [draftKey]),
+    () => conversationDrafts.read(draftKey),
+    () => conversationDrafts.read(draftKey),
   );
-  // The draft revision `draft` belongs to: set with it by a send, so a write from an older render or
-  // callback is ignored (#63, `composer/textSend.ts`).
-  const [draftRevision, setDraftRevision] = useState(() => dmDraftRevision(key));
-  const [draftKey, setDraftKey] = useState(key);
+  // A Yapp's sendToChat text not merged in yet (the effect below takes it) shows already.
+  const openingAppDraft = peekWebxdcDraft(appDraftTarget);
+  const editable = freeDraft(shown).text;
+  const draft = openingAppDraft === null ? editable : mergeWebxdcDraftText(editable, openingAppDraft.text);
+  const [noticeKey, setNoticeKey] = useState(key);
   // A note of this composer's own (the files the send would refuse), until the files change.
   const [notice, setNotice] = useState<string | null>(null);
   // A send that settles after the composer went gives its text back to the kept draft, not the field.
@@ -164,27 +165,19 @@ export function MessageComposer({
   const currentKey = useRef(key);
   currentKey.current = key;
   function setDraft(value: string) {
-    keepDmDraft(key, value, draftRevision);
-    setDraftValue(value);
+    conversationDrafts.setFree(draftKey, value);
   }
   /**
-   * Clears the sent draft. `submitted` is the text that went: a field that still holds it (up to
-   * the outer whitespace a keyboard may add after Enter) clears even when the kept draft's version
-   * moved on, so a sent message never stays in the box. Text typed beyond it stays.
+   * Clears what a command or a file send took, once it went: the free text (after any message still
+   * being kept), when it still holds `submitted` up to the outer whitespace a keyboard may add after
+   * Enter. Text typed beyond it stays.
    */
-  function clearSubmitted(generation: number | undefined, submitted?: string) {
-    const cleared = clearDmDraft(key, generation);
-    const stillHeld = submitted !== undefined && holdsSentDraft(submitted, latestDraft.current);
-    if (!cleared && stillHeld) discardDmDraft(key);
-    if ((cleared || stillHeld) && currentKey.current === key) setDraftValue("");
+  function clearSubmitted(submitted: string) {
+    if (holdsSentDraft(submitted, freeDraft(conversationDrafts.read(draftKey)).text)) conversationDrafts.setFree(draftKey, "");
   }
-  // Another conversation brings its own draft back.
-  if (draftKey !== key) {
-    const pending = peekWebxdcDraft(appDraftTarget);
-    openingAppDraftApplied.current = pending;
-    setDraftKey(key);
-    setDraftValue(mergeWebxdcDraftText(dmDraft(key), pending?.text ?? ""));
-    setDraftRevision(dmDraftRevision(key));
+  // Another conversation: its own notes.
+  if (noticeKey !== key) {
+    setNoticeKey(key);
     setNotice(null);
   }
   useEffect(() => setNotice(null), [tray.selection]);
@@ -197,26 +190,21 @@ export function MessageComposer({
         incoming !== null;
         incoming = drainWebxdcDraft(appDraftTarget)
       ) {
-        if (incoming.text.length > 0 && incoming !== openingAppDraftApplied.current) {
-          setDraftValue((current) => {
-            const next = mergeWebxdcDraftText(current, incoming.text);
-            keepDmDraft(key, next);
-            return next;
-          });
+        if (incoming.text.length > 0) {
+          conversationDrafts.setFree(draftKey, mergeWebxdcDraftText(freeDraft(conversationDrafts.read(draftKey)).text, incoming.text));
         }
         if (incoming.selection !== null) dmTray.adoptExternal(target, incoming.selection);
       }
     };
     apply();
     return subscribeWebxdcDrafts(apply);
-  }, [appDraftTarget, key, target]);
+  }, [appDraftTarget, draftKey, target]);
 
   const input = useRef<HTMLTextAreaElement | null>(null);
   const composition = useCompositionCut(input);
   const root = useRef<HTMLDivElement | null>(null);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
-
   // A reply (test round 1, T20): the rows of this conversation offer Reply while the composer takes them.
   const strip = useReplyStrip({ conversationKey: key, takesReplies: true, showing: true, inputRef: input });
   const { reply } = strip;
@@ -275,6 +263,7 @@ export function MessageComposer({
   usePerfReportDelivery(key, addFiles);
 
   const onPaste = useComposerPaste({
+    contextKey: draftKey,
     value: draft,
     setValue: setDraft,
     edit,
@@ -342,17 +331,18 @@ export function MessageComposer({
 
   function submit() {
     if (tray.work?.kind === "adding") return;
-    const generation = dmDrafts.get(key)?.generation;
-    if (!withFiles && isPokeCommand(draft)) {
+    // What Enter takes: the draft's text after any message still being kept.
+    const taken = freeDraft(conversationDrafts.read(draftKey)).text;
+    if (!withFiles && isPokeCommand(taken)) {
       const blocked = pokeReason();
       if (blocked !== null) {
         setNotice(blocked);
-        clearSubmitted(generation);
+        clearSubmitted(taken);
         typing.stop();
         return;
       }
       setNotice(null);
-      clearSubmitted(generation);
+      clearSubmitted(taken);
       typing.stop();
       void poke.send().then((outcome) => {
         if (currentKey.current !== key || outcome === "written") return;
@@ -368,28 +358,28 @@ export function MessageComposer({
       });
       return;
     }
-    if (isSendDiagnostics(draft)) {
+    if (isSendDiagnostics(taken)) {
       if (asking.current) return;
       asking.current = true;
       void attachDiagnostics(confirm, composerText.sendDiagnostics, messages.diagnostics.saveLogsFailed,
         locale, addFiles)
-        .then((outcome) => { if (outcome !== "cancelled" && outcome.kind === "added") clearSubmitted(generation); })
+        .then((outcome) => { if (outcome !== "cancelled" && outcome.kind === "added") clearSubmitted(taken); })
         .finally(() => { asking.current = false; });
       return;
     }
-    if (isPerfDiagnostics(draft)) {
+    if (isPerfDiagnostics(taken)) {
       if (asking.current) return;
       asking.current = true;
-      void startPerfDiagnostics(confirm, composerText.perfDiagnostics, messages.common.fileFilters.text, key, () => clearSubmitted(generation))
+      void startPerfDiagnostics(confirm, composerText.perfDiagnostics, messages.common.fileFilters.text, key, () => clearSubmitted(taken))
         .finally(() => { asking.current = false; });
       return;
     }
     // The answer this message carries; the strip closes with the send.
     const answered = reply === null ? {} : { replyTo: reply };
     if (withFiles) {
-      if (tooLarge || asking.current) return;
+      if (tooLarge || asking.current || shown.pending.length) return;
       const held = dmTray.store.getState().trays[dmTrayKey(target)]?.selection ?? null;
-      const submitted = draft;
+      const submitted = taken;
       asking.current = true;
       // A file whose details cannot be removed goes only if the sender agrees.
       void (held === null ? Promise.resolve("send" as const)
@@ -404,52 +394,44 @@ export function MessageComposer({
           return dmTray.send(target, async files => {
             if (unstripped === "sendAnyway") files = { ...files, selection: { ...files.selection, allowUnstripped: true } };
             await sendDirectFiles({ accountId, peerAccountId, files, ...answered }, submitted.trim());
-            if (reply !== null) composerReplies.clear(key);
-            clearSubmitted(generation);
+            if (reply !== null && composerReplies.store.getState().replies[key] === reply) composerReplies.clear(key);
+            clearSubmitted(taken);
             typing.stop();
           });
         })
         .finally(() => { asking.current = false; });
       return;
     }
-    if (encodeMessageDraft(draft).kind === "invalid") return;
-    // FE-02: kept on this device first, then queued. #63: the text leaves the field and the kept
-    // draft at once and comes back only if it could not be kept, so a quit or a crash still never
-    // loses it, a key typed during a slow keep never leaves the sent text behind, and Enter never
-    // sends it twice (`composer/textSend.ts`). The next message can follow while this one sends.
-    const submitted = draft;
+    if (encodeMessageDraft(taken).kind === "invalid") return;
+    // FE-02, G0 (send queue invariants, `state/sendQueue.ts`): Enter locks the draft's free text as a
+    // submission; it is kept on this device in Enter order and only then leaves the draft. A refused
+    // one is draft text again, ahead of what was typed since. An IME composing now composes the
+    // submitted text: its commit does not come back.
+    composition.cut();
     const answeredReply = reply;
     const here = () => mounted.current && currentKey.current === key;
-    void textSends.send({
-      key: dmSendKey(key),
-      submitted,
-      field: {
-        update: (change, revision) => {
-          if (!here()) return;
-          // An IME still composing here is composing the sent text; its commit does not come back.
-          composition.cut();
-          setDraftValue((current) => {
-            const next = change(current);
-            keepDmDraft(key, next, revision);
-            return next;
-          });
-          setDraftRevision(revision);
-        },
-      },
-      kept: { update: (change, revision) => keepDmDraft(key, change(dmDraft(key)), revision) },
-      isCurrent: here,
-      keep: () => directSendQueue.submit({ accountId, peerAccountId, ...answered }, submitted),
-    }).then(
+    void textSends.send(directTextSendFlow({
+      key: draftKey,
+      accountId,
+      peerAccountId,
+      replyTo: answeredReply,
+    })).then(
       (outcome) => {
-        if (outcome === "busy") return;
+        if (outcome !== "sent") return;
         if (answeredReply !== null && composerReplies.store.getState().replies[key] === answeredReply) {
           composerReplies.clear(key);
         }
         if (here()) typing.stop();
-        if (TRACE_LATENCY) traceLatency("composer.submit", { length: submitted.length, outcome: "queued", direct: true });
+        if (TRACE_LATENCY) traceLatency("composer.submit", { length: taken.length, outcome: "queued", direct: true });
       },
       (error: unknown) => {
-        if (here()) setNotice(text.sendFailed(commandErrorCode(error)));
+        const code = commandErrorCode(error);
+        if (code === SEND_DISCARD_FAILED) {
+          toast.show({ tone: "danger", title: composerText.discardSendFailed, owner: "composer" });
+          return;
+        }
+        if (here()) setNotice(text.sendFailed(code));
+        offerUnreadableSendsRecovery(code, composerText.unreadableSends);
       },
     );
   }
@@ -486,7 +468,7 @@ export function MessageComposer({
           mention.follow(next);
         }}
         onSubmit={submit}
-        sendBlocked={tray.work?.kind === "adding"}
+        sendBlocked={tray.work?.kind === "adding" || (withFiles && shown.pending.length > 0)}
         sendState={tray.work?.kind === "sending" ? "sending" : "idle"}
         readOnly={false}
         feedback={feedback}

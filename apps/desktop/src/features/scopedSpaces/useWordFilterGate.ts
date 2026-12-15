@@ -4,8 +4,11 @@
 // it waits for review. The check is a courtesy (the backend refuses a blocked send whichever command
 // it comes through), so it never stops a send it could not make.
 //
-// While a check is out a second Enter is ignored, and text typed meanwhile is not sent: the check was
-// of what was submitted, so the person presses Enter again for the rest.
+// An edit's or an attachment's check keeps the text in the composer: while it is out a second Enter is
+// ignored, and text typed meanwhile is not sent (the person presses Enter again for the rest). A new
+// text message's check (`judge`) runs inside the send flow (`composer/textSend.ts`), which cleared
+// the field at Enter and owns the submission: it judges exactly what was submitted, and a blocked text
+// comes back to the composer with the words named.
 
 import { useCallback, useRef, type RefObject } from "react";
 
@@ -16,7 +19,7 @@ import { toast } from "../../shared/ui/overlay/toast";
 
 import type { SpaceReference } from "../../state/sendIntents";
 
-import { useOutgoingScreen, type OutgoingVerdict } from "./scopedOutgoingCheck";
+import { screenOutgoingText, useOutgoingScreen, type OutgoingVerdict } from "./scopedOutgoingCheck";
 import { entriesText, reviewLabels } from "./wordFilterModel";
 
 /** What the composer does with a text the gate looked at. */
@@ -67,6 +70,11 @@ export interface WordFilterGate {
     submitted: string,
     references?: readonly SpaceReference[],
   ): Promise<boolean>;
+  /**
+   * Whether a new text message `trimmed`, carrying `references`, may go on: the send flow's check of
+   * exactly what was submitted, whatever the field holds by the time it answers.
+   */
+  judge(trimmed: string, references?: readonly SpaceReference[]): Promise<boolean>;
   /** The person typed: a note this gate showed under the composer goes. */
   typed(): void;
 }
@@ -82,16 +90,8 @@ export function useWordFilterGate(
   const screen = useOutgoingScreen(spaceId);
   const noted = useRef(false);
 
-  const passes = useCallback(
-    async (trimmed: string, submitted: string, references: readonly SpaceReference[] = []) => {
-      if (trimmed.length === 0) return true;
-      const result = gateVerdict(
-        await screen(trimmed, references),
-        submitted,
-        () => latest.current,
-        text,
-        reasons,
-      );
+  const settle = useCallback(
+    (result: GateResult) => {
       if (!result.proceed) {
         if (result.blocked !== null) {
           noted.current = true;
@@ -102,7 +102,24 @@ export function useWordFilterGate(
       if (result.held !== null) toast.show({ tone: "info", ...result.held });
       return true;
     },
-    [latest, reasons, screen, setFeedback, text],
+    [setFeedback],
+  );
+
+  const passes = useCallback(
+    async (trimmed: string, submitted: string, references: readonly SpaceReference[] = []) => {
+      if (trimmed.length === 0) return true;
+      return settle(gateVerdict(await screen(trimmed, references), submitted, () => latest.current, text, reasons));
+    },
+    [latest, reasons, screen, settle, text],
+  );
+
+  const judge = useCallback(
+    async (trimmed: string, references: readonly SpaceReference[] = []) => {
+      if (trimmed.length === 0) return true;
+      const verdict = await screenOutgoingText(spaceId, trimmed, undefined, references);
+      return settle(gateVerdict(verdict, trimmed, () => trimmed, text, reasons));
+    },
+    [reasons, settle, spaceId, text],
   );
 
   const typed = useCallback(() => {
@@ -111,5 +128,5 @@ export function useWordFilterGate(
     setFeedback(null);
   }, [setFeedback]);
 
-  return { passes, typed };
+  return { passes, judge, typed };
 }

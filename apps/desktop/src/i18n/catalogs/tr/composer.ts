@@ -40,6 +40,15 @@ export const composerMessages: MessageCatalog["composer"] = {
 
   emojiSuggestionLabel: "Emoji \u00f6nerileri",
 
+  pendingLoadFailed: "Kayıtlı mesajlar yüklenemedi. Yüklenene kadar gönderim duraklatıldı.",
+  unreadableSends: {
+    title: (count: number) => `${count} kayıtlı mesaj bu sürümde okunamıyor`,
+    description: "Bu mesajlar gönderilemedi. Uyumlu bir sürüm için saklayabilir veya silebilirsin.",
+    discard: "Onları sil",
+    discarded: "Okunamayan mesajlar silindi.",
+    discardFailed: "Silinemediler. Tekrar dene.",
+  },
+
   // Files that are pasted or dropped (X4, B4).
   attachmentWaiting: "Önce başarısız mesajı yeniden dene veya sil. Dosyaların ve açıklaman burada duruyor.",
   preparingFile: "Dosya hazırlanıyor",

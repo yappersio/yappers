@@ -84,29 +84,46 @@ function sent(index: number): ScopedMessageSentResponse {
 }
 
 describe("the durable send queue (FE-02)", () => {
-  it("shows the row at once, keeps the message natively meanwhile, and names its request when it sends it", async () => {
+  it("indexes requests across hydration, submission and removal without scanning older rows", async () => {
+    const { queue } = durableQueue(undefined, true);
+    queue.hydrate([{ requestId: "old", target: TARGET, text: "old", createdAtMs: 0, state: "queued", errorCode: null }]);
+    const first = queue.store.getState().rows[KEY]![0]!;
+    expect(await queue.submit(TARGET, "old", "old")).toBe(first.localId);
+    let reads = 0;
+    for (let i = 0; i < 128; i++) {
+      const id = String(i);
+      await queue.submit(TARGET, id, id);
+      const row = queue.store.getState().rows[KEY]!.at(-1)!;
+      Object.defineProperty(row, "requestId", { get() { reads++; return id; } });
+    }
+    expect(reads).toBeLessThan(256);
+    await queue.discard(first.localId);
+    expect(await queue.submit(TARGET, "old", "old")).not.toBe(first.localId);
+  });
+  it("shows the row at once and sends it with its request after the native write", async () => {
     const { queue, calls, store, rows } = durableQueue();
-    const localId = await queue.submit(TARGET, "hello");
-    // The writer is free and the pending row is there before the native write has been awaited.
-    expect(queue.store.getState().rows[KEY]?.[0]?.localId).toBe(localId);
+    const submitting = queue.submit(TARGET, "hello");
     expect(rows()).toEqual([{ text: "hello", requestId: "r1", state: "queued", errorCode: null }]);
+    const localId = await submitting;
+    expect(queue.store.getState().rows[KEY]?.[0]?.localId).toBe(localId);
     await settle();
     expect(store.kept).toEqual([{ requestId: "r1", text: "hello" }]);
     expect(rows()).toEqual([{ text: "hello", requestId: "r1", state: "sending", errorCode: null }]);
     expect(calls.map((call) => [call.text, call.requestId])).toEqual([["hello", "r1"]]);
   });
 
-  it("does not wait for a slow native write to clear the writer, and sends only once it is written", async () => {
+  it("waits for a slow native write before acknowledging or sending the draft", async () => {
     const { queue, calls, store } = durableQueue();
     let finish!: () => void;
     store.durability.put = (requestId, _target, text) =>
       new Promise<void>((resolve) => { finish = () => { store.kept.push({ requestId, text }); resolve(); }; });
     let returned = false;
-    void queue.submit(TARGET, "slow").then(() => { returned = true; });
+    const submitting = queue.submit(TARGET, "slow").then(() => { returned = true; });
     await settle();
-    expect(returned).toBe(true);
+    expect(returned).toBe(false);
     expect(calls).toEqual([]);
     finish();
+    await submitting;
     await settle();
     expect(calls.map((call) => [call.text, call.requestId])).toEqual([["slow", "r1"]]);
   });
@@ -123,17 +140,30 @@ describe("the durable send queue (FE-02)", () => {
     expect(calls.map((call) => call.text)).toEqual(["one", "two"]);
   });
 
-  it("loses nothing when the native write fails: the message still goes, held by this session alone", async () => {
+  it.each(["pending_sends_full", "pending_send_storage_failed"])("returns %s to the composer without sending", async (code) => {
     const { queue, calls, store, rows } = durableQueue();
-    store.refuseWith({ code: "pending_sends_full" });
-    await queue.submit(TARGET, "hello");
-    expect(rows()).toHaveLength(1);
+    store.refuseWith({ code });
+    await expect(queue.submit(TARGET, "hello")).rejects.toEqual({ code });
     await settle();
-    expect(calls.map((call) => [call.text, call.requestId])).toEqual([["hello", null]]);
-    calls[0]!.reject({ code: "scoped_network_unavailable" });
+    expect(rows()).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(store.kept).toEqual([]);
+  });
+
+  it("sends a kept second draft after the earlier write refuses its draft", async () => {
+    const { queue, calls, store } = durableQueue();
+    let refuseFirst!: (error: unknown) => void;
+    const put = store.durability.put;
+    store.durability.put = (id, target, text) => text === "first"
+      ? new Promise((_resolve, reject) => { refuseFirst = reject; })
+      : put(id, target, text);
+    const first = queue.submit(TARGET, "first");
+    await queue.submit(TARGET, "second");
+    expect(calls).toEqual([]);
+    refuseFirst({ code: "pending_send_storage_failed" });
+    await expect(first).rejects.toEqual({ code: "pending_send_storage_failed" });
     await settle();
-    // A failure shows on the row, which stays for Retry.
-    expect(rows()).toEqual([{ text: "hello", requestId: null, state: "failed", errorCode: "scoped_network_unavailable" }]);
+    expect(calls.map((call) => [call.text, call.requestId])).toEqual([["second", "r2"]]);
   });
 
   it("keeps only the messages the queue keeps; another goes out under no request", async () => {
@@ -286,6 +316,51 @@ describe("the durable send queue (FE-02)", () => {
 
 
 describe("acknowledged durable cancellation", () => {
+  it("does not acknowledge forget on a restored cancellation until deletion succeeds", async () => {
+    const { queue, store, rows } = durableQueue();
+    queue.hydrate([{ requestId: "r1", target: TARGET, text: "old", createdAtMs: 1,
+      state: "failed", errorCode: SEND_DISCARD_FAILED }]);
+    const discard = store.durability.discard;
+    store.durability.discard = async () => { throw Error("storage"); };
+    await expect(queue.forget("r1")).rejects.toEqual({ code: SEND_DISCARD_FAILED });
+    expect(rows()).toHaveLength(1);
+    store.durability.discard = discard;
+    await queue.forget("r1");
+    expect(store.discarded).toEqual(["r1"]);
+    expect(rows()).toEqual([]);
+  });
+
+  it("ignores a snapshot taken after forget starts but before deletion is acknowledged", async () => {
+    const { queue, calls, store, rows } = durableQueue();
+    store.refuseWith({ code: "pending_send_storage_failed" });
+    await expect(queue.submit(TARGET, "original", "r1")).rejects.toBeDefined();
+    const deleting = queue.forget("r1");
+    queue.hold();
+    const snapshot = { requestId: "r1", target: TARGET, text: "original", createdAtMs: 1,
+      state: "queued" as const, errorCode: null };
+    await deleting;
+    queue.hydrate([snapshot]);
+    queue.release();
+    await settle();
+    expect(calls).toEqual([]);
+    expect(rows()).toEqual([]);
+  });
+
+  it("retries a failed forget across reload even without a local put", async () => {
+    const { queue, store, rows } = durableQueue();
+    const discard = store.durability.discard;
+    store.durability.discard = async () => { throw Error("storage"); };
+    await expect(queue.forget("r1")).rejects.toEqual({ code: SEND_DISCARD_FAILED });
+    queue.hold();
+    queue.hydrate([{ requestId: "r1", target: TARGET, text: "old", createdAtMs: 1,
+      state: "failed", errorCode: SEND_DISCARD_FAILED }]);
+    queue.release();
+    store.durability.discard = discard;
+    await queue.forget("r1");
+    expect(store.discarded).toEqual(["r1"]);
+    expect(rows()).toEqual([]);
+  });
+
   it("reports failed deletion and keeps the live row blocked, but resumes a queued record if both cancellation writes failed", async () => {
     const records: HydratedSend<string>[] = [];
     const send = vi.fn<() => Promise<string>>(async () => { throw { code: "send_failed" }; });

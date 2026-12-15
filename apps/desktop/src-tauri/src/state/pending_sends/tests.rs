@@ -54,6 +54,26 @@ async fn unsent_messages_survive_a_restart_in_order_with_their_retry_state() {
     assert_eq!(kept.as_array().unwrap().len(), 2);
 }
 
+#[tokio::test]
+async fn an_unopened_seal_still_has_a_recoverable_request() {
+    let (_directory, state) = ready_state().await;
+    state
+        .app
+        .store()
+        .put_pending_send(
+            state.pending_send_owner().unwrap(),
+            parse_send_request_id(&request('a')).unwrap(),
+            1,
+            &[1],
+        )
+        .unwrap();
+    let rows = state.pending_sends_list().await.unwrap();
+    assert_eq!(rows[0].request_id, request('a'));
+    assert_eq!(rows[0].state, "failed");
+    assert!(rows[0].intent.is_empty());
+    assert!(state.pending_sends_discard(request('a')).await.unwrap());
+}
+
 /// A Space message sent for a kept request commits once: its commit drops
 /// the row, and sending the same request again -- an answer the composer
 /// never received -- answers with the same message and commits nothing.

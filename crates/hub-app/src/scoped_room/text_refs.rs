@@ -5,7 +5,8 @@
 //! the references it found, as byte ranges. Each must be usable in the text
 //! and name something the author may name now: a live channel of this Space
 //! it reads, a current member, a standing role. Any other is dropped and its
-//! span stays plain text. A mention of a private channel is rewritten to
+//! span stays plain text, except for a channel the author has lost access
+//! to since picking it. A mention of a private channel is rewritten to
 //! [`CHANNEL_REF_NEUTRAL`] before anything is signed, so no private
 //! channel's name is ever written into a message: this runs here, in Rust,
 //! so that no frontend bug can leak one.
@@ -105,12 +106,15 @@ pub(super) fn author_text_refs(
         let mut keep = true;
         let rewrite = match reference.target {
             TextRefTarget::Channel(channel_id) => {
-                if !reads_channel(state, author, channel_id) {
+                if state.channel(channel_id).is_none() {
                     continue;
                 }
-                let private = state.is_private(channel_id);
-                keep = !private || channel_id == posted_in;
-                private
+                // Archive or revocation can race a queued send. Dropping the
+                // ID must not turn its previously private name into plaintext.
+                let readable = reads_channel(state, author, channel_id);
+                let redact = !readable || state.is_private(channel_id);
+                keep = readable && (!redact || channel_id == posted_in);
+                redact
             }
             TextRefTarget::Member(account_id) => {
                 if !state.is_member(account_id) {

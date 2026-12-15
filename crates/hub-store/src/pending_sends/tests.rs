@@ -307,6 +307,26 @@ fn unsent_messages_and_receipts_stay_within_their_bounds() {
     audit(&store.database()).unwrap();
 }
 
+#[test]
+fn unreadable_sends_keep_their_bytes_without_using_the_active_quota() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let mine = owner(1, 2, 1);
+    let id = |index: usize| SendRequestId::from_bytes((index as u128 + 1).to_be_bytes());
+    for index in 0..MAX_PENDING_SENDS_PER_OWNER {
+        store.put_pending_send(mine, id(index), 1, &[42]).unwrap();
+        store
+            .mark_pending_send(mine, id(index), PendingSendState::Failed, Some("send_unreadable"))
+            .unwrap();
+    }
+    store.put_pending_send(mine, id(999), 2, &[7]).unwrap();
+    let rows = store.pending_sends(mine).unwrap();
+    assert_eq!(rows.len(), MAX_PENDING_SENDS_PER_OWNER + 1);
+    assert_eq!(rows[0].sealed, [42]);
+    assert_eq!(rows.last().unwrap().request_id, id(999));
+    audit(&store.database()).unwrap();
+}
+
 /// Rows sealed under another generation of this device, or another device
 /// of this account, can never be opened again: dropping them for the
 /// current owner removes their unsent rows, requests and receipts, and

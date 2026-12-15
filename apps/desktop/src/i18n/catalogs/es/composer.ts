@@ -46,6 +46,16 @@ export const composerMessages = {
   mentionOnline: "En línea",
   emojiSuggestionLabel: "Sugerencias de emoji",
 
+  pendingLoadFailed: "No se pudieron cargar los mensajes guardados. El envío se reanudará cuando se carguen.",
+  unreadableSends: {
+    title: (count: number) =>
+      count === 1 ? "1 mensaje guardado no se puede leer en esta versión" : `${count} mensajes guardados no se pueden leer en esta versión`,
+    description: "No se enviaron. Puedes conservarlos para una versión compatible o descartarlos.",
+    discard: "Descartarlos",
+    discarded: "Se descartaron los mensajes ilegibles.",
+    discardFailed: "No se pudieron descartar. Inténtalo de nuevo.",
+  },
+
   // Files that are pasted or dropped (X4, B4).
   attachmentWaiting: "Reintenta o descarta primero el mensaje fallido anterior. Tus archivos y texto siguen aquí.",
   preparingFile: "Preparando archivo",
