@@ -128,6 +128,25 @@ impl VoiceLinkFailure {
         )
     }
 
+    /// The failure a closed connection's reason names, for a voice link or a DM call (L2).
+    #[must_use]
+    pub fn from_close(reason: &iroh::endpoint::ConnectionError) -> Self {
+        use iroh::endpoint::ConnectionError;
+        match reason {
+            ConnectionError::ApplicationClosed(close)
+                if close.reason.as_ref() == b"voice links closed" =>
+            {
+                Self::PeerListenerClosed
+            }
+            ConnectionError::ApplicationClosed(close) => Self::peer(close.error_code.into_inner()),
+            ConnectionError::ConnectionClosed(_) => Self::PeerTransportClose,
+            ConnectionError::TimedOut => Self::TransportTimeout,
+            ConnectionError::Reset => Self::TransportReset,
+            ConnectionError::LocallyClosed => Self::LocalClose,
+            _ => Self::TransportIo,
+        }
+    }
+
     pub(super) fn peer(code: u64) -> Self {
         if code == u64::from(VoiceLinkCloseReason::DONE.code()) {
             Self::PeerDone
@@ -280,6 +299,38 @@ struct IrohVoiceLink {
     link: IrohScopedLink,
     path: Arc<watch::Sender<HubTransportPath>>,
     path_task: Mutex<Option<JoinHandle<()>>>,
+    /// L6: this link's place among the few allowed the full video window, while it holds one.
+    large_window: Mutex<Option<LargeWindow>>,
+}
+
+/// 0.0.3 review L6: links the full [`STREAM_CONNECTION_RECEIVE_WINDOW_BYTES`] at once, every
+/// voice link of the process together. Each authenticated link could otherwise make the
+/// process buffer that much unread (75 links, about 3.6 GB); past these, a link gets
+/// [`SMALL_VIDEO_WINDOW_BYTES`], still far above a share's bandwidth-delay product.
+const MAX_LARGE_WINDOW_LINKS: usize = 8;
+/// The window of a link past [`MAX_LARGE_WINDOW_LINKS`]: four 2 MiB keyframes in flight.
+const SMALL_VIDEO_WINDOW_BYTES: u32 = 8 * 1024 * 1024;
+static LARGE_WINDOW_LINKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A held place among [`MAX_LARGE_WINDOW_LINKS`]; dropping it frees the place.
+struct LargeWindow;
+
+impl LargeWindow {
+    fn take() -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        LARGE_WINDOW_LINKS
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                (held < MAX_LARGE_WINDOW_LINKS).then_some(held + 1)
+            })
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for LargeWindow {
+    fn drop(&mut self) {
+        LARGE_WINDOW_LINKS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 impl IrohVoiceLink {
@@ -289,6 +340,7 @@ impl IrohVoiceLink {
             link: IrohScopedLink { connection },
             path: Arc::new(path),
             path_task: Mutex::new(None),
+            large_window: Mutex::new(None),
         }
     }
 }
@@ -318,9 +370,9 @@ fn publish_path(held: &watch::Sender<HubTransportPath>, current: HubTransportPat
 /// of a share open on `connection`, the endpoint allowing none by default,
 /// and raises what all of the connection's streams may buffer unread from
 /// the endpoint's window to [`STREAM_CONNECTION_RECEIVE_WINDOW_BYTES`].
-fn allow_video_streams(connection: &Connection) {
+fn allow_video_streams(connection: &Connection, window: u32) {
     connection.set_max_concurrent_uni_streams(VarInt::from_u32(STREAM_MAX_UNI_STREAMS));
-    connection.set_receive_window(VarInt::from_u32(STREAM_CONNECTION_RECEIVE_WINDOW_BYTES));
+    connection.set_receive_window(VarInt::from_u32(window));
 }
 
 /// Direct when the selected path is an IP path, relayed when it runs through
@@ -468,22 +520,9 @@ impl VoiceLinkTransport for IrohVoiceLink {
     }
 
     fn close_cause(&self) -> Option<VoiceLinkFailure> {
-        use iroh::endpoint::ConnectionError;
-        Some(match self.link.connection.close_reason()? {
-            ConnectionError::ApplicationClosed(close)
-                if close.reason.as_ref() == b"voice links closed" =>
-            {
-                VoiceLinkFailure::PeerListenerClosed
-            }
-            ConnectionError::ApplicationClosed(close) => {
-                VoiceLinkFailure::peer(close.error_code.into_inner())
-            }
-            ConnectionError::ConnectionClosed(_) => VoiceLinkFailure::PeerTransportClose,
-            ConnectionError::TimedOut => VoiceLinkFailure::TransportTimeout,
-            ConnectionError::Reset => VoiceLinkFailure::TransportReset,
-            ConnectionError::LocallyClosed => VoiceLinkFailure::LocalClose,
-            _ => VoiceLinkFailure::TransportIo,
-        })
+        Some(VoiceLinkFailure::from_close(
+            &self.link.connection.close_reason()?,
+        ))
     }
 
     fn stats(&self) -> VoiceLinkStats {
@@ -518,7 +557,19 @@ impl VoiceLinkTransport for IrohVoiceLink {
         if task.is_some() {
             return;
         }
-        allow_video_streams(&self.link.connection);
+        let large = LargeWindow::take();
+        allow_video_streams(
+            &self.link.connection,
+            if large.is_some() {
+                STREAM_CONNECTION_RECEIVE_WINDOW_BYTES
+            } else {
+                SMALL_VIDEO_WINDOW_BYTES
+            },
+        );
+        *self
+            .large_window
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = large;
         let watched = self.link.connection.clone();
         publish_path(&self.path, selected_path(&watched.paths()));
         let held = Arc::clone(&self.path);
@@ -535,6 +586,28 @@ impl VoiceLinkTransport for IrohVoiceLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0.0.3 review L6: only a few links at once may hold the full video window; a place
+    /// comes back when its link goes.
+    #[test]
+    fn only_a_few_links_hold_the_full_video_window() {
+        // Other tests in this process may hold places too: only the bound is exact.
+        let held: Vec<_> = (0..MAX_LARGE_WINDOW_LINKS + 4)
+            .filter_map(|_| LargeWindow::take())
+            .collect();
+        assert!(held.len() <= MAX_LARGE_WINDOW_LINKS);
+        assert!(
+            LARGE_WINDOW_LINKS.load(std::sync::atomic::Ordering::Acquire) <= MAX_LARGE_WINDOW_LINKS
+        );
+        let before = LARGE_WINDOW_LINKS.load(std::sync::atomic::Ordering::Acquire);
+        let released = held.len();
+        drop(held);
+        assert!(
+            LARGE_WINDOW_LINKS.load(std::sync::atomic::Ordering::Acquire) + released
+                <= before + MAX_LARGE_WINDOW_LINKS
+        );
+        const { assert!(SMALL_VIDEO_WINDOW_BYTES < STREAM_CONNECTION_RECEIVE_WINDOW_BYTES) };
+    }
 
     #[test]
     fn a_queue_of_more_than_five_datagrams_is_stale() {

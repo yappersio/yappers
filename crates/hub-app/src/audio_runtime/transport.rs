@@ -180,6 +180,10 @@ pub(super) struct DirectLink {
     send_pressure_drops: u16,
     sent_frames: u64,
     send_pressure_total: u64,
+    /// Review L2: the last round-trip time and path seen while the link was up. The report is
+    /// built after the connection closed, when iroh no longer has a selected path.
+    last_rtt: Option<Duration>,
+    last_path: hub_net::HubTransportPath,
 }
 
 impl DirectLink {
@@ -295,6 +299,8 @@ impl DirectLink {
             control_tx,
             tasks,
             started: Instant::now(),
+            last_rtt: None,
+            last_path: hub_net::HubTransportPath::Unknown,
             report_sequence: 1,
             last_peer_report_sequence: 0,
             send_pressure_drops: 0,
@@ -413,10 +419,11 @@ impl DirectLink {
         if report.report_sequence <= self.last_peer_report_sequence {
             return Err(LiveAudioTransportError::StaleReceiverReport);
         }
+        self.note_path();
         let feedback = engine_report(
             report,
             self.send_pressure_drops,
-            selected_rtt_ms(self.session.connection().selected_rtt()),
+            selected_rtt_ms(self.last_rtt),
         );
         self.send_pressure_drops = 0;
         self.last_peer_report_sequence = report.report_sequence;
@@ -475,15 +482,35 @@ impl DirectLink {
         }
     }
 
+    /// Keeps the current round-trip time and path while the link is up (L2).
+    fn note_path(&mut self) {
+        let connection = self.session.connection();
+        if let Some(rtt) = connection.selected_rtt() {
+            self.last_rtt = Some(rtt);
+        }
+        let path = connection.selected_transport().path;
+        if path != hub_net::HubTransportPath::Unknown {
+            self.last_path = path;
+        }
+    }
+
     /// Closes the link and reports it with its remote sender's totals.
     pub(super) fn finish(
-        self,
+        mut self,
         end: LiveAudioSessionEnd,
         receive: LinkReceiveMetrics,
     ) -> LiveAudioSessionReport {
+        // L2: a link still up reports what it sees now; one already closed reports the last
+        // round-trip time and path it saw, and why its connection closed.
+        self.note_path();
+        let link_failure = self
+            .session
+            .connection()
+            .close_reason()
+            .map(|reason| hub_net::voice_link::VoiceLinkFailure::from_close(&reason));
         let report = LiveAudioSessionReport {
             end,
-            path: self.session.connection().selected_transport().path,
+            path: self.last_path,
             duration_ms: duration_ms(self.started.elapsed()),
             sent_frames: self.sent_frames,
             playout_frames: receive.playout_frames,
@@ -505,8 +532,8 @@ impl DirectLink {
             min_bitrate_bps: 0,
             final_fec: false,
             send_pressure_drops: self.send_pressure_total,
-            final_rtt_ms: selected_rtt_ms(self.session.connection().selected_rtt()),
-            link_failure: None,
+            final_rtt_ms: selected_rtt_ms(self.last_rtt),
+            link_failure,
         };
         self.close();
         report

@@ -3372,6 +3372,13 @@ impl HubConnection {
         self.inner.close_reason().is_some()
     }
 
+    /// Why the connection closed, once it did: timed out, reset, closed by the peer (with its
+    /// code) or locally (review L2: reports name the real cause, not "connection lost").
+    #[must_use]
+    pub fn close_reason(&self) -> Option<iroh::endpoint::ConnectionError> {
+        self.inner.close_reason()
+    }
+
     /// Current RTT estimate for the selected direct or relay path.
     #[must_use]
     pub fn selected_rtt(&self) -> Option<Duration> {
