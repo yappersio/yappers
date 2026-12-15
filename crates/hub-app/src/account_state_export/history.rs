@@ -17,6 +17,11 @@ use hub_crypto::DeviceKeyBundle;
 /// The encoded rows one part takes at most: a part's ceiling less its own fields.
 pub(crate) const HISTORY_PART_ROW_BYTES: usize = MAX_ACCOUNT_STATE_EXPORT_BYTES - 256;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static STALL_PAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn consume_page<T>(
     after: u64,
     next_seq: u64,
@@ -108,7 +113,14 @@ pub(super) fn seal_history_parts(
                     AccountStateExportError::Incomplete
                 })
         });
-        let next = consume_page(after, page.next_seq, page.head_seq, entries, |entry| {
+        let cursor = (page.next_seq, page.head_seq);
+        #[cfg(test)]
+        let cursor = if STALL_PAGE.with(|flag| flag.replace(false)) {
+            (after, after + 1)
+        } else {
+            cursor
+        };
+        let next = consume_page(after, cursor.0, cursor.1, entries, |entry| {
             let bytes = postcard::experimental::serialized_size(&entry)
                 .map_err(|_| AccountStateExportError::Snapshot)?;
             if !open.is_empty() && open_bytes.saturating_add(bytes) > part_row_bytes {

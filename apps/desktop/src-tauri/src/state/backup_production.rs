@@ -26,13 +26,16 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use super::account_state_export::{AccountExportCommandError as Error, AccountExportInput};
-use super::settings_file::{SETTINGS_FORMAT_VERSION, read_sealed_settings_file, write_sealed_settings_file};
+use super::settings_file::{
+    SETTINGS_FORMAT_VERSION, read_sealed_settings_file, write_sealed_settings_file,
+};
 use super::{DesktopState, StartupAccount, encode_id};
 
 const SETTINGS_FILE: &str = "backup-settings.json";
 const PREFERENCES_FILE: &str = "backup-preferences.json";
 /// An unchanged account is backed up again after this long.
 pub(crate) const PRODUCTION_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const REFUSAL_RETRY: Duration = Duration::from_secs(5 * 60);
 
 fn error(code: &'static str) -> Error {
     Error { code }
@@ -51,10 +54,14 @@ fn read_policy(path: &Path) -> io::Result<Option<bool>> {
     if bytes.len() as u64 > MAX_POLICY_BYTES {
         return Err(io::Error::other("oversized backup policy"));
     }
-    let dir = path.parent().ok_or_else(|| io::Error::other("missing settings directory"))?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing settings directory"))?;
     let key = hub_store::data_key::for_data_dir(dir).map_err(io::Error::other)?;
-    let opened = key.sealed_files(hub_crypto::DataPurpose::JsonDocs)
-        .open(SETTINGS_FILE, &bytes).map_err(io::Error::other)?;
+    let opened = key
+        .sealed_files(hub_crypto::DataPurpose::JsonDocs)
+        .open(SETTINGS_FILE, &bytes)
+        .map_err(io::Error::other)?;
     #[derive(Deserialize)]
     struct Envelope {
         version: u32,
@@ -90,9 +97,13 @@ pub(super) fn load_backup_policy(app: &Arc<hub_app::HubApp>) -> BackupProduction
     let production = BackupProduction::default();
     let mut live = LIVE.lock_unpoisoned();
     live.retain(|_, owner| owner.app.strong_count() > 0);
-    live.insert(app.store().data_dir().to_path_buf(), LivePolicy {
-        app: Arc::downgrade(app), wake: Arc::downgrade(&production.wake),
-    });
+    live.insert(
+        app.store().data_dir().to_path_buf(),
+        LivePolicy {
+            app: Arc::downgrade(app),
+            wake: Arc::downgrade(&production.wake),
+        },
+    );
     production
 }
 
@@ -101,9 +112,13 @@ pub(super) fn import_backup_settings(data_dir: &Path, from: &Path) -> bool {
     let Ok(Some(enabled)) = read_policy(from) else {
         return false;
     };
-    let Some((app, wake)) = LIVE.lock_unpoisoned().get(data_dir)
+    let Some((app, wake)) = LIVE
+        .lock_unpoisoned()
+        .get(data_dir)
         .and_then(|owner| Some((owner.app.upgrade()?, owner.wake.upgrade()?)))
-    else { return false };
+    else {
+        return false;
+    };
     persist_policy(&app, &wake, enabled).is_ok()
 }
 
@@ -122,7 +137,12 @@ fn persist_policy(app: &hub_app::HubApp, wake: &Notify, enabled: bool) -> Result
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
-        write_sealed_settings_file(&path, &BackupSettingsFile { protect_trusted_friends: enabled })?;
+        write_sealed_settings_file(
+            &path,
+            &BackupSettingsFile {
+                protect_trusted_friends: enabled,
+            },
+        )?;
         #[cfg(test)]
         if FAIL_AFTER_SETTINGS_WRITE.with(|fail| fail.replace(false)) {
             return Err(io::Error::other("injected directory sync failure"));
@@ -144,6 +164,7 @@ struct Produced {
     evidence_revision: u64,
     preferences: [u8; 32],
     at: Instant,
+    retry_after: Duration,
 }
 
 #[derive(Default)]
@@ -275,7 +296,7 @@ impl DesktopState {
             .is_none_or(|last| {
                 last.evidence_revision != evidence_revision
                     || last.preferences != preferences
-                    || last.at.elapsed() >= PRODUCTION_INTERVAL
+                    || last.at.elapsed() >= last.retry_after
             });
         if !due {
             return false;
@@ -293,15 +314,21 @@ impl DesktopState {
         self.backup_production
             .waiting_for_unlock
             .store(waiting, Ordering::Release);
-        if produced.is_err() {
+        if waiting {
             return false;
         }
+        let success = produced.is_ok();
         *self.backup_production.last.lock_unpoisoned() = Some(Produced {
             evidence_revision,
             preferences,
             at: Instant::now(),
+            retry_after: if success {
+                PRODUCTION_INTERVAL
+            } else {
+                REFUSAL_RETRY
+            },
         });
-        true
+        success
     }
 }
 
@@ -329,18 +356,27 @@ mod tests {
         let state = DesktopState::open(Some(dir.path())).unwrap();
         state.create_account().await.unwrap();
         assert!(state.backup_friends_enabled());
-        assert!(import_backup_settings(state.app.store().data_dir(), &source.path().join(SETTINGS_FILE)));
+        assert!(import_backup_settings(
+            state.app.store().data_dir(),
+            &source.path().join(SETTINGS_FILE)
+        ));
         assert!(!state.backup_friends_enabled());
         state.set_backup_friends_enabled(true).await.unwrap();
         let preferences = hub_core::account_state_export::ExportPreferences {
             language: hub_core::bounded::BoundedString::new("en".into()).unwrap(),
             theme: hub_core::bounded::BoundedString::new("dark".into()).unwrap(),
-            requests_with_code: None, requests_from_spaces: None,
-            protect_trusted_friends: Some(false), nicknames: Default::default(),
-            spaces: Default::default(), desktop_documents: Default::default(), ext: Default::default(),
+            requests_with_code: None,
+            requests_from_spaces: None,
+            protect_trusted_friends: Some(false),
+            nicknames: Default::default(),
+            spaces: Default::default(),
+            desktop_documents: Default::default(),
+            ext: Default::default(),
         };
         let mut skipped = Vec::new();
-        state.install_native_preferences(&preferences, &mut skipped).await;
+        state
+            .install_native_preferences(&preferences, &mut skipped)
+            .await;
         assert!(skipped.is_empty());
         assert!(!state.app.friend_backup_exchange_enabled());
         state.set_backup_friends_enabled(true).await.unwrap();
@@ -348,7 +384,11 @@ mod tests {
         assert!(state.set_backup_friends_enabled(false).await.is_err());
         assert!(!state.app.friend_backup_exchange_enabled());
         drop(state);
-        assert!(!DesktopState::open(Some(dir.path())).unwrap().backup_friends_enabled());
+        assert!(
+            !DesktopState::open(Some(dir.path()))
+                .unwrap()
+                .backup_friends_enabled()
+        );
     }
 
     #[tokio::test]
