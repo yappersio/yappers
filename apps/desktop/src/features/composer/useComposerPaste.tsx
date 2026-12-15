@@ -44,7 +44,7 @@ export interface ComposerPasteOptions {
   /** Whether a long text may go as a file (not while an edit is open). */
   longText: boolean;
   /** Plain files have no reference spans. A Space must redact private names itself. */
-  fileText?(next: string): Promise<string | null>;
+  fileText?(next: string, includeDraft: boolean): Promise<string | null>;
   /** Puts files into the tray; says itself how that went to the reader. */
   addFiles(files: PastedSource[]): Promise<AddOutcome>;
 }
@@ -97,24 +97,28 @@ export function useComposerPaste(
       if (answer.status === "confirmed") {
         // A refused submission can return ahead of the original field and
         // typing can follow it. If we cannot identify it, stage only the paste.
-        const hasOriginal = (field: string) => {
+        const originalAt = (field: string) => {
           const at = field.indexOf(value);
+          return at === 0 || field[at - 1] === "\n" ? at : -1;
+        };
+        const hasOriginal = (field: string) => {
+          const at = originalAt(field);
           return value !== "" && at >= 0 && at === field.lastIndexOf(value);
         };
         let includeDraft = hasOriginal(now);
         let whole: string | null = includeDraft ? next : pasted;
         if (fileText) {
-          whole = await fileText(whole);
+          whole = await fileText(whole, includeDraft);
           if (whole !== null && isCurrent() && includeDraft && !hasOriginal(latest.current.value)) {
             includeDraft = false;
-            whole = await fileText(pasted);
+            whole = await fileText(pasted, false);
           }
         }
         if (whole === null || !isCurrent()) return;
         const outcome = await latest.current.addFiles([textFileSource(whole, LONG_TEXT_FILE_NAME)]);
         if (outcome.kind === "added" && isCurrent() && includeDraft) {
           const current = latest.current.value;
-          const at = current.endsWith(`\n${value}`) ? current.length - value.length : current.indexOf(value);
+          const at = current.endsWith(`\n${value}`) ? current.length - value.length : originalAt(current);
           if (at >= 0) latest.current.setValue(current.slice(0, at) + current.slice(at + value.length));
         }
       } else if (answer.status === "cancelled" && fits) {

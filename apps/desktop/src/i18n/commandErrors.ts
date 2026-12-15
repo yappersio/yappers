@@ -14,12 +14,12 @@ function text(en: string, tr: string, de: string, es: string, fr: string, ptBR: 
 // acquire different meanings in different features. Group only codes with the same remedy.
 const rows: readonly (readonly [string, LocalizedText])[] = [
   ["scoped_channel_unverified", text(
-    "A channel name could be private. Retry when the channel is available, or discard this message and pick the channel again.",
-    "Bir kanal adı gizli olabilir. Kanal erişilebilir olduğunda tekrar dene veya bu mesajı silip kanalı yeniden seç.",
-    "Ein Kanalname könnte privat sein. Versuche es erneut, wenn der Kanal verfügbar ist, oder verwirf die Nachricht und wähle den Kanal erneut aus.",
-    "El nombre de un canal podría ser privado. Reinténtalo cuando el canal esté disponible o descarta este mensaje y vuelve a elegir el canal.",
-    "Le nom d'un canal pourrait être privé. Réessaie quand le canal sera disponible ou supprime ce message et choisis à nouveau le canal.",
-    "O nome de um canal pode ser privado. Tente de novo quando o canal estiver disponível ou descarte a mensagem e escolha o canal novamente.",
+    "Some #names don't match a channel. Unmatched names will be visible to everyone in this channel. Send only if none are private.",
+    "Bazı #adlar bir kanalla eşleşmiyor. Bu kanaldaki herkes eşleşmeyen adları görecek. Yalnızca hiçbiri gizli değilse gönder.",
+    "Einige #Namen passen zu keinem Kanal. Alle in diesem Kanal sehen diese Namen. Sende die Nachricht nur, wenn keiner davon privat ist.",
+    "Algunos #nombres no coinciden con ningún canal. Todos en este canal verán esos nombres. Envía el mensaje solo si ninguno es privado.",
+    "Certains #noms ne correspondent à aucun salon. Tout le monde dans ce salon verra ces noms. Envoie le message seulement si aucun de ces noms n’est privé.",
+    "Alguns #nomes não correspondem a nenhum canal. Todos neste canal verão esses nomes. Envie a mensagem apenas se nenhum deles for privado.",
   )],
   ["mailbox_settings_in_use", text("Open Mailbox > Advanced on your main device. Check the mailbox and type the confirmation before changing it.", "Ana cihazında Posta kutusu > Gelişmiş bölümünü aç. Değiştirmeden önce posta kutusunu denetle ve onay ifadesini yaz.", "Öffne auf deinem Hauptgerät Briefkasten > Erweitert. Prüfe den Briefkasten und gib die Bestätigung ein, bevor du ihn änderst.", "Abre Buzón > Avanzado en tu dispositivo principal. Comprueba el buzón y escribe la confirmación antes de cambiarlo.", "Ouvre Boîte aux lettres > Avancé sur ton appareil principal. Vérifie la boîte aux lettres et saisis la confirmation avant de la changer.", "Abra Caixa de correio > Avançado no seu dispositivo principal. Verifique a caixa de correio e digite a confirmação antes de mudá-la.")],
   ["account_switching", text("This account is still opening. Try again in a moment.", "Bu hesap hâlâ açılıyor. Birazdan yeniden dene.", "Dieses Konto wird noch geöffnet. Versuche es gleich noch einmal.", "Esta cuenta aún se está abriendo. Reinténtalo en un momento.", "Ce compte est encore en cours d'ouverture. Réessaie dans un instant.", "Esta conta ainda está abrindo. Tente de novo em instantes.")],

@@ -7,10 +7,67 @@ type ChannelFacts = Pick<ScopedChannelSummary, "channelId" | "name" | "channelTy
 const WORD_CHARACTER = /[\p{L}\p{M}\p{N}_-]/u;
 const encoder = new TextEncoder();
 
-// Decompose for comparison only. A decomposed key also bounds the length
-// of the original spelling, whose UTF-16 offsets must reach native intact.
+// Fold for comparison only. Split before each non-word character so every
+// legal end of a channel name is a token boundary, even in "#staff room".
+const NAME_BOUNDARY = new RegExp(`(?!${WORD_CHARACTER.source})`, "u");
 function nameKey(name: string): string {
   return name.normalize("NFD").toLowerCase().toUpperCase().normalize("NFD");
+}
+
+interface NameNode {
+  next: Map<string, NameNode>;
+  fail?: NameNode;
+  match?: { channel: ChannelFacts; length: number };
+}
+
+// Reverse Aho-Corasick: the best match at each # is known in one pass,
+// even when names contain more hashes. Prefer the longest private match.
+function channelMatches(text: string, channels: readonly ChannelFacts[], requireKnown: boolean) {
+  const root: NameNode = { next: new Map() };
+  for (const channel of channels) {
+    if (!channel.name || (!channel.isPrivate && !requireKnown)) continue;
+    const tokens = `#${channel.name}`.split(NAME_BOUNDARY);
+    let node = root;
+    for (const token of tokens.reverse()) {
+      const key = nameKey(token);
+      let child = node.next.get(key);
+      if (!child) {
+        child = { next: new Map() };
+        node.next.set(key, child);
+      }
+      node = child;
+    }
+    if (!node.match?.channel.isPrivate) node.match = { channel, length: tokens.length };
+  }
+  function advance(node: NameNode, key: string): NameNode {
+    while (node.fail && !node.next.has(key)) node = node.fail;
+    return node.next.get(key) ?? root;
+  }
+  const queue = [root];
+  for (const node of queue) {
+    for (const [key, child] of node.next) {
+      child.fail = node.fail ? advance(node.fail, key) : root;
+      if (!child.match?.channel.isPrivate && child.fail.match) child.match = child.fail.match;
+      queue.push(child);
+    }
+  }
+
+  const matches = new Map<number, { channel: ChannelFacts; end: number }>();
+  if (!root.next.size) return matches;
+  const tokens = text.split(NAME_BOUNDARY);
+  const offsets = new Uint32Array(tokens.length + 1);
+  offsets[tokens.length] = text.length;
+  let node = root;
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const token = tokens[i]!;
+    offsets[i] = offsets[i + 1]! - token.length;
+    node = advance(node, nameKey(token));
+    if (node.match) {
+      const { channel, length } = node.match;
+      matches.set(offsets[i]!, { channel, end: offsets[i + length]! });
+    }
+  }
+  return matches;
 }
 
 // Match TextRef::fits at the native boundary. In particular, a stale picker
@@ -44,34 +101,24 @@ export function withPrivateChannelSpans(
   channels: readonly ChannelFacts[],
   requireKnown = false,
 ): SpaceReference[] {
-  const byName = new Map<string, ChannelFacts>();
-  let longest = 0;
-  for (const channel of channels) {
-    if (!channel.name || (!channel.isPrivate && !requireKnown)) continue;
-    const key = nameKey(channel.name);
-    if (!byName.get(key)?.isPrivate) byName.set(key, channel);
-    longest = Math.max(longest, key.length);
-  }
+  const names = channelMatches(text, channels, requireKnown);
   const publicNames = new Set<number>();
   const matches: SpaceReference[] = [];
   const recovered = new Map<string, number>();
   for (let at = text.indexOf("#"); at >= 0; at = text.indexOf("#", at + 1)) {
-    for (let end = Math.min(at + 1 + longest, text.length); end > at + 1; end--) {
-      if (WORD_CHARACTER.test(text[end] ?? "")) continue;
-      const channel = byName.get(nameKey(text.slice(at + 1, end)));
-      if (!channel) continue;
-      if (!channel.isPrivate) {
-        publicNames.add(at);
-        continue;
-      }
-      const id = channel.channelId;
-      const match: SpaceReference = { start: at, end, kind: "channel", id };
-      if (!fits(text, match)) throw new SendIntentError("invalid_send_request");
-      matches.push(match);
-      recovered.set(id, (recovered.get(id) ?? 0) + 1);
-      at = end - 1;
-      break;
+    const found = names.get(at);
+    if (!found) continue;
+    const { channel, end } = found;
+    if (!channel.isPrivate) {
+      publicNames.add(at);
+      continue;
     }
+    const id = channel.channelId;
+    const match: SpaceReference = { start: at, end, kind: "channel", id };
+    if (!fits(text, match)) throw new SendIntentError("invalid_send_request");
+    matches.push(match);
+    recovered.set(id, (recovered.get(id) ?? 0) + 1);
+    at = end - 1;
   }
 
   const result: SpaceReference[] = [];

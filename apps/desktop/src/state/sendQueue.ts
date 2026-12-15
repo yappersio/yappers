@@ -23,8 +23,8 @@
 //    completed by `redactReferences` (`scopedSpaces/sendRedaction.ts`) when it
 //    is kept and when it is sent: a private channel's "#name" always carries
 //    its span, and the send waits for the Space's channel list before a
-//    "#name" no span covers goes out. A name left unchecked at Enter
-//    must resolve to a channel before dispatch.
+//    "#name" no span covers goes out. Unchecked names must resolve to a
+//    channel unless the reader explicitly confirms unmatched text on Retry.
 // 5. References persist with the intent. The kept intent holds every channel
 //    span (`sendIntents.ts`, refused rather than kept short), so a restart
 //    sends exactly what Enter would have sent.
@@ -82,6 +82,8 @@ export interface PendingSend<Target> {
 export const SEND_DISCARD_FAILED = "send_discard_failed";
 
 export interface SendStatus {
+  /** Acknowledged by the reader for this attempt only. Never persisted. */
+  confirmedError?: string;
   /** Cancellation owns this row until deletion is acknowledged; Send again is forbidden. */
   discard?: "pending" | "failed";
   state: SendItemState;
@@ -126,7 +128,7 @@ export interface HydratedSend<Target> {
 export interface SendQueueDependencies<Target, Result> {
   keyOf(target: Target): string;
   /** Sends one message; `requestId` names its kept send request, null for one this queue alone holds. */
-  send(target: Target, text: string, requestId: string | null): Promise<Result>;
+  send(target: Target, text: string, requestId: string | null, confirmedError?: string): Promise<Result>;
   /** The sent message's page key in the response. */
   confirmationIdOf(result: Result): string;
   /** A send was confirmed (refresh the page, report delivery). */
@@ -172,7 +174,7 @@ export interface SendQueue<Target> {
   /** Sends again, every target's rows in their order. */
   release(): void;
   /** Sends a failed row again (and what waited behind it). */
-  retry(localId: string): void;
+  retry(localId: string, confirmedError?: string): void;
   /** Durable deletion is acknowledged first; rejection keeps the row blocked for another discard. */
   discard(localId: string): Promise<boolean>;
   /** Removes the sent rows whose messages `confirmedIds` (the page's message ids) now holds. */
@@ -317,7 +319,8 @@ export function createSendQueue<Target, Result>(
         dependencies.trace?.("send.start", { key, localId: next.localId });
         let result: Result;
         try {
-          result = await dependencies.send(next.target, next.text, next.requestId);
+          const confirmed = status[next.localId]?.confirmedError;
+          result = await dependencies.send(next.target, next.text, next.requestId, ...(confirmed ? [confirmed] : []));
         } catch (error) {
           const errorCode = dependencies.errorCodeOf(error);
           dependencies.trace?.("send.failed", { key, localId: next.localId, errorCode });
@@ -488,12 +491,13 @@ export function createSendQueue<Target, Result>(
       changedDuringLoad.clear();
       for (const key of Object.keys(store.getState().rows)) void drain(key);
     },
-    retry(localId) {
+    retry(localId, confirmedError) {
       const row = local.get(localId);
       const status = store.getState().status[localId];
       if (row === undefined || status?.state !== "failed" || status.discard !== undefined) return;
+      if (confirmedError !== undefined && status.errorCode !== confirmedError) return;
       keep((durability) => durability.mark(row.requestId ?? "", false, null), row);
-      setStatus(localId, { state: "queued", errorCode: null, confirmationId: null });
+      setStatus(localId, { state: "queued", errorCode: null, confirmationId: null, ...(confirmedError && { confirmedError }) });
       void drain(row.key);
       for (const notify of localSends) notify(row.key);
     },

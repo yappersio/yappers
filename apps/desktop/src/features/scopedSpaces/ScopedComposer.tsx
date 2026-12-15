@@ -655,9 +655,9 @@ export function ScopedComposer({
     counter: COUNTER,
     limitLabel: composerText.limitCharacters(numbers.format(SCOPED_MESSAGE_MAX_LENGTH)),
     longText: editing === null && canAttach,
-    async fileText(next) {
+    async fileText(next, includeDraft) {
       try {
-        const picks = adjustReferences(value, next, freeDraft(shown).references);
+        const picks = includeDraft ? adjustReferences(value, next, freeDraft(shown).references) : [];
         return await redactedFileText(spaceId, next, picks, scopedChannelSource);
       } catch (error) {
         setFeedback({ tone: "danger", text: text.errorMessage(commandErrorCode(error)) });

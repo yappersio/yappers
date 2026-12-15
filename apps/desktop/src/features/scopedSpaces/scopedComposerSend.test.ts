@@ -31,6 +31,51 @@ const span = (start: number, name: string, id: string): SpaceReference =>
 const sent = () => native.sends.map(({ text, references }) => ({ text, references }));
 
 describe("desktop send regressions", () => {
+  it("releases an offline issue number in order only after confirmation and a fresh channel check", async () => {
+    const view = channelComposer(session({ heldAtStart: true }), CHANNEL);
+    const text = "fixed in PR #42, see #staff";
+    view.type(text);
+    await view.enter();
+    view.type("later");
+    await view.enter();
+    const ids = native.rows.map(row => row.requestId);
+    native.channels = [];
+    await restart();
+    expect(native.rows[0]?.errorCode).toBe("scoped_channel_unverified");
+    const world = await restart();
+    const first = world.scoped.store.getState().rows[`${SPACE}:${CHANNEL}`]![0]!;
+    world.scoped.retry(first.localId);
+    await settle();
+    expect(sent()).toEqual([]);
+    native.channels = [{ channelId: STAFF, name: "staff", isPrivate: true }];
+    world.scoped.retry(first.localId, "scoped_channel_unverified");
+    await settle();
+    await restart();
+    expect(sent()).toEqual([{ text, references: [span(text.indexOf("#staff"), "staff", STAFF)] },
+      { text: "later", references: [] }]);
+    expect(native.sends.map(row => row.requestId)).toEqual(ids);
+  });
+
+  it.each([1, 2])("lets the reader confirm a v%i hashtag but still requires a readable list", async v => {
+    const text = "see #release";
+    const intent = JSON.stringify({ v, kind: "space", spaceId: SPACE, channelId: CHANNEL, text });
+    native.rows.push({ requestId: "a".repeat(32), intent, createdAtMs: 1, state: "queued", errorCode: null });
+    native.channels = [];
+    const world = await restart();
+    const id = world.scoped.store.getState().rows[`${SPACE}:${CHANNEL}`]![0]!.localId;
+    native.channels = null;
+    world.scoped.retry(id, "scoped_channel_unverified");
+    await vi.waitFor(() => expect(native.rows[0]?.errorCode).toBe("scoped_busy"));
+    expect(sent()).toEqual([]);
+    native.channels = [];
+    world.scoped.retry(id);
+    await settle();
+    expect(native.rows[0]?.errorCode).toBe("scoped_channel_unverified");
+    world.scoped.retry(id, "scoped_channel_unverified");
+    await settle();
+    expect(sent()).toEqual([{ text, references: [] }]);
+  });
+
   it.each([["staff", "Staff"], ["staff", "STAFF"], ["café", "CAFE\u0301"], ["cafe\u0301", "café"]])(
     "preserves the typed UTF-16 span for private %s written as %s", async (name, typed) => {
       native.channels = [{ channelId: STAFF, name, isPrivate: true }];

@@ -1,7 +1,7 @@
 // G0 finding 6: the work on references grows with their number, not its square -- counted as the
 // reviewer counted it, by the reads of the reference list.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { adjustReferences } from "../composer/referenceModel";
 import type { SpaceReference } from "../../state/sendIntents";
@@ -23,12 +23,46 @@ function counted(references: SpaceReference[]) {
 }
 
 describe("finding 6: reference work grows with the references, not their square", () => {
+  it("normalizes only linear input even with overlapping runs of hashes", () => {
+    const name = "#".repeat(99) + "x";
+    const text = "#".repeat(400) + "X";
+    const normalize = String.prototype.normalize;
+    let units = 0;
+    const spy = vi.spyOn(String.prototype, "normalize").mockImplementation(function (this: string, form) {
+      units += this.length;
+      return normalize.call(this, form);
+    });
+    try {
+      const spans = withPrivateChannelSpans(text, [], [{ channelId: STAFF, name, channelType: "text", isPrivate: true }]);
+      expect(spans).toEqual([{ start: 300, end: 401, kind: "channel", id: STAFF }]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(units).toBeLessThan(4 * (name.length + text.length));
+  });
+
   it("masks typed names and renamed picks in generated plain-text attachments", async () => {
     const channels = [{ channelId: STAFF, name: ".staff", channelType: "text" as const, isPrivate: true }];
     const source = { known: () => channels, load: async () => {} };
     const picks = [{ start: 0, end: 6, kind: "channel" as const, id: STAFF }];
     expect(await redactedFileText("s", "#staff and #.staff", picks, source)).toBe("#… and #…");
   });
+
+  it("matches whole names, preferring the longest private span at each hash", () => {
+    const privateChannel = { channelId: STAFF, channelType: "text" as const, isPrivate: true };
+    const text = "#straße room! #straße lobby";
+    const channels = [
+      { ...privateChannel, name: "STRASSE" },
+      { ...privateChannel, name: "STRASSE ROOM" },
+      { ...privateChannel, name: "STRASSE LOBBY", isPrivate: false, channelId: "1".repeat(64) },
+    ];
+    expect(withPrivateChannelSpans(text, [], channels, true)).toEqual([
+      { start: 0, end: 12, kind: "channel", id: STAFF },
+      { start: 14, end: 21, kind: "channel", id: STAFF },
+    ]);
+    expect(withPrivateChannelSpans("#straßen", [], channels)).toEqual([]);
+  });
+
   const picks = (count: number) => {
     const text = "#c ".repeat(count);
     const references = Array.from({ length: count }, (_, index): SpaceReference => ({ start: index * 3, end: index * 3 + 2, kind: "channel", id: STAFF }));

@@ -26,7 +26,7 @@ import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { HubDeliveryTick } from "../../shared/ui/composite/HubDeliveryTick";
 import { HubMessageRow, type MessageRowContent } from "../../shared/ui/composite/HubMessageRow";
 import { toast } from "../../shared/ui/overlay/toast";
-import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { requestConfirm, useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
@@ -883,6 +883,19 @@ export function pendingMessageRow(
   const tick = sendTick(status.state);
   const label =
     tick === "queued" ? text.messageQueued : tick === "failed" ? text.messageNotSent : text.messageSending;
+  async function retry() {
+    if (status.errorCode !== "scoped_channel_unverified") return scopedSendQueue.retry(localId);
+    const isCurrent = () => scopedSendQueue.store.getState().status[localId] === status;
+    const answer = await requestConfirm({
+      title: text.messageNotSent,
+      description: text.errorMessage(status.errorCode),
+      details: message.content.kind === "available" ? message.content.text : null,
+      confirmLabel: text.send,
+      tone: "danger",
+      target: { key: `retry-send:${localId}`, isCurrent },
+    });
+    if (answer.status === "confirmed" && isCurrent()) scopedSendQueue.retry(localId, status.errorCode);
+  }
   return (
     <HubMessageRow
       messageKey={message.messageId}
@@ -907,7 +920,7 @@ export function pendingMessageRow(
                 : status.discard === "failed" ? extras.composer.discardSendFailed
                 : text.sendFailed(text.errorMessage(status.errorCode))}
             </span>
-            {status.discard === undefined && <HubButton variant="link" size="xs" onClick={() => scopedSendQueue.retry(localId)}>
+            {status.discard === undefined && <HubButton variant="link" size="xs" onClick={() => void retry()}>
               {text.retry}
             </HubButton>}
             <HubButton variant="link" size="xs" disabled={status.discard === "pending"} onClick={extras.discard}>

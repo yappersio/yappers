@@ -93,7 +93,7 @@ export const scopedSendDurability: SendQueueDurability<ScopedSendTarget> = {
 
 /** The channel queue's wiring over the bridge and the query store (tests pass their own `send` and durability). */
 export function scopedSendDependencies(
-  send: (target: ScopedSendTarget, text: string, requestId: string | null) => Promise<ScopedMessageSentResponse>,
+  send: SendQueueDependencies<ScopedSendTarget, ScopedMessageSentResponse>["send"],
   refresh: (target: ScopedSendTarget) => void,
   durability?: SendQueueDurability<ScopedSendTarget>,
 ): SendQueueDependencies<ScopedSendTarget, ScopedMessageSentResponse> {
@@ -134,9 +134,10 @@ export async function sendScoped(
   target: ScopedSendTarget,
   text: string,
   requestId: string | null = null,
+  confirmedError?: string,
 ): Promise<ScopedMessageSentResponse> {
-  // An unchecked name may have been private and renamed during an outage.
-  const requireKnown = requestId !== null && !target.channelsChecked;
+  // Confirmation covers only unmatched text. Still look up and mask private names.
+  const requireKnown = requestId !== null && !target.channelsChecked && confirmedError !== "scoped_channel_unverified";
   const references = await redactReferences(target.spaceId, text, target.references ?? [], scopedChannelSource, requireKnown);
   const args = [
     target.spaceId,

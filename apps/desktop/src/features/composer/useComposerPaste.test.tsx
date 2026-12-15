@@ -143,6 +143,20 @@ describe("a paste of text", () => {
 });
 
 describe("Send as message.txt", () => {
+  it.each(["prompt", "staging"])("leaves a coincidental substring typed during the %s alone", async when => {
+    const { options: opts, addFiles, setValue } = options({ value: "a" });
+    handlerFor(opts)(pasteEvent({ text: LONG, start: 1 }).event);
+    if (when === "prompt") opts.value = "cat";
+    else addFiles.mockImplementation(async () => {
+      opts.value = "cat";
+      return { kind: "added" };
+    });
+    confirmQueue.settle(prompt().id, { status: "confirmed" });
+    await settled();
+    expect(await addFiles.mock.calls[0]![0][0]!.content.text()).toBe(when === "prompt" ? LONG : `a${LONG}`);
+    expect(setValue).not.toHaveBeenCalled();
+  });
+
   it("never adds a refused earlier submission restored while the prompt was open", async () => {
     const { options: opts, addFiles, setValue } = options({ value: "abc" });
     handlerFor(opts)(pasteEvent({ text: LONG, start: 1, end: 2 }).event);
@@ -205,10 +219,14 @@ describe("Send as message.txt", () => {
     }
   });
 
-  it("keeps a draft the reader went on typing while the file was staged", async () => {
+  it.each([
+    ["before and then some more", "and then some more"],
+    ["before and before again", "and before again"],
+    ["before \nbefore ", "before \n"],
+  ])("removes just the staged draft when the field becomes %j", async (current, remaining) => {
     const { options: opts, addFiles, setValue } = options({ value: "before " });
     addFiles.mockImplementation(() => {
-      opts.value = "before and then some more";
+      opts.value = current;
       return Promise.resolve({ kind: "added" });
     });
     handlerFor(opts)(pasteEvent({ text: LONG, start: 7 }).event);
@@ -216,7 +234,7 @@ describe("Send as message.txt", () => {
     await settled();
     expect(addFiles).toHaveBeenCalledTimes(1);
     expect(await addFiles.mock.calls[0]![0][0]!.content.text()).toBe(`before ${LONG}`);
-    expect(setValue).toHaveBeenCalledWith("and then some more");
+    expect(setValue).toHaveBeenCalledWith(remaining);
   });
 });
 
