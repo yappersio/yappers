@@ -115,6 +115,11 @@ pub enum AccountBackupImportError {
     TooLarge,
     #[error("account backup file changed during read")]
     Changed,
+    #[error("the skipped backup has message history awaiting import or explicit discard")]
+    SkippedSelectionHasHistory {
+        skipped_hash: [u8; 32],
+        replacement: Box<ReviewedBackupDecision>,
+    },
     #[error("account backup payload format is unsupported")]
     Unsupported,
     #[error("account backup payload is malformed")]
@@ -1026,6 +1031,10 @@ impl HubApp {
             self.store()
                 .keep_found_restore_copy(ciphertext_hash, blob)?;
         }
+        #[cfg(test)]
+        if let Some(applied) = AFTER_BACKUP_APPLY.take() {
+            applied.send(()).unwrap();
+        }
         Ok((adoption, review))
     }
 
@@ -1078,6 +1087,14 @@ impl HubApp {
             .ok_or(AccountBackupImportError::NoAccount)?
             .account_id();
         let imports = self.backup_imports(owner);
+        #[cfg(test)]
+        if let Some(probe) = BACKUP_FINISH_PROBE.take() {
+            let blocked = matches!(
+                imports.completion.try_write(),
+                Err(std::sync::TryLockError::WouldBlock)
+            );
+            probe.send(blocked).unwrap();
+        }
         let _active = imports
             .completion
             .write()
@@ -1610,6 +1627,10 @@ fn fingerprints<T: serde::Serialize>(
 thread_local! {
     pub(crate) static PARKED_ROWS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static BEFORE_BACKUP_APPLY: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+    pub(crate) static BACKUP_FINISH_PROBE: std::cell::Cell<Option<std::sync::mpsc::Sender<bool>>> =
+        const { std::cell::Cell::new(None) };
+    pub(crate) static AFTER_BACKUP_APPLY: std::cell::Cell<Option<std::sync::mpsc::Sender<()>>> =
         const { std::cell::Cell::new(None) };
 }
 

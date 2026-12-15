@@ -410,6 +410,51 @@ fn cutoff_003_skipped_selection_can_be_imported_manually_after_reopen() {
 }
 
 #[test]
+fn cutoff_003_skipped_history_offers_a_choice_before_importing_a_different_file() {
+    use crate::AccountBackupImportError;
+    let (source, _source_dir) = account();
+    let signer = root(&source);
+    let a = source.export_account_state(Some(&signer), preferences(), &mut OsEntropy).unwrap();
+    let b = source.export_account_state(Some(&signer), preferences(), &mut OsEntropy).unwrap();
+    let history = signed_history(&signer, a.bytes());
+    let (app, directory) = fresh_sibling(&source);
+    let owner = signer.root().account_id();
+    open_search(&app);
+    let held = select_file(&app, a.bytes(), &history);
+    assert!(matches!(
+        app.adopt_settings_account_backup(&root(&app), b.bytes()),
+        Err(AccountBackupImportError::Changed)
+    ));
+    assert!(app.skip_restore_backup_search());
+    let Err(AccountBackupImportError::SkippedSelectionHasHistory { skipped_hash, .. }) =
+        app.adopt_settings_account_backup(&root(&app), b.bytes())
+    else {
+        panic!("a skipped selection with history needs an actionable choice");
+    };
+    assert_eq!(skipped_hash, held.ciphertext_hash);
+    drop(app);
+
+    // Cancelling leaves the exact selected file available, even without its original path.
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let journal = app.store().account_backup_adoptions();
+    let saved = journal.selected_decision(journal.restore_identity(owner).unwrap()).unwrap().unwrap();
+    assert_eq!(saved.pending, held);
+    assert_eq!(saved.history, history);
+    let session = root(&app);
+    let (_, first) = app.adopt_settings_account_backup(&session, saved.pending.blob()).unwrap();
+    assert_eq!(journal.reviewed_history(&first).unwrap(), Some(history));
+    assert!(app.finish_account_backup_reviewed(&first).unwrap());
+    let (_, second) = app.adopt_settings_account_backup(&session, b.bytes()).unwrap();
+    drop(session);
+    drop(app);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let (_, resumed) = app.resume_account_backup(&root(&app), b.bytes()).unwrap();
+    assert_eq!(resumed.as_ref(), Some(&second));
+    assert_eq!(app.store().account_backup_adoptions().reviewed_history(&second).unwrap(), Some(vec![]));
+    assert!(app.finish_account_backup_reviewed(&second).unwrap());
+}
+
+#[test]
 fn cutoff_003_middle_file_requires_review_against_newest_offer() {
     let (source, _dir) = account();
     let session = root(&source);
@@ -640,6 +685,83 @@ async fn cutoff_003_narrower_copy_leaves_other_parked_evidence() {
     bounded(source_server.shutdown()).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cutoff_003_damaged_recovery_rows_isolate_only_the_parked_peer() {
+    use redb::{ReadableDatabase, TableDefinition};
+
+    let (source, _source_dir) = account();
+    let (first, _first_dir) = account();
+    let (second, _second_dir) = account();
+    let local = bounded(BuddyServer::start(source.clone())).await;
+    let damaged = bounded(BuddyServer::start(first.clone())).await;
+    let healthy = bounded(BuddyServer::start(second.clone())).await;
+    befriend(&source, &local, &first, &damaged).await;
+    befriend(&source, &local, &second, &healthy).await;
+    let owner = local.account();
+    let file = source
+        .export_account_state(Some(&root(&source)), preferences(), &mut OsEntropy)
+        .unwrap();
+    let (target, directory) = fresh_sibling(&source);
+    let path = target.store().database_path();
+    drop(target);
+
+    let key = |peer: AccountId| [owner.as_bytes().as_slice(), peer.as_bytes()].concat();
+    let rows = [
+        ("parked_backup_relationships", key(damaged.account()), vec![2, 9, 8]),
+        ("restored_ignores", key(healthy.account()), vec![1]),
+    ];
+    {
+        let database = hub_store::open_database_file(&path, false).unwrap();
+        let write = database.begin_write().unwrap();
+        for (name, key, bytes) in &rows {
+            write
+                .open_table(TableDefinition::<&[u8], &[u8]>::new(name))
+                .unwrap()
+                .insert(key.as_slice(), bytes.as_slice())
+                .unwrap();
+        }
+        write.commit().unwrap();
+    }
+    let check = |app: &HubApp, result: &crate::AccountBackupAdoption| {
+        assert!(!result.is_complete());
+        assert!(result.lanes_left > 0);
+        let view = app.current_checkpoint(owner).unwrap();
+        let accepted = |peer| view.snapshot.id_body.contacts.as_slice().iter().any(|row| {
+            row.peer_account == peer && row.state == ContactState::ACCEPTED
+        });
+        assert!(accepted(healthy.account()));
+        assert!(!accepted(damaged.account()));
+        assert_eq!(
+            app.store().own_account_backup_versions().state(owner).unwrap().adopted_floor,
+            None
+        );
+        assert!(app.store().found_restore_copies().unwrap().iter().any(|(hash, bytes)| {
+            *hash == result.ciphertext_hash && bytes.as_slice() == file.bytes()
+        }));
+        // The strict export reader must still report incomplete coverage.
+        assert!(matches!(app.store().backup_recovery_rows(owner), Err(hub_store::StoreError::Corrupt(_))));
+    };
+    let target = HubApp::open(Some(directory.path())).unwrap();
+    let (result, decision) = target.adopt_settings_account_backup(&root(&target), file.bytes()).unwrap();
+    check(&target, &result);
+    drop(target);
+    let target = HubApp::open(Some(directory.path())).unwrap();
+    let (replayed, saved) = target.resume_account_backup(&root(&target), file.bytes()).unwrap();
+    assert_eq!(saved.as_ref(), Some(&decision));
+    check(&target, &replayed);
+    assert!(target.finish_account_backup_reviewed(&decision).unwrap());
+    drop(target);
+    let database = hub_store::open_database_file(&path, true).unwrap();
+    let read = database.begin_read().unwrap();
+    for (name, key, original) in rows {
+        let table = read.open_table(TableDefinition::<&[u8], &[u8]>::new(name)).unwrap();
+        assert_eq!(table.get(key.as_slice()).unwrap().unwrap().value(), original.as_slice());
+    }
+    bounded(healthy.shutdown()).await;
+    bounded(damaged.shutdown()).await;
+    bounded(local.shutdown()).await;
+}
+
 #[test]
 fn cutoff_003_adoption_cost_with_unrelated_parked_pairs() {
     use crate::account_state_import::PARKED_ROWS_READ;
@@ -742,6 +864,56 @@ fn cutoff_003_conflicting_offer_after_begin_cannot_strand_the_journal() {
     assert_eq!(adopted.ciphertext_hash, unsigned.ciphertext_hash);
     assert_eq!(resumed.as_ref(), Some(&decision));
     assert!(app.finish_account_backup_reviewed(&decision).unwrap());
+}
+
+#[test]
+fn cutoff_003_finish_waits_for_checked_replay_to_apply() {
+    use crate::account_state_import::{AFTER_BACKUP_APPLY, BACKUP_FINISH_PROBE, BEFORE_BACKUP_APPLY};
+    use std::sync::mpsc::channel;
+
+    let (app, directory) = account();
+    let session = root(&app);
+    let file = app.export_account_state(Some(&session), preferences(), &mut OsEntropy).unwrap();
+    let (_, original) = app.adopt_settings_account_backup(&session, file.bytes()).unwrap();
+    let (start, ready) = channel();
+    let (probe, attempted) = channel();
+    let (applied, completed) = channel();
+    let timeout = Duration::from_secs(30);
+    let replacement = std::thread::scope(|scope| {
+        let other = app.clone();
+        let first = original.clone();
+        let bytes = file.bytes().to_vec();
+        let finish = scope.spawn(move || {
+            ready.recv_timeout(timeout).unwrap();
+            BACKUP_FINISH_PROBE.set(Some(probe));
+            assert!(other.finish_account_backup_reviewed(&first).unwrap());
+            completed.try_recv().expect("finish overtook replay effects");
+            let next = other.review_account_backup_decision(
+                &bytes, &[], BackupDecisionMode::Settings, BackupDecisionIntent::Current,
+                BackupSettingsDisposition::KeepLocal,
+            ).unwrap();
+            let result = other.adopt_account_backup_reviewed(&root(&other), &next, &bytes, &[], false).unwrap();
+            assert!(result.preferences.is_none());
+            next
+        });
+        BEFORE_BACKUP_APPLY.set(Some(Box::new(move || {
+            start.send(()).unwrap();
+            assert!(attempted.recv_timeout(timeout).unwrap(), "finish found no replay reader");
+        })));
+        AFTER_BACKUP_APPLY.set(Some(applied));
+        let (result, decision) = app.resume_account_backup(&session, file.bytes()).unwrap();
+        assert_eq!(decision.as_ref(), Some(&original));
+        assert!(result.preferences.is_some());
+        finish.join().unwrap()
+    });
+    drop(session);
+    drop(app);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    assert!(!app.finish_account_backup_reviewed(&original).unwrap());
+    let (result, saved) = app.resume_account_backup(&root(&app), file.bytes()).unwrap();
+    assert_eq!(saved.as_ref(), Some(&replacement));
+    assert!(result.preferences.is_none());
+    assert!(app.finish_account_backup_reviewed(&replacement).unwrap());
 }
 
 #[test]
