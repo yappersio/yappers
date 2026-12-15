@@ -278,7 +278,7 @@ impl HubApp {
         entropy: &mut impl EntropySource,
     ) -> Result<PendingAccountStateExport, AccountStateExportError> {
         let root = root.ok_or(AccountStateExportError::WaitingForUnlock)?;
-        let _operation = self
+        let operation = self
             .account_backup_operations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -850,7 +850,7 @@ impl HubApp {
         // A file with an unreadable history page never reaches the signed floor.
         // Release the snapshot lock before scanning history. The final CAS still
         // rejects newer seals or changes to the captured account evidence.
-        drop(_operation);
+        drop(operation);
         let history = if let Some((device, part_row_bytes)) = history_source {
             history::seal_history_parts(
                 self,
@@ -1115,6 +1115,92 @@ mod tests {
                 .unwrap()
                 .1,
             complete.bytes()
+        );
+    }
+
+    #[test]
+    fn export_003_later_restore_can_apply_the_last_complete_friend_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(dir.path())).unwrap();
+        let password = VaultPassword::new("test-export-followup");
+        app.create_account(InitialVaultProtector::Password(&password))
+            .unwrap();
+        let owner = app.store().local_identity().unwrap().unwrap().account_id();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(VaultKey::new(owner, VaultRecordKind::Root), &password, 1)
+            .unwrap();
+        let complete = app
+            .export_account_state(Some(&root), prefs(), &mut OsEntropy)
+            .unwrap();
+        app.keep_own_backup_for_buddies(complete.bytes(), 1)
+            .unwrap();
+        let partial = app
+            .export_desktop_backup(&root, None, prefs(), true, &mut OsEntropy)
+            .unwrap();
+        assert!(partial.is_partial());
+        let out = tempfile::tempdir().unwrap();
+        let raced = out.path().join("raced");
+        let staged = partial.stage(&app, &raced).unwrap();
+        std::fs::write(&raced, complete.bytes()).unwrap();
+        assert!(staged.promote(&app).is_err());
+        let versions = app.store().own_account_backup_versions();
+        let advertised = versions.state(owner).unwrap().newest_known().unwrap();
+        let saved = partial.save(&app, &out.path().join("partial")).unwrap();
+        assert!(matches!(
+            saved,
+            AccountStateExportSaveOutcome::PartialSaved { .. }
+        ));
+        assert_eq!(
+            versions.state(owner).unwrap().newest_known(),
+            Some(advertised)
+        );
+
+        let fresh = tempfile::tempdir().unwrap();
+        let restored = HubApp::open(Some(fresh.path())).unwrap();
+        restored
+            .import_account(
+                &root.backup_words(),
+                InitialVaultProtector::Password(&password),
+            )
+            .unwrap();
+        let journal = restored.store().account_backup_adoptions();
+        let restore = journal.restore_identity(owner).unwrap();
+        journal.raise_restore_anchor(restore, advertised).unwrap();
+        restored
+            .store()
+            .write_restore_backup_search_window(hub_store::RestoreBackupSearchWindow {
+                opened_ms: 1,
+                until_ms: 100,
+                skipped: false,
+                started_empty: false,
+            })
+            .unwrap();
+        let (_, friend) = app
+            .store()
+            .backup_buddies()
+            .held_file(owner)
+            .unwrap()
+            .unwrap();
+        let review = journal
+            .review_decision(
+                owner,
+                &friend,
+                &[],
+                hub_store::BackupDecisionMode::Restore {
+                    source: hub_store::RestoreAttemptSource::Friend,
+                    defer: false,
+                },
+                hub_store::BackupDecisionIntent::Current,
+                hub_store::BackupSettingsDisposition::ApplyReviewed,
+            )
+            .unwrap();
+        assert_eq!(advertised, review.version());
+        journal.begin_reviewed(&review, &friend, &[], 2).unwrap();
+        assert_eq!(
+            journal.resume_decision(owner).unwrap().unwrap().settings,
+            hub_store::BackupSettingsDisposition::ApplyReviewed
         );
     }
 

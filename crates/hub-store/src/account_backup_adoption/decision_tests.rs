@@ -1,5 +1,6 @@
 use super::*;
 use crate::account_backup_test_vectors::{BASE, NEXT, hex_blob, owner};
+use crate::{RestoreAttempt, RestoreAttemptSource, RestoreBackupSearchWindow};
 use hub_core::governance::GovernanceRefs;
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, IrohEndpointSecret, OsEntropy, VaultPassword, VaultRecord,
@@ -105,6 +106,19 @@ fn decision_003_pending_pick_reopens_before_window_and_empty_replacement() {
     assert_eq!(saved.history, parts);
     assert_eq!(saved.review.unwrap(), picked);
     let replacement = file_review(&store, &next, &[], false);
+    FAIL_BEFORE_DECISION_COMMIT.with(|fail| fail.set(true));
+    assert!(
+        journal
+            .select_reviewed(&replacement, &next, &[], 0)
+            .is_err()
+    );
+    drop(store);
+    let store = Store::open(Some(dir.path())).unwrap();
+    let journal = store.account_backup_adoptions();
+    let intact = journal.selected_decision(attempt).unwrap().unwrap();
+    assert_eq!(intact.pending.blob(), base);
+    assert_eq!(intact.history, parts);
+    assert_eq!(intact.review.unwrap(), picked);
     journal
         .select_reviewed(&replacement, &next, &[], 0)
         .unwrap();
@@ -520,6 +534,11 @@ fn decision_003_finish_after_start_empty_close_or_same_source_settlement() {
             )
             .unwrap();
         journal.begin_reviewed(&review, &blob, &[], 2).unwrap();
+        // The ordinary settle path carries forward the source it reads at this point.
+        assert_eq!(
+            store.restore_attempt().unwrap().unwrap().source,
+            Some(source)
+        );
         match change {
             0 => store
                 .write_restore_backup_search_window(RestoreBackupSearchWindow {
@@ -554,6 +573,13 @@ fn decision_003_finish_after_start_empty_close_or_same_source_settlement() {
         let attempt = store.restore_attempt().unwrap().unwrap();
         assert!(attempt.settled);
         assert_eq!(attempt.source, Some(source));
+        store
+            .write_restore_backup_search_window(RestoreBackupSearchWindow {
+                opened_ms: 2,
+                ..WINDOW
+            })
+            .unwrap();
+        assert!(!journal.finish_reviewed(&review).unwrap());
     }
 }
 
@@ -692,6 +718,18 @@ fn decision_003_skip_or_changed_copy_beats_begin() {
             .unsigned
             .ciphertext_hash;
         store.write_restore_backup_search_window(WINDOW).unwrap();
+        let attempt = RestoreAttempt {
+            opened_ms: WINDOW.opened_ms,
+            source: Some(RestoreAttemptSource::File),
+            settled: false,
+        };
+        store.write_restore_attempt(attempt).unwrap();
+        let other_hash = verify_account_backup(&next, owner())
+            .unwrap()
+            .envelope()
+            .unsigned
+            .ciphertext_hash;
+        store.keep_found_restore_copy(other_hash, &next).unwrap();
         store.stage_backup_history(&[vec![42]]).unwrap();
         if kind != 0 {
             let bytes = if kind == 5 {
@@ -715,6 +753,11 @@ fn decision_003_skip_or_changed_copy_beats_begin() {
         drop(store);
         let store = Store::open(Some(dir.path())).unwrap();
         let journal = store.account_backup_adoptions();
+        assert_eq!(store.restore_attempt().unwrap(), Some(attempt));
+        assert_eq!(
+            store.found_restore_copies().unwrap(),
+            vec![(other_hash, next.clone())]
+        );
         let result = journal.begin_if_current(owner(), &base, hash);
         match kind {
             0..=2 => assert!(result.unwrap().is_none()),

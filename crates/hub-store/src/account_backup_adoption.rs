@@ -446,17 +446,25 @@ pub(crate) fn abandon_decision(
     {
         return Ok(None);
     }
-    if let Some((saved, _)) = abandonable_decision(search, owner)?
-        && saved.context.identity == identity
-    {
-        match saved.checked_history(search) {
-            Ok(_) => crate::restore_backup_search::remove_decision(search, &saved.key(), owner)?,
-            Err(StoreError::Corrupt(_)) => {} // keep the incomplete batch under its unique key
-            Err(error) => return Err(error),
+    match active_decision(search, owner) {
+        Ok(Some((saved, _)))
+            if saved.context.identity == identity
+                && matches!(saved.mode, BackupDecisionMode::Restore { .. }) =>
+        {
+            match saved.checked_history(search) {
+                Ok(_) => {
+                    crate::restore_backup_search::remove_decision(search, &saved.key(), owner)?
+                }
+                Err(StoreError::Corrupt(_)) => {} // keep the incomplete batch under its unique key
+                Err(error) => return Err(error),
+            }
+            search.remove(active_key(owner).as_slice())?;
         }
-        search.remove(active_key(owner).as_slice())?;
-    } else if matches!(active_decision(search, owner), Err(StoreError::Corrupt(_))) {
-        crate::restore_backup_search::isolate(search, &active_key(owner))?;
+        Ok(_) => {}
+        Err(StoreError::Corrupt(_)) => {
+            crate::restore_backup_search::isolate(search, &active_key(owner))?
+        }
+        Err(error) => return Err(error),
     }
     let anchor = identity.anchor_key();
     if search
@@ -866,8 +874,18 @@ impl AccountBackupAdoptionRepository<'_> {
             }
             search.insert(decision_key.as_slice(), review.encode()?.as_slice())?;
             search.insert(active.as_slice(), decision_key.as_slice())?;
-            if matches!(review.mode, BackupDecisionMode::Restore { .. }) {
+            if let BackupDecisionMode::Restore { source, .. } = review.mode {
                 bind_restore(&mut search, context.identity)?;
+                if begin {
+                    let window = context.window.ok_or(AccountBackupAdoptionError::Changed)?;
+                    crate::restore_backup_search::record_decision_attempt(
+                        &mut search,
+                        context.identity,
+                        window.opened_ms,
+                        source,
+                        false,
+                    )?;
+                }
             }
             crate::restore_backup_search::stage_decision_history(
                 &mut search,
@@ -977,9 +995,16 @@ impl AccountBackupAdoptionRepository<'_> {
             if self.binding(&write, review.owner, restore)?.0 != review.context.identity {
                 return Ok(false);
             }
+            let current = active_decision(&search, review.owner)?;
+            if restore
+                && crate::restore_backup_search::window_revision(&search)?
+                    != review.context.window_revision
+            {
+                return Ok(false);
+            }
             let finished = [b"finished-decision/1/".as_slice(), review.owner.as_bytes()].concat();
             let digest = blake3::hash(&review.encode()?);
-            let Some((saved, _)) = active_decision(&search, review.owner)? else {
+            let Some((saved, _)) = current else {
                 return Ok(write
                     .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?
                     .get(review.owner.as_bytes().as_slice())?
@@ -1003,14 +1028,12 @@ impl AccountBackupAdoptionRepository<'_> {
                 let Some(window) = review.context.window else {
                     return Ok(false);
                 };
-                if crate::restore_backup_search::window_revision(&search)?
-                    != review.context.window_revision
-                    || !crate::restore_backup_search::settle_decision_attempt(
-                        &mut search,
-                        window,
-                        source,
-                    )?
-                {
+                if !crate::restore_backup_search::settle_decision_attempt(
+                    &mut search,
+                    review.context.identity,
+                    window,
+                    source,
+                )? {
                     return Ok(false);
                 }
             }

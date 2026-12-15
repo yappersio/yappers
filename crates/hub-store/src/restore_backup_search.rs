@@ -466,8 +466,26 @@ pub(crate) fn remove_decision(
     Ok(())
 }
 
+/// Claim the reviewed source at begin so a concurrent settle carries it forward.
+/// Keep the singleton and its abandonment index in the same writer.
+pub(crate) fn record_decision_attempt(
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    identity: crate::RestoreDecisionIdentity,
+    opened_ms: u64,
+    source: RestoreAttemptSource,
+    settled: bool,
+) -> Result<(), StoreError> {
+    let attempt = RestoreAttempt {
+        opened_ms,
+        source: Some(source),
+        settled,
+    };
+    put_search_row(table, Some(identity), ATTEMPT_KEY, &attempt.encode())
+}
+
 pub(crate) fn settle_decision_attempt(
     table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    identity: crate::RestoreDecisionIdentity,
     expected: RestoreBackupSearchWindow,
     source: RestoreAttemptSource,
 ) -> Result<bool, StoreError> {
@@ -482,16 +500,11 @@ pub(crate) fn settle_decision_attempt(
     {
         return Ok(false);
     }
-    table.insert(
-        ATTEMPT_KEY,
-        RestoreAttempt {
-            opened_ms: expected.opened_ms,
-            source: Some(source),
-            settled: true,
-        }
-        .encode()
-        .as_slice(),
-    )?;
+    if attempt.is_none() && table.get(ATTEMPT_KEY)?.is_some() {
+        // A different opened_ms was written after this installation began.
+        return Ok(false);
+    }
+    record_decision_attempt(table, identity, expected.opened_ms, source, true)?;
     Ok(true)
 }
 
