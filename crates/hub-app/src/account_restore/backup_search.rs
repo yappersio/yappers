@@ -58,6 +58,8 @@ use tokio_util::sync::CancellationToken;
 use super::{RestoreCredentials, friends};
 use crate::{HubApp, account_backup_buddies::RetrieveOutcome};
 
+#[cfg(test)]
+mod decision_tests;
 mod merge;
 pub use merge::BackupMergeReview;
 
@@ -2181,7 +2183,7 @@ mod tests {
         assert!(slots.free(RetrieveKind::Offered));
     }
 
-    fn journaled_search() -> (
+    pub(super) fn journaled_search() -> (
         tempfile::TempDir,
         Arc<HubApp>,
         Arc<RestoreRendezvousSecrets>,
@@ -2224,8 +2226,10 @@ mod tests {
                 &mut OsEntropy,
             )
             .unwrap();
-        app.stage_account_backup_for_restore(backup.bytes())
-            .unwrap();
+        assert!(
+            app.offer_retrieved_backup_for_restore(backup.bytes())
+                .unwrap()
+        );
         assert!(
             !app.offer_retrieved_backup_for_restore(backup.bytes())
                 .unwrap(),

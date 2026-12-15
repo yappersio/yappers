@@ -307,5 +307,12 @@ mod tests {
             .salvage_adopt_account_body(&root, &body.bytes, true)
             .expect("the built body adopts");
         assert_eq!(adoption.owner, identity.account_id());
+        assert!(
+            new.pending_account_backup_adoption().unwrap().is_none(),
+            "salvage must finish its own reviewed import before reporting success"
+        );
+        new.salvage_adopt_account_body(&root, &body.bytes, false)
+            .unwrap();
+        assert!(new.pending_account_backup_adoption().unwrap().is_none());
     }
 }
