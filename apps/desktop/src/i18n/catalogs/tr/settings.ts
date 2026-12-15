@@ -82,7 +82,15 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupFriendsToggle: "Arkadaşlarla yedekleşme",
   accountBackupFriendsOffTitle: "Yedekleşme kapatılsın mı?",
   accountBackupFriendsOffDescription:
-    "Arkadaşların senin yedeğini, sen de onlarınkini saklamayı bırakırsın.",
+    "Kapatınca bu cihazda yedek paylaşımı durur. İptal isteğini imzaladığında arkadaşının yedeği ve doğrulama kayıtları bu cihazdan silinir. İsteğin ulaştığı ve uzaktaki kopyaların silindiği doğrulanamaz.",
+  accountBackupWarnings: {
+    importUnavailable: "Bekleyen yedek içe aktarma işlemi okunamadı. Yedekleme ayarlarını yine de değiştirebilirsin.",
+    more: "Daha fazla arkadaş göster",
+    unsigned: "Bazı iptal istekleri hâlâ imzanı bekliyor.",
+    unconfirmed: "İptal istekleri imzalandı. Teslim edildikleri ve uzaktaki kopyaların silindiği doğrulanmadı.",
+    partial: "Kısmi yedek kaydedildi. Bazı kayıtlar eksik. Önceki yedeğini sakla.",
+    partialUnconfirmed: "Bazı kayıtlar eksik ve yedeğin kaydedildiği doğrulanamadı. Önceki yedeğini sakla.",
+  },
   accountBackupFriendsOffConfirm: "Kapat",
   accountBackupBuddiesTitle: "Güvenilir arkadaşlar",
   accountBackupBuddiesDescription:

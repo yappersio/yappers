@@ -22,18 +22,18 @@ import {
   type AccountBackupImportResult, type AccountBackupStatus, type AccountExportResult, type BackupBuddyStatus,
 } from "./accountStateExport";
 import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
-import { backupMessages, backupStatusDetails, backupTrustNotice, buddyProtection, partialSaveWarning } from "../backup/backupBuddyModel";
+import { backupStatusDetails, backupTrustNotice, buddyProtection, partialSaveWarning } from "../backup/backupBuddyModel";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 const FRIEND_PAGE = 100;
 
 export function BackupExportResult({ result }: { result: AccountExportResult }) {
-  const { messages: { settings }, locale } = useI18n();
+  const { messages: { settings } } = useI18n();
   if (result.kind === "cancelled") return null;
   if (result.kind === "failed") {
-    const partial = partialSaveWarning(result.code, locale);
+    const partial = partialSaveWarning(result.code);
     return <SettingsResult tone={partial === null ? "error" : "warning"}>
-      {partial ?? settings.accountBackupFailed(result.code)}
+      {partial === null ? settings.accountBackupFailed(result.code) : settings.accountBackupWarnings[partial]}
     </SettingsResult>;
   }
   return <SettingsResult tone={result.durable ? "success" : "warning"}>
@@ -53,6 +53,20 @@ function settled<T>(promise: Promise<T>): Promise<Outcome<T>> {
   return promise.then((value) => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const, code: commandErrorCode(error) }));
 }
 
+/** Persist the account-bound choice before any optional withdrawal prompt. */
+export async function turnOffFriendBackups(
+  accountId: string, apply: (status: AccountBackupStatus) => void,
+  requestPassword: () => Promise<string | null>, current: () => boolean,
+) {
+  const stopped = await setBackupBuddies(accountId, [], false, "");
+  if (!current()) return null;
+  apply(stopped.status);
+  if (stopped.status.enabled || !backupStatusDetails(stopped.status).unsigned) return null;
+  const secret = await requestPassword();
+  if (!secret || !current()) return null;
+  return setBackupBuddies(accountId, [], false, secret);
+}
+
 /**
  * The account backup (P-ACCOUNT-BACKUP): the no-guarantee warning, the unlock password a root
  * signature needs, a fresh backup for the trusted friends, the export file and its import, and
@@ -64,8 +78,8 @@ function settled<T>(promise: Promise<T>): Promise<Outcome<T>> {
  * and open dialogs, which the phone builds do not register yet.
  */
 export function SettingsAccountBackupGroup({ accountId }: { accountId: string }) {
-  const { messages, preference, localeTag, locale } = useI18n();
-  const copy = backupMessages[locale];
+  const { messages, preference, localeTag } = useI18n();
+  const copy = messages.settings.accountBackupWarnings;
   const text = messages.settings;
   const confirm = useConfirm();
   const contacts = useCanonicalStore((state) =>
@@ -145,15 +159,18 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
     const own = generation.current;
     void confirm({
       title: text.accountBackupFriendsOffTitle,
-      description: copy.off,
+      description: text.accountBackupFriendsOffDescription,
       confirmLabel: text.accountBackupFriendsOffConfirm,
       tone: "danger",
     }).then(async (answer) => {
       if (answer.status !== "confirmed" || generation.current !== own) return;
-      const revoked = await run("buddy", (secret) => settled(setBackupBuddies(accountId, [], false, secret)));
+      const revoked = await run("buddy", () => settled(turnOffFriendBackups(
+        accountId, setStatus, password.request, () => generation.current === own,
+      )), false);
       if (revoked === null) return;
       void refreshStatus();
       if (!revoked.ok) { setFailure(text.accountBackupBuddyFailed(revoked.code)); return; }
+      if (revoked.value === null) return;
       setStatus(revoked.value.status);
       const notice = backupTrustNotice(revoked.value.outcome);
       if (notice !== null) setNotice(messages.backupBuddy[notice]);

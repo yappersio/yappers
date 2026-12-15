@@ -67,11 +67,18 @@ pub(super) struct Due {
     /// The own backup version the buddy refused to keep: it is not offered again until this
     /// account's newest backup changes (a lineage the buddy may accept).
     refused: Option<hub_core::account_backup::AccountBackupVersion>,
+    /// This signed withdrawal already had a successful exchange this session.
+    /// This says nothing about other devices or deletion on the remote side.
+    sent_withdrawal: Option<u64>,
 }
 
 /// The soonest meeting due; `None` with no buddy to meet, until a change wakes the runtime.
-fn next_due(schedule: &BTreeMap<AccountId, Due>) -> Option<Instant> {
-    schedule.values().map(|due| due.at).min()
+pub(super) fn next_due(schedule: &BTreeMap<AccountId, Due>) -> Option<Instant> {
+    schedule
+        .values()
+        .filter(|due| due.sent_withdrawal.is_none())
+        .map(|due| due.at)
+        .min()
 }
 
 /// #9/#53: a change (a new own backup, a trust statement, a friend's accept) makes every
@@ -79,7 +86,11 @@ fn next_due(schedule: &BTreeMap<AccountId, Due>) -> Option<Instant> {
 /// the backoff waited for. Only a confirmed protocol refusal (`PeerLacksProtocol`, no failure
 /// counted) keeps its block.
 fn forget_verified(schedule: &mut BTreeMap<AccountId, Due>) {
-    schedule.retain(|_, due| due.refused.is_some() || (!due.verified && due.failures == 0));
+    schedule.retain(|_, due| {
+        due.sent_withdrawal.is_some()
+            || due.refused.is_some()
+            || (!due.verified && due.failures == 0)
+    });
 }
 
 async fn sleep_until(at: Option<Instant>) {
@@ -174,6 +185,20 @@ async fn meet_due(
             schedule.remove(&buddy.account);
             continue;
         }
+        let withdrawal = buddy
+            .own_statement
+            .as_ref()
+            .filter(|statement| !statement.unsigned.granted)
+            .map(|statement| statement.unsigned.sequence);
+        if let Some(sent) = schedule
+            .get(&buddy.account)
+            .and_then(|due| due.sent_withdrawal)
+        {
+            if withdrawal == Some(sent) {
+                continue;
+            }
+            schedule.remove(&buddy.account);
+        }
         let now = Instant::now();
         let own_version = own.map(|own| own.backup_version);
         match schedule
@@ -215,6 +240,7 @@ async fn meet_due(
                     failures: 0,
                     verified: true,
                     refused: None,
+                    sent_withdrawal: None,
                 },
             );
             continue;
@@ -240,12 +266,17 @@ async fn meet_due(
             outcome = ?result.as_ref().map(|met| met.as_ref().map_err(ToString::to_string)),
             "backup buddies: met a buddy"
         );
+        let sent_withdrawal = withdrawal.filter(|sequence| {
+            app.backup_trust_floor(account, buddy.account)
+                .is_none_or(|held| held <= *sequence)
+        });
         let next = match result {
             Ok(Ok(MeetOutcome::Verified | MeetOutcome::Exchanged)) => Due {
                 at: Instant::now() + VERIFIED_FOR,
                 failures: 0,
                 verified: true,
                 refused: None,
+                sent_withdrawal,
             },
             // A buddy whose every device refused the protocol with a confirmed
             // refusal is met again once its block ends (D7).
@@ -254,6 +285,7 @@ async fn meet_due(
                 failures: schedule.get(&buddy.account).map_or(0, |due| due.failures),
                 verified: false,
                 refused: None,
+                sent_withdrawal: None,
             },
             // A refused copy is not offered again until the newest backup changes.
             Ok(Ok(MeetOutcome::Refused)) if own_version.is_some() => Due {
@@ -261,6 +293,7 @@ async fn meet_due(
                 failures: 0,
                 verified: false,
                 refused: own_version,
+                sent_withdrawal: None,
             },
             // A refusal, a buddy whose disk is full, or an unreachable buddy is retried later,
             // never in a tight loop; a full disk never marks the version refused.
@@ -277,6 +310,7 @@ async fn meet_due(
                     failures,
                     verified: false,
                     refused: None,
+                    sent_withdrawal: None,
                 }
             }
         };
@@ -305,6 +339,7 @@ impl Due {
             failures: 0,
             verified: false,
             refused: Some(version),
+            sent_withdrawal: None,
         }
     }
 
@@ -365,6 +400,7 @@ mod tests {
                 failures: 1,
                 verified: false,
                 refused: None,
+                sent_withdrawal: None,
             },
         )]);
         assert!(meet_due(&app, node.endpoint(), identity.account_id(), &mut schedule).await);
@@ -393,6 +429,7 @@ mod tests {
                 failures: 0,
                 verified: true,
                 refused: None,
+                sent_withdrawal: None,
             },
         );
         schedule.insert(
@@ -402,6 +439,7 @@ mod tests {
                 failures: 9,
                 verified: false,
                 refused: None,
+                sent_withdrawal: None,
             },
         );
         schedule.insert(
@@ -411,6 +449,7 @@ mod tests {
                 failures: 0,
                 verified: false,
                 refused: None,
+                sent_withdrawal: None,
             },
         );
         assert_eq!(next_due(&schedule), Some(now + RETRY_MIN));
@@ -439,6 +478,7 @@ mod tests {
                 failures: 0,
                 verified: false,
                 refused: Some(version),
+                sent_withdrawal: None,
             },
         )]);
         forget_verified(&mut schedule);

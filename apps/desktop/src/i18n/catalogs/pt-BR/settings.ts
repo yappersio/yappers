@@ -97,7 +97,15 @@ export const settingsMessages = {
   accountBackupFriendsToggle: "Fazer backup com amigos",
   accountBackupFriendsOffTitle: "Parar de fazer backup com amigos?",
   accountBackupFriendsOffDescription:
-    "Seus amigos de confiança param de guardar seu backup, e você para de guardar o deles.",
+    "Ao desativar, você para de compartilhar backups neste dispositivo. Ao assinar uma revogação, o backup desse amigo e os registros de verificação são apagados deste dispositivo. Não é possível confirmar a entrega nem a exclusão das cópias remotas.",
+  accountBackupWarnings: {
+    importUnavailable: "Não foi possível ler a importação pendente. Você ainda pode alterar as configurações de backup.",
+    more: "Mostrar mais amigos",
+    unsigned: "Alguns pedidos de revogação ainda precisam da sua assinatura.",
+    unconfirmed: "Pedidos assinados. A entrega e a exclusão das cópias remotas não foram confirmadas.",
+    partial: "Backup parcial salvo. Faltam alguns registros. Guarde o backup anterior.",
+    partialUnconfirmed: "Faltam alguns registros e não foi possível confirmar que o backup foi salvo. Guarde o backup anterior.",
+  },
   accountBackupFriendsOffConfirm: "Desativar",
   accountBackupBuddiesTitle: "Amigos de confiança",
   accountBackupBuddiesDescription: "Amigos de confiança guardam os backups criptografados uns dos outros.",

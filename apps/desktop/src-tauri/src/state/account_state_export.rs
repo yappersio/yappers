@@ -371,10 +371,9 @@ impl DesktopState {
                             return Err(error("account_export_incomplete"));
                         }
                         if !pending.is_partial() {
-                            let _ = self.app.with_friend_backup_exchange(|| {
-                                self.app
-                                    .keep_own_backup_for_buddies(pending.bytes(), now_ms())
-                            });
+                            let _ = self
+                                .app
+                                .keep_own_backup_for_buddies(pending.bytes(), now_ms());
                         }
                         pending
                             .stage(&self.app, destination)
@@ -384,13 +383,14 @@ impl DesktopState {
                     None if pending.is_partial() => Err(error("account_export_incomplete")),
                     None => self
                         .app
-                        .with_friend_backup_exchange(|| {
-                            self.app
-                                .keep_own_backup_for_buddies(pending.bytes(), now_ms())
-                        })
-                        .ok_or_else(|| error("backup_setting_unavailable"))?
+                        .keep_own_backup_for_buddies(pending.bytes(), now_ms())
                         .map(|_| None)
-                        .map_err(|_| error("account_export_write_failed")),
+                        .map_err(|err| match err {
+                            hub_app::BackupBuddyError::Disabled => {
+                                error("backup_setting_unavailable")
+                            }
+                            _ => error("account_export_write_failed"),
+                        }),
                 }
             });
             if let Some(device) = device {

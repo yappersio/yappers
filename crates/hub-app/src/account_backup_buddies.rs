@@ -61,6 +61,8 @@ pub(crate) use runtime::BackupBuddyRuntime;
 pub(crate) struct FriendBackupPolicy {
     enabled: bool,
     transfer: CancellationToken,
+    updating: bool,
+    commits: usize,
 }
 
 impl Default for FriendBackupPolicy {
@@ -68,6 +70,24 @@ impl Default for FriendBackupPolicy {
         Self {
             enabled: true,
             transfer: CancellationToken::new(),
+            updating: false,
+            commits: 0,
+        }
+    }
+}
+
+struct ExchangeCommit<'a>(&'a HubApp);
+
+impl Drop for ExchangeCommit<'_> {
+    fn drop(&mut self) {
+        let mut policy = self
+            .0
+            .friend_backup_policy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        policy.commits -= 1;
+        if policy.commits == 0 {
+            self.0.friend_backup_idle.notify_all();
         }
     }
 }
@@ -124,37 +144,59 @@ impl HubApp {
             .enabled
     }
 
-    /// Commits the settings choice and changes effective authorization under one guard.
+    /// Stop new admissions first. Drain only already admitted commits before writing.
+    /// Readers and cancellation stay live throughout the settings and directory syncs.
     pub fn set_friend_backup_policy(
         &self,
         enabled: bool,
         persist: impl FnOnce() -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        let mut policy = self
-            .friend_backup_policy
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        // A failed directory sync can follow a successful rename. Until the next
-        // successful write or startup read, neither side of that error grants access.
-        let result = persist();
-        let enabled = result.is_ok() && enabled;
-        if enabled != policy.enabled {
+        crate::run_store_work(|| {
+            let policy = self
+                .friend_backup_policy
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut policy = self
+                .friend_backup_idle
+                .wait_while(policy, |p| p.updating)
+                .unwrap_or_else(PoisonError::into_inner);
+            policy.updating = true;
+            policy.enabled = false;
             policy.transfer.cancel();
             policy.transfer = CancellationToken::new();
-            policy.enabled = enabled;
+            drop(
+                self.friend_backup_idle
+                    .wait_while(policy, |p| p.commits != 0)
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            let result = persist();
+            let mut policy = self
+                .friend_backup_policy
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            // Sync failure after a rename is uncertain. Fail closed until a successful write or reopen.
+            policy.enabled = result.is_ok() && enabled;
+            policy.updating = false;
+            self.friend_backup_idle.notify_all();
             self.backup_buddy_wake.notify_one();
-        }
-        result
+            result
+        })
     }
 
     /// Final authorization for a friend hold, outgoing offer or recorded possession proof.
     /// The callback is a short commit only. Network and staging work stay outside this guard.
     pub fn with_friend_backup_exchange<T>(&self, commit: impl FnOnce() -> T) -> Option<T> {
-        let policy = self
+        let mut policy = self
             .friend_backup_policy
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        policy.enabled.then(commit)
+        if !policy.enabled {
+            return None;
+        }
+        policy.commits += 1;
+        let _permit = ExchangeCommit(self);
+        drop(policy);
+        Some(crate::run_store_work(commit))
     }
 
     #[cfg(test)]
@@ -168,18 +210,23 @@ impl HubApp {
 
     /// A queued withdrawal can only run as a withdrawal. An own grant replacing
     /// it invalidates the token even while transfers are already disabled.
-    fn backup_meeting(
-        &self,
-        local: AccountId,
-        buddy: &BackupBuddy,
-    ) -> Option<CancellationToken> {
-        let policy = self.friend_backup_policy.lock().unwrap_or_else(PoisonError::into_inner);
+    fn backup_meeting(&self, local: AccountId, buddy: &BackupBuddy) -> Option<CancellationToken> {
+        let policy = self
+            .friend_backup_policy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let expected = buddy.own_statement.as_ref()?;
         if expected.unsigned.granted && !policy.enabled {
             return None;
         }
-        let standing = self.store().backup_buddies().trust(local, buddy.account).ok()?;
-        (standing.own.as_ref() == Some(expected)).then(|| policy.transfer.clone())
+        let token = policy.transfer.clone();
+        drop(policy);
+        let standing = self
+            .store()
+            .backup_buddies()
+            .trust(local, buddy.account)
+            .ok()?;
+        (standing.own.as_ref() == Some(expected) && !token.is_cancelled()).then_some(token)
     }
 
     /// Grants or revokes this account's trust in `peer` with a statement the unlocked root
@@ -227,7 +274,8 @@ impl HubApp {
             granted,
             ext: OpaqueExtensions::default(),
         })?;
-        let outcome = self.record_backup_trust_evidence_at(local, &statement, now_ms, true)
+        let outcome = self
+            .record_backup_trust_evidence_at(local, &statement, now_ms, true)
             .map_err(|error| match error {
                 BackupBuddyStoreError::NotTrusted if granted => BackupBuddyError::Disabled,
                 other => other.into(),
@@ -311,21 +359,27 @@ impl HubApp {
         now_ms: u64,
         require_enabled: bool,
     ) -> Result<hub_store::BackupTrustRecordOutcome, BackupBuddyStoreError> {
-        let mut policy = self.friend_backup_policy.lock().unwrap_or_else(PoisonError::into_inner);
-        if require_enabled && statement.unsigned.granted && !policy.enabled {
-            return Err(BackupBuddyStoreError::NotTrusted);
-        }
-        let outcome = self
-            .store()
-            .backup_buddies()
-            .record_trust_at(local, statement, now_ms)?;
+        let record = || {
+            self.store()
+                .backup_buddies()
+                .record_trust_at(local, statement, now_ms)
+        };
+        let outcome = if require_enabled && statement.unsigned.granted {
+            self.with_friend_backup_exchange(record)
+                .ok_or(BackupBuddyStoreError::NotTrusted)??
+        } else {
+            crate::run_store_work(record)?
+        };
         if outcome == hub_store::BackupTrustRecordOutcome::Recorded
             && statement.unsigned.grantor == local
         {
+            let mut policy = self
+                .friend_backup_policy
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             policy.transfer.cancel();
             policy.transfer = CancellationToken::new();
         }
-        drop(policy);
         if outcome == hub_store::BackupTrustRecordOutcome::Recorded {
             if statement.unsigned.grantor == local {
                 self.backup_trust_floors
@@ -367,9 +421,12 @@ impl HubApp {
             .ok_or(BackupBuddyError::NoAccount)?;
         let local = identity.account_id();
         let outcome = self
-            .store()
-            .backup_buddies()
-            .hold(local, local, file, now_ms)?;
+            .with_friend_backup_exchange(|| {
+                self.store()
+                    .backup_buddies()
+                    .hold(local, local, file, now_ms)
+            })
+            .ok_or(BackupBuddyError::Disabled)??;
         self.backup_buddy_wake.notify_one();
         Ok(outcome)
     }

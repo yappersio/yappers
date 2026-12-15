@@ -82,7 +82,15 @@ export const settingsMessages = {
   accountBackupFriendsToggle: "Back up with friends",
   accountBackupFriendsOffTitle: "Stop backing up to friends?",
   accountBackupFriendsOffDescription:
-    "Your trusted friends stop keeping your backup, and you stop keeping theirs.",
+    "Turning off stops backup sharing on this device. Signing a withdrawal deletes the friend’s backup and verification records from this device. Delivery and deletion of remote copies cannot be confirmed.",
+  accountBackupWarnings: {
+    importUnavailable: "The pending backup import could not be read. You can still change backup settings.",
+    more: "Show more friends",
+    unsigned: "Some withdrawal requests still need your signature.",
+    unconfirmed: "Withdrawals signed. Delivery and deletion of remote copies are unconfirmed.",
+    partial: "Partial backup saved. Some records are missing. Keep your previous backup.",
+    partialUnconfirmed: "Some records are missing and the save could not be confirmed. Keep your previous backup.",
+  },
   accountBackupFriendsOffConfirm: "Turn off",
   accountBackupBuddiesTitle: "Backup buddies",
   accountBackupBuddiesDescription: "Trusted friends keep each other's encrypted backups.",

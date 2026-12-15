@@ -90,7 +90,15 @@ export const settingsMessages = {
   accountBackupFriendsToggle: "Mit Freunden sichern",
   accountBackupFriendsOffTitle: "Nicht mehr bei Freunden sichern?",
   accountBackupFriendsOffDescription:
-    "Deine vertrauenswürdigen Freunde bewahren dein Backup nicht mehr auf, und du bewahrst ihres nicht mehr auf.",
+    "Das Ausschalten beendet die Backup-Freigabe auf diesem Gerät. Wenn du einen Widerruf unterschreibst, werden das Backup dieser Person und die Prüfnachweise auf diesem Gerät gelöscht. Die Zustellung und das Löschen entfernter Kopien lassen sich nicht bestätigen.",
+  accountBackupWarnings: {
+    importUnavailable: "Der ausstehende Backup-Import konnte nicht gelesen werden. Du kannst die Backup-Einstellungen weiterhin ändern.",
+    more: "Weitere Freunde anzeigen",
+    unsigned: "Einige Widerrufe benötigen noch deine Unterschrift.",
+    unconfirmed: "Widerrufe signiert. Zustellung und Löschung entfernter Kopien sind unbestätigt.",
+    partial: "Unvollständiges Backup gespeichert. Einige Einträge fehlen. Behalte dein vorheriges Backup.",
+    partialUnconfirmed: "Einige Einträge fehlen und das Speichern konnte nicht bestätigt werden. Behalte dein vorheriges Backup.",
+  },
   accountBackupFriendsOffConfirm: "Ausschalten",
   accountBackupBuddiesTitle: "Backup-Freunde",
   accountBackupBuddiesDescription: "Vertrauenswürdige Freunde bewahren gegenseitig ihre verschlüsselten Backups auf.",

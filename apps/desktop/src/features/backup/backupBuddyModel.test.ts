@@ -1,13 +1,14 @@
 import { expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { backupIsStale, backupTrustNotice, buddyProtection, holdingBuddies, protectingBuddies,
-  backupStatusDetails, partialSaveWarning, backupMessages } from "./backupBuddyModel";
+  backupStatusDetails, partialSaveWarning } from "./backupBuddyModel";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { exportAccountBackup, loadAccountBackupStatus } from "../settings/accountStateExport";
-import { BackupExportResult } from "../settings/SettingsAccountBackupGroup";
+import { BackupExportResult, turnOffFriendBackups } from "../settings/SettingsAccountBackupGroup";
 import { supportedLocales } from "../../i18n/locale";
+import { loadCatalog } from "../../i18n/catalogs/loadCatalog";
 import type { AccountBackupStatus, BackupBuddyStatus } from "../settings/accountStateExport";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -109,13 +110,48 @@ it("rejects a malformed continuation and inconsistent withdrawal flags", async (
   }
 });
 
-it.each(supportedLocales)("distinguishes durable and uncertain partial saves in %s", locale => {
-  const copy = backupMessages[locale];
-  expect(partialSaveWarning("account_export_partial_saved", locale)).toBe(copy.partial);
-  expect(partialSaveWarning("account_export_partial_unconfirmed", locale)).toBe(copy.partialUnconfirmed);
+it.each(supportedLocales)("loads the backup warnings through the %s settings catalog", async locale => {
+  const { settings } = await loadCatalog(locale);
+  expect(settings).toHaveProperty("accountBackupWarnings.partial", expect.any(String));
+  expect(settings).toHaveProperty("accountBackupWarnings.partialUnconfirmed", expect.any(String));
+});
+
+it.each([0, 3])("saves Off before asking for signatures on %i outstanding grants", async count => {
+  const stopped = status(Array.from({ length: count }, () => buddy({ trusted: true })), false);
+  vi.mocked(invoke).mockClear().mockResolvedValueOnce({ status: stopped, outcome: "alreadyKnown" });
+  const apply = vi.fn();
+  const password = vi.fn(async () => {
+    expect(apply).toHaveBeenCalledWith(stopped);
+    return null;
+  });
+  await turnOffFriendBackups("owner", apply, password, () => true);
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("set_backup_buddies", {
+    accountId: "owner", peerAccountIds: [], trusted: false, rootPassword: null,
+  });
+  expect(apply).toHaveBeenCalledWith(stopped);
+  expect(password).toHaveBeenCalledTimes(count ? 1 : 0);
+  expect(backupStatusDetails(stopped).unsigned).toBe(count);
+});
+
+it("does not send a withdrawal password after an account change", async () => {
+  const stopped = status([buddy({ trusted: true })], false);
+  vi.mocked(invoke).mockClear().mockResolvedValueOnce({ status: stopped, outcome: "alreadyKnown" });
+  let current = true;
+  await turnOffFriendBackups("owner", vi.fn(), async () => {
+    current = false;
+    return "test-only";
+  }, () => current);
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
+it.each(supportedLocales)("distinguishes durable and uncertain partial saves in %s", async locale => {
+  const { settings } = await loadCatalog(locale);
+  const copy = settings.accountBackupWarnings;
+  expect(partialSaveWarning("account_export_partial_saved")).toBe("partial");
+  expect(partialSaveWarning("account_export_partial_unconfirmed")).toBe("partialUnconfirmed");
   expect(copy.partial).not.toBe(copy.partialUnconfirmed);
-  expect(partialSaveWarning("account_export_incomplete", locale)).toBeNull();
-  expect(copy.off).not.toBe(copy.unconfirmed);
+  expect(partialSaveWarning("account_export_incomplete")).toBeNull();
+  expect(settings.accountBackupFriendsOffDescription).not.toBe(copy.unconfirmed);
   expect(copy.unsigned).not.toBe(copy.unconfirmed);
 });
 
@@ -129,6 +165,7 @@ it.each(["account_export_partial_saved", "account_export_partial_unconfirmed"])(
       children: createElement(BackupExportResult, { result }),
     }));
     expect(html).toContain('data-settings-result="warning"');
-    expect(html).toContain(partialSaveWarning(code, "en"));
+    const copy = (await loadCatalog("en")).settings.accountBackupWarnings;
+    expect(html).toContain(code === "account_export_partial_saved" ? copy.partial : copy.partialUnconfirmed);
   },
 );

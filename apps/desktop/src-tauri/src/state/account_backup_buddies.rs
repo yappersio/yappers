@@ -139,7 +139,8 @@ impl DesktopState {
                             && buddy.eligible
                             && buddy.trusted
                             && buddy.trusts_back
-                            && now_ms.checked_sub(verified.verified_at_ms)
+                            && now_ms
+                                .checked_sub(verified.verified_at_ms)
                                 .is_some_and(|age| age < CHECK_CURRENT_MS)
                             && own.is_some_and(|own| {
                                 verified.backup_version == own.backup_version
@@ -207,14 +208,47 @@ impl DesktopState {
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| error("backup_buddy_invalid"))?;
         let prepared = self.prepare_account_backup_action(account_id).await?;
-        let root = self.unlock_backup_root(prepared.identity, password).await?;
+        let turn_off = peers.is_empty();
+        if turn_off {
+            // The choice is local. Only the withdrawal statements require a root.
+            let _operation = self.operations.write().await;
+            self.require_app_unlocked()
+                .map_err(|_| error("account_export_waiting_unlock"))?;
+            if self
+                .app
+                .store()
+                .local_identity()
+                .map_err(|_| error("account_export_stale"))?
+                != Some(prepared.identity)
+            {
+                return Err(error("account_export_stale"));
+            }
+            self.persist_backup_friends_policy(false)?;
+            if hub_app::run_store_work(|| {
+                self.app
+                    .trusted_backup_buddies(prepared.identity.account_id())
+            })
+            .map_err(|_| error("backup_buddy_failed"))?
+            .is_empty()
+            {
+                return Ok(BackupTrustChange::AlreadyKnown);
+            }
+        }
+        let no_password = password.is_none();
+        let root = match self.unlock_backup_root(prepared.identity, password).await {
+            Ok(root) => root,
+            // The status still exposes all unsigned grants, so a later unlock can retry.
+            Err(_) if turn_off && no_password => {
+                self.require_account_backup_binding(&prepared).await?;
+                return Ok(BackupTrustChange::AlreadyKnown);
+            }
+            Err(e) => return Err(e),
+        };
         let result = async {
             self.require_account_backup_binding(&prepared).await?;
-            let turn_off = peers.is_empty();
-            if turn_off {
-                self.set_backup_friends_enabled(false).await?;
+            if turn_off && self.backup_friends_enabled() {
+                return Err(error("account_export_stale"));
             }
-            self.require_account_backup_binding(&prepared).await?;
             hub_app::run_store_work(|| {
                 let peers = if turn_off {
                     self.app
@@ -310,22 +344,126 @@ mod tests {
     use super::*;
     use hub_store::BackupTrustRecordOutcome;
 
-    #[cfg(windows)]
+    #[tokio::test]
+    async fn off_003_root_unavailable_saves_off_before_signing_zero_or_many_withdrawals() {
+        for count in [0_u8, 3] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = DesktopState::open(Some(dir.path())).unwrap();
+            let password = || Some(zeroize::Zeroizing::new("root-unavailable-test".to_owned()));
+            state
+                .create_account_with_password(Some("root-unavailable-test".to_owned()))
+                .await
+                .unwrap();
+            let identity = state.app.store().local_identity().unwrap().unwrap();
+            let owner = identity.account_id();
+            let root = state
+                .unlock_backup_root(identity, password())
+                .await
+                .unwrap();
+            for marker in 1..=count {
+                let signed = root
+                    .root()
+                    .sign_backup_trust(hub_core::account_backup_buddy::BackupTrustUnsigned {
+                        version: hub_core::wire::WireVersion::new(),
+                        grantor: owner,
+                        grantee: hub_core::ids::AccountId::from_bytes([marker; 32]),
+                        sequence: 1,
+                        granted: true,
+                        ext: Default::default(),
+                    })
+                    .unwrap();
+                state
+                    .app
+                    .store()
+                    .backup_buddies()
+                    .record_trust(owner, &signed)
+                    .unwrap();
+            }
+            root.lock();
+            drop(state);
+            let state = DesktopState::open(Some(dir.path())).unwrap();
+            state
+                .app_unlock("root-unavailable-test".to_owned())
+                .await
+                .unwrap();
+            state.app.release_unlock_root();
+            assert!(state.unlock_backup_root(identity, None).await.is_err());
+            let id = encode_id(owner.as_bytes());
+            state
+                .set_desktop_backup_buddies(id.clone(), vec![], false, None)
+                .await
+                .unwrap();
+            let status = state.account_backup_status(10).unwrap();
+            assert!(!status.enabled);
+            assert_eq!(
+                status.buddies.iter().filter(|buddy| buddy.trusted).count(),
+                usize::from(count)
+            );
+            drop(state);
+            let state = DesktopState::open(Some(dir.path())).unwrap();
+            assert!(!state.backup_friends_enabled());
+            state
+                .app_unlock("root-unavailable-test".to_owned())
+                .await
+                .unwrap();
+            state
+                .set_desktop_backup_buddies(id, vec![], false, password())
+                .await
+                .unwrap();
+            let status = state.account_backup_status(11).unwrap();
+            assert_eq!(
+                status
+                    .buddies
+                    .iter()
+                    .filter(|buddy| buddy.withdrawn)
+                    .count(),
+                usize::from(count)
+            );
+        }
+    }
+
     #[tokio::test]
     async fn off_003_damaged_adoption_preserves_status_and_off_control() {
         let dir = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(dir.path())).unwrap();
-        state.create_account().await.unwrap();
-        let owner = state.app.store().local_identity().unwrap().unwrap().account_id();
-        state.app.store().account_backup_adoptions().write_raw_for_test(owner, b"torn").unwrap();
+        state
+            .create_account_with_password(Some("damaged-adoption-test".to_owned()))
+            .await
+            .unwrap();
+        let owner = state
+            .app
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id();
+        state
+            .app
+            .store()
+            .account_backup_adoptions()
+            .write_raw_for_test(owner, b"torn")
+            .unwrap();
         drop(state);
         let state = DesktopState::open(Some(dir.path())).unwrap();
+        state
+            .app_unlock("damaged-adoption-test".to_owned())
+            .await
+            .unwrap();
         let status = state.account_backup_status(10).unwrap();
         assert!(status.enabled && status.import_unavailable && !status.import_pending);
-        state.set_desktop_backup_buddies(encode_id(owner.as_bytes()), vec![], false, None)
-            .await.unwrap();
+        state
+            .set_desktop_backup_buddies(encode_id(owner.as_bytes()), vec![], false, None)
+            .await
+            .unwrap();
         assert!(!state.account_backup_status(11).unwrap().enabled);
-        assert!(state.app.store().account_backup_adoptions().pending(owner).is_err());
+        assert!(
+            state
+                .app
+                .store()
+                .account_backup_adoptions()
+                .pending(owner)
+                .is_err()
+        );
     }
 
     /// LOW-3: a single already-standing statement reaches the UI as `AlreadyKnown`, and a bulk

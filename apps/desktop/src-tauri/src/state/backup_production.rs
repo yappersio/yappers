@@ -130,19 +130,19 @@ thread_local! {
 fn persist_policy(app: &hub_app::HubApp, wake: &Notify, enabled: bool) -> Result<(), Error> {
     let path = app.store().data_dir().join(SETTINGS_FILE);
     let result = app.set_friend_backup_policy(enabled, || {
-        match path.metadata() {
+        let setting = BackupSettingsFile {
+            protect_trusted_friends: enabled,
+        };
+        match path.symlink_metadata() {
+            Ok(meta) if !meta.is_file() => {
+                return Err(io::Error::other("invalid backup policy file"));
+            }
             Ok(meta) if meta.len() > MAX_POLICY_BYTES => {
-                return Err(io::Error::other("oversized backup policy"));
+                repair_oversized_policy(&path, meta.len(), &setting)?;
             }
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
+            _ => write_sealed_settings_file(&path, &setting)?,
         }
-        write_sealed_settings_file(
-            &path,
-            &BackupSettingsFile {
-                protect_trusted_friends: enabled,
-            },
-        )?;
         #[cfg(test)]
         if FAIL_AFTER_SETTINGS_WRITE.with(|fail| fail.replace(false)) {
             return Err(io::Error::other("injected directory sync failure"));
@@ -151,6 +151,50 @@ fn persist_policy(app: &hub_app::HubApp, wake: &Notify, enabled: bool) -> Result
     });
     wake.notify_one();
     result.map_err(|_| error("backup_setting_unavailable"))
+}
+
+// Never move the only policy aside: a crash with the path absent would default to On.
+// Stream the damaged bytes to an exclusive sibling, sync it, then atomically replace
+// the active file without the generic writer's unbounded read of the old envelope.
+fn repair_oversized_policy(
+    path: &Path,
+    length: u64,
+    setting: &BackupSettingsFile,
+) -> io::Result<()> {
+    use hub_crypto::EntropySource;
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing settings directory"))?;
+    let mut suffix = [0; 16];
+    hub_crypto::OsEntropy
+        .fill(&mut suffix)
+        .map_err(io::Error::other)?;
+    let archived = dir.join(format!(
+        "{SETTINGS_FILE}.damaged-{:032x}",
+        u128::from_le_bytes(suffix)
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut source = std::fs::File::open(path)?.take(length.saturating_add(1));
+    let mut saved = options.open(archived)?;
+    if io::copy(&mut source, &mut saved)? != length {
+        return Err(io::Error::other("backup policy changed during repair"));
+    }
+    saved.sync_all()?;
+    drop(source);
+    hub_store::sync_directory(dir)?;
+    let bytes = serde_json::to_vec(
+        &serde_json::json!({"version":SETTINGS_FORMAT_VERSION,"value":setting}),
+    )?;
+    let key = hub_store::data_key::for_data_dir(dir).map_err(io::Error::other)?;
+    key.sealed_files(hub_crypto::DataPurpose::JsonDocs)
+        .write(path, SETTINGS_FILE, &bytes)?;
+    hub_store::sync_directory(dir)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -348,6 +392,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn off_003_import_off_blocks_later_grant_from_publishing_a_copy() {
+        // Use only the pre-policy desktop and store APIs so this exercises the
+        // old behavior as well as the new final authorization.
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state.create_account().await.unwrap();
+        let identity = state.app.store().local_identity().unwrap().unwrap();
+        let owner = identity.account_id();
+        let root = state.unlock_backup_root(identity, None).await.unwrap();
+        let preferences = hub_core::account_state_export::ExportPreferences {
+            language: hub_core::bounded::BoundedString::new("en".into()).unwrap(),
+            theme: hub_core::bounded::BoundedString::new("dark".into()).unwrap(),
+            requests_with_code: None,
+            requests_from_spaces: None,
+            protect_trusted_friends: Some(false),
+            nicknames: Default::default(),
+            spaces: Default::default(),
+            desktop_documents: Default::default(),
+            ext: Default::default(),
+        };
+        let snapshot = state
+            .app
+            .export_account_state(Some(&root), preferences.clone(), &mut hub_crypto::OsEntropy)
+            .unwrap();
+        let mut skipped = Vec::new();
+        state
+            .install_native_preferences(&preferences, &mut skipped)
+            .await;
+        assert!(skipped.is_empty());
+        let grant = root
+            .root()
+            .sign_backup_trust(hub_core::account_backup_buddy::BackupTrustUnsigned {
+                version: hub_core::wire::WireVersion::new(),
+                grantor: owner,
+                grantee: hub_core::ids::AccountId::from_bytes([41; 32]),
+                sequence: 1,
+                granted: true,
+                ext: Default::default(),
+            })
+            .unwrap();
+        state
+            .app
+            .store()
+            .backup_buddies()
+            .record_trust(owner, &grant)
+            .unwrap();
+        assert!(!state.backup_friends_enabled());
+        assert!(
+            state
+                .app
+                .keep_own_backup_for_buddies(snapshot.bytes(), 10)
+                .is_err()
+        );
+        assert!(
+            state
+                .app
+                .store()
+                .backup_buddies()
+                .held_file(owner)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
     async fn off_003_live_salvage_import_and_post_rename_failure() {
         let source = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -399,8 +508,25 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let state = DesktopState::open(Some(dir.path())).unwrap();
         assert!(!state.backup_friends_enabled());
-        assert!(state.set_backup_friends_enabled(true).await.is_err());
-        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        state.set_backup_friends_enabled(true).await.unwrap();
+        assert!(state.backup_friends_enabled());
+        assert_eq!(read_policy(&path).unwrap(), Some(true));
+        assert!(
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .any(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("backup-settings.json.damaged-")
+                    && std::fs::read(entry.path()).unwrap() == bytes)
+        );
+        drop(state);
+        assert!(
+            DesktopState::open(Some(dir.path()))
+                .unwrap()
+                .backup_friends_enabled()
+        );
     }
 
     #[tokio::test]

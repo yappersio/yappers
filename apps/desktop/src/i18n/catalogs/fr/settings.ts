@@ -97,7 +97,15 @@ export const settingsMessages = {
   accountBackupFriendsToggle: "Sauvegarder avec des amis",
   accountBackupFriendsOffTitle: "Arrêter les sauvegardes entre amis ?",
   accountBackupFriendsOffDescription:
-    "Tes amis de confiance cessent de garder ta sauvegarde, et tu cesses de garder la leur.",
+    "La désactivation arrête le partage des sauvegardes sur cet appareil. Signer une demande de révocation supprime la sauvegarde de cet ami et les preuves de vérification sur cet appareil. La réception de la demande et la suppression des copies distantes ne peuvent pas être confirmées.",
+  accountBackupWarnings: {
+    importUnavailable: "Impossible de lire l’importation en attente. Tu peux toujours modifier les paramètres de sauvegarde.",
+    more: "Afficher plus d’amis",
+    unsigned: "Certaines demandes de révocation attendent encore ta signature.",
+    unconfirmed: "Demandes signées. La réception et la suppression des copies distantes restent à confirmer.",
+    partial: "Sauvegarde partielle enregistrée. Certaines données manquent. Garde ta sauvegarde précédente.",
+    partialUnconfirmed: "Certaines données manquent et l’enregistrement n’a pas pu être confirmé. Garde ta sauvegarde précédente.",
+  },
   accountBackupFriendsOffConfirm: "Désactiver",
   accountBackupBuddiesTitle: "Amis de sauvegarde",
   accountBackupBuddiesDescription: "Des amis de confiance gardent chacun la sauvegarde chiffrée de l'autre.",
