@@ -87,6 +87,12 @@ export const settingsMessages = {
     commandErrorMessage("de", code, "settings.accountBackupImportFailed"),
   accountBackupPendingImport: "Ein Backup-Import wartet auf den Abschluss.",
   accountBackupFinishImport: "Import abschließen",
+  accountBackupDiscardSkipped: "Eine frühere Sicherung und ihre Nachrichten warten noch. Schließe den Import ab, um sie zu behalten, oder verwirf die gespeicherte Kopie und importiere die neue Datei.",
+  accountBackupReplaceSkipped: "Verwerfen und neue Datei importieren",
+  accountBackupPartialHistory: (entries: number, imported: number, refused: number) =>
+    `Der Nachrichtenverlauf ist unvollständig. ${entries} Einträge geprüft, ${imported} hinzugefügt und ${refused} übersprungen. Du kannst den Import erneut versuchen.`,
+  accountBackupDiscardHistory: "Ausstehende Kopie verwerfen",
+  accountBackupDiscardHistoryWarning: "Die gespeicherte Sicherung und noch nicht importierte Nachrichten werden entfernt. Bereits wiederhergestellte Nachrichten bleiben erhalten.",
   accountBackupFriendsToggle: "Mit Freunden sichern",
   accountBackupFriendsOffTitle: "Nicht mehr bei Freunden sichern?",
   accountBackupFriendsOffDescription:

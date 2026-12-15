@@ -2014,22 +2014,36 @@ async fn drive_once(
     result
 }
 
-/// Imports the DM history a picked backup file left in the store, under the root a retrieve or
-/// install signs with, then sends the restore's history asks that are due. Returns when the
-/// asks stop waiting for a backup, while they still wait. History that cannot be imported yet
-/// holds the asks back, so they still start where the backup ends.
-async fn restore_history(
+/// Replay only staged history belonging to a begun import. An offer, a finished import
+/// or unrelated 0.0.3 parts must not require a root unlock or stall the restore's asks.
+pub(crate) async fn restore_history(
     app: &Arc<HubApp>,
     identity: LocalIdentity,
     device: &Arc<hub_crypto::DeviceKeyBundle>,
 ) -> Option<Instant> {
     if app.store().has_staged_backup_history().unwrap_or(false) {
-        let root = SearchRoot::open(app, identity).await?;
-        let imported = app
-            .import_staged_backup_history(root.session(), device)
-            .await;
-        root.release();
-        if let Err(error) = imported {
+        let matching = crate::run_store_work(|| {
+            let Some(pending) = app.pending_account_backup_adoption()?.filter(|p| p.begun()) else {
+                return Ok(false);
+            };
+            app.has_matching_staged_backup_history(identity.account_id(), pending.blob())
+        });
+        let imported = match matching {
+            Ok(false) => Ok(()),
+            Ok(true) => {
+                let root = SearchRoot::open(app, identity).await?;
+                let result = app
+                    .import_staged_backup_history(root.session(), device)
+                    .await;
+                root.release();
+                result.map(|_| ())
+            }
+            Err(error) => Err(error),
+        };
+        // The selection can change between the signed check and replay.
+        if let Err(error) = imported
+            && !matches!(error, ImportError::Changed)
+        {
             tracing::warn!(
                 ?error,
                 "restore: the backup's DM history was not imported yet"

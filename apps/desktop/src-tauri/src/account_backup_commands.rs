@@ -24,14 +24,14 @@ fn now_ms() -> Result<u64, AccountExportCommandError> {
 pub async fn resume_account_backup_import(
     account_id: String,
     root_password: Option<String>,
+    replacement_id: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<BackupImportResponse, AccountExportCommandError> {
     let password = root_password.map(zeroize::Zeroizing::new);
     let prepared = state.prepare_account_backup_action(account_id).await?;
-    let result = state
-        .import_backup(prepared, BackupImportSource::Pending, password)
-        .await;
+    let source = replacement_id.map_or(BackupImportSource::Pending, BackupImportSource::Replace);
+    let result = state.import_backup(prepared, source, password).await;
     crate::commands::emit_revision(&app, &state, state.revision());
     result
 }
@@ -41,11 +41,30 @@ pub async fn resume_account_backup_import(
 pub async fn finish_account_backup_import(
     account_id: String,
     ciphertext_hash: String,
+    finish_id: Option<String>,
+    discard_incomplete: Option<bool>,
     state: Active,
 ) -> Result<(), AccountExportCommandError> {
-    state
-        .finish_backup_import(account_id, ciphertext_hash)
-        .await
+    match finish_id {
+        Some(id) => {
+            state
+                .finish_settings_import(
+                    account_id,
+                    ciphertext_hash,
+                    id,
+                    discard_incomplete.unwrap_or(false),
+                )
+                .await
+        }
+        None if discard_incomplete.is_none() => {
+            state
+                .finish_backup_import(account_id, ciphertext_hash)
+                .await
+        }
+        None => Err(AccountExportCommandError {
+            code: "account_import_invalid",
+        }),
+    }
 }
 
 #[tauri::command]
