@@ -12,9 +12,11 @@
 //! backup -- or a day passed. A locked root leaves the status "waiting for unlock".
 use hub_core::sync::LockExt;
 use std::{
-    path::Path,
+    collections::HashMap,
+    io::{self, Read},
+    path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -24,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use super::account_state_export::{AccountExportCommandError as Error, AccountExportInput};
-use super::settings_file::{read_sealed_settings_file, write_sealed_settings_file};
+use super::settings_file::{SETTINGS_FORMAT_VERSION, read_sealed_settings_file, write_sealed_settings_file};
 use super::{DesktopState, StartupAccount, encode_id};
 
 const SETTINGS_FILE: &str = "backup-settings.json";
@@ -36,20 +38,48 @@ fn error(code: &'static str) -> Error {
     Error { code }
 }
 
-/// Writes the one setting this module owns through its durable settings writer.
-fn save_backup_settings(data_dir: &Path, enabled: bool) -> std::io::Result<()> {
-    write_sealed_settings_file(
-        &data_dir.join(SETTINGS_FILE),
-        &BackupSettingsFile {
-            protect_trusted_friends: enabled,
-        },
-    )
+// One sealed boolean and its version envelope. Bound the ciphertext itself before opening it.
+const MAX_POLICY_BYTES: u64 = 16 * 1024;
+
+fn read_policy(path: &Path) -> io::Result<Option<bool>> {
+    let file = match std::fs::File::open(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_POLICY_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_POLICY_BYTES {
+        return Err(io::Error::other("oversized backup policy"));
+    }
+    let dir = path.parent().ok_or_else(|| io::Error::other("missing settings directory"))?;
+    let key = hub_store::data_key::for_data_dir(dir).map_err(io::Error::other)?;
+    let opened = key.sealed_files(hub_crypto::DataPurpose::JsonDocs)
+        .open(SETTINGS_FILE, &bytes).map_err(io::Error::other)?;
+    #[derive(Deserialize)]
+    struct Envelope {
+        version: u32,
+        value: BackupSettingsFile,
+    }
+    let envelope: Envelope = serde_json::from_slice(&opened)?;
+    if envelope.version != SETTINGS_FORMAT_VERSION {
+        return Err(io::Error::other("unknown backup policy format"));
+    }
+    Ok(Some(envelope.value.protect_trusted_friends))
 }
 
-pub(super) fn load_backup_policy(app: &hub_app::HubApp) {
+// Salvage supplies a directory. Keep only weak references to its live policy owner
+// and producer, never a second cached policy or an account handle past shutdown.
+struct LivePolicy {
+    app: Weak<hub_app::HubApp>,
+    wake: Weak<Notify>,
+}
+static LIVE: LazyLock<Mutex<HashMap<PathBuf, LivePolicy>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(super) fn load_backup_policy(app: &Arc<hub_app::HubApp>) -> BackupProduction {
     let path = app.store().data_dir().join(SETTINGS_FILE);
-    let enabled = match read_sealed_settings_file::<BackupSettingsFile>(&path) {
-        Ok(Some(settings)) => settings.protect_trusted_friends,
+    let enabled = match read_policy(&path) {
+        Ok(Some(enabled)) => enabled,
         Ok(None) => true,
         Err(error) => {
             eprintln!("Hub desktop backup setting was not read, treated as off: {error}");
@@ -57,14 +87,50 @@ pub(super) fn load_backup_policy(app: &hub_app::HubApp) {
         }
     };
     let _ = app.set_friend_backup_policy(enabled, || Ok(()));
+    let production = BackupProduction::default();
+    let mut live = LIVE.lock_unpoisoned();
+    live.retain(|_, owner| owner.app.strong_count() > 0);
+    live.insert(app.store().data_dir().to_path_buf(), LivePolicy {
+        app: Arc::downgrade(app), wake: Arc::downgrade(&production.wake),
+    });
+    production
 }
 
 /// Imports a salvaged backup setting through this owner's typed reader and writer.
 pub(super) fn import_backup_settings(data_dir: &Path, from: &Path) -> bool {
-    let Ok(Some(settings)) = read_sealed_settings_file::<BackupSettingsFile>(from) else {
+    let Ok(Some(enabled)) = read_policy(from) else {
         return false;
     };
-    save_backup_settings(data_dir, settings.protect_trusted_friends).is_ok()
+    let Some((app, wake)) = LIVE.lock_unpoisoned().get(data_dir)
+        .and_then(|owner| Some((owner.app.upgrade()?, owner.wake.upgrade()?)))
+    else { return false };
+    persist_policy(&app, &wake, enabled).is_ok()
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_AFTER_SETTINGS_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn persist_policy(app: &hub_app::HubApp, wake: &Notify, enabled: bool) -> Result<(), Error> {
+    let path = app.store().data_dir().join(SETTINGS_FILE);
+    let result = app.set_friend_backup_policy(enabled, || {
+        match path.metadata() {
+            Ok(meta) if meta.len() > MAX_POLICY_BYTES => {
+                return Err(io::Error::other("oversized backup policy"));
+            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        write_sealed_settings_file(&path, &BackupSettingsFile { protect_trusted_friends: enabled })?;
+        #[cfg(test)]
+        if FAIL_AFTER_SETTINGS_WRITE.with(|fail| fail.replace(false)) {
+            return Err(io::Error::other("injected directory sync failure"));
+        }
+        Ok(())
+    });
+    wake.notify_one();
+    result.map_err(|_| error("backup_setting_unavailable"))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -106,13 +172,7 @@ impl DesktopState {
     }
 
     pub(super) fn persist_backup_friends_policy(&self, enabled: bool) -> Result<(), Error> {
-        self.app
-            .set_friend_backup_policy(enabled, || {
-                save_backup_settings(self.app.store().data_dir(), enabled)
-            })
-            .map_err(|_| error("backup_setting_unavailable"))?;
-        self.backup_production.wake.notify_one();
-        Ok(())
+        persist_policy(&self.app, &self.backup_production.wake, enabled)
     }
 
     /// Imports the webview's salvaged export preferences through the typed reader, the same
@@ -258,6 +318,49 @@ mod tests {
             "spaces": [],
         }))
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn off_003_live_salvage_import_and_post_rename_failure() {
+        let source = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let donor = DesktopState::open(Some(source.path())).unwrap();
+        donor.set_backup_friends_enabled(false).await.unwrap();
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state.create_account().await.unwrap();
+        assert!(state.backup_friends_enabled());
+        assert!(import_backup_settings(state.app.store().data_dir(), &source.path().join(SETTINGS_FILE)));
+        assert!(!state.backup_friends_enabled());
+        state.set_backup_friends_enabled(true).await.unwrap();
+        let preferences = hub_core::account_state_export::ExportPreferences {
+            language: hub_core::bounded::BoundedString::new("en".into()).unwrap(),
+            theme: hub_core::bounded::BoundedString::new("dark".into()).unwrap(),
+            requests_with_code: None, requests_from_spaces: None,
+            protect_trusted_friends: Some(false), nicknames: Default::default(),
+            spaces: Default::default(), desktop_documents: Default::default(), ext: Default::default(),
+        };
+        let mut skipped = Vec::new();
+        state.install_native_preferences(&preferences, &mut skipped).await;
+        assert!(skipped.is_empty());
+        assert!(!state.app.friend_backup_exchange_enabled());
+        state.set_backup_friends_enabled(true).await.unwrap();
+        FAIL_AFTER_SETTINGS_WRITE.with(|fail| fail.set(true));
+        assert!(state.set_backup_friends_enabled(false).await.is_err());
+        assert!(!state.app.friend_backup_exchange_enabled());
+        drop(state);
+        assert!(!DesktopState::open(Some(dir.path())).unwrap().backup_friends_enabled());
+    }
+
+    #[tokio::test]
+    async fn off_003_oversize_policy_does_not_block_startup_or_destroy_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        let bytes = vec![17; 128 * 1024];
+        std::fs::write(&path, &bytes).unwrap();
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        assert!(!state.backup_friends_enabled());
+        assert!(state.set_backup_friends_enabled(true).await.is_err());
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
     }
 
     #[tokio::test]

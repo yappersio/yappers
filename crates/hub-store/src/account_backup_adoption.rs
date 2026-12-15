@@ -161,10 +161,30 @@ impl From<&PendingAccountBackupAdoption> for CopyIdentity {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct DecisionContext {
+pub struct RestoreDecisionIdentity {
+    pub(crate) owner: AccountId,
     device: DeviceId,
     generation: u32,
+    nonce: [u8; 32],
+}
+
+impl RestoreDecisionIdentity {
+    pub(crate) fn anchor_key(self) -> Vec<u8> {
+        [
+            b"decision-anchor/2/".as_slice(),
+            self.owner.as_bytes(),
+            self.device.as_bytes(),
+            &self.generation.to_be_bytes(),
+            &self.nonce,
+        ].concat()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct DecisionContext {
+    identity: RestoreDecisionIdentity,
     attempt_generation: u64,
+    window_revision: u64,
     window: Option<RestoreBackupSearchWindow>,
     attempt: Option<RestoreAttempt>,
     signed: Option<crate::OwnAccountBackupSignedFloor>,
@@ -215,14 +235,14 @@ impl ReviewedBackupDecision {
             .max(self.context.held.map(|held| held.version))
     }
 
-    fn attempt_prefix(&self, prefix: &[u8]) -> Vec<u8> {
+    fn key(&self) -> Vec<u8> {
         let context = self.context;
         [
-            prefix,
+            b"decision/2/".as_slice(),
             self.owner.as_bytes().as_slice(),
-            context.device.as_bytes().as_slice(),
-            &context.generation.to_be_bytes(),
-            &context.attempt_generation.to_be_bytes(),
+            context.identity.device.as_bytes().as_slice(),
+            &context.identity.generation.to_be_bytes(),
+            &context.identity.nonce,
             &context
                 .window
                 .map_or(0, |window| window.opened_ms)
@@ -231,25 +251,39 @@ impl ReviewedBackupDecision {
                 self.mode,
                 BackupDecisionMode::Restore { .. }
             ))],
-        ]
-        .concat()
-    }
-
-    fn key(&self) -> Vec<u8> {
-        [
-            self.attempt_prefix(b"decision/1/").as_slice(),
             &self.copy.hash,
             &self.nonce,
         ]
         .concat()
     }
 
-    fn anchor_key(&self) -> Vec<u8> {
-        self.attempt_prefix(b"decision-anchor/1/")
+    pub fn mode(&self) -> BackupDecisionMode {
+        self.mode
+    }
+
+    pub fn intent(&self) -> BackupDecisionIntent {
+        self.intent
+    }
+
+    fn matches(&self, pending: &PendingAccountBackupAdoption) -> bool {
+        self.copy.hash == pending.ciphertext_hash
+            && self.copy.version == pending.backup_version
+            && self.copy.file_hash == *blake3::hash(pending.blob()).as_bytes()
+    }
+
+    fn checked_history(
+        &self,
+        search: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    ) -> Result<Vec<Vec<u8>>, StoreError> {
+        let parts = crate::restore_backup_search::decision_history(search, &self.key())?;
+        if history_digest(&parts) != self.history {
+            return Err(StoreError::Corrupt("reviewed backup history"));
+        }
+        Ok(parts)
     }
 
     fn encode(&self) -> Result<Vec<u8>, StoreError> {
-        postcard::to_allocvec(&(1_u8, self)).map_err(|_| StoreError::Corrupt("backup decision"))
+        postcard::to_allocvec(&(2_u8, self)).map_err(|_| StoreError::Corrupt("backup decision"))
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, StoreError> {
@@ -258,7 +292,7 @@ impl ReviewedBackupDecision {
         }
         let ((version, review), tail) = postcard::take_from_bytes::<(u8, Self)>(bytes)
             .map_err(|_| StoreError::Corrupt("backup decision"))?;
-        if version != 1 || !tail.is_empty() {
+        if version != 2 || !tail.is_empty() || review.context.identity.owner != review.owner {
             return Err(StoreError::Corrupt("backup decision"));
         }
         Ok(review)
@@ -307,7 +341,7 @@ pub(crate) fn active_key(owner: AccountId) -> Vec<u8> {
 fn active_decision(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     owner: AccountId,
-) -> Result<Option<(ReviewedBackupDecision, [u8; 32])>, AccountBackupAdoptionError> {
+) -> Result<Option<(ReviewedBackupDecision, [u8; 32])>, StoreError> {
     let Some(key) = table.get(active_key(owner).as_slice())? else {
         return Ok(None);
     };
@@ -316,9 +350,92 @@ fn active_decision(
         .ok_or(StoreError::Corrupt("missing backup decision"))?;
     let decision = ReviewedBackupDecision::decode(row.value())?;
     if decision.owner != owner || key.value() != decision.key().as_slice() {
-        return Err(StoreError::Corrupt("active backup decision").into());
+        return Err(StoreError::Corrupt("active backup decision"));
     }
     Ok(Some((decision, *blake3::hash(row.value()).as_bytes())))
+}
+
+// There is one pending words journal. Its immutable binding is never a pointer to a
+// candidate. A different pending identity cannot take over its search rows.
+const RESTORE_BINDING: &[u8] = b"restore-binding/1";
+
+fn bind_restore(
+    search: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    identity: RestoreDecisionIdentity,
+) -> Result<(), StoreError> {
+    if identity.nonce == [0; 32] {
+        return Ok(());
+    }
+    let encoded = postcard::to_allocvec(&identity)
+        .map_err(|_| StoreError::Corrupt("restore binding"))?;
+    if let Some(old) = search.get(RESTORE_BINDING)? {
+        if old.value() != encoded {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        return Ok(());
+    }
+    search.insert(RESTORE_BINDING, encoded.as_slice())?;
+    Ok(())
+}
+
+pub(crate) fn bind_pending(
+    store: &Store,
+    search: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+) -> Result<Option<RestoreDecisionIdentity>, StoreError> {
+    let Some(pending) = store.pending_restore_material()? else {
+        return Ok(None);
+    };
+    let status = pending.status();
+    let identity = RestoreDecisionIdentity {
+        owner: status.account_id,
+        device: status.device_id,
+        generation: status.device_generation,
+        nonce: pending.nonce(),
+    };
+    bind_restore(search, identity)?;
+    Ok(Some(identity))
+}
+
+pub(crate) fn abandon_decision(
+    write: &redb::WriteTransaction,
+    search: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+) -> Result<Option<RestoreDecisionIdentity>, StoreError> {
+    let Some(row) = search.get(RESTORE_BINDING)? else { return Ok(None) };
+    let (identity, tail) = postcard::take_from_bytes::<RestoreDecisionIdentity>(row.value())
+        .map_err(|_| StoreError::Corrupt("restore binding"))?;
+    if !tail.is_empty() || identity.nonce == [0; 32] {
+        return Err(StoreError::Corrupt("restore binding"));
+    }
+    drop(row);
+    let owner = identity.owner;
+    // The abandon writer has already removed this owner's pending and adoption rows.
+    if write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?
+        .get(owner.as_bytes().as_slice())?.is_some()
+    {
+        return Err(StoreError::IdentityInitConflict);
+    }
+    if let Some((saved, _)) = active_decision(search, owner)? {
+        if saved.context.identity != identity || !matches!(saved.mode, BackupDecisionMode::Restore { .. }) {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        saved.checked_history(search)?;
+        crate::restore_backup_search::remove_decision(search, &saved.key(), owner)?;
+        search.remove(active_key(owner).as_slice())?;
+    }
+    let anchor = identity.anchor_key();
+    if let Some(row) = search.get(anchor.as_slice())? {
+        decode_version(row.value())?;
+    }
+    search.remove(anchor.as_slice())?;
+    search.remove(RESTORE_BINDING)?;
+    Ok(Some(identity))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DecisionAction {
+    Select,
+    Begin,
+    Confirm,
 }
 
 impl AccountBackupAdoptionRepository<'_> {
@@ -339,7 +456,7 @@ impl AccountBackupAdoptionRepository<'_> {
             .map_err(|_| AccountBackupAdoptionError::DecisionEntropy)?;
         let history = history_digest(history);
         let write = crate::durable_write(&self.store.database())?;
-        let mut review = ReviewedBackupDecision {
+        let review = ReviewedBackupDecision {
             owner,
             copy: CopyIdentity::from(&copy),
             context: self.decision_context(&write, owner, mode)?,
@@ -349,50 +466,77 @@ impl AccountBackupAdoptionRepository<'_> {
             history,
             nonce,
         };
-        review.context.anchor = self.read_anchor(&write, &review)?;
         write.abort()?;
         Ok(review)
     }
 
-    fn read_anchor(
+    /// Discovery can raise a floor before any candidate or search window exists.
+    pub fn restore_identity(
         &self,
-        write: &redb::WriteTransaction,
-        review: &ReviewedBackupDecision,
-    ) -> Result<Option<AccountBackupVersion>, AccountBackupAdoptionError> {
-        let table = write.open_table(schema::RESTORE_BACKUP_SEARCH)?;
-        table
-            .get(review.anchor_key().as_slice())?
-            .map(|row| decode_version(row.value()))
-            .transpose()
-            .map_err(Into::into)
+        owner: AccountId,
+    ) -> Result<RestoreDecisionIdentity, AccountBackupAdoptionError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let (identity, _) = self.binding(&write, owner, true)?;
+        write.abort()?;
+        Ok(identity)
     }
 
-    /// Records the external, verified floor in the same writer domain as admission.
-    pub fn raise_decision_anchor(
+    fn binding(
         &self,
-        review: &ReviewedBackupDecision,
+        write: &redb::WriteTransaction,
+        owner: AccountId,
+        restore: bool,
+    ) -> Result<(RestoreDecisionIdentity, u64), AccountBackupAdoptionError> {
+        let installed = crate::identity_init::current_identity_marker(self.store)?;
+        if restore && let Some(status) = self.store.pending_account_restore()? {
+            if status.account_id != owner || installed.is_some_and(|id| {
+                id.account_id() != owner || id.device_id() != status.device_id
+                    || id.device_generation() != status.device_generation
+            }) {
+                return Err(AccountBackupAdoptionError::Changed);
+            }
+            // The validated v1 journal retains its nonce even after Ready removes both
+            // vaults. Borrow their bytes without decoding or allocating them a second time.
+            type Journal<'a> = (u16, &'a [u8], &'a [u8], crate::AccountRestoreJournalStatus, [u8; 32]);
+            let table = write.open_table(schema::PENDING_ACCOUNT_RESTORE)?;
+            let row = table.get(b"pending".as_slice())?.ok_or(AccountBackupAdoptionError::Changed)?;
+            let ((version, _, _, current, nonce), tail) =
+                postcard::take_from_bytes::<Journal<'_>>(row.value())
+                    .map_err(|_| StoreError::Corrupt("restore decision binding"))?;
+            if version != 1 || !tail.is_empty() || current != status || nonce == [0; 32] {
+                return Err(StoreError::Corrupt("restore decision binding").into());
+            }
+            return Ok((RestoreDecisionIdentity {
+                owner, device: status.device_id, generation: status.device_generation, nonce,
+            }, status.attempt_generation));
+        }
+        let identity = installed.filter(|id| id.account_id() == owner)
+            .ok_or(AccountBackupAdoptionError::Changed)?;
+        Ok((RestoreDecisionIdentity {
+            owner, device: identity.device_id(), generation: identity.device_generation(),
+            nonce: [0; 32],
+        }, 0))
+    }
+
+    pub fn raise_restore_anchor(
+        &self,
+        identity: RestoreDecisionIdentity,
         version: AccountBackupVersion,
     ) -> Result<(), AccountBackupAdoptionError> {
         let write = crate::durable_write(&self.store.database())?;
-        let context = self.decision_context(&write, review.owner, review.mode)?;
-        if context.device != review.context.device
-            || context.generation != review.context.generation
-            || context.attempt_generation != review.context.attempt_generation
-            || context.window.map(|window| window.opened_ms)
-                != review.context.window.map(|window| window.opened_ms)
-        {
+        if self.binding(&write, identity.owner, true)?.0 != identity {
             return Err(AccountBackupAdoptionError::Changed);
         }
-        if self
-            .read_anchor(&write, review)?
-            .is_none_or(|old| version > old)
         {
-            let mut row = Vec::with_capacity(40);
-            encode_version(&mut row, version);
             let mut search = write.open_table(schema::RESTORE_BACKUP_SEARCH)?;
-            search.insert(review.anchor_key().as_slice(), row.as_slice())?;
-            if matches!(review.mode, BackupDecisionMode::Restore { .. }) {
-                crate::restore_backup_search::index_restore_decision(&mut search, &review.key())?;
+            let key = identity.anchor_key();
+            let old = search.get(key.as_slice())?
+                .map(|row| decode_version(row.value())).transpose()?;
+            if old.is_none_or(|old| version > old) {
+                let mut row = Vec::with_capacity(40);
+                encode_version(&mut row, version);
+                search.insert(key.as_slice(), row.as_slice())?;
+                bind_restore(&mut search, identity)?;
             }
         }
         write.commit()?;
@@ -405,34 +549,19 @@ impl AccountBackupAdoptionRepository<'_> {
         owner: AccountId,
         mode: BackupDecisionMode,
     ) -> Result<DecisionContext, AccountBackupAdoptionError> {
-        let installed = crate::identity_init::current_identity_marker(self.store)?;
-        let restore = if matches!(mode, BackupDecisionMode::Restore { .. }) {
-            self.store.pending_account_restore()?
-        } else {
-            None
-        };
-        let (bound_owner, device, generation) = if let Some(identity) = installed {
-            (
-                identity.account_id(),
-                identity.device_id(),
-                identity.device_generation(),
-            )
-        } else if let Some(pending) = &restore {
-            (
-                pending.account_id,
-                pending.device_id,
-                pending.device_generation,
-            )
-        } else {
-            return Err(AccountBackupAdoptionError::Changed);
-        };
-        if bound_owner != owner {
-            return Err(AccountBackupAdoptionError::Changed);
-        }
-        let (window, attempt) = if matches!(mode, BackupDecisionMode::Restore { .. }) {
-            window_and_attempt(&write.open_table(schema::RESTORE_BACKUP_SEARCH)?)?
+        let restore = matches!(mode, BackupDecisionMode::Restore { .. });
+        let (identity, attempt_generation) = self.binding(write, owner, restore)?;
+        let search = write.open_table(schema::RESTORE_BACKUP_SEARCH)?;
+        let (window, attempt) = if restore {
+            window_and_attempt(&search)?
         } else {
             (None, None)
+        };
+        let anchor = if restore {
+            search.get(identity.anchor_key().as_slice())?
+                .map(|row| decode_version(row.value())).transpose()?
+        } else {
+            None
         };
         let versions = crate::own_account_backup_versions::read_state(
             &write.open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)?,
@@ -445,16 +574,21 @@ impl AccountBackupAdoptionRepository<'_> {
         let table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
         let row = table.get(owner.as_bytes().as_slice())?;
         let held = decode_held(owner, row.as_ref().map(|row| row.value()))?;
-        let active = active_decision(&write.open_table(schema::RESTORE_BACKUP_SEARCH)?, owner)?;
+        let active = active_decision(&search, owner)?;
+        if let Some((review, _)) = &active
+            && !held.as_ref().is_some_and(|pending| review.matches(pending))
+        {
+            return Err(StoreError::Corrupt("backup decision copy").into());
+        }
         Ok(DecisionContext {
-            device,
-            generation,
-            attempt_generation: restore.map_or(0, |pending| pending.attempt_generation),
+            identity,
+            attempt_generation,
+            window_revision: if restore { crate::restore_backup_search::window_revision(&search)? } else { 0 },
             window,
             attempt,
             signed: versions.signed_floor,
             adopted: versions.adopted_floor,
-            anchor: None,
+            anchor,
             revision: crate::account_evidence::revision_in_write(write, owner)?,
             held: held.as_ref().map(CopyIdentity::from),
             decision_digest: active.as_ref().map(|(_, digest)| *digest),
@@ -473,7 +607,7 @@ impl AccountBackupAdoptionRepository<'_> {
         history: &[Vec<u8>],
         now_ms: u64,
     ) -> Result<PendingAccountBackupAdoption, AccountBackupAdoptionError> {
-        self.commit_reviewed(review, blob, history, now_ms, false)
+        self.commit_reviewed(review, blob, history, now_ms, DecisionAction::Select)
     }
 
     /// Admits exactly the reviewed state/settings/history in one durable writer.
@@ -484,7 +618,18 @@ impl AccountBackupAdoptionRepository<'_> {
         history: &[Vec<u8>],
         now_ms: u64,
     ) -> Result<PendingAccountBackupAdoption, AccountBackupAdoptionError> {
-        self.commit_reviewed(review, blob, history, now_ms, true)
+        self.commit_reviewed(review, blob, history, now_ms, DecisionAction::Begin)
+    }
+
+    /// Explicit confirmation after re-review of the exact deferred selection.
+    pub fn confirm_reviewed(
+        &self,
+        review: &ReviewedBackupDecision,
+        blob: &[u8],
+        history: &[Vec<u8>],
+        now_ms: u64,
+    ) -> Result<PendingAccountBackupAdoption, AccountBackupAdoptionError> {
+        self.commit_reviewed(review, blob, history, now_ms, DecisionAction::Confirm)
     }
 
     fn commit_reviewed(
@@ -493,9 +638,13 @@ impl AccountBackupAdoptionRepository<'_> {
         blob: &[u8],
         history: &[Vec<u8>],
         now_ms: u64,
-        begin: bool,
+        action: DecisionAction,
     ) -> Result<PendingAccountBackupAdoption, AccountBackupAdoptionError> {
-        let mut chosen = review.intent == BackupDecisionIntent::ConfirmOlder;
+        let begin = action != DecisionAction::Select;
+        let file = matches!(review.mode, BackupDecisionMode::Restore {
+            source: RestoreAttemptSource::File, ..
+        });
+        let mut chosen = file || review.intent == BackupDecisionIntent::ConfirmOlder;
         let held = review.context.held;
         if held.is_some_and(|held| held.hash == review.copy.hash) {
             chosen |= held.is_some_and(|held| held.chosen);
@@ -515,24 +664,57 @@ impl AccountBackupAdoptionRepository<'_> {
             return Err(AccountBackupAdoptionError::Changed);
         }
         let write = crate::durable_write(&self.store.database())?;
-        let mut context = self.decision_context(&write, review.owner, review.mode)?;
-        context.anchor = self.read_anchor(&write, review)?;
-        if context != review.context || held.is_some_and(|held| held.begun) {
+        let context = self.decision_context(&write, review.owner, review.mode)?;
+        if context != review.context {
+            return Err(AccountBackupAdoptionError::Changed);
+        }
+        let prior = active_decision(&write.open_table(schema::RESTORE_BACKUP_SEARCH)?, review.owner)?
+            .map(|(prior, _)| prior);
+        let friend = matches!(review.mode, BackupDecisionMode::Restore {
+            source: RestoreAttemptSource::Friend, ..
+        });
+        if friend && held.is_some_and(|held| {
+            (held.begun || held.chosen || prior.is_some()) && held.file_hash != review.copy.file_hash
+        }) {
+            crate::restore_backup_search::keep_found_in_write(self.store, &write, copy.ciphertext_hash, blob)?;
+            write.commit()?;
+            return Err(AccountBackupAdoptionError::Changed);
+        }
+        if held.is_some_and(|held| held.begun) {
             return Err(AccountBackupAdoptionError::Changed);
         }
         if let BackupDecisionMode::Restore { source, defer } = review.mode {
-            let permitted = context.window.is_some_and(|window| {
-                !window.skipped
+            let permitted = match context.window {
+                None => file && !begin && context.attempt_generation != 0,
+                Some(window) => !window.skipped && !window.started_empty
                     && now_ms < window.until_ms
                     && context.attempt.is_none_or(|attempt| {
-                        attempt.opened_ms == window.opened_ms
-                            && !attempt.settled
-                            && attempt.source.is_none_or(|current| current == source)
-                    })
-            });
+                        !attempt.settled && attempt.source.is_none_or(|current| current == source)
+                    }),
+            };
             if !permitted || (begin && defer) || source == RestoreAttemptSource::Empty {
                 return Err(AccountBackupAdoptionError::Changed);
             }
+            if let Some(saved) = &prior {
+                let BackupDecisionMode::Restore { source: previous, defer: deferred } = saved.mode else {
+                    return Err(AccountBackupAdoptionError::Changed);
+                };
+                let same = saved.copy == review.copy;
+                if saved.context.identity != context.identity
+                    || (saved.context.window.is_some() && (saved.context.window_revision != context.window_revision
+                        || saved.context.window.map(|w| w.opened_ms) != context.window.map(|w| w.opened_ms)))
+                    || (!same && (begin || !file))
+                    || (same && (source != previous || saved.history != review.history
+                        || saved.settings != review.settings || (deferred && !defer && action != DecisionAction::Confirm)))
+                    || (action == DecisionAction::Confirm && !deferred)
+                {
+                    return Err(AccountBackupAdoptionError::Changed);
+                }
+            } else if action == DecisionAction::Confirm {
+                return Err(AccountBackupAdoptionError::Changed);
+            }
+        } else if action != DecisionAction::Begin {
+            return Err(AccountBackupAdoptionError::Changed);
         }
         let older = review
             .newest_known()
@@ -560,24 +742,14 @@ impl AccountBackupAdoptionRepository<'_> {
         {
             let mut search = write.open_table(schema::RESTORE_BACKUP_SEARCH)?;
             let active = active_key(review.owner);
-            if begin
-                && matches!(review.mode, BackupDecisionMode::Restore { .. })
-                && let Some((prior, _)) = active_decision(&search, review.owner)?
-                && prior.copy.hash == review.copy.hash
-                && (prior.history != review.history || prior.settings != review.settings)
-            {
-                return Err(AccountBackupAdoptionError::Changed);
-            }
-            let prior = search
-                .get(active.as_slice())?
-                .map(|value| value.value().to_vec());
             if let Some(prior) = prior {
-                crate::restore_backup_search::remove_decision(&mut search, &prior, review.owner)?;
+                prior.checked_history(&search)?;
+                crate::restore_backup_search::remove_decision(&mut search, &prior.key(), review.owner)?;
             }
             search.insert(decision_key.as_slice(), review.encode()?.as_slice())?;
             search.insert(active.as_slice(), decision_key.as_slice())?;
             if matches!(review.mode, BackupDecisionMode::Restore { .. }) {
-                crate::restore_backup_search::index_restore_decision(&mut search, &decision_key)?;
+                bind_restore(&mut search, context.identity)?;
             }
             crate::restore_backup_search::stage_decision_history(
                 &mut search,
@@ -602,38 +774,58 @@ impl AccountBackupAdoptionRepository<'_> {
         &self,
         owner: AccountId,
     ) -> Result<Option<ResumableBackupDecision>, AccountBackupAdoptionError> {
-        let read = self.store.database().begin_read()?;
-        let adoptions = read.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
+        self.load_decision(owner, None)
+    }
+
+    /// Recover a selection by the current owner and restore identity, even before begin.
+    /// Admission still needs a fresh review of the live floors and window.
+    pub fn selected_decision(
+        &self,
+        attempt: RestoreDecisionIdentity,
+    ) -> Result<Option<ResumableBackupDecision>, AccountBackupAdoptionError> {
+        self.load_decision(attempt.owner, Some(attempt))
+    }
+
+    fn load_decision(
+        &self,
+        owner: AccountId,
+        attempt: Option<RestoreDecisionIdentity>,
+    ) -> Result<Option<ResumableBackupDecision>, AccountBackupAdoptionError> {
+        let begun = attempt.is_none();
+        let write = crate::durable_write(&self.store.database())?;
+        let adoptions = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
         let row = adoptions.get(owner.as_bytes().as_slice())?;
-        let Some(pending) = decode_held(owner, row.as_ref().map(|row| row.value()))?
-            .filter(PendingAccountBackupAdoption::begun)
-        else {
+        let pending = decode_held(owner, row.as_ref().map(|row| row.value()))?;
+        let search = write.open_table(schema::RESTORE_BACKUP_SEARCH)?;
+        let saved = active_decision(&search, owner)?;
+        let Some(pending) = pending else {
+            if saved.is_some() {
+                return Err(StoreError::Corrupt("missing selected backup").into());
+            }
             return Ok(None);
         };
-        let search = read.open_table(schema::RESTORE_BACKUP_SEARCH)?;
-        let Some((review, _)) = active_decision(&search, owner)? else {
-            return Ok(Some(ResumableBackupDecision {
-                pending,
-                review: None,
+        if pending.begun != begun {
+            return Ok(None);
+        }
+        let Some((review, _)) = saved else {
+            return Ok(begun.then_some(ResumableBackupDecision {
+                pending, review: None,
                 settings: BackupSettingsDisposition::KeepLocal,
                 history: Vec::new(),
             }));
         };
-        if review.copy.hash != pending.ciphertext_hash
-            || review.copy.version != pending.backup_version
-            || blake3::hash(pending.blob()).as_bytes() != &review.copy.file_hash
+        let restore = matches!(review.mode, BackupDecisionMode::Restore { .. });
+        if self.binding(&write, owner, restore)?.0 != review.context.identity
+            || attempt.is_some_and(|expected| !restore || expected != review.context.identity)
         {
+            return Err(AccountBackupAdoptionError::Changed);
+        }
+        if !review.matches(&pending) {
             return Err(StoreError::Corrupt("backup decision copy").into());
         }
-        let history = crate::restore_backup_search::decision_history(&search, &review.key())?;
-        if history_digest(&history) != review.history {
-            return Err(StoreError::Corrupt("reviewed backup history").into());
-        }
+        let history = review.checked_history(&search)?;
         Ok(Some(ResumableBackupDecision {
-            pending,
-            settings: review.settings,
-            review: Some(review),
-            history,
+            pending, history, settings: review.settings, review: Some(review),
         }))
     }
 
@@ -644,22 +836,10 @@ impl AccountBackupAdoptionRepository<'_> {
     ) -> Result<Option<Vec<Vec<u8>>>, AccountBackupAdoptionError> {
         let read = self.store.database().begin_read()?;
         let search = read.open_table(schema::RESTORE_BACKUP_SEARCH)?;
-        let key = review.key();
-        let encoded = review.encode()?;
-        if !search
-            .get(active_key(review.owner).as_slice())?
-            .is_some_and(|active| active.value() == key)
-            || !search
-                .get(key.as_slice())?
-                .is_some_and(|value| value.value() == encoded.as_slice())
-        {
+        if !active_decision(&search, review.owner)?.is_some_and(|(active, _)| active == *review) {
             return Ok(None);
         }
-        let parts = crate::restore_backup_search::decision_history(&search, &key)?;
-        if history_digest(&parts) != review.history {
-            return Err(StoreError::Corrupt("reviewed backup history").into());
-        }
-        Ok(Some(parts))
+        Ok(Some(review.checked_history(&search)?))
     }
 
     pub fn finish_reviewed(
@@ -670,39 +850,33 @@ impl AccountBackupAdoptionRepository<'_> {
         {
             let mut search = write.open_table(schema::RESTORE_BACKUP_SEARCH)?;
             let key = review.key();
-            let encoded = review.encode()?;
             let active = active_key(review.owner);
-            if !search
-                .get(active.as_slice())?
-                .is_some_and(|value| value.value() == key)
-                || !search
-                    .get(key.as_slice())?
-                    .is_some_and(|value| value.value() == encoded.as_slice())
+            let restore = matches!(review.mode, BackupDecisionMode::Restore { .. });
+            if !active_decision(&search, review.owner)?.is_some_and(|(saved, _)| saved == *review)
+                || self.binding(&write, review.owner, restore)?.0 != review.context.identity
             {
                 return Ok(false);
             }
+            review.checked_history(&search)?;
             let mut adoptions = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
             let row = adoptions.get(review.owner.as_bytes().as_slice())?;
             let held = decode_held(review.owner, row.as_ref().map(|row| row.value()))?;
             drop(row);
-            if !held.is_some_and(|held| {
-                held.begun
-                    && held.ciphertext_hash == review.copy.hash
-                    && held.backup_version == review.copy.version
-                    && blake3::hash(held.blob()).as_bytes() == &review.copy.file_hash
-            }) {
+            if !held.is_some_and(|held| held.begun && review.matches(&held)) {
                 return Ok(false);
             }
-            adoptions.remove(review.owner.as_bytes().as_slice())?;
-            if let BackupDecisionMode::Restore { source, .. } = review.mode
-                && let Some(window) = review.context.window
-            {
-                crate::restore_backup_search::settle_decision_attempt(
-                    &mut search,
-                    window.opened_ms,
-                    source,
-                )?;
+            if let BackupDecisionMode::Restore { source, .. } = review.mode {
+                let Some(window) = review.context.window else { return Ok(false) };
+                if crate::restore_backup_search::window_revision(&search)?
+                    != review.context.window_revision
+                    || !crate::restore_backup_search::settle_decision_attempt(
+                        &mut search, window, review.context.attempt, source,
+                    )?
+                {
+                    return Ok(false);
+                }
             }
+            adoptions.remove(review.owner.as_bytes().as_slice())?;
             crate::restore_backup_search::remove_decision(&mut search, &key, review.owner)?;
             search.remove(active.as_slice())?;
         }
@@ -718,6 +892,15 @@ impl Store {
 }
 
 impl AccountBackupAdoptionRepository<'_> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn write_raw_for_test(&self, owner: AccountId, bytes: &[u8]) -> Result<(), StoreError> {
+        let write = crate::durable_write(&self.store.database())?;
+        write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?
+            .insert(owner.as_bytes().as_slice(), bytes)?;
+        write.commit()?;
+        Ok(())
+    }
+
     /// The unfinished adoption of `owner`, if any.
     pub fn pending(
         &self,
@@ -893,33 +1076,34 @@ impl AccountBackupAdoptionRepository<'_> {
     ) -> Result<AccountBackupOffer, AccountBackupAdoptionError> {
         let (offered, value) = prepare(owner, blob, NEWEST_ROW_KIND)?;
         let write = crate::durable_write(&self.store.database())?;
-        let reviewed =
-            active_decision(&write.open_table(schema::RESTORE_BACKUP_SEARCH)?, owner)?.is_some();
+        let reviewed = active_decision(&write.open_table(schema::RESTORE_BACKUP_SEARCH)?, owner)?;
         let outcome = {
             let mut table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
             let row = table.get(owner.as_bytes().as_slice())?;
             let held = decode_held(owner, row.as_ref().map(|row| row.value()))?;
             drop(row);
+            if let Some((review, _)) = &reviewed
+                && !held.as_ref().is_some_and(|pending| review.matches(pending))
+            {
+                return Err(StoreError::Corrupt("backup decision copy").into());
+            }
             let outcome = match held {
                 None => AccountBackupOffer::Started,
-                Some(held) if held.begun || reviewed => {
-                    if held.ciphertext_hash == offered.ciphertext_hash {
+                Some(held) if held.begun || reviewed.is_some() || (held.chosen && keep_chosen) => {
+                    if !keep_chosen && held.blob() != blob {
+                        return Err(AccountBackupAdoptionError::Changed);
+                    }
+                    if held.blob() == blob {
                         AccountBackupOffer::AlreadyHeld
                     } else {
                         if keep_chosen && held.backup_version < offered.backup_version {
                             crate::restore_backup_search::keep_found_in_write(
+                                self.store,
                                 &write,
                                 offered.ciphertext_hash,
                                 offered.blob(),
                             )?;
                         }
-                        AccountBackupOffer::HeldChosen
-                    }
-                }
-                Some(held) if held.chosen && keep_chosen => {
-                    if held.ciphertext_hash == offered.ciphertext_hash {
-                        AccountBackupOffer::AlreadyHeld
-                    } else {
                         AccountBackupOffer::HeldChosen
                     }
                 }
@@ -929,7 +1113,7 @@ impl AccountBackupAdoptionRepository<'_> {
                 Some(held) if held.backup_version > offered.backup_version => {
                     AccountBackupOffer::HeldNewer
                 }
-                Some(held) if held.ciphertext_hash == offered.ciphertext_hash => {
+                Some(held) if held.blob() == blob => {
                     AccountBackupOffer::AlreadyHeld
                 }
                 Some(_) => AccountBackupOffer::HeldConflicting,
@@ -947,12 +1131,29 @@ impl AccountBackupAdoptionRepository<'_> {
         Ok(outcome)
     }
 
+    /// Retire only an exact, verified but unreadable offer. Never completes begun work.
+    pub fn retire_unusable_offer(
+        &self,
+        owner: AccountId,
+        blob: &[u8],
+    ) -> Result<bool, AccountBackupAdoptionError> {
+        self.remove_legacy(owner, |pending| !pending.begun && !pending.chosen && pending.blob() == blob)
+    }
+
     /// Ends the adoption of the file with `ciphertext_hash`. A row of another file -- a newer
     /// import that replaced it meanwhile -- stays. Returns whether a row was removed.
     pub fn finish(
         &self,
         owner: AccountId,
         ciphertext_hash: [u8; 32],
+    ) -> Result<bool, AccountBackupAdoptionError> {
+        self.remove_legacy(owner, |pending| pending.begun && pending.ciphertext_hash == ciphertext_hash)
+    }
+
+    fn remove_legacy(
+        &self,
+        owner: AccountId,
+        matches: impl FnOnce(PendingAccountBackupAdoption) -> bool,
     ) -> Result<bool, AccountBackupAdoptionError> {
         let write = crate::durable_write(&self.store.database())?;
         if active_decision(&write.open_table(schema::RESTORE_BACKUP_SEARCH)?, owner)?.is_some() {
@@ -962,7 +1163,7 @@ impl AccountBackupAdoptionRepository<'_> {
             let mut table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
             let row = table.get(owner.as_bytes().as_slice())?;
             let matches = decode_held(owner, row.as_ref().map(|row| row.value()))?
-                .is_some_and(|pending| pending.begun && pending.ciphertext_hash == ciphertext_hash);
+                .is_some_and(matches);
             drop(row);
             if matches {
                 table.remove(owner.as_bytes().as_slice())?;

@@ -13,7 +13,7 @@ use hub_core::{
 use hub_crypto::{EntropySource, RootVaultSession, account_backup::verify_account_backup};
 use hub_store::{LocalIdentity, OwnAccountBackupVersionError};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     io::Write,
     path::Path,
 };
@@ -281,14 +281,22 @@ impl HubApp {
             .prepare_rebuilt_account_view(identity.account_id())
             .map_err(|_| AccountStateExportError::Incomplete)?;
         let body = &prepared.checkpoint.checkpoint().snapshot.id_body;
-        let pending_friends = self.store().pending_backup_friends(
-            identity.account_id(),
-            None,
-            hub_core::limits::MAX_RELATIONSHIP_PEERS,
-        )?;
+        let mut pending_friends = Vec::new();
+        let mut after = None;
+        loop {
+            let page = self.store().pending_backup_friends(identity.account_id(), after, 512)
+                .map_err(|_| AccountStateExportError::Incomplete)?;
+            let Some(last) = page.last() else { break };
+            let next = last.contact.peer_account;
+            if after.is_some_and(|prev| prev >= next) {
+                return Err(AccountStateExportError::Incomplete);
+            }
+            after = Some(next);
+            pending_friends.extend(page);
+        }
         // Someone else's unanswered request lives in its own window, not the friend list
         // (never brick): the export carries the friend list alone, so it always fits.
-        let mut contacts: BTreeMap<_, hub_core::account_state_export::ExportContact> = body
+        let mut contacts: HashMap<_, hub_core::account_state_export::ExportContact> = body
             .contacts
             .as_slice()
             .iter()
@@ -314,27 +322,28 @@ impl HubApp {
         // BKP-03: each ignore with the signed time of its policy, so a restored device keeps it
         // in force. An ignore a restored backup carried here goes on, newest first while the
         // list has room, until a request of its own replaces it.
-        let mut ignored_at: BTreeMap<_, _> = prepared
-            .relationships
-            .iter()
-            .filter_map(|pair| {
-                let contact = pair
-                    .contact()
-                    .filter(|contact| contact.state == hub_core::wire::ContactState::IGNORED)?;
-                Some((contact.peer_account, pair.ignored_at_ms()?))
-            })
-            .collect();
-        let mut restored: Vec<_> = self
-            .store()
-            .restored_ignores(identity.account_id())?
-            .into_iter()
-            .collect();
-        restored.sort_by_key(|(peer, at)| (std::cmp::Reverse(*at), *peer));
-        for (peer, at) in restored {
-            if contacts.len() >= hub_core::limits::MAX_RELATIONSHIP_ROWS {
-                break;
+        let mut ignored_at = HashMap::new();
+        for pair in &prepared.relationships {
+            if let Some(contact) = pair.contact()
+                && contact.state == hub_core::wire::ContactState::IGNORED
+            {
+                let at = pair.ignored_at_ms().ok_or(AccountStateExportError::Incomplete)?;
+                ignored_at.insert(contact.peer_account, at);
             }
-            if let std::collections::btree_map::Entry::Vacant(entry) = contacts.entry(peer) {
+        }
+        let recovery = self.store().backup_recovery_rows(identity.account_id())
+            .map_err(|_| AccountStateExportError::Incomplete)?;
+        let mut restored = recovery.ignores;
+        budget::radix_order(&mut restored, |(peer, at)| budget::peer_priority(*peer, *at));
+        let mut omitted_metadata = 0_u32;
+        for (peer, at) in restored {
+            let full = contacts.len() >= hub_core::limits::MAX_RELATIONSHIP_ROWS;
+            if let std::collections::hash_map::Entry::Vacant(entry) = contacts.entry(peer) {
+                if full {
+                    omitted_metadata = omitted_metadata.checked_add(1)
+                        .ok_or(AccountStateExportError::Incomplete)?;
+                    continue;
+                }
                 entry.insert(hub_core::account_state_export::ExportContact {
                     peer_account: peer,
                     state: hub_core::wire::ContactState::IGNORED,
@@ -343,13 +352,14 @@ impl HubApp {
                 ignored_at.insert(peer, at);
             }
         }
-        let ignores: Vec<_> = ignored_at
+        let mut ignores: Vec<_> = ignored_at
             .into_iter()
             .map(|(account_id, ignored_at_ms)| ExportIgnore {
                 account_id,
                 ignored_at_ms,
             })
             .collect();
+        budget::radix_order(&mut ignores, |ignore| *ignore.account_id.as_bytes());
         // BKP-03: this account's own signed buddy statements, so a restored device lists its
         // buddies before any of them is reachable.
         let statements = self
@@ -362,11 +372,11 @@ impl HubApp {
             .collect::<Vec<_>>();
         let statement_count = statements.len();
         let buddy_trust = budget::own_statements(statements);
-        let omitted_statements = (statement_count - buddy_trust.len()) as u32;
-        let accepted: HashSet<_> = body
-            .contacts
-            .as_slice()
-            .iter()
+        let omitted_statements = u32::try_from(statement_count - buddy_trust.len())
+            .map_err(|_| AccountStateExportError::Incomplete)?;
+        omitted_metadata = omitted_metadata.checked_add(omitted_statements)
+            .ok_or(AccountStateExportError::Incomplete)?;
+        let accepted: HashSet<_> = contacts.values()
             .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
             .map(|contact| contact.peer_account)
             .collect();
@@ -415,21 +425,31 @@ impl HubApp {
             .filter_map(|document| document.descriptor.relationship.as_ref())
             .map(|descriptor| descriptor.peer_account)
             .collect();
-        for parked in self
-            .store()
-            .parked_backup_relationships(identity.account_id())
-            .map_err(|_| AccountStateExportError::Incomplete)?
-        {
+        for parked in recovery.parked {
             if !documented.contains(&parked.descriptor.peer_account) {
                 relationships.push(parked);
             }
         }
-        let carried: HashSet<_> = relationships
-            .iter()
-            .filter(|pair| !pair.records.is_empty())
-            .map(|pair| pair.descriptor.peer_account)
-            .collect();
-        if accepted.iter().any(|peer| !carried.contains(peer)) {
+        let mut signed_activity = HashMap::new();
+        let mut carried = HashSet::new();
+        for pair in &relationships {
+            for record in pair.records.as_slice() {
+                record.validate_for_descriptor(&pair.descriptor)
+                    .map_err(|_| AccountStateExportError::Incomplete)?;
+                if record.record_kind == hub_core::relationship_publication::RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+                    let event = hub_core::codec::decode_canonical_body::<hub_core::relationship::SignedRelationshipEvent>(
+                        record.value.as_slice(),
+                    ).map_err(|_| AccountStateExportError::Incomplete)?;
+                    event.validate_integrity().map_err(|_| AccountStateExportError::Incomplete)?;
+                    if event.unsigned.id_body.event_kind == hub_core::wire::RelationshipEventKind::CONTACT_ACCEPTED {
+                        carried.insert(pair.descriptor.peer_account);
+                    }
+                    let last = signed_activity.entry(pair.descriptor.peer_account).or_insert(0);
+                    *last = (*last).max(event.unsigned.id_body.created_at_ms);
+                }
+            }
+        }
+        if !accepted.is_subset(&carried) {
             return Err(AccountStateExportError::Incomplete);
         }
         let applied_checkpoint = prepared
@@ -438,7 +458,7 @@ impl HubApp {
             .map(|checkpoint| checkpoint.operation_id());
         // Rule H (AP-5): a restored device must re-validate the applied checkpoint, so every
         // covered head operation rides in the carry, also a proof-only or frozen-out one.
-        let head_ids: BTreeSet<_> = prepared
+        let head_ids: HashSet<_> = prepared
             .applied_checkpoint
             .as_ref()
             .map(|checkpoint| {
@@ -451,7 +471,7 @@ impl HubApp {
                     .collect()
             })
             .unwrap_or_default();
-        let mut carry = BTreeMap::new();
+        let mut carry = HashMap::new();
         for source in &prepared.sources {
             for accepted in source.accepted() {
                 let operation = accepted.operation();
@@ -477,7 +497,7 @@ impl HubApp {
                 }
             }
         }
-        let mut origin_map = BTreeMap::new();
+        let mut origin_map = HashMap::new();
         for body in prepared.document_catalog.descriptors() {
             let id = hub_core::governance::derive_document_id(body)
                 .map_err(|_| AccountStateExportError::Incomplete)?;
@@ -500,7 +520,9 @@ impl HubApp {
                 .map_err(|_| AccountStateExportError::Incomplete)?;
             origin_map.insert(id, descriptor);
         }
-        let origin_descriptors = origin_map.into_values().collect::<Vec<_>>();
+        let mut origins = origin_map.into_iter().collect::<Vec<_>>();
+        budget::radix_order(&mut origins, |(id, _)| *id.as_bytes());
+        let origin_descriptors: Vec<_> = origins.into_iter().map(|(_, body)| body).collect();
         let catalog =
             hub_viewbase::DocumentCatalog::new(identity.account_id(), &origin_descriptors)
                 .map_err(|_| AccountStateExportError::Incomplete)?;
@@ -594,17 +616,19 @@ impl HubApp {
             {
                 continue;
             }
-            let endpoints: std::collections::BTreeSet<_> = row
+            let mut endpoints: Vec<_> = row
                 .requests
                 .as_slice()
                 .iter()
                 .map(|request| request.unsigned.service_endpoint_id)
                 .collect();
+            budget::radix_order(&mut endpoints, |id| *id.as_bytes());
+            endpoints.dedup();
             contact_reachability.insert(
                 row.contact.peer_account,
                 ExportContactReachability {
                     account_id: row.contact.peer_account,
-                    endpoints: BoundedVec::new(endpoints.into_iter().collect())
+                    endpoints: BoundedVec::new(endpoints)
                         .map_err(|_| AccountStateExportError::Snapshot)?,
                 },
             );
@@ -621,27 +645,25 @@ impl HubApp {
                 0,
                 Some(prepared.checkpoint.checkpoint()),
             )
-            .map(|projection| projection.contacts)
-            .unwrap_or_else(|error| {
-                tracing::debug!(?error, "account backup: friends' names are left out");
-                Vec::new()
-            });
-        let mut contact_names = projected
-            .into_iter()
-            .filter(|contact| contacts.contains_key(&contact.account_id))
-            .filter_map(|contact| {
-                Some(ExportContactName {
+            .map_err(|_| AccountStateExportError::Incomplete)?;
+        let mut contact_names = Vec::new();
+        for contact in projected.contacts {
+            if !contacts.contains_key(&contact.account_id) {
+                continue;
+            }
+            if let Some(profile) = contact.profile && !profile.display_name.is_empty() {
+                contact_names.push(ExportContactName {
                     account_id: contact.account_id,
-                    display_name: BoundedString::new(contact.profile?.display_name).ok()?,
-                })
-            })
-            .filter(|name| !name.display_name.is_empty())
-            .collect::<Vec<_>>();
+                    display_name: BoundedString::new(profile.display_name)
+                        .map_err(|_| AccountStateExportError::Incomplete)?,
+                });
+            }
+        }
         budget::radix_order(&mut contact_names, |name| *name.account_id.as_bytes());
         let now = self
             .message_clock()
             .now_ms(hub_core::time::unix_now_ms_saturating());
-        let mut activity = BTreeMap::new();
+        let mut activity = HashMap::new();
         for relationship in &relationships {
             let peer = relationship.descriptor.peer_account;
             let last = self
@@ -649,27 +671,27 @@ impl HubApp {
                 .message_archive()
                 .newest_shown_created_at(identity.account_id(), peer, now)
                 .map_err(|_| AccountStateExportError::Incomplete)?
-                .unwrap_or_else(|| relationship.records.as_slice().iter()
-                    .filter(|record| record.record_kind == hub_core::relationship_publication::RelationshipDocumentRecordKind::RELATIONSHIP_EVENT)
-                    .filter_map(|record| hub_core::codec::decode_canonical_body::<hub_core::relationship::SignedRelationshipEvent>(record.value.as_slice()).ok())
-                    .map(|event| event.unsigned.id_body.created_at_ms.min(now)).max().unwrap_or(0));
+                .unwrap_or_else(|| signed_activity.get(&peer).copied().unwrap_or(0).min(now));
             activity.insert(peer, last);
         }
-        let excess_relationships = relationships
-            .len()
-            .saturating_sub(hub_core::account_state_export::MAX_EXPORT_RELATIONSHIPS)
-            as u32;
+        let excess_relationships = u32::try_from(relationships.len()
+            .saturating_sub(hub_core::account_state_export::MAX_EXPORT_RELATIONSHIPS))
+            .map_err(|_| AccountStateExportError::Incomplete)?;
         if excess_relationships > 0 {
             budget::prioritize_relationships(&mut relationships, &activity);
             relationships.truncate(hub_core::account_state_export::MAX_EXPORT_RELATIONSHIPS);
         }
+        let mut contacts: Vec<_> = contacts.into_values().collect();
+        budget::radix_order(&mut contacts, |contact| *contact.peer_account.as_bytes());
+        let mut carry: Vec<_> = carry.into_values().collect();
+        budget::radix_order(&mut carry, |op| *op.unsigned.operation_id.as_bytes());
         let mut snapshot = AccountStateExport {
             version: WireVersion::new(),
             owner: identity.account_id(),
             profile: body.profile.clone(),
             photo,
-            contacts: BoundedVec::new(contacts.into_values().collect())
-                .map_err(|_| AccountStateExportError::Snapshot)?,
+            contacts: BoundedVec::new(contacts)
+                .map_err(|_| AccountStateExportError::Incomplete)?,
             contact_reachability: BoundedVec::new(contact_reachability)
                 .map_err(|_| AccountStateExportError::Snapshot)?,
             spaces: body.space_directory.clone(),
@@ -688,11 +710,11 @@ impl HubApp {
             preferences,
             relationships: BoundedVec::new(relationships)
                 .map_err(|_| AccountStateExportError::Snapshot)?,
-            account_carry: BoundedVec::new(carry.into_values().collect())
+            account_carry: BoundedVec::new(carry)
                 .map_err(|_| AccountStateExportError::Snapshot)?,
             applied_checkpoint,
             omitted: hub_core::account_state_export::ExportOmissions {
-                metadata: omitted_statements,
+                metadata: omitted_metadata,
                 ..Default::default()
             },
             origin_descriptors: BoundedVec::new(origin_descriptors)
@@ -826,16 +848,17 @@ fn current_peer_endpoints(
     let authority = complete
         .authority_snapshot()
         .map_err(|_| AccountStateExportError::Incomplete)?;
-    Ok(authority
+    let mut endpoints: Vec<_> = authority
         .manifest()
         .id_body
         .active_devices
         .as_slice()
         .iter()
         .map(|device| device.iroh_endpoint_id)
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect())
+        .collect();
+    budget::radix_order(&mut endpoints, |id| *id.as_bytes());
+    endpoints.dedup();
+    Ok(endpoints)
 }
 
 #[cfg(test)]
@@ -872,10 +895,19 @@ mod tests {
             .vault()
             .unlock_root_password(VaultKey::new(owner, VaultRecordKind::Root), &password, 1)
             .unwrap();
-        let mut pending = app
-            .export_account_state(Some(&root), prefs(), &mut OsEntropy)
+        let mut large = prefs();
+        large.desktop_documents = BoundedVec::new((0..32)
+            .map(|n| hub_core::account_state_export::ExportPreferenceDocument {
+                key: BoundedString::new(format!("doc-{n:02}")).unwrap(),
+                value: BoundedString::new("x".repeat(512 * 1024)).unwrap(),
+            }).collect()).unwrap();
+        let pending = app
+            .export_account_state(Some(&root), large, &mut OsEntropy)
             .unwrap();
-        pending.partial = true;
+        let snapshot: AccountStateExport =
+            decode_canonical_body(&root.open_account_backup(pending.bytes()).unwrap()).unwrap();
+        assert_eq!(snapshot.omitted.preferences, 32);
+        assert!(pending.is_partial());
         let dir = tempfile::tempdir().unwrap();
         let destination = dir.path().join("backup");
         std::fs::write(&destination, b"complete copy").unwrap();
@@ -898,7 +930,7 @@ mod tests {
     }
 
     #[test]
-    fn export_003_file_failure_keeps_local_hold() {
+    fn export_003_unreadable_dm_cannot_produce_a_file() {
         let profile = tempfile::tempdir().unwrap();
         let app = HubApp::open(Some(profile.path())).unwrap();
         let password = VaultPassword::new("test-export-hold");
@@ -910,19 +942,35 @@ mod tests {
             .vault()
             .unlock_root_password(VaultKey::new(owner, VaultRecordKind::Root), &password, 1)
             .unwrap();
-        let pending = app
-            .export_account_state(Some(&root), prefs(), &mut OsEntropy)
-            .unwrap();
-        app.keep_own_backup_for_buddies(pending.bytes(), 1).unwrap();
-        let destination = profile.path().join("missing-directory").join("backup");
-        assert!(pending.save(&app, &destination).is_err());
-        let held = app
-            .store()
-            .backup_buddies()
-            .held_file(owner)
-            .unwrap()
-            .unwrap();
-        assert_eq!(held.1, pending.bytes());
+        use hub_core::direct_message::{DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage};
+        let device = hub_crypto::DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let wrong = hub_crypto::DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        for marker in 1..=3u8 {
+            let sealing = if marker == 2 { &wrong } else { &device };
+            let id = hub_store::dm_id_fixtures::bound_id_with_salt(owner, [marker; 16]);
+            let text = DirectMessage::encode_text("test", None,
+                hub_crypto::new_delivery_id_salt(&mut OsEntropy).unwrap()).unwrap();
+            app.store().message_archive().admit_copied(
+                sealing, owner, hub_store::CopiedArchiveMessage {
+                    sibling_device_id: sealing.device_id(),
+                    sibling_device_generation: sealing.generation(),
+                    peer_account_id: hub_core::ids::AccountId::from_bytes([42; 32]),
+                    direction: hub_crypto::LocalMessageDirection::Outgoing,
+                    delivery_id: id,
+                    packet_id: hub_core::ids::PacketId::from_bytes([marker; 32]),
+                    created_at_ms: u64::from(marker),
+                    content_type: DIRECT_MESSAGE_CONTENT_TYPE,
+                    body: &hub_store::dm_id_fixtures::salted(id, DIRECT_MESSAGE_CONTENT_TYPE, &text),
+                }, 10, &mut OsEntropy,
+            ).unwrap();
+            if marker != 2 {
+                let reader = if marker == 1 { &wrong } else { &device };
+                assert!(matches!(
+                    app.export_account_backup_file(Some(&root), reader, prefs(), &mut OsEntropy),
+                    Err(AccountStateExportError::Incomplete)
+                ));
+            }
+        }
     }
     #[test]
     fn root_export_roundtrip_keeps_identity_and_reserves_monotonic_versions() {

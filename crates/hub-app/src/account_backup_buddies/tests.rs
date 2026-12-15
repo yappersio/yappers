@@ -12,6 +12,36 @@ use std::{sync::Arc, time::Duration};
 const PASSWORD: &str = "backup-buddy-test";
 
 #[test]
+fn off_003_uncertain_persistence_cancels_transfers_and_preserves_withdrawals() {
+    let (app, directory) = account();
+    let transfer = app.friend_backup_transfer().unwrap();
+    let path = directory.path().join("test-policy");
+    let result = app.set_friend_backup_policy(false, || {
+        std::fs::write(&path, b"off")?;
+        Err(std::io::Error::other("directory sync failed"))
+    });
+    assert!(result.is_err());
+    assert!(!app.friend_backup_exchange_enabled());
+    assert!(transfer.is_cancelled());
+    let peer = AccountId::from_bytes([42; 32]);
+    let root = root(&app);
+    let owner = root.root().account_id();
+    app.set_backup_buddy(Some(&root), peer, false).unwrap();
+    let status = app.backup_buddies_status().unwrap();
+    let withdrawal = app.backup_meeting(owner, &status.buddies[0]).unwrap();
+    let grant = root.root().sign_backup_trust(BackupTrustUnsigned {
+        version: WireVersion::new(), grantor: owner, grantee: peer,
+        sequence: now_ms() + 1000, granted: true, ext: Default::default(),
+    }).unwrap();
+    app.record_backup_trust(owner, &grant).unwrap();
+    assert!(withdrawal.is_cancelled());
+    assert!(app.backup_meeting(owner, &status.buddies[0]).is_none());
+    let updated = app.backup_buddies_status().unwrap();
+    assert!(app.backup_meeting(owner, &updated.buddies[0]).is_none());
+    assert!(app.with_friend_backup_exchange(|| panic!("late commit")).is_none());
+}
+
+#[test]
 fn off_003_import_off_blocks_later_grant() {
     let (app, _directory) = account();
     let (friend, _friend_directory) = account();

@@ -25,6 +25,7 @@ pub struct OwnBackupResponse {
 pub struct BackupBuddyResponse {
     account_id: String,
     trusted: bool,
+    withdrawn: bool,
     trusts_back: bool,
     /// When the friend last proved it holds this account's newest backup.
     verified_at_ms: Option<u64>,
@@ -36,8 +37,10 @@ pub struct BackupBuddyResponse {
 #[serde(rename_all = "camelCase")]
 pub struct AccountBackupStatusResponse {
     import_pending: bool,
+    import_unavailable: bool,
     own_backup: Option<OwnBackupResponse>,
     buddies: Vec<BackupBuddyResponse>,
+    buddy_pages: Vec<Vec<BackupBuddyResponse>>,
     /// "Protect my trusted friends: keep and send backups".
     enabled: bool,
     /// A due backup waits for the root to be unlocked.
@@ -121,12 +124,13 @@ impl DesktopState {
             .map_err(|_| error("backup_status_unavailable"))?;
         let own = status.own_backup;
         let enabled = self.backup_friends_enabled();
-        let buddies = status
+        let mut buddies = status
             .buddies
             .into_iter()
             .map(|buddy| BackupBuddyResponse {
                 account_id: encode_id(buddy.account.as_bytes()),
                 trusted: buddy.trusted,
+                withdrawn: buddy.withdrawn,
                 trusts_back: buddy.trusts_back,
                 verified_at_ms: buddy
                     .verified
@@ -135,7 +139,8 @@ impl DesktopState {
                             && buddy.eligible
                             && buddy.trusted
                             && buddy.trusts_back
-                            && now_ms.saturating_sub(verified.verified_at_ms) < CHECK_CURRENT_MS
+                            && now_ms.checked_sub(verified.verified_at_ms)
+                                .is_some_and(|age| age < CHECK_CURRENT_MS)
                             && own.is_some_and(|own| {
                                 verified.backup_version == own.backup_version
                                     && verified.ciphertext_hash == own.ciphertext_hash
@@ -152,8 +157,19 @@ impl DesktopState {
         let held = buddies.iter().filter_map(|buddy| buddy.holding_bytes);
         let held_for_others = held.clone().count();
         let held_bytes = held.map(u64::from).sum();
+        let import = self.backup_import_pending();
+        // Keep the legacy bridge's first page valid. Every subsequent page has
+        // the same row schema and can be consumed without a spread or truncation.
+        let mut buddy_pages = Vec::new();
+        while buddies.len() > 65_536 {
+            let start = ((buddies.len() - 1) / 65_536) * 65_536;
+            buddy_pages.push(buddies.split_off(start));
+        }
+        buddy_pages.reverse();
         Ok(AccountBackupStatusResponse {
-            import_pending: self.backup_import_pending()?,
+            import_unavailable: import.is_err(),
+            import_pending: import.unwrap_or(false),
+            buddy_pages,
             own_backup: own.map(|own| OwnBackupResponse {
                 version_counter: own.backup_version.counter.to_string(),
                 created_at_ms: own.received_at_ms,
@@ -293,6 +309,24 @@ impl DesktopState {
 mod tests {
     use super::*;
     use hub_store::BackupTrustRecordOutcome;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn off_003_damaged_adoption_preserves_status_and_off_control() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state.create_account().await.unwrap();
+        let owner = state.app.store().local_identity().unwrap().unwrap().account_id();
+        state.app.store().account_backup_adoptions().write_raw_for_test(owner, b"torn").unwrap();
+        drop(state);
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        let status = state.account_backup_status(10).unwrap();
+        assert!(status.enabled && status.import_unavailable && !status.import_pending);
+        state.set_desktop_backup_buddies(encode_id(owner.as_bytes()), vec![], false, None)
+            .await.unwrap();
+        assert!(!state.account_backup_status(11).unwrap().enabled);
+        assert!(state.app.store().account_backup_adoptions().pending(owner).is_err());
+    }
 
     /// LOW-3: a single already-standing statement reaches the UI as `AlreadyKnown`, and a bulk
     /// change reports an applied statement over a stale refusal over a no-op.

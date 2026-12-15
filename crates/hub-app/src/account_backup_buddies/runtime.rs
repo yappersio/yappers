@@ -170,8 +170,7 @@ async fn meet_due(
                 || (!former.contains(&buddy.account) && !absent.contains(&buddy.account))
         })
     {
-        let transfer = app.friend_backup_transfer();
-        if buddy.trusted && transfer.is_none() {
+        if buddy.trusted && !app.friend_backup_exchange_enabled() {
             schedule.remove(&buddy.account);
             continue;
         }
@@ -220,21 +219,21 @@ async fn meet_due(
             );
             continue;
         }
+        let Some(transfer) = app.backup_meeting(account, buddy) else {
+            schedule.remove(&buddy.account);
+            continue;
+        };
         let meeting = tokio::time::timeout(
             MEETING_TIMEOUT,
             meet(app, endpoint, buddy.account, wall_clock_ms()),
         );
-        let result = if let Some(transfer) = transfer.filter(|_| buddy.trusted) {
-            tokio::select! {
-                biased;
-                () = transfer.cancelled() => {
-                    schedule.remove(&buddy.account);
-                    continue;
-                }
-                result = meeting => result,
+        let result = tokio::select! {
+            biased;
+            () = transfer.cancelled() => {
+                schedule.remove(&buddy.account);
+                continue;
             }
-        } else {
-            meeting.await
+            result = meeting => result,
         };
         tracing::info!(
             peer = ?buddy.account,

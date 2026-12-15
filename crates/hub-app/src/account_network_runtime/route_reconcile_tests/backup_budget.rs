@@ -65,7 +65,7 @@ fn three_thousand_friends_and_one_thousand_twenty_four_spaces_always_fit_the_sea
     let mut relationships = Vec::new();
     let mut contacts = Vec::new();
     let mut routes = Vec::new();
-    let mut activity = BTreeMap::new();
+    let mut activity = std::collections::HashMap::new();
     for n in 0..3_000 {
         let peer = Peer::new(n);
         let account = peer.root.account_id();
@@ -144,6 +144,7 @@ fn three_thousand_friends_and_one_thousand_twenty_four_spaces_always_fit_the_sea
     snapshot.contacts = BoundedVec::new(contacts).unwrap();
     snapshot.contact_reachability = BoundedVec::new(routes).unwrap();
     snapshot.relationships = BoundedVec::new(relationships).unwrap();
+    snapshot.ext.omitted_relationships = Some(7);
     crate::account_state_export::budget::fit(&mut snapshot, &activity).unwrap();
     assert_eq!(snapshot.contacts.len(), 3_000);
     assert_eq!(snapshot.spaces.len(), 1_024);
@@ -155,8 +156,8 @@ fn three_thousand_friends_and_one_thousand_twenty_four_spaces_always_fit_the_sea
         "only {saved} of 3000 friendship bundles kept ({per_friend} bytes each)"
     );
     assert_eq!(
-        snapshot.ext.omitted_relationships.unwrap_or(0) as usize,
-        3_000 - saved,
+        snapshot.ext.omitted_relationships.unwrap() as usize,
+        7 + 3_000 - saved,
         "every bundle left out is counted"
     );
     assert!(

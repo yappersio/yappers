@@ -82,6 +82,7 @@ pub struct BackupBuddy {
     pub trusts_back: bool,
     pub eligible: bool,
     pub withdrawn: bool,
+    own_statement: Option<hub_core::account_backup_buddy::SignedBackupTrust>,
     /// The newest copy of this account's backup the friend proved it holds.
     pub verified: Option<BackupHolderCheck>,
     /// The copy this device holds of the friend's backup.
@@ -133,17 +134,17 @@ impl HubApp {
             .friend_backup_policy
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        persist()?;
+        // A failed directory sync can follow a successful rename. Until the next
+        // successful write or startup read, neither side of that error grants access.
+        let result = persist();
+        let enabled = result.is_ok() && enabled;
         if enabled != policy.enabled {
-            if enabled {
-                policy.transfer = CancellationToken::new();
-            } else {
-                policy.transfer.cancel();
-            }
+            policy.transfer.cancel();
+            policy.transfer = CancellationToken::new();
             policy.enabled = enabled;
             self.backup_buddy_wake.notify_one();
         }
-        Ok(())
+        result
     }
 
     /// Final authorization for a friend hold, outgoing offer or recorded possession proof.
@@ -156,12 +157,29 @@ impl HubApp {
         policy.enabled.then(commit)
     }
 
+    #[cfg(test)]
     fn friend_backup_transfer(&self) -> Option<CancellationToken> {
         let policy = self
             .friend_backup_policy
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         policy.enabled.then(|| policy.transfer.clone())
+    }
+
+    /// A queued withdrawal can only run as a withdrawal. An own grant replacing
+    /// it invalidates the token even while transfers are already disabled.
+    fn backup_meeting(
+        &self,
+        local: AccountId,
+        buddy: &BackupBuddy,
+    ) -> Option<CancellationToken> {
+        let policy = self.friend_backup_policy.lock().unwrap_or_else(PoisonError::into_inner);
+        let expected = buddy.own_statement.as_ref()?;
+        if expected.unsigned.granted && !policy.enabled {
+            return None;
+        }
+        let standing = self.store().backup_buddies().trust(local, buddy.account).ok()?;
+        (standing.own.as_ref() == Some(expected)).then(|| policy.transfer.clone())
     }
 
     /// Grants or revokes this account's trust in `peer` with a statement the unlocked root
@@ -209,14 +227,11 @@ impl HubApp {
             granted,
             ext: OpaqueExtensions::default(),
         })?;
-        let outcome = if granted {
-            self.with_friend_backup_exchange(|| {
-                self.record_backup_trust_evidence_at(local, &statement, now_ms)
-            })
-            .ok_or(BackupBuddyError::Disabled)??
-        } else {
-            self.record_backup_trust_evidence_at(local, &statement, now_ms)?
-        };
+        let outcome = self.record_backup_trust_evidence_at(local, &statement, now_ms, true)
+            .map_err(|error| match error {
+                BackupBuddyStoreError::NotTrusted if granted => BackupBuddyError::Disabled,
+                other => other.into(),
+            })?;
         Ok(outcome)
     }
 
@@ -275,6 +290,7 @@ impl HubApp {
             local,
             statement,
             hub_core::time::unix_now_ms_saturating(),
+            false,
         )
     }
 
@@ -285,14 +301,7 @@ impl HubApp {
         statement: &hub_core::account_backup_buddy::SignedBackupTrust,
         now_ms: u64,
     ) -> Result<hub_store::BackupTrustRecordOutcome, BackupBuddyStoreError> {
-        if statement.unsigned.granted {
-            return self
-                .with_friend_backup_exchange(|| {
-                    self.record_backup_trust_evidence_at(local, statement, now_ms)
-                })
-                .ok_or(BackupBuddyStoreError::NotTrusted)?;
-        }
-        self.record_backup_trust_evidence_at(local, statement, now_ms)
+        self.record_backup_trust_evidence_at(local, statement, now_ms, true)
     }
 
     fn record_backup_trust_evidence_at(
@@ -300,11 +309,23 @@ impl HubApp {
         local: AccountId,
         statement: &hub_core::account_backup_buddy::SignedBackupTrust,
         now_ms: u64,
+        require_enabled: bool,
     ) -> Result<hub_store::BackupTrustRecordOutcome, BackupBuddyStoreError> {
+        let mut policy = self.friend_backup_policy.lock().unwrap_or_else(PoisonError::into_inner);
+        if require_enabled && statement.unsigned.granted && !policy.enabled {
+            return Err(BackupBuddyStoreError::NotTrusted);
+        }
         let outcome = self
             .store()
             .backup_buddies()
             .record_trust_at(local, statement, now_ms)?;
+        if outcome == hub_store::BackupTrustRecordOutcome::Recorded
+            && statement.unsigned.grantor == local
+        {
+            policy.transfer.cancel();
+            policy.transfer = CancellationToken::new();
+        }
+        drop(policy);
         if outcome == hub_store::BackupTrustRecordOutcome::Recorded {
             if statement.unsigned.grantor == local {
                 self.backup_trust_floors
@@ -394,6 +415,7 @@ impl HubApp {
                     .own
                     .as_ref()
                     .is_some_and(|statement| !statement.unsigned.granted),
+                own_statement: standing.own,
                 verified: checks.get(&account).copied(),
                 holding: held.get(&account).copied(),
             });

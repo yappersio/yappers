@@ -18,7 +18,12 @@ pub(super) fn append_pages(
     if statements.is_empty() {
         return Ok(());
     }
-    statements.sort_by_key(|statement| (statement.unsigned.grantor, statement.unsigned.grantee));
+    crate::account_state_export::budget::radix_order(&mut statements, |statement| {
+        let mut key = [0; 64];
+        key[..32].copy_from_slice(statement.unsigned.grantor.as_bytes());
+        key[32..].copy_from_slice(statement.unsigned.grantee.as_bytes());
+        key
+    });
     let mut template = pages
         .pop()
         .ok_or(DeviceCatalogError::InvalidPagination)?
@@ -94,10 +99,7 @@ pub(crate) fn adopt(
             .filter_map(|page| page.unsigned.ext.backup_statements.as_ref())
             .flat_map(|statements| statements.as_slice())
         {
-            changed |= app
-                .store()
-                .backup_buddies()
-                .record_trust(fetched.account_id(), statement)?
+            changed |= app.record_backup_trust(fetched.account_id(), statement)?
                 == hub_store::BackupTrustRecordOutcome::Recorded;
         }
         Ok::<_, DeviceCatalogError>(())
@@ -114,7 +116,7 @@ pub(crate) fn adopt(
 mod tests {
     use super::*;
     #[test]
-    fn catalog_pages_bound_and_retain_every_signed_statement() {
+    fn off_003_catalog_pages_bound_and_retain_every_signed_statement() {
         use crate::friend_test_support::account::Account;
         use hub_core::account_backup_buddy::BackupTrustUnsigned;
         let owner = Account::new(
@@ -193,5 +195,25 @@ mod tests {
             total += statements.len();
         }
         assert_eq!(total, 130);
+        let sibling = Account::new(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            211,
+        );
+        sibling.app.set_friend_backup_policy(false, || Ok(())).unwrap();
+        let fetched = FetchedDeviceCatalog {
+            catalog_id,
+            entries: Vec::new(),
+            manifests: Vec::new(),
+            hub_cards: Vec::new(),
+            profile_cards: Vec::new(),
+            peer_governance_summaries: Vec::new(),
+            refresh_requirements: Vec::new(),
+            evidence: PairingCatchUpEvidence { version: WireVersion::new(), request, pages },
+            unchanged: false,
+        };
+        let authority = sibling.app.current_manifest_authority(sibling.id).unwrap();
+        assert!(adopt(&sibling.app, &fetched, &authority).unwrap());
+        assert_eq!(sibling.app.trusted_backup_buddies(sibling.id).unwrap().len(), 130);
+        assert!(!sibling.app.friend_backup_exchange_enabled());
     }
 }

@@ -245,12 +245,12 @@ impl DesktopState {
                     .map_err(|_| error("account_export_preferences_unavailable"))?;
                 documents.insert("presence-settings".to_owned(), native_presence);
                 // 0.0.1 test #75: every Space's name, so a restored device names the Spaces it
-                // still fetches. A list that cannot be read keeps the names already held.
+                // still fetches. Without this list the export cannot establish coverage.
                 let listed = self
                     .app
                     .scoped_rooms()
                     .list_spaces()
-                    .unwrap_or_default()
+                    .map_err(|_| error("account_export_incomplete"))?
                     .into_iter()
                     .filter(|space| space.is_member)
                     .map(|space| (space.room_id, space.name.as_str().to_owned()));
@@ -374,12 +374,12 @@ impl DesktopState {
                             .map_err(map_export_error)
                     }
                     None if pending.is_partial() => Err(error("account_export_incomplete")),
-                    None if !self.backup_friends_enabled() => {
-                        Err(error("backup_setting_unavailable"))
-                    }
                     None => self
                         .app
-                        .keep_own_backup_for_buddies(pending.bytes(), now_ms())
+                        .with_friend_backup_exchange(|| {
+                            self.app.keep_own_backup_for_buddies(pending.bytes(), now_ms())
+                        })
+                        .ok_or_else(|| error("backup_setting_unavailable"))?
                         .map(|_| None)
                         .map_err(|_| error("account_export_write_failed")),
                 }
@@ -404,8 +404,15 @@ impl DesktopState {
             }
             // Native session/app lock is held only across the final short Store
             // identity/frontier/evidence/floor guard and filesystem promotion.
-            hub_app::run_store_work(|| staged.promote(&self.app).map_err(map_export_error))
-                .map(Some)
+            let outcome = hub_app::run_store_work(|| staged.promote(&self.app).map_err(map_export_error))?;
+            // The legacy command collapses all non-Saved outcomes to durable=false.
+            // Its structured code channel preserves both distinct partial receipts.
+            match outcome {
+                hub_app::AccountStateExportSaveOutcome::PartialSaved { durable } => Err(error(
+                    if durable { "account_export_partial_saved" } else { "account_export_partial_unconfirmed" },
+                )),
+                complete => Ok(Some(complete)),
+            }
         }
         .await;
         root.lock();
@@ -618,6 +625,34 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn export_003_pending_friend_without_signed_records_preserves_complete_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state.create_account().await.unwrap();
+        let owner = state.app.store().local_identity().unwrap().unwrap().account_id();
+        let input = || captured_input(encode_id(owner.as_bytes()));
+        let destination = out.path().join("backup.yabk");
+        let prepared = state.prepare_desktop_account_export(input()).await.unwrap();
+        state.save_desktop_account_export(prepared, Some(&destination), None).await.unwrap();
+        let held = || state.app.store().backup_buddies().held_file(owner).unwrap().unwrap().1;
+        let before = (held(), std::fs::read(&destination).unwrap());
+        state.app.store().put_pending_backup_friend(owner, &hub_store::PendingBackupFriend {
+            contact: hub_core::account_state_export::ExportContact {
+                peer_account: hub_core::ids::AccountId::from_bytes([9; 32]),
+                state: hub_core::wire::ContactState::ACCEPTED,
+                request_id: None,
+            },
+            requests: Default::default(),
+            retry_at_ms: 0,
+        }).unwrap();
+        let prepared = state.prepare_desktop_account_export(input()).await.unwrap();
+        let error = state.save_desktop_account_export(prepared, Some(&destination), None).await.unwrap_err();
+        assert_eq!(error.code, "account_export_incomplete");
+        assert_eq!((held(), std::fs::read(destination).unwrap()), before);
+    }
+
+    #[tokio::test]
     async fn account_queries_progress_while_export_preparation_is_off_operations() {
         use std::{sync::Arc, time::Duration};
         let dir = tempfile::tempdir().unwrap();
@@ -695,6 +730,9 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(result.unwrap_err().code, "account_export_stale");
+        let held = state.app.store().backup_buddies().held_file(identity.account_id())
+            .unwrap().expect("file failure after staging must keep the local hold");
+        hub_crypto::account_backup::verify_account_backup(&held.1, identity.account_id()).unwrap();
         assert_eq!(std::fs::read(destination).unwrap(), b"previous-valid-copy");
         assert_eq!(state.app.store().local_identity().unwrap(), Some(identity));
     }

@@ -59,6 +59,49 @@ mod contact_last_known_names;
 mod parked_backup_relationships;
 mod restore_backup_search;
 mod restored_ignores;
+
+/// Export must see every recovery row, including rows beyond the projection's live limit.
+/// A damaged row makes coverage unknowable, even if the UI can still show the other rows.
+impl Store {
+    pub fn backup_recovery_rows(
+        &self,
+        owner: hub_core::ids::AccountId,
+    ) -> Result<BackupRecoveryRows, StoreError> {
+        use redb::ReadableDatabase;
+        let read = self.database().begin_read()?;
+        let mut rows = BackupRecoveryRows::default();
+        let prefix = owner.as_bytes().as_slice();
+        for row in read.open_table(schema::RESTORED_IGNORES)?.range(prefix..)? {
+            let (key, value) = row?;
+            if !key.value().starts_with(prefix) {
+                break;
+            }
+            rows.ignores.push(restored_ignores::decode(key.value(), value.value())
+                .ok_or(StoreError::Corrupt("restored ignore"))?);
+        }
+        for row in read.open_table(schema::PARKED_BACKUP_RELATIONSHIPS)?.range(prefix..)? {
+            let (key, value) = row?;
+            let Some(peer) = key.value().strip_prefix(prefix) else { break };
+            let body = value.value().strip_prefix(&[1])
+                .ok_or(StoreError::Corrupt("parked relationship format"))?;
+            let (pair, tail) = postcard::take_from_bytes::<hub_core::account_state_export::ExportRelationship>(body)
+                .map_err(|_| StoreError::Corrupt("parked relationship"))?;
+            if !tail.is_empty() || pair.descriptor.owner_account != owner
+                || pair.descriptor.peer_account.as_bytes() != peer
+            {
+                return Err(StoreError::Corrupt("parked relationship binding"));
+            }
+            rows.parked.push(pair);
+        }
+        Ok(rows)
+    }
+}
+
+#[derive(Default)]
+pub struct BackupRecoveryRows {
+    pub ignores: Vec<(hub_core::ids::AccountId, u64)>,
+    pub parked: Vec<hub_core::account_state_export::ExportRelationship>,
+}
 pub use account_backup_friends::PendingBackupFriend;
 pub use restore_backup_search::{
     RestoreAttempt, RestoreAttemptSource, RestoreBackupSearchWindow, RestoreHistoryAsks,
@@ -69,7 +112,7 @@ pub mod reporting;
 pub use account_backup_adoption::{
     AccountBackupAdoptionError, AccountBackupAdoptionRepository, AccountBackupOffer,
     BackupDecisionIntent, BackupDecisionMode, BackupSettingsDisposition,
-    PendingAccountBackupAdoption, ResumableBackupDecision, ReviewedBackupDecision,
+    PendingAccountBackupAdoption, RestoreDecisionIdentity, ResumableBackupDecision, ReviewedBackupDecision,
 };
 pub use dm_history_share::{
     DmHistoryShareApproval, DmHistoryShareCommit, FirstSeenDevice, IncomingShare,
