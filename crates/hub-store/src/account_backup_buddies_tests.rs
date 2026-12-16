@@ -247,14 +247,19 @@ fn hold_003_a_missed_export_advances_only_the_matching_branch() {
     mutual(&store, &local);
     let buddies = store.backup_buddies();
     let hold = |file: &[u8]| buddies.hold(local.account_id(), owner(), file, 10);
-    let [a1, b1, _, a3] = branch_copies();
-    hold(&a1).unwrap();
-    hold(&b1).unwrap();
-    let before = buddies.held_files(owner()).unwrap();
-    assert_eq!(hold(&a3).unwrap(), HoldOutcome::Installed);
-    let after = buddies.held_files(owner()).unwrap();
-    assert_eq!(after.chained.unwrap().1, a3);
-    assert_eq!(after.other, before.other);
+    let [a1, b1, a2, a3] = branch_copies();
+    // A holder that already has two versions from this device should
+    // prefer the exact base even when the older one is in Other.
+    for (chained, other) in [(&a1, &b1), (&a2, &a1)] {
+        hold(chained).unwrap();
+        hold(other).unwrap();
+        let before = buddies.held_files(owner()).unwrap();
+        assert_eq!(hold(&a3).unwrap(), HoldOutcome::Installed);
+        let after = buddies.held_files(owner()).unwrap();
+        assert_eq!(after.chained.unwrap().1, a3);
+        assert_eq!(after.other, before.other);
+        assert!(buddies.drop_held(owner()).unwrap());
+    }
 }
 
 type RawRows = (Option<Vec<u8>>, Option<Vec<u8>>);
@@ -322,6 +327,33 @@ fn hold_003_an_isolated_own_copy_is_set_aside_before_the_next_export() {
 }
 
 #[test]
+fn hold_003_a_late_orphan_file_is_preserved_on_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let buddies = store.backup_buddies();
+    let (base, next) = (hex_blob(BASE), hex_blob(NEXT));
+    let pending = buddies
+        .prepare_hold(owner(), owner(), &next, 2, None)
+        .unwrap();
+    let key = held_key(owner(), HeldSlot::Chained);
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::BACKUP_HELD_COPIES)
+        .unwrap()
+        .insert(key.as_slice(), base.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    assert!(matches!(pending(), Err(BackupBuddyStoreError::Conflict)));
+    assert!(repair_rows(&store).is_empty());
+    assert_eq!(
+        buddies.hold(owner(), owner(), &next, 3).unwrap(),
+        HoldOutcome::Installed
+    );
+    assert_eq!(repair_rows(&store), vec![(None, Some(base))]);
+    assert_eq!(buddies.held_file(owner()).unwrap().unwrap().1, next);
+}
+
+#[test]
 fn hold_003_a_signed_continuation_repairs_a_damaged_other_slot() {
     let [a1, b1, a2, a3] = branch_copies();
     for (replacement, next) in [(Some(b"broken".as_slice()), &a2), (None, &a3)] {
@@ -351,6 +383,7 @@ fn hold_003_a_signed_continuation_repairs_a_damaged_other_slot() {
         let after = buddies.held_files(owner()).unwrap();
         assert_eq!(after.chained, before.chained);
         assert_eq!(&after.other.unwrap().1, next);
+        assert!(!buddies.drop_held(AccountId::from_bytes([7; 32])).unwrap());
         assert_eq!(
             repair_rows(&store),
             vec![(Some(descriptor), replacement.map(<[u8]>::to_vec))]
@@ -395,7 +428,13 @@ fn hold_003_each_damaged_payload_is_isolated_and_an_identical_offer_repairs_it()
                 HeldSlot::Other => expected.other = None,
             }
             assert_eq!(buddies.held_files(owner()).unwrap(), expected);
+            let standing = buddies.trust(local.account_id(), owner()).unwrap();
+            let delayed = buddies
+                .prepare_hold(local.account_id(), owner(), file, 10, Some(&standing))
+                .unwrap();
             assert_eq!(hold(file).unwrap(), HoldOutcome::Installed);
+            // The descriptor is unchanged, but the payload has been repaired.
+            assert!(matches!(delayed(), Err(BackupBuddyStoreError::Conflict)));
             assert_eq!(buddies.held_files(owner()).unwrap(), original);
             assert_eq!(hold(file).unwrap(), HoldOutcome::AlreadyHeld);
         }
