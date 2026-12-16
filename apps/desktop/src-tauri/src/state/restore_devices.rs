@@ -620,6 +620,108 @@ impl DesktopState {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn review_003_same_counter_different_author() {
+        use hub_core::{
+            account_backup::AccountBackupVersion,
+            account_state_export::{ACCOUNT_STATE_EXPORT_SCHEMA, ExportPreferences},
+            bounded::{BoundedString, BoundedVec},
+            ids::DeviceId,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let store = state.app.store();
+        let identity = store.local_identity().unwrap().unwrap();
+        let owner = identity.account_id();
+        let root = state.unlock_backup_root(identity, None).await.unwrap();
+        let export = state.app.export_account_state(
+            Some(&root),
+            ExportPreferences {
+                language: BoundedString::new("en".to_owned()).unwrap(),
+                theme: BoundedString::new("dark".to_owned()).unwrap(),
+                requests_with_code: Some(false),
+                requests_from_spaces: None,
+                protect_trusted_friends: None,
+                nicknames: BoundedVec::new(vec![]).unwrap(),
+                spaces: BoundedVec::new(vec![]).unwrap(),
+                desktop_documents: BoundedVec::new(vec![]).unwrap(),
+                ext: Default::default(),
+            },
+            &mut hub_crypto::OsEntropy,
+        ).unwrap();
+        let body = root.open_account_backup(export.bytes()).unwrap();
+        let seal = |author| root.seal_account_backup(
+            AccountBackupVersion { counter: 10, author_device_id: DeviceId::from_bytes([author; 32]) },
+            ACCOUNT_STATE_EXPORT_SCHEMA, &body, &mut hub_crypto::OsEntropy,
+        ).unwrap();
+        let (a, b) = (seal(1), seal(2));
+        root.lock();
+        let key = hub_store::RestoreCopyKey::verify(owner, &a).unwrap();
+        let journal = store.account_backup_adoptions();
+        let now = hub_core::time::unix_now_ms_saturating();
+        store.write_restore_backup_search_window(hub_store::RestoreBackupSearchWindow {
+            opened_ms: now, until_ms: now + 600_000, skipped: false, started_empty: false,
+        }).unwrap();
+        // Legacy begun imports keep local settings. Even without preferences A owns a delivery.
+        journal.begin(owner, &a).unwrap();
+        state.app.drive_restore_backup_for_test().await;
+        assert!(state.app.restore_backup_preferences().is_none());
+        let poll = state.restore_backup_search().await.unwrap();
+        let wire = serde_json::to_value(poll).unwrap();
+        assert_eq!(wire["key"]["ciphertextHash"], encode_id(&key.ciphertext_hash));
+        assert!(wire["ciphertextHash"].is_null());
+        assert!(state.restore_preferences.lock().await.is_none());
+        let apply = RestoreBackupCommand::Apply { key: key.into() };
+        let delivered = state.confirm_restore_backup(apply.clone(), None).await.unwrap();
+        let wire = serde_json::to_value(delivered).unwrap();
+        assert_eq!(wire["ciphertextHash"], encode_id(&key.ciphertext_hash));
+        assert!(wire["preferences"].is_null());
+        let account = encode_id(owner.as_bytes());
+        state.finish_backup_import(account.clone(), encode_id(&key.ciphertext_hash)).await.unwrap();
+        journal.offer(owner, &b).unwrap();
+        let held = journal.pending(owner).unwrap().unwrap();
+        let before = state.friend_request_sources().with_code;
+        let status = state.restore_backup_search().await.unwrap();
+        assert!(matches!(status, RestoreBackupSearchResponse::Installed {
+            key: None, ciphertext_hash: None, preferences: None, ..
+        }));
+        assert!(matches!(state.confirm_restore_backup(apply, None).await.unwrap(),
+            RestoreBackupSearchResponse::Changed));
+        assert!(state.finish_backup_import(account, encode_id(&held.ciphertext_hash)).await.is_err());
+        state.skip_restore_backup_search().unwrap();
+        state.app.drive_restore_backup_for_test().await;
+        let RestoreBackupSearchResponse::ConfirmInstall {
+            action: RestoreBackupCommand::Install { key: current, token }, ..
+        } = state.restore_backup_search().await.unwrap() else { panic!("expected review for B") };
+        assert_ne!(current, RestoreCopyResponse::from(key));
+        for action in [
+            RestoreBackupCommand::Install { key: key.into(), token: token.clone() },
+            RestoreBackupCommand::Install { key: current, token: "00".repeat(32) },
+        ] {
+            assert!(matches!(state.confirm_restore_backup(action, None).await.unwrap(),
+                RestoreBackupSearchResponse::Changed));
+        }
+        assert_eq!(state.friend_request_sources().with_code, before);
+        let pending = journal.pending(owner).unwrap().unwrap();
+        assert_eq!(pending.ciphertext_hash, held.ciphertext_hash);
+        assert!(!pending.begun());
+        assert!(state.app.installed_restore_backup().is_none());
+    }
+
+    #[test]
+    fn review_003_distinct_fetch_install_and_retry_inputs() {
+        for input in [
+            serde_json::json!(true),
+            serde_json::json!({"kind":"install","token":"deadbeef"}),
+            serde_json::json!({"kind":"fetch","target":"a".repeat(64),"token":"b".repeat(64)}),
+            serde_json::json!({"kind":"retry","install":true}),
+        ] {
+            assert!(serde_json::from_value::<RestoreBackupCommand>(input).is_err());
+        }
+    }
+
     /// #65: the source noted with the words comes back with the search, and settling the
     /// restore lets go of its foreground without a fresh start.
     #[tokio::test]

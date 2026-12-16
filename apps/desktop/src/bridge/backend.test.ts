@@ -1,12 +1,14 @@
 import { snapshotFixture, packetFixture, friendFixture } from "./boundaryValidation.fixtures";
 import { invoke } from "@tauri-apps/api/core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   acceptContact,
   blockContact,
   clearConversationHistory,
   commandErrorCode,
+  confirmRestoreBackup,
+  restoreBackupSearch,
   createAccount,
   discardSpaceAttachmentSelection,
   getConversationPage,
@@ -28,6 +30,52 @@ import {
   type ContactSnapshot,
   type ConversationPageResponse,
 } from "./backend";
+
+const key = {
+  owner: "1".repeat(64), version: "18446744073709551615",
+  authorDeviceId: "2".repeat(64), authorGeneration: 7, ciphertextHash: "3".repeat(64),
+};
+const token = "4".repeat(64);
+
+afterEach(() => { vi.mocked(invoke).mockReset(); });
+
+it("sends the original review, fetch target and explicit apply as distinct restore actions", async () => {
+  const action = { kind: "install", key, token } as const;
+  const review = {
+    kind: "confirm_install", action, version: key.version, foundAtMs: 123,
+    holderName: null, holderAccount: null, newerKnown: null, preview: null,
+  };
+  const installed = {
+    kind: "installed", key, version: key.version, contacts: 1, contactsWaiting: 0,
+    contactsFailed: 0, spaces: 2, recordsLeft: 0, ciphertextHash: null,
+    preferences: null, settingsSkipped: [], history: null,
+  };
+  const fetch = { kind: "fetch", target: "a".repeat(64) } as const;
+  vi.mocked(invoke).mockResolvedValueOnce({ kind: "needs_unlock", action: fetch })
+    .mockResolvedValueOnce(review).mockResolvedValueOnce(installed)
+    .mockResolvedValueOnce({ ...installed, ciphertextHash: key.ciphertextHash })
+    .mockResolvedValueOnce({ kind: "ended", installed: true });
+  await expect(restoreBackupSearch()).resolves.toEqual({ kind: "needs_unlock", action: fetch });
+  expect(invoke).toHaveBeenLastCalledWith("restore_backup_search");
+  await expect(confirmRestoreBackup(fetch, "first")).resolves.toEqual(review);
+  expect(invoke).toHaveBeenLastCalledWith("confirm_restore_backup", { action: fetch, rootPassword: "first" });
+  await expect(confirmRestoreBackup(action, "second")).resolves.toEqual(installed);
+  expect(invoke).toHaveBeenLastCalledWith("confirm_restore_backup", { action, rootPassword: "second" });
+  const apply = { kind: "apply", key } as const;
+  await expect(confirmRestoreBackup(apply)).resolves.toEqual({ ...installed, ciphertextHash: key.ciphertextHash });
+  expect(invoke).toHaveBeenLastCalledWith("confirm_restore_backup", { action: apply, rootPassword: undefined });
+  await confirmRestoreBackup({ kind: "retry" });
+  expect(invoke).toHaveBeenLastCalledWith("confirm_restore_backup", { action: { kind: "retry" }, rootPassword: undefined });
+});
+
+it("rejects ambiguous restore actions before sending a password to native", async () => {
+  vi.mocked(invoke).mockClear();
+  for (const action of [true, { kind: "install", key }, { kind: "install", key, token: "no" },
+    { kind: "apply", key, token }, { kind: "fetch", target: null }, { kind: "retry", install: true }]) {
+    await expect(confirmRestoreBackup(action as never, "unused")).rejects.toMatchObject({ code: "bridge_validation_failed" });
+  }
+  expect(invoke).not.toHaveBeenCalled();
+});
 
 it("targets pairing resume and discard at the captured persistent session", async () => {
   vi.mocked(invoke).mockResolvedValue(response.snapshot);
