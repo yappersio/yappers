@@ -4,7 +4,7 @@ import { parseContact } from "./contactDto";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { getAppSnapshot, getConversationPage } from "./backend";
+import { askFriendForRestoreBackup, confirmRestoreBackup, getAppSnapshot, getConversationPage, restoreBackupSearch } from "./backend";
 import { blockContact, requestFriend } from "./contactsBridge";
 import { listenForInvalidations, parseInvalidation } from "./stateEvents";
 
@@ -12,6 +12,49 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 beforeEach(() => { vi.resetAllMocks(); });
 afterEach(() => { vi.restoreAllMocks(); });
+
+const restoreKey = { owner: "1".repeat(64), version: "7", authorDeviceId: "2".repeat(64),
+  authorGeneration: null, ciphertextHash: "3".repeat(64) };
+const reviewAction = { kind: "install", key: restoreKey, token: "4".repeat(64) };
+const reviewed = { kind: "confirm_install", version: "7", holderAccount: null, holderName: null,
+  foundAtMs: 10, newerKnown: "8", preview: { createdAtMs: null, contacts: 2, spaces: 3 }, action: reviewAction };
+const installed = { kind: "installed", key: restoreKey, version: "7", contacts: 2, contactsWaiting: 0,
+  contactsFailed: 0, spaces: 3, recordsLeft: 0, ciphertextHash: null,
+  preferences: null, settingsSkipped: [], history: null };
+const invalidBridge = { code: "bridge_validation_failed" };
+
+it("validates the exact actionable review on polls and nested direct asks", async () => {
+  for (const value of [null, { kind: "needs_unlock" }, { kind: "failed", token: "x" },
+    { kind: "needs_unlock", action: { kind: "fetch", target: null } },
+    { ...reviewed, action: { ...reviewAction, token: "A".repeat(64) } },
+    { ...reviewed, version: "8" }, { ...reviewed, newerKnown: "18446744073709551616" },
+    { ...reviewed, preview: { ...reviewed.preview, contacts: -1 } },
+    { ...installed, key: { ...restoreKey, authorGeneration: 0 } },
+    { ...installed, key: { ...restoreKey, version: "07" } },
+    { ...installed, ciphertextHash: restoreKey.ciphertextHash }, { ...installed, preferences: {} }]) {
+    vi.mocked(invoke).mockResolvedValueOnce(value);
+    await expect(restoreBackupSearch()).rejects.toMatchObject(invalidBridge);
+    vi.mocked(invoke).mockResolvedValueOnce({ outcome: "needs_confirm", status: value, review: null });
+    await expect(askFriendForRestoreBackup({ code: "test" })).rejects.toMatchObject(invalidBridge);
+  }
+});
+
+it("never accepts another author's settings or a finish hash for partial history", async () => {
+  const action = { kind: "apply", key: restoreKey } as const;
+  const delivered = { ...installed, ciphertextHash: restoreKey.ciphertextHash,
+    preferences: { language: "tr", theme: "dark", documents: [{ key: "appearance", value: "{}" }] } };
+  const history = { parts: 2, entries: 3, imported: 2, refused: 1, incomplete: true };
+  for (const value of [installed, { ...delivered, key: { ...restoreKey, authorDeviceId: "a".repeat(64) } },
+    { ...delivered, ciphertextHash: "b".repeat(64) }, { ...delivered, history },
+    { ...delivered, preferences: { ...delivered.preferences, documents: [{ key: "appearance", value: 1 }] } }]) {
+    vi.mocked(invoke).mockResolvedValueOnce(value);
+    await expect(confirmRestoreBackup(action)).rejects.toMatchObject(invalidBridge);
+  }
+  for (const value of [delivered, { ...installed, history }, { kind: "changed" }]) {
+    vi.mocked(invoke).mockResolvedValueOnce(value);
+    await expect(confirmRestoreBackup(action)).resolves.toEqual(value);
+  }
+});
 
 it.each([null, [], {}, { account: null }, { account: { state: "unknown" } }])(
   "rejects malformed snapshots at IPC with a bridge error: %j", async (value) => {

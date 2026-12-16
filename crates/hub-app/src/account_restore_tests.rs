@@ -1597,8 +1597,20 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
         })
         .await
         .expect("the friend's copy waits for the person");
+        let Some(crate::RestoreBackupSearchStatus::ConfirmInstall {
+            review_token: Some(token),
+            ..
+        }) = restored.restore_backup_search_status()
+        else {
+            panic!("no matching review");
+        };
+        assert!(restored.restore_backup_review_current(token));
         let root = restored.unlock_local_root_platform_user().await.unwrap();
-        assert!(restored.install_found_restore_backup(&root).unwrap());
+        assert!(
+            restored
+                .install_reviewed_restore_backup(&root, token)
+                .unwrap()
+        );
         root.lock();
         assert!(matches!(
             restored.restore_backup_search_status(),

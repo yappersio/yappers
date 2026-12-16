@@ -81,11 +81,18 @@ async fn restore_on(
     let deadline = tokio::time::Instant::now() + Duration::from_secs(480);
     let installed = loop {
         let status = call(exec, device, "restore_status", json!({})).await?;
-        if status["kind"] == "confirm_install" {
-            call(exec, device, "restore_confirm", json!({})).await?;
+        if status["kind"] == "confirm_install" || status["kind"] == "needs_unlock" {
+            call(
+                exec,
+                device,
+                "restore_confirm",
+                json!({"action":status["action"]}),
+            )
+            .await?;
         }
-        if status["kind"] == "installed" {
-            break status;
+        if status["kind"] == "installed" && !status["key"].is_null() {
+            let action = json!({"kind":"apply", "key":status["key"]});
+            break call(exec, device, "restore_confirm", json!({"action":action})).await?;
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(format!(

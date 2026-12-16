@@ -444,6 +444,13 @@ async fn search_003_signed_floor_and_changed_preview_require_review_even_after_r
         panic!("the reviewed offer needs its own token");
     };
     assert!(app.restore_backup_review_current(token));
+    // A preview must carry the token published with it, even if the action slot
+    // changes before the desktop reads it.
+    assert!(matches!(
+        app.restore_backup_search_status(),
+        Some(RestoreBackupSearchStatus::ConfirmInstall { review_token: Some(shown), .. })
+            if shown == token
+    ));
     // Replace the exact reviewed row with a picked file, without raising the floor again.
     app.stage_account_backup_for_restore(&next).unwrap();
     assert!(!app.restore_backup_review_current(token));
@@ -591,7 +598,7 @@ async fn search_003_unlock_to_fetch_never_installs_a_journal_row() {
         Some(RestoreBackupAction::NeedsFetchUnlock { target })
     );
     assert!(matches!(
-        app.install_found_restore_backup(&session),
+        app.install_reviewed_restore_backup(&session, [0; 32]),
         Err(ImportError::Changed)
     ));
     assert_eq!(

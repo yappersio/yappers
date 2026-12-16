@@ -1207,7 +1207,7 @@ fn cutoff_003_manual_file_and_restore_offer_have_distinct_authority() {
         Err(crate::AccountBackupImportError::Changed)
     ));
     assert!(matches!(
-        app.install_found_restore_backup(&session),
+        app.install_reviewed_restore_backup(&session, [0; 32]),
         Err(crate::AccountBackupImportError::Changed)
     ));
     assert_eq!(journal.pending(owner).unwrap().unwrap(), held);

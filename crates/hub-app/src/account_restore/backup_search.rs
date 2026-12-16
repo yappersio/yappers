@@ -104,6 +104,9 @@ pub enum RestoreBackupSearchStatus {
     /// (`newer_known`): a verified copy waits for the person's yes or no. `holder_name` is the
     /// friend's verified profile name, when the friend is a contact again.
     ConfirmInstall {
+        /// A read-only journal projection has no approval. Only the worker publishes
+        /// a token, together with the preview computed for that exact decision.
+        review_token: Option<[u8; 32]>,
         /// The journal retains the backup, not its holder's identity.
         holder_account: Option<AccountId>,
         holder_name: Option<String>,
@@ -122,6 +125,7 @@ pub enum RestoreBackupSearchStatus {
     },
     /// The copy installed by this restore, including any partial coverage.
     Installed {
+        key: RestoreCopyKey,
         version: u64,
         contacts: usize,
         contacts_waiting: usize,
@@ -241,6 +245,7 @@ struct Candidate {
 impl Candidate {
     fn confirmation(&self) -> RestoreBackupSearchStatus {
         RestoreBackupSearchStatus::ConfirmInstall {
+            review_token: None,
             holder_account: None,
             holder_name: None,
             version: self.key.version.counter,
@@ -276,6 +281,7 @@ fn decision_error(error: hub_store::AccountBackupAdoptionError) -> ImportError {
 
 fn installed_status(installed: InstalledRestoreBackup) -> RestoreBackupSearchStatus {
     RestoreBackupSearchStatus::Installed {
+        key: installed.key,
         version: installed.key.version.counter,
         contacts: installed.contacts,
         contacts_waiting: installed.contacts_waiting,
@@ -1151,19 +1157,11 @@ impl HubApp {
         self.account_restore.search.resume.notify_one();
     }
 
-    /// Compatibility for the current native bridge. Only a prepared action
-    /// can run. Token-aware callers pass the token shown before unlock to
-    /// [`Self::install_reviewed_restore_backup`] directly.
-    pub fn install_found_restore_backup(
-        &self,
-        root: &RootVaultSession,
-    ) -> Result<bool, ImportError> {
-        match self.restore_backup_action() {
-            Some(
-                RestoreBackupAction::Review { token, .. }
-                | RestoreBackupAction::NeedsInstallUnlock { token, .. },
-            ) => self.install_reviewed_restore_backup(root, token),
-            _ => Err(ImportError::Changed),
+    /// Exercise the same classification and publication as a network pass with a local fixture.
+    #[cfg(feature = "test-hooks")]
+    pub async fn drive_restore_backup_for_test(self: &Arc<Self>) {
+        if let Ok(Some(identity)) = self.store().local_identity() {
+            drive(self, identity, None).await;
         }
     }
 
@@ -1283,6 +1281,19 @@ impl HubApp {
             .delivery()
             .as_ref()
             .map(|d| d.installed)
+    }
+
+    /// Match the delivery to the resumed decision before exposing any preferences.
+    pub fn restore_delivery_matches(
+        &self,
+        key: RestoreCopyKey,
+        review: Option<&ReviewedBackupDecision>,
+    ) -> bool {
+        self.account_restore
+            .search
+            .delivery()
+            .as_ref()
+            .is_some_and(|held| held.installed.key == key && held.decision.as_ref() == review)
     }
 
     pub fn restore_backup_preferences(&self) -> Option<([u8; 32], ExportPreferences)> {
@@ -1969,6 +1980,9 @@ async fn drive_once(
         let token = app.remember_action(&candidate)?;
         if !app.restore_backup_review_current(token) {
             return Err(ImportError::Changed);
+        }
+        if let RestoreBackupSearchStatus::ConfirmInstall { review_token, .. } = &mut status {
+            *review_token = Some(token);
         }
         app.set_search_status(Some(status));
         return Ok(SearchResult::Review);

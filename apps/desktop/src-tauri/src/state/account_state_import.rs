@@ -700,43 +700,26 @@ impl DesktopState {
         {
             return Err(error("account_import_file_changed"));
         }
-        if !saved.history.is_empty()
-            || hub_app::run_store_work(|| {
-                self.app
-                    .has_matching_staged_backup_history(owner, saved.pending.blob())
-            })
-            .map_err(map_import_error)?
+        // Apply already replayed the matching file history under its root. A bare hash
+        // from polling, a partial replay or a different decision never authorizes finish.
+        let mut delivered = self.restore_preferences.lock().await;
+        if !delivered
+            .as_ref()
+            .is_some_and(|held| held.matches(installed.key, saved.review.as_ref()))
+            || !self
+                .app
+                .restore_delivery_matches(installed.key, saved.review.as_ref())
         {
-            drop(saved.history);
-            self.require_account_backup_binding(&prepared).await?;
-            let root = self.unlock_backup_root(prepared.identity, None).await?;
-            let result = async {
-                self.require_account_backup_binding(&prepared).await?;
-                let device = self
-                    .app
-                    .unlock_local_device_platform_user()
-                    .await
-                    .map_err(|_| error("account_export_waiting_unlock"))?
-                    .into_shared_signing_device();
-                self.require_account_backup_binding(&prepared).await?;
-                self.app
-                    .restore_backup_history(&root, &device, hash, saved.review.as_ref(), false)
-                    .await
-                    .map_err(map_import_error)
-            }
-            .await;
-            root.lock();
-            if result?.incomplete {
-                // Settings can resume this exact begun row, report counts and offer discard.
-                return Err(error("account_import_failed"));
-            }
+            return Err(error("account_import_file_changed"));
         }
+        drop(saved);
         self.require_account_backup_binding(&prepared).await?;
         if !hub_app::run_store_work(|| self.app.finish_installed_restore_backup(installed.key))
             .map_err(map_import_error)?
         {
             return Err(error("account_import_file_changed"));
         }
+        *delivered = None;
         Ok(())
     }
 
@@ -875,6 +858,59 @@ mod tests {
             .unwrap();
         root.lock();
         (export, sealed)
+    }
+
+    #[tokio::test]
+    async fn review_003_search_apply_replays_the_selected_history_before_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state.create_account().await.unwrap();
+        let store = state.app.store();
+        let id = store.local_identity().unwrap().unwrap();
+        let owner = encode_id(id.account_id().as_bytes());
+        let (export, sealed) = export_with_history(&state, id).await;
+        let now = hub_core::time::unix_now_ms_saturating();
+        store
+            .write_restore_backup_search_window(hub_store::RestoreBackupSearchWindow {
+                opened_ms: now,
+                until_ms: now + 600_000,
+                skipped: false,
+                started_empty: false,
+            })
+            .unwrap();
+        let parts = [sealed];
+        let pick = state
+            .app
+            .review_account_backup_file_for_restore(export.bytes(), &parts)
+            .unwrap();
+        state
+            .app
+            .select_account_backup_reviewed(&pick, export.bytes(), &parts)
+            .unwrap();
+        state.app.drive_restore_backup_for_test().await;
+        let status = serde_json::to_value(state.restore_backup_search().await.unwrap()).unwrap();
+        assert_eq!(status["kind"], "installed");
+        assert!(status["history"].is_null());
+        let hash = status["key"]["ciphertextHash"].as_str().unwrap().to_owned();
+        assert!(
+            state
+                .finish_backup_import(owner.clone(), hash.clone())
+                .await
+                .is_err()
+        );
+        let action =
+            serde_json::from_value(serde_json::json!({"kind":"apply","key":status["key"]}))
+                .unwrap();
+        let applied = state.confirm_restore_backup(action, None).await.unwrap();
+        let report = serde_json::to_value(applied).unwrap();
+        assert_eq!(report["history"]["entries"], 1);
+        assert_eq!(report["history"]["incomplete"], false);
+        assert_eq!(report["ciphertextHash"], hash);
+        let journal = store.account_backup_adoptions();
+        let begun = journal.resume_decision(id.account_id()).unwrap().unwrap();
+        assert_eq!(begun.history, parts);
+        state.finish_backup_import(owner, hash).await.unwrap();
+        assert!(journal.pending(id.account_id()).unwrap().is_none());
     }
 
     #[tokio::test]

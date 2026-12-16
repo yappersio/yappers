@@ -101,11 +101,12 @@ pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(360);
             let installed = loop {
                 let status = call(exec, source, "restore_status", json!({})).await?;
-                if status["kind"] == "confirm_install" {
-                    call(exec, source, "restore_confirm", json!({})).await?;
+                if status["kind"] == "confirm_install" || status["kind"] == "needs_unlock" {
+                    call(exec, source, "restore_confirm", json!({"action":status["action"]})).await?;
                 }
-                if status["kind"] == "installed" {
-                    break status;
+                if status["kind"] == "installed" && !status["key"].is_null() {
+                    let action = json!({"kind":"apply", "key":status["key"]});
+                    break call(exec, source, "restore_confirm", json!({"action":action})).await?;
                 }
                 if tokio::time::Instant::now() >= deadline {
                     let account = call(exec, source, "info", json!({})).await?;
