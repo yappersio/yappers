@@ -598,7 +598,7 @@ async fn search_003_unlock_to_fetch_never_installs_a_journal_row() {
         Some(RestoreBackupAction::NeedsFetchUnlock { target })
     );
     assert!(matches!(
-        app.install_found_restore_backup(&session),
+        app.install_reviewed_restore_backup(&session, [0; 32]),
         Err(ImportError::Changed)
     ));
     assert_eq!(

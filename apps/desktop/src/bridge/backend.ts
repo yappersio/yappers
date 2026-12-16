@@ -26,7 +26,11 @@ export {
 
 import { encodeBase64 } from "./base64";
 import { BridgeValidationError } from "./commandErrors";
-import { assertNonEmptyString } from "./scopedValidation";
+import {
+  assertBoolean, assertClosedValue, assertGeneration, assertNonEmptyString, assertOptionalScopedId,
+  assertOptionalString, assertSafeCount, assertScopedId,
+} from "./scopedValidation";
+import { assertNativeCounter } from "./sessionBinding";
 import { invoke } from "@tauri-apps/api/core";
 import { whenAccountsBound } from "../app/bootstrap/accountBoot";
 import type { Locale } from "../i18n/locale";
@@ -955,17 +959,33 @@ export interface BackupMergeResult {
 /** #65: the source chosen with the recovery words (`features/recovery/recoverySource.ts`). */
 export type RestoreSource = "device" | "friend" | "file" | "empty";
 
+/** Full native identity. Version counters alone can tie across devices. */
+export interface RestoreCopyKey {
+  owner: string;
+  version: string;
+  authorDeviceId: string;
+  authorGeneration: number | null;
+  ciphertextHash: string;
+}
+
+type InstallAction = { kind: "install"; key: RestoreCopyKey; token: string };
+type UnlockAction = InstallAction | { kind: "fetch"; target: string };
+export type RestoreBackupAction = UnlockAction | { kind: "apply"; key: RestoreCopyKey } | { kind: "retry" };
+
 export type RestoreBackupSearch =
   | { kind: "none" }
+  | { kind: "changed" }
+  | { kind: "failed" }
   | {
       kind: "searching"; untilMs: number; foreground: boolean; deviceName?: string | null; deviceSynced?: boolean;
       /** #65: the source noted with this device's restore. */
       source?: RestoreSource | null;
     }
   | { kind: "found"; version: string }
-  | { kind: "needs_unlock" }
+  | { kind: "needs_unlock"; action: UnlockAction }
   | {
       kind: "confirm_install";
+      action: InstallAction;
       holderAccount: string | null;
       holderName: string | null;
       version: string;
@@ -979,15 +999,19 @@ export type RestoreBackupSearch =
   | { kind: "asking"; holderName: string | null; phase: RestoreAskPhase }
   | {
       kind: "installed";
+      /** Null when the installed summary has no outstanding delivery. */
+      key: RestoreCopyKey | null;
       version: string;
       contacts: number;
       contactsWaiting: number;
       contactsFailed: number;
       spaces: number;
       recordsLeft: number;
+      /** Only a completed explicit apply carries a finish hash, even without preferences. */
       ciphertextHash: string | null;
-      preferences: unknown;
+      preferences: BackupMergeResult["preferences"] | null;
       settingsSkipped: string[];
+      history: { parts: number; entries: number; imported: number; refused: number; incomplete: boolean } | null;
     }
   | { kind: "ended"; installed: boolean };
 
@@ -1008,16 +1032,178 @@ export function keepUnusedDevice(deviceId: string, deviceGeneration: number): Pr
   return invoke<void>("keep_unused_device", { deviceId, deviceGeneration });
 }
 
-export function restoreBackupSearch(): Promise<RestoreBackupSearch> {
-  return invoke<RestoreBackupSearch>("restore_backup_search");
+function restoreKey(value: unknown): RestoreCopyKey {
+  const key = record(value, "Restore copy");
+  exactKeys(key, ["owner", "version", "authorDeviceId", "authorGeneration", "ciphertextHash"], "Restore copy");
+  assertScopedId(key.owner, "Restore owner");
+  assertNativeCounter(key.version, "Restore version");
+  assertScopedId(key.authorDeviceId, "Backup author");
+  if (key.authorGeneration !== null) assertGeneration(key.authorGeneration, "Backup generation");
+  assertScopedId(key.ciphertextHash, "Backup hash");
+  return { owner: key.owner, version: key.version, authorDeviceId: key.authorDeviceId,
+    authorGeneration: key.authorGeneration, ciphertextHash: key.ciphertextHash };
 }
 
-/** After "continue without backup": yes installs the copy a friend offered, no ends the search. */
-export function confirmRestoreBackup(
-  install: boolean,
+function sameRestoreKey(a: RestoreCopyKey, b: RestoreCopyKey): boolean {
+  return a.owner === b.owner && a.version === b.version && a.authorDeviceId === b.authorDeviceId &&
+    a.authorGeneration === b.authorGeneration && a.ciphertextHash === b.ciphertextHash;
+}
+
+function restoreAction(value: unknown): RestoreBackupAction {
+  const action = record(value, "Restore action");
+  switch (action.kind) {
+    case "install":
+      exactKeys(action, ["kind", "key", "token"], "Restore install");
+      assertScopedId(action.token, "Restore review token");
+      return { kind: "install", key: restoreKey(action.key), token: action.token };
+    case "fetch":
+      exactKeys(action, ["kind", "target"], "Restore fetch");
+      assertScopedId(action.target, "Restore fetch target");
+      return { kind: "fetch", target: action.target };
+    case "apply":
+      exactKeys(action, ["kind", "key"], "Restore apply");
+      return { kind: "apply", key: restoreKey(action.key) };
+    case "retry":
+      exactKeys(action, ["kind"], "Restore retry");
+      return { kind: "retry" };
+    default:
+      throw new BridgeValidationError("Invalid restore action");
+  }
+}
+
+function checkDocuments(value: unknown): void {
+  for (const item of array(value, "Backup documents")) {
+    const document = record(item, "Backup document");
+    exactKeys(document, ["key", "value"], "Backup document");
+    assertNonEmptyString(document.key, "Backup document key");
+    if (typeof document.value !== "string") throw new BridgeValidationError("Invalid backup document");
+  }
+}
+
+function checkRestoreDelivery(status: Record<string, unknown>, apply?: RestoreCopyKey): void {
+  const key = status.key === null ? null : restoreKey(status.key);
+  if ((key && key.version !== status.version) || (apply && (!key || !sameRestoreKey(apply, key)))) {
+    throw new BridgeValidationError("Restore delivery changed");
+  }
+  const skipped = array(status.settingsSkipped, "Skipped settings");
+  let incomplete = false;
+  if (status.history !== null) {
+    if (!apply) throw new BridgeValidationError("Unexpected history on status read");
+    const history = record(status.history, "Restore history");
+    exactKeys(history, ["parts", "entries", "imported", "refused", "incomplete"], "Restore history");
+    assertSafeCount(history.parts, "History parts");
+    assertSafeCount(history.entries, "History entries");
+    assertSafeCount(history.imported, "Imported entries");
+    assertSafeCount(history.refused, "Refused entries");
+    assertBoolean(history.incomplete, "History incomplete");
+    if (history.imported + history.refused > history.entries || (history.refused > 0 && !history.incomplete)) {
+      throw new BridgeValidationError("Inconsistent history result");
+    }
+    incomplete = history.incomplete;
+  }
+  if (!apply || incomplete) {
+    if (status.ciphertextHash !== null || status.preferences !== null || skipped.length !== 0) {
+      throw new BridgeValidationError("Unexpected restore completion");
+    }
+    return;
+  }
+  if (status.ciphertextHash !== apply.ciphertextHash) throw new BridgeValidationError("Invalid restore acknowledgement");
+  for (const name of skipped) assertNonEmptyString(name, "Skipped setting");
+  if (status.preferences !== null) {
+    const prefs = record(status.preferences, "Restore preferences");
+    exactKeys(prefs, ["language", "theme", "documents"], "Restore preferences");
+    if (typeof prefs.language !== "string" || typeof prefs.theme !== "string") {
+      throw new BridgeValidationError("Invalid restore preferences");
+    }
+    checkDocuments(prefs.documents);
+  }
+}
+
+function parseRestoreStatus(value: unknown, action?: RestoreBackupAction): RestoreBackupSearch {
+  const status = record(value, "Restore status");
+  const shape = (...fields: string[]) => exactKeys(status, ["kind", ...fields], "Restore status");
+  if (action?.kind === "apply" && status.kind !== "installed" && status.kind !== "changed" && status.kind !== "failed") {
+    throw new BridgeValidationError("Missing restore delivery");
+  }
+  switch (status.kind) {
+    case "none":
+    case "changed":
+    case "failed":
+      shape();
+      break;
+    case "ended":
+      shape("installed");
+      assertBoolean(status.installed, "Restore ended");
+      break;
+    case "found":
+      shape("version");
+      assertNativeCounter(status.version, "Found version");
+      break;
+    case "asking":
+      shape("holderName", "phase");
+      assertOptionalString(status.holderName, "Holder name");
+      assertClosedValue(status.phase, ["connecting", "found", "restoring"], "Ask phase");
+      break;
+    case "searching":
+      shape("deviceName", "deviceSynced", "untilMs", "foreground", "source");
+      assertOptionalString(status.deviceName, "Device name");
+      assertBoolean(status.deviceSynced, "Device synced");
+      assertSafeCount(status.untilMs, "Search deadline");
+      assertBoolean(status.foreground, "Foreground search");
+      if (status.source !== null) assertClosedValue(status.source, ["device", "friend", "file", "empty"], "Restore source");
+      break;
+    case "needs_unlock": {
+      shape("action");
+      const next = restoreAction(status.action);
+      if (next.kind !== "fetch" && next.kind !== "install") throw new BridgeValidationError("Invalid unlock action");
+      break;
+    }
+    case "confirm_install": {
+      shape("action", "holderAccount", "holderName", "version", "foundAtMs", "preview", "newerKnown");
+      const next = restoreAction(status.action);
+      if (next.kind !== "install" || next.key.version !== status.version) throw new BridgeValidationError("Invalid review");
+      assertOptionalScopedId(status.holderAccount, "Backup holder");
+      assertOptionalString(status.holderName, "Holder name");
+      assertSafeCount(status.foundAtMs, "Backup discovery time");
+      if (status.newerKnown !== null) assertNativeCounter(status.newerKnown, "Newer version");
+      if (status.preview !== null) {
+        const preview = record(status.preview, "Backup preview");
+        exactKeys(preview, ["createdAtMs", "contacts", "spaces"], "Backup preview");
+        if (preview.createdAtMs !== null) assertSafeCount(preview.createdAtMs, "Backup time");
+        assertSafeCount(preview.contacts, "Backup contacts");
+        assertSafeCount(preview.spaces, "Backup Spaces");
+      }
+      break;
+    }
+    case "installed":
+      shape("key", "version", "contacts", "contactsWaiting", "contactsFailed", "spaces",
+        "recordsLeft", "ciphertextHash", "preferences", "settingsSkipped", "history");
+      assertNativeCounter(status.version, "Installed version");
+      for (const field of ["contacts", "contactsWaiting", "contactsFailed", "spaces", "recordsLeft"]) {
+        assertSafeCount(status[field], field);
+      }
+      checkRestoreDelivery(status, action?.kind === "apply" ? action.key : undefined);
+      if (action?.kind === "install" && (!status.key || !sameRestoreKey(action.key, restoreKey(status.key)))) {
+        throw new BridgeValidationError("Installed copy changed");
+      }
+      break;
+    default:
+      throw new BridgeValidationError("Invalid restore status");
+  }
+  return value as RestoreBackupSearch;
+}
+
+export async function restoreBackupSearch(): Promise<RestoreBackupSearch> {
+  return parseRestoreStatus(await invoke<unknown>("restore_backup_search"));
+}
+
+/** Submit exactly the action shown before the unlock prompt. Only apply delivers settings. */
+export async function confirmRestoreBackup(
+  input: RestoreBackupAction,
   rootPassword?: string,
 ): Promise<RestoreBackupSearch> {
-  return invoke<RestoreBackupSearch>("confirm_restore_backup", { install, rootPassword });
+  const action = restoreAction(input);
+  return parseRestoreStatus(await invoke<unknown>("confirm_restore_backup", { action, rootPassword }), action);
 }
 
 /**
@@ -1025,12 +1211,30 @@ export function confirmRestoreBackup(
  * a known friend's account. Runs up to about a minute; meanwhile the search reads `asking`. Outside
  * a restore it installs nothing: `review` says what the copy would add.
  */
-export function askFriendForRestoreBackup(
+export async function askFriendForRestoreBackup(
   target: { code: string } | { accountId: string },
   rootPassword?: string,
 ): Promise<{ outcome: RestoreAskOutcome; status: RestoreBackupSearch; review: BackupMergeReview | null }> {
-  return invoke<{ outcome: RestoreAskOutcome; status: RestoreBackupSearch; review: BackupMergeReview | null }>(
-    "ask_friend_for_restore_backup", { ...target, rootPassword });
+  const result = record(await invoke<unknown>("ask_friend_for_restore_backup", { ...target, rootPassword }), "Restore ask");
+  exactKeys(result, ["outcome", "status", "review"], "Restore ask");
+  assertClosedValue(result.outcome, ["installed", "needs_confirm", "review", "no_copy", "unreachable",
+    "needs_unlock", "invalid_code"] as const, "Restore outcome");
+  const status = parseRestoreStatus(result.status);
+  if (result.review !== null) {
+    if (result.outcome !== "review") throw new BridgeValidationError("Unexpected merge review");
+    const review = record(result.review, "Merge review");
+    exactKeys(review, ["holderName", "createdAtMs", "friends", "spaces", "settings", "documents"], "Merge review");
+    assertOptionalString(review.holderName, "Holder name");
+    if (review.createdAtMs !== null) assertSafeCount(review.createdAtMs, "Backup time");
+    for (const field of ["friends", "spaces"]) {
+      for (const name of array(review[field], field)) assertOptionalString(name, field);
+    }
+    assertSafeCount(review.settings, "Merge settings");
+    checkDocuments(review.documents);
+  } else if (result.outcome === "review") {
+    throw new BridgeValidationError("Missing merge review");
+  }
+  return { outcome: result.outcome, status, review: result.review as BackupMergeReview | null };
 }
 
 /** Merges the copy the person reviewed: only what this device lacks joins. */

@@ -2037,7 +2037,7 @@ pub fn keep_unused_device(
     Ok(())
 }
 
-/// #32: the trusted-friend backup search's progress, and an installed copy's settings once.
+/// #32: read-only progress of the trusted-friend backup search.
 #[tauri::command]
 pub async fn restore_backup_search(
     state: Active,
@@ -2045,15 +2045,15 @@ pub async fn restore_backup_search(
     state.restore_backup_search().await.map_err(Into::into)
 }
 
-/// #32: the person's yes or no to a backup a friend offered after "continue without backup".
+/// Fetch, review, retry or apply the exact installation identified by the caller.
 #[tauri::command]
 pub async fn confirm_restore_backup(
-    install: bool,
+    action: crate::state::RestoreBackupCommand,
     root_password: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<crate::state::RestoreBackupSearchResponse, CommandError> {
-    let result = state.confirm_restore_backup(install, root_password).await;
+    let result = state.confirm_restore_backup(action, root_password).await;
     emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }

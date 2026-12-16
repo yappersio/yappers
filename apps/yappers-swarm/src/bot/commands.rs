@@ -829,11 +829,15 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         // How many enrolled stores hold this device's recovery record.
         "recovery_published" => swarm_hooks::recovery_published(&bot.state)
             .map_err(|error| CmdError::new("recovery_published", error)),
-        "restore_confirm" => Ok(to_json(
-            &bot.state
-                .confirm_restore_backup(true, root_password())
-                .await?,
-        )?),
+        "restore_confirm" => {
+            let action = serde_json::from_value(a.0["action"].clone())
+                .map_err(|_| CmdError::bad_args("action"))?;
+            Ok(to_json(
+                &bot.state
+                    .confirm_restore_backup(action, root_password())
+                    .await?,
+            )?)
+        }
         // #59: the "Get your backup from a trusted friend" dialog's ask.
         "restore_ask" => Ok(to_json(
             &bot.state
@@ -842,11 +846,6 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                     a.opt_str("accountId"),
                     root_password(),
                 )
-                .await?,
-        )?),
-        "restore_decline" => Ok(to_json(
-            &bot.state
-                .confirm_restore_backup(false, root_password())
                 .await?,
         )?),
         // Owner request 2026-11-06: merge a friend's copy into a working device.

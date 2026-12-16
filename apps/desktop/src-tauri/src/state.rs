@@ -288,7 +288,7 @@ mod restore_devices;
 pub(crate) use backup_production::PRODUCTION_INTERVAL as BACKUP_PRODUCTION_INTERVAL;
 pub use restore_devices::{
     BackupMergeResponse, OwnDeviceResponse, RestoreAnsweredFriendResponse,
-    RestoreBackupAskResponse, RestoreBackupSearchResponse,
+    RestoreBackupAskResponse, RestoreBackupCommand, RestoreBackupSearchResponse,
 };
 mod device_unlock;
 mod dm_attachments;
@@ -711,9 +711,8 @@ pub struct DesktopState {
     network_owner_transition: AsyncMutex<()>,
     restore_execution: AsyncMutex<()>,
     restore_owner: Mutex<Option<restore_runtime::RestoreOwnerSnapshot>>,
-    /// G1-01: the installed backup's settings as delivered, so overlapping status reads apply
-    /// the native ones once and all hand the webview the same documents.
-    restore_preferences: AsyncMutex<Option<restore_devices::DeliveredRestorePreferences>>,
+    /// G1-01: serialize explicit delivery and retain its exact decision until acknowledgement.
+    restore_preferences: AsyncMutex<Option<restore_devices::RestorePreferences>>,
     restore_progress: tokio::sync::watch::Sender<Option<u64>>,
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
     content_reconciliation: AsyncMutex<Option<hub_app::ContentPinReconciliationRuntime>>,
