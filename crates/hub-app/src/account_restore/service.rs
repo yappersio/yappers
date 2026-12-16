@@ -1,5 +1,7 @@
 //! One account-network-owned mailbox completion child, sharing its normal endpoint.
 use super::*;
+#[cfg(test)]
+use crate::account_restore_tests::WindowBoundary;
 use hub_core::time::unix_now_ms_saturating;
 use hub_crypto::DeviceKeyBundle;
 use hub_net::IrohEndpoint;
@@ -91,7 +93,10 @@ impl AccountRestoreServiceRuntime {
         // Open the search at local handoff, even when the mailbox is unreachable. Keep the
         // registered owner so a window failure uses the normal retry path during app startup.
         let window = app
-            .require_restore_backup_search_window()
+            .require_restore_backup_search_window(
+                #[cfg(test)]
+                WindowBoundary::EarlyServiceOpen,
+            )
             .map_err(|_| Reason::ActivationFailed);
         drop(slot);
         let task = tokio::spawn(run(
@@ -139,7 +144,10 @@ impl AccountRestoreServiceRuntime {
 impl crate::HubApp {
     pub(in crate::account_restore) fn require_restore_backup_search_window(
         &self,
+        #[cfg(test)] boundary: WindowBoundary,
     ) -> hub_store::StoreResult<()> {
+        #[cfg(test)]
+        crate::account_restore_tests::window_fault(self, boundary)?;
         // The opener reports and logs failed reads and writes. A readable, expired window
         // still belongs to this restore and the opener leaves its choices intact.
         self.open_restore_backup_search(unix_now_ms_saturating())
@@ -271,7 +279,10 @@ async fn run(
                 }
                 if window.is_err() {
                     window = with_current(&app, owner, identity, keys.nonce, &cancel, || {
-                        app.require_restore_backup_search_window()
+                        app.require_restore_backup_search_window(
+                            #[cfg(test)]
+                            WindowBoundary::EarlyServiceOpen,
+                        )
                     });
                 }
             }
@@ -419,9 +430,10 @@ async fn attempt(
         }
         // RS-7: the search file is written before Ready commits, so a crash between them
         // never leaves a Ready restore without its backup search.
-        #[cfg(test)]
-        crate::account_restore_tests::damage_window_at_service_ready(app);
-        app.require_restore_backup_search_window()?;
+        app.require_restore_backup_search_window(
+            #[cfg(test)]
+            WindowBoundary::ServiceReady,
+        )?;
         app.store()
             .complete_account_restore(status.attempt_generation)
     })?;
