@@ -29,7 +29,8 @@ use hub_net::{
     HubBiStream, HubConnection, HubDialer, HubProtocol, HubProtocolHandler, IrohEndpoint,
     IrohEndpointAddr, ProtocolAcceptError, read_wire_body, write_wire_body,
 };
-use hub_store::{BackupHolderCheck, HeldBackupMeta};
+use hub_store::{BackupHolderCheck, BackupTrustStanding, HeldBackupMeta};
+use tokio_util::sync::CancellationToken;
 
 use crate::HubApp;
 
@@ -160,27 +161,48 @@ impl BackupBuddyHandler {
         })
         .await
         .map_err(|_| BackupExchangeError::State)??;
-        let file = match request.file_len {
-            0 => None,
-            length => Some(read_file(&mut stream, length).await?),
+        // The policy can change while a stream waits. Never hold a policy
+        // permit over the network. Revocations and sibling recovery stay live.
+        let transfer = match &admitted {
+            Admitted::Retrieve { owner } if *owner != local => active_transfer(&self.app)?,
+            Admitted::Friend { transfer, .. } => transfer.clone(),
+            _ => CancellationToken::new(),
         };
-        stream.require_request_end(CONTROL_TIMEOUT).await?;
-        let app = Arc::clone(&self.app);
-        let device = Arc::clone(&self.device);
-        let work = self.admit_work().await?;
-        // The possession hash runs off the networking task too.
-        let (response, files) = tokio::task::spawn_blocking(move || {
-            let _work = work;
-            answer(&app, &device, local, admitted, request, file, now_ms())
-        })
-        .await
-        .map_err(|_| BackupExchangeError::State)??;
-        write_wire_body(stream.send_mut(), &response, CONTROL_TIMEOUT).await?;
-        for file in files {
-            write_file(&mut stream, &file).await?;
+        let send = async {
+            let file = match request.file_len {
+                0 => None,
+                length => Some(read_file(&mut stream, length).await?),
+            };
+            stream.require_request_end(CONTROL_TIMEOUT).await?;
+            let app = Arc::clone(&self.app);
+            let device = Arc::clone(&self.device);
+            let work = self.admit_work().await?;
+            // The possession hash runs off the networking task too.
+            let (response, files) = tokio::task::spawn_blocking(move || {
+                let _work = work;
+                answer(&app, &device, local, admitted, request, file, now_ms())
+            })
+            .await
+            .map_err(|_| BackupExchangeError::State)??;
+            let authorize = || {
+                if transfer.is_cancelled() {
+                    return Err(BackupExchangeError::Unauthorized);
+                }
+                Ok(())
+            };
+            authorize()?;
+            write_wire_body(stream.send_mut(), &response, CONTROL_TIMEOUT).await?;
+            for file in files {
+                write_file_checked(&mut stream, &file, authorize).await?;
+            }
+            stream.finish_response(CONTROL_TIMEOUT).await?;
+            Ok(())
+        };
+        tokio::select! {
+            biased;
+            () = transfer.cancelled() => Err(BackupExchangeError::Unauthorized),
+            result = send => result,
         }
-        stream.finish_response(CONTROL_TIMEOUT).await?;
-        Ok(())
     }
 
     /// One of the protocol's work permits (`crate::responder_work`).
@@ -216,7 +238,8 @@ enum Admitted {
     /// trust statement is recorded; `standing` is the trust between the two accounts after it.
     Friend {
         requester: AccountId,
-        standing: Box<hub_store::BackupTrustStanding>,
+        standing: Box<BackupTrustStanding>,
+        transfer: CancellationToken,
     },
     /// A MEET or OFFER whose trust statement is older than the holder's; the reply names the
     /// sequence the holder has so the owner can re-sign above it.
@@ -275,6 +298,11 @@ fn admit(
     }
     crate::profile_photo::authorize(app, local, local_endpoint, requester, remote)
         .map_err(|_| BackupExchangeError::Unauthorized)?;
+    let transfer = if trust.unsigned.granted {
+        active_transfer(app)?
+    } else {
+        CancellationToken::new()
+    };
     let buddies = app.store().backup_buddies();
     match app.record_backup_trust_at(local, trust, now_ms) {
         Ok(hub_store::BackupTrustRecordOutcome::Stale { held_sequence }) => {
@@ -296,11 +324,14 @@ fn admit(
     let standing = buddies
         .trust(local, requester)
         .map_err(|_| BackupExchangeError::State)?;
-    if request.file_len != 0 && !standing.mutual() {
+    if request.file_len != 0
+        && (!trust.unsigned.granted || !standing.mutual() || standing.peer.as_ref() != Some(trust))
+    {
         return Err(BackupExchangeError::Unauthorized);
     }
     Ok(Admitted::Friend {
         requester,
+        transfer,
         standing: Box::new(standing),
     })
 }
@@ -315,7 +346,7 @@ fn answer(
     now_ms: u64,
 ) -> Result<Answer, BackupExchangeError> {
     let buddies = app.store().backup_buddies();
-    let (requester, standing) = match admitted {
+    let (requester, standing, transfer) = match admitted {
         Admitted::Retrieve { owner } => return serve_retrieve(app, local, owner, &request),
         Admitted::Relink { owner } => return Ok(serve_relink(app, device, local, owner)),
         Admitted::Spaces { owner } => return Ok(serve_spaces(app, local, owner)),
@@ -328,7 +359,9 @@ fn answer(
                 .map_err(|_| BackupExchangeError::State)?;
             let refused = response_with_held_sequence(
                 BackupBuddyOutcome::NOT_TRUSTED,
-                standing.own,
+                standing
+                    .own
+                    .filter(|own| !own.unsigned.granted || app.friend_backup_exchange_enabled()),
                 None,
                 0,
                 held_sequence,
@@ -338,15 +371,39 @@ fn answer(
         Admitted::Friend {
             requester,
             standing,
-        } => (requester, *standing),
+            transfer,
+        } => (requester, *standing, transfer),
     };
-    if !standing.mutual() {
-        let refused = response(BackupBuddyOutcome::NOT_TRUSTED, standing.own, None, 0);
+    if !standing.mutual()
+        || !request.trust.as_ref().is_some_and(|s| s.unsigned.granted)
+        || transfer.is_cancelled()
+        || !app.friend_backup_exchange_enabled()
+    {
+        let own = standing
+            .own
+            .filter(|own| !own.unsigned.granted || app.friend_backup_exchange_enabled());
+        let refused = response(BackupBuddyOutcome::NOT_TRUSTED, own, None, 0);
         return Ok((refused, Vec::new()));
     }
     if let Some(file) = file {
-        // A stale, conflicting, invalid or much emptier offer keeps the last valid copy.
-        match buddies.hold(local, requester, &file, now_ms) {
+        let kept = buddies
+            .prepare_hold(local, requester, &file, now_ms, Some(&standing))
+            .and_then(|commit| {
+                // A cancelled spawn_blocking task can finish after Off and even
+                // after a subsequent On. Check the original transfer too.
+                if !app.is_backup_friend(local, requester).unwrap_or(false) {
+                    return Err(hub_store::BackupBuddyStoreError::NotTrusted);
+                }
+                app.with_friend_backup_exchange(|| {
+                    if transfer.is_cancelled() {
+                        Err(hub_store::BackupBuddyStoreError::NotTrusted)
+                    } else {
+                        commit()
+                    }
+                })
+                .ok_or(hub_store::BackupBuddyStoreError::NotTrusted)?
+            });
+        match kept {
             Ok(outcome) => {
                 tracing::info!(peer = ?requester, ?outcome, bytes = file.len(), "backup buddies: kept a friend's backup copy");
                 app.notify_backup_buddies_changed(local);
@@ -366,12 +423,18 @@ fn answer(
     let held = buddies
         .held_files(requester)
         .map_err(|_| BackupExchangeError::State)?;
-    if held.chained.is_some() {
-        buddies
-            .mark_challenged(requester, now_ms)
-            .map_err(|_| BackupExchangeError::State)?;
+    if held.chained.is_some() || held.other.is_some() {
+        app.with_friend_backup_exchange(|| {
+            if transfer.is_cancelled() {
+                return Err(BackupExchangeError::Unauthorized);
+            }
+            buddies
+                .mark_challenged(local, requester, &standing, &held, now_ms)
+                .map_err(|_| BackupExchangeError::State)
+        })
+        .ok_or(BackupExchangeError::Unauthorized)??;
     }
-    let (mut answer, _) = held_answer(&held, requester, local, &request.nonce);
+    let (mut answer, _) = held_answer(held, requester, local, &request.nonce);
     // A MEET answers OK with what it holds, if anything; only RETRIEVE sends the files.
     answer.outcome = BackupBuddyOutcome::OK;
     answer.trust = standing.own;
@@ -388,6 +451,9 @@ fn serve_retrieve(
     // Admission already verified the owner's root signature, bound to
     // both endpoints, its expiry and replay nonce. For a sibling the
     // owner's row is our own sealed backup, kept under (local, local).
+    if owner != local && !app.friend_backup_exchange_enabled() {
+        return Err(BackupExchangeError::Unauthorized);
+    }
     let held = app
         .store()
         .backup_buddies()
@@ -400,7 +466,10 @@ fn serve_retrieve(
         sibling = owner == local,
         "backup buddies: a restored device asked for its backup"
     );
-    let (mut answer, files) = held_answer(&held, owner, local, &request.nonce);
+    let (mut answer, files) = held_answer(held, owner, local, &request.nonce);
+    if owner != local && !files.is_empty() {
+        current_offer_trust(app, local, owner)?;
+    }
     answer.file_len = files.first().map_or(0, |file| file.len() as u32);
     answer.other_file_len = files.get(1).map_or(0, |file| file.len() as u32);
     Ok((answer, files))
@@ -410,12 +479,14 @@ fn serve_retrieve(
 /// files in that order; NOT_HELD when there is none. The file lengths stay zero: only a
 /// RETRIEVE sends the files.
 fn held_answer(
-    held: &hub_store::HeldBackupFiles,
+    held: hub_store::HeldBackupFiles,
     owner: AccountId,
     holder: AccountId,
     nonce: &[u8; 32],
 ) -> Answer {
-    let Some((chained, chained_file)) = &held.chained else {
+    // The wire requires a first descriptor even if only Other verified.
+    let mut copies = [held.chained, held.other].into_iter().flatten();
+    let Some((first, file)) = copies.next() else {
         return (
             response(BackupBuddyOutcome::NOT_HELD, None, None, 0),
             Vec::new(),
@@ -424,13 +495,13 @@ fn held_answer(
     let mut answer = response(
         BackupBuddyOutcome::OK,
         None,
-        Some(held_copy(chained, owner, holder, nonce, chained_file)),
+        Some(held_copy(&first, owner, holder, nonce, &file)),
         0,
     );
-    let mut files = vec![chained_file.clone()];
-    if let Some((other, other_file)) = &held.other {
-        answer.other = Some(held_copy(other, owner, holder, nonce, other_file));
-        files.push(other_file.clone());
+    let mut files = vec![file];
+    if let Some((other, file)) = copies.next() {
+        answer.other = Some(held_copy(&other, owner, holder, nonce, &file));
+        files.push(file);
     }
     (answer, files)
 }
@@ -502,12 +573,20 @@ pub(super) async fn meet(
         .map_err(|_| BackupExchangeError::State)?
         .own
         .ok_or(BackupExchangeError::Unauthorized)?;
-    let reader = Arc::clone(app);
-    let own_copy =
+    let transfer = if own.unsigned.granted {
+        active_transfer(app)?
+    } else {
+        CancellationToken::new()
+    };
+    let own_copy = if own.unsigned.granted {
+        let reader = Arc::clone(app);
         tokio::task::spawn_blocking(move || reader.store().backup_buddies().held_file(local))
             .await
             .map_err(|_| BackupExchangeError::State)?
-            .map_err(|_| BackupExchangeError::State)?;
+            .map_err(|_| BackupExchangeError::State)?
+    } else {
+        None
+    };
     let providers = crate::profile_photo::participants(app, local, local_endpoint, peer, None)
         .map_err(|_| BackupExchangeError::Unauthorized)?;
     // Every device dialed refused the protocol with a confirmed refusal: the shortest block
@@ -517,33 +596,16 @@ pub(super) async fn meet(
         let Ok(address) = crate::profile_photo::provider_address(app, local, peer, provider) else {
             continue;
         };
-        let attempt = meet_device(app, endpoint, address, local, peer, &own, own_copy.as_ref());
-        let attempt = attempt.await;
+        let attempt = tokio::select! {
+            biased;
+            () = transfer.cancelled() => return Err(BackupExchangeError::Unauthorized),
+            result = meet_device(app, endpoint, address, &own, own_copy.as_ref(), now_ms, &transfer) => result,
+        };
         if let Err(error) = &attempt {
             let so_far = blocked.unwrap_or(Some(std::time::Duration::MAX));
             blocked = Some(so_far.zip(error.refusal_block()).map(|(a, b)| a.min(b)));
         }
         if let Ok(outcome) = attempt {
-            if outcome == MeetOutcome::Verified
-                && let Some((held, _)) = &own_copy
-            {
-                app.store()
-                    .backup_buddies()
-                    .record_holder_check(BackupHolderCheck {
-                        holder: peer,
-                        backup_version: held.backup_version,
-                        ciphertext_hash: held.ciphertext_hash,
-                        verified_at_ms: now_ms,
-                    })
-                    .map_err(|_| BackupExchangeError::State)?;
-                tracing::info!(
-                    ?peer,
-                    version = held.backup_version.counter,
-                    "backup buddies: a buddy verified it holds the newest backup"
-                );
-                // #53: the status reaches the UI at once, not on its next poll.
-                app.notify_backup_buddies_changed(local);
-            }
             return Ok(outcome);
         }
     }
@@ -553,15 +615,80 @@ pub(super) async fn meet(
     })
 }
 
+/// A grant may be cancelled during the challenge, verification or local I/O.
+/// Commit only under the same policy and trust revisions that issued it.
+fn record_proof(
+    app: &HubApp,
+    held: &HeldBackupMeta,
+    peer: AccountId,
+    standing: &BackupTrustStanding,
+    verified_at_ms: u64,
+    transfer: &CancellationToken,
+) -> Result<MeetOutcome, BackupExchangeError> {
+    let local = held.owner;
+    if transfer.is_cancelled() || !app.friend_backup_exchange_enabled() {
+        return Err(BackupExchangeError::Unauthorized);
+    }
+    let check = BackupHolderCheck {
+        holder: peer,
+        backup_version: held.backup_version,
+        ciphertext_hash: held.ciphertext_hash,
+        verified_at_ms,
+    };
+    let buddies = app.store().backup_buddies();
+    let commit = crate::run_store_work(|| buddies.prepare_holder_check(local, standing, check))
+        .map_err(|_| BackupExchangeError::State)?;
+    if !app.is_backup_friend(local, peer).unwrap_or(false) {
+        return Err(BackupExchangeError::Unauthorized);
+    }
+    app.with_friend_backup_exchange(|| {
+        if transfer.is_cancelled() {
+            return Err(BackupExchangeError::Unauthorized);
+        }
+        commit().map_err(|_| BackupExchangeError::State)
+    })
+    .ok_or(BackupExchangeError::Unauthorized)??;
+    app.notify_backup_buddies_changed(local);
+    Ok(MeetOutcome::Verified)
+}
+
+fn record_response_trust(
+    app: &HubApp,
+    local: AccountId,
+    peer: AccountId,
+    response: &BackupBuddyResponse,
+) -> Result<(), BackupExchangeError> {
+    if let Some(trust) = &response.trust {
+        if trust.unsigned.grantor != peer || trust.unsigned.grantee != local {
+            return Err(BackupExchangeError::Invalid);
+        }
+        app.record_backup_trust(local, trust)
+            .map_err(|_| BackupExchangeError::Invalid)?;
+    }
+    Ok(())
+}
+
 async fn meet_device(
     app: &HubApp,
     endpoint: &IrohEndpoint,
     address: IrohEndpointAddr,
-    local: AccountId,
-    peer: AccountId,
     own: &SignedBackupTrust,
     own_copy: Option<&(HeldBackupMeta, Vec<u8>)>,
+    verified_at_ms: u64,
+    transfer: &CancellationToken,
 ) -> Result<MeetOutcome, BackupExchangeError> {
+    let (local, peer) = (own.unsigned.grantor, own.unsigned.grantee);
+    let before = app
+        .store()
+        .backup_buddies()
+        .trust(local, peer)
+        .map_err(|_| BackupExchangeError::State)?;
+    if before.own.as_ref() != Some(own)
+        || transfer.is_cancelled()
+        || (own.unsigned.granted && !app.friend_backup_exchange_enabled())
+    {
+        return Err(BackupExchangeError::Unauthorized);
+    }
     let mut nonce = fresh_nonce()?;
     let (mut response, _) = exchange(
         endpoint,
@@ -610,26 +737,23 @@ async fn meet_device(
             nonce = retry_nonce;
         }
     }
-    if let Some(trust) = &response.trust {
-        if trust.unsigned.grantor != peer || trust.unsigned.grantee != local {
-            return Err(BackupExchangeError::Invalid);
-        }
-        app.record_backup_trust(local, trust)
-            .map_err(|_| BackupExchangeError::Invalid)?;
-    }
+    record_response_trust(app, local, peer, &response)?;
     let Some((held, file)) = own_copy.filter(|_| response.outcome == BackupBuddyOutcome::OK) else {
         return Ok(MeetOutcome::Exchanged);
     };
-    if proves(&response, held, local, peer, &nonce, file) {
-        return Ok(MeetOutcome::Verified);
+    if before.mutual() && proves(&response, held, local, peer, &nonce, file) {
+        return record_proof(app, held, peer, &before, verified_at_ms, transfer);
     }
-    // The peer's OK is not local consent. Reload trust after its response,
-    // and use the current statement in the offer.
-    let own = current_offer_trust(app, local, peer)?;
+    // A new reciprocal grant can authorize a fresh OFFER, never a proof
+    // retroactively attributed to the earlier MEET.
+    let standing = current_offer_trust(app, local, peer)?;
+    if standing.own.as_ref() != Some(own) || transfer.is_cancelled() {
+        return Err(BackupExchangeError::Unauthorized);
+    }
     let nonce = fresh_nonce()?;
     let offer = request(
         BackupBuddyRequestKind::OFFER,
-        Some(own.clone()),
+        standing.own.clone(),
         nonce,
         file.len(),
         None,
@@ -648,25 +772,25 @@ async fn meet_device(
             app,
             local,
             peer,
+            standing: &standing,
+            transfer,
         }),
     )
     .await?;
-    // An installation is followed by a fresh challenge over the stored copy.
-    Ok(
-        if response.outcome == BackupBuddyOutcome::OK
-            && proves(&response, held, local, peer, &nonce, file)
-        {
-            MeetOutcome::Verified
-        } else if response.outcome == BackupBuddyOutcome::FULL {
-            tracing::info!(
-                ?peer,
-                "backup buddies: the buddy's disk is full; offered again later"
-            );
-            MeetOutcome::HolderFull
-        } else {
-            MeetOutcome::Refused
-        },
-    )
+    record_response_trust(app, local, peer, &response)?;
+    if response.outcome == BackupBuddyOutcome::OK
+        && proves(&response, held, local, peer, &nonce, file)
+    {
+        record_proof(app, held, peer, &standing, verified_at_ms, transfer)
+    } else if response.outcome == BackupBuddyOutcome::FULL {
+        tracing::info!(
+            ?peer,
+            "backup buddies: the buddy's disk is full; offered again later"
+        );
+        Ok(MeetOutcome::HolderFull)
+    } else {
+        Ok(MeetOutcome::Refused)
+    }
 }
 
 /// The holder answered this exact challenge over this exact version of the file, in either of
@@ -741,19 +865,45 @@ fn verified_copies(
     files: Vec<Vec<u8>>,
 ) -> Result<Vec<(BackupHeldCopy, Vec<u8>)>, BackupExchangeError> {
     if response.outcome != BackupBuddyOutcome::OK {
-        return Ok(Vec::new());
+        return if files.is_empty()
+            && response.held.is_none()
+            && response.other.is_none()
+            && response.file_len == 0
+            && response.other_file_len == 0
+        {
+            Ok(Vec::new())
+        } else {
+            Err(BackupExchangeError::Invalid)
+        };
+    }
+    // An OK RETRIEVE must carry exactly one complete file per descriptor.
+    // Check the entire frame before trusting even the first copy.
+    if response.held.is_none()
+        || response.file_len == 0
+        || response.other.is_some() != (response.other_file_len != 0)
+        || files.len() != 1 + usize::from(response.other.is_some())
+        || files[0].len() != response.file_len as usize
+        || files
+            .get(1)
+            .is_some_and(|file| file.len() != response.other_file_len as usize)
+    {
+        return Err(BackupExchangeError::Invalid);
     }
     let named = [response.held, response.other].into_iter().flatten();
     let mut copies = Vec::with_capacity(files.len());
     for (held, file) in named.zip(files) {
-        let verified =
-            verify_account_backup(&file, owner).map_err(|_| BackupExchangeError::Invalid)?;
-        if verified.envelope().unsigned.metadata.backup_version != held.backup_version
-            || verified.envelope().unsigned.ciphertext_hash != held.ciphertext_hash
+        let Ok(verified) = verify_account_backup(&file, owner) else {
+            continue;
+        };
+        let unsigned = &verified.envelope().unsigned;
+        if unsigned.metadata.backup_version == held.backup_version
+            && unsigned.ciphertext_hash == held.ciphertext_hash
         {
-            return Err(BackupExchangeError::Invalid);
+            copies.push((held, file));
         }
-        copies.push((held, file));
+    }
+    if copies.is_empty() {
+        return Err(BackupExchangeError::Invalid);
     }
     Ok(copies)
 }
@@ -1007,22 +1157,34 @@ struct BackupOffer<'a> {
     app: &'a HubApp,
     local: AccountId,
     peer: AccountId,
+    standing: &'a BackupTrustStanding,
+    transfer: &'a CancellationToken,
+}
+
+fn active_transfer(app: &HubApp) -> Result<CancellationToken, BackupExchangeError> {
+    let policy = app
+        .friend_backup_policy
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !policy.enabled {
+        return Err(BackupExchangeError::Unauthorized);
+    }
+    Ok(policy.transfer.clone())
 }
 
 fn current_offer_trust(
     app: &HubApp,
     local: AccountId,
     peer: AccountId,
-) -> Result<SignedBackupTrust, BackupExchangeError> {
+) -> Result<BackupTrustStanding, BackupExchangeError> {
     let standing = app
-        .store()
-        .backup_buddies()
-        .trust(local, peer)
+        .with_friend_backup_exchange(|| app.store().backup_buddies().trust(local, peer))
+        .ok_or(BackupExchangeError::Unauthorized)?
         .map_err(|_| BackupExchangeError::State)?;
     if !standing.mutual() {
         return Err(BackupExchangeError::Unauthorized);
     }
-    standing.own.ok_or(BackupExchangeError::Unauthorized)
+    Ok(standing)
 }
 
 /// The root a stale trust reply may re-sign under: only the session vault cache an earlier
@@ -1082,7 +1244,6 @@ async fn exchange(
     let mut stream = connection.open_bi().await?;
     let authorize = || {
         if let Some(offer) = &file {
-            current_offer_trust(offer.app, offer.local, offer.peer)?;
             crate::profile_photo::authorize(
                 offer.app,
                 offer.local,
@@ -1091,6 +1252,11 @@ async fn exchange(
                 IrohEndpointId::from_bytes(*connection.remote_id().as_bytes()),
             )
             .map_err(|_| BackupExchangeError::Unauthorized)?;
+            if current_offer_trust(offer.app, offer.local, offer.peer)? != *offer.standing
+                || offer.transfer.is_cancelled()
+            {
+                return Err(BackupExchangeError::Unauthorized);
+            }
         }
         Ok(())
     };
@@ -1111,10 +1277,6 @@ async fn exchange(
     }
     stream.require_response_end(CONTROL_TIMEOUT).await?;
     Ok((response, files))
-}
-
-async fn write_file(stream: &mut HubBiStream, file: &[u8]) -> Result<(), BackupExchangeError> {
-    write_file_checked(stream, file, || Ok(())).await
 }
 
 async fn write_file_checked(
@@ -1163,7 +1325,8 @@ fn append_chunk(
     if chunk.len() != expected {
         return Err(BackupExchangeError::Invalid);
     }
-    file.reserve_exact(chunk.len());
+    // Geometric growth keeps a full transfer linear without reserving the
+    // declared file size for a peer that sends a single chunk.
     file.extend_from_slice(chunk);
     Ok(())
 }
@@ -1257,7 +1420,7 @@ mod trust_tests {
             chained: None,
             other: Some((meta, bytes.clone())),
         };
-        let (reply, files) = held_answer(&held, meta.owner, holder, &nonce);
+        let (reply, files) = held_answer(held, meta.owner, holder, &nonce);
         assert_eq!(reply.outcome, BackupBuddyOutcome::OK);
         assert!(reply.held.is_some() && reply.other.is_none());
         assert!(proves(&reply, &meta, meta.owner, holder, &nonce, &bytes));
@@ -1273,13 +1436,16 @@ mod trust_tests {
             chained: Some(copy(&signer, 1)),
             other: Some(copy(&signer, 2)),
         };
-        let (mut reply, files) =
-            held_answer(&held, owner, AccountId::from_bytes([3; 32]), &[4; 32]);
+        let (mut reply, files) = held_answer(held, owner, AccountId::from_bytes([3; 32]), &[4; 32]);
         reply.file_len = files[0].len() as u32;
         reply.other_file_len = files[1].len() as u32;
         for bad in 0..2 {
             let mut damaged = files.clone();
-            *damaged[bad].last_mut().unwrap() ^= 1;
+            // The last envelope byte is in the signature. Preserve framing
+            // and ciphertext to exercise independent signature verification.
+            let signed = verify_account_backup(&damaged[bad], owner).unwrap();
+            let signature_end = damaged[bad].len() - signed.ciphertext().len();
+            damaged[bad][signature_end - 1] ^= 1;
             let good = verified_copies(owner, reply.clone(), damaged).unwrap();
             assert_eq!(good.len(), 1);
             assert_eq!(good[0].1, files[1 - bad]);
@@ -1339,6 +1505,7 @@ mod trust_tests {
         );
         let admitted = Admitted::Friend {
             requester: peer,
+            transfer: active_transfer(&app).unwrap(),
             standing: Box::new(standing),
         };
         app.set_friend_backup_policy(false, || Ok(())).unwrap();
@@ -1352,6 +1519,63 @@ mod trust_tests {
             assert!(files.is_empty() && reply.held.is_none() && reply.other.is_none());
         }
         assert!(current_offer_trust(&app, local, peer).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn off_003_late_proof_stays_cancelled_but_signed_withdrawal_reaches_the_holder() {
+        use crate::account_backup_buddies::tests::{BuddyServer, befriend, bounded};
+        let (app, _dir) = account();
+        let (friend, _friend_dir) = account();
+        let source = bounded(BuddyServer::start(app.clone())).await;
+        let target = bounded(BuddyServer::start(friend.clone())).await;
+        befriend(&app, &source, &friend, &target).await;
+        let (local, peer) = (source.account(), target.account());
+        let signer = root(&app);
+        app.set_backup_buddy(Some(&signer), peer, true).unwrap();
+        friend
+            .set_backup_buddy(Some(&root(&friend)), local, true)
+            .unwrap();
+        let buddies = app.store().backup_buddies();
+        // Exchange statements before producing a file so no proof exists yet.
+        assert_eq!(
+            bounded(meet(&app, source.node.endpoint(), peer, now_ms()))
+                .await
+                .unwrap(),
+            MeetOutcome::Exchanged
+        );
+        let standing = buddies.trust(local, peer).unwrap();
+        assert!(standing.mutual());
+        let transfer = active_transfer(&app).unwrap();
+        let (held, file) = copy(&signer, 1);
+        app.keep_own_backup_for_buddies(&file, now_ms()).unwrap();
+        let holder = friend.store().backup_buddies();
+        holder.hold(peer, local, &file, now_ms()).unwrap();
+        let late = || record_proof(&app, &held, peer, &standing, now_ms(), &transfer);
+        app.set_friend_backup_policy(false, || Ok(())).unwrap();
+        assert!(late().is_err());
+        app.set_friend_backup_policy(true, || Ok(())).unwrap();
+        assert!(late().is_err());
+        assert!(buddies.holder_checks().unwrap().is_empty());
+        assert_eq!(
+            bounded(meet(&app, source.node.endpoint(), peer, now_ms()))
+                .await
+                .unwrap(),
+            MeetOutcome::Verified
+        );
+        app.set_friend_backup_policy(false, || Ok(())).unwrap();
+        friend.set_friend_backup_policy(false, || Ok(())).unwrap();
+        app.set_backup_buddy(Some(&signer), peer, false).unwrap();
+        assert_eq!(
+            bounded(meet(&app, source.node.endpoint(), peer, now_ms()))
+                .await
+                .unwrap(),
+            MeetOutcome::Exchanged
+        );
+        assert!(buddies.holder_checks().unwrap().is_empty());
+        assert!(holder.held_file(local).unwrap().is_none());
+        assert!(!holder.trust(peer, local).unwrap().mutual());
+        bounded(target.shutdown()).await;
+        bounded(source.shutdown()).await;
     }
 
     #[derive(Debug)]
@@ -1495,10 +1719,10 @@ mod trust_tests {
                 &app,
                 &source,
                 remote.addr(),
-                local,
-                buddy,
                 &revoked,
                 Some(&copy),
+                now_ms(),
+                &CancellationToken::new(),
             ),
         )
         .await

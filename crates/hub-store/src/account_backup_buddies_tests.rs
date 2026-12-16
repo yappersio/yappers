@@ -315,8 +315,18 @@ fn hold_003_proof_for_a_replaced_or_revoked_copy_is_refused() {
         ciphertext_hash: held.ciphertext_hash,
         verified_at_ms: 20,
     };
+    let standing = buddies.trust(owner(), holder.account_id()).unwrap();
+    let record = |check| {
+        buddies
+            .prepare_holder_check(owner(), &standing, check)
+            .and_then(|commit| commit())
+    };
+    let earlier = buddies
+        .prepare_holder_check(owner(), &standing, check)
+        .unwrap();
     buddies.hold(owner(), owner(), &hex_blob(NEXT), 2).unwrap();
-    assert!(buddies.record_holder_check(check).is_err());
+    assert!(earlier().is_err());
+    assert!(record(check).is_err());
     let held = buddies.held(owner()).unwrap().unwrap();
     let current = BackupHolderCheck {
         backup_version: held.backup_version,
@@ -325,12 +335,12 @@ fn hold_003_proof_for_a_replaced_or_revoked_copy_is_refused() {
     };
     let mut wrong_hash = current;
     wrong_hash.ciphertext_hash[31] ^= 1;
-    assert!(buddies.record_holder_check(wrong_hash).is_err());
-    buddies.record_holder_check(current).unwrap();
+    assert!(record(wrong_hash).is_err());
+    record(current).unwrap();
     buddies
         .record_trust(owner(), &statement(&holder, owner(), 2, false))
         .unwrap();
-    assert!(buddies.record_holder_check(current).is_err());
+    assert!(record(current).is_err());
     assert!(buddies.holder_checks().unwrap().is_empty());
 }
 
@@ -370,23 +380,121 @@ fn any_number_of_friends_can_be_trusted_and_a_revocation_counts_as_standing() {
 fn holder_checks_keep_the_newest_verified_version() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(Some(dir.path())).unwrap();
+    let holder = holder_root();
+    mutual(&store, &holder);
     let buddies = store.backup_buddies();
-    let holder = AccountId::from_bytes([4; 32]);
-    let version = |counter| AccountBackupVersion {
-        counter,
-        author_device_id: DeviceId::from_bytes([1; 32]),
+    let peer = holder.account_id();
+    let standing = buddies.trust(owner(), peer).unwrap();
+    let install = |file, verified_at_ms| {
+        buddies.hold(owner(), owner(), &hex_blob(file), 1).unwrap();
+        let held = buddies.held(owner()).unwrap().unwrap();
+        BackupHolderCheck {
+            holder: peer,
+            backup_version: held.backup_version,
+            ciphertext_hash: held.ciphertext_hash,
+            verified_at_ms,
+        }
     };
-    let check = |counter, verified_at_ms| BackupHolderCheck {
-        holder,
-        backup_version: version(counter),
-        ciphertext_hash: [counter as u8; 32],
-        verified_at_ms,
+    let record = |check| {
+        buddies
+            .prepare_holder_check(owner(), &standing, check)
+            .and_then(|commit| commit())
     };
-    buddies.record_holder_check(check(2, 100)).unwrap();
-    buddies.record_holder_check(check(1, 500)).unwrap();
-    assert_eq!(buddies.holder_checks().unwrap(), vec![check(2, 100)]);
-    buddies.record_holder_check(check(2, 300)).unwrap();
-    assert_eq!(buddies.holder_checks().unwrap(), vec![check(2, 300)]);
+    let old = install(BASE, 500);
+    let current = install(NEXT, 100);
+    record(current).unwrap();
+    assert!(record(old).is_err());
+    assert_eq!(buddies.holder_checks().unwrap(), vec![current]);
+    let latest = BackupHolderCheck {
+        verified_at_ms: 300,
+        ..current
+    };
+    record(latest).unwrap();
+    record(current).unwrap();
+    assert_eq!(buddies.holder_checks().unwrap(), vec![latest]);
+}
+
+#[test]
+fn hold_003_a_new_grant_either_way_invalidates_even_a_matching_late_proof() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let holder = holder_root();
+    mutual(&store, &holder);
+    let buddies = store.backup_buddies();
+    let peer = holder.account_id();
+    buddies.hold(owner(), owner(), &hex_blob(BASE), 1).unwrap();
+    let held = buddies.held(owner()).unwrap().unwrap();
+    let check = BackupHolderCheck {
+        holder: peer,
+        backup_version: held.backup_version,
+        ciphertext_hash: held.ciphertext_hash,
+        verified_at_ms: 2,
+    };
+    for grant in [
+        statement(&holder, owner(), 2, true),
+        statement(&owner_root(), peer, 2, true),
+    ] {
+        let standing = buddies.trust(owner(), peer).unwrap();
+        let prepare = || {
+            buddies
+                .prepare_holder_check(owner(), &standing, check)
+                .unwrap()
+        };
+        let first = prepare();
+        first().unwrap();
+        let late = prepare();
+        buddies.record_trust(owner(), &grant).unwrap();
+        assert!(buddies.trust(owner(), peer).unwrap().mutual());
+        assert!(late().is_err());
+        assert!(buddies.holder_checks().unwrap().is_empty());
+    }
+    let key = held_key(owner(), HeldSlot::Chained);
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::BACKUP_HELD_COPIES)
+        .unwrap()
+        .remove(key.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    let standing = buddies.trust(owner(), peer).unwrap();
+    assert!(
+        buddies
+            .prepare_holder_check(owner(), &standing, check)
+            .is_err()
+    );
+}
+
+#[test]
+fn hold_003_changed_slot_or_trust_cancels_a_prepared_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    mutual(&store, &local);
+    let buddies = store.backup_buddies();
+    let peer = local.account_id();
+    let standing = buddies.trust(peer, owner()).unwrap();
+    let base = hex_blob(BASE);
+    let next = hex_blob(NEXT);
+    let install = buddies
+        .prepare_hold(peer, owner(), &base, 1, Some(&standing))
+        .unwrap();
+    buddies.hold(peer, owner(), &next, 2).unwrap();
+    assert!(install().is_err());
+    assert_eq!(buddies.held_file(owner()).unwrap().unwrap().1, next);
+    let install = buddies
+        .prepare_hold(peer, owner(), &base, 3, Some(&standing))
+        .unwrap();
+    buddies
+        .record_trust(peer, &statement(&local, owner(), 2, false))
+        .unwrap();
+    buddies
+        .record_trust(peer, &statement(&local, owner(), 3, true))
+        .unwrap();
+    assert!(install().is_err());
+    assert_eq!(
+        buddies.held_files(owner()).unwrap(),
+        HeldBackupFiles::default()
+    );
 }
 
 /// HUNT-sync-backup-6: a holder reports the sequence it holds when a revocation is stale, and
