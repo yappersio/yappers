@@ -218,6 +218,52 @@ async fn hold_003_three_branches_never_overwrite_unrelated() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hold_003_two_exports_between_meets_keep_verifying_the_latest_copy() {
+    let (owner, _owner_dir) = account();
+    let (buddy, _buddy_dir) = account();
+    let source = bounded(BuddyServer::start(owner.clone())).await;
+    let target = bounded(BuddyServer::start(buddy.clone())).await;
+    befriend(&owner, &source, &buddy, &target).await;
+    let (local, peer) = (source.account(), target.account());
+    let signer = root(&owner);
+    owner.set_backup_buddy(Some(&signer), peer, true).unwrap();
+    buddy
+        .set_backup_buddy(Some(&root(&buddy)), local, true)
+        .unwrap();
+
+    // The buddy sees only exports 1, 3 and 5. Each offer names the immediately
+    // preceding export, even when the buddy never received it.
+    let mut latest = Vec::new();
+    for count in [1, 2, 2] {
+        for _ in 0..count {
+            let backup = owner
+                .export_account_state(Some(&signer), preferences(), &mut OsEntropy)
+                .unwrap();
+            owner
+                .keep_own_backup_for_buddies(backup.bytes(), now_ms())
+                .unwrap();
+            latest = backup.bytes().to_vec();
+        }
+        assert_eq!(
+            bounded(protocol::meet(
+                &owner,
+                source.node.endpoint(),
+                peer,
+                now_ms()
+            ))
+            .await
+            .unwrap(),
+            protocol::MeetOutcome::Verified
+        );
+    }
+    let held = buddy.store().backup_buddies().held_files(local).unwrap();
+    assert_eq!(held.chained.unwrap().1, latest);
+    assert!(held.other.is_none());
+    bounded(target.shutdown()).await;
+    bounded(source.shutdown()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hold_003_sibling_recovery_survives_off_and_reports_failed_durable_keep() {
     let (source, _dir) = account();
     let (target, _target_dir) = fresh_sibling(&source);
@@ -351,11 +397,11 @@ fn copies_that_do_not_chain_take_the_second_slot() {
     hold(&continuation(a6, rich)).unwrap();
     assert_eq!(slots(), (Some(a6), Some(b9)));
 
-    // A later counter, a skipped base (even on the same author), a stale
-    // reference, and a fresh start cannot discard either independent head.
+    // A later counter alone, another device's base, a stale reference and
+    // a fresh start cannot discard either independent head.
     for file in [
         seal(version(10, 2), AccountBackupExt::default()),
-        continuation(version(11, 1), version(10, 1)),
+        continuation(version(11, 1), version(10, 3)),
         continuation(version(12, 2), other),
         continuation(version(5, 3), a6),
         seal(
@@ -377,6 +423,11 @@ fn copies_that_do_not_chain_take_the_second_slot() {
         assert!(hold(&file).is_err());
         assert_eq!(slots(), (Some(a6), Some(b9)));
     }
+    // We missed this device's intermediate exports. Its signed base still
+    // identifies which branch advances.
+    let later_own = version(11, 1);
+    hold(&continuation(later_own, version(10, 1))).unwrap();
+    assert_eq!(slots(), (Some(later_own), Some(b9)));
     owner_root.lock();
     buddy_root.lock();
 }
