@@ -161,46 +161,41 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         // refuse an old record a mailbox replays, and its sibling is the first dial after Ready.
         let locator_keys = secrets.sibling_locator_keys();
         let locator_registry = registry.clone();
-        let locator_heads = std::sync::OnceLock::new();
+        let locator_result = std::sync::OnceLock::new();
         let mailbox_read = async {
             let _permit = mailbox_permit;
             let locator = async {
-                match locator_registry.as_ref() {
+                let read = match locator_registry.as_ref() {
                     Some(registry) => {
-                        crate::account_restore::sibling_locator::restore_with_heads(
+                        crate::account_restore::sibling_locator::restore_verified(
                             app,
                             registry.as_ref(),
                             &locator_keys,
+                            floor_identity,
                         )
                         .await
                     }
-                    None => None,
+                    None => Default::default(),
+                };
+                if read.incomplete {
+                    app.account_restore
+                        .freshness_uncertain
+                        .store(true, Ordering::Release);
                 }
+                let _ = locator_result.set(read);
             };
-            let (stores, locator) = tokio::join!(
+            let (stores, ()) = tokio::join!(
                 crate::account_restore::mailbox::source_ids(app, account),
                 locator
             );
-            let heads =
-                locator_heads.get_or_init(|| locator.map_or_else(Vec::new, |(_, heads)| heads));
-            let stores = match stores {
-                Ok(stores) => stores,
-                Err(error) => {
-                    let _ = crate::account_restore::mailbox::remember_locator_heads(
-                        app.store(),
-                        floor_identity,
-                        heads,
-                    );
-                    return Err(error);
-                }
-            };
+            let deadline = tokio::time::Instant::now() + FRIEND_HISTORY_GRACE;
             crate::account_restore::mailbox::gather_with_floors(
                 app,
                 keys,
                 &endpoint,
-                &stores,
+                &stores?,
                 floor_identity,
-                heads,
+                deadline,
             )
             .await
         };
@@ -425,7 +420,11 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                     }
                 } => {
                     *listened = listen_until.is_some();
-                    break words_install::gathered(mailbox_result, histories, mailbox_error);
+                    // Close discovery and let the finite reads already in flight
+                    // return their completed evidence.
+                    candidates_closed = true;
+                    grace_end = None;
+                    fallback_end = None;
                 },
             }
         };
@@ -445,25 +444,43 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         // uses the same binding and any heads the first pass saved.
         match result {
             Ok(mut sources) => {
-                let reread = tokio::time::timeout(MAILBOX_REREAD, async {
-                    let stores = match &sources.mailbox {
-                        Some(first) => first.stores.clone(),
-                        None => crate::account_restore::mailbox::source_ids(app, account).await?,
-                    };
-                    crate::account_restore::mailbox::gather_with_floors(
+                if let Some(locator) = locator_result.get() {
+                    sources.reread_incomplete |= locator.incomplete;
+                    if !crate::account_restore::mailbox::remember_locator_heads(
+                        app.store(),
+                        floor_identity,
+                        &locator.pending,
+                    )
+                    .is_empty()
+                    {
+                        sources.locator_write_failed = true;
+                    }
+                }
+                let deadline = tokio::time::Instant::now() + MAILBOX_REREAD;
+                let stores = match &sources.mailbox {
+                    Some(first) => Ok(first.stores.clone()),
+                    None => tokio::time::timeout_at(
+                        deadline,
+                        crate::account_restore::mailbox::source_ids(app, account),
+                    )
+                    .await
+                    .unwrap_or(Err(Reason::MailboxUnavailable)),
+                };
+                match stores {
+                    Ok(stores) => match crate::account_restore::mailbox::gather_with_floors(
                         app,
                         keys,
                         &endpoint,
                         &stores,
                         floor_identity,
-                        locator_heads.get().map_or(&[][..], Vec::as_slice),
+                        deadline,
                     )
                     .await
-                })
-                .await;
-                match reread {
-                    Ok(Ok(fresh)) => sources.reread = Some(fresh),
-                    _ => sources.reread_incomplete = true,
+                    {
+                        Ok(fresh) => sources.reread = Some(fresh),
+                        Err(_) => sources.reread_incomplete = true,
+                    },
+                    Err(_) => sources.reread_incomplete = true,
                 }
                 Ok(sources)
             }

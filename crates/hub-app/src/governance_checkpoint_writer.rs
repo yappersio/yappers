@@ -22,8 +22,8 @@ use hub_core::{governance::GovernanceEnvelope, ids::AccountId};
 use hub_crypto::{DeviceKeyBundle, RootSigningKey};
 use hub_store::Store;
 use hub_viewbase::{
-    CompleteGovernance, GovernanceReduction, ManifestCatalog, governance_checkpoint_due,
-    sign_governance_checkpoint, validate_complete_governance,
+    CompleteGovernance, GovernanceReduction, ManifestCatalog, ValidatedGovernanceClosure,
+    governance_checkpoint_due, sign_governance_checkpoint, validate_complete_governance,
 };
 
 use crate::pairing_authorization::{GovernanceSnapshot, load_current_governance};
@@ -357,40 +357,37 @@ fn checkpoint_seen_due(
 
 /// Checks that a replacement retains the known frontier and exact removal evidence.
 /// An identical valid history is sufficient for a newer record of the same store.
-pub(crate) fn recovery_history_covers(
+#[cfg(test)]
+fn recovery_history_covers(
     account_id: AccountId,
     first: &[GovernanceEnvelope],
     fresh: &[GovernanceEnvelope],
 ) -> bool {
-    let (Ok(first_complete), Ok(fresh_complete)) = (
-        validate_complete_governance(account_id, first),
-        validate_complete_governance(account_id, fresh),
+    let (Ok(first), Ok(fresh)) = (
+        ValidatedGovernanceClosure::validate(account_id, first.iter().cloned()),
+        ValidatedGovernanceClosure::validate(account_id, fresh.iter().cloned()),
     ) else {
         return false;
     };
-    retains_recovery_history(
-        first,
-        first_complete.reduction(),
-        fresh,
-        fresh_complete.reduction(),
-    )
+    retains_recovery_history(&first, &fresh)
 }
 
 /// Checks ancestry and exact removal coverage in already reduced histories.
 pub(crate) fn retains_recovery_history(
-    first: &[GovernanceEnvelope],
-    prior: &GovernanceReduction,
-    fresh: &[GovernanceEnvelope],
-    next: &GovernanceReduction,
+    first: &ValidatedGovernanceClosure,
+    fresh: &ValidatedGovernanceClosure,
 ) -> bool {
-    if !prior.rejected.is_empty() || !next.rejected.is_empty() {
-        return false;
+    if first.operations() == fresh.operations() {
+        return true;
     }
+    let prior = first.complete_governance().reduction();
+    let next = fresh.complete_governance().reduction();
     let index: HashMap<_, _> = fresh
+        .operations()
         .iter()
         .map(|op| (op.unsigned.governance_op_id, op))
         .collect();
-    if first.iter().any(|op| {
+    if first.operations().iter().any(|op| {
         index
             .get(&op.unsigned.governance_op_id)
             .is_some_and(|fresh| *fresh != op)
@@ -415,6 +412,7 @@ pub(crate) fn retains_recovery_history(
         return false;
     }
     if first
+        .operations()
         .iter()
         .all(|op| index.contains_key(&op.unsigned.governance_op_id))
     {
@@ -422,17 +420,8 @@ pub(crate) fn retains_recovery_history(
     }
     // Verify a pruned checkpoint with the known history present, including its
     // signed coverage commitment and device table, through the shared reducer.
-    let union = fresh
-        .iter()
-        .chain(
-            first
-                .iter()
-                .filter(|op| !index.contains_key(&op.unsigned.governance_op_id)),
-        )
-        .cloned()
-        .collect::<Vec<_>>();
-    validate_complete_governance(prior.account_id, &union).is_ok_and(|complete| {
-        let combined = complete.reduction();
+    first.union(fresh).is_ok_and(|closure| {
+        let combined = closure.complete_governance().reduction();
         combined.rejected.is_empty()
             && combined.governance_heads == next.governance_heads
             && combined.accepted_digest == next.accepted_digest
@@ -499,22 +488,25 @@ fn retains_removals(prior: &GovernanceReduction, next: &GovernanceReduction) -> 
 
 /// m2: which of the `fetched` closures refuses an authorization signed over `chosen`'s heads
 /// because it pruned them. The candidate must prove descent and retain removals.
-pub(crate) fn pruned_past(
+#[cfg(test)]
+fn pruned_past(
     account_id: AccountId,
     chosen: &[GovernanceEnvelope],
     fetched: &[&[GovernanceEnvelope]],
 ) -> Option<usize> {
-    let complete = validate_complete_governance(account_id, chosen).ok()?;
-    let prior = complete.reduction();
+    let chosen = ValidatedGovernanceClosure::validate(account_id, chosen.iter().cloned()).ok()?;
+    let prior = chosen.complete_governance().reduction();
     let mut best: Option<(usize, usize)> = None;
     for (index, operations) in fetched.iter().enumerate() {
-        let Ok(complete) = validate_complete_governance(account_id, operations) else {
+        let Ok(closure) =
+            ValidatedGovernanceClosure::validate(account_id, operations.iter().cloned())
+        else {
             continue;
         };
-        let reduction = complete.reduction();
+        let reduction = closure.complete_governance().reduction();
         if reduction.base_checkpoint.is_some()
             && reduction.below_base(&prior.governance_heads)
-            && retains_recovery_history(chosen, prior, operations, reduction)
+            && retains_recovery_history(&chosen, &closure)
             && best.is_none_or(|(_, count)| reduction.accepted_count > count)
         {
             best = Some((index, reduction.accepted_count));
@@ -828,6 +820,36 @@ mod tests {
         let fork = pruned_closure(&root, &live, &s11);
         assert!(!recovery_history_covers(account, &s12, &fork));
         assert_eq!(pruned_past(account, &s12, &[&fork]), None);
+    }
+
+    #[test]
+    fn floor_003_removal_coverage_compares_the_cutoff_even_with_the_same_ids() {
+        let root = root();
+        let live = device(1);
+        let mut history = vec![
+            root.authorize_device(
+                &live,
+                IrohEndpointId::from_bytes([1; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap(),
+        ];
+        extend(&root, &mut history, 1, 10);
+        let closed = validate_complete_governance(root.account_id(), &history).unwrap();
+        let prior = closed.reduction();
+        let mut changed = prior.clone();
+        let removal = changed
+            .devices
+            .iter_mut()
+            .flat_map(|device| &mut device.generations)
+            .flat_map(|generation| &mut generation.freezes)
+            .next()
+            .unwrap();
+        removal.revoked_at_ms += 1;
+        assert_eq!(prior.governance_heads, changed.governance_heads);
+        assert_eq!(prior.removed_generations, changed.removed_generations);
+        assert!(!retains_removals(prior, &changed));
     }
 
     /// The words-restore wiring's writer: over a long own history it closes the governance with

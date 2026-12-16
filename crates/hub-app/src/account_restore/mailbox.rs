@@ -13,7 +13,8 @@ use crate::mailbox::restore::{
 };
 use hub_core::{mailbox::ids::StoreId, sibling_locator::SiblingLocatorRecoveryHead};
 use hub_store::RestoreDecisionIdentity;
-use std::collections::HashSet;
+use hub_viewbase::{ValidatedGovernanceClosure, ValidatedMailboxAuthority};
+use std::collections::{BTreeMap, HashSet};
 
 /// Complete candidates and scoped uncertainty from one finite restore pass.
 pub(super) struct GatheredMailboxRecovery {
@@ -23,8 +24,6 @@ pub(super) struct GatheredMailboxRecovery {
     pub(super) candidates: Vec<RecoveryCandidate>,
     /// Every partial or unreachable selected source in this finite pass.
     pub(super) issues: Vec<RecoverySourceIssue>,
-    /// History can still be read while a failed backup anchor write awaits retry.
-    pub(super) anchor_pending: bool,
 }
 
 /// A source can remain incomplete independently of every other configured source.
@@ -39,16 +38,6 @@ pub(super) enum RecoverySourceIssue {
     FloorUnavailable(StoreId),
 }
 impl GatheredMailboxRecovery {
-    /// An unresolved replay or storage failure rules out an unguarded friend fallback.
-    pub(super) fn freshness_blocked(&self) -> bool {
-        self.issues.iter().any(|issue| {
-            matches!(
-                issue,
-                RecoverySourceIssue::Replayed(_) | RecoverySourceIssue::FloorUnavailable(_)
-            )
-        })
-    }
-
     /// Initialized reconciliation keeps its existing retry/status owner while a
     /// selected source is pending, instead of asserting complete freshness.
     pub(super) fn uncertainty(&self) -> Option<AccountRestoreReason> {
@@ -174,108 +163,405 @@ fn choose_owned_sources(mut owned: Vec<(StoreId, Option<usize>, u64)>) -> Vec<St
         .collect()
 }
 
-/// Each source continues only while durable pages advance, within its explicit byte allowance.
-/// A stalled source returns to the owner's capped backoff without blocking another source.
-/// Every pass checks the same durable, per-store freshness observations.
+/// Reads each source within the same absolute deadline. A timed-out turn
+/// leaves the independent sources already reached in the returned batch.
 pub(super) async fn gather_with_floors(
     app: &Arc<crate::HubApp>,
     keys: &Arc<RestoreCredentials>,
     endpoint: &hub_net::IrohEndpoint,
     stores: &[StoreId],
     identity: RestoreDecisionIdentity,
-    locator_heads: &[SiblingLocatorRecoveryHead],
+    deadline: tokio::time::Instant,
 ) -> Result<GatheredMailboxRecovery, AccountRestoreReason> {
-    if stores.is_empty()
-        || stores.len() > 3
-        || stores
-            .iter()
-            .copied()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            != stores.len()
-    {
+    if stores.len() > 3 || stores.iter().collect::<HashSet<_>>().len() != stores.len() {
         return Err(AccountRestoreReason::MailboxUnavailable);
     }
-    let attempt = hub_store::mailbox::acquisition::recovery_attempt(&keys.nonce);
-    let mut result = GatheredMailboxRecovery {
+    let (candidates, issues) = gather_until(stores, deadline, |source| {
+        gather_source(app, keys, endpoint, source, identity)
+    })
+    .await;
+    Ok(GatheredMailboxRecovery {
         stores: stores.to_vec(),
-        candidates: Vec::new(),
-        issues: Vec::new(),
-        anchor_pending: false,
-    };
-    let failed = remember_locator_heads(app.store(), identity, locator_heads);
-    for source in stores {
-        if failed.contains(source) {
-            result
-                .issues
-                .push(RecoverySourceIssue::FloorUnavailable(*source));
-            continue;
-        }
-        let mut resume = None;
-        let mut previous = 0;
-        for _ in 0..=hub_store::mailbox::restore::MAX_STAGED_RECORD_PAGES {
-            let input = RecoveryDownload {
-                root: &keys.root,
-                attempt,
-                resume,
-                store: *source,
-                now_ms: app
-                    .message_clock()
-                    .now_ms(hub_core::time::unix_now_ms_saturating()),
-            };
-            match download_recovery(app, endpoint, input).await {
-                Ok(turn) => {
-                    if let Some(candidate) = turn.candidate {
-                        match crate::run_store_work(|| {
-                            accept_candidate(app, identity, keys, &candidate)
-                        }) {
-                            Ok(anchor_pending) => {
-                                result.anchor_pending |= anchor_pending;
-                                result.candidates.push(candidate);
-                            }
-                            Err(issue) => result.issues.push(issue),
-                        }
-                        break;
-                    }
-                    let next = app
-                        .store()
-                        .mailbox()
-                        .record_progress(keys.root.root().account_id(), turn.job)
-                        .map_err(|_| AccountRestoreReason::InvalidHistory)?
-                        .map_or(0, |progress| progress.row().next_page);
-                    if next <= previous {
-                        result.issues.push(RecoverySourceIssue::Pending(*source));
-                        break;
-                    }
-                    previous = next;
-                    resume = Some(turn.job);
-                }
-                Err(error) => {
-                    result
-                        .issues
-                        .push(RecoverySourceIssue::Unavailable(*source, error));
-                    break;
-                }
-            }
-        }
-    }
-    Ok(result)
+        candidates,
+        issues,
+    })
 }
 
-/// Keeps authenticated locator evidence even when source enumeration fails.
+async fn gather_until<T, F>(
+    stores: &[StoreId],
+    deadline: tokio::time::Instant,
+    mut read: impl FnMut(StoreId) -> F,
+) -> (Vec<T>, Vec<RecoverySourceIssue>)
+where
+    F: std::future::Future<Output = Result<T, RecoverySourceIssue>>,
+{
+    let mut candidates = Vec::new();
+    let mut issues = Vec::new();
+    for &source in stores {
+        match tokio::time::timeout_at(deadline, read(source)).await {
+            Ok(Ok(candidate)) => candidates.push(candidate),
+            Ok(Err(issue)) => issues.push(issue),
+            Err(_) => issues.push(RecoverySourceIssue::Pending(source)),
+        }
+    }
+    (candidates, issues)
+}
+
+async fn gather_source(
+    app: &crate::HubApp,
+    keys: &RestoreCredentials,
+    endpoint: &hub_net::IrohEndpoint,
+    source: StoreId,
+    identity: RestoreDecisionIdentity,
+) -> Result<RecoveryCandidate, RecoverySourceIssue> {
+    let attempt = hub_store::mailbox::acquisition::recovery_attempt(&keys.nonce);
+    let mut resume = None;
+    let mut previous = 0;
+    for _ in 0..=hub_store::mailbox::restore::MAX_STAGED_RECORD_PAGES {
+        let input = RecoveryDownload {
+            root: &keys.root,
+            attempt,
+            resume,
+            store: source,
+            now_ms: app
+                .message_clock()
+                .now_ms(hub_core::time::unix_now_ms_saturating()),
+        };
+        let turn = download_recovery(app, endpoint, input)
+            .await
+            .map_err(|error| RecoverySourceIssue::Unavailable(source, error))?;
+        if let Some(candidate) = turn.candidate {
+            let head = candidate.recovery_head();
+            let older = match crate::run_store_work(|| {
+                app.store().verified_recovery_head_is_older(identity, head)
+            }) {
+                Ok(older) => older,
+                Err(error) => {
+                    tracing::warn!(%error, ?source, "restore: could not read the recovery floor");
+                    false
+                }
+            };
+            return if older {
+                Err(RecoverySourceIssue::Replayed(source))
+            } else {
+                Ok(candidate)
+            };
+        }
+        let next = app
+            .store()
+            .mailbox()
+            .record_progress(keys.root.root().account_id(), turn.job)
+            .map_err(|error| {
+                tracing::warn!(%error, ?source, "restore: could not read recovery progress");
+                RecoverySourceIssue::FloorUnavailable(source)
+            })?
+            .map_or(0, |progress| progress.row().next_page);
+        if next <= previous {
+            break;
+        }
+        previous = next;
+        resume = Some(turn.job);
+    }
+    Err(RecoverySourceIssue::Pending(source))
+}
+
+/// Holds the exact observations whose durable writes must still be retried.
 pub(super) fn remember_locator_heads(
     store: &hub_store::Store,
     identity: RestoreDecisionIdentity,
     heads: &[SiblingLocatorRecoveryHead],
-) -> HashSet<StoreId> {
+) -> Vec<SiblingLocatorRecoveryHead> {
     crate::run_store_work(|| {
-        heads.iter().filter_map(|&head| {
-            store.observe_verified_recovery_head(identity, head).err().map(|error| {
+        heads.iter().copied().filter(|head| {
+            if let Err(error) = store.observe_verified_recovery_head(identity, *head) {
                 tracing::warn!(%error, store = ?head.store, "restore: could not save a locator head");
-                head.store
-            })
+                true
+            } else {
+                false
+            }
         }).collect()
     })
+}
+
+/// The exact authority used for publisher checks and installation.
+pub(super) struct RecoveryEvidence {
+    /// Retained complete history, including evidence supplied by revoked publishers.
+    pub(super) closure: ValidatedGovernanceClosure,
+    /// Checked mailbox membership derived once from that closure.
+    pub(super) authority: ValidatedMailboxAuthority,
+    /// Checked against the combined authority and their final per-store floors.
+    pub(super) candidates: Vec<RecoveryCandidate>,
+    /// A replay, conflict, unavailable floor or rejected publisher was reached.
+    pub(super) uncertain: bool,
+    /// A replay or unresolved floor blocks signing with a friend alone.
+    pub(super) friend_only_blocked: bool,
+}
+
+/// Reconciles all completed records before promoting any record-derived floor.
+pub(super) fn reconcile_evidence(
+    store: &hub_store::Store,
+    account: AccountId,
+    identity: RestoreDecisionIdentity,
+    candidates: Vec<RecoveryCandidate>,
+    independent: &[ValidatedGovernanceClosure],
+    issues: &[RecoverySourceIssue],
+) -> Result<RecoveryEvidence, AccountRestoreReason> {
+    let unavailable = AccountRestoreReason::MailboxUnavailable;
+    let prior = load_recovery_witness(store, account, identity, None)?;
+    let mut combined = prior.clone();
+    let mut opened = Vec::with_capacity(candidates.len());
+    let mut blocked: HashSet<_> = issues
+        .iter()
+        .filter_map(|issue| {
+            if let RecoverySourceIssue::FloorUnavailable(source) = issue {
+                Some(*source)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut friend_only_blocked = !blocked.is_empty()
+        || issues
+            .iter()
+            .any(|issue| matches!(issue, RecoverySourceIssue::Replayed(_)));
+    let mut uncertain = !issues.is_empty();
+    for candidate in candidates {
+        let head = candidate.recovery_head();
+        match store.verified_recovery_head_is_older(identity, head) {
+            Ok(false) => {}
+            Ok(true) => {
+                uncertain = true;
+                friend_only_blocked = true;
+                continue;
+            }
+            Err(_) => {
+                blocked.insert(head.store);
+                uncertain = true;
+                friend_only_blocked = true;
+            }
+        }
+        let closure = ValidatedGovernanceClosure::validate(
+            account,
+            candidate.authority().operations().iter().cloned(),
+        )
+        .map_err(|_| AccountRestoreReason::InvalidHistory)?;
+        combined = Some(merge_recovery_evidence(combined.as_ref(), &closure)?);
+        opened.push((candidate, closure));
+    }
+    for closure in independent {
+        combined = Some(merge_recovery_evidence(combined.as_ref(), closure)?);
+    }
+    let closure = combined.ok_or(if friend_only_blocked {
+        unavailable
+    } else {
+        AccountRestoreReason::HistoryNotFound
+    })?;
+    // Retain valid governance before promoting a head. Revocation evidence must
+    // survive a retry even when every record publisher is excluded.
+    if prior
+        .as_ref()
+        .is_none_or(|prior| prior.operations() != closure.operations())
+    {
+        store
+            .retain_verified_recovery_witness(identity, &closure)
+            .map_err(|error| {
+                tracing::warn!(%error, "restore: could not retain gathered recovery history");
+                unavailable
+            })?;
+    }
+    let authority = ValidatedMailboxAuthority::from_verified_closure(&closure)
+        .map_err(|_| AccountRestoreReason::InvalidHistory)?;
+    let mut chosen = BTreeMap::new();
+    let mut witnesses = BTreeMap::new();
+    for (candidate, history) in opened {
+        let head = candidate.recovery_head();
+        if !candidate
+            .publisher_current_in(&authority)
+            .map_err(|_| AccountRestoreReason::InvalidHistory)?
+        {
+            uncertain = true;
+            continue;
+        }
+        let promote = || -> Result<Option<bool>, AccountRestoreReason> {
+            if store
+                .verified_recovery_head_is_older(identity, head)
+                .map_err(|_| unavailable)?
+            {
+                return Ok(None);
+            }
+            if store
+                .verified_recovery_head_refuses(identity, head)
+                .map_err(|_| unavailable)?
+            {
+                // A current publisher can establish an equal-revision conflict.
+                store
+                    .promote_verified_recovery_head(identity, head, &history)
+                    .map_err(|_| unavailable)?;
+                return Ok(Some(false));
+            }
+            let saved = if witnesses.contains_key(&head.store) {
+                None
+            } else {
+                load_recovery_witness(store, account, identity, Some(head.store))?
+            };
+            let held = witnesses.get(&head.store).or(saved.as_ref());
+            if held.is_some_and(|old| {
+                !crate::governance_checkpoint_writer::retains_recovery_history(old, &history)
+            }) {
+                return Ok(Some(false));
+            }
+            store
+                .promote_verified_recovery_head(identity, head, &history)
+                .map(Some)
+                .map_err(|_| unavailable)
+        };
+        match promote() {
+            Ok(Some(true)) => {
+                witnesses.insert(head.store, history);
+                chosen.insert(head.store, candidate);
+            }
+            Ok(None) => uncertain = true,
+            Ok(Some(false)) | Err(_) => {
+                tracing::warn!(store = ?head.store, "restore: recovery replacement remains unresolved");
+                blocked.insert(head.store);
+                uncertain = true;
+                friend_only_blocked = true;
+            }
+        }
+    }
+    let candidates = chosen
+        .into_iter()
+        .filter_map(|(source, candidate)| {
+            if blocked.contains(&source) {
+                return None;
+            }
+            match store.verified_recovery_head_refuses(identity, candidate.recovery_head()) {
+                Ok(false) => Some(candidate),
+                _ => {
+                    uncertain = true;
+                    friend_only_blocked = true;
+                    None
+                }
+            }
+        })
+        .collect();
+    Ok(RecoveryEvidence {
+        closure,
+        authority,
+        candidates,
+        uncertain,
+        friend_only_blocked,
+    })
+}
+
+#[cfg(test)]
+impl crate::HubApp {
+    /// Exercises the production reconciliation and anchor path with staged test records.
+    pub(crate) fn verify_recovery_fixture(
+        &self,
+        account: AccountId,
+        candidates: Vec<RecoveryCandidate>,
+        friends: &[ValidatedGovernanceClosure],
+        failed_source: Option<StoreId>,
+    ) -> Result<
+        (
+            Vec<SiblingLocatorRecoveryHead>,
+            Vec<hub_core::ids::GovernanceOpId>,
+            bool,
+        ),
+        AccountRestoreReason,
+    > {
+        let binding = self
+            .store()
+            .account_backup_adoptions()
+            .restore_identity(account)
+            .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+        let issues = failed_source.map(RecoverySourceIssue::FloorUnavailable);
+        let selection = reconcile_evidence(
+            self.store(),
+            account,
+            binding,
+            candidates,
+            friends,
+            issues.as_slice(),
+        )?;
+        assert!(raise_record_anchors(
+            self,
+            account,
+            binding,
+            &selection.candidates
+        ));
+        Ok((
+            selection
+                .candidates
+                .iter()
+                .map(RecoveryCandidate::recovery_head)
+                .collect(),
+            selection.closure.operation_ids().to_vec(),
+            selection.uncertain,
+        ))
+    }
+}
+
+fn load_recovery_witness(
+    store: &hub_store::Store,
+    account: AccountId,
+    identity: RestoreDecisionIdentity,
+    source: Option<StoreId>,
+) -> Result<Option<ValidatedGovernanceClosure>, AccountRestoreReason> {
+    store
+        .verified_recovery_witness(identity, source)
+        .map_err(|_| AccountRestoreReason::MailboxUnavailable)?
+        .map(|operations| {
+            ValidatedGovernanceClosure::validate(account, operations)
+                .map_err(|_| AccountRestoreReason::MailboxUnavailable)
+        })
+        .transpose()
+}
+
+fn merge_recovery_evidence(
+    held: Option<&ValidatedGovernanceClosure>,
+    incoming: &ValidatedGovernanceClosure,
+) -> Result<ValidatedGovernanceClosure, AccountRestoreReason> {
+    let Some(held) = held else {
+        return Ok(incoming.clone());
+    };
+    if held.operations() == incoming.operations() {
+        return Ok(held.clone());
+    }
+    let merged = held
+        .union(incoming)
+        .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+    if [held, incoming].into_iter().all(|witness| {
+        crate::governance_checkpoint_writer::retains_recovery_history(witness, &merged)
+    }) {
+        Ok(merged)
+    } else {
+        Err(AccountRestoreReason::MailboxUnavailable)
+    }
+}
+
+/// Raises backup anchors only after final per-store and publisher admission.
+pub(super) fn raise_record_anchors(
+    app: &crate::HubApp,
+    account: AccountId,
+    identity: RestoreDecisionIdentity,
+    candidates: &[RecoveryCandidate],
+) -> bool {
+    let Some(version) = candidates
+        .iter()
+        .filter_map(RecoveryCandidate::newest_backup)
+        .max()
+    else {
+        return true;
+    };
+    app.account_restore
+        .backup_anchor
+        .observe(app.store(), account, version);
+    app.store()
+        .account_backup_adoptions()
+        .restore_anchor(identity)
+        .is_ok_and(|saved| saved.is_some_and(|floor| floor >= version))
 }
 
 #[cfg(test)]
@@ -286,54 +572,48 @@ async fn gather(
     stores: &[StoreId],
     locator: Option<&hub_core::sibling_locator::SiblingLocator>,
 ) -> Result<GatheredMailboxRecovery, AccountRestoreReason> {
+    let account = keys.root.root().account_id();
     let identity = app
         .store()
         .account_backup_adoptions()
-        .restore_identity(keys.root.root().account_id())
+        .restore_identity(account)
         .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
-    let heads = locator.map_or(&[][..], |locator| locator.recovery.as_slice());
-    gather_with_floors(app, keys, endpoint, stores, identity, heads).await
+    if let Some(locator) = locator
+        && !remember_locator_heads(app.store(), identity, locator.recovery.as_slice()).is_empty()
+    {
+        return Err(AccountRestoreReason::MailboxUnavailable);
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut batch = gather_with_floors(app, keys, endpoint, stores, identity, deadline).await?;
+    let evidence = reconcile_evidence(
+        app.store(),
+        account,
+        identity,
+        std::mem::take(&mut batch.candidates),
+        &[],
+        &batch.issues,
+    )?;
+    batch.candidates = evidence.candidates;
+    let _ = raise_record_anchors(app, account, identity, &batch.candidates);
+    Ok(batch)
 }
 
-fn accept_candidate(
-    app: &crate::HubApp,
-    identity: RestoreDecisionIdentity,
-    keys: &RestoreCredentials,
-    candidate: &RecoveryCandidate,
-) -> Result<bool, RecoverySourceIssue> {
-    let head = candidate.recovery_head();
-    let store = head.store;
-    let publisher = candidate.has_current_publisher().unwrap_or(false);
-    let stands = if publisher {
-        app.store().observe_verified_recovery_head(identity, head)
-    } else {
-        app.store()
-            .verified_recovery_head_refuses(identity, head)
-            .map(|refused| !refused)
-    }
-    .map_err(|error| {
-        tracing::warn!(%error, ?store, "restore: could not check a recovery head");
-        RecoverySourceIssue::FloorUnavailable(store)
-    })?;
-    if !stands {
-        return Err(RecoverySourceIssue::Replayed(store));
-    }
-    // A rejected publisher may still carry useful governance. Only a current
-    // publisher with an admitted head can raise the backup anchor.
-    let anchor_pending = if publisher && let Some(version) = candidate.newest_backup() {
-        app.account_restore.backup_anchor.observe(
-            app.store(),
-            keys.root.root().account_id(),
-            version,
-        );
-        !app.store()
-            .account_backup_adoptions()
-            .restore_anchor(identity)
-            .is_ok_and(|saved| saved.is_some_and(|floor| floor >= version))
-    } else {
-        false
-    };
-    Ok(anchor_pending)
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn floor_003_final_read_returns_a_completed_store_when_the_next_store_hangs() {
+    let done = StoreId::from_bytes([1; 16]);
+    let hung = StoreId::from_bytes([2; 16]);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let (candidates, issues) = gather_until(&[done, hung], deadline, |source| async move {
+        if source == done {
+            Ok(source)
+        } else {
+            std::future::pending().await
+        }
+    })
+    .await;
+    assert_eq!(candidates, [done]);
+    assert!(matches!(issues.as_slice(), [RecoverySourceIssue::Pending(store)] if *store == hung));
 }
 
 /// A verified current reader must exist before the restore journal can become Ready.

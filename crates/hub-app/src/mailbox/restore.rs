@@ -51,9 +51,12 @@ impl RecoveryCandidate {
             revision: self.revision,
         }
     }
-    /// A record refused by its own authority cannot raise a restore floor.
-    pub(crate) fn has_current_publisher(&self) -> Result<bool, RestoreError> {
-        selection::current_publisher(self, &self.authority)
+    /// Tests the publisher against all verified evidence available to this restore.
+    pub(crate) fn publisher_current_in(
+        &self,
+        gathered: &ValidatedMailboxAuthority,
+    ) -> Result<bool, RestoreError> {
+        selection::current_publisher(self, gathered)
     }
     /// Complete accepted governance contributed by this source, including retained revocations.
     pub fn authority(&self) -> &ValidatedMailboxAuthority {
@@ -274,6 +277,17 @@ pub fn prepare_recovery(
 ) -> Result<PreparedRecovery, RestoreError> {
     let authority =
         selection::gather_authority(store, account, &candidates, gathered, devices_declared_lost)?;
+    prepare_recovery_with_authority(store, account, candidates, authority, pins)
+}
+
+/// Prepares control and Space evidence using the authority already selected by the gatherer.
+pub(crate) fn prepare_recovery_with_authority(
+    store: &hub_store::Store,
+    account: AccountId,
+    candidates: Vec<RecoveryCandidate>,
+    authority: ValidatedMailboxAuthority,
+    pins: impl Fn(StoreId) -> Option<Ed25519PublicKey>,
+) -> Result<PreparedRecovery, RestoreError> {
     let mut sources = Vec::new();
     let mut spaces = Vec::new();
     for candidate in candidates {
