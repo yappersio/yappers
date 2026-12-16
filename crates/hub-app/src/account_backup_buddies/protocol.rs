@@ -732,6 +732,14 @@ pub(crate) async fn fetch_held_copies(
     let retrieve =
         root_signed_request(BackupBuddyRequestKind::RETRIEVE, &candidate, root, claimant)?;
     let (response, files) = exchange(endpoint, candidate, &retrieve, None).await?;
+    verified_copies(owner, response, files)
+}
+
+fn verified_copies(
+    owner: AccountId,
+    response: BackupBuddyResponse,
+    files: Vec<Vec<u8>>,
+) -> Result<Vec<(BackupHeldCopy, Vec<u8>)>, BackupExchangeError> {
     if response.outcome != BackupBuddyOutcome::OK {
         return Ok(Vec::new());
     }
@@ -1212,7 +1220,139 @@ mod read_file_tests {
 #[cfg(test)]
 mod trust_tests {
     use super::*;
+    use crate::account_backup_buddies::tests::{account, root};
+    use hub_core::account_backup::AccountBackupVersion;
     use hub_core::account_backup_buddy::BackupTrustUnsigned;
+
+    fn copy(signer: &RootVaultSession, counter: u64) -> (HeldBackupMeta, Vec<u8>) {
+        let owner = signer.root().account_id();
+        let backup_version = AccountBackupVersion {
+            counter,
+            author_device_id: hub_core::ids::DeviceId::from_bytes([9; 32]),
+        };
+        let file = signer
+            .seal_account_backup(backup_version, 1, b"copy", &mut OsEntropy)
+            .unwrap();
+        let verified = verify_account_backup(&file, owner).unwrap();
+        (
+            HeldBackupMeta {
+                owner,
+                backup_version,
+                ciphertext_hash: verified.envelope().unsigned.ciphertext_hash,
+                file_len: file.len() as u32,
+                received_at_ms: 1,
+                challenged_at_ms: 0,
+            },
+            file,
+        )
+    }
+
+    #[test]
+    fn hold_003_the_only_good_copy_answers_the_challenge_and_retrieval() {
+        let (app, _dir) = account();
+        let (meta, bytes) = copy(&root(&app), 1);
+        let holder = AccountId::from_bytes([4; 32]);
+        let nonce = [5; 32];
+        let held = hub_store::HeldBackupFiles {
+            chained: None,
+            other: Some((meta, bytes.clone())),
+        };
+        let (reply, files) = held_answer(&held, meta.owner, holder, &nonce);
+        assert_eq!(reply.outcome, BackupBuddyOutcome::OK);
+        assert!(reply.held.is_some() && reply.other.is_none());
+        assert!(proves(&reply, &meta, meta.owner, holder, &nonce, &bytes));
+        assert_eq!(files, vec![bytes]);
+    }
+
+    #[test]
+    fn hold_003_framing_is_atomic_but_each_signed_file_is_independent() {
+        let (app, _dir) = account();
+        let signer = root(&app);
+        let owner = signer.root().account_id();
+        let held = hub_store::HeldBackupFiles {
+            chained: Some(copy(&signer, 1)),
+            other: Some(copy(&signer, 2)),
+        };
+        let (mut reply, files) =
+            held_answer(&held, owner, AccountId::from_bytes([3; 32]), &[4; 32]);
+        reply.file_len = files[0].len() as u32;
+        reply.other_file_len = files[1].len() as u32;
+        for bad in 0..2 {
+            let mut damaged = files.clone();
+            *damaged[bad].last_mut().unwrap() ^= 1;
+            let good = verified_copies(owner, reply.clone(), damaged).unwrap();
+            assert_eq!(good.len(), 1);
+            assert_eq!(good[0].1, files[1 - bad]);
+            let mut mislabeled = reply.clone();
+            let descriptor = if bad == 0 {
+                mislabeled.held.as_mut()
+            } else {
+                mislabeled.other.as_mut()
+            };
+            descriptor.unwrap().ciphertext_hash[31] ^= 1;
+            let good = verified_copies(owner, mislabeled, files.clone()).unwrap();
+            assert_eq!(good.len(), 1);
+            assert_eq!(good[0].1, files[1 - bad]);
+        }
+        assert!(verified_copies(owner, reply.clone(), vec![files[0].clone()]).is_err());
+        let mut incomplete = reply.clone();
+        incomplete.other_file_len = 0;
+        assert!(verified_copies(owner, incomplete, vec![files[0].clone()]).is_err());
+        let mut truncated = files.clone();
+        truncated[1].pop();
+        assert!(verified_copies(owner, reply.clone(), truncated).is_err());
+        assert!(verified_copies(AccountId::from_bytes([1; 32]), reply, files).is_err());
+    }
+
+    #[test]
+    fn off_003_disables_an_already_admitted_offer_and_friend_retrieval() {
+        let (app, _dir) = account();
+        let (friend, _friend_dir) = account();
+        let (ours, theirs) = (root(&app), root(&friend));
+        let (local, peer) = (ours.root().account_id(), theirs.root().account_id());
+        let buddies = app.store().backup_buddies();
+        for (signer, grantee) in [(&ours, peer), (&theirs, local)] {
+            let grant = signer
+                .root()
+                .sign_backup_trust(BackupTrustUnsigned {
+                    version: WireVersion::new(),
+                    grantor: signer.root().account_id(),
+                    grantee,
+                    sequence: 1,
+                    granted: true,
+                    ext: Default::default(),
+                })
+                .unwrap();
+            buddies.record_trust(local, &grant).unwrap();
+        }
+        let standing = buddies.trust(local, peer).unwrap();
+        let old = copy(&theirs, 1).1;
+        buddies.hold(local, peer, &old, 1).unwrap();
+        let incoming = copy(&theirs, 2).1;
+        let device = hub_crypto::DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let offer = request(
+            BackupBuddyRequestKind::OFFER,
+            standing.peer.clone(),
+            [7; 32],
+            incoming.len(),
+            None,
+        );
+        let admitted = Admitted::Friend {
+            requester: peer,
+            standing: Box::new(standing),
+        };
+        app.set_friend_backup_policy(false, || Ok(())).unwrap();
+        let result = answer(&app, &device, local, admitted, offer, Some(incoming), 2);
+        assert!(!matches!(result, Ok((reply, _)) if reply.outcome == BackupBuddyOutcome::OK));
+        let held = buddies.held_files(peer).unwrap();
+        assert_eq!(held.chained.unwrap().1, old);
+        assert!(held.other.is_none());
+        let retrieve = request(BackupBuddyRequestKind::RETRIEVE, None, [3; 32], 0, None);
+        if let Ok((reply, files)) = serve_retrieve(&app, local, peer, &retrieve) {
+            assert!(files.is_empty() && reply.held.is_none() && reply.other.is_none());
+        }
+        assert!(current_offer_trust(&app, local, peer).is_err());
+    }
 
     #[derive(Debug)]
     struct AlwaysOk(Arc<std::sync::atomic::AtomicUsize>);

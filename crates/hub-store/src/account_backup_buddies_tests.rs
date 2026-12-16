@@ -200,6 +200,141 @@ fn held_copies_only_move_forward_and_conflicts_keep_the_last_valid_copy() {
 }
 
 #[test]
+fn hold_003_each_damaged_payload_is_isolated_and_an_identical_offer_repairs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let local = holder_root();
+    mutual(&store, &local);
+    let buddies = store.backup_buddies();
+    let hold = |file: &[u8]| buddies.hold(local.account_id(), owner(), file, 10);
+    let (first, second) = (hex_blob(BASE), hex_blob(NEXT));
+    hold(&first).unwrap();
+    hold(&second).unwrap();
+    let original = buddies.held_files(owner()).unwrap();
+    for (slot, file) in [(HeldSlot::Chained, &first), (HeldSlot::Other, &second)] {
+        let mut damaged = file.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        let key = held_key(owner(), slot);
+        for replacement in [Some(damaged.as_slice()), Some(&file[..5]), None] {
+            let write = store.database().begin_write().unwrap();
+            {
+                let mut files = write.open_table(schema::BACKUP_HELD_COPIES).unwrap();
+                if let Some(bytes) = replacement {
+                    files.insert(key.as_slice(), bytes).unwrap();
+                } else {
+                    files.remove(key.as_slice()).unwrap();
+                }
+            }
+            write.commit().unwrap();
+            let mut expected = original.clone();
+            match slot {
+                HeldSlot::Chained => expected.chained = None,
+                HeldSlot::Other => expected.other = None,
+            }
+            assert_eq!(buddies.held_files(owner()).unwrap(), expected);
+            assert_eq!(hold(file).unwrap(), HoldOutcome::Installed);
+            assert_eq!(buddies.held_files(owner()).unwrap(), original);
+            assert_eq!(hold(file).unwrap(), HoldOutcome::AlreadyHeld);
+        }
+    }
+    drop(store);
+    let reopened = Store::open(Some(dir.path())).unwrap();
+    assert_eq!(
+        reopened.backup_buddies().held_files(owner()).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn hold_003_damaged_metadata_is_never_a_free_slot() {
+    for slot in [HeldSlot::Chained, HeldSlot::Other] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let local = holder_root();
+        mutual(&store, &local);
+        let buddies = store.backup_buddies();
+        let hold = |file: &[u8]| buddies.hold(local.account_id(), owner(), file, 10);
+        let (first, second) = (hex_blob(BASE), hex_blob(NEXT));
+        hold(&first).unwrap();
+        hold(&second).unwrap();
+        let key = held_key(owner(), slot);
+        let (isolated, good) = match slot {
+            HeldSlot::Chained => (&first, &second),
+            HeldSlot::Other => (&second, &first),
+        };
+        let original = buddies.held_files(owner()).unwrap();
+        let mut wrong_hash = encode_meta(&match slot {
+            HeldSlot::Chained => original.chained.unwrap().0,
+            HeldSlot::Other => original.other.unwrap().0,
+        });
+        wrong_hash[42] ^= 1;
+        for bytes in [wrong_hash.as_slice(), b"bad metadata".as_slice()] {
+            let write = store.database().begin_write().unwrap();
+            write
+                .open_table(schema::BACKUP_HELD_META)
+                .unwrap()
+                .insert(key.as_slice(), bytes)
+                .unwrap();
+            write.commit().unwrap();
+            let held = buddies.held_files(owner()).unwrap();
+            assert_eq!(held.chained.is_some(), slot == HeldSlot::Other);
+            assert_eq!(held.other.is_some(), slot == HeldSlot::Chained);
+            assert_eq!(hold(good).unwrap(), HoldOutcome::AlreadyHeld);
+            assert!(hold(&hex_blob(crate::account_backup_test_vectors::MAX)).is_err());
+            let read = store.database().begin_read().unwrap();
+            for (table, expected) in [
+                (schema::BACKUP_HELD_META, bytes),
+                (schema::BACKUP_HELD_COPIES, isolated.as_slice()),
+            ] {
+                assert_eq!(
+                    read.open_table(table)
+                        .unwrap()
+                        .get(key.as_slice())
+                        .unwrap()
+                        .unwrap()
+                        .value(),
+                    expected
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn hold_003_proof_for_a_replaced_or_revoked_copy_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let holder = holder_root();
+    mutual(&store, &holder);
+    let buddies = store.backup_buddies();
+    buddies.hold(owner(), owner(), &hex_blob(BASE), 1).unwrap();
+    let held = buddies.held(owner()).unwrap().unwrap();
+    let check = BackupHolderCheck {
+        holder: holder.account_id(),
+        backup_version: held.backup_version,
+        ciphertext_hash: held.ciphertext_hash,
+        verified_at_ms: 20,
+    };
+    buddies.hold(owner(), owner(), &hex_blob(NEXT), 2).unwrap();
+    assert!(buddies.record_holder_check(check).is_err());
+    let held = buddies.held(owner()).unwrap().unwrap();
+    let current = BackupHolderCheck {
+        backup_version: held.backup_version,
+        ciphertext_hash: held.ciphertext_hash,
+        ..check
+    };
+    let mut wrong_hash = current;
+    wrong_hash.ciphertext_hash[31] ^= 1;
+    assert!(buddies.record_holder_check(wrong_hash).is_err());
+    buddies.record_holder_check(current).unwrap();
+    buddies
+        .record_trust(owner(), &statement(&holder, owner(), 2, false))
+        .unwrap();
+    assert!(buddies.record_holder_check(current).is_err());
+    assert!(buddies.holder_checks().unwrap().is_empty());
+}
+
+#[test]
 fn any_number_of_friends_can_be_trusted_and_a_revocation_counts_as_standing() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(Some(dir.path())).unwrap();
