@@ -22,7 +22,7 @@
 //! - **Inactive** ([`INACTIVE_AFTER_MS`]): not seen for 30 days. Computed, never stored and
 //!   never a governance change: this device stops retrying account sync with it and stops
 //!   dialing it directly; its first verified contact makes it active again and the normal sync
-//!   catches it up. Unknown evidence is never inactive.
+//!   catches it up. Unknown evidence is never unused or inactive.
 use std::{
     collections::BTreeMap,
     sync::{Mutex, PoisonError},
@@ -495,6 +495,10 @@ mod tests {
         assert!(
             !unseen_for(None, now, INACTIVE_AFTER_MS),
             "unknown is never inactive"
+        );
+        assert!(
+            !unseen_for(None, now, UNUSED_AFTER_MS),
+            "unknown is never unused"
         );
         assert!(unseen_for(Some(now - 30 * DAY_MS), now, INACTIVE_AFTER_MS));
         assert!(!unseen_for(Some(now - 29 * DAY_MS), now, INACTIVE_AFTER_MS));
