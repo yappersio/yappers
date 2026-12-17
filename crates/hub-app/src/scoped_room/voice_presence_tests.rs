@@ -1116,20 +1116,28 @@ async fn a_new_member_can_join_voice_while_channel_admission_catches_up() {
     let voice = open_voice_channel(&owner, room_id, "lounge", 1_050);
     for (holder, peer) in [(&owner, &joiner), (&joiner, &owner)] {
         holder.app.scoped_rooms().register_account_authority(
-            peer.app.scoped_rooms().local_account_authority(room_id).unwrap(),
+            peer.app
+                .scoped_rooms()
+                .local_account_authority(room_id)
+                .unwrap(),
         );
     }
     invite_and_join(&owner, &joiner, room_id, 1_100);
-    joiner.app.scoped_room_runtime.note_joining(
-        room_id,
-        owner.account_id(),
-        owner.endpoint_id(),
+    joiner
+        .app
+        .scoped_room_runtime
+        .note_joining(room_id, owner.account_id(), owner.endpoint_id());
+    assert!(
+        governance::state(&joiner.app, room_id)
+            .unwrap()
+            .is_member(joiner.account_id())
     );
-    assert!(governance::state(&joiner.app, room_id).unwrap().is_member(joiner.account_id()));
     assert!(!knows_channel(&joiner, room_id, voice));
-    let channel_ops =
-        authoring::fetch_scope_operations(owner.app.store(), authoring::channel_scope(room_id, voice))
-            .unwrap();
+    let channel_ops = authoring::fetch_scope_operations(
+        owner.app.store(),
+        authoring::channel_scope(room_id, voice),
+    )
+    .unwrap();
 
     let app = Arc::clone(&joiner.app);
     let device = Arc::clone(&joiner.device);
@@ -1148,7 +1156,9 @@ async fn a_new_member_can_join_voice_while_channel_admission_catches_up() {
     })
     .await
     .unwrap();
-    join.await.unwrap().expect("join as soon as channel standing commits");
+    join.await
+        .unwrap()
+        .expect("join as soon as channel standing commits");
     assert_eq!(in_voice(&joiner, room_id, voice), [joiner.account_id()]);
 }
 

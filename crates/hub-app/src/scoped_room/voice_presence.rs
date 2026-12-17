@@ -129,7 +129,10 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{ScopedLink, ScopedLinkTransport};
-use tokio::sync::{Notify, broadcast, watch};
+use tokio::{
+    runtime::{Handle, RuntimeFlavor},
+    sync::{Notify, broadcast, watch},
+};
 
 use crate::{
     HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope,
@@ -146,6 +149,8 @@ use super::{
 
 /// How often a device in a voice channel repeats its state, as a new one.
 pub(super) const VOICE_HEARTBEAT_INTERVAL_MS: u64 = 30_000;
+
+const VOICE_JOIN_ADMISSION_WAIT: Duration = Duration::from_secs(2);
 
 /// How long after its creation a state stops counting, however it arrived:
 /// two and a half heartbeats, so one lost heartbeat never drops a
@@ -1555,18 +1560,17 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
     ) -> Result<(), ScopedRoomError> {
         let account_id = self.local_account_id()?;
-        let state = governance::state(&self.app, room_id)?;
-        // A call the person joins ends a mini app's live session first: its
-        // silent media must never carry into the call (note 33, S7r3).
-        if !self.app.scoped_app_realtime.holds(room_id, channel_id) {
-            self.leave_app_realtime()?;
-        }
-        if state.voice_standing(account_id, channel_id).is_none() {
+        if !self.voice_join_standing(room_id, channel_id, account_id)? {
             return Err(ScopedRoomError::NoVoiceStanding {
                 room_id,
                 channel_id,
                 account_id,
             });
+        }
+        // A call the person joins ends a mini app's live session first: its
+        // silent media must never carry into the call (note 33, S7r3).
+        if !self.app.scoped_app_realtime.holds(room_id, channel_id) {
+            self.leave_app_realtime()?;
         }
         let presence = self.app.scoped_room_runtime.voice_presence();
         let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
@@ -1618,6 +1622,65 @@ impl ScopedRoomUseCases {
             )?
             .apply(&self.app);
         Ok(())
+    }
+
+    /// A recent join can commit membership before the channel's authority
+    /// arrives. Wait for committed standing when that channel is still unknown.
+    fn voice_join_standing(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+    ) -> Result<bool, ScopedRoomError> {
+        let read = || -> Result<Option<bool>, ScopedRoomError> {
+            let state = governance::committed_state(&self.app, room_id)?;
+            if state.voice_standing(account_id, channel_id).is_some() {
+                return Ok(Some(true));
+            }
+            let awaiting_channel = state.is_member(account_id)
+                && !state.is_archived()
+                && state.channel_type(channel_id).is_none();
+            Ok((!awaiting_channel).then_some(false))
+        };
+        if let Some(standing) = read()? {
+            return Ok(standing);
+        }
+        let runtime = &self.app.scoped_room_runtime;
+        let Ok(handle) = Handle::try_current() else {
+            return Ok(false);
+        };
+        if runtime.joining_issuer(room_id).is_none()
+            || handle.runtime_flavor() != RuntimeFlavor::MultiThread
+        {
+            return Ok(false);
+        }
+        // Subscribe before the second read to catch a commit racing the first.
+        let mut live = runtime.subscribe_live(room_id);
+        crate::run_store_work(|| {
+            handle.block_on(async {
+                let wait = async {
+                    let mut standing = read()?;
+                    while standing.is_none() {
+                        match live.recv().await {
+                            Ok(admission)
+                                if !admission
+                                    .operations
+                                    .iter()
+                                    .any(|admitted| changes_standing(&admitted.operation)) => {}
+                            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                                standing = read()?;
+                            }
+                            Err(broadcast::error::RecvError::Closed) => return Ok(false),
+                        }
+                    }
+                    Ok(standing.unwrap_or(false))
+                };
+                match tokio::time::timeout(VOICE_JOIN_ADMISSION_WAIT, wait).await {
+                    Ok(result) => result,
+                    Err(_) => Ok(read()?.unwrap_or(false)),
+                }
+            })
+        })
     }
 
     /// The voice channel this device takes part in now, by its Space and
