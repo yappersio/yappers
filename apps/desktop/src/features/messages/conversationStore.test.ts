@@ -6,6 +6,7 @@ import type {
   PacketDeliveryResponse,
 } from "../../bridge/backend";
 import { createSendQueue, visiblePendingRows } from "../../state/sendQueue";
+import { TimelinePosition } from "../../shared/ui/composite/timeline/TimelinePosition";
 import {
   conversationKey,
   createConversationStore,
@@ -404,6 +405,52 @@ describe("conversation query adapter", () => {
         ),
     ).not.toBeNull();
   });
+
+  it.each(["initial first", "confirmation first"] as const)(
+    "follows a confirmed send from evicted history when the %s response arrives",
+    async (order) => {
+      const initial = deferred<ConversationPageResponse>();
+      const confirmed = deferred<ConversationPageResponse>();
+      const bridge = bridgeMock();
+      bridge.getPage.mockReturnValueOnce(initial.promise).mockReturnValueOnce(confirmed.promise);
+      const store = createConversationStore();
+      const key = conversationKey("account", "peer");
+      seedArchive(store, key);
+      const adapter = new ConversationQueryAdapter(store, bridge);
+      const position = new TimelinePosition(undefined, true);
+      const viewport = { scrollTop: 350, scrollHeight: 1800, clientHeight: 600 };
+      const layout = () => position.reconcile(viewport, 20, null, false, () => null);
+      layout();
+      viewport.scrollTop = 350;
+      position.reconcile(viewport, 20, "down", false, () => null);
+      const request = {};
+      position.follow(request);
+      const first = adapter.returnToNewest("account", "peer").then((handled) => {
+        position.finishNewest(request, handled && store.getState().entries[key]?.window.mode === "tail");
+      });
+      const afterSend = adapter.refreshAfterSend("account", "peer");
+      expect(bridge.getPage).toHaveBeenCalledTimes(2);
+
+      if (order === "initial first") {
+        initial.resolve(page(["100"], null));
+        // Let the obsolete reply run while the confirmed replacement is still held.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(position.awaitingNewest).toBe(true);
+        expect(viewport.scrollTop).toBe(350);
+      }
+      confirmed.resolve(page(["101", "100"], null));
+      expect(await afterSend).toBe(true);
+      position.windowChanged(store.getState().entries[key]?.window.mode === "archive");
+      layout();
+      if (order === "confirmation first") initial.resolve(page(["100"], null));
+      await first;
+      layout();
+
+      expect(store.getState().entries[key]?.messages[0]?.archiveSeq).toBe("101");
+      expect(position.atNewest).toBe(true);
+      expect(viewport.scrollTop).toBe(1200);
+    },
+  );
 
   it("blocks history operations across the clear barrier", async () => {
     const bridge = bridgeMock();

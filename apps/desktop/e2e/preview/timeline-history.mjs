@@ -1,4 +1,4 @@
-import { HISTORY_SIZE } from "./timeline-history-backend.mjs";
+import { HISTORY_DM_QUOTE, HISTORY_SIZE } from "./timeline-history-backend.mjs";
 
 const viewport = '[data-scope="timeline"][data-part="viewport"]:visible';
 const row = '[data-scope="message-row"][data-part="row"]';
@@ -141,6 +141,27 @@ async function settle(page, condition) {
   return false;
 }
 
+async function growLastGroup(page) {
+  return page.locator(viewport).first().evaluate((element) => new Promise((resolve, reject) => {
+    const item = element.querySelector('[data-scope="timeline"][data-part="item"][data-newest]');
+    if (!item) { reject(new Error("Newest group is not mounted")); return; }
+    const height = item.getBoundingClientRect().height;
+    const observer = new ResizeObserver(() => {
+      const growth = item.getBoundingClientRect().height - height;
+      if (growth < 119) return;
+      observer.disconnect();
+      clearTimeout(deadline);
+      resolve({ growth, gap: element.scrollHeight - element.clientHeight - element.scrollTop });
+    });
+    const deadline = setTimeout(() => {
+      observer.disconnect();
+      reject(new Error("Windowed last group did not grow"));
+    }, 3000);
+    observer.observe(item);
+    item.style.paddingBlockEnd = `${parseFloat(getComputedStyle(item).paddingBlockEnd) + 120}px`;
+  }));
+}
+
 export async function auditTimelineHistory(page, timeline, caseName) {
   page.on("console", async (message) => {
     if (!message.text().includes("React Router caught")) return;
@@ -219,14 +240,22 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     windowedBefore = before.windowed;
     const pending = await status();
     if (!requested) throw new Error("Timeline did not request its next older page");
-    const wheelDelta = -96;
+    const resizeAfter = timeline === "space" && before.windowed &&
+      !caseName.includes("terminal-dark") && !caseName.includes("relay-dark");
+    const step = resizeAfter ? 40 : 32;
+    const steps = resizeAfter ? Math.min(12, Math.floor((before.top - 8) / step)) : 3;
+    const wheelDelta = -step * steps;
     const finishPrependTrace = await traceWheel(page, before.first);
-    await page.mouse.wheel(0, -32);
-    await frames(page, 2);
+    const beforeRelease = resizeAfter ? steps - 2 : 1;
+    for (let turn = 0; turn < beforeRelease; turn += 1) {
+      await page.mouse.wheel(0, -step);
+      await frames(page, 2);
+    }
     await probe(() => window.__HUB_TIMELINE_TEST__.releaseOlder());
-    await page.mouse.wheel(0, -32);
-    await frames(page, 2);
-    await page.mouse.wheel(0, -32);
+    for (let turn = beforeRelease; turn < steps; turn += 1) {
+      await page.mouse.wheel(0, -step);
+      await frames(page, 2);
+    }
     const loaded = await settle(page, async () => (await status()).completed > pending.completed &&
       (await newest()).count > before.count);
     await frames(page, 10);
@@ -246,6 +275,26 @@ export async function auditTimelineHistory(page, timeline, caseName) {
       preserved, before, after,
       { prepended, wheelDelta, nativeDelta, completed: counts.completed, ...(preserved ? {} : { events }) });
     if (!loaded) throw new Error("Timeline did not finish applying the older page");
+    if (resizeAfter) {
+      const reading = await newest();
+      const changed = await page.locator(viewport).first().evaluate((element, { row, first, original }) => {
+        const rows = [...element.querySelectorAll(row)];
+        const start = rows.findIndex((candidate) => candidate.dataset.key === first);
+        const end = rows.findIndex((candidate) => candidate.dataset.key === original);
+        if (start < 0 || end - start < 2) return null;
+        const between = rows[start + 1];
+        between.style.paddingBlockEnd = `${parseFloat(getComputedStyle(between).paddingBlockEnd) + 120}px`;
+        return between.dataset.key;
+      }, { row, first: reading.first, original: before.first });
+      await frames(page, 12);
+      const grown = await sample(page, reading.first);
+      record("late resize below the settled reader row keeps its position", changed !== null &&
+        grown.first === reading.first && Math.abs(grown.offset - reading.offset) <= tolerance &&
+        Math.abs(grown.top - reading.top) <= tolerance, reading, grown, { grew: changed, original: before.first });
+      if (changed !== null) await page.locator(`${row}[data-key="${changed}"]`).evaluate((element) =>
+        element.style.removeProperty("padding-block-end"));
+      await frames(page, 8);
+    }
   }
 
   const windowed = await newest();
@@ -257,6 +306,16 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   const trace = await finishTrace();
   record("wheel reaches newest", down && downFrom.bottom > tolerance, downFrom, await newest(),
     { olderReads: (await status()).reads, ...(down ? {} : { trace }) });
+
+  const beforeGrowth = await newest();
+  const grew = await growLastGroup(page);
+  await frames(page, 12);
+  const afterGrowth = await newest();
+  record("windowed last group growth stays pinned before paint", beforeGrowth.windowed && beforeGrowth.count > 100 &&
+    Math.abs(grew.gap) <= tolerance && atNewest(afterGrowth, seedNewest), beforeGrowth, afterGrowth, grew);
+  await page.locator(viewport).first().locator('[data-scope="timeline"][data-part="item"][data-newest]')
+    .evaluate((element) => element.style.removeProperty("padding-block-end"));
+  await waitNewest(seedNewest);
 
   const completed = (await status()).completed;
   if (!await scrollUp(completed + 1)) throw new Error("Timeline did not apply another older page");
@@ -303,7 +362,26 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   if (!await wheelUntil(page, -1, async () => (await newerBand.count()) > 0, 550)) {
     throw new Error("Timeline did not detach a second time for the keyboard jump");
   }
-  await jumpToNewest("keyboard jump after eviction", seedNewest, true);
+  let keyboardNewest = seedNewest;
+  if (timeline === "dm") {
+    const archivedSend = "TEST confirmed send from evicted history";
+    const archivedBefore = await newest();
+    const composer = page.locator("textarea:visible").last();
+    await composer.fill(archivedSend);
+    await composer.press("Enter");
+    const archivedRow = page.locator(viewport).first().locator(`${row}:not([data-pending])`)
+      .filter({ hasText: archivedSend });
+    await archivedRow.waitFor({ state: "visible" });
+    await waitNewest(archivedSend);
+    const archivedAfter = await newest();
+    record("confirmed send from eviction reaches newest", atNewest(archivedAfter, archivedSend) &&
+      (await newerBand.count()) === 0, archivedBefore, archivedAfter);
+    if (!await wheelUntil(page, -1, async () => (await newerBand.count()) > 0, 550)) {
+      throw new Error("Timeline did not detach after the archived send");
+    }
+    keyboardNewest = archivedSend;
+  }
+  await jumpToNewest("keyboard jump after eviction", keyboardNewest, true);
 
   // Tab from the first visible row into the older mounted row, then back.
   const beforeTab = await newest();
@@ -359,5 +437,24 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     stayed.first === reading.first && Math.abs(stayed.offset - reading.offset) <= tolerance,
   reading, stayed);
   await jumpToNewest("jump after incoming", "TEST incoming while reading");
+  if (timeline === "dm") {
+    await probe(() => window.__HUB_TIMELINE_TEST__.holdQuote());
+    const quote = page.locator(`${row}[data-archive-seq="${HISTORY_DM_QUOTE}"] button[data-scope="reply-quote"]`);
+    await quote.click();
+    if (!await settle(page, async () => (await status()).quotePending)) throw new Error("Quote lookup did not start");
+    const readsBeforeDecline = (await status()).reads;
+    const atTop = await wheelUntil(page, -1, async () => (await newest()).top === 0);
+    const declined = (await status()).reads === readsBeforeDecline;
+    await probe(() => window.__HUB_TIMELINE_TEST__.failQuote());
+    await quote.waitFor({ state: "attached" });
+    await settle(page, async () => await quote.getAttribute("aria-busy") !== "true");
+    const beforeRetry = await newest();
+    await page.mouse.wheel(0, -32);
+    await settle(page, async () => (await status()).reads > readsBeforeDecline);
+    await frames(page, 12);
+    const afterRetry = await newest();
+    const reads = (await status()).reads - readsBeforeDecline;
+    record("next gesture after a declined page issues one read", atTop && declined && reads === 1, beforeRetry, afterRetry, { reads });
+  }
   return problems;
 }

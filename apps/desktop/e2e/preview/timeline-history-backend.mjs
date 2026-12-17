@@ -3,6 +3,7 @@ import { messageRecord, withReplies } from "./scoped-state.mjs";
 
 export const HISTORY_SIZE = 2_050;
 export const HISTORY_PEER = accountId("kenji");
+export const HISTORY_DM_QUOTE = 2047;
 export const HISTORY_SPACE = spaceId("tokyo");
 export const HISTORY_CHANNEL = channelId("tokyo", "general");
 
@@ -23,8 +24,8 @@ export function seedTimelineHistory(world) {
   world.timelineHistory = true;
   world.directMessages[HISTORY_PEER] = {
     readThrough: HISTORY_SIZE,
-    messages: entries.map(({ own, minutes, text, attachments, replyTo }) =>
-      [own ? "out" : "in", minutes, text, attachments, replyTo]),
+    messages: entries.map(({ own, minutes, text, attachments, replyTo }, index) =>
+      [own ? "out" : "in", minutes, text, attachments, index + 1 === HISTORY_DM_QUOTE ? 100 : replyTo]),
   };
   world.dmReactions = {
     ...world.dmReactions,
@@ -51,12 +52,21 @@ export function timelineHistoryProbe(direct, scoped) {
   let newerCompleted = 0;
   let releaseOlder = null;
   let releaseNewer = null;
+  let failQuote = null;
   let holdOlder = false;
   let holdNewer = false;
+  let holdQuote = false;
   return {
-    status: () => ({ cursor, reads, completed, newerCompleted, pending: releaseOlder !== null, newerPending: releaseNewer !== null }),
+    status: () => ({ cursor, reads, completed, newerCompleted, pending: releaseOlder !== null,
+      newerPending: releaseNewer !== null, quotePending: failQuote !== null }),
     holdOlder() { holdOlder = true; },
     holdNewer() { holdNewer = true; },
+    holdQuote() { holdQuote = true; },
+    failQuote() {
+      holdQuote = false;
+      failQuote?.({ code: "message_history_failed" });
+      failQuote = null;
+    },
     releaseOlder() {
       holdOlder = false;
       releaseOlder?.();
@@ -68,6 +78,9 @@ export function timelineHistoryProbe(direct, scoped) {
       releaseNewer = null;
     },
     async beforeRead(command, args) {
+      if (holdQuote && command === "get_conversation_page_around" && args.peerAccountId === HISTORY_PEER) {
+        await new Promise((_, reject) => { failQuote = reject; });
+      }
       const older = command === "get_conversation_page" && args.peerAccountId === HISTORY_PEER
         ? args.beforeSeq
         : command === "scoped_channel_messages" && args.channelId === HISTORY_CHANNEL ? args.before : null;

@@ -120,6 +120,21 @@ describe("one timeline position across layout and input", () => {
     expect(box.scrollTop).toBe(3530);
   });
 
+  it.each(["commit first", "scroll first"] as const)(
+    "preserves a real wheel step to zero during a windowed prepend with the %s",
+    (order) => {
+      const { box, move, anchor, layout } = scroller();
+      move(40);
+      if (order === "scroll first") move(0);
+      box.scrollHeight += 3000;
+      anchor(order === "scroll first" ? 3000 : 3040);
+      box.scrollTop = 0;
+      // This list was already windowed when its older page arrived.
+      layout("up", false, 140, 3000, true);
+      expect(box.scrollTop).toBe(3000);
+    },
+  );
+
   it("counts incoming messages while away, clears at the real bottom and follows subsequent arrivals", () => {
     const { move, box, layout, position } = scroller();
     move(720);
