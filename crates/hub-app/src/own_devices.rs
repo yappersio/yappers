@@ -379,6 +379,13 @@ impl HubApp {
         )
     }
 
+    /// Whether `device` currently carries a warning derived from its last-seen evidence, so a
+    /// verified contact that clears one refreshes the account projection.
+    pub(crate) fn own_device_warned(&self, device: (DeviceId, u32), now_ms: u64) -> bool {
+        self.own_device_seen(device, DeviceAuthorityStatus::Active, now_ms)
+            .is_some_and(|seen| seen.unused || seen.unseen_since_restore || seen.inactive)
+    }
+
     /// What the account's records and this device's observations say of `device`, another
     /// device of the local account with authority `status`, from the declarations the last
     /// prepared account view held (no rebuild).

@@ -4,8 +4,8 @@ import type { BackupMergeReview, DeviceSnapshot, OwnDeviceReview, RestoreBackupS
 
 import {
   askCode, askOffersItself, askPhase, coalescedReads, mergeNames, mergeSummary, RESTORE_ASK_POLL_MS, RESTORE_STEP_POLL_MS,
-  liveReviewRows, restorePollMs, restoreRemovalTargets, restoreStepHolds, searchOpen, searchSummary, unusedDevices, unusedReviewRows,
-  withReviewChoice,
+  liveReviewRows, restorePollMs, restoreRemovalTargets, restoreStepHolds, reviewDeviceSelected, searchOpen, searchSummary, unusedDevices,
+  unusedReviewRows, withReviewChoice,
 } from "./restoreModel";
 
 const key: RestoreCopyKey = {
@@ -131,6 +131,43 @@ describe("the restore step (#32/#34)", () => {
     // Rechecking before removal uses the latest flags: a device that synced after review drops out.
     expect(restoreRemovalTargets([laptop], [device("laptop", { unseenSinceRestore: true })], new Map())).toHaveLength(1);
     expect(restoreRemovalTargets([laptop], [device("laptop", { unseenSinceRestore: false })], new Map())).toEqual([]);
+  });
+
+  it("keeps fresher native review evidence over a stale snapshot in both arrival orders (#84)", () => {
+    const native = (extra: Partial<OwnDeviceReview> = {}): OwnDeviceReview => ({
+      deviceId: "laptop", deviceGeneration: 1, name: "Laptop", platform: "linux", lastSeenMs: 200,
+      unused: false, unseenSinceRestore: false, inactive: false, ...extra,
+    });
+    // The native review saw the reconnection (200, cleared) before the cached snapshot (100, flagged).
+    const staleSnapshot = device("laptop", {
+      lastActiveAtMs: 100, unused: true, unseenSinceRestore: true, inactive: true,
+    });
+    const freshRows = liveReviewRows([native()], [staleSnapshot]);
+    expect(freshRows[0]).toMatchObject({
+      lastSeenMs: 200, unused: false, unseenSinceRestore: false, inactive: false,
+    });
+    expect(reviewDeviceSelected(freshRows[0]!, new Map())).toBe(false);
+    expect(restoreRemovalTargets([native()], [staleSnapshot], new Map())).toEqual([]);
+    expect(unusedReviewRows([native()], [staleSnapshot])).toEqual([]);
+
+    // The reverse order: an older flagged native review response arrives after a newer projection.
+    const olderNative = native({ lastSeenMs: 100, unused: true, unseenSinceRestore: true, inactive: true });
+    const newerSnapshot = device("laptop", {
+      lastActiveAtMs: 200, unused: false, unseenSinceRestore: false, inactive: false,
+    });
+    const superseded = liveReviewRows([olderNative], [newerSnapshot]);
+    expect(superseded[0]).toMatchObject({
+      lastSeenMs: 200, unused: false, unseenSinceRestore: false, inactive: false,
+    });
+    expect(reviewDeviceSelected(superseded[0]!, new Map())).toBe(false);
+    expect(restoreRemovalTargets([olderNative], [newerSnapshot], new Map())).toEqual([]);
+    expect(unusedReviewRows([olderNative], [newerSnapshot])).toEqual([]);
+
+    // Until a newer projection arrives, the fresh native observation remains the one shown.
+    const newerStillSeen = device("laptop", {
+      lastActiveAtMs: 300, unused: false, unseenSinceRestore: false, inactive: false,
+    });
+    expect(liveReviewRows(freshRows, [newerStillSeen])[0]?.lastSeenMs).toBe(300);
   });
 
   it("reads on its own only while the step shows a running search (G7-03)", () => {

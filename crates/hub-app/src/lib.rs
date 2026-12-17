@@ -2589,12 +2589,13 @@ impl HubApp {
             .device_connection_observations
             .last_seen(owner, peer_device.0, peer_device.1)
             .is_none();
+        let warned = self.own_device_warned(peer_device, now_ms);
         if self.device_connection_observations.note_live(
             owner,
             peer_device.0,
             peer_device.1,
             now_ms,
-        ) && first
+        ) && (first || (warned && !self.own_device_warned(peer_device, now_ms)))
         {
             self.notify_account_projection_changed(account);
         }
@@ -2615,13 +2616,22 @@ impl HubApp {
             local_device_id: local_device,
             local_device_generation: local_generation,
         };
+        let mut cleared_warning = false;
         for (peer, generation) in peers.iter().take(64) {
-            self.device_connection_observations.note_live(
+            let subject = (*peer, *generation);
+            let warned = self.own_device_warned(subject, captured_at_ms);
+            let recorded = self.device_connection_observations.note_live(
                 owner,
                 *peer,
                 *generation,
                 captured_at_ms,
             );
+            if recorded && warned && !self.own_device_warned(subject, captured_at_ms) {
+                cleared_warning = true;
+            }
+        }
+        if cleared_warning {
+            self.notify_account_projection_changed(account);
         }
     }
 }

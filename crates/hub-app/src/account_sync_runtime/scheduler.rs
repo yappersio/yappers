@@ -607,12 +607,24 @@ async fn run_runtime(
                                     .duration_since(std::time::UNIX_EPOCH)
                                 && let Ok(observed_at_ms) = u64::try_from(elapsed.as_millis())
                             {
-                                observation_actor.sync_succeeded(
+                                let app = app.upgrade();
+                                let subject = (completion.key.1, completion.key.2);
+                                let warned = app
+                                    .as_ref()
+                                    .is_some_and(|app| app.own_device_warned(subject, observed_at_ms));
+                                let recorded = observation_actor.sync_succeeded(
                                     completion.key.0,
                                     completion.key.1,
                                     completion.key.2,
                                     observed_at_ms,
                                 );
+                                if recorded
+                                    && warned
+                                    && let Some(app) = app.as_ref()
+                                    && !app.own_device_warned(subject, observed_at_ms)
+                                {
+                                    app.notify_account_projection_changed(completion.key.0);
+                                }
                             }
                             if completion.report.failed != 0 {
                                 // A failed pass may mean the account authority record names a

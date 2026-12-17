@@ -2646,6 +2646,60 @@ fn an_automatic_label_follows_the_machine_default_and_a_reset_drops_the_override
     assert_eq!(shown(), "Study PC");
 }
 
+/// #84: a verified connection contact that clears an unused warning refreshes the account
+/// projection instead of leaving the desktop cache on the stale warning.
+#[test]
+fn a_verified_contact_clearing_a_warning_notifies_the_account_projection() {
+    let fixture = Fixture::new("own-device-contact-clears-warning");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    let key = (sibling.key.device_id(), sibling.key.generation());
+    let identity = fixture.app().store().local_identity().unwrap().unwrap();
+    let owner = crate::device_connection_observations::ObservationOwner {
+        account_id: identity.account_id(),
+        local_device_id: identity.device_id(),
+        local_device_generation: identity.device_generation(),
+    };
+    let _actor = fixture
+        .app()
+        .device_connection_observations
+        .activate(owner);
+    let later = NOW + 15 * 24 * 60 * 60 * 1_000;
+    let active = crate::DeviceAuthorityStatus::Active;
+    assert!(
+        fixture
+            .app()
+            .own_device_seen(key, active, later)
+            .unwrap()
+            .unused
+    );
+    let mut invalidations = fixture.app().subscribe_state_invalidations();
+    fixture.app().observe_current_sibling_connections(
+        identity.account_id(),
+        identity.device_id(),
+        identity.device_generation(),
+        &[key],
+        later,
+    );
+    assert!(
+        !fixture
+            .app()
+            .own_device_seen(key, active, later)
+            .unwrap()
+            .unused
+    );
+    assert!(
+        std::iter::from_fn(|| invalidations.try_recv().ok()).any(|event| {
+            event.account_id == fixture.account_id
+                && event
+                    .scopes
+                    .as_slice()
+                    .contains(&crate::StateInvalidationScope::AccountProjection)
+        }),
+        "the cleared warning invalidates the account projection"
+    );
+}
+
 /// #84: a sibling with no declaration and no live observation has unknown last-seen evidence:
 /// never unused, inactive or unseen since a restore (this isn't even a restored device here).
 #[test]

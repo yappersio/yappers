@@ -158,15 +158,28 @@ export type RestoreChoices = ReadonlyMap<string, boolean>;
  * only while one exists; the Home strip reads only `unused` and never this signal.
  */
 export function unusedReviewRows(review: readonly OwnDeviceReview[], live: readonly DeviceSnapshot[]): OwnDeviceReview[] {
-  const flagged = new Set(restoreReviewDevices(live).map(deviceKey));
-  return review.filter((device) => flagged.has(deviceKey(device)));
+  const removal = new Map(live.map((device) => [deviceKey(device), device.removal ?? null]));
+  return liveReviewRows(review, live).filter((device) =>
+    (removal.get(deviceKey(device)) ?? null) === null && (device.unused || device.unseenSinceRestore));
 }
 
 /**
- * #66: the review rows still on the account: a removed (revoked) or missing device goes, one whose
- * removal failed stays for a retry. Facts and flags come from the latest matching live device and
- * generation, so a device that syncs or is kept updates the displayed time and automatic choice.
- * `null` (no live list yet) keeps every row as reviewed.
+ * Whether the live projection's evidence about a device is at least as fresh as the native review
+ * row's. Native review reads the RAM contact history directly, so a just-reconnected device can
+ * be fresher than the last account snapshot; a newer snapshot later supersedes that evidence.
+ */
+function liveEvidenceIsFresher(device: OwnDeviceReview, live: DeviceSnapshot): boolean {
+  if (live.lastActiveAtMs === null) return device.lastSeenMs === null;
+  if (device.lastSeenMs === null) return true;
+  return live.lastActiveAtMs >= device.lastSeenMs;
+}
+
+/**
+ * #66/#84: the review rows still on the account: a removed (revoked) or missing device goes, one
+ * whose removal failed stays for a retry. Facts and flags come from the fresher of the native
+ * review row and the latest matching live device and generation, so a fresh native observation is
+ * preserved over a stale snapshot until a newer projection supersedes it. `null` (no live list
+ * yet) keeps every row as reviewed.
  */
 export function liveReviewRows(review: readonly OwnDeviceReview[], live: readonly DeviceSnapshot[] | null): OwnDeviceReview[] {
   if (live === null) return [...review];
@@ -174,6 +187,7 @@ export function liveReviewRows(review: readonly OwnDeviceReview[], live: readonl
   return review.flatMap((device) => {
     const row = rows.get(deviceKey(device));
     if (row === undefined || row.status === "revoked") return [];
+    if (!liveEvidenceIsFresher(device, row)) return [device];
     return [{
       ...device,
       name: row.name,
