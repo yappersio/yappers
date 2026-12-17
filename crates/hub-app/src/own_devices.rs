@@ -210,7 +210,7 @@ impl HubApp {
 
     /// The machine's default label at startup: it does not mark the person as having renamed this
     /// device, so a declaration already carrying a chosen name is kept.
-    pub(crate) fn init_local_device_label(&self, name: &str, platform: &str) {
+    pub fn init_local_device_label(&self, name: &str, platform: &str) {
         self.write_local_device_label(name, platform, false);
     }
 

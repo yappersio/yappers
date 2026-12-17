@@ -2344,7 +2344,7 @@ fn pass_changed(
 
 /// Whether a sync pass may have brought a sibling's newer device declaration.
 fn own_devices_need_refresh(
-    retries: u32,
+    retries: usize,
     manifest_refreshed: bool,
     account_core_applied_changes: u32,
 ) -> bool {
