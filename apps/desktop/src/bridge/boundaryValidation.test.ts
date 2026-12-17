@@ -7,6 +7,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { askFriendForRestoreBackup, confirmRestoreBackup, getAppSnapshot, getConversationPage, restoreBackupSearch } from "./backend";
 import { blockContact, requestFriend } from "./contactsBridge";
 import { listenForInvalidations, parseInvalidation } from "./stateEvents";
+// @ts-expect-error The headless preview backend is a plain JavaScript fixture.
+import { createRestoreBackend, readRestoreParams } from "../../e2e/preview/restore-backend.mjs";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -24,6 +26,11 @@ const installed = { kind: "installed", key: restoreKey, version: "7", contacts: 
 const invalidBridge = { code: "bridge_validation_failed" };
 
 it("validates the exact actionable review on polls and nested direct asks", async () => {
+  const envelope = { outcome: "needs_confirm", status: reviewed, review: null, offerId: null };
+  vi.mocked(invoke).mockResolvedValueOnce(envelope);
+  await expect(askFriendForRestoreBackup({ code: "test" })).resolves.toEqual({
+    outcome: "needs_confirm", status: reviewed, review: null,
+  });
   for (const value of [null, { kind: "needs_unlock" }, { kind: "failed", token: "x" },
     { kind: "needs_unlock", action: { kind: "fetch", target: null } },
     { ...reviewed, action: { ...reviewAction, token: "A".repeat(64) } },
@@ -34,7 +41,44 @@ it("validates the exact actionable review on polls and nested direct asks", asyn
     { ...installed, ciphertextHash: restoreKey.ciphertextHash }, { ...installed, preferences: {} }]) {
     vi.mocked(invoke).mockResolvedValueOnce(value);
     await expect(restoreBackupSearch()).rejects.toMatchObject(invalidBridge);
-    vi.mocked(invoke).mockResolvedValueOnce({ outcome: "needs_confirm", status: value, review: null });
+    vi.mocked(invoke).mockResolvedValueOnce({ ...envelope, status: value });
+    await expect(askFriendForRestoreBackup({ code: "test" })).rejects.toMatchObject(invalidBridge);
+  }
+});
+
+it("accepts preview ask responses and requires the current offer ID on both actions", async () => {
+  for (const scenario of ["?backupMerge=review", "?backupMerge=nothing", "?restoreAsk=unreachable"]) {
+    const backend = createRestoreBackend({ params: readRestoreParams(`${scenario}&askPhaseMs=0`), world: {} });
+    vi.mocked(invoke).mockImplementation((command, args) => backend.invoke(command, args ?? {}));
+    const first = await askFriendForRestoreBackup({ code: "test" });
+    if (first.review === null) {
+      expect(first.outcome).toBe("unreachable");
+      continue;
+    }
+    const second = await askFriendForRestoreBackup({ code: "test" });
+    const { offerId } = second.review!;
+    expect(first.review.offerId).not.toBe(offerId);
+    await expect(backend.invoke("merge_friend_backup", { offerId: first.review.offerId }))
+      .rejects.toMatchObject({ code: "account_import_selection_changed" });
+    await expect(backend.invoke("decline_friend_backup", { offerId: first.review.offerId }))
+      .rejects.toMatchObject({ code: "account_import_selection_changed" });
+    await expect(backend.invoke("merge_friend_backup", { offerId })).resolves.toMatchObject({ contacts: 1 });
+    const third = await askFriendForRestoreBackup({ code: "test" });
+    await expect(backend.invoke("decline_friend_backup", { offerId: third.review!.offerId })).resolves.toBeNull();
+    await expect(backend.invoke("merge_friend_backup", { offerId: third.review!.offerId }))
+      .rejects.toMatchObject({ code: "account_import_selection_changed" });
+  }
+});
+
+it("rejects missing, malformed and unexpected direct-ask offer IDs", async () => {
+  const review = { holderName: null, createdAtMs: null, friends: [], spaces: [], settings: 0, documents: [] };
+  const envelope = { outcome: "review", status: { kind: "none" }, review };
+  const offerId = "a".repeat(64);
+  vi.mocked(invoke).mockResolvedValueOnce({ ...envelope, offerId });
+  await expect(askFriendForRestoreBackup({ code: "test" })).resolves.toMatchObject({ review: { ...review, offerId } });
+  for (const value of [envelope, { ...envelope, offerId: "short" }, { ...envelope, offerId: null },
+    { ...envelope, outcome: "unreachable", review: null, offerId }]) {
+    vi.mocked(invoke).mockResolvedValueOnce(value);
     await expect(askFriendForRestoreBackup({ code: "test" })).rejects.toMatchObject(invalidBridge);
   }
 });

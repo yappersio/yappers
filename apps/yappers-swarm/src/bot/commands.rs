@@ -3151,6 +3151,54 @@ fn call_owner(state: &Value) -> Result<Value, CmdError> {
 }
 
 #[cfg(test)]
+mod restore_offer_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn bot_restore_offer_rejects_missing_and_stale_merge_ids() {
+        let directory = tempfile::tempdir().unwrap();
+        let data_dir = directory.path().join("data");
+        let state = swarm_hooks::open(data_dir.clone(), None).await.unwrap();
+        let voice =
+            swarm_hooks::SyntheticVoice::install(&state, directory.path().join("voice.jsonl"));
+        let bot = Arc::new(Bot {
+            name: "restore-offer-test".to_owned(),
+            state,
+            out: super::super::Output::new(),
+            data_dir,
+            work_dir: directory.path().to_owned(),
+            watcher: Arc::new(watcher::Watcher::new(Duration::from_secs(15))),
+            quit: tokio::sync::Notify::new(),
+            stopping: tokio::sync::watch::Sender::new(false),
+            voice,
+            mirror_revocations: super::super::mirror::Revocations::default(),
+            seeders: super::super::seeder::Seeders::default(),
+            hosted: super::super::hosted::Hosted::default(),
+            busy: super::super::busy::Busy::default(),
+            startup: std::sync::OnceLock::new(),
+        });
+        assert_eq!(
+            dispatch(&bot, "merge_friend_backup", json!({}))
+                .await
+                .unwrap_err()
+                .code,
+            "bad_args"
+        );
+        assert_eq!(
+            dispatch(
+                &bot,
+                "merge_friend_backup",
+                json!({"offerId": "a".repeat(64)}),
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "account_import_selection_changed"
+        );
+    }
+}
+
+#[cfg(test)]
 mod call_owner_tests {
     use super::call_owner;
     use serde_json::json;

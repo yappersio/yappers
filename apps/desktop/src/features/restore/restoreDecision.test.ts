@@ -200,6 +200,57 @@ const offer = (name: string) => ({
   review: { holderName: name, createdAtMs: 10, friends: [name], spaces: [], settings: 0, documents: [] },
 });
 
+it("saves Skip after closing a pending Ask and ignores its late response", async () => {
+  const pendingAsk = deferred<unknown>();
+  const savedSkip = deferred<null>();
+  const askingStatus = { kind: "asking", holderName: "Friend", phase: "connecting" } as const;
+  let attempts = 0;
+  call = (command) => {
+    if (command === "ask_friend_for_restore_backup") {
+      nativeStatus = askingStatus;
+      return pendingAsk.promise;
+    }
+    if (command === "skip_restore_backup_search") {
+      attempts += 1;
+      return attempts === 1 ? Promise.reject({ code: "backup_projection_failed" }) : savedSkip.promise;
+    }
+    return normalCommand(command);
+  };
+  nativeStatus = foreground;
+  owner.render();
+  await receive(foreground);
+  openRestoreAsk();
+  const ask = owner.render()!;
+  const result = ask.props.onAsk(friend("b"));
+  await receive(askingStatus);
+  ask.props.onClose();
+
+  ownerTest.confirm.mockResolvedValue({ status: "confirmed" });
+  expect(owner.render()!.type.name).toBe("BackupStep");
+  owner.render()!.props.onSkip();
+  await vi.waitFor(() => expect(toast.show).toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: "restore-confirm" })));
+  expect(ownerTest.confirm).toHaveBeenCalledTimes(1);
+  expect(owner.render()!.type.name).toBe("BackupStep");
+  expect(restoreAskStore.getState().status).toEqual(askingStatus);
+  expect(invoke).not.toHaveBeenCalledWith("note_restore_attempt", { source: null, settle: true });
+
+  owner.render()!.props.onSkip();
+  await vi.waitFor(() => expect(attempts).toBe(2));
+  expect(owner.render()!.type.name).toBe("BackupStep");
+  expect(invoke).not.toHaveBeenCalledWith("note_restore_attempt", { source: null, settle: true });
+  nativeStatus = { kind: "ended", installed: false };
+  savedSkip.resolve(null);
+  await vi.waitFor(() => expect(restoreAskStore.getState().status).toEqual(nativeStatus));
+  expect(owner.render()).toBeNull();
+  expect(invoke).toHaveBeenCalledWith("note_restore_attempt", { source: null, settle: true });
+
+  pendingAsk.resolve({ outcome: "needs_confirm", status: review(copyA), review: null, offerId: null });
+  await result;
+  expect(restoreAskStore.getState().status).toEqual(nativeStatus);
+  expect(owner.render()).toBeNull();
+  expect(ownerTest.confirm).toHaveBeenCalledTimes(2);
+});
+
 it.each([false, true])("keeps exclusive ownership of a closed request until decline is acknowledged (B early: %s)", async (earlyB) => {
   const a = deferred<unknown>();
   const b = deferred<unknown>();
