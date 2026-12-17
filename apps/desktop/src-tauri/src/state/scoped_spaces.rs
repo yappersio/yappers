@@ -3891,7 +3891,12 @@ mod tests {
 
     #[tokio::test]
     async fn create_space_survives_an_unrelated_account_publication() {
-        let (_directory, state) = ready_state().await;
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state
+            .create_account_with_password(Some("TEST-space-publication".to_owned()))
+            .await
+            .unwrap();
         let gate = super::super::NetworkOperationTestGate::default();
         state.device_unlock_gates.lock().await.before_network = Some(gate.clone());
 

@@ -143,3 +143,110 @@ impl HubApp {
         self.action_slots.set_space_limit_for_test(limit);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use hub_core::{
+        friend::FriendDisplayName,
+        room_scoped_control::RoomScopedJoinPolicy,
+        sender_authority::ArtifactAuthorityPageSequence,
+    };
+    use hub_crypto::{AccountMnemonic, OsEntropy};
+    use hub_net::FriendControlBody;
+
+    use crate::{FriendRequestIngress, friend_test_hooks, friend_test_support as friends};
+
+    #[test]
+    fn create_space_survives_a_committed_unrelated_account_action() {
+        let words = AccountMnemonic::generate(&mut OsEntropy).unwrap();
+        let local = friends::account::Account::new(&words.expose_words(), 31);
+        let words = AccountMnemonic::generate(&mut OsEntropy).unwrap();
+        let peer = friends::account::Account::new(&words.expose_words(), 71);
+        local.knows(&peer);
+        peer.knows(&local);
+        let local_authority = local.app.current_manifest_authority(local.id).unwrap();
+        let peer_authority = peer.app.current_manifest_authority(peer.id).unwrap();
+        let now = hub_core::time::unix_now_ms_saturating();
+        let requested = local
+            .app
+            .friend_authoring()
+            .request(
+                &local.device,
+                local_authority.clone(),
+                &local.card,
+                &peer.card,
+                FriendDisplayName::new("TEST owner".to_owned()).unwrap(),
+                now,
+                &mut OsEntropy,
+            )
+            .unwrap();
+        friends::admit_request(
+            &peer.app,
+            &peer.device,
+            &requested.request,
+            &local.operations,
+            now + 1,
+        )
+        .unwrap();
+        let accepted = peer
+            .app
+            .friend_authoring()
+            .accept(
+                &peer.device,
+                peer_authority,
+                &peer.card,
+                local.id,
+                requested.request_id,
+                now + 2,
+                &mut OsEntropy,
+            )
+            .unwrap();
+        let packet = accepted.decision.packet.packet_id;
+        let decision = FriendControlBody::decision(accepted.decision);
+        let mut sequence =
+            ArtifactAuthorityPageSequence::new(decision.authority().unwrap()).unwrap();
+        accepted
+            .authority_plan
+            .for_each_page(|page| sequence.accept_page(page).unwrap())
+            .unwrap();
+        sequence.accept_eof().unwrap();
+        let authority = sequence.finalize().unwrap();
+        let ingress = FriendRequestIngress::new_with_authority(
+            Arc::clone(&local.app),
+            Arc::clone(&local.device),
+            local_authority,
+        )
+        .unwrap();
+
+        // Hold the live publication after the incoming acceptance commits its staging.
+        friend_test_hooks::fail_next_live_publication(packet);
+        ingress
+            .receive_from_mailbox_with_finalized_authority(decision, &authority)
+            .unwrap();
+        assert!(
+            local
+                .app
+                .store()
+                .account_views()
+                .publication_in_flight(local.id)
+                .unwrap()
+        );
+        let rooms = local.app.scoped_rooms();
+        let created = rooms
+            .create_space_with_policy(
+                &local.device,
+                "TEST Space",
+                RoomScopedJoinPolicy::APPROVAL,
+                now + 3,
+            )
+            .expect("Space genesis is independent of relationship publication");
+        assert_eq!(
+            rooms.join_policy(created.room_id).unwrap(),
+            RoomScopedJoinPolicy::APPROVAL
+        );
+    }
+}
