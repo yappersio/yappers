@@ -192,8 +192,14 @@ fn unseen_since_restore(seen: Option<u64>, restored_at_ms: Option<u64>) -> bool 
 
 impl HubApp {
     fn write_local_device_label(&self, name: &str, platform: &str, edited: bool) {
+        let platform = bounded::<DEVICE_LABEL_PLATFORM_BYTES>(platform);
+        let name = if name.trim().is_empty() && !edited {
+            platform.as_ref().map_or("", |value| value.as_str())
+        } else {
+            name
+        };
         let value = bounded::<DEVICE_LABEL_NAME_BYTES>(name)
-            .zip(bounded::<DEVICE_LABEL_PLATFORM_BYTES>(platform))
+            .zip(platform)
             .map(|(name, platform)| DeviceLabel { name, platform });
         *self
             .own_devices
@@ -291,6 +297,15 @@ impl HubApp {
         let previous_edited = previous.edited;
         drop(previous);
         self.write_local_device_label(name, platform, edited);
+        // A reset with no resolvable default still clears the signed label instead of letting
+        // declaration publication fall back to the name it is clearing.
+        if !edited && self.local_device_label().is_none() {
+            self.own_devices
+                .label
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .edited = true;
+        }
         match self.account_checkpoints().declare_device(device, now_ms) {
             Ok(operation) => {
                 if operation.is_some()

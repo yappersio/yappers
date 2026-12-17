@@ -2646,6 +2646,59 @@ fn an_automatic_label_follows_the_machine_default_and_a_reset_drops_the_override
     assert_eq!(shown(), "Study PC");
 }
 
+/// #81: reset on a machine without a host name uses the platform fallback instead of restoring
+/// the signed name being cleared, and keeps that across a restart. With no fallback at all the
+/// reset still clears the signed label.
+#[test]
+fn a_reset_without_a_host_name_does_not_restore_the_cleared_signed_label() {
+    let mut fixture = Fixture::new("own-device-reset-fallback");
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    let app = fixture.app();
+    let own = (device.device_id(), device.generation());
+    let shown = |fixture: &Fixture| {
+        fixture
+            .prepared()
+            .base
+            .device_features()
+            .get(&own)
+            .and_then(|declared| declared.label.as_ref())
+            .map(|label| label.name.as_str().to_owned())
+    };
+    app.rename_local_device(device, "Work phone", "android", NOW)
+        .unwrap();
+    assert_eq!(shown(&fixture).as_deref(), Some("Work phone"));
+    app.reset_local_device_label(device, "", "android", NOW + 1)
+        .unwrap();
+    assert_eq!(shown(&fixture).as_deref(), Some("android"));
+    unlocked.lock();
+    fixture.reopen();
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    assert_eq!(
+        shown(&fixture).as_deref(),
+        Some("android"),
+        "reopening keeps the fallback name, not the cleared signed name"
+    );
+    let app = fixture.app();
+    app.init_local_device_label("", "android");
+    app.account_checkpoints()
+        .declare_device(device, NOW + 2)
+        .unwrap();
+    assert_eq!(shown(&fixture).as_deref(), Some("android"));
+
+    app.rename_local_device(device, "Work phone", "android", NOW + 3)
+        .unwrap();
+    assert_eq!(shown(&fixture).as_deref(), Some("Work phone"));
+    app.reset_local_device_label(device, "", "", NOW + 4)
+        .unwrap();
+    assert_eq!(
+        shown(&fixture),
+        None,
+        "when no default can be resolved reset still clears instead of restoring the old name"
+    );
+}
+
 /// #84: a verified connection contact that clears an unused warning refreshes the account
 /// projection instead of leaving the desktop cache on the stale warning.
 #[test]

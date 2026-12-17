@@ -2460,8 +2460,8 @@ impl DesktopState {
         });
         if let Some(name) = explicit_name {
             app.set_local_device_label(&name, platform);
-        } else if let Some(name) = default_name {
-            app.init_local_device_label(&name, platform);
+        } else {
+            app.init_local_device_label(&default_name, platform);
         }
         let app_lock = DesktopAppLock::open(&app);
         let screen_share = Arc::new(DesktopScreenShare::open(app.store().data_dir()));

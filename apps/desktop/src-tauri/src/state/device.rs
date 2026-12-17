@@ -118,9 +118,10 @@ impl DeviceRevokeResponse {
 }
 
 impl DesktopState {
-    /// The machine's default device name (its host name), used to prefill "Name this device".
+    /// The machine's default device name (its host name, else its platform), used to prefill
+    /// "Name this device".
     pub fn default_local_device_name(&self) -> String {
-        super::device_book::local_label().0.unwrap_or_default()
+        super::device_book::local_label().0
     }
 
     /// Renames this device and publishes the declaration at once; blank resets to the machine's
@@ -130,7 +131,7 @@ impl DesktopState {
         let trimmed = name.trim();
         let reset = trimmed.is_empty();
         let chosen = if reset {
-            default_name.unwrap_or_default()
+            default_name
         } else {
             trimmed.to_owned()
         };
