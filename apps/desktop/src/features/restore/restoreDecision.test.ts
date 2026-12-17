@@ -251,6 +251,70 @@ it("saves Skip after closing a pending Ask and ignores its late response", async
   expect(ownerTest.confirm).toHaveBeenCalledTimes(2);
 });
 
+it.each(["Restore", "Finish import"] as const)("runs %s after closing Ask and checking Skip for an intervening copy", async (action) => {
+  const pendingAsk = deferred<unknown>();
+  const skipDecision = deferred<ConfirmResult<unknown>>();
+  const askingStatus = { kind: "asking", holderName: "Friend", phase: "connecting" } as const;
+  const decisionFor = action === "Restore" ? review : installed;
+  call = (command, args) => {
+    if (command === "ask_friend_for_restore_backup") {
+      nativeStatus = askingStatus;
+      return pendingAsk.promise;
+    }
+    if (command === "confirm_restore_backup") {
+      if ((args?.action as { kind: string }).kind === "install") {
+        nativeStatus = installed(copyB);
+        return Promise.resolve(nativeStatus);
+      }
+      return Promise.resolve({ ...installed(copyB), ciphertextHash: copyB.ciphertextHash });
+    }
+    if (command === "finish_account_backup_import") {
+      nativeStatus = { ...installed(copyB), key: null };
+      return Promise.resolve(null);
+    }
+    return normalCommand(command);
+  };
+  nativeStatus = foreground;
+  owner.render();
+  await receive(foreground);
+  openRestoreAsk();
+  const ask = owner.render()!;
+  const result = ask.props.onAsk(friend("b"));
+  await receive(askingStatus);
+  ask.props.onClose();
+
+  ownerTest.confirm.mockReturnValueOnce(skipDecision.promise);
+  owner.render()!.props.onSkip();
+  expect(ownerTest.confirm).toHaveBeenCalledTimes(1);
+  nativeStatus = decisionFor(copyA);
+  skipDecision.resolve({ status: "confirmed" });
+  await vi.waitFor(() => expect(restoreAskStore.getState().status).toEqual(decisionFor(copyA)));
+  const firstDecision = owner.render()!;
+  expect(firstDecision.type.name).toBe("RestoreDecisionDialog");
+  expect(invoke).not.toHaveBeenCalledWith("skip_restore_backup_search");
+
+  await receive(decisionFor(copyB));
+  firstDecision.props.onConfirm();
+  await receive(decisionFor(copyB));
+  expect(vi.mocked(invoke).mock.calls.filter(([command]) =>
+    command === "confirm_restore_backup" || command === "finish_account_backup_import")).toEqual([]);
+
+  owner.render()!.props.onConfirm();
+  await vi.waitFor(() => expect(restoreDisposition(copyB)).toBe("finished"));
+  expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "confirm_restore_backup")).toEqual([
+    ...(action === "Restore" ? [["confirm_restore_backup", { action: review(copyB).action, rootPassword: undefined }]] : []),
+    ["confirm_restore_backup", { action: { kind: "apply", key: copyB }, rootPassword: undefined }],
+  ]);
+  expect(invoke).toHaveBeenCalledWith("finish_account_backup_import", { accountId: account, ciphertextHash: copyB.ciphertextHash });
+  expect(restoreDisposition(copyA)).toBeNull();
+
+  pendingAsk.resolve({ outcome: "needs_confirm", status: review(copyA), review: null, offerId: null });
+  await result;
+  expect(restoreAskStore.getState().status).toEqual(nativeStatus);
+  expect(owner.render()).toBeNull();
+  expect(invoke).not.toHaveBeenCalledWith("skip_restore_backup_search");
+});
+
 it.each([false, true])("keeps exclusive ownership of a closed request until decline is acknowledged (B early: %s)", async (earlyB) => {
   const a = deferred<unknown>();
   const b = deferred<unknown>();

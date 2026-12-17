@@ -70,6 +70,40 @@ it("accepts preview ask responses and requires the current offer ID on both acti
   }
 });
 
+it("reads current recovery preview statuses and runs the reviewed install and finish flow", async () => {
+  const backend = createRestoreBackend({ params: readRestoreParams("?restore=searching"), world: {
+    snapshot: { account: { accountId: restoreKey.owner, devices: { items: [] } } },
+  } });
+  vi.mocked(invoke).mockImplementation((command, args) => backend.invoke(command, args ?? {}));
+  for (const [preview, kind] of [
+    ["searching", "searching"], ["found", "found"], ["needs_unlock", "needs_unlock"], ["installed", "installed"],
+    ["confirm", "confirm_install"], ["confirm_unread", "confirm_install"], ["confirm_older", "confirm_install"],
+    ["asking", "asking"], ["ended", "ended"],
+  ]) {
+    backend.set(preview);
+    await expect(restoreBackupSearch()).resolves.toMatchObject({ kind });
+  }
+
+  backend.set("confirm_older");
+  const copy = await restoreBackupSearch();
+  if (copy.kind !== "confirm_install") throw new Error("Expected a preview review");
+  await expect(confirmRestoreBackup({ ...copy.action, token: "0".repeat(64) })).resolves.toEqual({ kind: "changed" });
+  await expect(confirmRestoreBackup(copy.action)).resolves.toMatchObject({ kind: "installed", key: copy.action.key, ciphertextHash: null });
+  await expect(backend.invoke("finish_account_backup_import", { accountId: restoreKey.owner, ciphertextHash: copy.action.key.ciphertextHash }))
+    .rejects.toMatchObject({ code: "account_import_selection_changed" });
+  await expect(confirmRestoreBackup({ kind: "apply", key: copy.action.key })).resolves
+    .toMatchObject({ kind: "installed", key: copy.action.key, ciphertextHash: copy.action.key.ciphertextHash });
+  await expect(restoreBackupSearch()).resolves.toMatchObject({ kind: "installed", key: copy.action.key, ciphertextHash: null });
+  await expect(backend.invoke("finish_account_backup_import", { accountId: restoreKey.owner, ciphertextHash: copy.action.key.ciphertextHash }))
+    .resolves.toBeNull();
+  await expect(restoreBackupSearch()).resolves.toMatchObject({ kind: "installed", key: null, ciphertextHash: null });
+
+  backend.set("needs_unlock");
+  const locked = await restoreBackupSearch();
+  if (locked.kind !== "needs_unlock" || locked.action.kind !== "fetch") throw new Error("Expected a preview fetch");
+  await expect(confirmRestoreBackup(locked.action)).resolves.toMatchObject({ kind: "installed", ciphertextHash: null });
+});
+
 it("rejects missing, malformed and unexpected direct-ask offer IDs", async () => {
   const review = { holderName: null, createdAtMs: null, friends: [], spaces: [], settings: 0, documents: [] };
   const envelope = { outcome: "review", status: { kind: "none" }, review };
