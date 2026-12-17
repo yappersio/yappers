@@ -8,6 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { notificationLevelsStore, spaceNotificationLevel } from "../app/notifications/notificationLevels";
 import {
   activeTimedChatMutes,
+  channelMuteKey,
   notificationPreferencesStore,
 } from "../app/notifications/notificationPreferences";
 import { channelMuteUntilKey, spaceMuteKey } from "../app/notifications/muteUntil";
@@ -68,7 +69,12 @@ export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
     return end === undefined || end > now;
   };
   const mutedSpaces = preferences.mutedSpaces.filter(room => muteActive(spaceMuteKey(room)));
-  const mutedChannels = preferences.mutedChannels.filter(channel => muteActive(channelMuteUntilKey(channel)));
+  const mutedChannelKeys = new Set(preferences.mutedChannels);
+  const mutedChannels = preferences.mutedChannels.filter(key => {
+    const [spaceId = "", channelId = ""] = key.split("/", 2);
+    const channel = channelMuteKey(spaceId, channelId);
+    return mutedChannelKeys.has(channel) && muteActive(channelMuteUntilKey(channel));
+  });
   const mutedSpaceIds = new Set(mutedSpaces);
   const unmutedPreferences = { ...preferences, mutedSpaces: [] };
   const notificationLevels = notificationLevelsStore.getState();
