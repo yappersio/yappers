@@ -53,6 +53,8 @@ pub struct SpaceWakeWaker {
     pub endpoint: IrohEndpointId,
     pub account: AccountId,
     pub device: DeviceId,
+    pub generation: u32,
+    pub available_since_ms: u64,
     pub encryption_key: X25519PublicKey,
     pub mirror: bool,
 }
@@ -94,6 +96,8 @@ pub struct SpaceWakeInput<'a> {
     /// Existing wakers whose account lost `grants_mirror` or membership: they
     /// are revoked even while offline. Others stay through short absences.
     pub lost_standing: &'a [IrohEndpointId],
+    /// Absence observed for these exact devices since this presence book started.
+    pub observed_absences: &'a [IrohEndpointId],
     /// The account's secret-keyed grant id for (store, allocation, waker), or
     /// `None` when the caller could not derive it. The planner never sees the
     /// mailbox secret.
@@ -132,6 +136,15 @@ pub struct SpaceWakePlan {
     pub state: SpaceWakeMemberRecord,
     pub actions: Vec<SpaceWakeAction>,
     policy_pending: bool,
+    replacement_pending: bool,
+}
+
+// Keep the ACK's time and revision in their existing row. The high bit is
+// outside the Unix millisecond range of the wire clock and marks local retry.
+const REGISTRATION_DUE: u64 = 1 << 63;
+
+fn mark_registration_due(row: &mut SpaceWakeRegistrationRecord) {
+    row.issued_at_ms |= REGISTRATION_DUE;
 }
 
 /// Plans the next grants and registrations for one Space.
@@ -145,6 +158,7 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
             state: next,
             actions,
             policy_pending,
+            replacement_pending: false,
         };
     }
 
@@ -159,16 +173,63 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
             state: next,
             actions,
             policy_pending,
+            replacement_pending: false,
         };
     }
 
-    let selected = if input.membership && settings.enabled {
-        choose_wakers(input.wakers)
+    let keep_absent = input.membership && settings.enabled;
+    let desired = if keep_absent {
+        choose_wakers(
+            input
+                .wakers
+                .iter()
+                .filter(|waker| !input.lost_standing.contains(&waker.endpoint)),
+        )
     } else {
         Vec::new()
     };
     let policy_changed =
         state.level != level_code(settings.level) || state.channels != settings.channels;
+    // An unanswered clear still needs its address. Retire the old subscription
+    // first if the replacement cannot fit alongside it in the saved record.
+    let expired: BTreeSet<_> = state
+        .registrations
+        .iter()
+        .filter_map(|row| {
+            let latest_grant_expiry = state
+                .wakers
+                .iter()
+                .filter(|waker| waker.endpoint == row.endpoint)
+                .map(|waker| waker.not_after_ms)
+                .max()
+                .unwrap_or(0);
+            let registration_expiry =
+                (row.issued_at_ms & !REGISTRATION_DUE).saturating_add(SPACE_WAKE_GRANT_LIFETIME_MS);
+            (input.now_ms >= latest_grant_expiry.max(registration_expiry)).then_some(row.endpoint)
+        })
+        .collect();
+    next.registrations
+        .retain(|row| !expired.contains(&row.endpoint));
+    let mut spare = SPACE_WAKE_MAX_REGISTRATIONS.saturating_sub(next.registrations.len());
+    let selected: Vec<_> = desired
+        .iter()
+        .copied()
+        .filter(|waker| {
+            if next
+                .registrations
+                .iter()
+                .any(|row| row.endpoint == waker.endpoint.into_bytes())
+            {
+                return true;
+            }
+            if spare == 0 {
+                return false;
+            }
+            spare -= 1;
+            true
+        })
+        .collect();
+    let replacement_pending = desired.len() != selected.len();
     let selected_pairs: Vec<(IrohEndpointId, AllocationId)> = selected
         .iter()
         .flat_map(|waker| {
@@ -187,9 +248,29 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
     // one that is merely offline keeps its grant through the seven-day renewal
     // window, so an app start with an empty presence book writes nothing to
     // the ledger (S1).
-    let keep_absent = input.membership && settings.enabled;
     let mut retained_endpoints: BTreeSet<IrohEndpointId> =
-        selected_endpoints.iter().copied().collect();
+        desired.iter().map(|waker| waker.endpoint).collect();
+    if keep_absent {
+        for row in &state.wakers {
+            let endpoint = IrohEndpointId::from_bytes(row.endpoint);
+            let configured = input
+                .mailboxes
+                .iter()
+                .any(|mailbox| mailbox.allocation == row.allocation);
+            let observed_old = input.observed_absences.contains(&endpoint)
+                && row.last_seen_ms != 0
+                && input.now_ms.saturating_sub(row.last_seen_ms) >= SPACE_WAKE_REFRESH_MS;
+            if retained_endpoints.len() < SPACE_WAKE_MAX_WAKERS
+                && row.active
+                && configured
+                && !input.lost_standing.contains(&endpoint)
+                && !observed_old
+                && row.not_after_ms > input.now_ms
+            {
+                retained_endpoints.insert(endpoint);
+            }
+        }
+    }
     for waker in state.wakers.iter() {
         let endpoint = IrohEndpointId::from_bytes(waker.endpoint);
         if selected_pairs.contains(&(endpoint, waker.allocation)) {
@@ -210,9 +291,7 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
             // never a wake target and holds no registration.
             continue;
         }
-        let absent_too_long = waker.last_seen_ms != 0
-            && input.now_ms.saturating_sub(waker.last_seen_ms) >= SPACE_WAKE_REFRESH_MS;
-        if !keep_absent || input.lost_standing.contains(&endpoint) || absent_too_long {
+        if !retained_endpoints.contains(&endpoint) {
             actions.push(SpaceWakeAction::Grant {
                 allocation: waker.allocation,
                 endpoint,
@@ -228,7 +307,6 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
                 row.active = false;
             }
         } else {
-            retained_endpoints.insert(endpoint);
             if waker.last_seen_ms == 0
                 && let Some(row) = next.wakers.iter_mut().find(|row| {
                     row.endpoint == waker.endpoint && row.allocation == waker.allocation
@@ -243,6 +321,9 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
     // one when waking is off or membership ended. A kept-but-offline waker
     // keeps its registration too.
     for registration in state.registrations.iter() {
+        if expired.contains(&registration.endpoint) {
+            continue;
+        }
         let endpoint = IrohEndpointId::from_bytes(registration.endpoint);
         if !retained_endpoints.contains(&endpoint) {
             let revision = next.revision.saturating_add(1);
@@ -269,6 +350,7 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
             state: next,
             actions,
             policy_pending,
+            replacement_pending,
         };
     }
 
@@ -371,6 +453,8 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
                 || row.account != waker.account
                 || row.device != waker.device.into_bytes()
                 || row.encryption_key != *waker.encryption_key.as_bytes()
+                || row.issued_at_ms & REGISTRATION_DUE != 0
+                || row.issued_at_ms < waker.available_since_ms
                 || input.now_ms >= row.issued_at_ms.saturating_add(SPACE_WAKE_REFRESH_MS)
         });
         if due {
@@ -423,7 +507,7 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
             .collect();
         for row in &mut next.registrations {
             if !selected.contains(&row.endpoint) {
-                row.issued_at_ms = 0;
+                mark_registration_due(row);
             }
         }
     }
@@ -432,6 +516,7 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
         state: next,
         actions,
         policy_pending,
+        replacement_pending,
     }
 }
 
@@ -444,20 +529,28 @@ fn cap_member_rows(state: &mut SpaceWakeMemberRecord, selected: &[IrohEndpointId
         .collect();
     state
         .wakers
-        .sort_by_key(|row| !selected.contains(&row.endpoint));
+        .sort_by_key(|row| (!row.active, !selected.contains(&row.endpoint)));
     state.wakers.truncate(SPACE_WAKE_MAX_WAKER_ROWS);
-    state
-        .registrations
-        .sort_by_key(|row| !selected.contains(&row.endpoint));
-    state.registrations.truncate(SPACE_WAKE_MAX_REGISTRATIONS);
 }
 
-fn choose_wakers(wakers: &[SpaceWakeWaker]) -> Vec<SpaceWakeWaker> {
-    let mut ordered = wakers.to_vec();
-    ordered.sort_by_key(|waker| waker_order_key(waker.device, waker.mirror));
-    let mut seen = std::collections::BTreeSet::new();
-    ordered.retain(|waker| seen.insert(waker.endpoint));
-    ordered.truncate(SPACE_WAKE_MAX_WAKERS);
+fn choose_wakers<'a>(wakers: impl IntoIterator<Item = &'a SpaceWakeWaker>) -> Vec<SpaceWakeWaker> {
+    let rank = |waker: &SpaceWakeWaker| waker_order_key(waker.device, waker.mirror);
+    let mut ordered: Vec<SpaceWakeWaker> = Vec::new();
+    for waker in wakers {
+        if let Some(old) = ordered
+            .iter_mut()
+            .find(|old| old.endpoint == waker.endpoint)
+        {
+            if rank(waker) >= rank(old) {
+                continue;
+            }
+            *old = *waker;
+        } else {
+            ordered.push(*waker);
+        }
+        ordered.sort_by_key(rank);
+        ordered.truncate(SPACE_WAKE_MAX_WAKERS);
+    }
     ordered
 }
 
@@ -519,7 +612,6 @@ fn registration_channels(
     BoundedVec::new(
         channels
             .iter()
-            .take(SPACE_WAKE_CHANNELS)
             .map(|choice| SpaceWakeChannel {
                 channel: choice.channel,
                 state: if choice.all {

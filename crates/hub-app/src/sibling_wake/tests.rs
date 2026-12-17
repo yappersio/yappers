@@ -449,3 +449,70 @@ fn registration_changes_are_taken_once_and_a_burst_falls_back_to_a_rebuild() {
         room((MAX_SPACE_WAKE_REGISTRATION_CHANGES % 250) as u8)
     );
 }
+
+#[test]
+fn registration_003_review_all_lookup_failure_keeps_verified_channels_and_respects_new_mutes() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let account = app
+        .create_account(crate::InitialVaultProtector::Password(
+            &hub_crypto::VaultPassword::new("TEST pending sibling policy"),
+        ))
+        .unwrap()
+        .account()
+        .identity()
+        .account_id();
+    let room = message(3).0;
+    let first = RoomChannelId::from_bytes([11; 32]);
+    let second = RoomChannelId::from_bytes([12; 32]);
+    let third = RoomChannelId::from_bytes([13; 32]);
+    app.set_sibling_wake_space_interests_with(account, true, vec![room], vec![], vec![], |_| {
+        Ok(vec![first, second])
+    })
+    .unwrap();
+    let muted = vec![WakeChannel {
+        room,
+        channel: first,
+        all: false,
+    }];
+    assert_eq!(
+        app.set_sibling_wake_space_interests_with(
+            account,
+            true,
+            vec![room],
+            muted.clone(),
+            vec![],
+            |_| Err(())
+        ),
+        Err("wake_interest_pending"),
+    );
+    let signed = app.sibling_wake.local(account).unwrap();
+    assert_eq!(
+        signed.channels.as_slice(),
+        &[
+            WakeChannel {
+                room,
+                channel: first,
+                all: false
+            },
+            WakeChannel {
+                room,
+                channel: second,
+                all: true
+            }
+        ]
+    );
+    app.set_sibling_wake_space_interests_with(account, true, vec![room], muted, vec![], |_| {
+        Ok(vec![first, second, third])
+    })
+    .unwrap();
+    assert!(
+        app.sibling_wake
+            .local(account)
+            .unwrap()
+            .channels
+            .as_slice()
+            .iter()
+            .any(|channel| channel.channel == third && channel.all)
+    );
+}

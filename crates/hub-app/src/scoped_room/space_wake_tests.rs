@@ -887,7 +887,7 @@ async fn a_space_set_to_all_registers_its_level_with_mutes_as_overrides() {
             }],
             Vec::new(),
         )
-        .unwrap();
+        .expect_err("the fixture has no channel metadata");
     let settings = owner
         .app
         .scoped_rooms()
@@ -940,7 +940,7 @@ async fn registration_003_rejected_account_cannot_change_the_all_snapshot() {
             }],
             Vec::new(),
         )
-        .unwrap();
+        .expect_err("the fixture has no channel metadata");
     let before = rooms
         .space_wake_settings(owner.account_id(), room_id)
         .unwrap();
@@ -978,7 +978,7 @@ async fn registration_003_sibling_frame_overflow_keeps_the_full_local_policy() {
     owner
         .app
         .set_sibling_wake_space_interests(account, true, vec![all_room], Vec::new(), muted)
-        .unwrap();
+        .expect_err("the fixture has no channel metadata");
     assert!(!owner.app.sibling_wake.local(account).unwrap().enabled);
     let rooms = owner.app.scoped_rooms();
     assert!(!rooms.space_wake_settings(account, omitted).unwrap().enabled);
@@ -1144,4 +1144,159 @@ async fn a_stale_registration_answers_the_held_revision_and_a_newer_clear_remove
     assert_eq!(send(&current).state, SpaceWakeRegisteredState::STALE);
     current.revision = 4;
     assert_eq!(send(&current).state, SpaceWakeRegisteredState::STORED);
+}
+
+#[tokio::test]
+async fn registration_003_review_pending_rejoin_defers_old_leave() {
+    use hub_core::{
+        codec::encode_canonical_body,
+        domain::{
+            AccountOperationBody, AccountOperationPayload, OperationCausalParents,
+            SpaceDirectoryJoined,
+        },
+        governance::{
+            DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id,
+        },
+        wire::{AccountOperationKind, DeviceOperationKind},
+    };
+    use hub_store::SourceSelector;
+
+    let owner = TestAccount::create("TEST pending rejoin owner");
+    let member = TestAccount::create("TEST pending rejoin member");
+    let (room, _) = room_with_members(&owner, &[&member], 1_000);
+    let rooms = member.app.scoped_rooms();
+    let account = member.account_id();
+    let old = governance::state(&member.app, room)
+        .unwrap()
+        .membership(account)
+        .unwrap();
+    rooms
+        .record_space_left(member.device(), room, old, 1_200)
+        .unwrap();
+    assert_eq!(
+        rooms.space_wake_member_membership(room, account),
+        Some(false),
+        "the sibling departure wins even while local governance shows a member"
+    );
+    rooms.leave_space(member.device(), room, 1_300).unwrap();
+    assert_eq!(
+        rooms.space_wake_member_membership(room, account),
+        Some(false)
+    );
+
+    let authority = member.app.current_manifest_authority(account).unwrap();
+    let descriptor = crate::sync::AccountDocumentDescriptor::account_core(account).unwrap();
+    let selector = SourceSelector {
+        account_id: account,
+        device_id: member.device_id(),
+        device_generation: member.device().generation(),
+    };
+    let head = member.app.store().local_sources().head(selector).unwrap();
+    let membership_operation_id = RoomOperationId::from_bytes([71; 32]);
+    let joined = SpaceDirectoryJoined {
+        version: WireVersion::new(),
+        room_id: room,
+        membership_operation_id,
+        bootstrap: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    };
+    let payload = AccountOperationPayload {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        operation_kind: AccountOperationKind::SPACE_DIRECTORY_JOINED,
+        causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+        operation_body: AccountOperationBody::new(encode_canonical_body(&joined).unwrap()).unwrap(),
+    };
+    let id_body = OperationIdBody {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        account_id: account,
+        scope_id: descriptor.body.scope_id,
+        document_id: descriptor.document_id,
+        author_device_id: member.device_id(),
+        author_device_generation: member.device().generation(),
+        author_manifest_id: authority.manifest().manifest_id,
+        source_seq: head.map_or(1, |head| head.source_seq + 1),
+        previous_operation_id: head.map(|head| head.operation_id),
+        created_at_ms: 1_400,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
+        schema_version: 1,
+        payload: DomainOperationPayload::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+    };
+    let signed = member
+        .device()
+        .sign_operation(SignedOpUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_operation_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap();
+    member
+        .app
+        .local_documents()
+        .publish_at_governance_frontier(
+            &signed,
+            head,
+            authority.manifest().id_body.governance_heads.as_slice(),
+            descriptor,
+            crate::sync::DocumentActor::new(member.device_id(), member.device().generation())
+                .unwrap(),
+            crate::sync::DocumentLimits::production(),
+        )
+        .unwrap();
+
+    assert!(
+        rooms
+            .space_directory()
+            .unwrap()
+            .entries()
+            .iter()
+            .any(|entry| entry.membership_operation_id == membership_operation_id)
+    );
+    assert_eq!(rooms.space_wake_member_membership(room, account), None);
+}
+
+#[tokio::test]
+async fn registration_003_review_exact_waker_loses_authority_when_admin_is_removed() {
+    let owner = TestAccount::create("TEST wake authority owner");
+    let peer = TestAccount::create("TEST wake authority peer");
+    let (room, _) = room_with_members(&owner, &[&peer], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .appoint_admin(owner.device(), room, peer.account_id(), 1_200)
+        .unwrap();
+    let signed = peer
+        .device()
+        .sign_presence_state(PresenceStateUnsigned {
+            version: WireVersion::new(),
+            room_id: room,
+            account_id: peer.account_id(),
+            device_id: peer.device_id(),
+            device_generation: peer.device().generation(),
+            incarnation: PresenceIncarnation::from_bytes([16; 16]),
+            sequence: 1,
+            flags: PresenceFlags::NONE,
+            created_at_ms: 1_201,
+            ext: PresenceStateExt {
+                waker: Some(()),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    owner
+        .app
+        .scoped_room_runtime
+        .space_presence()
+        .admit_validated(room, vec![signed], 1_201);
+    let waker = rooms
+        .space_wake_wakers(room, owner.device_id(), 1_201)
+        .unwrap()[0];
+    assert!(rooms.space_wake_current_waker(room, waker, 1_201));
+    let mut stale = waker;
+    stale.generation += 1;
+    assert!(!rooms.space_wake_current_waker(room, stale, 1_201));
+    rooms
+        .remove_admin(owner.device(), room, peer.account_id(), 1_210)
+        .unwrap();
+    assert!(!rooms.space_wake_current_waker(room, waker, 1_211));
 }

@@ -404,12 +404,42 @@ impl HubApp {
         channels: Vec<WakeChannel>,
         muted: Vec<RoomId>,
     ) -> Result<(), &'static str> {
+        self.set_sibling_wake_space_interests_with(
+            account,
+            enabled,
+            all_spaces,
+            channels,
+            muted,
+            |room| {
+                self.scoped_rooms()
+                    .channels(room)
+                    .map(|channels| {
+                        channels
+                            .into_iter()
+                            .map(|channel| channel.channel_id)
+                            .collect()
+                    })
+                    .map_err(|_| ())
+            },
+        )
+    }
+
+    fn set_sibling_wake_space_interests_with(
+        &self,
+        account: AccountId,
+        enabled: bool,
+        all_spaces: Vec<RoomId>,
+        channels: Vec<WakeChannel>,
+        muted: Vec<RoomId>,
+        lookup: impl Fn(RoomId) -> Result<Vec<RoomChannelId>, ()>,
+    ) -> Result<(), &'static str> {
         use hub_core::sibling_wake::{MAX_WAKE_CHANNELS, MAX_WAKE_MUTED_SPACES};
         self.validate_wake_account(account)?;
         let policy = LocalSpaceWakePolicy::new(enabled, all_spaces, muted, channels);
         let mut selected = BTreeMap::new();
         let mut omitted_all = false;
         let mut omitted_mute = policy.muted_spaces.len() > MAX_WAKE_MUTED_SPACES;
+        let mut unresolved = false;
         let mut select = |channel: WakeChannel| {
             let key = (channel.room, channel.channel);
             if policy.muted_spaces.contains(&channel.room) || selected.contains_key(&key) {
@@ -431,14 +461,35 @@ impl HubApp {
                 }
             }
         }
+        let mut previous = BTreeMap::<RoomId, Vec<RoomChannelId>>::new();
+        if let Some(state) = self.sibling_wake.local(account) {
+            for channel in state
+                .channels
+                .as_slice()
+                .iter()
+                .filter(|channel| channel.all)
+            {
+                previous
+                    .entry(channel.room)
+                    .or_default()
+                    .push(channel.channel);
+            }
+        }
         'expand: for &room in &policy.all_spaces {
-            if policy.muted_spaces.contains(&room) {
+            if !enabled || policy.muted_spaces.contains(&room) {
                 continue;
             }
-            for channel in self.scoped_rooms().channels(room).unwrap_or_default() {
+            let expanded = match lookup(room) {
+                Ok(channels) => channels,
+                Err(()) => {
+                    unresolved = true;
+                    previous.remove(&room).unwrap_or_default()
+                }
+            };
+            for channel in expanded {
                 if !select(WakeChannel {
                     room,
-                    channel: channel.channel_id,
+                    channel,
                     all: true,
                 }) {
                     omitted_all = true;
@@ -467,7 +518,11 @@ impl HubApp {
                 "sibling wake interests pending because the current frame is full"
             );
         }
-        Ok(())
+        if unresolved {
+            Err("wake_interest_pending")
+        } else {
+            Ok(())
+        }
     }
 
     /// Device-local notification policy, mirrored only into this account's signed core.

@@ -18,7 +18,7 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, mailbox::MailboxSecret};
 use hub_room::GovernanceState;
-use hub_store::SpaceWakeWakerRegistration;
+use hub_store::{SpaceWakeRegistrationRecord, SpaceWakeWakerRegistration};
 use std::{collections::BTreeSet, sync::Arc};
 
 use super::projection::SpaceWakeMessageFacts;
@@ -80,7 +80,7 @@ impl ScopedRoomUseCases {
         device: DeviceId,
         now_ms: u64,
     ) -> bool {
-        self.space_wake_standing_wakers(room_id, now_ms, false)
+        self.space_wake_standing_wakers(room_id, now_ms, None)
             .is_some_and(|wakers| wakers.first().is_some_and(|waker| waker.device == device))
     }
 
@@ -285,24 +285,6 @@ impl ScopedRoomUseCases {
             return refused;
         }
         let store = self.app.store();
-        let held = store
-            .space_wake_registration(room_id, peer_account, peer_device.0)
-            .ok()
-            .flatten();
-        if let Some(held) = &held
-            && held.revision >= registration.revision
-        {
-            let state = if held.revision == registration.revision && held == &registration {
-                SpaceWakeRegisteredState::STORED
-            } else {
-                SpaceWakeRegisteredState::STALE
-            };
-            return SpaceWakeRegisterAnswer {
-                revision: registration.revision,
-                current: held.revision,
-                state,
-            };
-        }
         let registration_revision = registration.revision;
         let accepted = if registration.is_clear() {
             store.clear_space_wake_registration(
@@ -318,38 +300,47 @@ impl ScopedRoomUseCases {
             Ok(current) => {
                 // Index the row the store actually holds, not merely the one
                 // this attempt sent: a racing newer revision wins locally too.
-                let change =
-                    match store.space_wake_registration(room_id, peer_account, peer_device.0) {
-                        Ok(Some(stored)) => Some(SpaceWakeRegistrationChange::Set(Box::new(
-                            SpaceWakeWakerRegistration {
-                                room: room_id,
-                                account: peer_account,
-                                device: peer_device.0,
-                                registration: stored,
-                            },
-                        ))),
-                        Ok(None) => Some(SpaceWakeRegistrationChange::Clear {
+                let Ok(held) = store.space_wake_registration(room_id, peer_account, peer_device.0)
+                else {
+                    self.app
+                        .sibling_wake
+                        .space_wake_registration_rebuild(room_id);
+                    return refused;
+                };
+                let exact = if registration.is_clear() {
+                    held.is_none()
+                } else {
+                    held.as_ref() == Some(&registration)
+                };
+                let current = held
+                    .as_ref()
+                    .map_or(current, |row| current.max(row.revision));
+                let change = match held {
+                    Some(registration) => {
+                        SpaceWakeRegistrationChange::Set(Box::new(SpaceWakeWakerRegistration {
                             room: room_id,
                             account: peer_account,
                             device: peer_device.0,
-                        }),
-                        Err(_) => None,
-                    };
-                match change {
-                    Some(change) => self
-                        .app
-                        .sibling_wake
-                        .space_wake_registration_changed(change),
-                    // The store could not be re-read; a reload is the safe answer.
-                    None => self
-                        .app
-                        .sibling_wake
-                        .space_wake_registration_rebuild(room_id),
-                }
+                            registration,
+                        }))
+                    }
+                    None => SpaceWakeRegistrationChange::Clear {
+                        room: room_id,
+                        account: peer_account,
+                        device: peer_device.0,
+                    },
+                };
+                self.app
+                    .sibling_wake
+                    .space_wake_registration_changed(change);
                 SpaceWakeRegisterAnswer {
                     revision: registration_revision,
                     current,
-                    state: SpaceWakeRegisteredState::STORED,
+                    state: if exact && current == registration_revision {
+                        SpaceWakeRegisteredState::STORED
+                    } else {
+                        SpaceWakeRegisteredState::STALE
+                    },
                 }
             }
             Err(_) => refused,
@@ -381,7 +372,37 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         account: AccountId,
     ) -> Option<bool> {
-        let state = governance::state(&self.app, room_id).ok()?;
+        let directory = self.space_directory().ok()?;
+        let state = governance::state(&self.app, room_id).ok();
+        let entries = directory.entries();
+        let first = entries.partition_point(|entry| entry.room_id < room_id);
+        if entries
+            .get(first..)?
+            .iter()
+            .take_while(|entry| entry.room_id == room_id)
+            .any(|entry| {
+                !state
+                    .as_ref()
+                    .is_some_and(|state| state.is_admitted(entry.membership_operation_id))
+            })
+        {
+            return None;
+        }
+        if directory.is_departed(room_id) {
+            return Some(false);
+        }
+        let state = state?;
+        if let Some(incarnation) = state.membership(account) {
+            return if directory.has_left(room_id, incarnation) {
+                None
+            } else {
+                Some(true)
+            };
+        }
+        // A bounded directory cannot rule out a live rejoin it omitted.
+        if directory.dropped() != 0 {
+            return None;
+        }
         known_membership(&state, account)
     }
 
@@ -448,36 +469,112 @@ impl ScopedRoomUseCases {
         local_device: DeviceId,
         now_ms: u64,
     ) -> Option<Vec<SpaceWakeWaker>> {
-        let mut wakers = self.space_wake_standing_wakers(room_id, now_ms, true)?;
-        wakers.retain(|waker| waker.device != local_device);
-        Some(wakers)
-    }
-
-    /// Every online device with a waker hint whose account passes
-    /// `grants_mirror` and whose manifest names that device, this one
-    /// included. A raw presence hint from a plain member is ignored here.
-    fn space_wake_standing_wakers(
-        &self,
-        room_id: RoomId,
-        now_ms: u64,
-        require_authority: bool,
-    ) -> Option<Vec<SpaceWakeWaker>> {
-        let state = governance::state(&self.app, room_id).ok()?;
-        let mut wakers = Vec::new();
-        for (account, device, mirror) in self
+        if !self
             .app
             .scoped_room_runtime
             .space_presence()
-            .waker_devices(room_id, now_ms, require_authority)?
+            .has_remote_wake_presence(room_id)
         {
-            if !state
-                .permission_of(account)
-                .is_some_and(RoomPermissions::grants_mirror)
-            {
+            return None;
+        }
+        self.space_wake_standing_wakers(room_id, now_ms, Some(local_device))
+    }
+
+    pub(crate) fn space_wake_observed_device(
+        &self,
+        room: RoomId,
+        registration: &SpaceWakeRegistrationRecord,
+    ) -> bool {
+        self.app
+            .scoped_room_runtime
+            .space_presence()
+            .observed_wake_device(
+                room,
+                registration.account,
+                DeviceId::from_bytes(registration.device),
+            )
+    }
+
+    pub(crate) fn space_wake_saved_waker_permitted(
+        &self,
+        room: RoomId,
+        registration: &SpaceWakeRegistrationRecord,
+    ) -> Option<bool> {
+        if !self.space_wake_waker_permitted(room, registration.account)? {
+            return Some(false);
+        }
+        let authority = self.resolve_authority(room, registration.account).ok()?;
+        Some(
+            authority
+                .current_manifest()
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .any(|device| {
+                    device.device_id.into_bytes() == registration.device
+                        && device.iroh_endpoint_id.into_bytes() == registration.endpoint
+                }),
+        )
+    }
+
+    pub(crate) fn space_wake_current_waker(
+        &self,
+        room: RoomId,
+        waker: SpaceWakeWaker,
+        now_ms: u64,
+    ) -> bool {
+        if self.space_wake_waker_permitted(room, waker.account) != Some(true)
+            || !self
+                .app
+                .scoped_room_runtime
+                .space_presence()
+                .current_remote_waker(room, waker.account, waker.device, waker.generation, now_ms)
+        {
+            return false;
+        }
+        self.resolve_authority(room, waker.account)
+            .is_ok_and(|authority| {
+                authority
+                    .current_manifest()
+                    .id_body
+                    .active_devices
+                    .as_slice()
+                    .iter()
+                    .any(|device| {
+                        device.device_id == waker.device
+                            && device.device_generation == waker.generation
+                            && device.iroh_endpoint_id == waker.endpoint
+                            && device.encryption_public_key == waker.encryption_key
+                    })
+            })
+    }
+
+    /// Reads the first eligible distinct endpoints in presence order. The
+    /// device running a member pass is excluded before authority lookup.
+    fn space_wake_standing_wakers(
+        &self,
+        room: RoomId,
+        now_ms: u64,
+        exclude_local: Option<DeviceId>,
+    ) -> Option<Vec<SpaceWakeWaker>> {
+        let state = governance::state(&self.app, room).ok()?;
+        let presence = self.app.scoped_room_runtime.space_presence();
+        let mut after = None;
+        let mut wakers: Vec<SpaceWakeWaker> = Vec::new();
+        let limit = if exclude_local.is_some() { 2 } else { 1 };
+        while wakers.len() < limit {
+            let Some(candidate) = presence.next_waker(room, after, now_ms, exclude_local.is_none())
+            else {
+                break;
+            };
+            after = Some(candidate.order);
+            let (non_mirror, device, account) = candidate.order;
+            if Some(device) == exclude_local || !state.may_mirror(account) {
                 continue;
             }
-            let Ok(authority) = self.resolve_authority(room_id, account) else {
-                if require_authority {
+            let Ok(authority) = self.resolve_authority(room, account) else {
+                if exclude_local.is_some() {
                     return None;
                 }
                 continue;
@@ -488,20 +585,28 @@ impl ScopedRoomUseCases {
                 .active_devices
                 .as_slice()
                 .iter()
-                .find(|entry| entry.device_id == device)
+                .find(|entry| {
+                    entry.device_id == device && entry.device_generation == candidate.generation
+                })
             else {
                 continue;
             };
+            if wakers
+                .iter()
+                .any(|waker| waker.endpoint == entry.iroh_endpoint_id)
+            {
+                continue;
+            }
             wakers.push(SpaceWakeWaker {
                 endpoint: entry.iroh_endpoint_id,
                 account,
                 device,
+                generation: candidate.generation,
+                available_since_ms: candidate.available_since_ms,
                 encryption_key: entry.encryption_public_key,
-                mirror,
+                mirror: !non_mirror,
             });
         }
-        wakers
-            .sort_by_key(|waker| hub_core::space_wake::waker_order_key(waker.device, waker.mirror));
         Some(wakers)
     }
 }

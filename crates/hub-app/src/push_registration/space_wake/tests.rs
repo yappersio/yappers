@@ -36,6 +36,8 @@ fn waker(endpoint: u8, mirror: bool) -> SpaceWakeWaker {
         endpoint: IrohEndpointId::from_bytes([endpoint; 32]),
         account: account(endpoint + 10),
         device: DeviceId::from_bytes([endpoint + 20; 32]),
+        generation: 1,
+        available_since_ms: 0,
         encryption_key: X25519PublicKey::from_bytes([endpoint + 30; 32]),
         mirror,
     }
@@ -122,7 +124,21 @@ fn a_plan_never_exceeds_the_store_caps() {
             all: index != 70,
         })
         .collect();
-    let plan = plan(&state, &input(&mailboxes, &wakers, &settings, NOW));
+    let cleanup = plan(&state, &input(&mailboxes, &wakers, &settings, NOW));
+    assert!(cleanup.replacement_pending);
+    assert!(grants(&cleanup).iter().all(|(_, _, active, _, _)| !active));
+    let (retired, clear) = registrations(&cleanup).pop().unwrap();
+    assert!(clear.is_clear());
+    let mut retry = cleanup.state.clone();
+    super::runtime::rearm_unacknowledged(&state, &mut retry, retired.into_bytes());
+    let pending = plan(&retry, &input(&mailboxes, &wakers, &settings, NOW + 1));
+    assert!(pending.replacement_pending);
+    assert!(registrations(&pending)[0].1.revision > clear.revision);
+    assert!(!grants(&pending).iter().any(|(_, _, active, _, _)| *active));
+    let plan = plan(
+        &cleanup.state,
+        &input(&mailboxes, &wakers, &settings, NOW + 2),
+    );
     assert!(
         plan.state.wakers.len() <= 4,
         "the store accepts four waker rows"
@@ -180,6 +196,7 @@ fn input<'a>(
         settings: settings.clone(),
         wakers,
         lost_standing: &[],
+        observed_absences: &[],
         grant_id: &grant_id_for,
         now_ms,
     }
@@ -421,7 +438,8 @@ fn a_policy_change_marks_a_retained_offline_registration_due() {
         .find(|row| row.endpoint == [5; 32])
         .expect("the offline waker's row is retained");
     assert_eq!(
-        retained.issued_at_ms, 0,
+        retained.issued_at_ms,
+        NOW | REGISTRATION_DUE,
         "the retained row must be due for the new policy"
     );
 }
@@ -610,10 +628,14 @@ fn an_offline_waker_keeps_its_grant_until_standing_is_lost_or_seven_days_pass() 
     );
     assert_eq!(losing.state.registrations.len(), 1);
 
-    let gone = plan(
-        &first.state,
-        &input(&mailboxes, &[], &settings, NOW + SPACE_WAKE_REFRESH_MS + 1),
+    let mut gone_input = input(&mailboxes, &[], &settings, NOW + SPACE_WAKE_REFRESH_MS + 1);
+    assert!(
+        plan(&first.state, &gone_input).actions.is_empty(),
+        "startup has no evidence about these devices"
     );
+    let observed = all.map(|waker| waker.endpoint);
+    gone_input.observed_absences = &observed;
+    let gone = plan(&first.state, &gone_input);
     assert_eq!(grants(&gone).len(), 4);
     assert!(grants(&gone).iter().all(|(_, _, active, _, _)| !*active));
     assert_eq!(gone.state.wakers.len(), 4);
@@ -769,4 +791,31 @@ fn no_route_or_no_mailbox_never_changes_anything() {
     assert!(plan_without_route.actions.is_empty());
     let plan_without_mailbox = plan(&state(), &input(&[], &all, &settings, NOW));
     assert!(plan_without_mailbox.actions.is_empty());
+}
+
+#[test]
+fn registration_003_review_returned_waker_is_immediately_due() {
+    let routes = [mailbox(1, 21)];
+    let original = settings(true);
+    let mut online = [waker(2, true)];
+    let saved = plan(&state(), &input(&routes, &online, &original, NOW)).state;
+    online[0].available_since_ms = NOW + 5_000;
+    let retry = plan(&saved, &input(&routes, &online, &original, NOW + 5_001));
+    let (endpoint, registration) = registrations(&retry).pop().unwrap();
+    assert!(registration.issued_at_ms - NOW < 60_000);
+    let mut acked = retry.state;
+    record_stored_registration(
+        &mut acked,
+        endpoint,
+        online[0].account,
+        online[0].device,
+        online[0].encryption_key,
+        &registration,
+        registration.revision,
+    );
+    assert!(
+        plan(&acked, &input(&routes, &online, &original, NOW + 15_000))
+            .actions
+            .is_empty()
+    );
 }

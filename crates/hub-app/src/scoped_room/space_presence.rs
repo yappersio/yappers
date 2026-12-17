@@ -545,6 +545,9 @@ struct RoomBook {
     /// The latest valid state of each member device, an `OFFLINE` one
     /// included until it expires.
     held: BTreeMap<(AccountId, DeviceId), HeldPresence>,
+    /// Eligible live hints in the election order. Ordinary presence is never
+    /// walked when the member planner asks for its first two wakers.
+    waker_order: BTreeSet<WakerOrder>,
     /// The supersession floor each device's expired state left, while it
     /// stays ([`FLOOR_KEEP_MS`]).
     floors: BTreeMap<(AccountId, DeviceId), Floor>,
@@ -694,6 +697,20 @@ struct HeldPresence {
     receipt_ms: u64,
     /// Its gossip id.
     gossip_id: RoomOperationId,
+    waker_since_ms: Option<u64>,
+}
+
+pub(super) type WakerOrder = (bool, DeviceId, AccountId);
+
+pub(super) struct WakerPresence {
+    pub order: WakerOrder,
+    pub generation: u32,
+    pub available_since_ms: u64,
+}
+
+fn waker_order(account: AccountId, device: DeviceId, mirror: bool) -> WakerOrder {
+    let (rank, device) = hub_core::space_wake::waker_order_key(device, mirror);
+    (rank, device, account)
 }
 
 impl HeldPresence {
@@ -1130,6 +1147,7 @@ impl RoomBook {
         state: SignedPresenceState,
         now_ms: u64,
         change: &mut RoomChange,
+        waker_permitted: bool,
     ) -> Option<(RoomOperationId, bool)> {
         let gossip_id = derive_presence_gossip_id(&state).ok()?;
         let unsigned = &state.unsigned;
@@ -1146,35 +1164,44 @@ impl RoomBook {
         }
         let account_id = unsigned.account_id;
         let incarnation = unsigned.incarnation;
-        let held = HeldPresence {
+        let mut held = HeldPresence {
             state: state.clone(),
             receipt_ms: now_ms,
             gossip_id,
+            waker_since_ms: None,
         };
         let clamped_ms = held.clamped_ms();
         let expires_at_ms = held.expires_at_ms();
         let online = held.is_online(now_ms);
-        let replaced = self.held.insert(key, held);
         // The device itself, not only its account: a file it uploaded is fetched from it first,
         // so its return counts while another device of the account is online already. A new
         // incarnation is a restart, a return too, though the state it replaces still reads
         // online: its process ended without an `OFFLINE` state.
-        let was_online = replaced.as_ref().filter(|held| held.is_online(now_ms));
-        let previous_waker = was_online
-            .filter(|held| held.state.unsigned.waker())
-            .map(|held| {
-                (
-                    held.state.unsigned.mirror(),
-                    held.state.unsigned.device_generation,
-                )
-            });
-        let next_waker =
-            (online && unsigned.waker()).then(|| (unsigned.mirror(), unsigned.device_generation));
-        if previous_waker != next_waker {
-            change.wakers_changed.insert(account_id);
-        }
+        let previous = self.held.get(&key);
+        let was_online = previous.filter(|held| held.is_online(now_ms));
         let restarted =
             was_online.is_some_and(|held| held.state.unsigned.incarnation != incarnation);
+        let previous_waker = was_online.and_then(|held| {
+            let previous = &held.state.unsigned;
+            held.waker_since_ms
+                .map(|since| ((previous.mirror(), previous.device_generation), since))
+        });
+        let next_waker = (online && unsigned.waker() && waker_permitted)
+            .then(|| (unsigned.mirror(), unsigned.device_generation));
+        let waker_changed = previous_waker.map(|(rank, _)| rank) != next_waker
+            || (next_waker.is_some() && restarted);
+        if let Some((mirror, _)) = next_waker {
+            held.waker_since_ms = Some(if waker_changed {
+                now_ms
+            } else {
+                previous_waker.map_or(now_ms, |(_, since)| since)
+            });
+            self.waker_order
+                .insert(waker_order(account_id, key.1, mirror));
+        }
+        if waker_changed {
+            change.wakers_changed.insert(account_id);
+        }
         if online && (was_online.is_none() || restarted) {
             change.device_came_online.push(account_id);
         }
@@ -1182,7 +1209,14 @@ impl RoomBook {
         if online && restarted {
             change.came_online.push(account_id);
         }
-        if let Some(replaced) = replaced {
+        if let Some(replaced) = self.held.insert(key, held) {
+            let old_mirror = replaced.state.unsigned.mirror();
+            if replaced.waker_since_ms.is_some()
+                && next_waker.is_none_or(|(mirror, _)| mirror != old_mirror)
+            {
+                self.waker_order
+                    .remove(&waker_order(account_id, key.1, old_mirror));
+            }
             self.ids.remove(&replaced.gossip_id);
             self.expiries.remove(&(replaced.expires_at_ms(), key));
         }
@@ -1287,7 +1321,9 @@ impl RoomBook {
             if let Some(held) = self.held.remove(key) {
                 self.ids.remove(&held.gossip_id);
                 let unsigned = held.state.unsigned;
-                if unsigned.waker() && !unsigned.flags.contains(PresenceFlags::OFFLINE) {
+                if held.waker_since_ms.is_some() {
+                    self.waker_order
+                        .remove(&waker_order(key.0, key.1, unsigned.mirror()));
                     change.wakers_changed.insert(key.0);
                 }
                 let keep_until_ms = unsigned.created_at_ms.saturating_add(FLOOR_KEEP_MS);
@@ -1338,6 +1374,8 @@ impl RoomBook {
     fn drop_accounts(&mut self, lost: &BTreeSet<AccountId>, change: &mut RoomChange) {
         self.held
             .retain(|(account_id, _), _| !lost.contains(account_id));
+        self.waker_order
+            .retain(|(_, _, account)| !lost.contains(account));
         self.floors
             .retain(|(account_id, _), _| !lost.contains(account_id));
         self.expiries
@@ -2001,30 +2039,85 @@ impl ScopedSpacePresence {
         result
     }
 
-    /// The online devices that announced the waker hint in `room_id`, with
-    /// whether each also announced the mirror hint. A member pass waits
-    /// for evidence of remote presence before treating absences as known.
-    pub(super) fn waker_devices(
+    /// Read one candidate so governance and manifest checks can run outside
+    /// the presence lock. A caller resumes strictly after its last key.
+    pub(super) fn next_waker(
         &self,
         room_id: RoomId,
+        after: Option<WakerOrder>,
         now_ms: u64,
-        require_remote: bool,
-    ) -> Option<BTreeSet<(AccountId, DeviceId, bool)>> {
+        include_local: bool,
+    ) -> Option<WakerPresence> {
+        use std::ops::Bound::{Excluded, Unbounded};
+
         let book = self.state();
         let room = book.rooms.get(&room_id)?;
-        if require_remote && room.held.is_empty() && room.floors.is_empty() {
-            return None;
-        }
-        let mut result: BTreeSet<_> = room
-            .held
-            .iter()
-            .filter(|(_, held)| held.waker(now_ms))
-            .map(|((account, device), held)| (*account, *device, held.state.unsigned.mirror()))
-            .collect();
-        if let Some((account, device, mirror)) = own_waker(&book, room, now_ms) {
-            result.insert((account, device, mirror));
-        }
-        Some(result)
+        let remote = room
+            .waker_order
+            .range((after.map_or(Unbounded, Excluded), Unbounded))
+            .find_map(|&(order, device, account)| {
+                let held = room.held.get(&(account, device))?;
+                held.waker(now_ms).then_some(WakerPresence {
+                    order: (order, device, account),
+                    generation: held.state.unsigned.device_generation,
+                    available_since_ms: held.waker_since_ms?,
+                })
+            });
+        let local = include_local
+            .then(|| {
+                let (account, device, mirror) = own_waker(&book, room, now_ms)?;
+                let order = waker_order(account, device, mirror);
+                after
+                    .is_none_or(|after| order > after)
+                    .then_some(WakerPresence {
+                        order,
+                        generation: room.own.as_ref()?.unsigned.device_generation,
+                        available_since_ms: 0,
+                    })
+            })
+            .flatten();
+        remote
+            .into_iter()
+            .chain(local)
+            .min_by_key(|candidate| candidate.order)
+    }
+
+    pub(super) fn has_remote_wake_presence(&self, room_id: RoomId) -> bool {
+        self.state()
+            .rooms
+            .get(&room_id)
+            .is_some_and(|room| !room.held.is_empty())
+    }
+
+    pub(super) fn observed_wake_device(
+        &self,
+        room: RoomId,
+        account: AccountId,
+        device: DeviceId,
+    ) -> bool {
+        self.state().rooms.get(&room).is_some_and(|book| {
+            book.held.contains_key(&(account, device))
+                || book.floors.contains_key(&(account, device))
+        })
+    }
+
+    pub(super) fn current_remote_waker(
+        &self,
+        room: RoomId,
+        account: AccountId,
+        device: DeviceId,
+        generation: u32,
+        now_ms: u64,
+    ) -> bool {
+        self.state()
+            .rooms
+            .get(&room)
+            .and_then(|book| book.held.get(&(account, device)))
+            .is_some_and(|held| {
+                held.waker_since_ms.is_some()
+                    && held.waker(now_ms)
+                    && held.state.unsigned.device_generation == generation
+            })
     }
 
     /// #69 (owner decision 2026-12-14): whether one device of `account_id` shows online in
@@ -2417,12 +2510,24 @@ impl ScopedSpacePresence {
     /// at `now_ms`; the effects name the gossip ids of the states taken
     /// newly and of those already held ([`Effects::taken`]), for the gossip
     /// tree.
+    #[cfg(test)]
     fn admit(
         &self,
         room_id: RoomId,
         states: Vec<SignedPresenceState>,
         evidence: Vec<SignedPresenceState>,
         now_ms: u64,
+    ) -> Effects {
+        self.admit_with_waker_standing(room_id, states, evidence, now_ms, |_| true)
+    }
+
+    fn admit_with_waker_standing(
+        &self,
+        room_id: RoomId,
+        states: Vec<SignedPresenceState>,
+        evidence: Vec<SignedPresenceState>,
+        now_ms: u64,
+        waker_permitted: impl Fn(AccountId) -> bool,
     ) -> Effects {
         let mut effects = Effects::default();
         let mut book = self.state();
@@ -2438,7 +2543,8 @@ impl ScopedSpacePresence {
         let room = rooms.entry(room_id).or_default();
         let mut change = RoomChange::default();
         for state in states {
-            match room.admit(state, now_ms, &mut change) {
+            let eligible = state.unsigned.waker() && waker_permitted(state.unsigned.account_id);
+            match room.admit(state, now_ms, &mut change, eligible) {
                 Some((gossip_id, true)) => effects.taken.push(gossip_id),
                 Some((gossip_id, false)) => effects.already_held.push(gossip_id),
                 None => {}
@@ -3444,16 +3550,19 @@ impl SessionPresence {
         };
         let answering = now_ms < self.answer_until_ms.load(Ordering::Acquire);
         let evidence_open = answering && self.asked_last_seen.load(Ordering::Acquire);
-        let (fresh, evidence) = self.validated(states, evidence_open, now_ms);
+        let (fresh, evidence, standing) = self.validated(states, evidence_open, now_ms);
         if fresh.is_empty() && evidence.is_empty() {
             return;
         }
-        let mut effects = self.app.scoped_room_runtime.space_presence().admit(
-            self.room_id,
-            fresh,
-            evidence,
-            now_ms,
-        );
+        let mut effects = self
+            .app
+            .scoped_room_runtime
+            .space_presence()
+            .admit_with_waker_standing(self.room_id, fresh, evidence, now_ms, |account| {
+                standing
+                    .as_ref()
+                    .is_some_and(|state| state.may_mirror(account))
+            });
         let taken = std::mem::take(&mut effects.taken);
         effects.apply(&self.app);
         if answering && !taken.is_empty() {
@@ -3512,11 +3621,15 @@ impl SessionPresence {
             })
             .map(|(_, state)| state)
             .collect();
-        let (fresh, _) = self.validated(states, false, now_ms);
+        let (fresh, _, standing) = self.validated(states, false, now_ms);
         let mut effects = if fresh.is_empty() {
             Effects::default()
         } else {
-            presence.admit(self.room_id, fresh, Vec::new(), now_ms)
+            presence.admit_with_waker_standing(self.room_id, fresh, Vec::new(), now_ms, |account| {
+                standing
+                    .as_ref()
+                    .is_some_and(|state| state.may_mirror(account))
+            })
         };
         let taken: Vec<(RoomOperationId, u16)> = std::mem::take(&mut effects.taken)
             .into_iter()
@@ -3582,7 +3695,11 @@ impl SessionPresence {
         states: Vec<SignedPresenceState>,
         evidence_open: bool,
         now_ms: u64,
-    ) -> (Vec<SignedPresenceState>, Vec<SignedPresenceState>) {
+    ) -> (
+        Vec<SignedPresenceState>,
+        Vec<SignedPresenceState>,
+        Option<Arc<GovernanceState>>,
+    ) {
         let presence = self.app.scoped_room_runtime.space_presence();
         let mut space: Option<Option<Arc<GovernanceState>>> = None;
         let mut fresh = Vec::new();
@@ -3640,7 +3757,7 @@ impl SessionPresence {
                 evidence.push(state);
             }
         }
-        (fresh, evidence)
+        (fresh, evidence, space.flatten())
     }
 
     /// Answers the peer's `PresenceRequest` on `topic` with one page and its
@@ -4976,6 +5093,29 @@ mod tests {
     }
 
     #[test]
+    fn registration_003_review_eligible_arrivals_visit_a_constant_number_per_drain() {
+        let measure = |count| {
+            let presence = ScopedSpacePresence::default();
+            let _ = take_expiry_reads_for_test();
+            for device in 1..=count {
+                let mut arriving = state(device, device, 1, 1, PresenceFlags::NONE, NOW);
+                arriving.unsigned.ext.waker = Some(());
+                presence.admit(room(), vec![arriving], Vec::new(), NOW);
+                let first = presence.next_waker(room(), None, NOW, false).unwrap();
+                if device > 1 {
+                    assert!(
+                        presence
+                            .next_waker(room(), Some(first.order), NOW, false)
+                            .is_some()
+                    );
+                }
+            }
+            take_expiry_reads_for_test()
+        };
+        assert!(measure(100) <= 2 * measure(50) + 5);
+    }
+
+    #[test]
     fn space_activity_tracks_live_devices_and_invalidates_only_visible_changes() {
         let mut book = RoomBook::default();
         let game = activity("Game");
@@ -4996,7 +5136,7 @@ mod tests {
             let mut report = state(1, device, 1, sequence, PresenceFlags::NONE, at);
             report.unsigned.ext.activity = value.cloned();
             let mut change = RoomChange::default();
-            assert!(book.admit(report, at, &mut change).is_some());
+            assert!(book.admit(report, at, &mut change, true).is_some());
             assert_eq!(change.changed, changed);
             assert_eq!(book.activity_of(account(1), at).as_ref(), Some(expected));
         };
