@@ -191,6 +191,25 @@ describe("DeviceInspector", () => {
     expect(byRole(html, "button", "Close device details")).not.toBeNull();
   });
 
+  it("draws no second header or close when embedded in the phone's one side panel", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <DeviceInspector
+          projection={projection([LOCAL, REMOTE])}
+          target={{ deviceId: "remote", deviceGeneration: 3 }}
+          sessionId={1}
+          onClose={() => undefined}
+          embedded
+        />
+      </I18nProvider>,
+    );
+    expect(html).not.toContain("device-inspector-header");
+    expect(html).not.toContain("device-inspector-title");
+    expect(byRole(html, "button", "Close device details")).toBeNull();
+    expect(byRole(html, "button", "Revoke device")).not.toBeNull();
+    expect(html).toContain("Device id");
+  });
+
 
   it("speaks plain Turkish, with no generation or projection words", () => {
     const html = render([LOCAL, REMOTE], "remote", { locale: "tr" });

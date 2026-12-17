@@ -41,18 +41,22 @@ import { revokeNote, type RevokeNote } from "./governanceModel";
  * The prop shape (`projection`, `target`, `sessionId`) matches `shared/utility/InspectorHost.tsx`
  * (shared, unedited): a device selected from Home or the command palette still opens this same
  * component as its Utility Layer overlay; `device` is `null` once the target drops out of the
- * account snapshot -- the stale, "not found" state.
+ * account snapshot -- the stale, "not found" state. `embedded` is for the phone's one side
+ * panel, whose own header already names the panel and holds its close: the inspector then
+ * draws no second header or close.
  */
 export function DeviceInspector({
   projection,
   target,
   sessionId,
   onClose,
+  embedded = false,
 }: {
   projection: DevicesProjection;
   target: DeviceTarget;
   sessionId: number;
   onClose(): void;
+  embedded?: boolean;
 }) {
   const { messages, localeTag } = useI18n();
   const text = messages.devices;
@@ -128,6 +132,7 @@ export function DeviceInspector({
   return (
     <>
     <SheetPanel data-device-target={deviceTargetKey(target)} data-request-generation={sessionId}>
+      {!embedded && (
       <header className="device-inspector-header">
         <span className="device-inspector-icon" aria-hidden="true">
           {device === null ? <ShieldAlert size={20} /> : <Laptop size={20} />}
@@ -150,6 +155,7 @@ export function DeviceInspector({
           icon={<CloseIcon aria-hidden="true" size={18} />}
         />
       </header>
+      )}
 
       {device === null ? (
         <div className="device-inspector-stale" role="status">
