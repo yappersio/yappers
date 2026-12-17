@@ -328,11 +328,13 @@ impl SpaceWaker {
         if !resumed {
             let index = room_index(&app, &mut self.rooms, room_id, now_ms)?;
             let targets = scoped.space_wake_targets(room_id, channel_id, &facts, index, now_ms);
+            let coalesce = self.coalesce.lock().unwrap_or_else(PoisonError::into_inner);
             *pending = Some(group_routes(
                 index,
                 targets
                     .into_iter()
                     .map(|target| (target.account, target.class, target.devices)),
+                |target| !coalesce.blocks(room_id, target, now),
             ));
         }
         let round = pending.as_mut()?;
@@ -548,10 +550,11 @@ impl WakeRound {
 fn group_routes(
     index: &RoomRegistrationIndex,
     targets: impl IntoIterator<Item = (AccountId, SpaceWakeTargetClass, BTreeSet<DeviceId>)>,
+    eligible: impl Fn(WakeTarget) -> bool,
 ) -> WakeRound {
     let mut routes: Vec<RouteGroup> = Vec::new();
     let mut by_key = HashMap::new();
-    let mut entry_count = 0;
+    let mut largest = 0;
     #[cfg(test)]
     let mut group_visits = 0;
     for (account, class, devices) in targets {
@@ -568,6 +571,9 @@ fn group_routes(
                 device: (account, row.device),
                 class,
             };
+            if !eligible(target) {
+                continue;
+            }
             for store in row.registration.stores.as_slice() {
                 #[cfg(test)]
                 {
@@ -602,7 +608,7 @@ fn group_routes(
                         entry,
                         targets: Vec::new(),
                     });
-                    entry_count += 1;
+                    largest = largest.max(group.route.entries.len());
                     position
                 });
                 if let Some(routed) = group.route.entries.get_mut(position) {
@@ -615,7 +621,7 @@ fn group_routes(
     // A route's entry count cannot exceed the total. Buckets preserve
     // encounter order for ties and avoid sorting routes against each other.
     let mut buckets = Vec::new();
-    buckets.resize_with(entry_count + 1, Vec::new);
+    buckets.resize_with(largest + 1, Vec::new);
     for group in routes {
         #[cfg(test)]
         {
@@ -949,6 +955,7 @@ mod tests {
             targets
                 .into_iter()
                 .map(|(account, devices)| (account, SpaceWakeTargetClass::Mention, devices)),
+            |_| true,
         )
     }
 
@@ -1069,6 +1076,38 @@ mod tests {
         let second = dispatch(&mut waker, &mut round).await;
         assert_eq!(second.completed, 1);
         assert_eq!(records.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn waker_003_largest_route_counts_only_due_targets() {
+        let account = AccountId::from_bytes([2; 32]);
+        let rows: Vec<_> = (1..=5)
+            .map(|phone| {
+                let endpoint = if phone <= 3 { 1 } else { 2 };
+                row(account, phone, vec![wake_store(endpoint, phone)])
+            })
+            .collect();
+        let devices = rows.iter().map(|row| row.device).collect();
+        let index = RoomRegistrationIndex::build(rows, |_| BTreeSet::new());
+        let mut coalesce = DeviceCooldowns::default();
+        let now = Instant::now();
+        for phone in 1..=2 {
+            coalesce.accept(
+                room(),
+                WakeTarget {
+                    device: (account, DeviceId::from_bytes([phone; 32])),
+                    class: SpaceWakeTargetClass::Mention,
+                },
+                now,
+            );
+        }
+        let round = group_routes(
+            &index,
+            [(account, SpaceWakeTargetClass::Mention, devices)],
+            |target| !coalesce.blocks(room(), target, now),
+        );
+        assert_eq!(round.ready.front().unwrap().key, route_key(2));
+        assert_eq!(round.ready.back().unwrap().entries.len(), 1);
     }
 
     #[tokio::test(start_paused = true)]
