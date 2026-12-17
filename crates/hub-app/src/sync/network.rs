@@ -221,6 +221,9 @@ impl DeviceSyncHandler {
                         invalidation.finalize(self.app.as_ref(), account_id, rebuilt, &[], report);
                     if result.is_ok() {
                         finalization?;
+                        if rebuild_view && report.applied_changes > 0 {
+                            self.app.refresh_own_devices(account_id);
+                        }
                         session.finish_mailbox().await?;
                     }
                 }

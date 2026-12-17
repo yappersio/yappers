@@ -332,3 +332,59 @@ async fn account_sync_responder_rebuilds_once_when_a_connection_ends() {
     bounded(second_server.shutdown()).await;
     bounded(first_server.shutdown()).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pushed_label_only_declaration_refreshes_the_receivers_device_cache() {
+    let (first, _first_dir) = account();
+    let (second, _second_dir) = fresh_sibling(&first);
+    let first_server = bounded(BuddyServer::start(first.clone())).await;
+    let second_server = bounded(BuddyServer::start(second.clone())).await;
+    let now = hub_core::time::unix_now_ms_saturating();
+    let second_device = second_server.node.signing_device();
+    let key = (
+        second_server.node.identity().device_id(),
+        second_server.node.identity().device_generation(),
+    );
+    let active = crate::DeviceAuthorityStatus::Active;
+    assert_eq!(
+        first
+            .own_device_seen(key, active, now)
+            .unwrap()
+            .name,
+        None,
+        "the receiver has not learned the shifted declaration yet"
+    );
+    second.set_local_device_label("Work phone", "android");
+    assert!(
+        second
+            .account_checkpoints()
+            .declare_device(second_device, now)
+            .unwrap()
+            .is_some()
+    );
+    let mut invalidations = first.subscribe_state_invalidations();
+    // Second drives this pass, pushing its newer account core to the responding first device.
+    sync_pass(
+        &second,
+        &second_server.node,
+        first_server.node.endpoint().addr(),
+        first_server.node.identity().device_id(),
+        first_server.node.identity().device_generation(),
+    )
+    .await;
+    let seen = first.own_device_seen(key, active, now).unwrap();
+    assert_eq!(seen.name.as_deref(), Some("Work phone"));
+    assert_eq!(seen.platform.as_deref(), Some("android"));
+    assert!(
+        std::iter::from_fn(|| invalidations.try_recv().ok()).any(|event| {
+            event.account_id == first_server.account()
+                && event
+                    .scopes
+                    .as_slice()
+                    .contains(&crate::StateInvalidationScope::AccountProjection)
+        }),
+        "the receiver invalidates the projection after refreshing declarations"
+    );
+    bounded(second_server.shutdown()).await;
+    bounded(first_server.shutdown()).await;
+}
