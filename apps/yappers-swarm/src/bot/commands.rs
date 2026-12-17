@@ -4,6 +4,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    future::Future,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -77,6 +78,29 @@ impl Args<'_> {
             })
             .unwrap_or_default()
     }
+}
+
+fn restore_offer_error(code: &'static str) -> CmdError {
+    CmdError::new(code, "friend backup offer")
+}
+
+async fn restore_ask<T: serde::Serialize>(
+    action: impl Future<Output = Result<T, CmdError>>,
+) -> CmdResult {
+    let (response, offer_id) =
+        hub_app::HubApp::request_backup_merge_offer(action, restore_offer_error).await?;
+    let mut response = to_json(&response)?;
+    response["offerId"] = json!(offer_id);
+    Ok(response)
+}
+
+async fn merge_friend_backup<T: serde::Serialize>(
+    offer_id: String,
+    action: impl Future<Output = Result<T, CmdError>>,
+) -> CmdResult {
+    let result =
+        hub_app::HubApp::act_on_backup_merge_offer(offer_id, action, restore_offer_error).await?;
+    to_json(&result)
 }
 
 pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
@@ -839,17 +863,26 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             )?)
         }
         // #59: the "Get your backup from a trusted friend" dialog's ask.
-        "restore_ask" => Ok(to_json(
-            &bot.state
-                .ask_friend_for_restore_backup(
-                    a.opt_str("code"),
-                    a.opt_str("accountId"),
-                    root_password(),
-                )
-                .await?,
-        )?),
+        "restore_ask" => {
+            restore_ask(async {
+                bot.state
+                    .ask_friend_for_restore_backup(
+                        a.opt_str("code"),
+                        a.opt_str("accountId"),
+                        root_password(),
+                    )
+                    .await
+                    .map_err(CmdError::from)
+            })
+            .await
+        }
         // Owner request 2026-11-06: merge a friend's copy into a working device.
-        "merge_friend_backup" => Ok(to_json(&bot.state.merge_friend_backup().await?)?),
+        "merge_friend_backup" => {
+            merge_friend_backup(a.str("offerId")?, async {
+                bot.state.merge_friend_backup().await.map_err(CmdError::from)
+            })
+            .await
+        }
         "restore_skip" => {
             bot.state.skip_restore_backup_search()?;
             Ok(json!({}))
@@ -3153,6 +3186,11 @@ fn call_owner(state: &Value) -> Result<Value, CmdError> {
 #[cfg(test)]
 mod restore_offer_tests {
     use super::*;
+    use hub_core::{
+        account_state_export::ExportPreferences,
+        bounded::{BoundedString, BoundedVec},
+    };
+    use hub_crypto::{OsEntropy, VaultPassword};
 
     #[tokio::test]
     async fn bot_restore_offer_rejects_missing_and_stale_merge_ids() {
@@ -3194,6 +3232,73 @@ mod restore_offer_tests {
             .unwrap_err()
             .code,
             "account_import_selection_changed"
+        );
+    }
+
+    #[tokio::test]
+    async fn bot_restore_offer_commands_merge_only_the_matching_copy() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(hub_app::HubApp::open(Some(directory.path())).unwrap());
+        let password = VaultPassword::new("disposable swarm offer test");
+        app.create_account(hub_app::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let root = app
+            .open_local_root_with_password(password, now_ms())
+            .await
+            .unwrap();
+        let preferences = ExportPreferences {
+            language: BoundedString::new("en".to_owned()).unwrap(),
+            theme: BoundedString::new("dark".to_owned()).unwrap(),
+            requests_with_code: None,
+            requests_from_spaces: None,
+            protect_trusted_friends: None,
+            nicknames: BoundedVec::new(Vec::new()).unwrap(),
+            spaces: BoundedVec::new(Vec::new()).unwrap(),
+            desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        };
+        let a = app
+            .export_account_state(Some(&root), preferences.clone(), &mut OsEntropy)
+            .unwrap();
+        let b = app
+            .export_account_state(Some(&root), preferences, &mut OsEntropy)
+            .unwrap();
+        let ask = |bytes: Vec<u8>| {
+            let app = &app;
+            let root = &root;
+            restore_ask(async move {
+                app.stage_swarm_merge_offer(root, bytes)
+                    .map_err(|e| CmdError::new("fixture", e.to_string()))?;
+                Ok(json!({"outcome": "review"}))
+            })
+        };
+        let a_reply = ask(a.bytes().to_vec()).await.unwrap();
+        let b_reply = ask(b.bytes().to_vec()).await.unwrap();
+        let a_id = Args(&a_reply).str("offerId").unwrap();
+        let b_id = Args(&b_reply).str("offerId").unwrap();
+        assert_ne!(a_id, b_id);
+
+        let merge = || async {
+            let merged = app
+                .merge_reviewed_backup()
+                .await
+                .map_err(|e| CmdError::new("fixture", e.to_string()))?
+                .unwrap();
+            Ok(data_encoding::HEXLOWER.encode(&merged.ciphertext_hash))
+        };
+        assert_eq!(
+            merge_friend_backup(a_id, merge()).await.unwrap_err().code,
+            "account_import_selection_changed"
+        );
+        assert_eq!(
+            merge_friend_backup(b_id, merge()).await.unwrap(),
+            json!(data_encoding::HEXLOWER.encode(
+                &hub_core::account_backup::decode_account_backup(b.bytes())
+                    .unwrap()
+                    .envelope
+                    .unsigned
+                    .ciphertext_hash
+            ))
         );
     }
 }

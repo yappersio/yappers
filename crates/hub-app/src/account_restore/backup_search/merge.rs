@@ -52,9 +52,49 @@ impl MergeOfferSlot {
 }
 
 impl HubApp {
+    /// Ask for a backup under a fresh native offer ID and return it with a matching preview.
+    pub async fn request_backup_merge_offer<T, E>(
+        action: impl Future<Output = Result<T, E>>,
+        refusal: impl FnOnce(&'static str) -> E,
+    ) -> Result<(T, Option<String>), E> {
+        use hub_crypto::{EntropySource, OsEntropy};
+
+        let mut nonce = [0; 32];
+        if OsEntropy.fill(&mut nonce).is_err() {
+            return Err(refusal("backup_projection_failed"));
+        }
+        let id = data_encoding::HEXLOWER.encode(&nonce);
+        let (result, matched) = Self::with_backup_merge_offer(id.clone(), action).await;
+        let response = result?;
+        if matched == Some(false) {
+            return Err(refusal("account_import_selection_changed"));
+        }
+        Ok((response, (matched == Some(true)).then_some(id)))
+    }
+
+    /// Merge or decline the offer selected by the command, with the slot's native match required.
+    pub async fn act_on_backup_merge_offer<T, E>(
+        id: String,
+        action: impl Future<Output = Result<T, E>>,
+        refusal: impl FnOnce(&'static str) -> E,
+    ) -> Result<T, E> {
+        if id.len() != 64
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(refusal("account_import_selection_changed"));
+        }
+        let (result, matched) = Self::with_backup_merge_offer(id, action).await;
+        if matched == Some(false) || (matched.is_none() && result.is_ok()) {
+            return Err(refusal("account_import_selection_changed"));
+        }
+        result
+    }
+
     /// Shares the command's offer ID with the preview lookup and slot operation it awaits.
     /// Reports whether an offer lookup matched, if the command made one.
-    pub async fn with_backup_merge_offer<T>(
+    async fn with_backup_merge_offer<T>(
         id: String,
         action: impl Future<Output = T>,
     ) -> (T, Option<bool>) {
@@ -74,6 +114,29 @@ impl HubApp {
                 },
             )
             .await
+    }
+
+    /// Supplies a verified backup fixture to swarm command tests without dialing a holder.
+    #[cfg(feature = "swarm-hooks")]
+    pub fn stage_swarm_merge_offer(
+        &self,
+        root: &RootVaultSession,
+        blob: Vec<u8>,
+    ) -> Result<BackupMergeReview, AccountBackupImportError> {
+        let id = MERGE_OFFER_REQUEST
+            .try_with(|request| request.id.clone())
+            .map_err(|_| AccountBackupImportError::Changed)?;
+        let preview = self.preview_account_backup_merge(root, &blob)?;
+        self.merge_offer().publish(MergeOffer {
+            id,
+            blobs: vec![blob],
+            review: BackupMergeReview {
+                holder_name: None,
+                preview,
+            },
+        });
+        self.backup_merge_review()
+            .ok_or(AccountBackupImportError::Changed)
     }
 
     /// Fetches `holder`'s copies of this account's backup (A5: both it holds) and keeps them,
