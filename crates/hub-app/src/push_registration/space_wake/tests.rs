@@ -340,7 +340,7 @@ fn registration_003_policy_overflow_suppresses_a_saved_all_subscription() {
     let online = [waker(2, true)];
     let mut policy = settings(true);
     let saved = plan(&state(), &input(&mailboxes, &online, &policy, NOW)).state;
-    policy.channels = (0..=SPACE_WAKE_CHANNELS)
+    policy.channels = (1..=SPACE_WAKE_CHANNELS + 1)
         .map(|index| SpaceWakeChannelChoice {
             channel: RoomChannelId::from_bytes([u8::try_from(index).unwrap(); 32]),
             all: false,
@@ -362,6 +362,11 @@ fn registration_003_policy_overflow_suppresses_a_saved_all_subscription() {
     assert_eq!(registration.level, SpaceWakeLevel::ALL);
     assert_eq!(registration.channels.len(), SPACE_WAKE_CHANNELS);
     assert!(!restored.policy_pending);
+    let directory = tempfile::tempdir().unwrap();
+    let app = crate::HubApp::open(Some(directory.path())).unwrap();
+    app.store()
+        .set_space_wake_member(account(1), room(), &restored.state)
+        .unwrap();
 }
 
 #[test]
