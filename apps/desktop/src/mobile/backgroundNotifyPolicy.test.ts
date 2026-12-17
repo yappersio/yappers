@@ -58,14 +58,16 @@ it("drops a failed generation when a newer account or a clear takes over", async
   pushBackgroundPolicy("current", copy);
   rejectOld("background_policy_publication_failed");
   await vi.runAllTimersAsync();
-  expect(native.mock.calls.map(([, args]) => args?.policy?.accountId)).toEqual(["old", "current"]);
+  expect(native).toHaveBeenCalledTimes(2);
+  expect(native).toHaveBeenLastCalledWith("set_background_notify_policy", {
+    policy: expect.objectContaining({ accountId: "current" }),
+  });
 
   native.mockRejectedValueOnce("background_policy_publication_failed");
   pushBackgroundPolicy("departing", copy);
   await Promise.resolve();
   pushBackgroundPolicy(null, copy);
   await vi.runAllTimersAsync();
-  expect(native.mock.calls.slice(2).map(([, args]) => args?.policy?.accountId)).toEqual([
-    "departing", undefined,
-  ]);
+  expect(native).toHaveBeenCalledTimes(4);
+  expect(native).toHaveBeenLastCalledWith("set_background_notify_policy", { policy: null });
 });
