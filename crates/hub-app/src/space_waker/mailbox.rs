@@ -62,6 +62,12 @@ pub(crate) struct SpaceWakeDeliveryRecord {
 type Records = Arc<Mutex<Vec<SpaceWakeDeliveryRecord>>>;
 #[cfg(test)]
 type Script = Arc<Mutex<BTreeMap<[u8; 32], VecDeque<Result<FrameReply, DeliveryResult>>>>>;
+#[cfg(test)]
+type TimedReply = (Duration, Result<FrameReply, DeliveryResult>);
+#[cfg(test)]
+type TimedScript = Arc<Mutex<VecDeque<TimedReply>>>;
+#[cfg(test)]
+type Dials = Arc<Mutex<Vec<[u8; 32]>>>;
 
 #[derive(Clone)]
 pub(crate) enum SpaceWakeDelivery {
@@ -84,9 +90,34 @@ pub(crate) enum SpaceWakeDelivery {
         result: Result<FrameReply, DeliveryResult>,
         records: Records,
     },
+    #[cfg(test)]
+    Scripted {
+        dead: Option<[u8; 32]>,
+        replies: TimedScript,
+        dials: Dials,
+        records: Records,
+    },
 }
 
 impl SpaceWakeDelivery {
+    #[cfg(test)]
+    pub(super) fn scripted(
+        dead: Option<[u8; 32]>,
+        replies: impl IntoIterator<Item = TimedReply>,
+    ) -> (Self, Records, Dials) {
+        let records = Records::default();
+        let dials = Dials::default();
+        (
+            Self::Scripted {
+                dead,
+                replies: Arc::new(Mutex::new(replies.into_iter().collect())),
+                dials: Arc::clone(&dials),
+                records: Arc::clone(&records),
+            },
+            records,
+            dials,
+        )
+    }
     #[cfg(test)]
     pub(super) fn held_reply(
         endpoint: [u8; 32],
@@ -210,6 +241,39 @@ impl SpaceWakeDelivery {
                     } else {
                         Some(FrameReply::Accepted)
                     };
+                }
+                DeliveryResult::Completed
+            }
+            #[cfg(test)]
+            Self::Scripted {
+                dead,
+                replies,
+                dials,
+                records,
+            } => {
+                dials.lock().unwrap().push(route.endpoint);
+                if *dead == Some(route.endpoint) {
+                    tokio::time::sleep_until(deadline).await;
+                    return DeliveryResult::TimedOut;
+                }
+                let mut previous = None;
+                while let Some(entries) = frames.next(previous).await {
+                    record_frame(route, records, entries);
+                    let (delay, reply) = replies
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .unwrap_or((Duration::ZERO, Ok(FrameReply::Accepted)));
+                    if timeout_at(deadline, tokio::time::sleep(delay))
+                        .await
+                        .is_err()
+                    {
+                        return DeliveryResult::TimedOut;
+                    }
+                    match reply {
+                        Ok(reply) => previous = Some(reply),
+                        Err(result) => return result,
+                    }
                 }
                 DeliveryResult::Completed
             }

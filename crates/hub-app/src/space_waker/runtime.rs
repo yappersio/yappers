@@ -1349,6 +1349,29 @@ mod tests {
 
     impl TestSpace {
         fn create(waker: &SpaceWaker) -> Self {
+            let owner_rooms = waker.app.scoped_rooms();
+            let room = owner_rooms
+                .create_space(&waker.device, "TEST P3 Space", 1_000)
+                .unwrap()
+                .room_id;
+            let channel = owner_rooms
+                .create_channel(&waker.device, room, "general", 1_010)
+                .unwrap();
+            let member = Self::add_member(waker, (room, channel), 1_020);
+            owner_rooms
+                .ensure_writer_lane(&waker.device, room, channel, 1_060)
+                .unwrap();
+            Self {
+                scopes: (room, channel),
+                member,
+            }
+        }
+
+        fn add_member(
+            waker: &SpaceWaker,
+            (room, channel): (RoomId, RoomChannelId),
+            at: u64,
+        ) -> AccountId {
             use hub_core::{
                 room_scope::{
                     RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind,
@@ -1363,13 +1386,6 @@ mod tests {
             let (_dir, member) = test_waker(SpaceWakeDelivery::recording().0);
             let owner_rooms = waker.app.scoped_rooms();
             let member_rooms = member.app.scoped_rooms();
-            let room = owner_rooms
-                .create_space(&waker.device, "TEST P3 Space", 1_000)
-                .unwrap()
-                .room_id;
-            let channel = owner_rooms
-                .create_channel(&waker.device, room, "general", 1_010)
-                .unwrap();
             let account = member
                 .app
                 .store()
@@ -1382,7 +1398,7 @@ mod tests {
             member_rooms
                 .register_account_authority(owner_rooms.local_account_authority(room).unwrap());
             let ticket = owner_rooms
-                .invite(&waker.device, room, account, 1_020)
+                .invite(&waker.device, room, account, at)
                 .unwrap();
             let scope_id = derive_room_scope_id(&RoomScopeIdBody {
                 version: WireVersion::new(),
@@ -1410,10 +1426,10 @@ mod tests {
                 .unwrap();
             assert!(report.rejected.is_empty(), "{report:?}");
             let request = member_rooms
-                .request_join(&member.device, &ticket, 1_030)
+                .request_join(&member.device, &ticket, at + 10)
                 .unwrap();
             let acceptance = member_rooms
-                .accept_join(&member.device, &ticket, request, 1_040)
+                .accept_join(&member.device, &ticket, request, at + 20)
                 .unwrap();
             let membership_operation_id = acceptance.unsigned.operation_id;
             let report = owner_rooms
@@ -1433,16 +1449,10 @@ mod tests {
                         membership_operation_id,
                     },
                     RoomChannelAccessMode::READ_WRITE,
-                    1_050,
+                    at + 30,
                 )
                 .unwrap();
-            owner_rooms
-                .ensure_writer_lane(&waker.device, room, channel, 1_060)
-                .unwrap();
-            Self {
-                scopes: (room, channel),
-                member: account,
-            }
+            account
         }
 
         fn register(&self, waker: &SpaceWaker, phone: u8, endpoint: u8, revision: u32) {
@@ -1671,6 +1681,262 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].endpoint, [2; 32]);
         assert_eq!(records[0].entries, vec![wake_entry(17)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn p3_round2_dead_dial_follows_replacement() {
+        let (delivery, records, dials) = SpaceWakeDelivery::scripted(Some([1; 32]), []);
+        let (_dir, mut waker) = test_waker(delivery);
+        let space = TestSpace::create(&waker);
+        space.register(&waker, 1, 1, 1);
+        let message = space.post(&waker, 1_100);
+        let start = Instant::now();
+        let expires = start + MAX_MESSAGE_AGE;
+        let mut pending = None;
+        assert!(
+            waker
+                .wake_due(message, 11_100, start, expires, &mut pending)
+                .await
+                .is_some()
+        );
+
+        space.register(&waker, 1, 2, 2);
+        tokio::time::advance(ROUTE_BACKOFF_MIN).await;
+        let now = Instant::now();
+        assert!(
+            waker
+                .wake_due(
+                    message,
+                    11_100 + elapsed_ms(start, now),
+                    now,
+                    expires,
+                    &mut pending
+                )
+                .await
+                .is_none()
+        );
+        assert!(Instant::now() < expires);
+        let records = records.lock().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].endpoint, [2; 32]);
+        assert_eq!(records[0].entries, vec![wake_entry(1)]);
+        assert_eq!(*dials.lock().unwrap(), vec![[1; 32], [2; 32]]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn p3_round2_covered_fallback_stops_dead_dials() {
+        let (delivery, records, dials) = SpaceWakeDelivery::scripted(Some([1; 32]), []);
+        let (_dir, mut waker) = test_waker(delivery);
+        let account = AccountId::from_bytes([3; 32]);
+        let mut round = round(vec![row(
+            account,
+            1,
+            vec![wake_store(1, 1), wake_store(2, 1)],
+        )]);
+        dispatch(&mut waker, &mut round).await;
+        assert_eq!(records.lock().unwrap().len(), 1);
+        tokio::time::advance(ROUTE_BACKOFF_MIN).await;
+        dispatch(&mut waker, &mut round).await;
+        assert_eq!(
+            dials
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|&&endpoint| endpoint == [1; 32])
+                .count(),
+            1
+        );
+        assert!(round.next_due().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn p3_round2_mixed_mentions_share_blocked_fanout_at_both_scales() {
+        use hub_core::channel_message_payload::{TextRef, TextRefTarget};
+
+        for count in [4_u8, 8] {
+            let (delivery, records, _) = SpaceWakeDelivery::scripted(None, []);
+            let (_dir, mut waker) = test_waker(delivery);
+            let space = TestSpace::create(&waker);
+            space.register(&waker, 250, 2, 1);
+            let mut blocked = Vec::new();
+            for phone in 1..=count {
+                let member =
+                    TestSpace::add_member(&waker, space.scopes, 1_100 + u64::from(phone) * 50);
+                TestSpace {
+                    scopes: space.scopes,
+                    member,
+                }
+                .register(&waker, phone, 1, 1);
+                blocked.push(member);
+            }
+            let start = Instant::now();
+            let expires = start + MAX_MESSAGE_AGE;
+            waker
+                .backoff
+                .record(route_key(1), DeliveryResult::Failed, start);
+
+            let mut waiting = Vec::new();
+            for (post, account) in blocked.into_iter().enumerate() {
+                let (room, channel) = space.scopes;
+                let at = 2_000 + post as u64;
+                let sent = waker
+                    .app
+                    .scoped_rooms()
+                    .send_text_with_refs(
+                        &waker.device,
+                        room,
+                        channel,
+                        "@member hello",
+                        &[TextRef {
+                            start: 0,
+                            end: 7,
+                            target: TextRefTarget::Member(account),
+                        }],
+                        at,
+                        None,
+                    )
+                    .unwrap();
+                let message = (room, channel, sent.operation_id);
+                let mut pending = None;
+                assert!(
+                    waker
+                        .wake_due(message, at + 10_000, start, expires, &mut pending)
+                        .await
+                        .is_some()
+                );
+                waiting.push((message, at, pending));
+            }
+            let mut buffers = HashSet::new();
+            let mut targets = 0;
+            for (_, _, round) in &waiting {
+                for route in round.iter().flat_map(|round| round.deferred.values()) {
+                    if buffers.insert(Arc::as_ptr(&route.entries)) {
+                        targets += route.entries.len();
+                    }
+                }
+            }
+            assert!(
+                buffers.len() <= 1,
+                "{count} posts retained {} route buffers",
+                buffers.len()
+            );
+            assert!(
+                targets <= usize::from(count),
+                "{count} blocked phones retained {targets} route targets"
+            );
+            assert_eq!(records.lock().unwrap().len(), 1);
+            tokio::time::advance(ROUTE_BACKOFF_MIN).await;
+            for (message, at, mut pending) in waiting {
+                let now = Instant::now();
+                assert!(
+                    waker
+                        .wake_due(
+                            message,
+                            at + 10_000 + elapsed_ms(start, now),
+                            now,
+                            expires,
+                            &mut pending
+                        )
+                        .await
+                        .is_none()
+                );
+            }
+            let records = records.lock().unwrap();
+            let mut sent = HashMap::new();
+            for frame in records.iter().filter(|frame| frame.endpoint == [1; 32]) {
+                for &entry in &frame.entries {
+                    *sent.entry(entry).or_insert(0) += 1;
+                }
+            }
+            assert_eq!(sent.len(), usize::from(count));
+            assert!(sent.values().all(|&attempts| attempts == 2), "{sent:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn p3_round2_same_route_retries_keep_the_server_delay() {
+        let delay = Duration::from_secs(90);
+        let (delivery, records, dials) = SpaceWakeDelivery::scripted(
+            None,
+            [
+                (Duration::ZERO, Ok(FrameReply::Accepted)),
+                (Duration::ZERO, Err(DeliveryResult::Failed)),
+                (
+                    Duration::from_millis(40),
+                    Err(DeliveryResult::RetryAfter(delay)),
+                ),
+                (Duration::from_millis(100), Ok(FrameReply::Accepted)),
+            ],
+        );
+        let (_dir, mut waker) = test_waker(delivery);
+        let mut route = wake_route(1, 0);
+        for id in 0..=MAX_SPACE_WAKE_TARGETS {
+            let mut bytes = [1; 16];
+            bytes[..8].copy_from_slice(&(id as u64).to_be_bytes());
+            let mut phone = [1; 32];
+            phone[..16].copy_from_slice(&bytes);
+            Arc::make_mut(&mut route.entries).push(RoutedEntry {
+                entry: (GrantId::from_bytes(bytes), SlotId::from_bytes(bytes)),
+                targets: vec![WakeTarget {
+                    device: (AccountId::from_bytes([8; 32]), DeviceId::from_bytes(phone)),
+                    class: SpaceWakeTargetClass::Mention,
+                }],
+            });
+        }
+        let mut round = WakeRound {
+            ready: VecDeque::from([route]),
+            ..WakeRound::default()
+        };
+        let fault = std::sync::atomic::AtomicBool::new(true);
+        let expires = Instant::now() + MAX_MESSAGE_AGE;
+        waker
+            .deliver_round(room(), &mut round, expires, move |_, entries| {
+                let mut check = FrameCheck::default();
+                if fault.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    check.retry.push(entries.remove(0));
+                }
+                check
+            })
+            .await;
+        {
+            let records = records.lock().unwrap();
+            assert_eq!(records[0].entries.len(), 255);
+            assert_eq!(records[1].entries.len(), 1);
+        }
+        tokio::time::advance(ROUTE_BACKOFF_MIN).await;
+        waker
+            .deliver_round(room(), &mut round, expires, |_, _| FrameCheck::default())
+            .await;
+        let now = Instant::now();
+        assert!(
+            waker
+                .backoff
+                .due(&route_key(1))
+                .is_some_and(|until| until >= now + delay)
+        );
+        let fresh = wake_route(1, 2);
+        let mut fresh = WakeRound {
+            ready: VecDeque::from([fresh]),
+            ..WakeRound::default()
+        };
+        waker
+            .deliver_round(room(), &mut fresh, expires, |_, _| FrameCheck::default())
+            .await;
+        assert_eq!(dials.lock().unwrap().len(), 2);
+        assert_eq!(records.lock().unwrap().len(), 3);
+        tokio::time::advance(delay).await;
+        waker
+            .deliver_round(room(), &mut round, expires, |_, _| FrameCheck::default())
+            .await;
+        assert!(round.next_due().is_none());
+        let records = records.lock().unwrap();
+        assert_eq!(
+            records[3..]
+                .iter()
+                .map(|frame| frame.entries.len())
+                .sum::<usize>(),
+            2
+        );
     }
 
     #[tokio::test(start_paused = true)]
