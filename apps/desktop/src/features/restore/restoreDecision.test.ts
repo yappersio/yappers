@@ -370,6 +370,34 @@ it("lets the foreground fetch wait without asking for fresh-start consent", asyn
   expect(ownerTest.confirm).not.toHaveBeenCalled();
 });
 
+it("retires a dismissed fetch cue when another holder replaces its target", async () => {
+  const fetchA = { kind: "needs_unlock", action: { kind: "fetch", target: "d".repeat(64) } } as const;
+  const fetchB = { kind: "needs_unlock", action: { kind: "fetch", target: "e".repeat(64) } } as const;
+  nativeStatus = foreground;
+  owner.render();
+  await receive(foreground);
+  (await receive(fetchA))!.props.onSkip();
+  expect(owner.render()).toBeNull();
+  const retryCues = () => vi.mocked(toast.show).mock.calls
+    .map(([options]) => options)
+    .filter((options) => options.dedupeKey === "restore-search-retry");
+  const oldRetry = retryCues()[0].action!;
+  expect(await receive(fetchB)).toBeNull();
+  call = (command) => command === "confirm_restore_backup" ? Promise.resolve(fetchB) : normalCommand(command);
+
+  oldRetry.onAction();
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "confirm_restore_backup")).toEqual([]);
+  expect(toast.dismiss).toHaveBeenCalledWith("test-toast");
+  expect(retryCues()).toHaveLength(2);
+
+  retryCues()[1].action!.onAction();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("confirm_restore_backup", {
+    action: fetchB.action, rootPassword: undefined,
+  }));
+  expect(invoke).not.toHaveBeenCalledWith("skip_restore_backup_search");
+});
+
 it("drives the active owner through deferral, remount, an exact retry and a late account read", async () => {
   nativeStatus = foreground;
   owner.render();
