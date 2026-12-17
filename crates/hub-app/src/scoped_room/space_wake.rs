@@ -383,10 +383,30 @@ impl ScopedRoomUseCases {
         governance::state(&self.app, room_id)
     }
 
-    /// Whether `account` is currently a member of `room_id`.
-    pub(crate) fn space_wake_membership(&self, room_id: RoomId, account: AccountId) -> bool {
-        self.wake_governance(room_id)
-            .is_ok_and(|state| state.is_member(account))
+    /// The waker checks a whole registration load against one governance
+    /// snapshot. A failed read or missing genesis defers the load.
+    pub(crate) fn space_wake_membership_lookup(
+        &self,
+        room_id: RoomId,
+    ) -> Option<impl Fn(AccountId) -> Option<bool>> {
+        let state = self.wake_governance(room_id).ok()?;
+        state.genesis_operation_id()?;
+        Some(move |account| {
+            if state.is_member(account) {
+                Some(true)
+            } else {
+                state.founded_here(account).then_some(false)
+            }
+        })
+    }
+
+    /// Only a verified departure permits membership-based cleanup.
+    pub(crate) fn space_wake_membership(
+        &self,
+        room_id: RoomId,
+        account: AccountId,
+    ) -> Option<bool> {
+        self.space_wake_membership_lookup(room_id)?(account)
     }
 
     /// The account's existing wake interests for this Space, as a registration policy.

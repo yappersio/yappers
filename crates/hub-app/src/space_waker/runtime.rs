@@ -264,7 +264,13 @@ impl SpaceWaker {
     // An overflow or a governance update can replace individual deltas
     // with one invalidation. Compare the refreshed rows before discarding
     // the old route memberships used by sleeping rounds.
-    fn refresh_rooms(&mut self, rooms: BTreeSet<RoomId>, now: Instant, now_ms: u64) {
+    fn refresh_rooms(
+        &mut self,
+        rooms: BTreeSet<RoomId>,
+        now: Instant,
+        now_ms: u64,
+        mut current: Option<(Message, &mut WakeRound)>,
+    ) {
         for room in rooms {
             if !self.waiting.by_room.contains_key(&room) {
                 self.rooms.remove(&room);
@@ -275,13 +281,18 @@ impl SpaceWaker {
                 continue;
             };
             for row in fresh.rows() {
-                self.wake_moved(row, now);
+                self.wake_moved(row, now, current.as_mut());
             }
             self.rooms.insert(room, fresh);
         }
     }
 
-    fn wake_moved(&mut self, row: &SpaceWakeWakerRegistration, now: Instant) {
+    fn wake_moved(
+        &mut self,
+        row: &SpaceWakeWakerRegistration,
+        now: Instant,
+        current: Option<&mut (Message, &mut WakeRound)>,
+    ) {
         let room = row.room;
         let device = (row.account, row.device);
         let Some(index) = self.rooms.get(&room) else {
@@ -293,7 +304,15 @@ impl SpaceWaker {
         {
             return;
         }
-        for message in self.waiting.affected(room, index, device) {
+        // The pass has popped the current message, but its subscriptions
+        // still refer to the old index. Resolve those before replacing it.
+        let mut affected = self.waiting.affected(room, index, device);
+        if let Some((message, round)) = current
+            && affected.remove(message)
+        {
+            round.changed.insert(device);
+        }
+        for message in affected {
             let Some(due) = self.queued.get_mut(&message) else {
                 continue;
             };
@@ -309,7 +328,7 @@ impl SpaceWaker {
     }
 
     fn registration_changed(&mut self, row: SpaceWakeWakerRegistration, now: Instant) {
-        self.wake_moved(&row, now);
+        self.wake_moved(&row, now, None);
         if let Some(index) = self.rooms.get_mut(&row.room) {
             index_registration(index, &self.app, &self.coalesce, row);
         }
@@ -338,7 +357,7 @@ impl SpaceWaker {
         };
         let mut rebuild = std::mem::take(&mut self.retry_rooms);
         rebuild.extend(app.sibling_wake.take_space_wake_registration_rooms());
-        self.refresh_rooms(rebuild, now, now_ms);
+        self.refresh_rooms(rebuild, now, now_ms, None);
         for change in app.sibling_wake.take_space_wake_registration_changes() {
             let room_id = change.room();
             match change {
@@ -378,13 +397,17 @@ impl SpaceWaker {
                 // the standing returns, and readers already ignore the hint.
                 continue;
             }
-            if !app
+            match app
                 .scoped_rooms()
                 .space_wake_membership(*room_id, local_account)
             {
-                let _ = store.clear_space_wake_registrations(*room_id);
-                self.rooms.remove(room_id);
-                continue;
+                Some(true) => {}
+                Some(false) => {
+                    let _ = store.clear_space_wake_registrations(*room_id);
+                    self.rooms.remove(room_id);
+                    continue;
+                }
+                None => continue,
             }
             let active =
                 app.scoped_rooms()
@@ -478,7 +501,7 @@ impl SpaceWaker {
 
     async fn wake_due(
         &mut self,
-        (room_id, channel_id, operation): Message,
+        message @ (room_id, channel_id, operation): Message,
         now_ms: u64,
         now: Instant,
         expires: Instant,
@@ -510,7 +533,7 @@ impl SpaceWaker {
         {
             // Membership and roles may have changed during an earlier dial.
             let rebuild = app.sibling_wake.take_space_wake_registration_rooms();
-            self.refresh_rooms(rebuild, now, now_ms);
+            self.refresh_rooms(rebuild, now, now_ms, Some((message, round)));
             let index = match self.rooms.entry(room_id) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
@@ -1563,14 +1586,17 @@ fn load_room(
     now_ms: u64,
     coalesce: &Cooldowns,
 ) -> Option<DeliveryIndex> {
+    let scoped = app.scoped_rooms();
+    let membership = scoped.space_wake_membership_lookup(room_id)?;
     let rows = app.store().space_wake_registrations(room_id).ok()?;
     let mut index = DeliveryIndex::default();
     for row in rows {
-        if row.registration.not_after_ms <= now_ms
-            || !app
-                .scoped_rooms()
-                .space_wake_membership(room_id, row.account)
-        {
+        let Some(member) = membership(row.account) else {
+            // A missing join can arrive later. Keep this row off the
+            // delivery index until the membership change rebuilds it.
+            continue;
+        };
+        if row.registration.not_after_ms <= now_ms || !member {
             let _ = app.store().clear_space_wake_registration(
                 room_id,
                 row.account,

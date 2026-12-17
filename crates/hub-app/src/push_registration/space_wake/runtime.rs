@@ -107,7 +107,8 @@ impl PushNetwork {
         let membership = self
             .app
             .scoped_rooms()
-            .space_wake_membership(room_id, account);
+            .space_wake_membership(room_id, account)
+            .ok_or(SpaceWakeRunError::NotReady)?;
         let state = self
             .app
             .store()
