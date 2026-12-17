@@ -186,6 +186,27 @@ export function activateWebxdcAccount(accountId: string | null): void {
   );
 }
 
+/** Cards or visible pinned chips on screen, so an update reads only what they show. */
+const mountedDmCards = new Map<string, number>();
+const mountedChannelCards = new Map<string, { roomId: string; channelId: string; operationId: string; count: number }>();
+const pinnedDmCards = new Map<string, number>();
+const pinnedChannelCards = new Map<string, { roomId: string; channelId: string; operationId: string; count: number }>();
+/** Conversations an update skipped because no card or pinned chip showed them yet. */
+const staleDmConversations = new Set<string>();
+const staleChannelApps = new Set<string>();
+
+const channelCardKey = (roomId: string, channelId: string, operationId: string) =>
+  `${roomId}:${channelId}:${operationId}`;
+
+function dmWatched(peerAccountId: string): boolean {
+  return (mountedDmCards.get(peerAccountId) ?? 0) > 0 || (pinnedDmCards.get(peerAccountId) ?? 0) > 0;
+}
+
+function channelWatched(roomId: string, channelId: string, operationId: string): boolean {
+  const key = channelCardKey(roomId, channelId, operationId);
+  return mountedChannelCards.has(key) || pinnedChannelCards.has(key);
+}
+
 /** Read one conversation's instances again; a failed read keeps what was shown. */
 export async function refreshWebxdcInstances(peerAccountId: string): Promise<void> {
   const accountId = webxdcStore.getState().accountId;
@@ -196,6 +217,7 @@ export async function refreshWebxdcInstances(peerAccountId: string): Promise<voi
     const instances = new Map(webxdcStore.getState().instances);
     instances.set(peerAccountId, list);
     webxdcStore.setState({ instances });
+    staleDmConversations.delete(peerAccountId);
     const { runner, minimized } = webxdcStore.getState();
     for (const app of runner ? [...minimized, runner] : minimized) {
       const fresh = list.find((item) => item.instance === app.instance.instance);
@@ -206,53 +228,102 @@ export async function refreshWebxdcInstances(peerAccountId: string): Promise<voi
   }
 }
 
-/** Cards mounted on screen, so an update reads only the conversations and channels they show. */
-const mountedDmCards = new Map<string, number>();
-const mountedChannelCards = new Map<string, { roomId: string; channelId: string; operationId: string; count: number }>();
-
-/** Registers one mounted Yapp card; returns the cleanup that removes it. */
-export function trackWebxdcCard(chat: WebxdcChat, operationId: string | null): () => void {
+function trackWebxdcSummary(chat: WebxdcChat, operationId: string | null, pinned: boolean): () => void {
   if (chat.kind === "dm") {
-    mountedDmCards.set(chat.peerAccountId, (mountedDmCards.get(chat.peerAccountId) ?? 0) + 1);
+    const peer = chat.peerAccountId;
+    const watched = pinned ? pinnedDmCards : mountedDmCards;
+    const wasWatched = dmWatched(peer);
+    watched.set(peer, (watched.get(peer) ?? 0) + 1);
+    if (!wasWatched && staleDmConversations.delete(peer)) void refreshWebxdcInstances(peer);
     return () => {
-      const count = (mountedDmCards.get(chat.peerAccountId) ?? 1) - 1;
-      if (count > 0) mountedDmCards.set(chat.peerAccountId, count);
-      else mountedDmCards.delete(chat.peerAccountId);
+      const count = (watched.get(peer) ?? 1) - 1;
+      if (count > 0) watched.set(peer, count);
+      else watched.delete(peer);
     };
   }
   if (operationId === null) return () => undefined;
-  const key = `${chat.roomId}:${chat.channelId}:${operationId}`;
-  const current = mountedChannelCards.get(key);
-  mountedChannelCards.set(key, {
+  const key = channelCardKey(chat.roomId, chat.channelId, operationId);
+  const watched = pinned ? pinnedChannelCards : mountedChannelCards;
+  const wasWatched = channelWatched(chat.roomId, chat.channelId, operationId);
+  const current = watched.get(key);
+  watched.set(key, {
     roomId: chat.roomId,
     channelId: chat.channelId,
     operationId,
     count: (current?.count ?? 0) + 1,
   });
+  if (!wasWatched && staleChannelApps.delete(key)) {
+    void refreshChannelApp(chat.roomId, chat.channelId, operationId);
+  }
   return () => {
-    const entry = mountedChannelCards.get(key);
+    const entry = watched.get(key);
     if (entry === undefined) return;
-    if (entry.count > 1) mountedChannelCards.set(key, { ...entry, count: entry.count - 1 });
-    else mountedChannelCards.delete(key);
+    if (entry.count > 1) watched.set(key, { ...entry, count: entry.count - 1 });
+    else watched.delete(key);
   };
 }
 
-/**
- * Read the mounted cards' conversations and channel apps again after the host says a Yapp update
- * moved its store (`my-yapps-changed`). A failed read keeps what was shown.
- */
-export async function refreshWebxdcUpdates(): Promise<void> {
-  if (webxdcStore.getState().accountId === null) return;
-  await Promise.all([
-    ...[...mountedDmCards.keys()].map((peer) => refreshWebxdcInstances(peer)),
-    ...[...mountedChannelCards.values()].map((card) =>
-      refreshChannelApp(card.roomId, card.channelId, card.operationId)),
-  ]);
+/** Registers one mounted Yapp card; returns the cleanup that removes it. */
+export function trackWebxdcCard(chat: WebxdcChat, operationId: string | null): () => void {
+  return trackWebxdcSummary(chat, operationId, false);
+}
+
+/** Registers one visible pinned Yapp chip so its summary refreshes even without a card. */
+export function trackWebxdcPinned(chat: WebxdcChat, operationId: string | null): () => void {
+  return trackWebxdcSummary(chat, operationId, true);
+}
+
+function channelCardsIn(
+  cards: Iterable<{ roomId: string; channelId: string; operationId: string }>,
+  roomId: string,
+  channelId: string,
+) {
+  return [...cards].filter((card) => card.roomId === roomId && card.channelId === channelId);
 }
 
 function mountedChannelCardsIn(roomId: string, channelId: string) {
-  return [...mountedChannelCards.values()].filter((card) =>
-    card.roomId === roomId && card.channelId === channelId);
+  return channelCardsIn(mountedChannelCards.values(), roomId, channelId);
+}
+
+function pinnedChannelCardsIn(roomId: string, channelId: string) {
+  return channelCardsIn(pinnedChannelCards.values(), roomId, channelId);
+}
+
+function markUnwatchedSummariesStale(): void {
+  const state = webxdcStore.getState();
+  for (const peer of state.instances.keys()) {
+    if (!dmWatched(peer)) staleDmConversations.add(peer);
+  }
+  for (const [operationId, app] of state.channelApps) {
+    if (app === null || app === undefined) continue;
+    if (!channelWatched(app.roomId, app.channelId, operationId)) {
+      staleChannelApps.add(channelCardKey(app.roomId, app.channelId, operationId));
+    }
+  }
+}
+
+/**
+ * Read the mounted cards' and visible pinned chips' conversations and channel apps again after
+ * the host says a Yapp update moved its store (`my-yapps-changed`). A failed read keeps what was
+ * shown.
+ */
+export async function refreshWebxdcUpdates(): Promise<void> {
+  if (webxdcStore.getState().accountId === null) return;
+  const dmPeers = new Set([...mountedDmCards.keys(), ...pinnedDmCards.keys()]);
+  const channelCards = new Map<string, { roomId: string; channelId: string; operationId: string }>();
+  for (const card of [...mountedChannelCards.values(), ...pinnedChannelCards.values()]) {
+    channelCards.set(channelCardKey(card.roomId, card.channelId, card.operationId), card);
+  }
+  await Promise.all([
+    ...[...dmPeers].map((peer) => {
+      staleDmConversations.delete(peer);
+      return refreshWebxdcInstances(peer);
+    }),
+    ...[...channelCards.values()].map((card) => {
+      staleChannelApps.delete(channelCardKey(card.roomId, card.channelId, card.operationId));
+      return refreshChannelApp(card.roomId, card.channelId, card.operationId);
+    }),
+  ]);
 }
 
 /** How long `my-yapps-changed` events settle before one refresh pass runs. */
@@ -318,6 +389,7 @@ export function startWebxdcUpdateSync(): () => void {
 
   const onChange = () => {
     if (stopped) return;
+    markUnwatchedSummariesStale();
     pendingAll = true;
     markDirty();
   };
@@ -329,7 +401,10 @@ export function startWebxdcUpdateSync(): () => void {
     let matched = false;
     for (const scope of event.scopes) {
       if (scope.kind !== "spaceChannel") continue;
-      for (const card of mountedChannelCardsIn(scope.spaceId, scope.channelId)) {
+      for (const card of [
+        ...mountedChannelCardsIn(scope.spaceId, scope.channelId),
+        ...pinnedChannelCardsIn(scope.spaceId, scope.channelId),
+      ]) {
         pendingChannels.set(card.operationId, {
           roomId: card.roomId,
           channelId: card.channelId,
@@ -337,10 +412,21 @@ export function startWebxdcUpdateSync(): () => void {
         });
         matched = true;
       }
+      for (const [operationId, app] of webxdcStore.getState().channelApps) {
+        if (app === null || app === undefined) continue;
+        if (app.roomId === scope.spaceId && app.channelId === scope.channelId
+          && !channelWatched(scope.spaceId, scope.channelId, operationId)) {
+          staleChannelApps.add(channelCardKey(scope.spaceId, scope.channelId, operationId));
+        }
+      }
     }
-    if (event.full && (mountedDmCards.size > 0 || mountedChannelCards.size > 0)) {
-      pendingAll = true;
-      matched = true;
+    if (event.full) {
+      markUnwatchedSummariesStale();
+      if (mountedDmCards.size > 0 || mountedChannelCards.size > 0
+        || pinnedDmCards.size > 0 || pinnedChannelCards.size > 0) {
+        pendingAll = true;
+        matched = true;
+      }
     }
     if (matched) markDirty();
   };
@@ -391,6 +477,7 @@ export async function refreshChannelApp(
     const channelApps = new Map(webxdcStore.getState().channelApps);
     channelApps.set(operationId, app);
     webxdcStore.setState({ channelApps });
+    staleChannelApps.delete(channelCardKey(roomId, channelId, operationId));
     if (app !== null && app !== undefined) replaceRunnerInstance(app);
     return app;
   } catch {

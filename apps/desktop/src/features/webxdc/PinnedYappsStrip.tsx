@@ -17,6 +17,7 @@ import { channelBundleMessages, channelPinnedYapps, dmPinnedYapps } from "./pinn
 import {
   refreshChannelApp,
   requestWebxdcOpen,
+  trackWebxdcPinned,
   useWebxdcStore,
   type WebxdcChat,
   type WebxdcOpenRequest,
@@ -117,6 +118,11 @@ export function DmPinnedYappsStrip({
     running: running === instance.instance,
     request: { instance, chat, selfName, senderName: outgoing ? selfName : peerName, bundle },
   }));
+  const showPins = chips.length > 0;
+  useEffect(() => {
+    if (!showPins) return;
+    return trackWebxdcPinned({ kind: "dm", peerAccountId, name: peerName }, null);
+  }, [peerAccountId, peerName, showPins]);
   return <PinnedYappsStripView key={peerAccountId} chips={chips} ready={available === true} />;
 }
 
@@ -172,5 +178,18 @@ export function ChannelPinnedYappsStrip({
     running: running === instance.instance,
     request: { instance, chat, selfName, senderName: nameOf(authorAccountId), bundle },
   }));
+  const pinnedOperations = chips.flatMap((chip) => {
+    const instance = chip.request.instance;
+    return "operationId" in instance ? [instance.operationId] : [];
+  }).join(",");
+  useEffect(() => {
+    const operations = pinnedOperations === "" ? [] : pinnedOperations.split(",");
+    if (operations.length === 0) return;
+    const pinnedChat: WebxdcChat = { kind: "channel", roomId: spaceId, channelId, name: channelName };
+    const stops = operations.map((operationId) => trackWebxdcPinned(pinnedChat, operationId));
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }, [spaceId, channelId, channelName, pinnedOperations]);
   return <PinnedYappsStripView key={key} chips={chips} ready={available === true} />;
 }

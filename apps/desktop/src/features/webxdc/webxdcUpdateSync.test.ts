@@ -11,6 +11,7 @@ import {
 import {
   startWebxdcUpdateSync,
   trackWebxdcCard,
+  trackWebxdcPinned,
   WEBXDC_UPDATE_SYNC_DELAY_MS,
   webxdcStore,
 } from "./webxdcStore";
@@ -273,6 +274,86 @@ describe("Yapp card summaries after an update", () => {
     expect(webxdcInstances).toHaveBeenCalledWith(PEER);
     expect(webxdcInstances).not.toHaveBeenCalledWith(emptyPeer);
     expect(webxdcStore.getState().instances.get(PEER)?.[0]?.summary).toBe("5 of 5 done");
+    stop();
+  });
+
+  it("refreshes a stale DM conversation when its first card remounts after scrolling out (#70)", async () => {
+    const stopFirst = mountDm();
+    stopFirst();
+    const { fire, stop } = await startSync();
+    vi.mocked(webxdcInstances).mockResolvedValue([{ ...dm, summary: "5 of 5 done" }]);
+    fire();
+    await vi.advanceTimersByTimeAsync(WEBXDC_UPDATE_SYNC_DELAY_MS);
+    await flush();
+    expect(webxdcInstances).not.toHaveBeenCalled();
+    expect(webxdcStore.getState().instances.get(PEER)?.[0]?.summary).toBe("3 of 5 done");
+
+    mountDm();
+    await flush();
+    expect(webxdcInstances).toHaveBeenCalledTimes(1);
+    expect(webxdcInstances).toHaveBeenCalledWith(PEER);
+    expect(webxdcStore.getState().instances.get(PEER)?.[0]?.summary).toBe("5 of 5 done");
+    stop();
+  });
+
+  it("refreshes visible pinned DM and channel summaries without a mounted card (#70)", async () => {
+    tracked.push(trackWebxdcPinned({ kind: "dm", peerAccountId: PEER, name: "Peer" }, null));
+    tracked.push(trackWebxdcPinned({ kind: "channel", roomId: ROOM, channelId: CHANNEL, name: "Channel" }, OPERATION));
+    const { fire, stop } = await startSync();
+    vi.mocked(webxdcInstances).mockResolvedValue([{ ...dm, summary: "5 of 5 done" }]);
+    vi.mocked(webxdcChannelInstance).mockResolvedValue({ ...channel, summary: "5 of 5 done" });
+
+    fire();
+    await vi.advanceTimersByTimeAsync(WEBXDC_UPDATE_SYNC_DELAY_MS);
+    await flush();
+
+    expect(webxdcInstances).toHaveBeenCalledWith(PEER);
+    expect(webxdcChannelInstance).toHaveBeenCalledWith(ROOM, CHANNEL, OPERATION);
+    expect(webxdcStore.getState().instances.get(PEER)?.[0]?.summary).toBe("5 of 5 done");
+    expect(webxdcStore.getState().channelApps.get(OPERATION)?.summary).toBe("5 of 5 done");
+    stop();
+  });
+
+  it("applies a channel invalidation to a visible pinned channel summary without a card (#70)", async () => {
+    tracked.push(trackWebxdcPinned({ kind: "channel", roomId: ROOM, channelId: CHANNEL, name: "Channel" }, OPERATION));
+    const { fireInvalidation, stop } = await startSync();
+    vi.mocked(webxdcChannelInstance).mockResolvedValue({ ...channel, summary: "5 of 5 done" });
+    fireInvalidation({
+      revision: 1,
+      accountId: ACCOUNT,
+      sessionId: 1,
+      full: false,
+      fullCause: null,
+      scopes: [{ kind: "spaceChannel", spaceId: ROOM, channelId: CHANNEL }],
+    });
+    await vi.advanceTimersByTimeAsync(WEBXDC_UPDATE_SYNC_DELAY_MS);
+    await flush();
+    expect(webxdcChannelInstance).toHaveBeenCalledWith(ROOM, CHANNEL, OPERATION);
+    expect(webxdcStore.getState().channelApps.get(OPERATION)?.summary).toBe("5 of 5 done");
+    stop();
+  });
+
+  it("refreshes a stale channel card when it remounts after a channel change (#70)", async () => {
+    const stopFirst = mountChannel();
+    stopFirst();
+    const { fireInvalidation, stop } = await startSync();
+    vi.mocked(webxdcChannelInstance).mockResolvedValue({ ...channel, summary: "5 of 5 done" });
+    fireInvalidation({
+      revision: 1,
+      accountId: ACCOUNT,
+      sessionId: 1,
+      full: false,
+      fullCause: null,
+      scopes: [{ kind: "spaceChannel", spaceId: ROOM, channelId: CHANNEL }],
+    });
+    await vi.advanceTimersByTimeAsync(WEBXDC_UPDATE_SYNC_DELAY_MS);
+    await flush();
+    expect(webxdcChannelInstance).not.toHaveBeenCalled();
+
+    mountChannel();
+    await flush();
+    expect(webxdcChannelInstance).toHaveBeenCalledWith(ROOM, CHANNEL, OPERATION);
+    expect(webxdcStore.getState().channelApps.get(OPERATION)?.summary).toBe("5 of 5 done");
     stop();
   });
 
