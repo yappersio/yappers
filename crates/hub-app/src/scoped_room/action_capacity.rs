@@ -1,12 +1,20 @@
 //! Committed local membership plus directory-only discovery, never uncommitted signing.
 use super::{ScopedRoomError, governance};
-use crate::{HubApp, action_limits::ActionReservation};
-use hub_core::ids::{AccountId, RoomId, RoomOperationId};
+use crate::{
+    HubApp, account_view_publication::prepare_account_reduction_for_reading,
+    action_limits::ActionReservation,
+};
+use hub_core::{
+    ids::{AccountId, RoomId, RoomOperationId},
+    view::SpaceDirectoryView,
+};
 use hub_room::GovernanceState;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::PoisonError,
 };
+
+type DirectoryMemberships = BTreeMap<RoomId, BTreeSet<RoomOperationId>>;
 
 fn effective(
     state: &GovernanceState,
@@ -27,17 +35,9 @@ fn effective(
             .any(|membership| !state.founds_incarnation(*membership, account))
     })
 }
-fn directory(
-    view: &hub_viewbase::ValidatedAccountViewCheckpoint,
-) -> BTreeMap<RoomId, BTreeSet<RoomOperationId>> {
-    let mut rooms = BTreeMap::<RoomId, BTreeSet<RoomOperationId>>::new();
-    for entry in view
-        .checkpoint()
-        .snapshot
-        .id_body
-        .space_directory
-        .as_slice()
-    {
+fn directory(entries: &[SpaceDirectoryView]) -> DirectoryMemberships {
+    let mut rooms = DirectoryMemberships::new();
+    for entry in entries {
         rooms
             .entry(entry.room_id)
             .or_default()
@@ -67,44 +67,90 @@ fn room_live(
     }
 }
 impl HubApp {
+    /// Admission needs only the account core's directory. Peer writes can
+    /// invalidate or hold the full projection without changing this directory.
+    fn space_admission_directory(
+        &self,
+        account: AccountId,
+        seen: Option<u64>,
+    ) -> Result<Option<(u64, DirectoryMemberships)>, ScopedRoomError> {
+        let store = self.store();
+        let repository = store.account_views();
+        let changed = |generation| seen.is_none_or(|seen| generation > seen);
+        let unavailable = |_| ScopedRoomError::ActionAdmissionUnavailable;
+        if let Some(view) = repository.current_view(account).map_err(unavailable)? {
+            let generation = view.state().account_touch;
+            return Ok(changed(generation)
+                .then(|| (generation, directory(view.space_directory().as_slice()))));
+        }
+        for _ in 0..3 {
+            let (generation, header) = {
+                let snapshot = repository.refresh_state(account).map_err(unavailable)?;
+                (snapshot.state.account_touch, snapshot.header)
+            };
+            if !changed(generation) {
+                return Ok(None);
+            }
+            if let Some(header) = header {
+                return Ok(Some((
+                    generation,
+                    directory(header.space_directory.as_slice()),
+                )));
+            }
+            let authority = self.cached_current_authority(account).ok().flatten();
+            let core = crate::run_store_work(|| {
+                prepare_account_reduction_for_reading(store, account, authority.as_deref())
+            })
+            .map_err(|_| ScopedRoomError::ActionAdmissionUnavailable)?;
+            // Pair the fold with the core revision. Only a concurrent core
+            // write can require another read.
+            let current_generation = repository
+                .refresh_state(account)
+                .map_err(unavailable)?
+                .state
+                .account_touch;
+            if current_generation == generation {
+                return Ok(Some((
+                    generation,
+                    directory(core.space_directory().entries()),
+                )));
+            }
+        }
+        Err(ScopedRoomError::ActionAdmissionUnavailable)
+    }
+
     pub(crate) fn refresh_space_action_occupancy(&self) -> Result<AccountId, ScopedRoomError> {
         let account = self.scoped_room_runtime.local_account_id(self.store())?;
-        let (view, receipt) = self
-            .action_projection(account)
-            .map_err(|_| ScopedRoomError::ActionAdmissionUnavailable)?;
-        if !self.action_slots.space_initialized(account) {
+        let initialized = self.action_slots.space_initialized(account);
+        let seen = initialized.then(|| self.action_slots.directory_generation(account));
+        let started = self.action_slots.serial();
+        let Some((generation, next)) = self.space_admission_directory(account, seen)? else {
+            return Ok(account);
+        };
+        if !initialized {
             let _seed = self
                 .action_slots
                 .seed
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if !self.action_slots.space_initialized(account) {
-                let started = self.action_slots.serial();
-                let directory = directory(&view);
                 let mut known = self.store().room_scoped_known_rooms()?;
-                known.extend(directory.keys().copied());
+                known.extend(next.keys().copied());
                 known.sort();
                 known.dedup();
                 let mut live = BTreeSet::new();
                 for room in known {
-                    if room_live(self, room, account, directory.get(&room))? {
+                    if room_live(self, room, account, next.get(&room))? {
                         live.insert(room);
                     }
                 }
-                self.action_slots.seed_spaces(
-                    account,
-                    started,
-                    live,
-                    directory,
-                    receipt.generation(),
-                );
+                self.action_slots
+                    .seed_spaces(account, started, live, next, generation);
+                return Ok(account);
             }
         }
-        let generation = self.action_slots.directory_generation(account);
-        if generation != receipt.generation() {
-            let (_, old) = self.action_slots.directory_state(account);
-            let started = self.action_slots.serial();
-            let next = directory(&view);
+        let (previous, old) = self.action_slots.directory_state(account);
+        if generation > previous {
             let mut changed = old
                 .keys()
                 .chain(next.keys())
@@ -115,13 +161,8 @@ impl HubApp {
             for room in changed {
                 changes.push((room, room_live(self, room, account, next.get(&room))?));
             }
-            self.action_slots.refresh_directory(
-                account,
-                started,
-                receipt.generation(),
-                next,
-                changes,
-            );
+            self.action_slots
+                .refresh_directory(account, started, generation, next, changes);
         }
         Ok(account)
     }
@@ -151,8 +192,7 @@ mod tests {
     use std::sync::Arc;
 
     use hub_core::{
-        friend::FriendDisplayName,
-        room_scoped_control::RoomScopedJoinPolicy,
+        friend::FriendDisplayName, room_scoped_control::RoomScopedJoinPolicy,
         sender_authority::ArtifactAuthorityPageSequence,
     };
     use hub_crypto::{AccountMnemonic, OsEntropy};
