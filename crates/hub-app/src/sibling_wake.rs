@@ -73,13 +73,24 @@ impl LocalSpaceWakePolicy {
     // forward. Current explicit choices (especially mutes) always win.
     fn retain_expansion(&self, next: &mut SiblingWakeState, previous: &SiblingWakeState) {
         use hub_core::sibling_wake::MAX_WAKE_CHANNELS;
-        if self.unresolved.is_empty() || !next.enabled { return; }
-        let mut choices: BTreeMap<_,_> = next.channels.as_slice().iter().cloned()
-            .map(|choice| ((choice.room,choice.channel), choice)).collect();
+        if self.unresolved.is_empty() || !next.enabled {
+            return;
+        }
+        let mut choices: BTreeMap<_, _> = next
+            .channels
+            .as_slice()
+            .iter()
+            .cloned()
+            .map(|choice| ((choice.room, choice.channel), choice))
+            .collect();
         for channel in previous.channels.as_slice() {
-            if choices.len() == MAX_WAKE_CHANNELS { break; }
+            if choices.len() == MAX_WAKE_CHANNELS {
+                break;
+            }
             if channel.all && self.unresolved.contains(&channel.room) {
-                choices.entry((channel.room,channel.channel)).or_insert_with(|| channel.clone());
+                choices
+                    .entry((channel.room, channel.channel))
+                    .or_insert_with(|| channel.clone());
             }
         }
         next.channels = hub_core::bounded::BoundedVec::new(choices.into_values().collect())
@@ -429,9 +440,7 @@ impl HubApp {
             all_spaces,
             channels,
             muted,
-            |room| {
-                self.scoped_rooms().space_wake_channels(account, room)
-            },
+            |room| self.scoped_rooms().space_wake_channels(account, room),
         )
     }
 

@@ -39,11 +39,7 @@ fn states(app: &HubApp, account: AccountId, own: Device) -> Snapshot {
         return Snapshot::default();
     };
     // A removed device leaves the manifest: it is no longer a reason to sign a read record.
-    let siblings = crate::dm_history::has_other_active_device(
-        authority.manifest(),
-        own.0,
-        own.1,
-    );
+    let siblings = crate::dm_history::has_other_active_device(authority.manifest(), own.0, own.1);
     let records = reduction.domain().decoded.iter().filter_map(|op| {
         let DecodedDomainBody::SiblingWakeState(state) = op.body() else {
             return None;
@@ -114,7 +110,11 @@ impl SnapshotCache {
             .evidence_revision(network.account_id)
             .ok();
         if revision.is_none() || revision != self.revision {
-            self.snapshot = states(&network.app, network.account_id, (network.device.device_id(), network.device.generation()));
+            self.snapshot = states(
+                &network.app,
+                network.account_id,
+                (network.device.device_id(), network.device.generation()),
+            );
             self.revision = self.snapshot.verified.then_some(revision).flatten();
             return true;
         }
@@ -134,10 +134,20 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// A send's own timeout plus the margin its result needs to come back.
 const SEND_WINDOW: Duration = Duration::from_secs(6);
 fn restore_published(app: &HubApp, account: AccountId, state: &SiblingWakeState) {
-    let mut local = app.sibling_wake.local.lock().unwrap_or_else(PoisonError::into_inner);
-    let policy = app.sibling_wake.local_space_policy.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut local = app
+        .sibling_wake
+        .local
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let policy = app
+        .sibling_wake
+        .local_space_policy
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let (owner, next) = local.get_or_insert_with(|| (account, state.clone()));
-    if *owner == account && let Some((_, policy)) = policy.as_ref().filter(|(owner,_)| *owner == account) {
+    if *owner == account
+        && let Some((_, policy)) = policy.as_ref().filter(|(owner, _)| *owner == account)
+    {
         policy.retain_expansion(next, state);
     }
 }
@@ -192,10 +202,11 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                 restore_published(&app, network.account_id, state);
             }
         }
-        if cache.snapshot.verified && let Some(local) = app
-            .sibling_wake
-            .local(network.account_id)
-            .filter(|local| published.as_ref() != Some(local))
+        if cache.snapshot.verified
+            && let Some(local) = app
+                .sibling_wake
+                .local(network.account_id)
+                .filter(|local| published.as_ref() != Some(local))
         {
             match crate::run_store_work(|| {
                 app.account_checkpoints().publish_sibling_wake_state(
@@ -424,16 +435,24 @@ mod shutdown_tests {
 fn registration_003_space_wake_cold_all_survives_either_startup_order() {
     let dir = tempfile::tempdir().unwrap();
     let password = hub_crypto::VaultPassword::new("space cold startup");
-    let room = RoomId::from_bytes([31;32]);
-    let muted = RoomChannelId::from_bytes([41;32]);
-    let live = RoomChannelId::from_bytes([42;32]);
-    let choice = |channel, all| WakeChannel {room, channel, all};
+    let room = RoomId::from_bytes([31; 32]);
+    let muted = RoomChannelId::from_bytes([41; 32]);
+    let live = RoomChannelId::from_bytes([42; 32]);
+    let choice = |channel, all| WakeChannel { room, channel, all };
     let account = {
         let app = HubApp::open(Some(dir.path())).unwrap();
-        let account = app.create_account(crate::InitialVaultProtector::Password(&password)).unwrap().account().identity().account_id();
+        let account = app
+            .create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap()
+            .account()
+            .identity()
+            .account_id();
         let device = app.unlock_local_device_password(&password, 1).unwrap();
-        let state = sibling_wake_state(true, vec![choice(muted, true), choice(live, true)], vec![]).unwrap();
-        app.account_checkpoints().publish_sibling_wake_state(device.signing_device(), &state, 1_200).unwrap();
+        let state = sibling_wake_state(true, vec![choice(muted, true), choice(live, true)], vec![])
+            .unwrap();
+        app.account_checkpoints()
+            .publish_sibling_wake_state(device.signing_device(), &state, 1_200)
+            .unwrap();
         account
     };
     for preferences_first in [true, false] {
@@ -441,14 +460,28 @@ fn registration_003_space_wake_cold_all_survives_either_startup_order() {
         let device = app.unlock_local_device_password(&password, 2).unwrap();
         let key = device.signing_device();
         let own = (key.device_id(), key.generation());
-        let prefs = || app.set_sibling_wake_space_interests(account, true, vec![room], vec![choice(muted, false)], vec![]);
+        let prefs = || {
+            app.set_sibling_wake_space_interests(
+                account,
+                true,
+                vec![room],
+                vec![choice(muted, false)],
+                vec![],
+            )
+        };
         let early = preferences_first.then(prefs);
         let snapshot = states(&app, account, own);
-        let published = snapshot.interests.get(&own).expect("verified own wake interests after reopen");
+        let published = snapshot
+            .interests
+            .get(&own)
+            .expect("verified own wake interests after reopen");
         restore_published(&app, account, published);
         let outcome = early.unwrap_or_else(prefs);
         let merged = app.sibling_wake.local(account).unwrap();
-        assert_eq!(merged.channels.as_slice(), &[choice(muted, false), choice(live, true)]);
+        assert_eq!(
+            merged.channels.as_slice(),
+            &[choice(muted, false), choice(live, true)]
+        );
         assert_eq!(outcome, Err("wake_interest_pending"));
     }
 }

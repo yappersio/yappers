@@ -77,13 +77,27 @@ impl TestAccount {
     }
 
     fn install_mailbox(&self, password: &str) {
-        let root = self.app.store().vault().unlock_root_password(
-            hub_store::VaultKey::new(self.account_id(), hub_crypto::VaultRecordKind::Root),
-            &VaultPassword::new(password), 1,
-        ).unwrap();
+        let root = self
+            .app
+            .store()
+            .vault()
+            .unlock_root_password(
+                hub_store::VaultKey::new(self.account_id(), hub_crypto::VaultRecordKind::Root),
+                &VaultPassword::new(password),
+                1,
+            )
+            .unwrap();
         let mnemonic = hub_crypto::AccountMnemonic::import(&root.backup_words()).unwrap();
-        let authority = self.app.current_manifest_authority(self.account_id()).unwrap();
-        crate::friend_test_support::install_local(&self.app, &mnemonic, self.device(), authority.operations());
+        let authority = self
+            .app
+            .current_manifest_authority(self.account_id())
+            .unwrap();
+        crate::friend_test_support::install_local(
+            &self.app,
+            &mnemonic,
+            self.device(),
+            authority.operations(),
+        );
     }
 }
 
@@ -421,7 +435,9 @@ async fn registration_003_signed_online_desktop_keeps_the_sleeping_phone_eligibl
 
 #[tokio::test]
 async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_phone() {
-    use crate::push_registration::{SpaceWakeAction, SpaceWakeInput, SpaceWakeSettings, SpaceWakeWaker, plan};
+    use crate::push_registration::{
+        SpaceWakeAction, SpaceWakeInput, SpaceWakeSettings, SpaceWakeWaker, plan,
+    };
     use hub_core::{
         codec::encode_canonical_body,
         mailbox::{
@@ -429,7 +445,10 @@ async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_ph
             replies::{ControlState, PushState},
             requests::{Auth, AuthRole, ControlMutation, GrantBatch, PushSet, SpaceWake},
         },
-        push::{PushGatewayKeyId, PushWakeClass, SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES, SealedPushRegistration},
+        push::{
+            PushGatewayKeyId, PushWakeClass, SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES,
+            SealedPushRegistration,
+        },
         space_wake::SpaceWakeRegisteredState,
     };
     use hub_mailbox_store::{ClockSample, RequestContext, Store, StoreConfig};
@@ -439,37 +458,100 @@ async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_ph
     let phone = TestAccount::create("sleeping phone");
     phone.install_mailbox("sleeping phone");
     let (room, channel) = room_with_members(&owner, &[&phone], 1_000);
-    owner.app.scoped_rooms().set_waker_spaces(BTreeSet::from([room]));
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([room]));
     let account = phone.account_id();
-    let (routes, secret) = phone.app.scoped_rooms().space_wake_mailboxes(account, phone.device()).unwrap();
+    let (routes, secret) = phone
+        .app
+        .scoped_rooms()
+        .space_wake_mailboxes(account, phone.device())
+        .unwrap();
     let route = &routes[0];
-    let authority = owner.app.current_manifest_authority(owner.account_id()).unwrap();
+    let authority = owner
+        .app
+        .current_manifest_authority(owner.account_id())
+        .unwrap();
     let endpoint = authority.manifest().id_body.active_devices.as_slice()[0].iroh_endpoint_id;
     let target = SpaceWakeWaker {
-        endpoint, account: owner.account_id(), device: owner.device_id(),
-        generation: owner.device().generation(), available_since_ms: 1_200,
-        encryption_key: owner.device().encryption_key().public_key(), mirror: true,
+        endpoint,
+        account: owner.account_id(),
+        device: owner.device_id(),
+        generation: owner.device().generation(),
+        available_since_ms: 1_200,
+        encryption_key: owner.device().encryption_key().public_key(),
+        mirror: true,
     };
-    let planned = plan(&hub_store::SpaceWakeMemberRecord {route: [7; 8], ..Default::default()}, &SpaceWakeInput {
-        room, membership: true, mailboxes: &routes[..1], wakers: &[target],
-        settings: SpaceWakeSettings {enabled: true, level: SpaceWakeLevel::MENTIONS, channels: Vec::new()},
-        lost_standing: &[], observed_absences: &[], now_ms: 1_200,
-        grant_id: &|store, allocation, waker| secret.space_wake_grant_id(store, allocation, room, waker, phone.device_id()).ok(),
-    });
-    let registration = planned.actions.iter().find_map(|action| match action {
-        SpaceWakeAction::Register {registration, ..} => Some(registration),
-        _ => None,
-    }).unwrap();
+    let planned = plan(
+        &hub_store::SpaceWakeMemberRecord {
+            route: [7; 8],
+            ..Default::default()
+        },
+        &SpaceWakeInput {
+            room,
+            membership: true,
+            mailboxes: &routes[..1],
+            wakers: &[target],
+            settings: SpaceWakeSettings {
+                enabled: true,
+                level: SpaceWakeLevel::MENTIONS,
+                channels: Vec::new(),
+            },
+            lost_standing: &[],
+            observed_absences: &[],
+            now_ms: 1_200,
+            grant_id: &|store, allocation, waker| {
+                secret
+                    .space_wake_grant_id(store, allocation, room, waker, phone.device_id())
+                    .ok()
+            },
+        },
+    );
+    let registration = planned
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            SpaceWakeAction::Register { registration, .. } => Some(registration),
+            _ => None,
+        })
+        .unwrap();
     let mail = phone.app.store().mailbox();
-    let prepared = mail.prepare_space_wake_grant(phone.device(), account, &SpaceWakeGrantRequest {
-        store: route.store, room, waker: endpoint, member_device: phone.device_id(), active: true,
-        wakes_per_hour: 30, not_after_ms: registration.not_after_ms, renew_before_ms: 1_200, revision: 1,
-    }).unwrap();
+    let prepared = mail
+        .prepare_space_wake_grant(
+            phone.device(),
+            account,
+            &SpaceWakeGrantRequest {
+                store: route.store,
+                room,
+                waker: endpoint,
+                member_device: phone.device_id(),
+                active: true,
+                wakes_per_hour: 30,
+                not_after_ms: registration.not_after_ms,
+                renew_before_ms: 1_200,
+                revision: 1,
+            },
+        )
+        .unwrap();
     let sealed = hub_crypto::space_wake::seal_space_wake_registration(
-        target.encryption_key, room, phone.device_id(), target.device, registration, phone.device(), &mut hub_crypto::OsEntropy,
-    ).unwrap();
+        target.encryption_key,
+        room,
+        phone.device_id(),
+        target.device,
+        registration,
+        phone.device(),
+        &mut hub_crypto::OsEntropy,
+    )
+    .unwrap();
     let answer = owner.app.scoped_rooms().answer_space_wake_register(
-        owner.device(), room, account, (phone.device_id(), phone.device().generation()), registration.revision, &sealed, 1_200,
+        owner.device(),
+        room,
+        account,
+        (phone.device_id(), phone.device().generation()),
+        registration.revision,
+        &sealed,
+        1_200,
     );
     assert_eq!(answer.state, SpaceWakeRegisteredState::STORED);
 
@@ -478,49 +560,139 @@ async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_ph
     let mut config = StoreConfig::reference(route.store, service, service);
     config.cache_bytes = 8 * 1024 * 1024;
     config.capacity_probe = Some(Arc::new(|_| Ok(64 * 1024 * 1024 * 1024)));
-    let clock = |ms| ClockSample {wall_ms: ms, monotonic_ms: ms};
-    let store = Store::open(directory.path().join("messages.redb"), directory.path().join("admission.redb"), config, clock(1_200), [9; 16]).unwrap();
-    let signer = phone.device().derive_mailbox_slot(route.store, route.allocation).unwrap();
-    let mut context = RequestContext {exporter: [10; 32], request_id: [11; 16], remote_endpoint: [12; 32]};
+    let clock = |ms| ClockSample {
+        wall_ms: ms,
+        monotonic_ms: ms,
+    };
+    let store = Store::open(
+        directory.path().join("messages.redb"),
+        directory.path().join("admission.redb"),
+        config,
+        clock(1_200),
+        [9; 16],
+    )
+    .unwrap();
+    let signer = phone
+        .device()
+        .derive_mailbox_slot(route.store, route.allocation)
+        .unwrap();
+    let mut context = RequestContext {
+        exporter: [10; 32],
+        request_id: [11; 16],
+        remote_endpoint: [12; 32],
+    };
     let mut allocate = ControlMutation {
-        roster: mail.store_control(account, route.store).unwrap().unwrap().roster,
-        actor_slot: route.slot, activation: None, signature: Ed25519Signature::from_bytes([0;64]), ext: Default::default(),
+        roster: mail
+            .store_control(account, route.store)
+            .unwrap()
+            .unwrap()
+            .roster,
+        actor_slot: route.slot,
+        activation: None,
+        signature: Ed25519Signature::from_bytes([0; 64]),
+        ext: Default::default(),
     };
-    allocate.signature = signer.sign_command(&context.exporter, &context.request_id, FrameKind::ALLOCATE.code(), &allocate.unsigned_bytes().unwrap()).unwrap();
-    assert_eq!(store.allocate(&context, &allocate, clock(1_200)).unwrap().into_outcome().state, ControlState::APPLIED);
-    context.request_id = [13;16];
+    allocate.signature = signer
+        .sign_command(
+            &context.exporter,
+            &context.request_id,
+            FrameKind::ALLOCATE.code(),
+            &allocate.unsigned_bytes().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .allocate(&context, &allocate, clock(1_200))
+            .unwrap()
+            .into_outcome()
+            .state,
+        ControlState::APPLIED
+    );
+    context.request_id = [13; 16];
     let mut auth = Auth {
-        role: AuthRole::SLOT, allocation: route.allocation, slot: route.slot, activation: None,
-        signature: Ed25519Signature::from_bytes([0;64]), ext: Default::default(),
+        role: AuthRole::SLOT,
+        allocation: route.allocation,
+        slot: route.slot,
+        activation: None,
+        signature: Ed25519Signature::from_bytes([0; 64]),
+        ext: Default::default(),
     };
-    auth.signature = signer.sign_command(&context.exporter, &context.request_id, FrameKind::AUTH.code(), &auth.unsigned_bytes().unwrap()).unwrap();
+    auth.signature = signer
+        .sign_command(
+            &context.exporter,
+            &context.request_id,
+            FrameKind::AUTH.code(),
+            &auth.unsigned_bytes().unwrap(),
+        )
+        .unwrap();
     let (actor, _) = store.authenticate(&context, &auth, clock(1_200)).unwrap();
     let provider = SealedPushRegistration {
-        version: WireVersion::new(), gateway_key_id: PushGatewayKeyId([4;8]), hpke_enc: [5;32],
-        ciphertext: BoundedBytes::new(vec![6; SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES]).unwrap(), ext: Default::default(),
+        version: WireVersion::new(),
+        gateway_key_id: PushGatewayKeyId([4; 8]),
+        hpke_enc: [5; 32],
+        ciphertext: BoundedBytes::new(vec![6; SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES]).unwrap(),
+        ext: Default::default(),
     };
     let push = PushSet {
-        decision_version: 1, registration: Some(BoundedBytes::new(encode_canonical_body(&provider).unwrap()).unwrap()), ext: Default::default(),
+        decision_version: 1,
+        registration: Some(BoundedBytes::new(encode_canonical_body(&provider).unwrap()).unwrap()),
+        ext: Default::default(),
     };
-    let _ = store.push_set(clock(1_200), &actor, &context, &push).unwrap();
-    let batch = GrantBatch {grants: BoundedVec::new(vec![prepared.update]).unwrap(), ext: Default::default()};
-    let result = store.grant_batch(&actor, &context, &batch, clock(1_200)).unwrap().into_outcome();
-    assert_eq!(result.results.as_slice()[0].decode().unwrap().state, hub_core::mailbox::inbox::GrantResultState::APPLIED);
+    let _ = store
+        .push_set(clock(1_200), &actor, &context, &push)
+        .unwrap();
+    let batch = GrantBatch {
+        grants: BoundedVec::new(vec![prepared.update]).unwrap(),
+        ext: Default::default(),
+    };
+    let result = store
+        .grant_batch(&actor, &context, &batch, clock(1_200))
+        .unwrap()
+        .into_outcome();
+    assert_eq!(
+        result.results.as_slice()[0].decode().unwrap().state,
+        hub_core::mailbox::inbox::GrantResultState::APPLIED
+    );
 
     let (delivery, records) = SpaceWakeDelivery::recording();
-    let (device, _) = owner.unlocked.duplicate_vault_session().unwrap().into_parts();
+    let (device, _) = owner
+        .unlocked
+        .duplicate_vault_session()
+        .unwrap()
+        .into_parts();
     let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
     let mention = send(&owner, room, channel, "@asleep hi", Some(account), 1_300);
-    waker.wake_message((room, channel, mention), 1_301, 11_301, tokio::time::Instant::now()).await;
+    waker
+        .wake_message(
+            (room, channel, mention),
+            1_301,
+            11_301,
+            tokio::time::Instant::now(),
+        )
+        .await;
     let delivered = records.lock().unwrap();
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0].store, route.store);
     assert_eq!(delivered[0].entries.len(), 1);
     context.remote_endpoint = endpoint.into_bytes();
-    let request = SpaceWake {entries: BoundedVec::new(delivered[0].entries.clone()).unwrap(), ext: Default::default()};
-    assert_eq!(store.space_wake(clock(11_301), &context, &request).unwrap().into_outcome().state, PushState::ACCEPTED);
+    let request = SpaceWake {
+        entries: BoundedVec::new(delivered[0].entries.clone()).unwrap(),
+        ext: Default::default(),
+    };
+    assert_eq!(
+        store
+            .space_wake(clock(11_301), &context, &request)
+            .unwrap()
+            .into_outcome()
+            .state,
+        PushState::ACCEPTED
+    );
     let wakes = store.take_wakes(clock(14_301)).unwrap().into_outcome();
-    assert_eq!(wakes.len(), 1, "ACCEPTED must actually dirty the sleeping phone");
+    assert_eq!(
+        wakes.len(),
+        1,
+        "ACCEPTED must actually dirty the sleeping phone"
+    );
     assert_eq!(wakes[0].wake().registration, provider);
     assert_eq!(wakes[0].wake().class, PushWakeClass::MESSAGE);
 }
@@ -1430,50 +1602,122 @@ impl MemberTest {
         phone.install_mailbox("member test phone");
         let peer = TestAccount::create("member test peer");
         let (room, _) = room_with_members(&phone, &[&peer], 1_000);
-        phone.app.scoped_rooms().appoint_admin(phone.device(), room, peer.account_id(), 1_200).unwrap();
+        phone
+            .app
+            .scoped_rooms()
+            .appoint_admin(phone.device(), room, peer.account_id(), 1_200)
+            .unwrap();
         import_space(&phone, &peer, room);
-        peer.app.scoped_rooms().set_waker_spaces(BTreeSet::from([room]));
+        peer.app
+            .scoped_rooms()
+            .set_waker_spaces(BTreeSet::from([room]));
         let now = hub_core::time::unix_now_ms_saturating();
-        let (device, _) = phone.unlocked.duplicate_vault_session().unwrap().into_parts();
+        let (device, _) = phone
+            .unlocked
+            .duplicate_vault_session()
+            .unwrap()
+            .into_parts();
         let presence = phone.app.scoped_room_runtime.space_presence();
-        presence.register(&phone.app, room, phone.account_id(), &Arc::new(device)).unwrap();
-        let signed = peer.device().sign_presence_state(PresenceStateUnsigned {
-            version: WireVersion::new(), room_id: room, account_id: peer.account_id(), device_id: peer.device_id(),
-            device_generation: peer.device().generation(), incarnation: PresenceIncarnation::from_bytes([4;16]),
-            sequence: 1, flags: PresenceFlags::NONE, created_at_ms: now,
-            ext: PresenceStateExt {waker: Some(()), ..Default::default()},
-        }).unwrap();
+        presence
+            .register(&phone.app, room, phone.account_id(), &Arc::new(device))
+            .unwrap();
+        let signed = peer
+            .device()
+            .sign_presence_state(PresenceStateUnsigned {
+                version: WireVersion::new(),
+                room_id: room,
+                account_id: peer.account_id(),
+                device_id: peer.device_id(),
+                device_generation: peer.device().generation(),
+                incarnation: PresenceIncarnation::from_bytes([4; 16]),
+                sequence: 1,
+                flags: PresenceFlags::NONE,
+                created_at_ms: now,
+                ext: PresenceStateExt {
+                    waker: Some(()),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
         presence.admit_validated(room, vec![signed], now);
-        phone.app.store().ensure_space_wake_route(phone.account_id(), [7;8]).unwrap();
-        Self { phone, peer, room, now }
+        phone
+            .app
+            .store()
+            .ensure_space_wake_route(phone.account_id(), [7; 8])
+            .unwrap();
+        Self {
+            phone,
+            peer,
+            room,
+            now,
+        }
     }
 
     fn member(&self) -> crate::push_registration::WakeMember<'_> {
-        crate::push_registration::WakeMember { app: &self.phone.app, account_id: self.phone.account_id() }
+        crate::push_registration::WakeMember {
+            app: &self.phone.app,
+            account_id: self.phone.account_id(),
+        }
     }
 
     fn policy(&self) {
-        self.phone.app.set_sibling_wake_interests(self.phone.account_id(), true, vec![], vec![]).unwrap();
+        self.phone
+            .app
+            .set_sibling_wake_interests(self.phone.account_id(), true, vec![], vec![])
+            .unwrap();
     }
 
     fn saved(&self) -> hub_store::SpaceWakeMemberRecord {
-        self.phone.app.store().space_wake_member(self.phone.account_id(), self.room).unwrap().unwrap()
+        self.phone
+            .app
+            .store()
+            .space_wake_member(self.phone.account_id(), self.room)
+            .unwrap()
+            .unwrap()
     }
 
     fn save(&self, saved: &hub_store::SpaceWakeMemberRecord) {
-        self.phone.app.store().set_space_wake_member(self.phone.account_id(), self.room, saved).unwrap();
+        self.phone
+            .app
+            .store()
+            .set_space_wake_member(self.phone.account_id(), self.room, saved)
+            .unwrap();
     }
 
     fn check_grants(&self, saved: &hub_store::SpaceWakeMemberRecord, active: bool) {
-        use hub_core::{codec::decode_canonical_body, mailbox::grants::{GrantKind, GrantState, WakeGrant}};
+        use hub_core::{
+            codec::decode_canonical_body,
+            mailbox::grants::{GrantKind, GrantState, WakeGrant},
+        };
         let account = self.phone.account_id();
-        let (routes, _) = self.phone.app.scoped_rooms().space_wake_mailboxes(account, self.phone.device()).unwrap();
+        let (routes, _) = self
+            .phone
+            .app
+            .scoped_rooms()
+            .space_wake_mailboxes(account, self.phone.device())
+            .unwrap();
         assert!(!saved.wakers.is_empty());
         for row in &saved.wakers {
-            let route = routes.iter().find(|route| route.allocation == row.allocation).unwrap();
-            let update = self.phone.app.store().mailbox().own_grant_decision(account, route.store, GrantKind::WAKE, row.grant_id).unwrap().unwrap().decode().unwrap();
+            let route = routes
+                .iter()
+                .find(|route| route.allocation == row.allocation)
+                .unwrap();
+            let update = self
+                .phone
+                .app
+                .store()
+                .mailbox()
+                .own_grant_decision(account, route.store, GrantKind::WAKE, row.grant_id)
+                .unwrap()
+                .unwrap()
+                .decode()
+                .unwrap();
             let grant: WakeGrant = decode_canonical_body(update.payload.as_slice()).unwrap();
-            assert_eq!(grant.state == GrantState::ACTIVE, active, "ledger must agree with the validated standing");
+            assert_eq!(
+                grant.state == GrantState::ACTIVE,
+                active,
+                "ledger must agree with the validated standing"
+            );
         }
     }
 }
@@ -1492,14 +1736,30 @@ impl crate::push_registration::MemberSessions for TestSessions<'_> {
         }
     }
 
-    async fn send(&self, room: RoomId, endpoint: hub_core::ids::IrohEndpointId, revision: u32, sealed: hub_core::space_wake::SealedSpaceWakeRegistration) -> Option<super::SpaceWakeAck> {
+    async fn send(
+        &self,
+        room: RoomId,
+        endpoint: hub_core::ids::IrohEndpointId,
+        revision: u32,
+        sealed: hub_core::space_wake::SealedSpaceWakeRegistration,
+    ) -> Option<super::SpaceWakeAck> {
         self.sent.borrow_mut().push(endpoint);
-        let Some(f) = self.recipient else {return Some(super::SpaceWakeAck::Refused)};
+        let Some(f) = self.recipient else {
+            return Some(super::SpaceWakeAck::Refused);
+        };
         let answer = f.peer.app.scoped_rooms().answer_space_wake_register(
-            f.peer.device(), room, f.phone.account_id(), (f.phone.device_id(), f.phone.device().generation()), revision, &sealed, f.now,
+            f.peer.device(),
+            room,
+            f.phone.account_id(),
+            (f.phone.device_id(), f.phone.device().generation()),
+            revision,
+            &sealed,
+            f.now,
         );
         if answer.state == hub_core::space_wake::SpaceWakeRegisteredState::STORED {
-            Some(super::SpaceWakeAck::Stored {revision: answer.current})
+            Some(super::SpaceWakeAck::Stored {
+                revision: answer.current,
+            })
         } else {
             Some(super::SpaceWakeAck::Refused)
         }
@@ -1509,8 +1769,17 @@ impl crate::push_registration::MemberSessions for TestSessions<'_> {
 impl MemberTest {
     async fn register(&self) -> hub_store::SpaceWakeMemberRecord {
         self.policy();
-        let sessions = TestSessions {recipient: Some(self), ..Default::default()};
-        assert!(!self.member().reconcile_space_wake(&sessions, self.room, self.now).await.unwrap());
+        let sessions = TestSessions {
+            recipient: Some(self),
+            ..Default::default()
+        };
+        assert!(
+            !self
+                .member()
+                .reconcile_space_wake(&sessions, self.room, self.now)
+                .await
+                .unwrap()
+        );
         assert_eq!(sessions.sent.borrow().len(), 1);
         let saved = self.saved();
         self.check_grants(&saved, true);
@@ -1522,12 +1791,25 @@ impl MemberTest {
 async fn registration_003_space_wake_expiry_during_dial_preserves_acked_grants() {
     let f = MemberTest::new();
     let saved = f.register().await;
-    let sessions = TestSessions {pause: Some(Default::default()), ..Default::default()};
+    let sessions = TestSessions {
+        pause: Some(Default::default()),
+        ..Default::default()
+    };
     let member = f.member();
     // Request a new policy now, then let the presence lease expire during the dial.
-    f.phone.app.set_sibling_wake_interests(f.phone.account_id(), true, vec![hub_core::sibling_wake::WakeChannel {
-        room: f.room, channel: RoomChannelId::from_bytes([8;32]), all: true,
-    }], vec![]).unwrap();
+    f.phone
+        .app
+        .set_sibling_wake_interests(
+            f.phone.account_id(),
+            true,
+            vec![hub_core::sibling_wake::WakeChannel {
+                room: f.room,
+                channel: RoomChannelId::from_bytes([8; 32]),
+                all: true,
+            }],
+            vec![],
+        )
+        .unwrap();
     let pass = member.reconcile_space_wake(&sessions, f.room, f.now + 1);
     tokio::pin!(pass);
     tokio::select! {
@@ -1551,18 +1833,29 @@ async fn registration_003_space_wake_unknown_second_authority_keeps_returning_ph
         row.last_seen_ms = f.now - 8 * 86_400_000;
     }
     let prior = saved.clone();
-    saved.registrations.push(hub_store::SpaceWakeRegistrationRecord {
-        endpoint: [99;32], account: AccountId::from_bytes([99;32]), device: [99;32], ..saved.registrations[0]
-    });
+    saved
+        .registrations
+        .push(hub_store::SpaceWakeRegistrationRecord {
+            endpoint: [99; 32],
+            account: AccountId::from_bytes([99; 32]),
+            device: [99; 32],
+            ..saved.registrations[0]
+        });
     for mut row in prior.wakers.clone() {
-        row.endpoint = [99;32];
-        row.grant_id = GrantId::from_bytes([99;16]);
+        row.endpoint = [99; 32];
+        row.grant_id = GrantId::from_bytes([99; 16]);
         saved.wakers.push(row);
     }
     f.save(&saved);
     let sessions = TestSessions::default();
-    let _ = f.member().reconcile_space_wake(&sessions, f.room, f.now + 1).await;
-    assert!(sessions.sent.borrow().is_empty(), "a live waker must not receive a clear");
+    let _ = f
+        .member()
+        .reconcile_space_wake(&sessions, f.room, f.now + 1)
+        .await;
+    assert!(
+        sessions.sent.borrow().is_empty(),
+        "a live waker must not receive a clear"
+    );
     f.check_grants(&prior, true);
     assert_eq!(f.saved().registrations, saved.registrations);
 }
@@ -1572,16 +1865,44 @@ async fn registration_003_space_wake_demotion_without_a_new_packet_revokes() {
     let f = MemberTest::new();
     let saved = f.register().await;
     f.phone.app.sibling_wake.take_member_waker_rooms();
-    f.phone.app.scoped_rooms().remove_admin(f.phone.device(), f.room, f.peer.account_id(), 1_300).unwrap();
+    f.phone
+        .app
+        .scoped_rooms()
+        .remove_admin(f.phone.device(), f.room, f.peer.account_id(), 1_300)
+        .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
-            if f.phone.app.sibling_wake.take_member_waker_rooms().contains(&f.room) { break; }
-            f.phone.app.sibling_wake.member_waker_changed.notified().await;
+            if f.phone
+                .app
+                .sibling_wake
+                .take_member_waker_rooms()
+                .contains(&f.room)
+            {
+                break;
+            }
+            f.phone
+                .app
+                .sibling_wake
+                .member_waker_changed
+                .notified()
+                .await;
         }
-    }).await.expect("demotion schedules the member pass");
-    assert!(f.phone.app.scoped_room_runtime.space_presence().next_waker(f.room, None, f.now, false).is_none());
+    })
+    .await
+    .expect("demotion schedules the member pass");
+    assert!(
+        f.phone
+            .app
+            .scoped_room_runtime
+            .space_presence()
+            .next_waker(f.room, None, f.now, false)
+            .is_none()
+    );
     let sessions = TestSessions::default();
-    f.member().reconcile_space_wake(&sessions, f.room, f.now + 1).await.unwrap();
+    f.member()
+        .reconcile_space_wake(&sessions, f.room, f.now + 1)
+        .await
+        .unwrap();
     f.check_grants(&saved, false);
     assert!(!sessions.sent.borrow().is_empty());
 }
@@ -1592,12 +1913,20 @@ async fn registration_003_space_wake_old_leave_does_not_cover_an_admitted_join()
     let member = TestAccount::create("new join member");
     let (room, _) = room_with_members(&owner, &[&member], 1_000);
     let rooms = member.app.scoped_rooms();
-    let current = governance::state(&member.app, room).unwrap().membership(member.account_id()).unwrap();
-    let previous = RoomOperationId::from_bytes([88;32]);
+    let current = governance::state(&member.app, room)
+        .unwrap()
+        .membership(member.account_id())
+        .unwrap();
+    let previous = RoomOperationId::from_bytes([88; 32]);
     assert_ne!(current, previous);
-    rooms.record_space_left(member.device(), room, previous, 1_200).unwrap();
+    rooms
+        .record_space_left(member.device(), room, previous, 1_200)
+        .unwrap();
     assert!(rooms.space_directory().unwrap().is_departed(room));
-    assert_eq!(rooms.space_wake_member_membership(room, member.account_id()), None);
+    assert_eq!(
+        rooms.space_wake_member_membership(room, member.account_id()),
+        None
+    );
 }
 
 #[tokio::test]
@@ -1610,36 +1939,82 @@ async fn registration_003_space_wake_missing_preferences_only_clears_proven_loss
     let rooms = app.scoped_rooms();
     let account = f.phone.account_id();
     let device = f.phone.device_id();
-    let (routes, secret) = rooms.space_wake_mailboxes(account, f.phone.device()).unwrap();
+    let (routes, secret) = rooms
+        .space_wake_mailboxes(account, f.phone.device())
+        .unwrap();
     let current = rooms.space_wake_wakers(f.room, device, f.now).unwrap()[0];
     // A second, formerly admitted device no longer appears in the same manifest.
     let removed = crate::push_registration::SpaceWakeWaker {
-        endpoint: IrohEndpointId::from_bytes([72;32]), device: DeviceId::from_bytes([72;32]), ..current
+        endpoint: IrohEndpointId::from_bytes([72; 32]),
+        device: DeviceId::from_bytes([72; 32]),
+        ..current
     };
     let then = f.now - 8 * 86_400_000;
-    let saved = plan(&hub_store::SpaceWakeMemberRecord {route: [7;8], ..Default::default()}, &SpaceWakeInput {
-        room: f.room, membership: true, mailboxes: &routes, wakers: &[current,removed],
-        settings: SpaceWakeSettings {enabled: true, level: SpaceWakeLevel::MENTIONS, channels: vec![]},
-        lost_standing: &[], observed_absences: &[], now_ms: then,
-        grant_id: &|store, allocation, waker| secret.space_wake_grant_id(store, allocation, f.room, waker, device).ok(),
-    }).state;
+    let saved = plan(
+        &hub_store::SpaceWakeMemberRecord {
+            route: [7; 8],
+            ..Default::default()
+        },
+        &SpaceWakeInput {
+            room: f.room,
+            membership: true,
+            mailboxes: &routes,
+            wakers: &[current, removed],
+            settings: SpaceWakeSettings {
+                enabled: true,
+                level: SpaceWakeLevel::MENTIONS,
+                channels: vec![],
+            },
+            lost_standing: &[],
+            observed_absences: &[],
+            now_ms: then,
+            grant_id: &|store, allocation, waker| {
+                secret
+                    .space_wake_grant_id(store, allocation, f.room, waker, device)
+                    .ok()
+            },
+        },
+    )
+    .state;
     for row in &saved.wakers {
-        let route = routes.iter().find(|route| route.allocation == row.allocation).unwrap();
-        app.store().mailbox().prepare_space_wake_grant(f.phone.device(), account, &SpaceWakeGrantRequest {
-            store: route.store, room: f.room, waker: IrohEndpointId::from_bytes(row.endpoint), member_device: device,
-            active:true, wakes_per_hour:30, not_after_ms: row.not_after_ms, renew_before_ms: then, revision:1,
-        }).unwrap();
+        let route = routes
+            .iter()
+            .find(|route| route.allocation == row.allocation)
+            .unwrap();
+        app.store()
+            .mailbox()
+            .prepare_space_wake_grant(
+                f.phone.device(),
+                account,
+                &SpaceWakeGrantRequest {
+                    store: route.store,
+                    room: f.room,
+                    waker: IrohEndpointId::from_bytes(row.endpoint),
+                    member_device: device,
+                    active: true,
+                    wakes_per_hour: 30,
+                    not_after_ms: row.not_after_ms,
+                    renew_before_ms: then,
+                    revision: 1,
+                },
+            )
+            .unwrap();
     }
     f.save(&saved);
     assert!(rooms.space_wake_settings(account, f.room).is_none());
     let sessions = TestSessions::default();
-    f.member().reconcile_space_wake(&sessions, f.room, f.now).await.unwrap();
+    f.member()
+        .reconcile_space_wake(&sessions, f.room, f.now)
+        .await
+        .unwrap();
     let mut sent = sessions.sent.into_inner();
     sent.dedup();
     assert_eq!(sent, vec![removed.endpoint]);
-    for (endpoint, active) in [(current.endpoint,true),(removed.endpoint,false)] {
+    for (endpoint, active) in [(current.endpoint, true), (removed.endpoint, false)] {
         let mut subset = f.saved();
-        subset.wakers.retain(|row| row.endpoint == endpoint.into_bytes());
+        subset
+            .wakers
+            .retain(|row| row.endpoint == endpoint.into_bytes());
         f.check_grants(&subset, active);
     }
 }

@@ -392,7 +392,10 @@ impl ScopedRoomUseCases {
         if directory.is_departed(room_id) {
             // A new join can commit before directory upkeep publishes it.
             // A sibling's LEFT must cover this exact incarnation.
-            if state.membership(account).is_some_and(|id| !directory.has_left(room_id, id)) {
+            if state
+                .membership(account)
+                .is_some_and(|id| !directory.has_left(room_id, id))
+            {
                 return None;
             }
             return Some(false);
@@ -413,12 +416,25 @@ impl ScopedRoomUseCases {
 
     // A cold projection without a genesis or the local join can return
     // an empty channel list. It is not a verified replacement for All.
-    pub(crate) fn space_wake_channels(&self, account: AccountId, room: RoomId) -> Result<Vec<RoomChannelId>, ()> {
+    pub(crate) fn space_wake_channels(
+        &self,
+        account: AccountId,
+        room: RoomId,
+    ) -> Result<Vec<RoomChannelId>, ()> {
         let state = governance::state(&self.app, room).map_err(|_| ())?;
-        if state.genesis_operation_id().is_none() || (!state.is_archived() && !state.is_member(account)) {
+        if state.genesis_operation_id().is_none()
+            || (!state.is_archived() && !state.is_member(account))
+        {
             return Err(());
         }
-        self.channels(room).map(|channels| channels.into_iter().map(|channel| channel.channel_id).collect()).map_err(|_| ())
+        self.channels(room)
+            .map(|channels| {
+                channels
+                    .into_iter()
+                    .map(|channel| channel.channel_id)
+                    .collect()
+            })
+            .map_err(|_| ())
     }
 
     /// The account's existing wake interests for this Space, as a registration policy.
@@ -480,9 +496,13 @@ impl ScopedRoomUseCases {
     /// wake, in the one shared waker order.
     #[cfg(test)]
     pub(crate) fn space_wake_wakers(
-        &self, room: RoomId, local: DeviceId, now_ms: u64,
+        &self,
+        room: RoomId,
+        local: DeviceId,
+        now_ms: u64,
     ) -> Option<Vec<SpaceWakeWaker>> {
-        self.space_wake_candidates(room, local, now_ms).map(|(candidates,_)| candidates)
+        self.space_wake_candidates(room, local, now_ms)
+            .map(|(candidates, _)| candidates)
     }
 
     pub(crate) fn space_wake_candidates(

@@ -162,7 +162,11 @@ fn a_plan_never_exceeds_the_store_caps() {
         &lost_replacement,
         &input(&mailboxes, &wakers, &settings, NOW + 3),
     );
-    assert!(registrations(&next).iter().any(|(_, reg)| !reg.is_clear() && reg.revision > sent.revision));
+    assert!(
+        registrations(&next)
+            .iter()
+            .any(|(_, reg)| !reg.is_clear() && reg.revision > sent.revision)
+    );
 }
 
 /// The test's stand-in for the secret-keyed id: deterministic and device-blind.
@@ -315,8 +319,16 @@ fn registration_003_review_lost_acks_survive_reopen() {
             .space_wake_member(account, room())
             .unwrap()
             .unwrap();
-        assert_eq!(reloaded.registrations.iter().find(|row| row.endpoint == endpoint).unwrap().issued_at_ms, NOW,
-            "v1 readers must see the actual issue time of the last ACK");
+        assert_eq!(
+            reloaded
+                .registrations
+                .iter()
+                .find(|row| row.endpoint == endpoint)
+                .unwrap()
+                .issued_at_ms,
+            NOW,
+            "v1 readers must see the actual issue time of the last ACK"
+        );
         let retry = plan(&reloaded, &input(&routes, &online, &changed, NOW + 2));
         let (_, retried) = registrations(&retry)
             .into_iter()
@@ -439,15 +451,18 @@ fn a_policy_change_marks_a_retained_offline_registration_due() {
         .iter()
         .find(|row| row.endpoint == [5; 32])
         .expect("the offline waker's row is retained");
-    assert_eq!(
-        retained.issued_at_ms,
-        NOW,
-        "retain the original issue time"
-    );
-    let mut returned = waker(5,true);
+    assert_eq!(retained.issued_at_ms, NOW, "retain the original issue time");
+    let mut returned = waker(5, true);
     returned.available_since_ms = NOW + 1;
-    let after = super::plan(&plan.state, &input(&mailboxes, &[returned, wakers[0]], &settings(true), NOW + 2));
-    assert!(registrations(&after).iter().any(|(target, reg)| *target == returned.endpoint && reg.level == SpaceWakeLevel::ALL));
+    let after = super::plan(
+        &plan.state,
+        &input(&mailboxes, &[returned, wakers[0]], &settings(true), NOW + 2),
+    );
+    assert!(
+        registrations(&after)
+            .iter()
+            .any(|(target, reg)| *target == returned.endpoint && reg.level == SpaceWakeLevel::ALL)
+    );
 }
 
 #[test]
@@ -872,21 +887,45 @@ fn registration_003_space_wake_two_refused_clears_leave_capacity_after_reopen() 
     let directory = tempfile::tempdir().unwrap();
     {
         let app = crate::HubApp::open(Some(directory.path())).unwrap();
-        app.store().set_space_wake_member(account(1), room(), &waiting).unwrap();
+        app.store()
+            .set_space_wake_member(account(1), room(), &waiting)
+            .unwrap();
     }
     let app = crate::HubApp::open(Some(directory.path())).unwrap();
-    let held = app.store().space_wake_member(account(1), room()).unwrap().unwrap();
+    let held = app
+        .store()
+        .space_wake_member(account(1), room())
+        .unwrap()
+        .unwrap();
     let replacement = waker(4, true);
     let online = [replacement];
     let mut ready = input(&routes, &online, &policy, NOW + 5_000);
     ready.lost_standing = &lost;
     let next = plan(&held, &ready);
-    let (_, sent) = registrations(&next).into_iter().find(|(target, reg)| *target == replacement.endpoint && !reg.is_clear()).expect("revoked grants must free active capacity");
+    let (_, sent) = registrations(&next)
+        .into_iter()
+        .find(|(target, reg)| *target == replacement.endpoint && !reg.is_clear())
+        .expect("revoked grants must free active capacity");
     let mut committing = next.state;
     for endpoint in lost {
         runtime::rearm_unacknowledged(&held, &mut committing, endpoint.into_bytes());
     }
-    record_stored_registration(&mut committing, replacement.endpoint, replacement.account, replacement.device, replacement.encryption_key, &sent, sent.revision);
-    app.store().set_space_wake_member(account(1), room(), &committing).unwrap();
-    assert!(committing.wakers.iter().any(|row| row.active && row.endpoint == replacement.endpoint.into_bytes()));
+    record_stored_registration(
+        &mut committing,
+        replacement.endpoint,
+        replacement.account,
+        replacement.device,
+        replacement.encryption_key,
+        &sent,
+        sent.revision,
+    );
+    app.store()
+        .set_space_wake_member(account(1), room(), &committing)
+        .unwrap();
+    assert!(
+        committing
+            .wakers
+            .iter()
+            .any(|row| row.active && row.endpoint == replacement.endpoint.into_bytes())
+    );
 }

@@ -93,14 +93,26 @@ pub(super) fn record_stored_registration(
 
 pub(crate) trait MemberSessions {
     async fn dial(&self, room: RoomId, account: AccountId, device: DeviceId);
-    async fn send(&self, room: RoomId, endpoint: IrohEndpointId, revision: u32, sealed: hub_core::space_wake::SealedSpaceWakeRegistration) -> Option<crate::scoped_room::SpaceWakeAck>;
+    async fn send(
+        &self,
+        room: RoomId,
+        endpoint: IrohEndpointId,
+        revision: u32,
+        sealed: hub_core::space_wake::SealedSpaceWakeRegistration,
+    ) -> Option<crate::scoped_room::SpaceWakeAck>;
 }
 
 impl MemberSessions for ScopedRoomSessionClient {
     async fn dial(&self, room: RoomId, account: AccountId, device: DeviceId) {
         self.ensure_session_with_device(room, account, device).await;
     }
-    async fn send(&self, room: RoomId, endpoint: IrohEndpointId, revision: u32, sealed: hub_core::space_wake::SealedSpaceWakeRegistration) -> Option<crate::scoped_room::SpaceWakeAck> {
+    async fn send(
+        &self,
+        room: RoomId,
+        endpoint: IrohEndpointId,
+        revision: u32,
+        sealed: hub_core::space_wake::SealedSpaceWakeRegistration,
+    ) -> Option<crate::scoped_room::SpaceWakeAck> {
         self.send_space_wake(room, endpoint, revision, sealed).await
     }
 }
@@ -177,11 +189,14 @@ impl WakeMember<'_> {
             .space_wake_mailboxes(account, &device)
             .filter(|(mailboxes, _)| !mailboxes.is_empty())
             .ok_or(SpaceWakeRunError::NotReady)?;
-        let (mut wakers, candidates_complete) = if policy_known && membership && settings.enabled && settings.mutes_fit() {
-            rooms.space_wake_candidates(room_id, device.device_id(), now_ms).unwrap_or_default()
-        } else {
-            (Vec::new(), false)
-        };
+        let (mut wakers, candidates_complete) =
+            if policy_known && membership && settings.enabled && settings.mutes_fit() {
+                rooms
+                    .space_wake_candidates(room_id, device.device_id(), now_ms)
+                    .unwrap_or_default()
+            } else {
+                (Vec::new(), false)
+            };
         // A failed lookup for B must not prevent a verified refresh of A.
         // Until the inputs are complete, reserve saved active grants and
         // perform only cleanup supported by a positive loss of standing.
@@ -192,7 +207,11 @@ impl WakeMember<'_> {
             for row in &state.registrations {
                 let endpoint = IrohEndpointId::from_bytes(row.endpoint);
                 if !lost_standing.contains(&endpoint)
-                    && (!policy_known || state.wakers.iter().any(|grant| grant.endpoint == row.endpoint && grant.active))
+                    && (!policy_known
+                        || state
+                            .wakers
+                            .iter()
+                            .any(|grant| grant.endpoint == row.endpoint && grant.active))
                 {
                     protected.push(endpoint);
                 }
@@ -239,28 +258,51 @@ impl WakeMember<'_> {
         // grant id and expiry can still match, so waiting for a new frame
         // would leave this phone unreachable for up to a week.
         for target in &wakers {
-            if plan.actions.iter().any(|action| matches!(action,
-                SpaceWakeAction::Register { endpoint, .. } if *endpoint == target.endpoint)) {
+            if plan.actions.iter().any(|action| {
+                matches!(action,
+                SpaceWakeAction::Register { endpoint, .. } if *endpoint == target.endpoint)
+            }) {
                 continue;
             }
             for mailbox in &mailboxes {
-                let Some(row) = next.wakers.iter().find(|row| row.active
-                    && row.endpoint == target.endpoint.into_bytes() && row.allocation == mailbox.allocation) else { continue };
-                let held = self.app.store().mailbox().own_grant_decision(
-                    account, mailbox.store, hub_core::mailbox::grants::GrantKind::WAKE, row.grant_id,
-                ).map_err(|_| SpaceWakeRunError::Grants)?;
+                let Some(row) = next.wakers.iter().find(|row| {
+                    row.active
+                        && row.endpoint == target.endpoint.into_bytes()
+                        && row.allocation == mailbox.allocation
+                }) else {
+                    continue;
+                };
+                let held = self
+                    .app
+                    .store()
+                    .mailbox()
+                    .own_grant_decision(
+                        account,
+                        mailbox.store,
+                        hub_core::mailbox::grants::GrantKind::WAKE,
+                        row.grant_id,
+                    )
+                    .map_err(|_| SpaceWakeRunError::Grants)?;
                 let Some(held) = held else { continue };
                 let update = held.decode().map_err(|_| SpaceWakeRunError::Grants)?;
-                let grant: hub_core::mailbox::grants::WakeGrant = hub_core::codec::decode_canonical_body(update.payload.as_slice())
-                    .map_err(|_| SpaceWakeRunError::Grants)?;
-                if grant.slot != mailbox.slot && grant.state == hub_core::mailbox::grants::GrantState::ACTIVE
+                let grant: hub_core::mailbox::grants::WakeGrant =
+                    hub_core::codec::decode_canonical_body(update.payload.as_slice())
+                        .map_err(|_| SpaceWakeRunError::Grants)?;
+                if grant.slot != mailbox.slot
+                    && grant.state == hub_core::mailbox::grants::GrantState::ACTIVE
                     && self.space_wake_plan_current(room_id, &device, &settings, target)
                 {
-                    apply(&PlannedGrant {
-                        store: mailbox.store, allocation: mailbox.allocation,
-                        endpoint: target.endpoint, active: true, not_after_ms: row.not_after_ms,
-                        revision: row.revision,
-                    }, &mut next)?;
+                    apply(
+                        &PlannedGrant {
+                            store: mailbox.store,
+                            allocation: mailbox.allocation,
+                            endpoint: target.endpoint,
+                            active: true,
+                            not_after_ms: row.not_after_ms,
+                            revision: row.revision,
+                        },
+                        &mut next,
+                    )?;
                 }
             }
         }
@@ -374,13 +416,22 @@ impl WakeMember<'_> {
             if active && !current() {
                 // An expired presence lease or failed read stops a send. It
                 // says nothing about the authority of an earlier grant.
-                let revoked = rooms.space_wake_member_membership(room_id,account) == Some(false)
-                    || rooms.space_wake_settings(account,room_id).is_some_and(|policy| !policy.enabled || !policy.mutes_fit())
-                    || next.registrations.iter().find(|row| row.endpoint == endpoint.into_bytes())
-                        .is_some_and(|row| rooms.space_wake_saved_waker_permitted(room_id,row) == Some(false));
+                let revoked = rooms.space_wake_member_membership(room_id, account) == Some(false)
+                    || rooms
+                        .space_wake_settings(account, room_id)
+                        .is_some_and(|policy| !policy.enabled || !policy.mutes_fit())
+                    || next
+                        .registrations
+                        .iter()
+                        .find(|row| row.endpoint == endpoint.into_bytes())
+                        .is_some_and(|row| {
+                            rooms.space_wake_saved_waker_permitted(room_id, row) == Some(false)
+                        });
                 for mailbox in &mailboxes {
-                    let prior = state.wakers.iter().find(|row| row.endpoint == endpoint.into_bytes()
-                        && row.allocation == mailbox.allocation);
+                    let prior = state.wakers.iter().find(|row| {
+                        row.endpoint == endpoint.into_bytes()
+                            && row.allocation == mailbox.allocation
+                    });
                     let prepared = changed.contains(&mailbox.allocation);
                     if !revoked && !prepared {
                         // The dial lapsed before a write. Do not persist the
@@ -388,7 +439,10 @@ impl WakeMember<'_> {
                         if let Some(prior) = prior {
                             upsert_waker(&mut next.wakers, prior.clone());
                         } else {
-                            next.wakers.retain(|row| row.endpoint != endpoint.into_bytes() || row.allocation != mailbox.allocation);
+                            next.wakers.retain(|row| {
+                                row.endpoint != endpoint.into_bytes()
+                                    || row.allocation != mailbox.allocation
+                            });
                         }
                         continue;
                     }
@@ -426,7 +480,9 @@ impl WakeMember<'_> {
         }
         if confirmed && next.level != plan.state.level {
             next.level = plan.state.level;
-            self.app.store().set_space_wake_member(account, room_id, &next)?;
+            self.app
+                .store()
+                .set_space_wake_member(account, room_id, &next)?;
         }
         if !membership
             && next.level == 0
@@ -626,15 +682,24 @@ pub(super) fn rearm_unacknowledged(
     next: &mut SpaceWakeMemberRecord,
     endpoint: [u8; 32],
 ) {
-    let held = previous.registrations.iter().find(|row| row.endpoint == endpoint);
-    if let Some(row) = next.registrations.iter_mut().find(|row| row.endpoint == endpoint) {
+    let held = previous
+        .registrations
+        .iter()
+        .find(|row| row.endpoint == endpoint);
+    if let Some(row) = next
+        .registrations
+        .iter_mut()
+        .find(|row| row.endpoint == endpoint)
+    {
         // The policy has not been confirmed yet. Use v1's existing unset
         // level and revision high-water, preserving the last ACK verbatim.
         next.level = 0;
         if let Some(held) = held {
             *row = *held;
         }
-    } else if let Some(held) = held && next.registrations.len() < SPACE_WAKE_MAX_REGISTRATIONS {
+    } else if let Some(held) = held
+        && next.registrations.len() < SPACE_WAKE_MAX_REGISTRATIONS
+    {
         // Revocation is durable before this save. Keep an unanswered clear
         // for another attempt only while an active registration needs no slot.
         next.registrations.push(*held);
@@ -694,18 +759,27 @@ async fn wait_for_member_input(
 async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
     let app = std::sync::Arc::clone(&network.app);
     run_member_loop(&app, network.account_id, move |room| {
-            let network = network.clone();
-            let sessions = sessions.clone();
-            async move {
-                WakeMember { app: &network.app, account_id: network.account_id }
-                    .reconcile_space_wake(&sessions, room, super::super::transport::wall_ms())
-                    .await
+        let network = network.clone();
+        let sessions = sessions.clone();
+        async move {
+            WakeMember {
+                app: &network.app,
+                account_id: network.account_id,
             }
-        }).await;
+            .reconcile_space_wake(&sessions, room, super::super::transport::wall_ms())
+            .await
+        }
+    })
+    .await;
 }
 
-async fn run_member_loop<Fut>(app: &std::sync::Arc<HubApp>, account_id: AccountId, mut reconcile: impl FnMut(RoomId) -> Fut)
-where Fut: std::future::Future<Output=Result<bool,SpaceWakeRunError>> + Send + 'static {
+async fn run_member_loop<Fut>(
+    app: &std::sync::Arc<HubApp>,
+    account_id: AccountId,
+    mut reconcile: impl FnMut(RoomId) -> Fut,
+) where
+    Fut: std::future::Future<Output = Result<bool, SpaceWakeRunError>> + Send + 'static,
+{
     let mut membership = app.scoped_rooms().space_wake_membership_changes();
     let mut membership_open = true;
     let mut ticker = tokio::time::interval(Duration::from_secs(300));
@@ -801,7 +875,9 @@ impl MemberQueue {
         } else {
             loop {
                 let room = self.sweep.pop_front()?;
-                if self.scheduled.remove(&room) { break room; }
+                if self.scheduled.remove(&room) {
+                    break room;
+                }
             }
         };
         self.running.insert(room);
@@ -813,7 +889,8 @@ impl MemberQueue {
             while retry.front().is_some_and(|(at, _)| *at <= now) {
                 if let Some((at, room)) = retry.pop_front()
                     && self.pending.get(&room).is_some_and(|(due, _)| *due == at)
-                    && !self.running.contains(&room) && self.signaled.insert(room)
+                    && !self.running.contains(&room)
+                    && self.signaled.insert(room)
                 {
                     self.ready.push_back(room);
                 }
@@ -831,7 +908,10 @@ impl MemberQueue {
             Ok(retry) => retry,
             Err(error) => {
                 tracing::debug!(?room, ?error, "space wake member pass did not finish");
-                matches!(error, SpaceWakeRunError::Grants | SpaceWakeRunError::Crypto(_))
+                matches!(
+                    error,
+                    SpaceWakeRunError::Grants | SpaceWakeRunError::Crypto(_)
+                )
             }
         };
         if transient && let Some(retry) = self.retries.get_mut(attempt) {
@@ -963,10 +1043,19 @@ mod tests {
     async fn registration_003_space_wake_route_arrives_last_with_both_consumers() {
         let dir = tempfile::tempdir().unwrap();
         let app = std::sync::Arc::new(HubApp::open(Some(dir.path())).unwrap());
-        let account = AccountId::from_bytes([42;32]);
-        let room = RoomId::from_bytes([55;32]);
-        app.store().set_space_wake_member(account,room,&SpaceWakeMemberRecord {route:[3;8], ..Default::default()}).unwrap();
-        let (tx,mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let account = AccountId::from_bytes([42; 32]);
+        let room = RoomId::from_bytes([55; 32]);
+        app.store()
+            .set_space_wake_member(
+                account,
+                room,
+                &SpaceWakeMemberRecord {
+                    route: [3; 8],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let scheduler = run_member_loop(&app, account, |id| {
             let tx = tx.clone();
             let route = app.store().space_wake_route(account).unwrap();
@@ -985,7 +1074,7 @@ mod tests {
             _ = &mut scheduler => unreachable!(),
             first = rx.recv() => assert_eq!(first, Some(None)),
         }
-        super::super::super::registration::ensure_member_route(&app, account,[5;8]).unwrap();
+        super::super::super::registration::ensure_member_route(&app, account, [5; 8]).unwrap();
         tokio::select! {
             biased;
             _ = &mut incoming => panic!("the waker stole the member route event"),
@@ -998,22 +1087,35 @@ mod tests {
     async fn registration_003_space_wake_arrival_and_retry_during_saturated_sweep() {
         let dir = tempfile::tempdir().unwrap();
         let app = std::sync::Arc::new(HubApp::open(Some(dir.path())).unwrap());
-        let account = AccountId::from_bytes([42;32]);
-        let ready = RoomId::from_bytes([99;32]);
+        let account = AccountId::from_bytes([42; 32]);
+        let ready = RoomId::from_bytes([99; 32]);
         for id in 1..=28 {
-            app.store().set_space_wake_member(account, RoomId::from_bytes([id;32]), &SpaceWakeMemberRecord {route:[3;8], ..Default::default()}).unwrap();
+            app.store()
+                .set_space_wake_member(
+                    account,
+                    RoomId::from_bytes([id; 32]),
+                    &SpaceWakeMemberRecord {
+                        route: [3; 8],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
         }
-        let (tx,mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let scheduler = run_member_loop(&app,account, |room| {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let scheduler = run_member_loop(&app, account, |room| {
             let tx = tx.clone();
             async move {
                 tx.send(room).unwrap();
-                if room != ready {tokio::time::sleep(Duration::from_secs(12)).await;}
+                if room != ready {
+                    tokio::time::sleep(Duration::from_secs(12)).await;
+                }
                 Ok(room == ready)
             }
         });
         let progress = async {
-            for _ in 0..4 {assert_ne!(rx.recv().await.unwrap(),ready);}
+            for _ in 0..4 {
+                assert_ne!(rx.recv().await.unwrap(), ready);
+            }
             app.sibling_wake.member_waker_changed(ready);
             for _ in 0..2 {
                 while rx.recv().await.unwrap() != ready {}
@@ -1091,17 +1193,17 @@ mod tests {
 
     #[test]
     fn registration_003_room_changes_during_a_dial_have_one_follow_up() {
-        let room = RoomId::from_bytes([4;32]);
+        let room = RoomId::from_bytes([4; 32]);
         let mut queue = MemberQueue::default();
         queue.schedule(room);
-        assert_eq!(queue.pop(),Some(room));
+        assert_eq!(queue.pop(), Some(room));
         queue.signal(room);
         queue.schedule(room);
         queue.signal(room);
-        assert_eq!(queue.pop(),None);
+        assert_eq!(queue.pop(), None);
         queue.complete(room, Ok(false));
-        assert_eq!(queue.pop(),Some(room));
-        assert_eq!(queue.pop(),None);
+        assert_eq!(queue.pop(), Some(room));
+        assert_eq!(queue.pop(), None);
     }
 
     #[tokio::test(start_paused = true)]

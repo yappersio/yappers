@@ -300,8 +300,7 @@ impl MailboxRepository<'_> {
                 || old.id != id
                 || old.ext.allocation_tag != Some(tag)
                 || old_grant.as_ref().is_none_or(|grant| {
-                    grant.id != id
-                        || grant.waker_endpoint != *request.waker.as_bytes()
+                    grant.id != id || grant.waker_endpoint != *request.waker.as_bytes()
                 }))
         {
             return Err(MailboxError::Integrity("current own wake grant derivation"));
@@ -312,8 +311,9 @@ impl MailboxRepository<'_> {
             // Previously the device signing key was used directly. Only that
             // exact mistake on this device's verified ledger line may be repaired.
             // Both renewals and revocations continue above its revision.
-            let legacy = hub_crypto::mailbox::slot_id(device.signing_key().public_key(), request.store)
-                .map_err(|_| MailboxError::Integrity("legacy wake grant slot"))?;
+            let legacy =
+                hub_crypto::mailbox::slot_id(device.signing_key().public_key(), request.store)
+                    .map_err(|_| MailboxError::Integrity("legacy wake grant slot"))?;
             if grant.slot != legacy {
                 return Err(MailboxError::Integrity("current own wake grant slot"));
             }
@@ -353,7 +353,9 @@ impl MailboxRepository<'_> {
         let not_after_ms = if request.active {
             request.not_after_ms
         } else {
-            old_grant.as_ref().map_or(request.not_after_ms, |grant| grant.not_after_ms)
+            old_grant
+                .as_ref()
+                .map_or(request.not_after_ms, |grant| grant.not_after_ms)
         };
         let grant = WakeGrant {
             id,
@@ -374,7 +376,10 @@ impl MailboxRepository<'_> {
             id,
             payload: BoundedBytes::new(encode_canonical_body(&grant)?)
                 .map_err(|_| MailboxError::Integrity("wake grant size"))?,
-            ext: old.map_or_else(|| AllocationBindingExtensions::new(tag), |update| update.ext),
+            ext: old.map_or_else(
+                || AllocationBindingExtensions::new(tag),
+                |update| update.ext,
+            ),
         })?;
         let _guard = self
             .store
@@ -389,10 +394,12 @@ impl MailboxRepository<'_> {
         local.check(self.store, database.generation(), &tx)?;
         // The grant id and slot must still name this allocation at commit.
         let expected_control = encode_canonical_body(&control)?;
-        let owner_matches = tx.open_table(schema::MAILBOX_CONTROL)?
+        let owner_matches = tx
+            .open_table(schema::MAILBOX_CONTROL)?
             .get(owner::owner_key(account).as_slice())?
             .is_some_and(|row| blake3::hash(row.value()).as_bytes() == &current.fingerprint());
-        let store_matches = tx.open_table(schema::MAILBOX_STORE_CONTROL)?
+        let store_matches = tx
+            .open_table(schema::MAILBOX_STORE_CONTROL)?
             .get(owner::store_key(account, request.store).as_slice())?
             .is_some_and(|row| row.value() == expected_control);
         if !owner_matches || !store_matches {

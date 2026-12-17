@@ -146,7 +146,11 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
 
 // An incomplete read cannot displace a saved subscription. Leave room for
 // those endpoints while refreshing independently verified peers.
-fn plan_with_protection(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>, protected: &[IrohEndpointId]) -> SpaceWakePlan {
+fn plan_with_protection(
+    state: &SpaceWakeMemberRecord,
+    input: &SpaceWakeInput<'_>,
+    protected: &[IrohEndpointId],
+) -> SpaceWakePlan {
     let mut next = state.clone();
     let mut actions = Vec::new();
     let (settings, policy_pending) = normalized_settings(&input.settings);
@@ -186,8 +190,10 @@ fn plan_with_protection(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_
     let mut reserved = BTreeSet::new();
     if keep_absent {
         reserved.extend(protected.iter().copied());
-        selected.retain(|waker| reserved.contains(&waker.endpoint)
-            || (reserved.len() < SPACE_WAKE_MAX_WAKERS && reserved.insert(waker.endpoint)));
+        selected.retain(|waker| {
+            reserved.contains(&waker.endpoint)
+                || (reserved.len() < SPACE_WAKE_MAX_WAKERS && reserved.insert(waker.endpoint))
+        });
     }
     // A revoked grant already prevents wakes. Clear frames remain best
     // effort and never reserve either active registration slot.
@@ -202,10 +208,12 @@ fn plan_with_protection(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_
                 .map(|waker| waker.not_after_ms)
                 .max()
                 .unwrap_or(0);
-            let registration_expiry =
-                row.issued_at_ms.saturating_add(SPACE_WAKE_GRANT_LIFETIME_MS);
+            let registration_expiry = row
+                .issued_at_ms
+                .saturating_add(SPACE_WAKE_GRANT_LIFETIME_MS);
             (!reserved.contains(&IrohEndpointId::from_bytes(row.endpoint))
-                && input.now_ms >= latest_grant_expiry.max(registration_expiry)).then_some(row.endpoint)
+                && input.now_ms >= latest_grant_expiry.max(registration_expiry))
+            .then_some(row.endpoint)
         })
         .collect();
     next.registrations
@@ -430,7 +438,10 @@ fn plan_with_protection(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_
                 || row.account != waker.account
                 || row.device != waker.device.into_bytes()
                 || row.encryption_key != *waker.encryption_key.as_bytes()
-                || row.issued_at_ms > input.now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
+                || row.issued_at_ms
+                    > input
+                        .now_ms
+                        .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
                 || row.issued_at_ms < waker.available_since_ms
                 || input.now_ms >= row.issued_at_ms.saturating_add(SPACE_WAKE_REFRESH_MS)
         });

@@ -544,9 +544,21 @@ fn a_wake_grant_names_only_the_installing_member_device_and_slot() {
         )
         .unwrap();
     let store = Fixture::stores()[0];
-    let allocation = f.local.mnemonic.derive_mailbox_root(store).unwrap().allocation();
-    let key = f.local.device.derive_mailbox_slot(store, allocation).unwrap();
-    assert_eq!(wake_grant(&one).slot, hub_crypto::mailbox::slot_id(key.public_key(), store).unwrap());
+    let allocation = f
+        .local
+        .mnemonic
+        .derive_mailbox_root(store)
+        .unwrap()
+        .allocation();
+    let key = f
+        .local
+        .device
+        .derive_mailbox_slot(store, allocation)
+        .unwrap();
+    assert_eq!(
+        wake_grant(&one).slot,
+        hub_crypto::mailbox::slot_id(key.public_key(), store).unwrap()
+    );
     let mut other = wake_request(&f, true, now + 30 * 86_400_000, now);
     other.member_device = DeviceId::from_bytes([44; 32]);
     assert!(matches!(
@@ -563,7 +575,8 @@ fn a_legacy_wake_grant_is_repaired_in_place_and_unknown_slots_are_preserved() {
     let account = f.local.account();
     let repo = f.store.mailbox();
     let mut request = wake_request(&f, true, 1_000_000, 100);
-    let prepare = |req: &SpaceWakeGrantRequest| repo.prepare_space_wake_grant(&f.local.device, account, req);
+    let prepare =
+        |req: &SpaceWakeGrantRequest| repo.prepare_space_wake_grant(&f.local.device, account, req);
     let first = prepare(&request).unwrap();
     let mut old = wake_grant(&first);
     let mut update = first.update.decode().unwrap();
@@ -572,15 +585,22 @@ fn a_legacy_wake_grant_is_repaired_in_place_and_unknown_slots_are_preserved() {
         let bytes = CanonicalBytes::from_value(&update).unwrap();
         let database = f.store.database();
         let tx = crate::durable_write(&database).unwrap();
-        owner::merge_grant_decisions(&tx, account, &StoreGrantState {
-            store_id: Fixture::stores()[0],
-            updates: BoundedVec::new(vec![bytes.clone()]).unwrap(),
-            ext: Default::default(),
-        }).unwrap();
+        owner::merge_grant_decisions(
+            &tx,
+            account,
+            &StoreGrantState {
+                store_id: Fixture::stores()[0],
+                updates: BoundedVec::new(vec![bytes.clone()]).unwrap(),
+                ext: Default::default(),
+            },
+        )
+        .unwrap();
         tx.commit().unwrap();
         bytes
     };
-    old.slot = hub_crypto::mailbox::slot_id(f.local.device.signing_key().public_key(), request.store).unwrap();
+    old.slot =
+        hub_crypto::mailbox::slot_id(f.local.device.signing_key().public_key(), request.store)
+            .unwrap();
     old.revision = 8;
     seed(&old);
     let fixed = prepare(&request).unwrap();
@@ -599,7 +619,13 @@ fn a_legacy_wake_grant_is_repaired_in_place_and_unknown_slots_are_preserved() {
     old.slot = hub_core::mailbox::ids::SlotId::from_bytes([19; 16]);
     let foreign = seed(&old);
     assert!(matches!(prepare(&request), Err(MailboxError::Integrity(_))));
-    assert_eq!(repo.own_grant_decision(account, request.store, GrantKind::WAKE, old.id).unwrap().unwrap().as_bytes(), foreign.as_bytes());
+    assert_eq!(
+        repo.own_grant_decision(account, request.store, GrantKind::WAKE, old.id)
+            .unwrap()
+            .unwrap()
+            .as_bytes(),
+        foreign.as_bytes()
+    );
 }
 
 /// Lifetime caps audit 2026-11-29 (L12): a revoked contact decision leaves the owner's ledger

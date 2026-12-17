@@ -2086,10 +2086,14 @@ impl ScopedSpacePresence {
     }
 
     pub(super) fn observed_wake_absence(
-        &self, room: RoomId, account: AccountId, device: DeviceId, now_ms: u64,
+        &self,
+        room: RoomId,
+        account: AccountId,
+        device: DeviceId,
+        now_ms: u64,
     ) -> bool {
         self.state().rooms.get(&room).is_some_and(|book| {
-            let key = (account,device);
+            let key = (account, device);
             match book.held.get(&key) {
                 Some(held) => !held.waker(now_ms),
                 None => book.floors.contains_key(&key),
@@ -2101,11 +2105,15 @@ impl ScopedSpacePresence {
     // Invalidate both the ordered lookup and the point check used after dials.
     fn revoke_ineligible_wakers(&self, room: RoomId, state: &GovernanceState) -> bool {
         let mut book = self.state();
-        let Some(room) = book.rooms.get_mut(&room) else { return false };
+        let Some(room) = book.rooms.get_mut(&room) else {
+            return false;
+        };
         let before = room.waker_order.len();
         room.waker_order.retain(|&(_, device, account)| {
-            if state.may_mirror(account) { return true; }
-            if let Some(held) = room.held.get_mut(&(account,device)) {
+            if state.may_mirror(account) {
+                return true;
+            }
+            if let Some(held) = room.held.get_mut(&(account, device)) {
                 held.waker_since_ms = None;
             }
             false
@@ -4359,7 +4367,10 @@ async fn run_room(
                 {
                     drop_lost(&app, room_id);
                     // A saved waker may be offline and absent from the book.
-                    if operations.iter().any(|admitted| admitted.operation.unsigned.id_body.operation_kind == hub_core::room_operation::RoomOperationKind::GOVERNANCE) {
+                    if operations.iter().any(|admitted| {
+                        admitted.operation.unsigned.id_body.operation_kind
+                            == hub_core::room_operation::RoomOperationKind::GOVERNANCE
+                    }) {
                         app.sibling_wake.member_waker_changed(room_id);
                     }
                 }
