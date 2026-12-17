@@ -564,8 +564,8 @@ pub use account_view::{
     AccountViewSourceChainEvidence, CurrentAccountProjectionSource, CurrentAccountView,
     HeaderPatch, PeerAccountViewEvidence, PreparedAcceptedArtifactIngress,
     PreparedAcceptedArtifactIngressError, PreparedRevokeAccountEvidence,
-    PublishedAccountViewReceipt, RefreshedPeerRow, RequestVerdicts, UntrustedAccountViewEvidence,
-    ValidatedPeerContext,
+    PublishedAccountViewReceipt, RefreshedPeerRow, RequestVerdicts, SpaceAdmissionDirectorySource,
+    UntrustedAccountViewEvidence, ValidatedPeerContext,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use account_view::{

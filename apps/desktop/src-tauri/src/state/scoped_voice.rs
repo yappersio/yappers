@@ -993,13 +993,26 @@ impl DesktopState {
     ) -> Result<ScopedVoiceStateResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
-        let (device, binding) = self
+        // Keep the original identity across readiness and open the vault afterward.
+        let binding = self
+            .capture_device_unlock_binding(DesktopStateError::DeviceUnlock)
+            .await?;
+        self.app
+            .dm_calls()
+            .join_space_voice(|| ())
+            .map_err(map_dm_call_error)?;
+        self.app
+            .scoped_rooms()
+            .await_voice_join_standing(room_id, channel_id)
+            .await
+            .map_err(map_scoped_room_error)?;
+        let (device, unlocked_binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         let mut media = self.voice.media.lock().await;
         let identity = {
             let _operation = self.operations.write().await;
-            if !self.device_binding_is_current(&binding, &device) {
+            if binding != unlocked_binding || !self.device_binding_is_current(&binding, &device) {
                 device.lock();
                 return Err(scoped_stale_binding());
             }
@@ -1407,6 +1420,117 @@ mod tests {
     use super::super::{ScopedChannelAccessChoice, now_ms};
     use super::*;
     use crate::voice_audio::MicTestStreams;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn scoped_voice_wait_leaves_desktop_reads_available() {
+        use hub_core::room_scoped_session::ROOM_SCOPED_SESSION_ALPN;
+        use hub_net::{
+            IrohEndpointAddr, IrohEndpointId, MemoryNetwork, ScopedDialer, ScopedListener,
+        };
+        use std::time::Duration;
+
+        async fn account() -> (tempfile::TempDir, DesktopState) {
+            let directory = tempfile::tempdir().unwrap();
+            let state = DesktopState::open(Some(directory.path())).unwrap();
+            state
+                .create_account_with_password(Some("TEST-pending-voice".to_owned()))
+                .await
+                .unwrap();
+            (directory, state)
+        }
+
+        let (_owner_dir, owner) = account().await;
+        let (_member_dir, member) = account().await;
+        let owner_device = owner.app.unlock_local_device_platform_user().await.unwrap();
+        let member_device = member
+            .app
+            .unlock_local_device_platform_user()
+            .await
+            .unwrap();
+        let owner_endpoint = owner_device.identity().iroh_endpoint_id();
+        let member_endpoint = member_device.identity().iroh_endpoint_id();
+        let now = now_ms();
+        let rooms = owner.app.scoped_rooms();
+        let room = rooms
+            .create_space(owner_device.signing_device(), "TEST Voice", now)
+            .unwrap();
+        let ticket = rooms
+            .invite(
+                owner_device.signing_device(),
+                room.room_id,
+                member_device.identity().account_id(),
+                now,
+            )
+            .unwrap();
+        let owner_device = owner_device.into_shared_signing_device();
+        let member_device = member_device.into_shared_signing_device();
+
+        let network = MemoryNetwork::new();
+        let listener = network.listen(owner_endpoint, ROOM_SCOPED_SESSION_ALPN);
+        let dialer = network.dialer(member_endpoint);
+        let endpoint = IrohEndpointId::from_bytes(owner_endpoint.as_bytes()).unwrap();
+        let (outbound, inbound) = tokio::join!(
+            dialer.dial(IrohEndpointAddr::new(endpoint), ROOM_SCOPED_SESSION_ALPN),
+            listener.accept(),
+        );
+        let (outbound, inbound) = (outbound.unwrap(), inbound.unwrap());
+        let (initiated, accepted) = tokio::join!(
+            hub_app::scoped_session_initiate(
+                &member.app,
+                outbound.clone(),
+                room.room_id,
+                &member_device,
+                now
+            ),
+            hub_app::scoped_session_accept(&owner.app, inbound.clone(), &owner_device, now),
+        );
+        let (joined, admitted) = tokio::join!(
+            hub_app::establish_and_join_scoped_session(
+                member.app.clone(),
+                outbound,
+                initiated.unwrap(),
+                member_device,
+                Some(&ticket),
+                now,
+            ),
+            hub_app::establish_and_join_scoped_session(
+                owner.app.clone(),
+                inbound,
+                accepted.unwrap(),
+                owner_device,
+                None,
+                now,
+            ),
+        );
+        let (joined, admitted) = (joined.unwrap(), admitted.unwrap());
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while member.app.scoped_rooms().join_policy(room.room_id).is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the member's committed roster arrives");
+
+        let join = member.scoped_voice_join(encode_id(room.room_id.as_bytes()), "42".repeat(32));
+        tokio::pin!(join);
+        tokio::select! {
+            biased;
+            result = &mut join => panic!("voice join finished before an unrelated desktop read: {result:?}"),
+            spaces = member.scoped_list_spaces() => { spaces.unwrap(); }
+        }
+        let app = member.app.clone();
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            tokio::task::spawn_blocking(move || app.dm_calls().join_space_voice(|| ())),
+        )
+        .await
+        .expect("the DM call slot stays available while waiting")
+        .unwrap()
+        .unwrap();
+        assert!(member.app.scoped_rooms().local_voice_channel().is_none());
+        let _ = joined.stop().await;
+        let _ = admitted.stop().await;
+    }
 
     /// Plan slice S47b: a participant row carries the member's display name,
     /// and `null` for one this device holds no name of.

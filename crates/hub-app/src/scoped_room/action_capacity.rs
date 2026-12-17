@@ -1,12 +1,21 @@
 //! Committed local membership plus directory-only discovery, never uncommitted signing.
 use super::{ScopedRoomError, governance};
-use crate::{HubApp, action_limits::ActionReservation};
-use hub_core::ids::{AccountId, RoomId, RoomOperationId};
+use crate::{
+    HubApp, account_view_publication::reduce_account_core_for_reading,
+    action_limits::ActionReservation,
+};
+use hub_core::{
+    ids::{AccountId, RoomId, RoomOperationId},
+    view::SpaceDirectoryView,
+};
 use hub_room::GovernanceState;
+use hub_store::SpaceAdmissionDirectorySource;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::PoisonError,
 };
+
+type DirectoryMemberships = BTreeMap<RoomId, BTreeSet<RoomOperationId>>;
 
 fn effective(
     state: &GovernanceState,
@@ -27,17 +36,9 @@ fn effective(
             .any(|membership| !state.founds_incarnation(*membership, account))
     })
 }
-fn directory(
-    view: &hub_viewbase::ValidatedAccountViewCheckpoint,
-) -> BTreeMap<RoomId, BTreeSet<RoomOperationId>> {
-    let mut rooms = BTreeMap::<RoomId, BTreeSet<RoomOperationId>>::new();
-    for entry in view
-        .checkpoint()
-        .snapshot
-        .id_body
-        .space_directory
-        .as_slice()
-    {
+fn directory(entries: &[SpaceDirectoryView]) -> DirectoryMemberships {
+    let mut rooms = DirectoryMemberships::new();
+    for entry in entries {
         rooms
             .entry(entry.room_id)
             .or_default()
@@ -67,44 +68,67 @@ fn room_live(
     }
 }
 impl HubApp {
+    /// Admission needs only the account core's directory. Peer writes can
+    /// invalidate or hold the full projection without changing this directory.
+    fn space_admission_directory(
+        &self,
+        account: AccountId,
+        seen: Option<u64>,
+    ) -> Result<Option<(u64, DirectoryMemberships)>, ScopedRoomError> {
+        crate::run_store_work(|| {
+            let Some((generation, source)) = self
+                .store()
+                .account_views()
+                .space_admission_directory_source(account, seen)
+                .map_err(|_| ScopedRoomError::ActionAdmissionUnavailable)?
+            else {
+                return Ok(None);
+            };
+            let memberships = match source {
+                SpaceAdmissionDirectorySource::Header(entries) => directory(entries.as_slice()),
+                SpaceAdmissionDirectorySource::Evidence(evidence) => {
+                    let authority = self.cached_current_authority(account).ok().flatten();
+                    let core = reduce_account_core_for_reading(*evidence, authority.as_deref())
+                        .map_err(|_| ScopedRoomError::ActionAdmissionUnavailable)?;
+                    directory(core.space_directory().entries())
+                }
+            };
+            Ok(Some((generation, memberships)))
+        })
+    }
+
     pub(crate) fn refresh_space_action_occupancy(&self) -> Result<AccountId, ScopedRoomError> {
         let account = self.scoped_room_runtime.local_account_id(self.store())?;
-        let (view, receipt) = self
-            .action_projection(account)
-            .map_err(|_| ScopedRoomError::ActionAdmissionUnavailable)?;
-        if !self.action_slots.space_initialized(account) {
+        let initialized = self.action_slots.space_initialized(account);
+        let seen = initialized.then(|| self.action_slots.directory_generation(account));
+        let started = self.action_slots.serial();
+        let Some((generation, next)) = self.space_admission_directory(account, seen)? else {
+            return Ok(account);
+        };
+        if !initialized {
             let _seed = self
                 .action_slots
                 .seed
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if !self.action_slots.space_initialized(account) {
-                let started = self.action_slots.serial();
-                let directory = directory(&view);
                 let mut known = self.store().room_scoped_known_rooms()?;
-                known.extend(directory.keys().copied());
+                known.extend(next.keys().copied());
                 known.sort();
                 known.dedup();
                 let mut live = BTreeSet::new();
                 for room in known {
-                    if room_live(self, room, account, directory.get(&room))? {
+                    if room_live(self, room, account, next.get(&room))? {
                         live.insert(room);
                     }
                 }
-                self.action_slots.seed_spaces(
-                    account,
-                    started,
-                    live,
-                    directory,
-                    receipt.generation(),
-                );
+                self.action_slots
+                    .seed_spaces(account, started, live, next, generation);
+                return Ok(account);
             }
         }
-        let generation = self.action_slots.directory_generation(account);
-        if generation != receipt.generation() {
-            let (_, old) = self.action_slots.directory_state(account);
-            let started = self.action_slots.serial();
-            let next = directory(&view);
+        let (previous, old) = self.action_slots.directory_state(account);
+        if generation > previous {
             let mut changed = old
                 .keys()
                 .chain(next.keys())
@@ -115,13 +139,8 @@ impl HubApp {
             for room in changed {
                 changes.push((room, room_live(self, room, account, next.get(&room))?));
             }
-            self.action_slots.refresh_directory(
-                account,
-                started,
-                receipt.generation(),
-                next,
-                changes,
-            );
+            self.action_slots
+                .refresh_directory(account, started, generation, next, changes);
         }
         Ok(account)
     }
@@ -141,5 +160,143 @@ impl HubApp {
     #[cfg(test)]
     pub(crate) fn set_space_limit_for_test(&self, limit: Option<usize>) {
         self.action_slots.set_space_limit_for_test(limit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use hub_core::{
+        friend::FriendDisplayName, ids::AccountId, room_scoped_control::RoomScopedJoinPolicy,
+        sender_authority::ArtifactAuthorityPageSequence,
+    };
+    use hub_crypto::{AccountMnemonic, OsEntropy};
+    use hub_net::FriendControlBody;
+
+    use crate::{FriendRequestIngress, friend_test_hooks, friend_test_support as friends};
+
+    fn account_with_staged_relationship() -> friends::account::Account {
+        let words = AccountMnemonic::generate(&mut OsEntropy).unwrap();
+        let local = friends::account::Account::new(&words.expose_words(), 31);
+        let words = AccountMnemonic::generate(&mut OsEntropy).unwrap();
+        let peer = friends::account::Account::new(&words.expose_words(), 71);
+        local.knows(&peer);
+        peer.knows(&local);
+        let local_authority = local.app.current_manifest_authority(local.id).unwrap();
+        let peer_authority = peer.app.current_manifest_authority(peer.id).unwrap();
+        let now = hub_core::time::unix_now_ms_saturating();
+        let requested = local
+            .app
+            .friend_authoring()
+            .request(
+                local.device.as_ref(),
+                local_authority.clone(),
+                &local.card,
+                &peer.card,
+                FriendDisplayName::new("TEST owner".to_owned()).unwrap(),
+                now,
+                &mut OsEntropy,
+            )
+            .unwrap();
+        friends::admit_request(
+            &peer.app,
+            &peer.device,
+            &requested.request,
+            &local.operations,
+            now + 1,
+        )
+        .unwrap();
+        let accepted = peer
+            .app
+            .friend_authoring()
+            .accept(
+                peer.device.as_ref(),
+                peer_authority,
+                &peer.card,
+                local.id,
+                requested.request_id,
+                now + 2,
+                &mut OsEntropy,
+            )
+            .unwrap();
+        let packet = accepted.decision.packet.packet_id;
+        let decision = FriendControlBody::decision(accepted.decision);
+        let mut sequence =
+            ArtifactAuthorityPageSequence::new(decision.authority().unwrap()).unwrap();
+        accepted
+            .authority_plan
+            .for_each_page(|page| sequence.accept_page(page).unwrap())
+            .unwrap();
+        sequence.accept_eof().unwrap();
+        let authority = sequence.finalize().unwrap();
+        let ingress = FriendRequestIngress::new_with_authority(
+            Arc::clone(&local.app),
+            Arc::clone(&local.device),
+            local_authority,
+        )
+        .unwrap();
+
+        // Hold the live publication after the incoming acceptance commits its staging.
+        friend_test_hooks::fail_next_live_publication(packet);
+        ingress
+            .receive_from_mailbox_with_finalized_authority(decision, &authority)
+            .unwrap();
+        assert!(
+            local
+                .app
+                .store()
+                .account_views()
+                .publication_in_flight(local.id)
+                .unwrap()
+        );
+        local
+    }
+
+    #[test]
+    fn create_space_survives_a_committed_unrelated_account_action() {
+        let local = account_with_staged_relationship();
+        let rooms = local.app.scoped_rooms();
+        let created = rooms
+            .create_space_with_policy(
+                &local.device,
+                "TEST Space",
+                RoomScopedJoinPolicy::APPROVAL,
+                hub_core::time::unix_now_ms_saturating(),
+            )
+            .expect("Space genesis is independent of relationship publication");
+        assert_eq!(
+            rooms.join_policy(created.room_id).unwrap(),
+            RoomScopedJoinPolicy::APPROVAL
+        );
+    }
+
+    #[test]
+    fn warm_space_admission_visits_no_dirty_peers() {
+        let local = account_with_staged_relationship();
+        let created = local
+            .app
+            .scoped_rooms()
+            .create_space(
+                &local.device,
+                "TEST warm Space",
+                hub_core::time::unix_now_ms_saturating(),
+            )
+            .unwrap();
+        let views = local.app.store().account_views();
+        let visits = [32_u8, 64].map(|n| {
+            let peers: Vec<_> = (1..=n)
+                .map(|peer| AccountId::from_bytes([peer; 32]))
+                .collect();
+            views.mark_peers_dirty_for_test(local.id, &peers);
+            views.take_dirty_peer_visits_for_test();
+            for _ in 0..n {
+                local.app.check_space_action(created.room_id).unwrap();
+            }
+            views.take_dirty_peer_visits_for_test()
+        });
+        assert_eq!(visits, [0, 0], "dirty-peer visits for N and 2N checks");
     }
 }

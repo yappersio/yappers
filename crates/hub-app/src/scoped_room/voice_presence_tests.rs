@@ -27,6 +27,7 @@ use hub_core::{
     },
     room_scope::derive_room_scope_id,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType},
+    room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind, RoomScopedVoiceStates,
     },
@@ -1106,6 +1107,323 @@ async fn a_fresh_joiner_sees_who_is_in_voice_within_seconds() {
 
     let _ = joiner_session.stop().await;
     let _ = owner_session.stop().await;
+}
+
+struct SplitVoiceAdmission {
+    owner: TestAccount,
+    joiner: TestAccount,
+    room_id: RoomId,
+    voice: RoomChannelId,
+    grants: Vec<SignedRoomScopedOperation>,
+}
+
+async fn split_voice_admission() -> SplitVoiceAdmission {
+    let owner = TestAccount::create("TEST-voice-owner").await;
+    let joiner = TestAccount::create("TEST-voice-member").await;
+    let (room_id, _) = space_with_members(&owner, &[], 1_000);
+    let voice = open_voice_channel(&owner, room_id, "lounge", 1_050);
+    for (holder, peer) in [(&owner, &joiner), (&joiner, &owner)] {
+        holder.app.scoped_rooms().register_account_authority(
+            peer.app
+                .scoped_rooms()
+                .local_account_authority(room_id)
+                .unwrap(),
+        );
+    }
+    invite_and_join(&owner, &joiner, room_id, 1_100);
+    joiner
+        .app
+        .scoped_room_runtime
+        .note_joining(room_id, owner.account_id(), owner.endpoint_id());
+    assert!(
+        governance::state(&joiner.app, room_id)
+            .unwrap()
+            .is_member(joiner.account_id())
+    );
+    assert!(!knows_channel(&joiner, room_id, voice));
+    let channel_ops = authoring::fetch_scope_operations(
+        owner.app.store(),
+        authoring::channel_scope(room_id, voice),
+    )
+    .unwrap();
+    let (creation, grants): (Vec<_>, Vec<_>) = channel_ops
+        .into_iter()
+        .filter(|operation| operation.unsigned.id_body.author_seq <= 3)
+        .partition(|operation| operation.unsigned.id_body.author_seq == 1);
+    assert_eq!(creation.len(), 1);
+    assert_eq!(grants.len(), 2);
+    joiner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, creation, Vec::new())
+        .unwrap();
+    let state = governance::state(&joiner.app, room_id).unwrap();
+    assert_eq!(state.channel_type(voice), Some(RoomChannelType::VOICE));
+    assert!(state.voice_standing(joiner.account_id(), voice).is_none());
+    SplitVoiceAdmission {
+        owner,
+        joiner,
+        room_id,
+        voice,
+        grants,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_member_can_join_voice_across_channel_creation_and_grant() {
+    let SplitVoiceAdmission {
+        joiner,
+        room_id,
+        voice,
+        grants,
+        ..
+    } = split_voice_admission().await;
+    let rooms = joiner.app.scoped_rooms();
+    let standing = rooms.await_voice_join_standing(room_id, voice);
+    tokio::pin!(standing);
+    tokio::select! {
+        biased;
+        result = &mut standing => panic!("the founding grants have not arrived: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    assert!(in_voice(&joiner, room_id, voice).is_empty());
+
+    rooms
+        .import_operations(room_id, grants, Vec::new())
+        .unwrap();
+    tokio::time::timeout(Duration::from_millis(100), standing)
+        .await
+        .expect("the grant wakes the waiting join")
+        .unwrap();
+    rooms.join_voice(&joiner.device, room_id, voice).unwrap();
+    assert_eq!(in_voice(&joiner, room_id, voice), [joiner.account_id()]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_member_can_join_voice_when_access_follows_the_first_epoch() {
+    let owner = TestAccount::create("TEST-late-voice-grant-owner").await;
+    let joiner = TestAccount::create("TEST-late-voice-grant-member").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .unwrap()
+        .room_id;
+    let voice = rooms
+        .create_voice_channel(&owner.device, room_id, "lounge", &[], 1_050)
+        .unwrap();
+    let scope = authoring::channel_scope(room_id, voice);
+    let private_history = authoring::fetch_scope_operations(owner.app.store(), scope).unwrap();
+    let grant_id = rooms
+        .grant_channel_access(
+            &owner.device,
+            room_id,
+            voice,
+            RoomChannelAccessGrantee::Everyone,
+            RoomChannelAccessMode::READ_WRITE,
+            1_075,
+        )
+        .unwrap();
+    let grant = authoring::fetch_scope_operations(owner.app.store(), scope)
+        .unwrap()
+        .into_iter()
+        .find(|operation| operation.unsigned.operation_id == grant_id)
+        .unwrap();
+    for (holder, peer) in [(&owner, &joiner), (&joiner, &owner)] {
+        holder.app.scoped_rooms().register_account_authority(
+            peer.app
+                .scoped_rooms()
+                .local_account_authority(room_id)
+                .unwrap(),
+        );
+    }
+    invite_and_join(&owner, &joiner, room_id, 1_100);
+    joiner
+        .app
+        .scoped_room_runtime
+        .note_joining(room_id, owner.account_id(), owner.endpoint_id());
+
+    let rooms = joiner.app.scoped_rooms();
+    rooms
+        .import_operations(room_id, private_history, Vec::new())
+        .unwrap();
+    let state = governance::committed_state(&joiner.app, room_id).unwrap();
+    assert!(state.is_member(joiner.account_id()));
+    assert!(state.channel_key_epoch(voice).is_some());
+    assert!(state.channel_access(joiner.account_id(), voice).is_none());
+
+    let join = async {
+        rooms.await_voice_join_standing(room_id, voice).await?;
+        rooms.join_voice(&joiner.device, room_id, voice)
+    };
+    tokio::pin!(join);
+    tokio::select! {
+        biased;
+        result = &mut join => panic!("the later grant has not arrived: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    assert!(in_voice(&joiner, room_id, voice).is_empty());
+
+    rooms
+        .import_operations(room_id, vec![grant], Vec::new())
+        .unwrap();
+    tokio::time::timeout(Duration::from_millis(100), join)
+        .await
+        .expect("the later access grant wakes the waiting join")
+        .unwrap();
+    assert_eq!(in_voice(&joiner, room_id, voice), [joiner.account_id()]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn voice_waits_for_the_roster_after_a_confirmed_invite() {
+    let owner = TestAccount::create("TEST-invite-voice-owner").await;
+    let joiner = TestAccount::create("TEST-invite-voice-member").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .unwrap()
+        .room_id;
+    let voice = open_voice_channel(&owner, room_id, "lounge", 1_050);
+    let ticket = rooms
+        .invite(&owner.device, room_id, joiner.account_id(), 1_100)
+        .unwrap();
+    let delay = Duration::from_millis(50);
+    let network = MemoryNetwork::new().with_link_delay(delay);
+    let (owner_session, joiner_session) =
+        fresh_join(&network, &owner, &joiner, room_id, &ticket, (80, 81)).await;
+    assert!(joiner_session.joined());
+    assert!(
+        governance::committed_state(&owner.app, room_id)
+            .unwrap()
+            .is_member(joiner.account_id())
+    );
+    assert_eq!(
+        joiner.app.scoped_room_runtime.joining_issuer(room_id),
+        Some(owner.account_id())
+    );
+    match governance::committed_state(&joiner.app, room_id) {
+        Ok(state) => assert!(!state.founded_here(joiner.account_id())),
+        Err(ScopedRoomError::SpaceNotFound { .. }) => {}
+        Err(error) => panic!("unexpected roster read error: {error:?}"),
+    }
+
+    let rooms = joiner.app.scoped_rooms();
+    let join = async {
+        rooms.await_voice_join_standing(room_id, voice).await?;
+        rooms.join_voice(&joiner.device, room_id, voice)
+    };
+    tokio::pin!(join);
+    // Keep the clock paused so the roster and channel grant stay on the link.
+    tokio::select! {
+        biased;
+        result = &mut join => panic!("the issuer confirmed the join and the roster is still in flight: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    assert!(in_voice(&joiner, room_id, voice).is_empty());
+
+    tokio::time::advance(delay).await;
+    tokio::time::timeout(Duration::from_secs(2), join)
+        .await
+        .expect("the delivered roster and grant wake the waiting join")
+        .unwrap();
+    assert_eq!(in_voice(&joiner, room_id, voice), [joiner.account_id()]);
+    let _ = joiner_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn voice_wait_refuses_missing_access_when_the_opening_settles() {
+    let SplitVoiceAdmission {
+        joiner,
+        room_id,
+        voice,
+        ..
+    } = split_voice_admission().await;
+    let rooms = joiner.app.scoped_rooms();
+    let standing = rooms.await_voice_join_standing(room_id, voice);
+    tokio::pin!(standing);
+    tokio::select! {
+        biased;
+        result = &mut standing => panic!("the channel catalog has not settled: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+
+    assert!(joiner.app.scoped_room_runtime.note_room_exchanged(room_id));
+    joiner
+        .app
+        .publish_state_invalidation(
+            joiner.account_id(),
+            [crate::StateInvalidationScope::SpaceChannels { room_id }],
+        )
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_millis(100), standing)
+        .await
+        .expect("the completed opening wakes the waiting join");
+    assert!(matches!(
+        result,
+        Err(ScopedRoomError::NoVoiceStanding { .. })
+    ));
+    assert!(in_voice(&joiner, room_id, voice).is_empty());
+
+    let unknown = RoomChannelId::from_bytes([42; 32]);
+    let standing = rooms.await_voice_join_standing(room_id, unknown);
+    tokio::pin!(standing);
+    tokio::select! {
+        biased;
+        result = &mut standing => panic!("an unknown channel can still arrive: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn voice_wait_timeout_and_removal_leave_no_participation() {
+    let SplitVoiceAdmission {
+        owner,
+        joiner,
+        room_id,
+        voice,
+        ..
+    } = split_voice_admission().await;
+    let rooms = joiner.app.scoped_rooms();
+    let started = tokio::time::Instant::now();
+    let timed_out = tokio::time::timeout(
+        Duration::from_secs(3),
+        rooms.await_voice_join_standing(room_id, voice),
+    )
+    .await
+    .expect("standing wait has a deadline");
+    assert!(matches!(
+        timed_out,
+        Err(ScopedRoomError::NoVoiceStanding { .. })
+    ));
+    assert!(started.elapsed() >= Duration::from_secs(2));
+    assert!(in_voice(&joiner, room_id, voice).is_empty());
+
+    let standing = rooms.await_voice_join_standing(room_id, voice);
+    tokio::pin!(standing);
+    tokio::select! {
+        biased;
+        result = &mut standing => panic!("the member is still waiting for standing: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, joiner.account_id(), 1_200)
+        .unwrap();
+    let operations =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+            .unwrap();
+    rooms
+        .import_operations(room_id, operations, Vec::new())
+        .unwrap();
+    let removed = tokio::time::timeout(Duration::from_millis(100), standing)
+        .await
+        .expect("membership removal wakes the waiting join");
+    assert!(matches!(
+        removed,
+        Err(ScopedRoomError::NoVoiceStanding { .. })
+    ));
+    assert!(in_voice(&joiner, room_id, voice).is_empty());
 }
 
 #[tokio::test(start_paused = true)]
