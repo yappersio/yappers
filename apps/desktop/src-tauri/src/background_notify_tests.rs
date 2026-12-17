@@ -221,14 +221,14 @@ fn a_told_mention_is_never_told_again_when_later_traffic_arrives() {
     let key = "s1/c-mentions";
     let first = [view("bob", "hi @Ada", 200)];
     let from = news_from(key, 100);
-    let (newest, subject, mention) = channel_subject(&first, "me", from, &names).unwrap();
+    let (newest, subject, mention, _) = channel_subject(&first, "me", from, &names, None).unwrap();
     assert_eq!((subject.text, mention), ("hi @Ada", true));
     assert!(first_tell(key, newest, 100));
 
     let second = [view("carl", "lunch?", 300), view("bob", "hi @Ada", 200)];
     let from = news_from(key, 100);
     assert_eq!(from, 201);
-    let (newest, subject, mention) = channel_subject(&second, "me", from, &names).unwrap();
+    let (newest, subject, mention, _) = channel_subject(&second, "me", from, &names, None).unwrap();
     assert_eq!((newest, subject.text, mention), (300, "lunch?", false));
     assert!(!level_admits(Level::Mentions, mention));
 
@@ -237,8 +237,8 @@ fn a_told_mention_is_never_told_again_when_later_traffic_arrives() {
         view("carl", "lunch?", 300),
         view("bob", "hi @Ada", 200),
     ];
-    let (newest, subject, mention) =
-        channel_subject(&third, "me", news_from(key, 100), &names).unwrap();
+    let (newest, subject, mention, _) =
+        channel_subject(&third, "me", news_from(key, 100), &names, None).unwrap();
     assert_eq!(
         (newest, subject.text, mention),
         (400, "@Ada see this", true)
@@ -259,6 +259,10 @@ fn view<'a>(author: &'a str, text: &'a str, at: u64) -> ChannelNoticeView<'a> {
         blocked_author: false,
         available: true,
         text,
+        position: RoomScopedReadMarkerPosition::new(
+            at,
+            hub_core::ids::RoomOperationId::from_bytes([1; 32]),
+        ),
         received_at_ms: at,
         newcomer: false,
         mentions_reader: false,
@@ -281,25 +285,63 @@ fn notice_003_seen_before_display() {
     let evidence = store.room_scoped_read_hint_evidence(reader).unwrap();
     let adopted = store
         .adopt_room_scoped_read_markers_if_evidence_current(
-            reader, room, &[(channel, seen_at)], evidence,
+            reader,
+            room,
+            &[(channel, seen_at)],
+            evidence,
         )
         .unwrap()
         .unwrap();
     assert!(adopted[0].moved);
-    let marker = store.room_scoped_read_marker(reader, room, channel).unwrap();
+    let marker = store
+        .room_scoped_read_marker(reader, room, channel)
+        .unwrap();
     assert_eq!(marker, Some(seen_at));
 
     let names = vec!["Ada".to_owned()];
-    // A sibling read the message created at second 9 before this device admitted it.
-    let seen = view("bob", "hi @Ada", 12_000);
-    let unread = view("carl", "unread", 13_000);
-    let mut blocked = view("eve", "@Ada blocked", 14_000);
-    blocked.blocked_author = true;
+    let older = RoomScopedReadMarkerPosition::new(9_000, RoomOperationId::from_bytes([1; 32]));
+    let newer = RoomScopedReadMarkerPosition::new(9_000, RoomOperationId::from_bytes([3; 32]));
+    for locked in [false, true] {
+        // The sibling's read arrived at second 9. The posts were admitted locally later.
+        let mut seen = view("bob", if locked { "" } else { "hi @Ada" }, 12_000);
+        seen.position = seen_at;
+        seen.mentions_reader = true;
+        assert!(
+            channel_subject(std::slice::from_ref(&seen), "me", 10_000, &names, marker).is_none()
+        );
 
-    assert!(channel_subject(&[seen], "me", 10_000, &names).is_none());
-    let page = [blocked, unread, view("bob", "hi @Ada", 12_000)];
-    let (_, subject, mention) = channel_subject(&page, "me", 10_000, &names).unwrap();
-    assert_eq!((subject.text, mention), ("unread", false));
+        let mut earlier = view("bob", "", 14_000);
+        earlier.position = older;
+        earlier.mentions_reader = true;
+        let mut unread = view("carl", if locked { "" } else { "unread" }, 13_000);
+        unread.position = newer;
+        let mut blocked = view("eve", "", 15_000);
+        blocked.blocked_author = true;
+        blocked.mentions_reader = true;
+        let mut unavailable = view("dana", "", 16_000);
+        unavailable.available = false;
+        let page = [unavailable, blocked, earlier, seen, unread];
+        let (newest, subject, mention, count) =
+            channel_subject(&page, "me", 10_000, &names, marker).unwrap();
+        assert_eq!(
+            (newest, subject.position, mention, count),
+            (13_000, newer, false, 1)
+        );
+    }
+}
+
+#[test]
+fn notice_003_locked_notice_uses_typed_mentions_without_a_preview() {
+    let rules = policy();
+    let mut message = view("bob", "", 12_000);
+    message.mentions_reader = true;
+    let page = [message];
+    let (_, subject, mention, count) = channel_subject(&page, "me", 10_000, &[], None).unwrap();
+    assert!(level_admits(Level::Mentions, mention));
+    assert_eq!(subject.text, "");
+    let notice = chat_locked_notice(&rules, None, u32::try_from(count).unwrap());
+    assert_eq!(notice.body, rules.copy.notice_one);
+    assert!(notice.target.is_none());
 }
 
 /// Code review P5 #9: the channel notice's subject, chosen over typed views: the first fresh
@@ -320,15 +362,17 @@ fn the_channel_notice_subject_is_the_mention_else_the_newest_fresh_message() {
         view("bob", "hello", 600),
         view("carl", "hi @Ada", 500),
     ];
-    let (newest, subject, mention) = channel_subject(&messages, "me", 100, &names).unwrap();
+    let (newest, subject, mention, count) =
+        channel_subject(&messages, "me", 100, &names, None).unwrap();
     assert_eq!(newest, 600);
+    assert_eq!(count, 2);
     assert_eq!(subject.text, "hi @Ada");
     assert!(mention);
 
     let plain = [view("bob", "hello", 600), view("carl", "later", 700)];
-    let (newest, subject, mention) = channel_subject(&plain, "me", 100, &names).unwrap();
+    let (newest, subject, mention, _) = channel_subject(&plain, "me", 100, &names, None).unwrap();
     assert_eq!((newest, subject.text, mention), (700, "later", false));
-    assert!(channel_subject(&plain, "me", 800, &names).is_none());
+    assert!(channel_subject(&plain, "me", 800, &names, None).is_none());
 }
 
 #[test]

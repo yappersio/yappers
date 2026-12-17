@@ -40,6 +40,16 @@ export interface BackgroundCopy {
 
 /** The most entries of one kind pushed; Rust refuses more than 4096. */
 const MAX_ENTRIES = 2_048;
+const POLICY_PUBLICATION_FAILED = "background_policy_publication_failed";
+const POLICY_RETRY_DELAYS_MS = [250, 1_000, 4_000];
+
+interface PolicyWrite {
+  accountId: string | null;
+  snapshot: string;
+  retryTimer?: ReturnType<typeof setTimeout>;
+}
+
+let currentWrite: PolicyWrite | null = null;
 let lastSnapshot: string | null = null;
 
 const localNames = new WeakMap<readonly { isLocal: boolean; displayName: string | null }[], string | null>();
@@ -93,19 +103,58 @@ export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
   };
 }
 
-/** Sends the current snapshot; never throws (the preview and the tests have no native side). */
-export function pushBackgroundPolicy(accountId: string | null, copy: BackgroundCopy): void {
+async function publishPolicy(
+  write: PolicyWrite,
+  policy: ReturnType<typeof backgroundPolicy>,
+  copy: BackgroundCopy,
+  attempt: number,
+): Promise<void> {
+  try {
+    await invoke("set_background_notify_policy", { policy });
+  } catch (error) {
+    if (currentWrite !== write) return;
+    lastSnapshot = null;
+    const delay = POLICY_RETRY_DELAYS_MS[attempt];
+    if (error !== POLICY_PUBLICATION_FAILED || delay === undefined) return;
+    write.retryTimer = setTimeout(() => {
+      write.retryTimer = undefined;
+      if (currentWrite === write) writePolicy(write.accountId, copy, attempt + 1);
+    }, delay);
+  }
+}
+
+function cancelPolicyRetry(): void {
+  if (currentWrite?.retryTimer !== undefined) clearTimeout(currentWrite.retryTimer);
+}
+
+function writePolicy(accountId: string | null, copy: BackgroundCopy, attempt: number): void {
+  if (currentWrite !== null && currentWrite.accountId !== accountId) {
+    cancelPolicyRetry();
+    currentWrite = null;
+    lastSnapshot = null;
+  }
   try {
     const policy = accountId === null ? null : backgroundPolicy(accountId, copy);
     // An account not loaded yet keeps the last snapshot; only a departed one clears it.
     if (accountId !== null && policy === null) return;
     const snapshot = JSON.stringify(policy);
-    if (snapshot === lastSnapshot) return;
+    if (
+      snapshot === lastSnapshot ||
+      (currentWrite?.retryTimer !== undefined && snapshot === currentWrite.snapshot)
+    ) {
+      return;
+    }
+    cancelPolicyRetry();
+    const write = { accountId, snapshot };
+    currentWrite = write;
     lastSnapshot = snapshot;
-    void invoke("set_background_notify_policy", { policy }).catch(() => {
-      if (lastSnapshot === snapshot) lastSnapshot = null;
-    });
+    void publishPolicy(write, policy, copy, attempt);
   } catch {
-    // No native side: nothing to keep.
+    // A snapshot can be unavailable while account state changes.
   }
+}
+
+/** Sends the current snapshot. Each retry rebuilds it from the current preferences. */
+export function pushBackgroundPolicy(accountId: string | null, copy: BackgroundCopy): void {
+  writePolicy(accountId, copy, 0);
 }

@@ -18,7 +18,9 @@
 //! notification per conversation so the webview's own after a resume replaces it.
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
+use hub_core::ids::{AccountId, RoomChannelId, RoomId};
 use hub_core::sync::LockExt;
+use hub_store::RoomScopedReadMarkerPosition;
 use std::{
     collections::HashMap,
     sync::{
@@ -236,8 +238,8 @@ pub(crate) fn process_state_is_empty_for_test() -> bool {
 
 #[cfg(feature = "gui")]
 /// The webview's snapshot of the rules (see the module doc); `null` forgets it, and nothing
-/// notifies from here until the next one. The policy is kept first: a wake-interest failure
-/// is only logged and never leaves the device without one.
+/// notifies from here until the next one. Keep the local policy even if its wake interests
+/// cannot be published yet so the webview can retry publication.
 #[tauri::command]
 pub fn set_background_notify_policy(
     state: crate::account_host::Active,
@@ -245,15 +247,16 @@ pub fn set_background_notify_policy(
 ) -> Result<(), String> {
     let policy = match policy {
         Some(policy) if !policy.bounded() => return Err("background_policy_too_large".to_owned()),
+        Some(policy) if !state.background_policy_account_matches(&policy.account_id) => {
+            return Err("account_mismatch".to_owned());
+        }
         other => other.map(Arc::new),
     };
     let interests = policy.as_deref().map(wake_interests);
     let notifications_allowed = policy.as_deref().is_some_and(Policy::open);
     *POLICY.lock_unpoisoned() = policy;
-    if let Some(interests) = interests
-        && let Err(error) = state.sibling_wake_interests(interests, notifications_allowed)
-    {
-        tracing::warn!(%error, "sibling wake interests were not updated");
+    if let Some(interests) = interests {
+        state.sibling_wake_interests(interests, notifications_allowed)?;
     }
     Ok(())
 }
@@ -977,47 +980,134 @@ pub(crate) struct ChannelNoticeView<'a> {
     /// The content is available here (not pending, deleted or malformed).
     pub available: bool,
     pub text: &'a str,
+    /// The channel's creation position, shared with the synchronized read marker.
+    pub position: RoomScopedReadMarkerPosition,
     /// When it was received here, else when it was written.
     pub received_at_ms: u64,
     pub newcomer: bool,
-    /// It replies to one of the reader's own messages.
+    /// An admitted mention or a reply to one of the reader's own messages.
     pub mentions_reader: bool,
 }
 
 /// The message a channel's background notice tells of, among those `account` did not write,
-/// from no blocked author, readable, and received from `since` on: the first that mentions the
-/// reader, else the newest. With the newest such time and whether the subject mentions.
+/// from no blocked author, readable, unread at `marker` and received from `since` on. Choose
+/// the first mention or the newest message and count only messages eligible for the notice.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn channel_subject<'m, 'a>(
     messages: &'m [ChannelNoticeView<'a>],
     account: &str,
     since: u64,
     own_names: &[String],
-) -> Option<(u64, &'m ChannelNoticeView<'a>, bool)> {
-    let fresh: Vec<&ChannelNoticeView<'a>> = messages
-        .iter()
-        .filter(|message| {
-            message.author_account_id != account
-                && !message.blocked_author
-                && message.available
-                && message.received_at_ms >= since
-        })
-        .collect();
-    let mentions = |message: &ChannelNoticeView<'_>| {
-        !message.newcomer && (message.mentions_reader || mentions_any(message.text, own_names))
+    marker: Option<RoomScopedReadMarkerPosition>,
+) -> Option<(u64, &'m ChannelNoticeView<'a>, bool, usize)> {
+    let mut newest: Option<&ChannelNoticeView<'_>> = None;
+    let mut mention = None;
+    let mut count = 0;
+    for message in messages.iter().filter(|message| {
+        message.author_account_id != account
+            && !message.blocked_author
+            && message.available
+            && message.received_at_ms >= since
+            && marker.is_none_or(|marker| message.position > marker)
+    }) {
+        count += 1;
+        if newest.is_none_or(|previous| message.received_at_ms > previous.received_at_ms) {
+            newest = Some(message);
+        }
+        if mention.is_none()
+            && !message.newcomer
+            && (message.mentions_reader || mentions_any(message.text, own_names))
+        {
+            mention = Some(message);
+        }
+    }
+    let newest = newest?;
+    Some((
+        newest.received_at_ms,
+        mention.unwrap_or(newest),
+        mention.is_some(),
+        count,
+    ))
+}
+
+/// Whether the app is locked; a failed read counts as locked.
+fn locked(state: &crate::state::DesktopState) -> bool {
+    state
+        .app_lock_status()
+        .map_or(true, |status| status.locked())
+}
+
+async fn channel_message(
+    state: &crate::state::DesktopState,
+    account_id: AccountId,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    since: u64,
+    post: impl FnOnce(&str, &Notice) + Send,
+) {
+    use crate::state::encode_id;
+
+    let account = encode_id(account_id.as_bytes());
+    let space = encode_id(room_id.as_bytes());
+    let channel = encode_id(channel_id.as_bytes());
+    let Some(policy) = policy().filter(|policy| policy.account_id == account) else {
+        return;
     };
-    let newest = fresh.iter().map(|message| message.received_at_ms).max()?;
-    let subject = fresh
-        .iter()
-        .copied()
-        .find(|message| mentions(message))
-        .or_else(|| {
-            fresh
-                .iter()
-                .copied()
-                .find(|message| message.received_at_ms == newest)
-        })?;
-    Some((newest, subject, mentions(subject)))
+    let Some(level) = channel_level(&policy, &space, &channel) else {
+        return;
+    };
+    let key = format!("{space}/{channel}");
+    let _ = state
+        .with_background_channel_page(
+            account_id,
+            room_id,
+            channel_id,
+            PAGE_MESSAGES,
+            |page, marker, chat_locked| {
+                let views = page.notice_views();
+                let from = news_from(&key, since);
+                let Some((newest, subject, mention, fresh)) =
+                    channel_subject(&views, &account, from, &policy.own_names, marker)
+                else {
+                    return;
+                };
+                if !level_admits(level, mention) {
+                    return;
+                }
+                let app_locked = locked(state);
+                let hidden = chat_locked && state.chat_lock_entry_hidden();
+                let active_policy = POLICY.lock_unpoisoned();
+                if background_since() != Some(since)
+                    || !active_policy
+                        .as_ref()
+                        .is_some_and(|active| Arc::ptr_eq(active, &policy))
+                    || !first_tell(&key, newest, since)
+                {
+                    return;
+                }
+                let count = count_told(&key, fresh);
+                let notice = if chat_locked {
+                    let target = (!app_locked && !hidden).then(|| {
+                    serde_json::json!({ "kind": "channel", "spaceId": space, "channelId": channel })
+                        .to_string()
+                });
+                    chat_locked_notice(&policy, target, count)
+                } else {
+                    let message = ChannelMessage {
+                        sender: policy
+                            .contacts
+                            .get(subject.author_account_id)
+                            .map(String::as_str),
+                        text: subject.text,
+                        mention,
+                    };
+                    channel_notice(&policy, &space, &channel, &message, app_locked)
+                };
+                tracing::info!(mention, count, "background notice: channel message posted");
+                post(&account, &summarized(&policy, notice, count));
+            },
+        )
+        .await;
 }
 
 // -- The watcher (Android) --
@@ -1031,10 +1121,9 @@ mod watcher {
     use tokio::sync::broadcast::error::RecvError;
 
     use super::{
-        ChannelMessage, PAGE_MESSAGES, call_notice, channel_level, channel_notice, channel_subject,
-        chat_locked_notice, count_told, direct_message_open, direct_notice, direct_open,
-        direct_target, first_tell, level_admits, news_from, policy, shown_caller, summarized,
-        thread_level_admits, thread_notice,
+        ChannelMessage, call_notice, channel_level, channel_message, chat_locked_notice,
+        count_told, direct_message_open, direct_notice, direct_open, direct_target, first_tell,
+        locked, news_from, policy, shown_caller, summarized, thread_level_admits, thread_notice,
     };
     use crate::{
         android_background,
@@ -1064,9 +1153,10 @@ mod watcher {
                                         direct(&state, &account, &peer, since).await;
                                     }
                                     StateInvalidationScope::SpaceChannel { room_id, channel_id } => {
-                                        let space = encode_id(room_id.as_bytes());
-                                        let channel = encode_id(channel_id.as_bytes());
-                                        channel_message(&state, &account, &space, &channel, since).await;
+                                        channel_message(
+                                            &state, invalidation.account_id, *room_id, *channel_id,
+                                            since, android_background::notify,
+                                        ).await;
                                     }
                                     StateInvalidationScope::SpaceThreadActivity {
                                         room_id,
@@ -1121,13 +1211,6 @@ mod watcher {
         });
     }
 
-    /// Whether the app is locked; a failed read counts as locked.
-    fn locked(state: &DesktopState) -> bool {
-        state
-            .app_lock_status()
-            .map_or(true, |status| status.locked())
-    }
-
     async fn direct(state: &DesktopState, account: &str, peer: &str, since: u64) {
         // Never a text or an id in the log (m12).
         let Some(policy) = policy().filter(|policy| policy.account_id == account) else {
@@ -1168,83 +1251,6 @@ mod watcher {
         } else {
             direct_notice(&policy, peer, text, app_locked)
         };
-        android_background::notify(account, &summarized(&policy, notice, count));
-    }
-
-    async fn channel_message(
-        state: &DesktopState,
-        account: &str,
-        space: &str,
-        channel: &str,
-        since: u64,
-    ) {
-        let Some(policy) = policy().filter(|policy| policy.account_id == account) else {
-            return;
-        };
-        let Some(level) = channel_level(&policy, space, channel) else {
-            return;
-        };
-        let chat_locked = crate::state::parse_chat_key(&format!("group:{space}"))
-            .is_some_and(|target| state.chat_lock_is_locked(target));
-        let Ok(page) = state
-            .scoped_channel_messages(space.to_owned(), channel.to_owned(), None, PAGE_MESSAGES)
-            .await
-        else {
-            return;
-        };
-        let views = page.notice_views();
-        let key = format!("{space}/{channel}");
-        let from = news_from(&key, since);
-        let subject = if chat_locked {
-            // A locked page carries no content, but its author and receive time stay: the
-            // content-free notice still tells of news, never what it is.
-            views
-                .iter()
-                .filter(|view| {
-                    view.author_account_id != account
-                        && !view.blocked_author
-                        && view.received_at_ms >= from
-                })
-                .max_by_key(|view| view.received_at_ms)
-                .map(|view| (view.received_at_ms, view, false))
-        } else {
-            channel_subject(&views, account, from, &policy.own_names)
-        };
-        let Some((newest, subject, mention)) = subject else {
-            return;
-        };
-        let fresh = views
-            .iter()
-            .filter(|view| {
-                view.author_account_id != account
-                    && !view.blocked_author
-                    && view.available
-                    && view.received_at_ms >= from
-            })
-            .count();
-        if !level_admits(level, mention) || !first_tell(&key, newest, since) {
-            return;
-        }
-        let count = count_told(&key, fresh);
-        let app_locked = locked(state);
-        let notice = if chat_locked {
-            let target = (!app_locked && !state.chat_lock_entry_hidden()).then(|| {
-                serde_json::json!({ "kind": "channel", "spaceId": space, "channelId": channel })
-                    .to_string()
-            });
-            chat_locked_notice(&policy, target, count)
-        } else {
-            let message = ChannelMessage {
-                sender: policy
-                    .contacts
-                    .get(subject.author_account_id)
-                    .map(String::as_str),
-                text: subject.text,
-                mention,
-            };
-            channel_notice(&policy, space, channel, &message, app_locked)
-        };
-        tracing::info!(mention, count, "background notice: channel message posted");
         android_background::notify(account, &summarized(&policy, notice, count));
     }
 

@@ -21,6 +21,7 @@ use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperati
 use hub_core::room_scoped_control::{
     RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType, RoomIconId,
 };
+use hub_store::{ChatLockTarget, LocalIdentity, RoomScopedReadMarkerPosition};
 use serde::{Deserialize, Serialize};
 
 use crate::command_error::CommandError;
@@ -37,7 +38,7 @@ use super::scoped_roles::{
     ScopedOperationsResponse, scoped_operations_response, scoped_permission_names,
 };
 use super::scoped_space_settings::ScopedOperationResponse;
-use super::{DesktopState, DesktopStateError, encode_id, now_ms};
+use super::{DesktopState, DesktopStateError, StartupAccount, encode_id, now_ms};
 
 /// Stable error-code buckets for every scoped-room failure the desktop
 /// surfaces (ADR 0055 plan slice S7b1a). `DesktopStateError::Scoped` wraps
@@ -433,12 +434,25 @@ impl ScopedMessagePageResponse {
         page: hub_app::ScopedMessagePage,
         locked: bool,
     ) -> Self {
+        let account = match state.ready_account() {
+            Ok(StartupAccount::Ready(identity)) => Some(identity.account_id()),
+            _ => None,
+        };
         Self {
             messages: page
                 .messages
                 .into_iter()
                 .map(|message| {
-                    if locked {
+                    let member_mention = account.is_some_and(|account| {
+                        message.references.iter().any(|reference| {
+                            matches!(
+                                &reference.target,
+                                ScopedTextReferenceTarget::Member { account_id, .. }
+                                    if *account_id == account
+                            )
+                        })
+                    });
+                    let mut dto = if locked {
                         let plain_mention = state
                             .app
                             .scoped_rooms()
@@ -452,7 +466,9 @@ impl ScopedMessagePageResponse {
                         scoped_message_locked_dto(message, plain_mention)
                     } else {
                         scoped_message_dto(message)
-                    }
+                    };
+                    dto.notice_member_mention = member_mention;
+                    dto
                 })
                 .collect(),
             next_cursor: page.next_cursor.map(encode_scoped_message_cursor),
@@ -468,24 +484,24 @@ impl ScopedMessagePageResponse {
         self.messages
             .iter()
             .map(|message| {
-                let (available, text) = match &message.content {
+                let text = match &message.content {
                     ScopedMessageContentDto::Available { text, .. } => {
-                        (true, text.as_deref().unwrap_or_default())
+                        text.as_deref().unwrap_or_default()
                     }
-                    _ => (false, ""),
+                    _ => "",
                 };
                 crate::background_notify::ChannelNoticeView {
                     author_account_id: &message.author_account_id,
                     blocked_author: message.blocked_author,
-                    available,
+                    available: message.notice_available,
                     text,
+                    position: RoomScopedReadMarkerPosition::new(
+                        message.created_at_ms,
+                        message.create_operation_id,
+                    ),
                     received_at_ms: message.received_at_ms.unwrap_or(message.created_at_ms),
                     newcomer: message.newcomer,
-                    mentions_reader: message.role_mention
-                        || message
-                            .reply_to
-                            .as_ref()
-                            .is_some_and(|reply| reply.mentions_reader),
+                    mentions_reader: message.mentions_me || message.notice_member_mention,
                 }
             })
             .collect()
@@ -837,7 +853,8 @@ pub(super) struct ScopedSpaceMemberDto {
 #[serde(rename_all = "camelCase")]
 pub(super) struct ScopedMessageDto {
     message_id: String,
-    create_operation_id: String,
+    #[serde(serialize_with = "serialize_create_operation_id")]
+    create_operation_id: RoomOperationId,
     author_account_id: String,
     author_device_id: String,
     created_at_ms: u64,
@@ -862,6 +879,11 @@ pub(super) struct ScopedMessageDto {
     /// This message mentions the local account: kept on a locked page so the notification
     /// engine can still count it.
     mentions_me: bool,
+    /// The locked DTO masks content, but the native notice still needs its admission facts.
+    #[serde(skip)]
+    notice_available: bool,
+    #[serde(skip)]
+    notice_member_mention: bool,
     /// #220: the message's references, spans in UTF-16 units of the shown
     /// text; omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -890,6 +912,13 @@ pub(super) struct ScopedMessageDto {
     /// The video posters its author embedded, when they passed every reader check; omitted then.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     video_posters: Vec<super::VideoPosterSnapshot>,
+}
+
+fn serialize_create_operation_id<S: serde::Serializer>(
+    id: &RoomOperationId,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&encode_id(id.as_bytes()))
 }
 
 /// Polls: one option of a poll card.
@@ -1290,13 +1319,14 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
     };
     ScopedMessageDto {
         message_id: encode_id(view.message_id.as_bytes()),
-        create_operation_id: encode_id(view.create_operation_id.as_bytes()),
+        create_operation_id: view.create_operation_id,
         author_account_id: encode_id(view.author_account_id.as_bytes()),
         author_device_id: encode_id(view.author_device_id.as_bytes()),
         created_at_ms: view.created_at_ms,
         received_at_ms: view.received_at_ms,
         arrived_after_removal: view.arrived_after_removal,
         edited: view.edited,
+        notice_available: matches!(view.content, ScopedMessageContent::Available { .. }),
         content: scoped_message_content_dto(view.content),
         delivery: view.delivery.map(scoped_message_delivery_dto),
         reactions: view
@@ -1312,6 +1342,7 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
         newcomer: view.newcomer,
         role_mention: view.role_mention,
         mentions_me,
+        notice_member_mention: false,
         references,
         thread_id: view.thread_id.map(|thread| encode_id(thread.as_bytes())),
         thread: view
@@ -1356,7 +1387,7 @@ fn scoped_message_locked_dto(view: ScopedMessageView, plain_mention: bool) -> Sc
         });
     ScopedMessageDto {
         message_id: encode_id(view.message_id.as_bytes()),
-        create_operation_id: encode_id(view.create_operation_id.as_bytes()),
+        create_operation_id: view.create_operation_id,
         author_account_id: encode_id(view.author_account_id.as_bytes()),
         author_device_id: encode_id(view.author_device_id.as_bytes()),
         created_at_ms: view.created_at_ms,
@@ -1374,6 +1405,8 @@ fn scoped_message_locked_dto(view: ScopedMessageView, plain_mention: bool) -> Sc
         newcomer: view.newcomer,
         role_mention: view.role_mention,
         mentions_me,
+        notice_available: matches!(view.content, ScopedMessageContent::Available { .. }),
+        notice_member_mention: false,
         // The locked page has no text, so it has no references to draw.
         references: Vec::new(),
         thread_id: view.thread_id.map(|thread| encode_id(thread.as_bytes())),
@@ -1572,6 +1605,16 @@ pub(super) fn decode_hex_32(value: &str) -> Option<[u8; 32]> {
 /// unchanged as the next request's `before`.
 pub(super) fn encode_scoped_message_cursor(cursor: ScopedMessageCursor) -> String {
     encode_id(&cursor.encode())
+}
+
+fn read_marker_position(cursor: ScopedMessageCursor) -> RoomScopedReadMarkerPosition {
+    // The use-case cursor exposes its canonical binary position to desktop callers.
+    let bytes = cursor.encode();
+    let (time, operation) = bytes.split_at(8);
+    RoomScopedReadMarkerPosition::new(
+        u64::from_be_bytes(time.try_into().expect("cursor timestamp")),
+        RoomOperationId::from_bytes(operation.try_into().expect("cursor operation ID")),
+    )
 }
 
 pub(super) fn parse_scoped_message_cursor(
@@ -2889,13 +2932,80 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         self.read_ready(|| {
-            self.app
-                .scoped_rooms()
-                .channel_read_marker(room_id, channel_id)
-                .map(|cursor| cursor.map(|cursor| encode_id(&cursor.encode())))
-                .map_err(map_scoped_read_marker_error)
+            self.read_scoped_channel_marker(room_id, channel_id)
+                .map(|cursor| cursor.map(encode_scoped_message_cursor))
         })
         .await
+    }
+
+    fn read_scoped_channel_marker(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<Option<ScopedMessageCursor>, DesktopStateError> {
+        self.app
+            .scoped_rooms()
+            .channel_read_marker(room_id, channel_id)
+            .map_err(map_scoped_read_marker_error)
+    }
+
+    pub(crate) fn background_notice_identity(
+        &self,
+        account_id: AccountId,
+    ) -> Option<LocalIdentity> {
+        match self.ready_account().ok()? {
+            StartupAccount::Ready(identity)
+                if identity.account_id() == account_id
+                    && !self
+                        .shutting_down
+                        .load(std::sync::atomic::Ordering::Acquire) =>
+            {
+                Some(identity)
+            }
+            _ => None,
+        }
+    }
+
+    /// Read the active runtime's marker again after opening the channel page. The synchronous
+    /// consumer posts under the same operation guard that checks the account and device generation.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) async fn with_background_channel_page(
+        &self,
+        account: AccountId,
+        room: RoomId,
+        channel: RoomChannelId,
+        limit: usize,
+        consume: impl FnOnce(ScopedMessagePageResponse, Option<RoomScopedReadMarkerPosition>, bool),
+    ) -> Result<(), DesktopStateError> {
+        let (identity, before) = self
+            .read_ready(|| {
+                let identity = self
+                    .background_notice_identity(account)
+                    .ok_or_else(scoped_stale_binding)?;
+                let marker = self.read_scoped_channel_marker(room, channel)?;
+                Ok((identity, marker.map(read_marker_position)))
+            })
+            .await?;
+        let page = self
+            .scoped_channel_messages(
+                encode_id(room.as_bytes()),
+                encode_id(channel.as_bytes()),
+                None,
+                limit,
+            )
+            .await?;
+        let _operation = self.operations.read().await;
+        if self.background_notice_identity(account) != Some(identity) {
+            return Err(scoped_stale_binding());
+        }
+        let marker = hub_app::run_store_work(|| self.read_scoped_channel_marker(room, channel))?
+            .map(read_marker_position);
+        if marker < before {
+            return Err(scoped_stale_binding());
+        }
+        let locked = page.locked || self.chat_lock_is_locked(ChatLockTarget::room(room));
+        consume(page, marker, locked);
+        Ok(())
     }
 
     /// The local read marker is per-device and unsigned, so this never

@@ -42,6 +42,7 @@ it("retries failed publication with the current timed mutes and remembers succes
     policy: expect.objectContaining({ mutedChannels: [channel] }),
   });
 
+  await Promise.resolve();
   await vi.runAllTimersAsync();
   expect(native).toHaveBeenCalledTimes(2);
   expect(native).toHaveBeenLastCalledWith("set_background_notify_policy", {
@@ -70,4 +71,19 @@ it("drops a failed generation when a newer account or a clear takes over", async
   await vi.runAllTimersAsync();
   expect(native).toHaveBeenCalledTimes(4);
   expect(native).toHaveBeenLastCalledWith("set_background_notify_policy", { policy: null });
+});
+
+it("coalesces repeated snapshots while a bounded retry is pending", async () => {
+  native.mockRejectedValue("background_policy_publication_failed");
+  pushBackgroundPolicy("account", copy);
+  await Promise.resolve();
+  pushBackgroundPolicy("account", copy);
+  expect(native).toHaveBeenCalledTimes(1);
+
+  await vi.runAllTimersAsync();
+  expect(native).toHaveBeenCalledTimes(4);
+
+  native.mockResolvedValue(undefined);
+  pushBackgroundPolicy("account", copy);
+  expect(native).toHaveBeenCalledTimes(5);
 });
