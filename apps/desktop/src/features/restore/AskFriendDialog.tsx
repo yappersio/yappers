@@ -28,7 +28,7 @@ import { askCode, askPhase } from "./restoreModel";
 export type AskTarget = { code: string } | { accountId: string; name: string };
 
 /** What the ask ended with: an outcome, a command failure's code, or a copy that adds nothing here. */
-export type AskResult = { outcome: RestoreAskOutcome } | { errorCode: string } | { nothing: BackupMergeReview };
+export type AskResult = { outcome: RestoreAskOutcome } | { errorCode: string } | { nothing: BackupMergeReview } | { busy: true };
 
 type View =
   | { kind: "form"; reason: string | null }
@@ -52,6 +52,10 @@ export function AskFriendDialog({ status, friends, onAsk, onClose }: {
   async function run(target: AskTarget) {
     setView({ kind: "asking", name: "name" in target ? target.name : null });
     const result = await onAsk(target);
+    if ("busy" in result) {
+      setView({ kind: "form", reason: text.askPending });
+      return;
+    }
     if ("errorCode" in result) {
       setView({ kind: "form", reason: messages.devices.error(result.errorCode) });
       return;

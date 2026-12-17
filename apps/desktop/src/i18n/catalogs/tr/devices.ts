@@ -224,6 +224,9 @@ export const deviceMessages: MessageCatalog["devices"] = {
   removalTitle: "Cihaz kaldırmaları",
   // #32/#34: geri yükleme adımı (yedek araması, sonra kullanmadığın cihazlar) ve kullanılmayan cihaz şeridi.
   restore: {
+    fetchUnlock: "Arkadaşından yedeğini istemek için kilidi aç.",
+    unlockToFetch: "Kilidi aç ve iste",
+    askPending: "Önceki isteğin hâlâ tamamlanıyor. Biraz sonra tekrar dene.",
     title: "Hesabın geri yükleniyor",
     connectingDevice: (name: string) => `${name} adlı cihazına bağlanılıyor…`,
     searching: "Yedeğin aranıyor",

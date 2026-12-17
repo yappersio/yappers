@@ -39,7 +39,7 @@ describe("the restore step (#32/#34)", () => {
     expect(restoreStepHolds({ kind: "searching", untilMs: 1, foreground: true })).toBe(true);
     expect(restoreStepHolds({ kind: "searching", untilMs: 1, foreground: false })).toBe(false);
     expect(restoreStepHolds({ kind: "found", version: "3" })).toBe(true);
-    expect(restoreStepHolds(unlock)).toBe(true);
+    expect(restoreStepHolds(unlock)).toBe(false);
     expect(restoreStepHolds({ kind: "ended", installed: false })).toBe(false);
     expect(restoreStepHolds(review)).toBe(true);
     expect(restoreStepHolds(review, true)).toBe(false);

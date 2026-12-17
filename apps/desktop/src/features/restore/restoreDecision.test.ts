@@ -11,7 +11,7 @@ import { accountSessionStorage } from "../../shared/storage/scopedStorage";
 import { inboxStore, resolveInbox } from "../../app/notifications/inboxStore";
 import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
 import { toast } from "../../shared/ui/overlay/toast";
-import type { ConfirmRequest, ConfirmResult } from "../../shared/ui/overlay/confirmQueue";
+import type { ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 
 const ownerTest = vi.hoisted(() => ({
   hooks: null as OwnerHooks | null,
@@ -182,10 +182,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function receive(status: RestoreBackupSearch) {
+async function receive(status: RestoreBackupSearch, shown: RestoreBackupSearch = status) {
+  const calls = vi.mocked(invoke).mock.calls.filter(([command]) => command === "restore_backup_search").length;
   nativeStatus = status;
   ownerTest.invalidate();
-  await vi.waitFor(() => expect(restoreAskStore.getState().status).toEqual(status));
+  await vi.waitFor(() => {
+    expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "restore_backup_search").length).toBeGreaterThan(calls);
+    expect(restoreAskStore.getState().status).toEqual(shown);
+  });
   return owner.render();
 }
 
@@ -267,7 +271,17 @@ it("defers a foreground review without settling and reopens the same token", asy
   await receive(review(copyA));
   expect(owner.render()).toBeNull();
   openRestoreAsk();
-  expect(owner.render()!.type.name).toBe("RestoreDecisionDialog");
+  const reopened = owner.render()!;
+  expect(reopened.type.name).toBe("RestoreDecisionDialog");
+  call = (command) => {
+    if (command === "confirm_restore_backup") {
+      nativeStatus = { kind: "searching", untilMs: 100, foreground: false, deviceName: null, deviceSynced: false, source: null };
+      return Promise.resolve(nativeStatus);
+    }
+    return normalCommand(command);
+  };
+  reopened.props.onConfirm();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("confirm_restore_backup", { action: review(copyA).action, rootPassword: undefined }));
 });
 
 it("keeps a rejected review token out of the dialog even when polling returns the same preview", async () => {
@@ -277,9 +291,11 @@ it("keeps a rejected review token out of the dialog even when polling returns th
   openRestoreAsk();
   (await receive(review(copyA)))!.props.onConfirm();
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("confirm_restore_backup", { action: review(copyA).action, rootPassword: undefined }));
-  await receive(review(copyA));
+  await receive(review(copyA), { kind: "changed" });
   openRestoreAsk();
   expect(owner.render()!.type.name).not.toBe("RestoreDecisionDialog");
+  expect(toast.show).toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: "restore-search-retry" }));
+  expect(toast.dismiss).not.toHaveBeenCalled();
   expect((await receive(review(copyB)))!.type.name).toBe("RestoreDecisionDialog");
 });
 
@@ -288,15 +304,102 @@ it("lets the foreground fetch wait without asking for fresh-start consent", asyn
   owner.render();
   await receive(foreground);
   const fetch = { kind: "needs_unlock", action: { kind: "fetch", target: "d".repeat(64) } } as const;
-  call = (command) => command === "confirm_restore_backup" ? Promise.resolve(fetch) : normalCommand(command);
+  let attempts = 0;
+  call = (command) => {
+    if (command !== "confirm_restore_backup") return normalCommand(command);
+    attempts += 1;
+    return attempts === 1 ? Promise.resolve(fetch) : Promise.reject({ code: "device_admin_unavailable" });
+  };
   const shown = (await receive(fetch))!;
   expect(shown.props.dismissOnly).toBe(true);
   shown.props.onUnlock();
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("confirm_restore_backup", { action: fetch.action, rootPassword: undefined }));
   await receive(fetch);
   owner.render()!.props.onSkip();
+  expect(owner.render()).toBeNull();
+  const retry = vi.mocked(toast.show).mock.calls.find(([options]) => options.dedupeKey === "restore-search-retry")?.[0].action;
+  expect(retry).toBeDefined();
+  retry!.onAction();
+  await vi.waitFor(() => expect(attempts).toBe(2));
+  await receive(fetch);
+  expect(owner.render()).toBeNull();
+  expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "confirm_restore_backup"))
+    .toEqual(Array.from({ length: 2 }, () => ["confirm_restore_backup", { action: fetch.action, rootPassword: undefined }]));
   expect(invoke).not.toHaveBeenCalledWith("skip_restore_backup_search");
   expect(ownerTest.confirm).not.toHaveBeenCalled();
+});
+
+it("drives the active owner through deferral, remount, an exact retry and a late account read", async () => {
+  nativeStatus = foreground;
+  owner.render();
+  await receive(foreground);
+  openRestoreAsk();
+  const first = (await receive(review(copyA)))!;
+  expect(first.type.name).toBe("RestoreDecisionDialog");
+  expect(publishInboxEvent).toHaveBeenCalledTimes(1);
+  first.props.onDismiss();
+  expect(restoreDisposition(copyA)).toBe("deferred");
+  const inboxFor = (key: RestoreCopyKey) =>
+    `backup-found:${key.owner}:${key.version}:${key.authorDeviceId}:${key.authorGeneration}:${key.ciphertextHash}`;
+  expect(resolveInbox).toHaveBeenCalledWith({ resolvedStatuses: new Set([inboxFor(copyA)]) });
+
+  owner.unmount();
+  owner = new OwnerHooks();
+  owner.render();
+  await receive(review(copyA));
+  expect(owner.render()).toBeNull();
+  const second = (await receive(review(copyB)))!;
+  expect(second.type.name).toBe("RestoreDecisionDialog");
+  expect(publishInboxEvent).toHaveBeenLastCalledWith(account, expect.objectContaining({ id: inboxFor(copyB) }));
+  const ack = deferred<null>();
+  let finishes = 0;
+  call = (command, args) => {
+    if (command === "confirm_restore_backup" && (args?.action as { kind: string }).kind === "install") {
+      nativeStatus = installed(copyB);
+      return Promise.resolve(nativeStatus);
+    }
+    if (command === "confirm_restore_backup") return Promise.resolve({ ...installed(copyB), ciphertextHash: copyB.ciphertextHash });
+    if (command === "finish_account_backup_import") {
+      finishes += 1;
+      return finishes === 1 ? Promise.reject({ code: "account_import_selection_changed" }) : ack.promise;
+    }
+    return normalCommand(command);
+  };
+  second.props.onConfirm();
+  await vi.waitFor(() => expect(toast.show).toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: "restore-confirm" })));
+  expect(restoreDisposition(copyB)).toBeNull();
+  expect(resolveInbox).not.toHaveBeenCalledWith({ resolvedStatuses: new Set([inboxFor(copyB)]) });
+  expect((await receive(installed(copyB)))!.type.name).toBe("RestoreDecisionDialog");
+  owner.render()!.props.onConfirm();
+  await vi.waitFor(() => expect(finishes).toBe(2));
+  expect(restoreDisposition(copyB)).toBeNull();
+  nativeStatus = { ...installed(copyB), key: null };
+  ack.resolve(null);
+  await vi.waitFor(() => expect(restoreDisposition(copyB)).toBe("finished"));
+  expect(resolveInbox).toHaveBeenCalledWith({ resolvedStatuses: new Set([inboxFor(copyB)]) });
+  expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "confirm_restore_backup")).toEqual([
+    ["confirm_restore_backup", { action: review(copyB).action, rootPassword: undefined }],
+    ["confirm_restore_backup", { action: { kind: "apply", key: copyB }, rootPassword: undefined }],
+    ["confirm_restore_backup", { action: { kind: "apply", key: copyB }, rootPassword: undefined }],
+  ]);
+  expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "finish_account_backup_import")).toEqual(
+    Array.from({ length: 2 }, () => ["finish_account_backup_import", { accountId: account, ciphertextHash: copyB.ciphertextHash }]));
+
+  const late = deferred<RestoreBackupSearch>();
+  const reading = deferred<null>();
+  call = (command) => {
+    if (command !== "restore_backup_search") return normalCommand(command);
+    reading.resolve(null);
+    return late.promise;
+  };
+  ownerTest.invalidate();
+  await reading.promise;
+  ownerTest.account = "f".repeat(64);
+  late.resolve(review(copyA));
+  await late.promise;
+  await Promise.resolve();
+  expect(restoreAskStore.getState().status).toEqual(nativeStatus);
+  expect(restoreDisposition(copyA)).toBe("deferred");
 });
 
 it("defers one review across a remount, then retries an exact finish for a copy with the same counter", async () => {

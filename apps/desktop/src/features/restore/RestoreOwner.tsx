@@ -57,6 +57,11 @@ function liveDevicesOf(accountId: string): readonly DeviceSnapshot[] | null {
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 const NO_DEVICES: readonly DeviceSnapshot[] = [];
 
+// Native has one unkeyed merge offer per account. Keep it exclusive across owner remounts.
+const friendRequests = new Set<string>();
+const offersToDecline = new Set<string>();
+type UnlockAction = Extract<RestoreBackupAction, { kind: "install" | "fetch" }>;
+
 /** The installed copy's omissions, kept across the reload that applies its settings. */
 const OMISSIONS_KEY = "hub.restore.omissions.v1";
 /** The account whose device review the person finished. */
@@ -118,6 +123,10 @@ function RestoreOwnerBody({
   const askOpen = useStore(restoreAskStore, (state) => state.open);
   const available = useStore(restoreAskStore, (state) => state.available);
   const [asking, setAsking] = useState(false);
+  const askRequest = useRef<{ cancelled: boolean } | null>(null);
+  const rejectedTokens = useRef(new Set<string>());
+  const [reviewNeedsRetry, setReviewNeedsRetry] = useState(false);
+  const [dismissedFetch, setDismissedFetch] = useState<string | null>(null);
   const contacts = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.contacts
@@ -143,21 +152,39 @@ function RestoreOwnerBody({
     restoreBackupAvailable().then((next) => {
       if (current()) restoreAskStore.setState({ available: next });
     }, () => undefined);
-    return () => { alive.current = false; reads.supersede(); };
+    return () => {
+      if (askRequest.current !== null) askRequest.current.cancelled = true;
+      alive.current = false;
+      reads.supersede();
+    };
   }, [accountId]);
+
+  const rejectedKey = (token: string) => `hub.restore.rejected-review.v1.${accountId}.${token}`;
+  const reviewRejected = (token: string) => rejectedTokens.current.has(token) || readSession(rejectedKey(token)) === "1";
 
   const acceptStatus = useRef<(next: RestoreBackupSearch) => void>(() => undefined);
   acceptStatus.current = (next) => {
     if (!current()) return;
     const key = pendingRestoreCopy(next);
     if (key !== null && key.owner !== accountId) return;
+    if ((next.kind === "confirm_install" || next.kind === "needs_unlock") && next.action.kind === "install") {
+      if (reviewRejected(next.action.token)) {
+        setReviewNeedsRetry(true);
+        next = { kind: "changed" };
+      } else {
+        setReviewNeedsRetry(false);
+      }
+    } else if (next.kind === "installed" || next.kind === "ended" || next.kind === "none") {
+      setReviewNeedsRetry(false);
+    }
     setStatus(next);
+    if (next.kind === "needs_unlock" && next.action.kind === "fetch") return;
     const holds = restoreStepHolds(next, key !== null && disposition(key) !== null);
     if (phaseRef.current === "idle" && !startedEmptyRef.current && holds) setRestorePhase("backup");
     if (phaseRef.current === "backup" && !holds && next.kind !== "asking") {
       closeAsk();
       if (next.kind === "changed" || next.kind === "failed") setRestorePhase("done");
-      else void toDevices();
+      else void toDevices(key === null);
     }
   };
 
@@ -330,11 +357,9 @@ function RestoreOwnerBody({
     return secret === null ? null : secret === "" ? undefined : secret;
   }
 
-  const actionRevision = useRef(0);
   async function runRestoreAction<T>(action: () => Promise<T>): Promise<T | null> {
-    if (working.current || !current()) return null;
+    if (working.current || friendRequests.has(accountId) || !current()) return null;
     working.current = true;
-    actionRevision.current += 1;
     reads.supersede();
     setBusy(true);
     try {
@@ -387,6 +412,7 @@ function RestoreOwnerBody({
     setPartial(null);
     closeAsk();
     void refreshBackupBuddies().catch(() => undefined);
+    if (phaseRef.current !== "backup") void noteRestoreAttempt(null, true).catch(() => undefined);
     acceptActionStatus({ ...result.delivery, key: null, ciphertextHash: null, preferences: null, history: null });
     announceRestoreOmissions(result.delivery, result.reload);
     toast.show({ tone: "positive", title: messages.devices.restore.installedDetail(installed.contacts,
@@ -394,7 +420,6 @@ function RestoreOwnerBody({
     if (result.reload) window.location.reload();
   }
 
-  type UnlockAction = Extract<RestoreBackupAction, { kind: "install" | "fetch" }>;
   function runUnlock(action: UnlockAction) {
     const matches = () => {
       const shown = currentStatus.current;
@@ -402,7 +427,7 @@ function RestoreOwnerBody({
       const next = shown.action;
       return action.kind === "fetch"
         ? next.kind === "fetch" && next.target === action.target
-        : next.kind === "install" && next.token === action.token &&
+        : !reviewRejected(action.token) && next.kind === "install" && next.token === action.token &&
           restoreCopyIdentity(next.key) === restoreCopyIdentity(action.key);
     };
     return runRestoreAction(async () => {
@@ -411,6 +436,12 @@ function RestoreOwnerBody({
       if (password === null || !matches()) return null;
       const next = await confirmRestoreBackup(action, password);
       if (!current()) return null;
+      if (action.kind === "install" && next.kind === "changed") {
+        rejectedTokens.current.add(action.token);
+        writeSession(rejectedKey(action.token), "1");
+        setReviewNeedsRetry(true);
+        setRestorePhase("done");
+      }
       acceptActionStatus(next);
       if (next.kind === "changed" || next.kind === "failed" || next.kind === "ended" || next.kind === "none") closeAsk();
       if (action.kind === "install" && next.kind === "installed") await finishInstall(next, password);
@@ -418,17 +449,28 @@ function RestoreOwnerBody({
     });
   }
 
+  const fetchAction = status?.kind === "needs_unlock" && status.action.kind === "fetch" ? status.action : null;
+  const showFetch = fetchAction !== null && (askOpen ||
+    (!startedEmpty && phase !== "done" && dismissedFetch !== fetchAction.target));
+  const retryFetch = fetchAction !== null && !showFetch && !startedEmpty;
   const retry = useRef(() => {});
   retry.current = () => {
+    if (retryFetch && fetchAction !== null) {
+      void runUnlock(fetchAction);
+      return;
+    }
     void runRestoreAction(async () => {
       acceptActionStatus(await confirmRestoreBackup({ kind: "retry" }));
     });
   };
-  const searchFailure = status?.kind === "changed" || status?.kind === "failed" ? status.kind : null;
+  const searchFailure = retryFetch ? "fetch" : reviewNeedsRetry ? "changed"
+    : status?.kind === "changed" || status?.kind === "failed" ? status.kind : null;
   useEffect(() => {
     if (searchFailure === null) return;
+    const text = messages.devices.restore;
     const cue = toast.show({
-      tone: "warning", title: messages.devices.restore[searchFailure === "changed" ? "targetChanged" : "searchFailed"],
+      tone: "warning", title: searchFailure === "fetch" ? text.fetchUnlock
+        : searchFailure === "changed" ? text.targetChanged : text.searchFailed,
       duration: "persistent", dedupeKey: "restore-search-retry",
       action: { label: messages.common.retry, onAction() { retry.current(); } },
     });
@@ -436,28 +478,36 @@ function RestoreOwnerBody({
   }, [searchFailure, messages]);
 
   async function askFriend(target: AskTarget): Promise<AskResult> {
-    const revision = actionRevision.current;
-    const currentAsk = () => current() && revision === actionRevision.current;
-    if (!currentAsk() || working.current) return { errorCode: "account_import_selection_changed" };
+    if (!current() || working.current || friendRequests.has(accountId)) return { busy: true };
+    const request = { cancelled: false };
+    const currentAsk = () => current() && !request.cancelled;
+    friendRequests.add(accountId);
+    askRequest.current = request;
+    let cleanUpOffer = false;
     setAsking(true);
     try {
+      if (offersToDecline.has(accountId)) {
+        await declineFriendBackup();
+        offersToDecline.delete(accountId);
+      }
+      if (!currentAsk()) return { errorCode: "account_import_selection_changed" };
       const password = await rootPasswordForAction();
       if (password === null || !currentAsk()) return { errorCode: "app_password_current_required" };
+      // A failed response can leave an offer in the native slot.
+      cleanUpOffer = true;
       const result = await askFriendForRestoreBackup(
         "code" in target ? { code: target.code } : { accountId: target.accountId },
         password,
       );
+      cleanUpOffer = result.outcome === "review";
       if (!currentAsk()) return { errorCode: "account_import_selection_changed" };
       acceptActionStatus(result.status);
       if (result.outcome === "installed" && pendingRestoreCopy(result.status) === null) closeAsk();
       if (result.outcome === "review" && result.review !== null) {
         const summary = mergeSummary(result.review, unsetPreferenceDocuments(accountId, result.review.documents));
-        if (summary === null) {
-          void declineFriendBackup().catch(() => undefined);
-          return { nothing: result.review };
-        }
+        if (summary === null) return { nothing: result.review };
         closeAsk();
-        void confirmMerge(result.review, summary);
+        cleanUpOffer = !await confirmMerge(result.review, summary, currentAsk);
         return { outcome: "review" };
       }
       // Outside a restore no found copy waits for an unlock: the account key did not open here.
@@ -466,8 +516,23 @@ function RestoreOwnerBody({
     } catch (error) {
       return { errorCode: commandErrorCode(error) };
     } finally {
-      if (current()) setAsking(false);
-      if (currentAsk()) void readStatus();
+      if (cleanUpOffer) {
+        offersToDecline.add(accountId);
+        if (current()) {
+          try {
+            await declineFriendBackup();
+            offersToDecline.delete(accountId);
+          } catch (error) {
+            if (current()) toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-ask-decline" });
+          }
+        }
+      }
+      askRequest.current = null;
+      friendRequests.delete(accountId);
+      if (current()) {
+        setAsking(false);
+        void readStatus();
+      }
     }
   }
   function closeAsk() {
@@ -475,40 +540,47 @@ function RestoreOwnerBody({
     dismissRestoreAsk(accountId);
     closeRestoreAsk();
   }
+  function dismissAsk() {
+    if (askRequest.current !== null) askRequest.current.cancelled = true;
+    closeAsk();
+  }
   // Owner request 2026-11-06: the reviewed copy merges only once the person confirms.
-  async function confirmMerge(review: BackupMergeReview, summary: MergeSummary) {
+  async function confirmMerge(review: BackupMergeReview, summary: MergeSummary, currentAsk: () => boolean): Promise<boolean> {
     const merge = messages.devices.restore.ask.merge;
+    let nativeMerge: Promise<BackupMergeResult> | undefined;
+    let merged = false;
     const answer = await confirm<BackupMergeResult>({
       title: merge.title,
       description: merge.description,
       details: <BackupMergeFacts review={review} summary={summary} />,
       confirmLabel: merge.confirm,
-      action: async () => {
+      action: async (signal) => {
         try {
-          if (!current()) return { ok: false, message: messages.devices.restore.targetChanged };
-          return { ok: true, value: await mergeFriendBackup() };
+          if (!currentAsk() || signal.aborted) return { ok: false, message: messages.devices.restore.targetChanged };
+          nativeMerge = mergeFriendBackup();
+          const result = await nativeMerge;
+          merged = true;
+          return { ok: true, value: result };
         } catch (error) {
           return { ok: false, message: messages.devices.error(commandErrorCode(error)) };
         }
       },
     });
-    if (!current()) return;
-    if (answer.status !== "confirmed") {
-      void declineFriendBackup().catch(() => undefined);
-      return;
-    }
-    if (answer.value === undefined) return;
-    const merged = answer.value;
-    const filled = completeBackupMerge(accountId, merged);
+    // Closing the confirmation host can resolve its queue before the native command returns.
+    await nativeMerge?.catch(() => undefined);
+    if (!currentAsk() || answer.status !== "confirmed" || answer.value === undefined) return merged;
+    const result = answer.value;
+    const filled = completeBackupMerge(accountId, result);
     toast.show({
       tone: "positive",
-      title: merge.added(merged.contacts + merged.contactsWaiting, merged.spaces, filled.settings),
+      title: merge.added(result.contacts + result.contactsWaiting, result.spaces, filled.settings),
       dedupeKey: "backup-merge",
       ...(filled.reload ? { action: { label: messages.settings.accountBackupImportRestart, onAction() { window.location.reload(); } } } : {}),
     });
-    if (merged.settingsSkipped.length > 0) {
+    if (result.settingsSkipped.length > 0) {
       toast.show({ tone: "warning", title: messages.settings.accountBackupSettingsSkipped, dedupeKey: "backup-merge-skipped" });
     }
+    return merged;
   }
 
   // #66: the "Remove unused devices" notice: its id, so it goes on Review, on the review's end, when
@@ -535,11 +607,11 @@ function RestoreOwnerBody({
     if (live !== null && unusedReviewRows(reviewRows.current, live).length === 0) dismissReview.current();
   }, [accountId, liveUnused]);
 
-  async function toDevices() {
+  async function toDevices(settle = true) {
     if (!current()) return;
     setRestorePhase("done");
     // #65: the person went on from the restore step: no prompt of this restore offers itself again.
-    void noteRestoreAttempt(null, true).catch(() => undefined);
+    if (settle) void noteRestoreAttempt(null, true).catch(() => undefined);
     if (readSession(REVIEWED_KEY) === accountId) return;
     let others: OwnDeviceReview[];
     try {
@@ -595,7 +667,7 @@ function RestoreOwnerBody({
         remember(pending, "deferred");
         closeAsk();
         setStatus({ ...status });
-        if (phase === "backup") void toDevices();
+        if (phase === "backup") void toDevices(false);
         void readStatus();
       }}
       onConfirm={() => {
@@ -603,18 +675,21 @@ function RestoreOwnerBody({
         else void runRestoreAction(() => finishInstall(status));
       }} />;
   }
-  if (status?.kind === "needs_unlock" && (askOpen || (!startedEmpty && pending !== null && phase !== "backup" && decision === null))) {
+  if (status?.kind === "needs_unlock" && (showFetch ||
+    (pending !== null && (askOpen || (!startedEmpty && decision === null))))) {
     return <BackupStep status={status} busy={busy} dismissOnly onSkip={() => {
       if (pending !== null) remember(pending, "deferred");
-      closeAsk();
+      if (status.action.kind === "fetch") setDismissedFetch(status.action.target);
+      dismissAsk();
       setStatus({ ...status });
-      if (phase === "backup") void toDevices();
+      if (phase === "backup") void toDevices(false);
+      else setRestorePhase("done");
       void readStatus();
     }} onUnlock={() => void runUnlock(status.action)} />;
   }
   if (askOpen) {
     return <AskFriendDialog status={status} friends={contacts.filter((contact) => contact.state === "accepted")}
-      onAsk={askFriend} onClose={closeAsk} />;
+      onAsk={askFriend} onClose={dismissAsk} />;
   }
   if (!startedEmpty && phase === "backup" && status !== null &&
     (restoreStepHolds(status, decision !== null) || status.kind === "asking")) {
@@ -634,7 +709,7 @@ function RestoreOwnerBody({
         await skipRestoreBackupSearch();
         void toDevices();
       });
-    }} onUnlock={() => { if (status.kind === "needs_unlock") void runUnlock(status.action); }} />;
+    }} />;
   }
   if (answered.length > 0 && !answeredDeferred && phase !== "backup" && phase !== "devices") {
     return <AnsweredFriends friends={answered} onNotNow={() => setAnsweredDeferred(true)} onSend={async (keep) => {
@@ -660,18 +735,21 @@ function BackupStep({ status, busy, dismissOnly = false, onAsk, onSkip, onUnlock
   /** #59: opens "Get your backup from a trusted friend"; absent when this device may not ask. */
   onAsk?: () => void;
   onSkip(): void;
-  onUnlock(): void;
+  onUnlock?: () => void;
 }) {
   const { messages } = useI18n();
   const text = messages.devices.restore;
   const device = status.kind === "searching" ? status.deviceName : null;
+  const fetching = status.kind === "needs_unlock" && status.action.kind === "fetch";
   const footer = <>
       <HubButton variant="secondary" disabled={busy} onClick={onSkip}>{dismissOnly ? text.notNow : text.continueWithoutBackup}</HubButton>
       {!device && onAsk !== undefined && (status.kind === "searching" || status.kind === "asking") && (
         <HubButton variant="primary" disabled={busy} onClick={onAsk}>{text.askFriend}</HubButton>
       )}
       {status.kind === "needs_unlock" && (
-        <HubButton variant="primary" state={busy ? "busy" : "idle"} disabled={busy} onClick={onUnlock}>{text.restore}</HubButton>
+        <HubButton variant="primary" state={busy ? "busy" : "idle"} disabled={busy} onClick={onUnlock}>
+          {fetching ? text.unlockToFetch : text.restore}
+        </HubButton>
       )}
     </>;
   return (
@@ -683,7 +761,8 @@ function BackupStep({ status, busy, dismissOnly = false, onAsk, onSkip, onUnlock
       title={text.title}
       closeLabel={messages.common.close}
       step={status.kind === "found" ? text.found
-        : status.kind === "needs_unlock" ? text.needsUnlock : device ? text.connectingDevice(device) : text.searching}
+        : status.kind === "needs_unlock" ? fetching ? text.fetchUnlock : text.needsUnlock
+          : device ? text.connectingDevice(device) : text.searching}
       content={status.kind === "needs_unlock" && status.action.kind === "install" ? text.settingsOverwrite : undefined}
       tip={!device && status.kind !== "needs_unlock" ? { label: messages.common.details, children: text.searchingDetail } : undefined}
       footer={footer}

@@ -56,7 +56,7 @@ export function restoreStepHolds(status: RestoreBackupSearch | null, handled = f
     case "found":
       return true;
     case "needs_unlock":
-      return !handled;
+      return status.action.kind === "install" && !handled;
     case "confirm_install":
     case "installed":
       return restoreDecisionView(status, handled) !== null;
