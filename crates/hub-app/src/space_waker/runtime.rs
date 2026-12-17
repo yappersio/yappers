@@ -885,7 +885,7 @@ fn group_routes(
                 let mailbox = &store.mailbox;
                 let key = route_key(mailbox);
                 let route_index = *by_key.entry(key).or_insert_with(|| {
-                    let index = routes.len();
+                    let position = routes.len();
                     let mut group = RouteGroup::new(mailbox.clone());
                     if is_blocked(&group.route.key)
                         && let Some(entries) = index.route_members(&group.route.key)
@@ -893,7 +893,7 @@ fn group_routes(
                         group.share_membership(entries);
                     }
                     routes.push(group);
-                    index
+                    position
                 });
                 if let Some(group) = routes.get_mut(route_index) {
                     group.add((store.grant_id, store.slot), target.device);
