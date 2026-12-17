@@ -500,6 +500,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const rawTop = viewport.scrollTop;
     const hold = held.current;
     const row = anchor.current && findRow(list, anchor.current.row);
+    const keepPrependAnchor = olderRequest.current !== null && row !== null;
     const offset = (element: HTMLElement) =>
       element.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
     let restoreGroup: HTMLElement | undefined;
@@ -538,7 +539,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     // Keep the saved row through layout changes. Capture a new row after the
     // combined layout correction and reader movement.
     if (position.atNewest) clearAnchor();
-    else if (!position.awaitingNewest && (result === "moved" || !row || hold?.element.isConnected)) {
+    else if (!position.awaitingNewest && (!keepPrependAnchor && result === "moved" || !row || hold?.element.isConnected)) {
       const found = firstVisibleRow(viewport, list);
       if (found && found.offset < viewport.clientHeight) {
         const { row, group, index } = found.anchor;
@@ -547,7 +548,9 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         anchorContentTop.current = viewport.scrollTop + found.offset;
       } else clearAnchor();
     } else if (row && !position.awaitingNewest) {
-      anchorContentTop.current = viewport.scrollTop + offset(row);
+      const rowOffset = offset(row);
+      if (result === "moved") anchorOffset.current = rowOffset;
+      anchorContentTop.current = viewport.scrollTop + rowOffset;
     }
     remember();
     const metrics = metricsOf(viewport);

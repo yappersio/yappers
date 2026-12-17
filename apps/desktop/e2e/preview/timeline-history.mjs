@@ -54,6 +54,7 @@ async function wheelUntil(page, direction, condition, maxSteps = 70) {
 async function traceWheel(page) {
   const read = await page.locator(viewport).first().evaluateHandle((element) => {
     const events = [];
+    let written = 0;
     const push = (event) => {
       events.push({ ...event, top: element.scrollTop });
       if (events.length > 16) events.shift();
@@ -71,8 +72,10 @@ async function traceWheel(page) {
       configurable: true,
       get() { return descriptor.get.call(this); },
       set(top) {
+        const before = descriptor.get.call(this);
         push({ kind: "timeline correction", requested: top });
         descriptor.set.call(this, top);
+        written += descriptor.get.call(this) - before;
       },
     });
     window.addEventListener("wheel", input, { passive: true });
@@ -81,7 +84,7 @@ async function traceWheel(page) {
       window.removeEventListener("wheel", input);
       element.removeEventListener("scroll", scroll);
       delete element.scrollTop;
-      return events;
+      return { events, written };
     };
   });
   return async () => {
@@ -95,6 +98,27 @@ async function traceWheel(page) {
 
 function atNewest(state, text) {
   return Math.abs(state.bottom) <= tolerance && state.newestText.includes(text);
+}
+
+async function checkLogicalEdges(page, archived) {
+  return page.locator(viewport).first().evaluate((element, archived) => {
+    const items = [...element.querySelectorAll('[data-scope="timeline"][data-part="item"]')];
+    const markersMatch = items.every((item) => item.hasAttribute("data-first") === (item.dataset.index === "0") &&
+      item.hasAttribute("data-newest") === (!archived &&
+        Number(item.dataset.index) + 1 === Number(item.getAttribute("aria-setsize"))));
+    const classes = document.documentElement.classList;
+    if (classes.contains("hub-exp-terminal")) {
+      const groups = items.filter((item) => item.dataset.index !== "0")
+        .map((item) => item.querySelector(".hub-scope-message-group.hub-part-group")).filter(Boolean);
+      return markersMatch && new Set(groups.map((group) => getComputedStyle(group).paddingBlockStart)).size <= 1;
+    }
+    if (classes.contains("hub-exp-relay")) {
+      const labels = [...element.querySelectorAll(".hub-scope-space-message.hub-part-tick-label")];
+      return markersMatch && labels.every((label) => getComputedStyle(label).display === "none" ||
+        label.closest('[data-scope="timeline"][data-part="item"]').hasAttribute("data-newest"));
+    }
+    return markersMatch;
+  }, archived);
 }
 
 async function settle(page, condition) {
@@ -152,13 +176,18 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   const initial = await newest();
   record("initial newest", atNewest(initial, seedNewest), initial, initial);
 
-  const resize = await page.locator(viewport).first().evaluate((element) => new Promise((resolve) => {
+  const resize = await page.locator(viewport).first().evaluate((element) => new Promise((resolve, reject) => {
     const height = element.clientHeight;
     const observer = new ResizeObserver(() => {
       if (element.clientHeight === height) return;
       observer.disconnect();
+      clearTimeout(deadline);
       resolve({ gap: element.scrollHeight - element.clientHeight - element.scrollTop, height: element.clientHeight });
     });
+    const deadline = setTimeout(() => {
+      observer.disconnect();
+      reject(new Error("Timeline viewport did not resize"));
+    }, 3000);
     observer.observe(element);
     element.style.blockSize = `${height - 48}px`;
   }));
@@ -179,6 +208,7 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     const pending = await status();
     if (!requested) throw new Error("Timeline did not request its next older page");
     const wheelDelta = -96;
+    const finishPrependTrace = await traceWheel(page);
     await page.mouse.wheel(0, -32);
     await frames(page, 2);
     await probe(() => window.__HUB_TIMELINE_TEST__.releaseOlder());
@@ -189,23 +219,25 @@ export async function auditTimelineHistory(page, timeline, caseName) {
       (await newest()).count > before.count);
     await frames(page, 10);
     const after = await sample(page, before.first);
+    const { events, written } = await finishPrependTrace();
     const counts = await status();
     const prepended = after.anchorTop === null || before.anchorTop === null ? null : after.anchorTop - before.anchorTop;
-    record(before.windowed ? "wheel during windowed prepend" : after.windowed ? "wheel during windowing transition" : "wheel during prepend",
+    // WebKit can coalesce wheel events around a layout correction. Account for
+    // the native movement separately from every scrollTop write by the UI.
+    const nativeDelta = after.top - before.top - written;
+    const preserved =
       loaded && counts.completed === pending.completed + 1 && counts.reads === pending.reads &&
       before.first !== null && before.offset !== null && after.offset !== null && prepended > 0 &&
-      Math.abs(after.offset - before.offset + wheelDelta) <= tolerance,
-    before, after, { prepended, wheelDelta, completed: counts.completed });
+      nativeDelta <= -32 + tolerance && nativeDelta >= wheelDelta - tolerance &&
+      Math.abs(after.offset - before.offset + nativeDelta) <= tolerance;
+    record(before.windowed ? "wheel during windowed prepend" : after.windowed ? "wheel during windowing transition" : "wheel during prepend",
+      preserved, before, after,
+      { prepended, wheelDelta, nativeDelta, completed: counts.completed, ...(preserved ? {} : { events }) });
     if (!loaded) throw new Error("Timeline did not finish applying the older page");
   }
 
-  await page.locator(viewport).first().evaluate((element) => {
-    const items = [...element.querySelectorAll('[data-scope="timeline"][data-part="item"]')];
-    if (items.some((item) => item.hasAttribute("data-first") !== (item.dataset.index === "0") ||
-        item.hasAttribute("data-newest") !== (Number(item.dataset.index) + 1 === Number(item.getAttribute("aria-setsize"))))) {
-      throw new Error("Timeline skin markers follow the mounted range instead of the logical edges");
-    }
-  });
+  const windowed = await newest();
+  record("windowed rows keep logical edge styling", await checkLogicalEdges(page, false), windowed, windowed);
   await frames(page, 10);
   const downFrom = await newest();
   const finishTrace = await traceWheel(page);
@@ -240,6 +272,7 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   record("newest page evicted", eviction, newestAfterJump, detached,
     { olderReads: (await status()).reads, ...(eviction ? {} : { trace: evictionTrace }) });
   if (!eviction) throw new Error("Timeline did not detach from newest");
+  record("detached rows keep logical edge styling", await checkLogicalEdges(page, true), detached, detached);
 
   await probe(() => window.__HUB_TIMELINE_TEST__.holdNewer());
   const beforeManual = await newest();

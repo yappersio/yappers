@@ -47,8 +47,7 @@ export class TimelinePosition {
 
   finishNewest(request: object, attached: boolean) {
     if (this.newestRequest !== request) return false;
-    this.newestRequest = null;
-    if (!attached && this.archived) this.release();
+    if (!attached) this.release();
     return true;
   }
 

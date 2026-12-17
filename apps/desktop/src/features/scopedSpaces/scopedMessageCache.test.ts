@@ -387,6 +387,25 @@ describe("FE-04: the rows one channel keeps stay bounded", () => {
     expect(indexes).toEqual(indexes.map((_, at) => 3_000 - at));
   });
 
+  it("leaves detached history retryable when a newer page makes no progress", async () => {
+    const store = createScopedSpaceQueryStore();
+    fakeChannel(2_000);
+    await loadPages(store, 1);
+    await jumpToScopedMessage({
+      store, spaceId: SPACE_ID, channelId: CHANNEL_ID, target: { createOperationId: id(203) },
+      isCurrent: () => true,
+    });
+    const before = entryOf(store);
+    vi.mocked(scopedChannelMessagesAround).mockResolvedValueOnce({
+      messages: [before.messages[0]], nextCursor: before.nextCursor, hasNewer: true, locked: false,
+    });
+    await messagesQuery.loadNewerScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    expect(entryOf(store)).toMatchObject({ status: "error", paging: "newer", hasNewer: true, messages: before.messages });
+    await messagesQuery.loadNewerScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    expect(entryOf(store).status).toBe("ready");
+    expect(entryOf(store).messages[0].messageId).not.toBe(before.messages[0].messageId);
+  });
+
   it("jumps directly to an unloaded reply and returns to the live newest page", async () => {
     const store = createScopedSpaceQueryStore();
     const channel = fakeChannel(2_000);

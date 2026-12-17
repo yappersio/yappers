@@ -145,11 +145,14 @@ describe("one timeline position across layout and input", () => {
     move(2000);
     expect(position.atNewest).toBe(false);
     move(600);
-    position.follow({});
+    const request = {};
+    position.follow(request);
     box.scrollHeight += 330;
     layout();
     expect(position.awaitingNewest).toBe(true);
     expect(box.scrollTop).toBe(600);
+    expect(position.finishNewest(request, true)).toBe(true);
+    expect(position.awaitingNewest).toBe(true);
     position.windowChanged(false);
     box.scrollHeight = 1000;
     layout();
