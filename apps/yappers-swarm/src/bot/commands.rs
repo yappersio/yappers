@@ -3192,15 +3192,20 @@ mod restore_offer_tests {
     };
     use hub_crypto::{OsEntropy, VaultPassword};
 
-    #[tokio::test]
-    async fn bot_restore_offer_rejects_missing_and_stale_merge_ids() {
-        let directory = tempfile::tempdir().unwrap();
+    fn protected_data_dir(directory: &tempfile::TempDir) -> PathBuf {
         let data_dir = directory.path().join("data");
         hub_store::data_key::unlock_or_create_with_password(
             &data_dir,
             &VaultPassword::new("disposable swarm command fixture"),
         )
         .unwrap();
+        data_dir
+    }
+
+    #[tokio::test]
+    async fn bot_restore_offer_rejects_missing_and_stale_merge_ids() {
+        let directory = tempfile::tempdir().unwrap();
+        let data_dir = protected_data_dir(&directory);
         let state = swarm_hooks::open(data_dir.clone(), None).await.unwrap();
         let voice =
             swarm_hooks::SyntheticVoice::install(&state, directory.path().join("voice.jsonl"));
@@ -3243,7 +3248,7 @@ mod restore_offer_tests {
     #[tokio::test]
     async fn bot_restore_offer_commands_merge_only_the_matching_copy() {
         let directory = tempfile::tempdir().unwrap();
-        let app = Arc::new(hub_app::HubApp::open(Some(directory.path())).unwrap());
+        let app = Arc::new(hub_app::HubApp::open(Some(&protected_data_dir(&directory))).unwrap());
         let password = VaultPassword::new("disposable swarm offer test");
         app.create_account(hub_app::InitialVaultProtector::Password(&password))
             .unwrap();
