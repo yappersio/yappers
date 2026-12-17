@@ -458,7 +458,7 @@ export function createDirectMessageBackend(world, host, mock) {
     receiveTimelineMessage(peerAccountId, text) {
       const { messages } = conversation(peerAccountId);
       messages.push({
-        direction: "incoming", createdAtMs: Date.now(), text, seq: (messages.at(-1)?.seq ?? 0) + 1,
+        direction: "incoming", createdAtMs: Date.now(), text, seq: (messages.at(-1)?.seq ?? 0) + 1, replyTo: null,
       });
       publishActivity();
     },

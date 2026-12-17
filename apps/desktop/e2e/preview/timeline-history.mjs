@@ -1,6 +1,6 @@
 import { HISTORY_SIZE } from "./timeline-history-backend.mjs";
 
-const viewport = '[data-scope="timeline"][data-part="viewport"]';
+const viewport = '[data-scope="timeline"][data-part="viewport"]:visible';
 const row = '[data-scope="message-row"][data-part="row"]';
 const wheelStep = 240;
 const tolerance = 2;
@@ -63,6 +63,12 @@ async function settle(page, condition) {
 }
 
 export async function auditTimelineHistory(page, timeline, caseName) {
+  page.on("console", async (message) => {
+    if (!message.text().includes("React Router caught")) return;
+    const stacks = await Promise.all(message.args().map((argument) =>
+      argument.evaluate((value) => value?.stack ?? value?.componentStack ?? null).catch(() => null)));
+    for (const stack of stacks.filter(Boolean)) process.stdout.write(`${caseName} ${stack}\n`);
+  });
   const problems = [];
   const probe = (action) => page.evaluate(action);
   const status = () => probe(() => window.__HUB_TIMELINE_TEST__.status());
@@ -87,7 +93,16 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     record(name, atNewest(await newest(), text), before, await newest());
   };
 
-  await page.locator(viewport).first().waitFor({ state: "visible" });
+  try {
+    await page.locator(viewport).first().waitFor({ state: "visible", timeout: 12_000 });
+  } catch {
+    const screen = await page.evaluate(() => ({
+      route: location.pathname + location.hash,
+      fixtureInstalled: window.__HUB_TIMELINE_TEST__ !== undefined,
+      text: document.body.innerText.slice(-800),
+    }));
+    throw new Error(`Timeline did not render: ${JSON.stringify(screen)}`);
+  }
   await waitNewest(seedNewest);
   const initial = await newest();
   record("initial newest", atNewest(initial, seedNewest), initial, initial);
