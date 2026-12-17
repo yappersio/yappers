@@ -680,6 +680,24 @@ async fn an_expired_registration_is_skipped_and_pruned() {
             .unwrap(),
         None
     );
+
+    let send = |registration: &SpaceWakeRegistration| {
+        let sealed = hub_crypto::space_wake::seal_space_wake_registration(
+            owner.device().encryption_key().public_key(),
+            room_id,
+            member.device_id(),
+            owner.device_id(),
+            registration,
+            member.device(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+        deliver_answer(registration, sealed)
+    };
+    current.revision = 3;
+    assert_eq!(send(&current).state, SpaceWakeRegisteredState::STALE);
+    current.revision = 4;
+    assert_eq!(send(&current).state, SpaceWakeRegisteredState::STORED);
 }
 
 /// Item 8: a registration level this build does not know acts as MENTIONS;

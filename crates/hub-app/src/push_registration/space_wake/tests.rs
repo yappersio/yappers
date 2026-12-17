@@ -268,6 +268,73 @@ fn registration_003_saved_policy_survives_unknown() {
 }
 
 #[test]
+fn registration_003_review_lost_acks_survive_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let account = account(1);
+    let routes = [mailbox(1, 21)];
+    let online = [waker(2, true), waker(3, true)];
+    let original = settings(true);
+    let saved = plan(&state(), &input(&routes, &online, &original, NOW)).state;
+    let endpoint = online[0].endpoint.into_bytes();
+    let mut changed = settings(false);
+    for enabled in [true, false] {
+        changed.enabled = enabled;
+        let planned = plan(&saved, &input(&routes, &online[..1], &changed, NOW + 1));
+        let (_, sent) = registrations(&planned)
+            .into_iter()
+            .find(|(waker, _)| waker.into_bytes() == endpoint)
+            .unwrap();
+        let mut next = planned.state;
+        super::runtime::rearm_unacknowledged(&saved, &mut next, endpoint);
+        {
+            let app = crate::HubApp::open(Some(directory.path())).unwrap();
+            app.store()
+                .set_space_wake_member(account, room(), &next)
+                .unwrap();
+        }
+        let reopened = crate::HubApp::open(Some(directory.path())).unwrap();
+        let reloaded = reopened
+            .store()
+            .space_wake_member(account, room())
+            .unwrap()
+            .unwrap();
+        let retry = plan(&reloaded, &input(&routes, &online, &changed, NOW + 2));
+        let (_, retried) = registrations(&retry)
+            .into_iter()
+            .find(|(waker, _)| waker.into_bytes() == endpoint)
+            .unwrap();
+        assert_eq!(retried.is_clear(), !enabled);
+        assert!(retried.revision > sent.revision);
+    }
+}
+
+#[test]
+fn registration_003_review_replacement_accounts_for_every_displaced_grant() {
+    let routes = [mailbox(1, 21), mailbox(2, 22)];
+    let before = [waker(2, true), waker(3, true)];
+    let after = [waker(4, true)];
+    let policy = settings(true);
+    let saved = plan(&state(), &input(&routes, &before, &policy, NOW)).state;
+    let replaced = plan(&saved, &input(&routes, &after, &policy, NOW + 1));
+    for previous in saved.wakers.iter().filter(|row| row.active) {
+        let retained = replaced.state.wakers.iter().any(|row| {
+            row.endpoint == previous.endpoint && row.allocation == previous.allocation && row.active
+        });
+        let revoked = grants(&replaced)
+            .iter()
+            .any(|(allocation, endpoint, active, _, _)| {
+                *allocation == previous.allocation
+                    && endpoint.into_bytes() == previous.endpoint
+                    && !active
+            });
+        assert!(
+            retained || revoked,
+            "replacement silently dropped an active grant"
+        );
+    }
+}
+
+#[test]
 fn registration_003_policy_overflow_suppresses_a_saved_all_subscription() {
     let mailboxes = [mailbox(1, 21)];
     let online = [waker(2, true)];
