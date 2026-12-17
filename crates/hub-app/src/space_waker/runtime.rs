@@ -983,6 +983,309 @@ mod tests {
             .await
     }
 
+    async fn check_parallel_stores(first: Result<FrameReply, DeliveryResult>) {
+        let (delivery, records) = SpaceWakeDelivery::held_reply([1; 32], first);
+        let (_dir, mut waker) = test_waker(delivery);
+        let account = AccountId::from_bytes([2; 32]);
+        let mut round = round(vec![
+            row(account, 1, vec![wake_store(1, 1), wake_store(2, 1)]),
+            row(account, 2, vec![wake_store(1, 2)]),
+        ]);
+        let (_, before_reply) = tokio::join!(dispatch(&mut waker, &mut round), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            records.lock().unwrap().len()
+        });
+        assert_eq!(
+            before_reply, 1,
+            "a second route submitted during the first request"
+        );
+        let records = records.lock().unwrap();
+        if first == Ok(FrameReply::Accepted) {
+            assert_eq!(records.len(), 1);
+        } else {
+            assert_eq!(records.len(), 2);
+            assert_eq!(records[1].endpoint, [2; 32]);
+            assert_eq!(records[1].entries, vec![wake_entry(1)]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn p3_review_parallel_stores_wait_for_acceptance() {
+        check_parallel_stores(Ok(FrameReply::Accepted)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn p3_review_parallel_stores_fall_back_after_failure() {
+        check_parallel_stores(Err(DeliveryResult::Failed)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn p3_review_parallel_stores_fall_back_after_denial() {
+        check_parallel_stores(Ok(FrameReply::Denied)).await;
+    }
+
+    struct TestSpace {
+        scopes: (RoomId, RoomChannelId),
+        member: AccountId,
+    }
+
+    impl TestSpace {
+        fn create(waker: &SpaceWaker) -> Self {
+            use hub_core::{
+                room_scope::{
+                    RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind,
+                    derive_room_scope_generation_id, derive_room_scope_id,
+                },
+                room_scope_frontier::{
+                    build_room_scope_frontier, derive_room_scope_frontier_commitment,
+                },
+                room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
+            };
+
+            let (_dir, member) = test_waker(SpaceWakeDelivery::recording().0);
+            let owner_rooms = waker.app.scoped_rooms();
+            let member_rooms = member.app.scoped_rooms();
+            let room = owner_rooms
+                .create_space(&waker.device, "TEST P3 Space", 1_000)
+                .unwrap()
+                .room_id;
+            let channel = owner_rooms
+                .create_channel(&waker.device, room, "general", 1_010)
+                .unwrap();
+            let account = member
+                .app
+                .store()
+                .local_identity()
+                .unwrap()
+                .unwrap()
+                .account_id();
+            owner_rooms
+                .register_account_authority(member_rooms.local_account_authority(room).unwrap());
+            member_rooms
+                .register_account_authority(owner_rooms.local_account_authority(room).unwrap());
+            let ticket = owner_rooms
+                .invite(&waker.device, room, account, 1_020)
+                .unwrap();
+            let scope_id = derive_room_scope_id(&RoomScopeIdBody {
+                version: WireVersion::new(),
+                kind: RoomScopeKind::SPACE_GOVERNANCE,
+                room_id: room,
+                channel_id: None,
+                subject_account_id: None,
+                authority_grant_id: None,
+            })
+            .unwrap();
+            let (manifest, _) = build_room_scope_frontier(scope_id, &[]).unwrap();
+            let generation = derive_room_scope_generation_id(&RoomScopeGenerationIdBody {
+                version: WireVersion::new(),
+                scope_id,
+                frontier_commitment: derive_room_scope_frontier_commitment(&manifest).unwrap(),
+            })
+            .unwrap();
+            let operations = waker
+                .app
+                .store()
+                .room_scoped_admission_operations(scope_id, generation, 64)
+                .unwrap();
+            let report = member_rooms
+                .import_operations(room, operations, Vec::new())
+                .unwrap();
+            assert!(report.rejected.is_empty(), "{report:?}");
+            let request = member_rooms
+                .request_join(&member.device, &ticket, 1_030)
+                .unwrap();
+            let acceptance = member_rooms
+                .accept_join(&member.device, &ticket, request, 1_040)
+                .unwrap();
+            let membership_operation_id = acceptance.unsigned.operation_id;
+            let report = owner_rooms
+                .import_operations(room, vec![acceptance], Vec::new())
+                .unwrap();
+            assert!(
+                report.admitted.contains(&membership_operation_id),
+                "{report:?}"
+            );
+            owner_rooms
+                .grant_channel_access(
+                    &waker.device,
+                    room,
+                    channel,
+                    RoomChannelAccessGrantee::Member {
+                        account_id: account,
+                        membership_operation_id,
+                    },
+                    RoomChannelAccessMode::READ_WRITE,
+                    1_050,
+                )
+                .unwrap();
+            owner_rooms
+                .ensure_writer_lane(&waker.device, room, channel, 1_060)
+                .unwrap();
+            Self {
+                scopes: (room, channel),
+                member: account,
+            }
+        }
+
+        fn register(&self, waker: &SpaceWaker, phone: u8, endpoint: u8, revision: u32) {
+            let mut row = row(self.member, phone, vec![wake_store(endpoint, phone)]);
+            row.registration.room = self.scopes.0;
+            row.registration.revision = revision;
+            row.registration.level = SpaceWakeLevel::ALL;
+            waker
+                .app
+                .store()
+                .set_space_wake_registration(
+                    self.scopes.0,
+                    self.member,
+                    row.device,
+                    &row.registration,
+                )
+                .unwrap();
+        }
+
+        fn post(&self, waker: &SpaceWaker, at: u64) -> Message {
+            let (room, channel) = self.scopes;
+            let operation = waker
+                .app
+                .scoped_rooms()
+                .author_text(
+                    &waker.device,
+                    room,
+                    channel,
+                    "TEST P3 post",
+                    &[],
+                    None,
+                    None,
+                    at,
+                    None,
+                    None,
+                )
+                .unwrap()
+                .operation_id;
+            (room, channel, operation)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn p3_review_clear_during_dial_skips_only_the_cleared_phone() {
+        let (delivery, records) =
+            SpaceWakeDelivery::delayed([([1; 32], Duration::from_millis(100))]);
+        let (_dir, mut waker) = test_waker(delivery);
+        let space = TestSpace::create(&waker);
+        space.register(&waker, 1, 1, 1);
+        space.register(&waker, 2, 1, 1);
+        let message = space.post(&waker, 1_100);
+        let app = Arc::clone(&waker.app);
+        let now = Instant::now();
+        tokio::join!(waker.wake_message(message, 1_100, 11_100, now), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            app.store()
+                .clear_space_wake_registration(
+                    space.scopes.0,
+                    space.member,
+                    DeviceId::from_bytes([1; 32]),
+                    2,
+                )
+                .unwrap();
+        });
+        let records = records.lock().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].entries, vec![wake_entry(2)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn p3_review_retry_follows_a_changed_endpoint() {
+        let (delivery, records) =
+            SpaceWakeDelivery::replies([([1; 32], Err(DeliveryResult::Failed))]);
+        let (_dir, mut waker) = test_waker(delivery);
+        let space = TestSpace::create(&waker);
+        space.register(&waker, 1, 1, 1);
+        let message = space.post(&waker, 1_100);
+        let now = Instant::now();
+        let expires = now + MAX_MESSAGE_AGE;
+        let mut pending = None;
+        assert!(
+            waker
+                .wake_due(message, 11_100, now, expires, &mut pending)
+                .await
+                .is_some()
+        );
+        space.register(&waker, 1, 2, 2);
+        tokio::time::advance(ROUTE_BACKOFF_MIN).await;
+        waker
+            .wake_due(message, 41_100, Instant::now(), expires, &mut pending)
+            .await;
+        let records = records.lock().unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| record.endpoint)
+                .collect::<Vec<_>>(),
+            vec![[1; 32], [2; 32]]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn p3_review_blocked_posts_do_not_retain_duplicate_fanout() {
+        let (delivery, records) = SpaceWakeDelivery::recording();
+        let (_dir, mut waker) = test_waker(delivery);
+        let space = TestSpace::create(&waker);
+        for count in [8_u8, 16] {
+            for phone in 1..=count {
+                space.register(&waker, phone, 1, u32::from(count));
+            }
+            waker.rooms.clear();
+            let now = Instant::now();
+            let expires = now + MAX_MESSAGE_AGE;
+            waker
+                .backoff
+                .record(route_key(1), DeliveryResult::Failed, now);
+            let mut waiting = Vec::new();
+            for post in 0..count {
+                let at = 1_100 + u64::from(count) * 10 + u64::from(post);
+                let message = space.post(&waker, at);
+                let mut pending = None;
+                assert!(
+                    waker
+                        .wake_due(message, at + 10_000, now, expires, &mut pending)
+                        .await
+                        .is_some()
+                );
+                waiting.push((message, at, pending));
+            }
+            let entries: usize = waiting
+                .iter()
+                .filter_map(|(_, _, round)| round.as_ref())
+                .flat_map(|round| round.deferred.values())
+                .map(|route| route.entries.len())
+                .sum();
+            assert!(
+                entries <= usize::from(count),
+                "{count} blocked posts held {entries} target entries"
+            );
+            assert!(records.lock().unwrap().is_empty());
+            waker.backoff = RouteBackoffs::default();
+            tokio::time::advance(ROUTE_BACKOFF_MAX).await;
+            for (message, at, mut pending) in waiting {
+                assert!(
+                    waker
+                        .wake_due(message, at + 310_000, Instant::now(), expires, &mut pending)
+                        .await
+                        .is_none()
+                );
+            }
+            let sent: Vec<_> = records
+                .lock()
+                .unwrap()
+                .drain(..)
+                .flat_map(|record| record.entries)
+                .collect();
+            assert_eq!(sent, (1..=count).map(wake_entry).collect::<Vec<_>>());
+            waker.coalesce = Cooldowns::default();
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn waker_003_deadline_leaves_unstarted_phone_due() {
         let (delivery, records) = SpaceWakeDelivery::delayed(

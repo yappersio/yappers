@@ -69,9 +69,30 @@ pub(crate) enum SpaceWakeDelivery {
     },
     #[cfg(test)]
     Replies { replies: Script, records: Records },
+    #[cfg(test)]
+    HeldReply {
+        endpoint: [u8; 32],
+        result: Result<FrameReply, DeliveryResult>,
+        records: Records,
+    },
 }
 
 impl SpaceWakeDelivery {
+    #[cfg(test)]
+    pub(super) fn held_reply(
+        endpoint: [u8; 32],
+        result: Result<FrameReply, DeliveryResult>,
+    ) -> (Self, Records) {
+        let records = Records::default();
+        (
+            Self::HeldReply {
+                endpoint,
+                result,
+                records: Arc::clone(&records),
+            },
+            records,
+        )
+    }
     pub(crate) fn mailbox(endpoint: IrohEndpoint) -> Self {
         Self::Mailbox {
             endpoint,
@@ -162,6 +183,27 @@ impl SpaceWakeDelivery {
                     .and_then(VecDeque::pop_front)
                     .unwrap_or(Ok(FrameReply::Accepted))
             }),
+            #[cfg(test)]
+            Self::HeldReply {
+                endpoint,
+                result,
+                records,
+            } => {
+                let mut previous = None;
+                while let Some(entries) = next_frame(previous) {
+                    record_frame(route, records, entries);
+                    previous = if route.endpoint == *endpoint {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        match result {
+                            Ok(reply) => Some(*reply),
+                            Err(result) => return *result,
+                        }
+                    } else {
+                        Some(FrameReply::Accepted)
+                    };
+                }
+                DeliveryResult::Completed
+            }
             Self::Mailbox { endpoint, client } => {
                 if next_frame(None).is_none() {
                     return DeliveryResult::Completed;
@@ -270,20 +312,25 @@ fn record_frames(
 ) -> DeliveryResult {
     let mut previous = None;
     while let Some(entries) = next_frame(previous) {
-        records
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(SpaceWakeDeliveryRecord {
-                store: route.store,
-                endpoint: route.endpoint,
-                entries,
-            });
+        record_frame(route, records, entries);
         match reply() {
             Ok(reply) => previous = Some(reply),
             Err(result) => return result,
         }
     }
     DeliveryResult::Completed
+}
+
+#[cfg(test)]
+fn record_frame(route: &SpaceWakeMailboxRoute, records: &Records, entries: Vec<WakeEntry>) {
+    records
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(SpaceWakeDeliveryRecord {
+            store: route.store,
+            endpoint: route.endpoint,
+            entries,
+        });
 }
 
 #[cfg(test)]
