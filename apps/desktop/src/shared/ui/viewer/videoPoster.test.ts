@@ -1,13 +1,131 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { INLINE_ATTACHMENT_MAX_BYTES } from "./inlineAttachmentPreview";
-import { videoPosterEligible } from "./videoPoster";
+import { drawSenderPoster, SENDER_POSTER_MAX_SOURCE_BYTES, videoPosterEligible } from "./videoPoster";
+
+interface FakeCanvas {
+  width: number;
+  height: number;
+  getContext(kind: string): { drawImage(...args: unknown[]): void } | null;
+  toBlob(callback: (blob: Blob | null) => void, type?: string, quality?: number): void;
+}
+
+interface FakeVideo {
+  duration: number;
+  videoWidth: number;
+  videoHeight: number;
+  currentTime: number;
+  addEventListener(type: string, listener: () => void, options?: unknown): void;
+  removeAttribute(name: string): void;
+  load(): void;
+  pause(): void;
+  src: string;
+}
+
+function fakeDom() {
+  const canvases: FakeCanvas[] = [];
+  const videos: FakeVideo[] = [];
+  const createElement = (tag: string) => {
+    if (tag === "video") {
+      const listeners = new Map<string, Set<() => void>>();
+      const emit = (type: string) => {
+        for (const listener of [...(listeners.get(type) ?? [])]) listener();
+      };
+      let source = "";
+      let time = 0;
+      const video: FakeVideo = {
+        duration: 10,
+        videoWidth: 640,
+        videoHeight: 360,
+        get currentTime() { return time; },
+        set currentTime(value: number) {
+          time = value;
+          window.setTimeout(() => emit("seeked"), 2);
+        },
+        addEventListener(type, listener) {
+          let set = listeners.get(type);
+          if (set === undefined) {
+            set = new Set();
+            listeners.set(type, set);
+          }
+          set.add(listener);
+        },
+        removeAttribute() { source = ""; },
+        load() {},
+        pause() {},
+        get src() { return source; },
+        set src(value: string) {
+          source = value;
+          queueMicrotask(() => emit("loadedmetadata"));
+        },
+      };
+      videos.push(video);
+      return video;
+    }
+    if (tag === "canvas") {
+      const canvas: FakeCanvas = {
+        width: 0,
+        height: 0,
+        getContext: () => ({ drawImage() {} }),
+        toBlob: (callback, type) => callback(new Blob([new Uint8Array(8)], { type: type ?? "image/jpeg" })),
+      };
+      canvases.push(canvas);
+      return canvas;
+    }
+    throw new Error(`unexpected element ${tag}`);
+  };
+  vi.stubGlobal("document", { createElement });
+  vi.stubGlobal("window", { setTimeout, clearTimeout, setInterval, clearInterval });
+  return { canvases, videos };
+}
 
 describe("videoPosterEligible", () => {
   it("draws a poster only for a video already here and inside the inline budget", () => {
     expect(videoPosterEligible({ sizeBytes: 1_000 }, true)).toBe(true);
     expect(videoPosterEligible({ sizeBytes: 1_000 }, false)).toBe(false);
     expect(videoPosterEligible({ sizeBytes: INLINE_ATTACHMENT_MAX_BYTES + 1 }, true)).toBe(false);
+    expect(videoPosterEligible({ sizeBytes: SENDER_POSTER_MAX_SOURCE_BYTES + 1 }, true)).toBe(false);
     expect(videoPosterEligible({ sizeBytes: 0 }, true)).toBe(false);
+  });
+});
+
+describe("drawSenderPoster bounds and cleanup", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("caps the source at 16 MiB and returns no poster before reading it", async () => {
+    const { canvases } = fakeDom();
+    const create = vi.fn(() => "blob:poster");
+    vi.stubGlobal("URL", { createObjectURL: create, revokeObjectURL: vi.fn() });
+    expect(SENDER_POSTER_MAX_SOURCE_BYTES).toBe(16 * 1024 * 1024);
+    expect(await drawSenderPoster(new ArrayBuffer(SENDER_POSTER_MAX_SOURCE_BYTES + 1), "long.mp4", "video/mp4")).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    expect(canvases).toEqual([]);
+  });
+
+  it("releases the canvas after encoding", async () => {
+    const { canvases } = fakeDom();
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:poster", revokeObjectURL: vi.fn() });
+    await expect(drawSenderPoster(new ArrayBuffer(8), "clip.mp4", "video/mp4")).resolves.toBeInstanceOf(Uint8Array);
+    expect(canvases.length).toBe(1);
+    expect(canvases[0]!.width).toBe(0);
+    expect(canvases[0]!.height).toBe(0);
+  });
+
+  it("runs one poster extraction at a time", async () => {
+    fakeDom();
+    let created = 0;
+    vi.stubGlobal("URL", {
+      createObjectURL: () => `blob:poster-${(created += 1)}`,
+      revokeObjectURL: vi.fn(),
+    });
+    const first = drawSenderPoster(new ArrayBuffer(8), "one.mp4", "video/mp4");
+    const second = drawSenderPoster(new ArrayBuffer(8), "two.mp4", "video/mp4");
+    await Promise.resolve();
+    expect(created).toBe(1);
+    await Promise.all([first, second]);
+    expect(created).toBe(2);
   });
 });

@@ -9,11 +9,18 @@ import {
   type AttachmentThumbnailTarget,
 } from "../../bridge/attachmentThumbnailsBridge";
 import type { OutgoingVideoPoster } from "../../bridge/scopedAttachmentsBridge";
+import { commandErrorCode } from "../../bridge/commandErrors";
 import { detectFileKind } from "../../shared/files/fileKind";
-import { drawSenderPoster } from "../../shared/ui/viewer/videoPoster";
+import { drawSenderPoster, SENDER_POSTER_MAX_SOURCE_BYTES } from "../../shared/ui/viewer/videoPoster";
 
 /** The most videos given a poster in one message: a poster takes an attachment of its own, of eight. */
 const MAX_POSTERS = 4;
+/** The host's codes for a picked selection that is gone: the remaining videos are cancelled. */
+const SELECTION_GONE = new Set([
+  "space_attachment_selection_invalid",
+  "space_attachment_selection_expired",
+  "space_attachment_selection_in_use",
+]);
 
 /** Standard base64 of `bytes`, as the host reads it. */
 export function posterBase64(bytes: Uint8Array): string {
@@ -30,17 +37,23 @@ export async function outgoingVideoPosters(
   selection: { selectionToken: string; generation: number },
   files: readonly { fileName: string }[],
   draw: typeof drawSenderPoster = drawSenderPoster,
+  live: () => boolean = () => true,
 ): Promise<OutgoingVideoPoster[]> {
   const posters: OutgoingVideoPoster[] = [];
   for (let fileIndex = 0; fileIndex < files.length && posters.length < MAX_POSTERS; fileIndex += 1) {
+    if (!live()) break;
     const { fileName } = files[fileIndex]!;
     if (detectFileKind(fileName, "").kind !== "video") continue;
     try {
       const bytes = await attachmentSelectionVideoSource(target, selection, fileIndex);
-      const jpeg = bytes.byteLength === 0 ? null : await draw(bytes, fileName, "");
+      if (!live()) break;
+      const jpeg = bytes.byteLength === 0 || bytes.byteLength > SENDER_POSTER_MAX_SOURCE_BYTES
+        ? null
+        : await draw(bytes, fileName, "", live);
       if (jpeg !== null) posters.push({ fileIndex, jpeg: posterBase64(jpeg) });
-    } catch {
-      // This video goes without a poster.
+    } catch (error) {
+      // A gone selection cancels the rest; any other video goes without a poster.
+      if (SELECTION_GONE.has(commandErrorCode(error))) break;
     }
   }
   return posters;

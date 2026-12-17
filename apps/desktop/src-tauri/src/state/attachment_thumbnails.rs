@@ -107,7 +107,7 @@ fn selected_thumbnail(file: &SelectedAttachment) -> Option<AttachmentThumbnail> 
 
 /// The largest selected video the sender's webview is handed to draw its poster from
 /// (`hub_core::video_poster`); a larger one is sent without a poster.
-pub(super) const VIDEO_POSTER_SOURCE_MAX_BYTES: u64 = 96 * 1024 * 1024;
+pub(super) const VIDEO_POSTER_SOURCE_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(super) fn selected_preview_bytes(file: &SelectedAttachment) -> Option<Vec<u8>> {
     selected_file_bytes(file, ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES as u64)
@@ -458,6 +458,11 @@ mod tests {
         let file = selected_attachment(path.clone()).unwrap();
         assert!(selected_thumbnail(&file).is_none());
         assert!(path.exists());
+    }
+
+    #[test]
+    fn the_poster_source_cap_is_sixteen_mibibytes() {
+        assert_eq!(VIDEO_POSTER_SOURCE_MAX_BYTES, 16 * 1024 * 1024);
     }
 
     #[test]

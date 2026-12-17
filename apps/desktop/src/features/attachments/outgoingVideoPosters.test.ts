@@ -35,6 +35,35 @@ describe("outgoingVideoPosters", () => {
     const files = Array.from({ length: 7 }, (_, index) => ({ fileName: `v${index}.mp4` }));
     expect(await outgoingVideoPosters(target, selection, files, draw)).toHaveLength(4);
   });
+
+  it("skips a video source over 16 MiB without handing it to the poster drawer", async () => {
+    source.mockResolvedValue(new ArrayBuffer(16 * 1024 * 1024 + 1));
+    const draw = vi.fn(async () => new Uint8Array([1]));
+    expect(await outgoingVideoPosters(target, selection, [{ fileName: "long.mp4" }], draw)).toEqual([]);
+    expect(draw).not.toHaveBeenCalled();
+  });
+
+  it("cancels the remaining videos when the selection disappears", async () => {
+    source.mockRejectedValueOnce({ code: "space_attachment_selection_expired" }).mockResolvedValue(new ArrayBuffer(8));
+    const draw = vi.fn(async () => new Uint8Array([1]));
+    expect(await outgoingVideoPosters(
+      target, selection, [{ fileName: "a.mp4" }, { fileName: "b.mp4" }], draw,
+    )).toEqual([]);
+    expect(source).toHaveBeenCalledTimes(1);
+    expect(draw).not.toHaveBeenCalled();
+  });
+
+  it("stops between videos when the selection is no longer current", async () => {
+    source.mockResolvedValue(new ArrayBuffer(8));
+    const draw = vi.fn(async () => new Uint8Array([1]));
+    let current = true;
+    const live = () => current;
+    draw.mockImplementationOnce(async () => { current = false; return new Uint8Array([1]); });
+    expect(await outgoingVideoPosters(
+      target, selection, [{ fileName: "a.mp4" }, { fileName: "b.mp4" }], draw, live,
+    )).toHaveLength(1);
+    expect(source).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("posterBase64", () => {
