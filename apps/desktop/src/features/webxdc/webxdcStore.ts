@@ -226,16 +226,54 @@ export async function refreshWebxdcUpdates(): Promise<void> {
   ]);
 }
 
+/** How long `my-yapps-changed` events settle before one refresh pass runs. */
+export const WEBXDC_UPDATE_SYNC_DELAY_MS = 400;
+
 /**
  * Keeps the cards' listed rows current while the account's shell runs: every accepted Yapp
- * update, authored here or synced from another device, emits `my-yapps-changed`. Returns the stop.
+ * update, authored here or synced from another device, emits `my-yapps-changed`. A realtime
+ * Yapp emits many of these a second, so a burst is coalesced into one refresh: at most one
+ * refresh runs at a time, events during it mark it dirty for one more after it finishes, and
+ * a trailing delay lets a burst settle first. Returns the stop (no refresh runs after it).
  */
 export function startWebxdcUpdateSync(): () => void {
   let stopped = false;
   let unlisten: (() => void) | null = null;
-  void listenMyYappsChanged(() => {
-    void refreshWebxdcUpdates();
-  }).then(
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let inFlight = false;
+  let dirty = false;
+
+  function run() {
+    if (stopped || inFlight) return;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    inFlight = true;
+    const finish = () => {
+      inFlight = false;
+      if (stopped || !dirty) return;
+      dirty = false;
+      schedule();
+    };
+    void refreshWebxdcUpdates().then(finish, finish);
+  }
+
+  function schedule() {
+    if (stopped || timer !== null) return;
+    timer = setTimeout(() => {
+      timer = null;
+      run();
+    }, WEBXDC_UPDATE_SYNC_DELAY_MS);
+  }
+
+  const onChange = () => {
+    if (stopped) return;
+    if (inFlight) dirty = true;
+    else schedule();
+  };
+
+  void listenMyYappsChanged(onChange).then(
     (stop) => {
       if (stopped) stop();
       else unlisten = stop;
@@ -244,6 +282,11 @@ export function startWebxdcUpdateSync(): () => void {
   );
   return () => {
     stopped = true;
+    dirty = false;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
     unlisten?.();
     unlisten = null;
   };
