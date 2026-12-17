@@ -24,7 +24,7 @@ use hub_net::mailbox_probe::StorePin;
 use hub_store::mailbox::test_support::owner_service;
 
 /// A user-approved catalog of four mailbox stores, each with a real service signature.
-fn four_store_catalog() -> MailboxCatalog {
+pub(in crate::account_restore) fn four_store_catalog() -> MailboxCatalog {
     let service = owner_service();
     let sources = (1..=4_u8)
         .map(|index| {
@@ -312,7 +312,7 @@ async fn one_progressing_gather_finishes_a_real_large_record_and_reuses_it_for_a
     let journal = app.store().account_backup_adoptions();
     let identity = journal.restore_identity(account).unwrap();
     let floor = result.candidates[0].newest_backup().unwrap();
-    assert_eq!(journal.restore_anchor(identity).unwrap(), None);
+    assert_eq!(journal.restore_anchor(identity).unwrap(), Some(floor));
     app.account_restore
         .backup_anchor
         .ensure(app.store(), account)

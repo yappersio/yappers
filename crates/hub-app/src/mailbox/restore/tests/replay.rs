@@ -182,6 +182,140 @@ fn floor_003_later_revision_keeps_the_earlier_backup_version() {
     }
 }
 
+impl crate::HubApp {
+    // Transfer a real encrypted record to a words-only profile without its sender's identity.
+    pub(crate) fn stage_words_record(&self, f: &Fixture, revision: u8) -> [u8; 16] {
+        let account = f.local.account();
+        let job = stage_signed(f, Record {
+            source: 0, revision: revision.into(), marker: revision, backup: 0,
+        }, f.local.authority.operations());
+        let (progress, pages) = f.store.mailbox().staged_record_pages(account, job).unwrap();
+        let repo = self.store().mailbox();
+        repo.begin_record_download(account, account, progress.row().store, job,
+            progress.row().head.clone(), true, 1000).unwrap();
+        for (i, page) in pages.iter().enumerate() {
+            repo.stage_record_page(account, job, i as u32, page, 1000).unwrap();
+        }
+        repo.complete_record_download(account, job).unwrap();
+        job
+    }
+}
+
+#[test]
+fn floor_003_record_order_is_preserved_without_a_locator() {
+    for (reverse, interrupted) in [(false, false), (true, false), (false, true), (true, true)] {
+        let f = Fixture::new();
+        let account = f.local.account();
+        let stage = |revision, marker, backup| stage_signed(&f, Record {
+            source: 0, revision, marker, backup,
+        }, f.local.authority.operations());
+        let low = stage(11, 1, 100);
+        let high = stage(12, 2, 8);
+        let (first, last) = if reverse { (low, high) } else { (high, low) };
+        let binding = f.store.account_backup_adoptions().restore_identity(account).unwrap();
+        if interrupted {
+            f.store.remember_opened_recovery_job(binding, first).unwrap();
+            f.store.remember_opened_recovery_job(binding, last).unwrap();
+        }
+        let Fixture {directory, store, local, ..} = f;
+        drop(store);
+        let app = crate::HubApp::open(Some(directory.path())).unwrap();
+        let read = |job| read_recovery_staged(app.store(), account, job, &local.mnemonic, |_| {
+            Some(owner_service().public_key())
+        }).unwrap();
+        let candidates = if interrupted { vec![] } else { vec![read(first), read(last)] };
+        let (picked, _, uncertain) = app.verify_recovery_fixture(
+            account, candidates, &[], None, |job| Ok(read(job))
+        ).unwrap();
+        assert_eq!(picked, [read(high).recovery_head()]);
+        drop(app);
+        let store = hub_store::Store::open(Some(directory.path())).unwrap();
+        assert_eq!(store.account_backup_adoptions().restore_anchor(binding).unwrap().unwrap().counter,
+            if reverse { 100 } else { 8 });
+        assert_eq!(uncertain, !reverse);
+    }
+}
+
+#[test]
+fn floor_003_conflicts_survive_offline_signing_and_yield_to_a_descendant() {
+    for locator in [true, false] {
+        let f = Fixture::new();
+        let account = f.local.account();
+        let mut history = f.local.authority.operations().to_vec();
+        let friend = ValidatedGovernanceClosure::validate(account, history.clone()).unwrap();
+        history.push(revoke(&f, f.sibling.device_id()));
+        let stage = |revision, marker| stage_signed(&f, Record {
+            source: 0, revision, marker, backup: if revision == 12 { 100 } else { 8 },
+        }, &history);
+        let left = stage(12, 12);
+        let right = stage(12, 14);
+        let descendant = stage(13, 13);
+        let Fixture {directory, store, local, ..} = f;
+        drop(store);
+        let open = || crate::HubApp::open(Some(directory.path())).unwrap();
+        let read = |app: &crate::HubApp, job| read_recovery_staged(app.store(), account, job, &local.mnemonic, |_| {
+            Some(owner_service().public_key())
+        }).unwrap();
+        let app = open();
+        let id = app.store().account_backup_adoptions().restore_identity(account).unwrap();
+        let mut first = vec![read(&app, right)];
+        if locator {
+            app.store().observe_verified_recovery_head(id, read(&app, left).recovery_head()).unwrap();
+        } else {
+            first.push(read(&app, left));
+        }
+        let (picked, _, uncertain) = app.verify_recovery_fixture(account, first, &[], None,
+            |job| Ok(read(&app, job))).unwrap();
+        assert!(picked.is_empty() && uncertain);
+        assert!(app.store().account_backup_adoptions().restore_anchor(id).unwrap().is_none());
+        drop(app);
+        if !locator {
+            let app = open();
+            assert!(app.verify_recovery_fixture(account, vec![], &[friend], None,
+                |job| Ok(read(&app, job))).is_err(), "an ancestor cannot authorize conflicting heads");
+        }
+        let app = open();
+        let (picked, _, _) = app.verify_recovery_fixture(account, vec![read(&app, descendant)], &[], None,
+            |job| Ok(read(&app, job))).unwrap();
+        assert_eq!(picked, [read(&app, descendant).recovery_head()]);
+        assert!(!app.store().verified_locator_conflicts(id).unwrap());
+        assert!(app.store().opened_recovery_jobs(id).unwrap().is_empty());
+        assert_eq!(app.store().account_backup_adoptions().restore_anchor(id).unwrap().unwrap().counter, 8);
+    }
+}
+
+#[test]
+fn floor_003_maintenance_keeps_interrupted_initialized_evidence_until_settlement() {
+    let f = Fixture::new();
+    let account = f.local.account();
+    let stage = |source, marker| stage_signed(&f, Record {
+        source, revision: 12, marker, backup: 0,
+    }, f.local.authority.operations());
+    let pending = stage(0, 12);
+    let id = f.store.account_backup_adoptions().restore_identity(account).unwrap();
+    for _ in 0..2 {
+        f.store.remember_opened_recovery_job(id, pending).unwrap();
+    }
+    f.store.mailbox().cleanup_record_downloads(account, 86_402_000, Default::default()).unwrap();
+    let other = stage(1, 21);
+    let Fixture {directory, store, local, ..} = f;
+    drop(store);
+    let app = crate::HubApp::open(Some(directory.path())).unwrap();
+    let read = |job| read_recovery_staged(app.store(), account, job, &local.mnemonic, |_| {
+        Some(owner_service().public_key())
+    });
+    let (picked, _, _) = app.verify_recovery_fixture(account, vec![read(other).unwrap()], &[], None,
+        |job| read(job).map_err(|_| hub_store::AccountRestoreJournalReason::MailboxUnavailable)).unwrap();
+    assert_eq!(picked.len(), 2);
+    let repo = app.store().mailbox();
+    let progress = repo.record_progress(account, pending).unwrap().unwrap();
+    assert!(progress.complete());
+    assert_eq!(progress.row().ext.references, None);
+    repo.cleanup_record_downloads(account, 86_403_000, Default::default()).unwrap();
+    assert!(repo.record_progress(account, pending).unwrap().is_none());
+}
+
+
 fn revoke(f: &Fixture, device: hub_core::ids::DeviceId) -> GovernanceEnvelope {
     f.local
         .root
@@ -730,7 +864,62 @@ fn floor_003_reopens_s13_when_only_the_lower_record_is_served_again() {
 
 #[test]
 fn floor_003_pruned_reread_remembers_opened_jobs_and_waits_for_ancestry() {
-    for compatible in [false, true] {
+    pruned_reread(false, false);
+    pruned_reread(false, true);
+}
+
+#[test]
+fn floor_003_only_the_offline_friend_had_the_removal() {
+    pruned_reread(true, false);
+    pruned_reread(true, true);
+}
+
+#[test]
+fn floor_003_failed_two_read_retries_charge_new_records_once() {
+    let measure = |n: u8| {
+        let f = Fixture::new();
+        let account = f.local.account();
+        let mut bridge = f.local.authority.operations().to_vec();
+        let removed = revoke(&f, f.sibling.device_id());
+        bridge.push(removed);
+        let prior = ValidatedGovernanceClosure::validate(account, bridge.clone()).unwrap();
+        let extra = hub_crypto::DeviceKeyBundle::generate(1, &mut hub_store::mailbox::test_support::Entropy(52)).unwrap();
+        bridge.push(f.local.root.authorize_device(&extra, hub_core::ids::IrohEndpointId::from_bytes([52; 32]),
+            GovernanceRefs::new(prior.complete_governance().reduction().governance_heads.clone()).unwrap(), 3).unwrap());
+        let complete = hub_viewbase::validate_complete_governance(account, &bridge).unwrap();
+        let checkpoint = hub_viewbase::sign_governance_checkpoint(&f.local.root, &complete).unwrap();
+        let jobs: Vec<_> = (1..=2*n).map(|marker| stage_signed(&f, Record {
+            source: 0, revision: marker.into(), marker, backup: 0,
+        }, &checkpoint)).collect();
+        let Fixture {directory, store, local, ..} = f;
+        drop(store);
+        let mut visits = 0;
+        let mut bytes = 0;
+        let mut peak = 0;
+        for pair in jobs.chunks_exact(2) {
+            let app = crate::HubApp::open(Some(directory.path())).unwrap();
+            let mut live = 0;
+            let mut read = |job| {
+                visits += 1;
+                live += 1;
+                bytes += app.store().mailbox().record_progress(account, job).unwrap().unwrap().row().received_bytes;
+                read_recovery_staged(app.store(), account, job, &local.mnemonic, |_| Some(owner_service().public_key())).unwrap()
+            };
+            let fresh = vec![read(pair[0]), read(pair[1])];
+            assert!(app.verify_recovery_fixture(account, fresh, std::slice::from_ref(&prior), None,
+                |job| Ok(read(job))).is_err());
+            peak = peak.max(live);
+        }
+        eprintln!("{n} two-read retries: {visits} streams, {bytes} bytes, {peak} peak candidates");
+        (visits, bytes, peak)
+    };
+    let (visits, bytes, peak) = measure(4);
+    let (twice, larger, max) = measure(8);
+    assert!(twice <= 2*visits + 2 && larger <= bytes * 21 / 10 && max <= peak + 1);
+}
+
+
+fn pruned_reread(friend_only: bool, compatible: bool) {
         let f = Fixture::new();
         let account = f.local.account();
         let removal = revoke(&f, f.sibling.device_id());
@@ -768,7 +957,7 @@ fn floor_003_pruned_reread_remembers_opened_jobs_and_waits_for_ancestry() {
         let complete = hub_viewbase::validate_complete_governance(account, &bridge).unwrap();
         let checkpoint =
             hub_viewbase::sign_governance_checkpoint(&f.local.root, &complete).unwrap();
-        let first = stage_signed(
+        let first = (!friend_only).then(|| stage_signed(
             &f,
             Record {
                 source: 0,
@@ -777,7 +966,7 @@ fn floor_003_pruned_reread_remembers_opened_jobs_and_waits_for_ancestry() {
                 backup: 12,
             },
             &s12,
-        );
+        ));
         let newest = stage_signed(
             &f,
             Record {
@@ -808,22 +997,30 @@ fn floor_003_pruned_reread_remembers_opened_jobs_and_waits_for_ancestry() {
             .account_backup_adoptions()
             .restore_identity(account)
             .unwrap();
-        assert!(
-            app.store()
-                .observe_verified_recovery_head(binding, read(&app, first).recovery_head())
-                .unwrap()
-        );
+        let mut inputs = Vec::new();
+        let mut friends = Vec::new();
+        if let Some(first) = first {
+            let first = read(&app, first);
+            app.store().observe_verified_recovery_head(binding, first.recovery_head()).unwrap();
+            inputs.push(first);
+        } else {
+            friends.push(ValidatedGovernanceClosure::validate(account, s12).unwrap());
+        }
+        inputs.push(read(&app, newest));
         assert!(
             app.verify_recovery_fixture(
                 account,
-                vec![read(&app, first), read(&app, newest)],
-                &[],
+                inputs,
+                &friends,
                 None,
                 |job| Ok(read(&app, job)),
             )
             .is_err()
         );
-        assert_eq!(app.store().opened_recovery_jobs(binding).unwrap().len(), 2);
+        assert_eq!(app.store().opened_recovery_jobs(binding).unwrap().len(), if friend_only {1} else {2});
+        if !friend_only {
+            assert!(app.account_restore.freshness_uncertain.load(std::sync::atomic::Ordering::Acquire));
+        }
         drop(app);
         for _ in 0..2 {
             let app = open();
@@ -859,7 +1056,7 @@ fn floor_003_pruned_reread_remembers_opened_jobs_and_waits_for_ancestry() {
                 assert!(picked.is_empty());
                 assert!(approved.contains(&removal_id));
             }
-            continue;
+            return;
         }
         let (picked, approved, _) = result.unwrap();
         assert_eq!(picked, [read(&app, newest).recovery_head()]);
@@ -898,5 +1095,4 @@ fn floor_003_pruned_reread_remembers_opened_jobs_and_waits_for_ancestry() {
             .merge_closure(&checkpoint, &heads)
             .unwrap();
         holder.governance().append(&signed, &heads).unwrap();
-    }
 }

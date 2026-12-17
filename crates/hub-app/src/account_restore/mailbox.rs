@@ -856,6 +856,7 @@ impl crate::HubApp {
             .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
         let issues = failed_source.map(RecoverySourceIssue::FloorUnavailable);
         let candidates = reopen_jobs(self, binding, candidates, None, reopen)?;
+        let cancel = tokio_util::sync::CancellationToken::new();
         let selection = reconcile_evidence(
             self.store(),
             account,
@@ -863,9 +864,14 @@ impl crate::HubApp {
             candidates,
             friends,
             issues.as_slice(),
-            None,
+            Some(RecoveryOwner {
+                app: self, generation: self.account_restore.owner.load(Ordering::Acquire), cancel: &cancel,
+            }),
         )?;
         assert!(raise_record_anchors(self, account, binding));
+        if selection.candidates.is_empty() && selection.friend_only_blocked && !friends.is_empty() {
+            return Err(AccountRestoreReason::MailboxUnavailable);
+        }
         Ok((
             selection
                 .candidates
@@ -986,6 +992,32 @@ pub(super) fn raise_record_anchors(
         .restore_anchor(identity)
         .is_ok_and(|saved| saved.is_some_and(|floor| floor >= version))
 }
+
+#[cfg(test)]
+#[test]
+#[allow(clippy::unwrap_used)]
+fn floor_003_failed_friend_raise_is_retried_without_a_mailbox_version() {
+    let hub_store::mailbox::test_support::Fixture {directory, store, local, ..} =
+        hub_store::mailbox::test_support::Fixture::new();
+    let account = local.account();
+    let id = store.account_backup_adoptions().restore_identity(account).unwrap();
+    drop(store);
+    let app = crate::HubApp::open(Some(directory.path())).unwrap();
+    let version = hub_core::account_backup::AccountBackupVersion {
+        counter: 23, author_device_id: local.device.device_id(),
+    };
+    app.account_restore.backup_anchor.fail_next_raise();
+    assert!(app.account_restore.backup_anchor.raise(app.store(), account, version).is_err());
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let owner = RecoveryOwner {
+        app: &app, generation: app.account_restore.owner.load(Ordering::Acquire), cancel: &cancel,
+    };
+    flush_record_anchors(owner, account, id).unwrap();
+    drop(app);
+    let store = hub_store::Store::open(Some(directory.path())).unwrap();
+    assert_eq!(store.account_backup_adoptions().restore_anchor(id).unwrap(), Some(version));
+}
+
 
 /// Replays a committed backup observation before the restore can move on.
 pub(super) fn flush_record_anchors(
@@ -1173,4 +1205,4 @@ pub(super) async fn publish_ready(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

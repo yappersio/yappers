@@ -336,6 +336,55 @@ fn install(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn floor_003_words_installs_the_interrupted_job_when_only_a_replay_arrives() {
+        use hub_store::mailbox::test_support::Fixture;
+        use crate::account_restore::mailbox::tests::four_store_catalog;
+        let fixture = Fixture::new();
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Arc::new(crate::HubApp::open(Some(dir.path())).unwrap());
+        let app = open();
+        let account = fixture.local.account();
+        let password = || VaultPassword::new("J9 test password");
+        app.import_account(&fixture.local.mnemonic.expose_words(),
+            crate::InitialVaultProtector::Password(&password())).unwrap();
+        let id = app.store().account_backup_adoptions().restore_identity(account).unwrap();
+        let job = app.stage_words_record(&fixture, 13);
+        let older = app.stage_words_record(&fixture, 12);
+        let read = |job| crate::mailbox::restore::read_recovery_staged(app.store(), account, job,
+            &fixture.local.mnemonic, |_| Some(hub_store::mailbox::test_support::owner_service().public_key())).unwrap();
+        app.store().remember_opened_recovery_job(id, job).unwrap();
+        app.store().interrupt_recovery_promotion_for_test(id, read(job).recovery_head()).unwrap();
+        let stale = read(older).recovery_head();
+        drop(app);
+        let app = open();
+        app.configure_mailbox_providers(four_store_catalog(), vec![stale.store]).unwrap();
+        app.unlock_app_password(password(), unix_now_ms_saturating()).await.unwrap();
+        let pending = app.store().pending_restore_material().unwrap().unwrap();
+        let keys = app.account_restore.credentials(pending.nonce()).unwrap();
+        let mut status = pending.status().clone();
+        let (sender, _) = watch::channel(status.clone().into());
+        let cancel = CancellationToken::new();
+        let owner = app.account_restore.owner.load(Ordering::Acquire);
+        set_phase(&app, owner, &cancel, &sender, &mut status, Phase::FetchingHistory).unwrap();
+        assert!(app.store().verified_recovery_head_is_older(id, stale).unwrap());
+        let batch = || GatheredMailboxRecovery {
+            stores: vec![stale.store],
+            candidates: vec![],
+            issues: vec![RecoverySourceIssue::Replayed(stale.store)],
+        };
+        let mut sources = gathered(Some(batch()), vec![], Some(Reason::MailboxUnavailable)).unwrap();
+        sources.reread = Some(batch());
+        let result = finish(app.clone(), keys, Commit {
+            status, sources, owner, cancel, sender, floor_identity: id,
+        }).await;
+        assert!(result.is_ok(), "{:?}", result.err());
+        assert!(app.store().local_identity().unwrap().is_some());
+        assert!(app.store().opened_recovery_jobs(id).unwrap().is_empty());
+    }
+
+
     /// A friend history that does not prepare says nothing about the next attempt: another
     /// friend that comes online later can still answer, so the driver keeps retrying. Only
     /// a history this app cannot read stops it.
