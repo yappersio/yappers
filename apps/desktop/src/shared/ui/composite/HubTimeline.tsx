@@ -216,7 +216,6 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const [listOrigin, setListOrigin] = useState(0);
   const [highlight, setHighlight] = useState<Highlight | null>(null);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
-  const [, rerender] = useState(0);
   /** A keyboard jump to the newest message focuses its last row once that group is mounted. */
   const pendingFocus = useRef(false);
   /** A row the reader toggled, and its offset from the viewport's top then (`holdPosition`). */
@@ -330,7 +329,6 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     scrollToFn: () => {},
   });
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
-  const renderedRange = useRef<{ startIndex: number; endIndex: number } | null>(null);
 
   // Every key's group, once per data change: renders and scrolls look keys up without walking.
   const keyIndex = useMemo(() => groupIndex(groups, groupKey, messageKeys), [groups, groupKey, messageKeys]);
@@ -354,8 +352,6 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   let slices: WindowSlice[];
   if (windowed) {
     const range = virtualizer.getVirtualItems().map((item) => item.index);
-    const engineRange = virtualizer.calculateRange();
-    renderedRange.current = engineRange === null ? null : { startIndex: engineRange.startIndex, endIndex: engineRange.endIndex };
     // The reader's group stays mounted through a data commit, whatever the range, so the
     // snapshot finds its row after an older page lands (also on the commit that turns
     // windowing on); a pending focus keeps the newest group mounted.
@@ -475,18 +471,6 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     loadOlder.current();
   }, [position]);
 
-  // Commit the actual DOM offset to the range calculation, including a clamp or a
-  // correction that has not dispatched its native scroll event yet.
-  const syncEngine = useCallback((top: number) => {
-    if (!virtualizer.options.enabled || virtualizer.scrollOffset === top) return;
-    virtualizer.scrollOffset = top;
-    const range = virtualizer.calculateRange();
-    const shown = renderedRange.current;
-    if (range && (!shown || range.startIndex !== shown.startIndex || range.endIndex !== shown.endIndex)) {
-      rerender((count) => count + 1);
-    }
-  }, [virtualizer]);
-
   const clearAnchor = useCallback(() => {
     anchor.current = null;
     anchorOffset.current = null;
@@ -517,7 +501,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (result === "moved" && !cancelJump.current) {
       downAt.current = position.stick.lastTop > previous ? now : Number.NEGATIVE_INFINITY;
     }
-    syncEngine(position.stick.lastTop);
+    // The virtualizer observes the resulting native scroll. Forcing its range
+    // here would feed partially measured spacers into another layout commit.
     if (position.stick.pinned) clearAnchor();
     else {
       const found = firstVisibleRow(viewport, list);
@@ -537,7 +522,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       requestOlder(metrics);
       requestNewer(metrics);
     }
-  }, [position, syncEngine, clearAnchor, remember, syncPill, reportReader, markScrolling, requestOlder, requestNewer]);
+  }, [position, clearAnchor, remember, syncPill, reportReader, markScrolling, requestOlder, requestNewer]);
 
   // A collapsed run can keep its control in place up to the real end of
   // the list. Never manufacture scrollable space below the final message.
