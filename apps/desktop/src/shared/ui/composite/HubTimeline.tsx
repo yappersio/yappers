@@ -394,7 +394,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   newer.current = { hasNewer, newerStatus };
   const loadNewer = useRef(onLoadNewer);
   loadNewer.current = onLoadNewer;
-  const intentAt = useRef(Number.NEGATIVE_INFINITY);
+  const readerInput = useRef(false);
   /** A jump to a message's scrolling and re-centring frames, cancelled by the reader's own input. */
   const cancelJump = useRef<(() => void) | null>(null);
   const stopJump = useCallback(() => {
@@ -491,7 +491,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const offset = (element: HTMLElement) =>
       element.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
     const result = position.reconcile(
-      viewport, groupCount.current, now - intentAt.current <= READER_INTENT_MS, cancelJump.current !== null,
+      viewport, groupCount.current, readerInput.current, cancelJump.current !== null,
       () => {
         if (hold?.element.isConnected) return offset(hold.element) - hold.offset;
         return row && anchorOffset.current !== null ? offset(row) - anchorOffset.current : null;
@@ -561,8 +561,9 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     observer.observe(content);
     let touchY: number | undefined;
     const intent = (event: Event) => {
-      intentAt.current = performance.now();
-      gestureAt.current = event.type === "pointerdown" ? Number.NEGATIVE_INFINITY : intentAt.current;
+      const now = performance.now();
+      readerInput.current = true;
+      gestureAt.current = event.type === "pointerdown" ? Number.NEGATIVE_INFINITY : now;
       stopJump();
       held.current = null;
       // At an edge the gesture itself may be the only event.
@@ -577,7 +578,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         down = event.type === "touchmove" && y !== undefined && touchY !== undefined && y < touchY;
         touchY = y;
       }
-      downAt.current = down ? intentAt.current : Number.NEGATIVE_INFINITY;
+      downAt.current = down ? now : Number.NEGATIVE_INFINITY;
       if (down) requestNewer(metricsOf(viewport));
     };
     const navigation = (event: KeyboardEvent) => {
@@ -586,7 +587,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const inputs = ["wheel", "pointerdown", "touchstart", "touchmove"];
     for (const kind of inputs) viewport.addEventListener(kind, intent, { capture: true, passive: true });
     window.addEventListener("keydown", navigation, true);
-    intentAt.current = downAt.current = Number.NEGATIVE_INFINITY;
+    readerInput.current = false;
+    downAt.current = Number.NEGATIVE_INFINITY;
     measure();
     if (position.atNewest && !position.restoring) reachNewest.current?.();
     return () => {
@@ -634,7 +636,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (growth.fromOthers === 0 && !growth.own) return;
     if (growth.own) {
       stopJump();
-      intentAt.current = Number.NEGATIVE_INFINITY;
+      readerInput.current = false;
       clearAnchor();
     }
     const follow = position.append(growth);
@@ -692,7 +694,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   // An explicit destination supersedes a saved position and all pending scroll corrections.
   const beginJump = useCallback(() => {
     stopJump();
-    intentAt.current = downAt.current = Number.NEGATIVE_INFINITY;
+    readerInput.current = false;
+    downAt.current = Number.NEGATIVE_INFINITY;
     clearAnchor();
   }, [stopJump, clearAnchor]);
   const jumpedTo = useRef<string | null>(null);

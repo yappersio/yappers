@@ -69,10 +69,10 @@ export class TimelinePosition {
     // native scroll event. Let it win in either order. A clamp is not input.
     const moved = Math.abs(top - Math.min(previous, end)) >= 0.5;
     const changed = end !== this.bottom;
-    // Momentum and scrollbar drags can outlast the wheel/pointer event. An
-    // unchanged box has no reason to move, except for a transient zero
-    // during a spacer swap. Downward movement is never a shrink clamp.
-    const input = readerIntent || top > previous || (top > 0 && !changed);
+    // An explicit destination can still get scroll events left over from the
+    // previous gesture. Only fresh reader input can move a pinned timeline away.
+    // Once unpinned, allow momentum to keep moving through an unchanged box.
+    const input = readerIntent || (!this.stick.pinned && (top > previous || (top > 0 && !changed)));
     const reader = !jumping && !this.restoring && this.bottom !== null && moved && input;
     let target: number | null = null;
     if (reader) {
@@ -91,7 +91,7 @@ export class TimelinePosition {
       } else if (this.atNewest) {
         // A small trackpad step can still be inside the pin threshold. Never
         // write it back on each scroll event or the reader cannot escape.
-        if (changed || (top === 0 && previous > 0)) target = stickOnResize(this.stick, viewport);
+        if (changed || moved) target = stickOnResize(this.stick, viewport);
       } else {
         const delta = drift();
         if (delta !== null) target = top + delta;
