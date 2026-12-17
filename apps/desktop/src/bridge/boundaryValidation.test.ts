@@ -243,6 +243,8 @@ it("validates nested ready-account data and optional device flags", () => {
     { devices: { ...account.devices, items: [{ ...device, inactive: "yes" }] } },
     { devices: { ...account.devices, items: [{ ...device, lastActiveAtMs: NaN }] } },
     { devices: { ...account.devices, items: [{ ...device, unused: undefined }] } },
+    { devices: { ...account.devices, items: [{ ...device, unseenSinceRestore: undefined }] } },
+    { devices: { ...account.devices, items: [{ ...device, unseenSinceRestore: "yes" }] } },
     { devices: { ...account.devices, items: [{ ...device, inactive: undefined }] } },
     { mailboxRecovery: { retrying: 1 } },
     { mailboxRecovery: { retrying: false, reason: "not_a_reason" } }]) {

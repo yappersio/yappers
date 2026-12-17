@@ -69,7 +69,19 @@ describe("the restore step (#32/#34)", () => {
     expect(unusedDevices(devices).map((entry) => entry.deviceId)).toEqual(["old"]);
   });
 
-  it("warns of a review row only while the live list names it unused, by account device and generation (#66)", () => {
+  it("shows no strip for a restored sibling merely unseen since the restore, but the restore step still reviews it (#84)", () => {
+    const recent = device("recent", { unused: false, unseenSinceRestore: true });
+    const unknown = device("unknown", { unused: false, unseenSinceRestore: true });
+    const old = device("old", { unused: true, unseenSinceRestore: false });
+    expect(unusedDevices([recent, unknown, old]).map((entry) => entry.deviceId)).toEqual(["old"]);
+    const restoreRow = { deviceId: "recent", deviceGeneration: 1, name: null, platform: null, lastSeenMs: null,
+      unused: false, unseenSinceRestore: true, inactive: false };
+    expect([...preselectedDevices([restoreRow])]).toEqual(["recent"]);
+    expect(unusedReviewRows([restoreRow], [recent]).map((entry) => entry.deviceId)).toEqual(["recent"]);
+    expect(unusedReviewRows([restoreRow], [device("recent")])).toEqual([]);
+  });
+
+  it("warns of a review row only while the live list names it unused or unseen since the restore, by account device and generation (#66/#84)", () => {
     const review = (id: string, generation = 1) => ({ deviceId: id, deviceGeneration: generation, name: null, platform: null,
       lastSeenMs: null, unused: true, unseenSinceRestore: false, inactive: false });
     const rows = [review("old"), review("used"), review("again", 1)];

@@ -410,6 +410,7 @@ mod tests {
             platform: Some("windows".to_owned()),
             added_at_ms: Some(1_000),
             last_active_at_ms: Some(2_000),
+            unseen_since_restore: true,
             ..DeviceDetails::default()
         }))
         .unwrap();
@@ -417,6 +418,7 @@ mod tests {
         assert_eq!(value["platform"], "windows");
         assert_eq!(value["addedAtMs"], 1_000);
         assert_eq!(value["lastActiveAtMs"], 2_000);
+        assert_eq!(value["unseenSinceRestore"], true);
         assert!(value.get("added_at_ms").is_none());
         assert!(value.get("last_active_at_ms").is_none());
     }

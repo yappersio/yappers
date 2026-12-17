@@ -997,6 +997,11 @@ impl DesktopState {
 mod tests {
     use super::*;
 
+    #[test]
+    fn keep_silence_is_thirty_days() {
+        assert_eq!(KEEP_SILENCE_MS, 30 * 24 * 60 * 60 * 1_000);
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     async fn review_003_same_counter_different_author() {

@@ -514,6 +514,24 @@ mod tests {
     }
 
     #[test]
+    fn i_still_use_it_silences_a_device_for_thirty_days() {
+        let directory = tempfile::tempdir().unwrap();
+        let book = DeviceBook::open(directory.path(), None);
+        let now = 10_000;
+        let until = now + 30 * 24 * 60 * 60 * 1_000;
+        book.keep(OTHER_ID, 1, until);
+        assert!(book.kept(OTHER_ID, 1, now));
+        assert!(book.kept(OTHER_ID, 1, until - 1));
+        assert!(!book.kept(OTHER_ID, 1, until));
+        drop(book);
+        let reopened = DeviceBook::open(directory.path(), None);
+        assert!(
+            reopened.kept(OTHER_ID, 1, now + 1),
+            "the keep is remembered across restarts"
+        );
+    }
+
+    #[test]
     fn a_device_the_book_lacks_has_no_time_and_keeps_none() {
         let directory = tempfile::tempdir().unwrap();
         let book = DeviceBook::open(directory.path(), ids(LOCAL_ID, 1));

@@ -504,6 +504,25 @@ mod tests {
         assert!(!unseen_for(Some(now - 29 * DAY_MS), now, INACTIVE_AFTER_MS));
     }
 
+    /// #84: on a restored device, a sibling seen 10 minutes ago (or never seen) is not unused;
+    /// only fourteen silent days make it unused. The restore step keeps its own signal for a
+    /// sibling not seen since the restore.
+    #[test]
+    fn a_restored_device_is_unused_only_after_fourteen_silent_days() {
+        let restored = 100 * DAY_MS;
+        let ten_minutes = 10 * 60 * 1_000;
+        let now = restored + ten_minutes;
+        let recent = Some(now);
+        assert!(!unseen_for(recent, now, UNUSED_AFTER_MS));
+        assert!(!unseen_since_restore(recent, Some(restored)));
+        assert!(!unseen_for(None, now, UNUSED_AFTER_MS));
+        assert!(unseen_since_restore(None, Some(restored)));
+        let now = restored + 15 * DAY_MS;
+        assert!(unseen_for(Some(now - 15 * DAY_MS), now, UNUSED_AFTER_MS));
+        assert!(unseen_since_restore(Some(restored - 1), Some(restored)));
+        assert!(!unseen_since_restore(Some(restored), Some(restored)));
+    }
+
     #[test]
     fn only_active_or_pending_devices_are_offered_for_removal() {
         assert!(removable(DeviceAuthorityStatus::Active));

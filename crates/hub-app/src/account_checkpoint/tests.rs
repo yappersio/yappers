@@ -2603,6 +2603,30 @@ fn declarations_carry_labels_refresh_daily_and_age_a_silent_sibling() {
     assert!(!app.own_device_inactive(fixture.account_id, own, at(60)));
 }
 
+/// #84: a sibling with no declaration and no live observation has unknown last-seen evidence:
+/// never unused, inactive or unseen since a restore (this isn't even a restored device here).
+#[test]
+fn an_unknown_sibling_is_never_unused() {
+    let fixture = Fixture::new("own-device-unknown");
+    let sibling = fixture.authorize_sibling();
+    let key = (sibling.key.device_id(), sibling.key.generation());
+    let now = NOW + 60 * crate::own_devices::DECLARATION_REFRESH_MS;
+    let review = fixture.app().own_device_review(now).unwrap();
+    let seen = review
+        .iter()
+        .find(|seen| (seen.device_id, seen.device_generation) == key)
+        .unwrap();
+    assert_eq!(seen.last_seen_ms, None);
+    assert!(!seen.unused);
+    assert!(!seen.unseen_since_restore);
+    assert!(!seen.inactive);
+    let direct = fixture
+        .app()
+        .own_device_seen(key, crate::DeviceAuthorityStatus::Active, now)
+        .unwrap();
+    assert!(!direct.unused && !direct.inactive);
+}
+
 /// A sibling's newer declaration reaches the label cache on refresh without a restart, so
 /// the Devices page names a newly paired device as soon as its declaration is synced.
 #[test]
