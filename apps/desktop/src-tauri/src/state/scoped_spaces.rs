@@ -3906,9 +3906,9 @@ mod tests {
         );
         let unrelated_write = async {
             gate.wait_until_entered().await;
-            let local = state.ready_account().unwrap().account_id();
-            let peer = hub_core::ids::AccountId::from_bytes([77; 32]);
             let store = state.app.store();
+            let local = store.local_identity().unwrap().unwrap().account_id();
+            let peer = hub_core::ids::AccountId::from_bytes([77; 32]);
             // Model a staged relationship write invalidating the account view
             // while its publication still owns the pair's gate.
             hub_store::reserve_relationship_peers_for_test(store, local, &[peer]);
