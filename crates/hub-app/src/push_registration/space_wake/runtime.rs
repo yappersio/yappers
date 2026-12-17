@@ -225,6 +225,35 @@ impl WakeMember<'_> {
         for request in requests.iter().filter(|request| !request.active) {
             apply(request, &mut next)?;
         }
+        // A registration ACK predates the fix to the slot derivation. Its
+        // grant id and expiry can still match, so waiting for a new frame
+        // would leave this phone unreachable for up to a week.
+        for target in &wakers {
+            if plan.actions.iter().any(|action| matches!(action,
+                SpaceWakeAction::Register { endpoint, .. } if *endpoint == target.endpoint)) {
+                continue;
+            }
+            for mailbox in &mailboxes {
+                let Some(row) = next.wakers.iter().find(|row| row.active
+                    && row.endpoint == target.endpoint.into_bytes() && row.allocation == mailbox.allocation) else { continue };
+                let held = self.app.store().mailbox().own_grant_decision(
+                    account, mailbox.store, hub_core::mailbox::grants::GrantKind::WAKE, row.grant_id,
+                ).map_err(|_| SpaceWakeRunError::Grants)?;
+                let Some(held) = held else { continue };
+                let update = held.decode().map_err(|_| SpaceWakeRunError::Grants)?;
+                let grant: hub_core::mailbox::grants::WakeGrant = hub_core::codec::decode_canonical_body(update.payload.as_slice())
+                    .map_err(|_| SpaceWakeRunError::Grants)?;
+                if grant.slot != mailbox.slot && grant.state == hub_core::mailbox::grants::GrantState::ACTIVE
+                    && self.space_wake_plan_current(room_id, &device, &settings, target)
+                {
+                    apply(&PlannedGrant {
+                        store: mailbox.store, allocation: mailbox.allocation,
+                        endpoint: target.endpoint, active: true, not_after_ms: row.not_after_ms,
+                        revision: row.revision,
+                    }, &mut next)?;
+                }
+            }
+        }
 
         // Save the attempted revision and the recipient before awaiting a dial
         // or sending any frame. A crash or lost ACK leaves a store-valid retry.
