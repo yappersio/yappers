@@ -214,7 +214,10 @@ fn decode_position(row: &[u8]) -> Result<u64, StoreError> {
 fn source_position(bytes: &[u8]) -> Result<(StoreId, u64), StoreError> {
     let corrupt = || StoreError::Corrupt("recovery stream position");
     let (store, position) = bytes.split_at_checked(16).ok_or_else(corrupt)?;
-    Ok((StoreId::from_bytes(store.try_into().map_err(|_| corrupt())?), decode_position(position)?))
+    Ok((
+        StoreId::from_bytes(store.try_into().map_err(|_| corrupt())?),
+        decode_position(position)?,
+    ))
 }
 
 fn check_position(
@@ -333,7 +336,8 @@ impl Store {
                 .checked_add(1)
                 .ok_or(StoreError::Corrupt("recovery job sequence"))?
                 .to_be_bytes();
-            let source = crate::mailbox::restore::recovery_reference(tx, identity.owner, job, true)?;
+            let source =
+                crate::mailbox::restore::recovery_reference(tx, identity.owner, job, true)?;
             let suffix = [source.as_bytes().as_slice(), &position].concat();
             let key = bound_key(ORDER_PREFIX, identity, &suffix);
             if table.get(key.as_slice())?.is_some() {
@@ -368,26 +372,43 @@ impl Store {
         let mut jobs = Vec::new();
         let mut start = prefix.clone();
         while let Some((row, _)) = table.range(start.as_slice()..)?.next().transpose()? {
-            let Some(suffix) = row.value().strip_prefix(prefix.as_slice()) else { break };
+            let Some(suffix) = row.value().strip_prefix(prefix.as_slice()) else {
+                break;
+            };
             let (source, _) = source_position(suffix)?;
             let floor_damaged = [key(identity, source), pending_key(identity, source)]
-                .iter().any(|key| matches!(read_floor(&table, key), Err(StoreError::Corrupt(_))));
+                .iter()
+                .any(|key| matches!(read_floor(&table, key), Err(StoreError::Corrupt(_))));
             let after = if unavailable.contains(&source) || floor_damaged {
-                table.get(bound_key(CURSOR_PREFIX, identity, source.as_bytes()).as_slice())?
-                    .map(|row| decode_position(row.value())).transpose()?.unwrap_or_default()
-            } else { 0 };
+                table
+                    .get(bound_key(CURSOR_PREFIX, identity, source.as_bytes()).as_slice())?
+                    .map(|row| decode_position(row.value()))
+                    .transpose()?
+                    .unwrap_or_default()
+            } else {
+                0
+            };
             let group = bound_key(ORDER_PREFIX, identity, source.as_bytes());
-            let lower = [group.as_slice(), &after.to_be_bytes(), &[0]].concat();
+            let next = after
+                .checked_add(1)
+                .ok_or(StoreError::Corrupt("recovery cursor"))?;
+            let lower = [group.as_slice(), &next.to_be_bytes()].concat();
             let upper = [group.as_slice(), &u64::MAX.to_be_bytes()].concat();
             for entry in table.range(lower.as_slice()..=upper.as_slice())? {
                 let (index, value) = entry?;
-                let position = index.value().strip_prefix(prefix.as_slice())
+                let position = index
+                    .value()
+                    .strip_prefix(prefix.as_slice())
                     .ok_or(StoreError::Corrupt("verified recovery prefix"))?;
                 source_position(position)?;
-                let job: [u8; 16] = value.value().try_into()
+                let job: [u8; 16] = value
+                    .value()
+                    .try_into()
                     .map_err(|_| StoreError::Corrupt("verified recovery job"))?;
-                if table.get(bound_key(OPENED_PREFIX, identity, &job).as_slice())?
-                    .is_none_or(|row| row.value() != position) {
+                if table
+                    .get(bound_key(OPENED_PREFIX, identity, &job).as_slice())?
+                    .is_none_or(|row| row.value() != position)
+                {
                     return Err(StoreError::Corrupt("verified recovery job position").into());
                 }
                 jobs.push(job);
@@ -405,16 +426,22 @@ impl Store {
         identity: RestoreDecisionIdentity,
         last: &[[u8; 16]],
     ) -> Result<(), AccountBackupAdoptionError> {
-        if last.is_empty() { return Ok(()); }
+        if last.is_empty() {
+            return Ok(());
+        }
         self.recovery_write(identity, |_, table| {
             for job in last {
                 let (source, position) = {
-                    let row = table.get(bound_key(OPENED_PREFIX, identity, job).as_slice())?
+                    let row = table
+                        .get(bound_key(OPENED_PREFIX, identity, job).as_slice())?
                         .ok_or(AccountBackupAdoptionError::Changed)?;
                     source_position(row.value())?
                 };
                 let key = bound_key(CURSOR_PREFIX, identity, source.as_bytes());
-                let previous = table.get(key.as_slice())?.map(|row| decode_position(row.value())).transpose()?;
+                let previous = table
+                    .get(key.as_slice())?
+                    .map(|row| decode_position(row.value()))
+                    .transpose()?;
                 if previous.is_none_or(|old| position > old) {
                     table.insert(key.as_slice(), position.to_be_bytes().as_slice())?;
                 }
@@ -952,7 +979,11 @@ pub(crate) fn abandon_in_write(
     }
     let cursors = bound_key(CURSOR_PREFIX, identity, &[]);
     for cursor in super::prefixed_keys(table, &cursors)? {
-        if cursor.len() == cursors.len() + 16 && table.get(cursor.as_slice())?.is_some_and(|row| decode_position(row.value()).is_ok()) {
+        if cursor.len() == cursors.len() + 16
+            && table
+                .get(cursor.as_slice())?
+                .is_some_and(|row| decode_position(row.value()).is_ok())
+        {
             table.remove(cursor.as_slice())?;
         }
     }

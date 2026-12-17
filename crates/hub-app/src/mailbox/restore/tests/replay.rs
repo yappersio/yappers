@@ -1011,34 +1011,61 @@ fn floor_003_only_the_offline_friend_had_the_removal() {
 fn floor_003_unavailable_floor_does_not_reopen_the_same_backlog_for_a_second_store() {
     let f = Fixture::new();
     let account = f.local.account();
-    let stage = |source, marker| stage_signed(&f, Record {
-        source, revision: u64::from(marker), marker, backup: u64::from(100 - marker),
-    }, f.local.authority.operations());
+    let stage = |source, marker| {
+        stage_signed(
+            &f,
+            Record {
+                source,
+                revision: u64::from(marker),
+                marker,
+                backup: u64::from(100 - marker),
+            },
+            f.local.authority.operations(),
+        )
+    };
     let healthy = stage(1, 90);
     let waiting: Vec<_> = (1..=8).map(|marker| stage(0, marker)).collect();
-    let Fixture {directory, store, local, ..} = f;
+    let Fixture {
+        directory,
+        store,
+        local,
+        ..
+    } = f;
     drop(store);
-    let read = |app: &crate::HubApp, job| read_recovery_staged(app.store(), account, job, &local.mnemonic, |_| {
-        Some(owner_service().public_key())
-    }).unwrap();
+    let read = |app: &crate::HubApp, job| {
+        read_recovery_staged(app.store(), account, job, &local.mnemonic, |_| {
+            Some(owner_service().public_key())
+        })
+        .unwrap()
+    };
     let mut reopened = 0;
     for &job in &waiting {
         let app = crate::HubApp::open(Some(directory.path())).unwrap();
         let pending = read(&app, job);
         let source = pending.recovery_head().store;
-        let (chosen, _, uncertain) = app.verify_recovery_fixture(account, vec![pending, read(&app, healthy)], &[], Some(source), |job| {
-            reopened += 1;
-            Ok(read(&app, job))
-        }).unwrap();
+        let (chosen, _, uncertain) = app
+            .verify_recovery_fixture(
+                account,
+                vec![pending, read(&app, healthy)],
+                &[],
+                Some(source),
+                |job| {
+                    reopened += 1;
+                    Ok(read(&app, job))
+                },
+            )
+            .unwrap();
         assert!(uncertain);
         assert_eq!(chosen, [read(&app, healthy).recovery_head()]);
     }
     assert_eq!(reopened, 0);
     let app = crate::HubApp::open(Some(directory.path())).unwrap();
-    let (chosen, _, _) = app.verify_recovery_fixture(account, vec![], &[], None, |job| {
-        reopened += 1;
-        Ok(read(&app, job))
-    }).unwrap();
+    let (chosen, _, _) = app
+        .verify_recovery_fixture(account, vec![], &[], None, |job| {
+            reopened += 1;
+            Ok(read(&app, job))
+        })
+        .unwrap();
     assert_eq!(chosen, [read(&app, waiting[7]).recovery_head()]);
     assert_eq!(reopened, waiting.len());
     let journal = app.store().account_backup_adoptions();

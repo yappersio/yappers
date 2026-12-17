@@ -578,12 +578,29 @@ fn reopen_jobs(
     if !awake {
         // The installed mailbox witness can also acquire the missing
         // parents while this restore owner is stopped.
-        let account = independent.first().map(|history| history.account_id())
-            .or_else(|| fresh.values().next().map(|candidate| candidate.authority().account()));
-        let mailbox = account.map(|account| stored_mailbox_history(store, account)).transpose()?.flatten();
+        let account = independent
+            .first()
+            .map(|history| history.account_id())
+            .or_else(|| {
+                fresh
+                    .values()
+                    .next()
+                    .map(|candidate| candidate.authority().account())
+            });
+        let mailbox = account
+            .map(|account| stored_mailbox_history(store, account))
+            .transpose()?
+            .flatten();
         if !recovery_write(owner, || {
-            store.remember_recovery_histories(identity, &[], mailbox.as_ref()
-                .map_or(&[], |history| history.operation_ids())).map_err(|_| unavailable)
+            store
+                .remember_recovery_histories(
+                    identity,
+                    &[],
+                    mailbox
+                        .as_ref()
+                        .map_or(&[], |history| history.operation_ids()),
+                )
+                .map_err(|_| unavailable)
         })? {
             return Err(unavailable);
         }
@@ -607,7 +624,11 @@ fn reopen_jobs(
     // in the witness. Any other omission would lose a newly opened record.
     for candidate in fresh.into_values() {
         let head = candidate.recovery_head();
-        if !deferred.contains(&head.store) && store.verified_recovery_head_is_older(identity, head).is_ok() {
+        if !deferred.contains(&head.store)
+            && store
+                .verified_recovery_head_is_older(identity, head)
+                .is_ok()
+        {
             return Err(unavailable);
         }
     }
@@ -625,29 +646,37 @@ pub(super) fn resume_recovery_jobs(
     owner: RecoveryOwner<'_>,
 ) -> Result<Vec<RecoveryCandidate>, AccountRestoreReason> {
     let account = keys.root.root().account_id();
-    reopen_jobs(app, identity, candidates, independent, issues, Some(owner), |job| {
-        let progress = app
-            .store()
-            .mailbox()
-            .record_progress(account, job)
-            .map_err(|_| AccountRestoreReason::MailboxUnavailable)?
-            .ok_or(AccountRestoreReason::MailboxUnavailable)?;
-        let catalog = app
-            .mailbox_catalog()
-            .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
-        let root = keys
-            .root
-            .mailbox_root(progress.row().store)
-            .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
-        crate::mailbox::restore::read_recovery_staged_with_root(
-            app.store(),
-            account,
-            job,
-            &root,
-            |source| catalog.pin(source).map(|pin| pin.service_key()),
-        )
-        .map_err(|_| AccountRestoreReason::MailboxUnavailable)
-    })
+    reopen_jobs(
+        app,
+        identity,
+        candidates,
+        independent,
+        issues,
+        Some(owner),
+        |job| {
+            let progress = app
+                .store()
+                .mailbox()
+                .record_progress(account, job)
+                .map_err(|_| AccountRestoreReason::MailboxUnavailable)?
+                .ok_or(AccountRestoreReason::MailboxUnavailable)?;
+            let catalog = app
+                .mailbox_catalog()
+                .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+            let root = keys
+                .root
+                .mailbox_root(progress.row().store)
+                .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+            crate::mailbox::restore::read_recovery_staged_with_root(
+                app.store(),
+                account,
+                job,
+                &root,
+                |source| catalog.pin(source).map(|pin| pin.service_key()),
+            )
+            .map_err(|_| AccountRestoreReason::MailboxUnavailable)
+        },
+    )
 }
 
 /// Reconciles all completed records before promoting any record-derived floor.
@@ -753,7 +782,11 @@ pub(super) fn reconcile_evidence(
 
     if !deferred.is_empty() {
         let last: Vec<_> = deferred.into_values().collect();
-        recovery_write(owner, || store.defer_recovery_jobs(identity, &last).map_err(|_| unavailable))?;
+        recovery_write(owner, || {
+            store
+                .defer_recovery_jobs(identity, &last)
+                .map_err(|_| unavailable)
+        })?;
     }
     let authority = ValidatedMailboxAuthority::from_verified_closure(&closure)
         .map_err(|_| AccountRestoreReason::InvalidHistory)?;
@@ -778,7 +811,9 @@ pub(super) fn reconcile_evidence(
     let mut revisions: HashMap<_, Vec<_>> = HashMap::new();
     for (candidate, history) in &admissible {
         let head = candidate.recovery_head();
-        revisions.entry((head.store, head.revision)).or_default()
+        revisions
+            .entry((head.store, head.revision))
+            .or_default()
             .push((head.record_id, history.clone()));
     }
     enum Admission {
@@ -826,8 +861,12 @@ pub(super) fn reconcile_evidence(
             if conflict {
                 // Retain every branch with one indexed union, including
                 // a previously accepted record if a fork arrived later.
-                let required: Vec<_> = old.iter().chain(branches.iter().map(|(_, branch)| branch)).collect();
-                let required = merge_recovery_inputs(account, &required, |_| Ok(()))?.ok_or(unavailable)?;
+                let required: Vec<_> = old
+                    .iter()
+                    .chain(branches.iter().map(|(_, branch)| branch))
+                    .collect();
+                let required =
+                    merge_recovery_inputs(account, &required, |_| Ok(()))?.ok_or(unavailable)?;
                 let bytes = store
                     .encode_verified_recovery_witness(identity, &required)
                     .map_err(|_| unavailable)?;
@@ -868,7 +907,13 @@ pub(super) fn reconcile_evidence(
                         bytes,
                         candidate.newest_backup(),
                     )
-                    .map(|stands| if stands { Admission::Promote } else { Admission::Exclude })
+                    .map(|stands| {
+                        if stands {
+                            Admission::Promote
+                        } else {
+                            Admission::Exclude
+                        }
+                    })
                     .map_err(|_| unavailable)
             })
         };
@@ -1013,7 +1058,15 @@ impl crate::HubApp {
             .restore_identity(account)
             .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
         let issues = failed_source.map(RecoverySourceIssue::FloorUnavailable);
-        let candidates = reopen_jobs(self, binding, candidates, friends, issues.as_slice(), None, reopen)?;
+        let candidates = reopen_jobs(
+            self,
+            binding,
+            candidates,
+            friends,
+            issues.as_slice(),
+            None,
+            reopen,
+        )?;
         let cancel = tokio_util::sync::CancellationToken::new();
         let selection = reconcile_evidence(
             self.store(),
