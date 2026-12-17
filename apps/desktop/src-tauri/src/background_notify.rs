@@ -203,9 +203,24 @@ pub(crate) struct Notice {
     pub target: Option<String>,
 }
 
-static POLICY: Mutex<Option<Arc<Policy>>> = Mutex::new(None);
 /// When the window last went to the background, in Unix milliseconds; 0 while it is shown.
-static BACKGROUND_SINCE_MS: AtomicU64 = AtomicU64::new(0);
+struct BackgroundNoticeSession {
+    policy: Mutex<Option<Arc<Policy>>>,
+    since: AtomicU64,
+    #[cfg(test)]
+    before_dispatch: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    receipt_at: Option<u64>,
+}
+
+static SESSION: BackgroundNoticeSession = BackgroundNoticeSession {
+    policy: Mutex::new(None),
+    since: AtomicU64::new(0),
+    #[cfg(test)]
+    before_dispatch: Mutex::new(None),
+    #[cfg(test)]
+    receipt_at: None,
+};
 /// The newest message told of per conversation key, by the time it reached this device.
 static TOLD: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 /// How many messages each conversation's notice tells of since the app went to the background:
@@ -215,23 +230,23 @@ static TOLD_COUNTS: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
 /// Forgets the policy and every "told" mark: they belong to the account that
 /// just ended, and the next account installs its own policy.
 pub(crate) fn forget_process_state() {
-    *POLICY.lock_unpoisoned() = None;
-    BACKGROUND_SINCE_MS.store(0, std::sync::atomic::Ordering::Release);
+    *SESSION.policy.lock_unpoisoned() = None;
+    SESSION.since.store(0, Ordering::Release);
     *TOLD.lock_unpoisoned() = None;
     *TOLD_COUNTS.lock_unpoisoned() = None;
 }
 
 #[cfg(test)]
 pub(crate) fn poison_process_state_for_test() {
-    BACKGROUND_SINCE_MS.store(1, std::sync::atomic::Ordering::Release);
+    SESSION.since.store(1, Ordering::Release);
     *TOLD.lock_unpoisoned() = Some(HashMap::new());
     *TOLD_COUNTS.lock_unpoisoned() = Some(HashMap::new());
 }
 
 #[cfg(test)]
 pub(crate) fn process_state_is_empty_for_test() -> bool {
-    POLICY.lock_unpoisoned().is_none()
-        && BACKGROUND_SINCE_MS.load(std::sync::atomic::Ordering::Acquire) == 0
+    SESSION.policy.lock_unpoisoned().is_none()
+        && SESSION.since.load(Ordering::Acquire) == 0
         && TOLD.lock_unpoisoned().is_none()
         && TOLD_COUNTS.lock_unpoisoned().is_none()
 }
@@ -245,6 +260,18 @@ pub fn set_background_notify_policy(
     state: crate::account_host::Active,
     policy: Option<Policy>,
 ) -> Result<(), String> {
+    apply_background_notify_policy(&SESSION, &state, policy, |interests, allowed| {
+        state.sibling_wake_interests(interests, allowed)
+    })
+}
+
+#[cfg(feature = "gui")]
+fn apply_background_notify_policy(
+    session: &BackgroundNoticeSession,
+    state: &crate::state::DesktopState,
+    policy: Option<Policy>,
+    publish: impl FnOnce(WakeInterests, bool) -> Result<(), String>,
+) -> Result<(), String> {
     let policy = match policy {
         Some(policy) if !policy.bounded() => return Err("background_policy_too_large".to_owned()),
         Some(policy) if !state.background_policy_account_matches(&policy.account_id) => {
@@ -254,9 +281,9 @@ pub fn set_background_notify_policy(
     };
     let interests = policy.as_deref().map(wake_interests);
     let notifications_allowed = policy.as_deref().is_some_and(Policy::open);
-    *POLICY.lock_unpoisoned() = policy;
+    *session.policy.lock_unpoisoned() = policy;
     if let Some(interests) = interests {
-        state.sibling_wake_interests(interests, notifications_allowed)?;
+        publish(interests, notifications_allowed)?;
     }
     Ok(())
 }
@@ -335,7 +362,7 @@ pub(crate) fn wake_interests(policy: &Policy) -> WakeInterests {
 }
 
 fn policy() -> Option<Arc<Policy>> {
-    POLICY.lock_unpoisoned().clone()
+    SESSION.policy.lock_unpoisoned().clone()
 }
 
 /// The words of Android's `dataSync` notice for `count` running transfers.
@@ -583,7 +610,7 @@ pub(crate) fn tell_yapp_reminders(
 
 /// The window went to the background (`now_ms`) or came back (`None`).
 pub(crate) fn set_background(now_ms: Option<u64>) {
-    BACKGROUND_SINCE_MS.store(now_ms.unwrap_or(0), Ordering::Release);
+    SESSION.since.store(now_ms.unwrap_or(0), Ordering::Release);
     // Each background stay starts its own counts; on screen the app shows what is unread.
     TOLD_COUNTS.lock_unpoisoned().take();
 }
@@ -622,7 +649,7 @@ pub(crate) fn summarized(policy: &Policy, notice: Notice, count: u32) -> Notice 
 
 /// Since when the app is in the background; `None` while the webview decides.
 fn background_since() -> Option<u64> {
-    match BACKGROUND_SINCE_MS.load(Ordering::Acquire) {
+    match SESSION.since.load(Ordering::Acquire) {
         0 => None,
         since => Some(since),
     }
@@ -1038,6 +1065,7 @@ fn locked(state: &crate::state::DesktopState) -> bool {
 }
 
 async fn channel_message(
+    session: &BackgroundNoticeSession,
     state: &crate::state::DesktopState,
     account_id: AccountId,
     room_id: RoomId,
@@ -1050,7 +1078,12 @@ async fn channel_message(
     let account = encode_id(account_id.as_bytes());
     let space = encode_id(room_id.as_bytes());
     let channel = encode_id(channel_id.as_bytes());
-    let Some(policy) = policy().filter(|policy| policy.account_id == account) else {
+    let Some(policy) = session
+        .policy
+        .lock_unpoisoned()
+        .clone()
+        .filter(|policy| policy.account_id == account)
+    else {
         return;
     };
     let Some(level) = channel_level(&policy, &space, &channel) else {
@@ -1065,6 +1098,17 @@ async fn channel_message(
             PAGE_MESSAGES,
             |page, marker, chat_locked| {
                 let views = page.notice_views();
+                #[cfg(test)]
+                let views = match session.receipt_at {
+                    Some(at) => views
+                        .into_iter()
+                        .map(|mut view| {
+                            view.received_at_ms = at;
+                            view
+                        })
+                        .collect(),
+                    None => views,
+                };
                 let from = news_from(&key, since);
                 let Some((newest, subject, mention, fresh)) =
                     channel_subject(&views, &account, from, &policy.own_names, marker)
@@ -1076,8 +1120,12 @@ async fn channel_message(
                 }
                 let app_locked = locked(state);
                 let hidden = chat_locked && state.chat_lock_entry_hidden();
-                let active_policy = POLICY.lock_unpoisoned();
-                if background_since() != Some(since)
+                #[cfg(test)]
+                if let Some(pause) = session.before_dispatch.lock_unpoisoned().take() {
+                    pause();
+                }
+                let active_policy = session.policy.lock_unpoisoned();
+                if session.since.load(Ordering::Acquire) != since
                     || !active_policy
                         .as_ref()
                         .is_some_and(|active| Arc::ptr_eq(active, &policy))
@@ -1121,7 +1169,7 @@ mod watcher {
     use tokio::sync::broadcast::error::RecvError;
 
     use super::{
-        ChannelMessage, call_notice, channel_level, channel_message, chat_locked_notice,
+        ChannelMessage, SESSION, call_notice, channel_level, channel_message, chat_locked_notice,
         count_told, direct_message_open, direct_notice, direct_open, direct_target, first_tell,
         locked, news_from, policy, shown_caller, summarized, thread_level_admits, thread_notice,
     };
@@ -1154,7 +1202,7 @@ mod watcher {
                                     }
                                     StateInvalidationScope::SpaceChannel { room_id, channel_id } => {
                                         channel_message(
-                                            &state, invalidation.account_id, *room_id, *channel_id,
+                                            &SESSION, &state, invalidation.account_id, *room_id, *channel_id,
                                             since, android_background::notify,
                                         ).await;
                                     }

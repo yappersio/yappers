@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 
 import { notificationPreferencesStore } from "../app/notifications/notificationPreferences";
-import { pushBackgroundPolicy, type BackgroundCopy } from "./backgroundNotifyPolicy";
+import { backgroundPolicy, pushBackgroundPolicy, type BackgroundCopy } from "./backgroundNotifyPolicy";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../app/notifications/readAccount", () => ({
@@ -86,4 +86,37 @@ it("coalesces repeated snapshots while a bounded retry is pending", async () => 
   native.mockResolvedValue(undefined);
   pushBackgroundPolicy("account", copy);
   expect(native).toHaveBeenCalledTimes(5);
+});
+
+it("visits mute lists linearly and preserves every active choice", () => {
+  function visits(size: number) {
+    let reads = 0;
+    const watch = (choices: string[]) => new Proxy(choices, {
+      get(target, property, receiver) {
+        if (typeof property === "string" && /^\d+$/.test(property)) reads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const spaces = Array.from({ length: size }, (_, i) => `space-${i}`);
+    const channels = spaces.map(space => `${space}/channel`);
+    notificationPreferencesStore.setState({
+      preferences: {
+        ...originalPreferences,
+        mutedSpaces: watch(spaces),
+        mutedChannels: watch(channels),
+        mutedUntil: {
+          "space:space-0": Date.now(),
+          "channel:space-0/channel": Date.now(),
+        },
+      },
+    });
+    const policy = backgroundPolicy("account", copy);
+    expect(policy?.mutedSpaces).toEqual(spaces.slice(1));
+    expect(policy?.mutedChannels).toEqual(channels.slice(1));
+    return reads;
+  }
+  const small = visits(64);
+  const large = visits(128);
+  expect(large).toBeLessThanOrEqual(2 * small);
+  expect(large).toBeLessThanOrEqual(4 * 128);
 });

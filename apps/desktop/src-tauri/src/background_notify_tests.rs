@@ -1,4 +1,460 @@
 use super::*;
+use crate::state::{DesktopState, encode_id};
+use hub_core::{
+    channel_message_payload::{TextRef, TextRefTarget},
+    ids::RoomOperationId,
+    room_scope::{
+        RoomScopeGenerationIdBody, RoomScopeKind, derive_room_scope_generation_id,
+        derive_room_scope_id,
+    },
+    room_scope_frontier::{build_room_scope_frontier, derive_room_scope_frontier_commitment},
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
+    wire::WireVersion,
+};
+
+struct NoticeRoom {
+    reader: Arc<DesktopState>,
+    author: DesktopState,
+    reader_id: AccountId,
+    author_id: AccountId,
+    room: RoomId,
+    channel: RoomChannelId,
+    now: u64,
+    _reader_dir: tempfile::TempDir,
+    _author_dir: tempfile::TempDir,
+}
+
+impl NoticeRoom {
+    async fn open() -> Self {
+        async fn account() -> (DesktopState, tempfile::TempDir) {
+            let dir = tempfile::tempdir().unwrap();
+            let desktop = DesktopState::open(Some(dir.path())).unwrap();
+            desktop
+                .create_account_with_password(Some("TEST-notice-room".into()))
+                .await
+                .unwrap();
+            (desktop, dir)
+        }
+        let (reader, _reader_dir) = account().await;
+        let (author, _author_dir) = account().await;
+        let reader_device = reader
+            .app()
+            .unlock_local_device_platform_user()
+            .await
+            .unwrap();
+        let author_device = author
+            .app()
+            .unlock_local_device_platform_user()
+            .await
+            .unwrap();
+        let reader_id = reader_device.identity().account_id();
+        let author_id = author_device.identity().account_id();
+        let signer = author_device.signing_device();
+        let read = reader.app().scoped_rooms();
+        let write = author.app().scoped_rooms();
+        let now = hub_core::time::unix_now_ms().unwrap();
+        let room = write
+            .create_space(signer, "TEST Space", now)
+            .unwrap()
+            .room_id;
+        read.register_account_authority(write.local_account_authority(room).unwrap());
+        write.register_account_authority(read.local_account_authority(room).unwrap());
+        let channel = write
+            .create_channel(signer, room, "general", now + 10)
+            .unwrap();
+        let ticket = write.invite(signer, room, reader_id, now + 20).unwrap();
+        copy_notice_room(&author, &reader, room);
+        let request = read
+            .request_join(reader_device.signing_device(), &ticket, now + 30)
+            .unwrap();
+        let acceptance = read
+            .accept_join(reader_device.signing_device(), &ticket, request, now + 40)
+            .unwrap();
+        let membership_operation_id = acceptance.unsigned.operation_id;
+        let report = write
+            .import_operations(room, vec![acceptance], Vec::new())
+            .unwrap();
+        assert!(
+            report.admitted.contains(&membership_operation_id),
+            "{report:?}"
+        );
+        write
+            .grant_channel_access(
+                signer,
+                room,
+                channel,
+                RoomChannelAccessGrantee::Member {
+                    account_id: reader_id,
+                    membership_operation_id,
+                },
+                RoomChannelAccessMode::READ_WRITE,
+                now + 50,
+            )
+            .unwrap();
+        write
+            .ensure_writer_lane(signer, room, channel, now + 60)
+            .unwrap();
+        copy_notice_room(&author, &reader, room);
+        drop(reader_device);
+        drop(author_device);
+        Self {
+            reader: Arc::new(reader),
+            author,
+            reader_id,
+            author_id,
+            room,
+            channel,
+            now: now + 100,
+            _reader_dir,
+            _author_dir,
+        }
+    }
+
+    async fn author(&mut self, text: &str, references: &[TextRef]) -> RoomScopedReadMarkerPosition {
+        let device = self
+            .author
+            .app()
+            .unlock_local_device_platform_user()
+            .await
+            .unwrap();
+        self.now += 1;
+        let sent = self
+            .author
+            .app()
+            .scoped_rooms()
+            .send_text_with_refs(
+                device.signing_device(),
+                self.room,
+                self.channel,
+                text,
+                references,
+                self.now,
+                None,
+            )
+            .unwrap();
+        RoomScopedReadMarkerPosition::new(self.now, sent.operation_id)
+    }
+
+    async fn admit(&mut self, text: &str, references: &[TextRef]) -> RoomScopedReadMarkerPosition {
+        let position = self.author(text, references).await;
+        copy_notice_room(&self.author, &self.reader, self.room);
+        position
+    }
+
+    fn rules(&self, level: Level) -> Policy {
+        let mut rules = policy();
+        rules.account_id = encode_id(self.reader_id.as_bytes());
+        rules.levels = HashMap::from([(encode_id(self.room.as_bytes()), level)]);
+        rules.own_names = vec!["Ada".into()];
+        rules
+    }
+
+    fn session(&self, level: Level) -> Arc<BackgroundNoticeSession> {
+        Arc::new(BackgroundNoticeSession {
+            policy: Mutex::new(Some(Arc::new(self.rules(level)))),
+            since: AtomicU64::new(self.now.saturating_sub(1_000)),
+            before_dispatch: Mutex::new(None),
+            receipt_at: None,
+        })
+    }
+
+    async fn posts(&self, session: &BackgroundNoticeSession) -> Vec<Notice> {
+        let mut posts = Vec::new();
+        channel_message(
+            session,
+            &self.reader,
+            self.reader_id,
+            self.room,
+            self.channel,
+            session.since.load(Ordering::Acquire),
+            |account, notice| {
+                assert_eq!(account, encode_id(self.reader_id.as_bytes()));
+                posts.push(notice.clone());
+            },
+        )
+        .await;
+        posts
+    }
+
+    fn lock_chat(&self, hidden: bool) {
+        let app = self.reader.app();
+        app.chat_lock_lock(
+            self.reader_id,
+            hub_store::ChatLockTarget::room(self.room),
+            self.now,
+        )
+        .unwrap();
+        let mut settings = app.chat_lock_settings(self.reader_id).unwrap();
+        settings.entry_hidden = hidden;
+        app.chat_lock_write_settings(self.reader_id, settings)
+            .unwrap();
+    }
+}
+
+fn copy_notice_room(source: &DesktopState, destination: &DesktopState, room: RoomId) {
+    let store = source.app().store();
+    let mut scopes = store.room_scoped_known_scopes(room).unwrap();
+    scopes.sort_by_key(|scope| match scope.kind {
+        RoomScopeKind::SPACE_GOVERNANCE => 0,
+        RoomScopeKind::CHANNEL_AUTHORITY => 1,
+        _ => 2,
+    });
+    for scope in scopes {
+        let id = derive_room_scope_id(&scope).unwrap();
+        let (frontier, _) = build_room_scope_frontier(id, &[]).unwrap();
+        let generation = derive_room_scope_generation_id(&RoomScopeGenerationIdBody {
+            version: WireVersion::new(),
+            scope_id: id,
+            frontier_commitment: derive_room_scope_frontier_commitment(&frontier).unwrap(),
+        })
+        .unwrap();
+        let operations = store
+            .room_scoped_admission_operations(id, generation, 128)
+            .unwrap();
+        let objects = operations
+            .iter()
+            .filter_map(|operation| {
+                let publication =
+                    hub_core::channel_publication::decode_scoped_channel_publication(operation)
+                        .ok()?;
+                let digest = hub_core::channel_object::derive_channel_object_commitment_digest(
+                    &publication.commitment,
+                )
+                .unwrap();
+                store.room_scoped_object(digest).unwrap()
+            })
+            .collect();
+        let report = destination
+            .app()
+            .scoped_rooms()
+            .import_operations(room, operations, objects)
+            .unwrap();
+        assert!(report.rejected.is_empty(), "{report:?}");
+    }
+}
+
+fn adopt_notice_read(
+    reader: &DesktopState,
+    account: AccountId,
+    room: RoomId,
+    channel: RoomChannelId,
+    position: RoomScopedReadMarkerPosition,
+) {
+    let store = reader.app().store();
+    let evidence = store.room_scoped_read_hint_evidence(account).unwrap();
+    let reads = store
+        .adopt_room_scoped_read_markers_if_evidence_current(
+            account,
+            room,
+            &[(channel, position)],
+            evidence,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(reads[0].moved);
+}
+
+#[tokio::test]
+async fn notice_004_real_delivery_and_commit_time_read() {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::All);
+    let seen = room.author("seen before admission", &[]).await;
+    adopt_notice_read(&room.reader, room.reader_id, room.room, room.channel, seen);
+    copy_notice_room(&room.author, &room.reader, room.room);
+    assert!(room.posts(&session).await.is_empty());
+
+    room.admit("unread", &[]).await;
+    let posts = room.posts(&session).await;
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].body, "unread");
+    assert!(room.posts(&session).await.is_empty());
+
+    let racing = room.admit("read while dispatch waits", &[]).await;
+    let reader = Arc::clone(&room.reader);
+    let (account, room_id, channel) = (room.reader_id, room.room, room.channel);
+    *session.before_dispatch.lock_unpoisoned() = Some(Box::new(move || {
+        adopt_notice_read(&reader, account, room_id, channel, racing);
+    }));
+    assert!(room.posts(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn notice_004_marker_error_leaves_delivery_retryable() {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::All);
+    room.admit("retry me", &[]).await;
+    let room_id = room.room;
+    *session.before_dispatch.lock_unpoisoned() = Some(Box::new(move || {
+        DesktopState::fail_next_notice_marker_read_for_test(room_id);
+    }));
+    let failed = room.posts(&session).await;
+    let recovered = room.posts(&session).await;
+    assert!(failed.is_empty(), "an unknown marker posted {failed:?}");
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].body, "retry me");
+    assert!(room.posts(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn notice_004_equal_receipts_keep_distinct_operations() {
+    let mut room = NoticeRoom::open().await;
+    let mut session = room.session(Level::All);
+    Arc::get_mut(&mut session).unwrap().receipt_at = Some(room.now);
+    room.admit("first", &[]).await;
+    assert_eq!(room.posts(&session).await.len(), 1);
+    room.admit("later admission at the same receipt time", &[])
+        .await;
+    let second = room.posts(&session).await;
+    assert_eq!(second.len(), 1);
+    assert!(
+        second[0]
+            .body
+            .ends_with("later admission at the same receipt time")
+    );
+    assert!(room.posts(&session).await.is_empty());
+}
+
+#[cfg(feature = "gui")]
+#[tokio::test]
+async fn notice_004_policy_retry_keeps_eligible_page_and_latest_mute_wins() {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::All);
+    room.admit("first", &[]).await;
+    let install = |policy: Policy| {
+        let ipc = Arc::clone(&session);
+        let reader = Arc::clone(&room.reader);
+        *session.before_dispatch.lock_unpoisoned() = Some(Box::new(move || {
+            apply_background_notify_policy(&ipc, &reader, Some(policy), |_, _| Ok(())).unwrap();
+        }));
+    };
+    install(room.rules(Level::All));
+    assert_eq!(room.posts(&session).await.len(), 1);
+    room.admit("muted while opening", &[]).await;
+    let mut muted = room.rules(Level::All);
+    muted.muted_spaces = vec![encode_id(room.room.as_bytes())];
+    let ipc = Arc::clone(&session);
+    let reader = Arc::clone(&room.reader);
+    *session.before_dispatch.lock_unpoisoned() = Some(Box::new(move || {
+        apply_background_notify_policy(&ipc, &reader, Some(muted), |_, _| Ok(())).unwrap();
+    }));
+    assert!(room.posts(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn notice_004_summary_follows_partial_and_full_reads() {
+    for locked in [false, true] {
+        let mut room = NoticeRoom::open().await;
+        let session = room.session(Level::All);
+        if locked {
+            room.lock_chat(true);
+        }
+        let first = room.admit("first", &[]).await;
+        room.posts(&session).await;
+        room.admit("second", &[]).await;
+        room.posts(&session).await;
+        adopt_notice_read(&room.reader, room.reader_id, room.room, room.channel, first);
+        assert!(room.posts(&session).await.is_empty());
+        let third = room.admit("third", &[]).await;
+        let partial = room.posts(&session).await;
+        assert_eq!(partial.len(), 1);
+        assert_eq!(
+            partial[0].body,
+            if locked {
+                "2 new messages"
+            } else {
+                "2 new messages - third"
+            }
+        );
+        adopt_notice_read(&room.reader, room.reader_id, room.room, room.channel, third);
+        assert!(room.posts(&session).await.is_empty());
+        room.admit("fourth", &[]).await;
+        let full = room.posts(&session).await;
+        assert_eq!(full.len(), 1);
+        assert_eq!(full[0].body, if locked { "New message" } else { "fourth" });
+    }
+}
+
+#[tokio::test]
+async fn notice_004_locked_plural_is_rendered_once() {
+    for hidden in [false, true] {
+        let mut room = NoticeRoom::open().await;
+        let session = room.session(Level::All);
+        room.lock_chat(hidden);
+        room.admit("secret first", &[]).await;
+        room.admit("secret second", &[]).await;
+        let posts = room.posts(&session).await;
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].body, "2 new messages");
+        assert_eq!(posts[0].target.is_none(), hidden);
+    }
+}
+
+#[tokio::test]
+async fn notice_004_typed_members_win_over_display_names() {
+    for locked in [false, true] {
+        let mut room = NoticeRoom::open().await;
+        let session = room.session(Level::Mentions);
+        if locked {
+            room.lock_chat(false);
+        }
+        room.admit(
+            "@Ada",
+            &[TextRef {
+                start: 0,
+                end: 4,
+                target: TextRefTarget::Member(room.author_id),
+            }],
+        )
+        .await;
+        assert!(room.posts(&session).await.is_empty());
+        let own = room
+            .admit(
+                "@OldName",
+                &[TextRef {
+                    start: 0,
+                    end: 8,
+                    target: TextRefTarget::Member(room.reader_id),
+                }],
+            )
+            .await;
+        let posts = room.posts(&session).await;
+        assert_eq!(posts.len(), 1, "renamed member at {own:?}");
+        if locked {
+            assert_eq!(posts[0].body, "New message");
+        }
+    }
+}
+
+#[cfg(feature = "gui")]
+#[tokio::test]
+async fn notice_004_native_publication_error_keeps_local_generation() {
+    let room = NoticeRoom::open().await;
+    let session = room.session(Level::All);
+    let rules = room.rules(Level::All);
+    let error = apply_background_notify_policy(
+        &session,
+        &room.reader,
+        Some(rules.clone()),
+        |mut interests, allowed| {
+            interests.all_spaces.push("invalid scope".into());
+            room.reader.sibling_wake_interests(interests, allowed)
+        },
+    );
+    assert_eq!(error, Err("background_policy_publication_failed".into()));
+    let installed = session.policy.lock_unpoisoned().clone().unwrap();
+    assert_eq!(installed.account_id, rules.account_id);
+    let retry = apply_background_notify_policy(
+        &session,
+        &room.reader,
+        Some(rules),
+        |interests, allowed| room.reader.sibling_wake_interests(interests, allowed),
+    );
+    assert_eq!(retry, Ok(()));
+    assert!(Arc::ptr_eq(
+        &installed,
+        session.policy.lock_unpoisoned().as_ref().unwrap()
+    ));
+}
 
 fn copy() -> NoticeCopy {
     NoticeCopy {

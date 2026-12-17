@@ -1617,6 +1617,11 @@ fn read_marker_position(cursor: ScopedMessageCursor) -> RoomScopedReadMarkerPosi
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAILED_NOTICE_MARKER_ROOM: std::cell::Cell<Option<RoomId>> = const { std::cell::Cell::new(None) };
+}
+
 pub(super) fn parse_scoped_message_cursor(
     value: &str,
 ) -> Result<ScopedMessageCursor, DesktopStateError> {
@@ -2943,10 +2948,21 @@ impl DesktopState {
         room_id: RoomId,
         channel_id: RoomChannelId,
     ) -> Result<Option<ScopedMessageCursor>, DesktopStateError> {
+        #[cfg(test)]
+        if FAILED_NOTICE_MARKER_ROOM
+            .with(|pending| pending.get() == Some(room_id) && pending.take().is_some())
+        {
+            return Err(DesktopStateError::StateUnavailable);
+        }
         self.app
             .scoped_rooms()
             .channel_read_marker(room_id, channel_id)
             .map_err(map_scoped_read_marker_error)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_next_notice_marker_read_for_test(room: RoomId) {
+        FAILED_NOTICE_MARKER_ROOM.with(|pending| pending.set(Some(room)));
     }
 
     pub(crate) fn background_notice_identity(
