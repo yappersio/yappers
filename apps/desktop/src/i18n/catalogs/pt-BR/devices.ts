@@ -301,6 +301,12 @@ export const deviceMessages = {
       return plural.select(count) === "one" ? `${count} dispositivo removido` : `${count} dispositivos removidos`;
     },
     removeIncomplete: "Alguns dispositivos não foram removidos. Tente de novo em Dispositivos.",
+    removeSkipped: (count: number) => {
+      const plural = new Intl.PluralRules("pt-BR");
+      return plural.select(count) === "one"
+        ? "1 dispositivo foi visto de novo e não foi removido."
+        : `${count} dispositivos foram vistos de novo e não foram removidos.`;
+    },
     confirmTitle: "Seu backup foi encontrado",
     settingsOverwrite: "Concluir a restauração pode substituir as configurações deste dispositivo pelas do backup.",
     targetChanged: "Este backup não está mais disponível para restauração.",

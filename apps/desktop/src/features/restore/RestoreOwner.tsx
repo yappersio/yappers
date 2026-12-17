@@ -38,7 +38,7 @@ import {
 } from "./restoreAskStore";
 import { startedEmptyRemembered, takeRecoverySource, type RecoverySource } from "../recovery/recoverySource";
 import {
-  askOffersItself, coalescedReads, liveReviewRows, mergeSummary, pendingRestoreCopy,
+  askOffersItself, coalescedReads, liveReviewRows, mergeSummary, pendingRestoreCopy, recheckedRemovalTargets,
   rememberRestoreDisposition, restoreCopyIdentity, restoreDecisionView, restoreDisposition, restorePollMs, restoreReadGuard, restoreStepHolds, restoreReviewDevices, restoreRemovalTargets, searchOpen,
   unusedReviewRows, withReviewChoice, type MergeSummary, type RestoreChoices, type RestorePhase,
 } from "./restoreModel";
@@ -787,7 +787,7 @@ function BackupStep({ status, busy, waitingForAsk, dismissOnly = false, onAsk, o
   );
 }
 
-function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: string; devices: OwnDeviceReview[]; onDone(): void }) {
+export function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: string; devices: OwnDeviceReview[]; onDone(): void }) {
   const { messages, localeTag } = useI18n();
   const password = useRootPassword(accountId);
   const text = messages.devices.restore;
@@ -802,11 +802,13 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
     list.find((row) =>
       row.deviceId === device.deviceId && row.deviceGeneration === device.deviceGeneration)?.removal ?? null;
   const removalOf = (device: OwnDeviceReview) => removalIn(projectionDevices, device);
-  // #66: a device removed meanwhile (here, on the Devices page or by a sibling) leaves the list; a
-  // failed removal stays for its retry.
-  const devices = liveReviewRows(reviewed, liveDevices);
+  // #66/#84: a device removed meanwhile (here, on the Devices page or by a sibling) leaves the
+  // list; a failed removal stays for its retry. Fresh native evidence replaces stale rows.
+  const [freshReview, setFreshReview] = useState<OwnDeviceReview[] | null>(null);
+  const currentReviewed = freshReview ?? reviewed;
+  const devices = liveReviewRows(currentReviewed, liveDevices);
   const [choices, setChoices] = useState<RestoreChoices>(() => new Map());
-  const chosenDevices = restoreRemovalTargets(reviewed, liveDevices, choices);
+  const chosenDevices = restoreRemovalTargets(currentReviewed, liveDevices, choices);
   const chosen = new Set(chosenDevices.map((device) => device.deviceId));
   const [busy, setBusy] = useState(false);
   const named = devices.map((device) => ({ ...device, isLocal: false }));
@@ -825,14 +827,28 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
   done.current = onDone;
   useEffect(() => { if (resolved) done.current(); }, [resolved]);
 
-  async function runRemoval(targets: OwnDeviceReview[], closeWhenDone: boolean) {
+  async function runRemoval(targets: OwnDeviceReview[], closeWhenDone: boolean, recheckAfterPassword = false) {
     if (targets.length === 0) return;
     setBusy(true);
     try {
       const secret = await password.request();
       if (secret === null) return;
+      let confirmed = targets;
+      if (recheckAfterPassword) {
+        if (liveDevicesOf(accountId) === null) return;
+        const fresh = await restoreDeviceReview();
+        const live = liveDevicesOf(accountId);
+        if (live === null) return;
+        setFreshReview(fresh);
+        confirmed = recheckedRemovalTargets(targets, fresh, live, choices);
+        const dropped = targets.length - confirmed.length;
+        if (dropped > 0) {
+          toast.show({ tone: "warning", title: text.removeSkipped(dropped), dedupeKey: "restore-remove-skipped" });
+        }
+        if (confirmed.length === 0) return;
+      }
       const result = await removeDevices(
-        targets.map(({ deviceId, deviceGeneration }) => ({ deviceId, deviceGeneration })),
+        confirmed.map(({ deviceId, deviceGeneration }) => ({ deviceId, deviceGeneration })),
         secret === "" ? undefined : secret,
       );
       if (result.snapshot !== null) canonicalStore.getState().acceptSnapshot(result.snapshot);
@@ -842,7 +858,7 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
         ? result.snapshot.account.devices.items
         : projectionDevices;
       // A removal still running (removing or publishing) stays on its row; only a finished one closes.
-      if (closeWhenDone && !targets.some((device) => removalIn(after, device) !== null)) onDone();
+      if (closeWhenDone && !confirmed.some((device) => removalIn(after, device) !== null)) onDone();
     } catch (error) {
       toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-remove-failed" });
     } finally {
@@ -851,14 +867,14 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
   }
 
   async function remove() {
-    const picked = restoreRemovalTargets(reviewed, liveDevicesOf(accountId), choices);
+    const picked = restoreRemovalTargets(currentReviewed, liveDevicesOf(accountId), choices);
     if (picked.length === 0) return;
     const answer = await confirm({ title: text.removeTitle(picked.length), description: text.removeDescription,
       confirmLabel: text.removeSelected(picked.length), tone: "danger" });
     if (answer.status !== "confirmed") return;
-    const targets = restoreRemovalTargets(reviewed, liveDevicesOf(accountId), choices);
+    const targets = restoreRemovalTargets(currentReviewed, liveDevicesOf(accountId), choices);
     if (targets.length === 0) return;
-    await runRemoval(targets, true);
+    await runRemoval(targets, true, true);
   }
 
   return (

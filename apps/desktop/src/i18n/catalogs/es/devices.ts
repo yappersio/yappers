@@ -288,6 +288,12 @@ export const deviceMessages = {
       return rules.select(count) === "one" ? "1 dispositivo quitado" : `${count} dispositivos quitados`;
     },
     removeIncomplete: "Algunos dispositivos no se quitaron. Inténtalo de nuevo desde Dispositivos.",
+    removeSkipped: (count: number) => {
+      const rules = new Intl.PluralRules("es-ES");
+      return rules.select(count) === "one"
+        ? "1 dispositivo se ha visto de nuevo y no se ha quitado."
+        : `${count} dispositivos se han visto de nuevo y no se han quitado.`;
+    },
     confirmTitle: "Se encontró tu copia de seguridad",
     settingsOverwrite: "Al completar la restauración, es posible que los ajustes de la copia sustituyan a los de este dispositivo.",
     targetChanged: "Esta copia de seguridad ya no está disponible para restaurar.",

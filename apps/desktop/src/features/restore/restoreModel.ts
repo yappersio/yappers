@@ -229,6 +229,22 @@ export function restoreRemovalTargets(
 }
 
 /**
+ * The confirmed removals that still stand after the password step: only the exact device and
+ * generation pairs already confirmed can remain, rechecked against fresh native facts and the
+ * current account. Automatic choices whose flags cleared drop out; deliberate choices stay.
+ */
+export function recheckedRemovalTargets(
+  confirmed: readonly OwnDeviceReview[],
+  fresh: readonly OwnDeviceReview[],
+  live: readonly DeviceSnapshot[] | null,
+  choices: RestoreChoices,
+): OwnDeviceReview[] {
+  const confirmedKeys = new Set(confirmed.map(deviceKey));
+  return restoreRemovalTargets(fresh, live, choices)
+    .filter((device) => confirmedKeys.has(deviceKey(device)));
+}
+
+/**
  * #59: whether "Get your backup from a trusted friend" opens by itself: on a device restored from
  * the recovery words, until the person dismissed or finished it, while no copy is found, installing
  * or installed.

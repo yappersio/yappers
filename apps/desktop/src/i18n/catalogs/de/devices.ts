@@ -285,6 +285,12 @@ export const deviceMessages = {
       return plural === "one" ? "1 Gerät entfernt" : `${count} Geräte entfernt`;
     },
     removeIncomplete: "Einige Geräte wurden nicht entfernt. Versuche es unter Geräte erneut.",
+    removeSkipped: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return plural === "one"
+        ? "1 Gerät wurde wieder gesehen und nicht entfernt."
+        : `${count} Geräte wurden wieder gesehen und nicht entfernt.`;
+    },
     confirmTitle: "Dein Backup wurde gefunden",
     settingsOverwrite: "Beim Abschließen der Wiederherstellung können die Einstellungen auf diesem Gerät durch die Einstellungen aus dem Backup ersetzt werden.",
     targetChanged: "Dieses Backup kann nicht mehr wiederhergestellt werden.",

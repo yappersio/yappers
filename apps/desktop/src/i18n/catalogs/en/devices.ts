@@ -266,6 +266,8 @@ export const deviceMessages = {
     removeDescription: "They stop getting your messages. A device you still have can be paired again.",
     removed: (count: number) => (count === 1 ? "1 device removed" : `${count} devices removed`),
     removeIncomplete: "Some devices were not removed. Try again from Devices.",
+    removeSkipped: (count: number) =>
+      count === 1 ? "1 device was seen again and was not removed." : `${count} devices were seen again and were not removed.`,
     confirmTitle: "Your backup was found",
     settingsOverwrite: "Finishing this restore may replace settings on this device with settings from the backup.",
     targetChanged: "This backup is no longer available to restore.",

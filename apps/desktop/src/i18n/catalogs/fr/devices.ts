@@ -304,6 +304,12 @@ export const deviceMessages = {
       return plural === "one" ? `${count} appareil retiré` : `${count} appareils retirés`;
     },
     removeIncomplete: "Certains appareils n'ont pas été retirés. Réessaie depuis Appareils.",
+    removeSkipped: (count: number) => {
+      const plural = new Intl.PluralRules("fr-FR").select(count);
+      return plural === "one"
+        ? "1 appareil a été revu et n'a pas été retiré."
+        : `${count} appareils ont été revus et n'ont pas été retirés.`;
+    },
     confirmTitle: "Ta sauvegarde a été trouvée",
     settingsOverwrite: "Terminer la restauration peut remplacer les réglages de cet appareil par ceux de la sauvegarde.",
     targetChanged: "Cette sauvegarde n’est plus disponible pour la restauration.",

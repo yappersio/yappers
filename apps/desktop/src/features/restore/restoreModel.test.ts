@@ -3,9 +3,9 @@ import { describe, expect, it } from "vitest";
 import type { BackupMergeReview, DeviceSnapshot, OwnDeviceReview, RestoreBackupSearch, RestoreCopyKey } from "../../bridge/backend";
 
 import {
-  askCode, askOffersItself, askPhase, coalescedReads, mergeNames, mergeSummary, RESTORE_ASK_POLL_MS, RESTORE_STEP_POLL_MS,
-  liveReviewRows, restorePollMs, restoreRemovalTargets, restoreStepHolds, reviewDeviceSelected, searchOpen, searchSummary, unusedDevices,
-  unusedReviewRows, withReviewChoice,
+  askCode, askOffersItself, askPhase, coalescedReads, mergeNames, mergeSummary, recheckedRemovalTargets, RESTORE_ASK_POLL_MS,
+  RESTORE_STEP_POLL_MS, liveReviewRows, restorePollMs, restoreRemovalTargets, restoreStepHolds, reviewDeviceSelected, searchOpen,
+  searchSummary, unusedDevices, unusedReviewRows, withReviewChoice,
 } from "./restoreModel";
 
 const key: RestoreCopyKey = {
@@ -168,6 +168,29 @@ describe("the restore step (#32/#34)", () => {
       lastActiveAtMs: 300, unused: false, unseenSinceRestore: false, inactive: false,
     });
     expect(liveReviewRows(freshRows, [newerStillSeen])[0]?.lastSeenMs).toBe(300);
+  });
+
+  it("rechecks confirmed removal targets after the password step against fresh facts (#84)", () => {
+    const reviewed = (extra: Partial<OwnDeviceReview> = {}): OwnDeviceReview => ({
+      deviceId: "laptop", deviceGeneration: 1, name: "Laptop", platform: "linux", lastSeenMs: 100,
+      unused: true, unseenSinceRestore: false, inactive: false, ...extra,
+    });
+    const laptop = reviewed();
+    const freshCleared = reviewed({ lastSeenMs: 200, unused: false, unseenSinceRestore: false });
+    const snapshot = device("laptop", { lastActiveAtMs: 200, unused: false, unseenSinceRestore: false });
+    // Automatic selection drops when the fresh native facts cleared its flag.
+    expect(recheckedRemovalTargets([laptop], [freshCleared], [snapshot], new Map())).toEqual([]);
+    // A deliberate choice stays even when the flags cleared meanwhile.
+    const deliberate = withReviewChoice(new Map(), reviewed({ unused: false }), true);
+    expect(recheckedRemovalTargets([reviewed({ unused: false })], [freshCleared], [snapshot], deliberate)
+      .map((row) => row.deviceId)).toEqual(["laptop"]);
+    // A fresh automatic selection the user never confirmed is never added to the removal.
+    const phone = reviewed({ deviceId: "phone", deviceGeneration: 1, lastSeenMs: null, unused: true });
+    expect(recheckedRemovalTargets([laptop], [freshCleared, phone], [snapshot], new Map())).toEqual([]);
+    // A changed generation under the confirmed device id is not the confirmed target.
+    const replaced = reviewed({ deviceGeneration: 2, lastSeenMs: null, unused: true });
+    expect(recheckedRemovalTargets([laptop], [replaced], [device("laptop", { deviceGeneration: 2, unused: true })], new Map()))
+      .toEqual([]);
   });
 
   it("reads on its own only while the step shows a running search (G7-03)", () => {
