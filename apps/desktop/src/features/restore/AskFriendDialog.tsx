@@ -1,8 +1,7 @@
 // #59 "Get your backup from a trusted friend": the person enters a trusted friend's friend code
 // (short or permanent, as Add person takes it) or picks one of their friends, and the app asks that
 // friend directly for the backup. While the ask runs, the steps follow the search's `asking` phase
-// (connecting, found, restoring); then it says how many friends and Spaces are back, or why it did
-// not work, and lets the person try another friend.
+// (connecting, found, restoring). The restore owner takes over an installed copy or review.
 //
 // Owner request 2026-11-06: outside a restore (on any device), the copy installs nothing here. The
 // owner closes this dialog and asks to merge what it would add; a copy that adds nothing says so
@@ -34,19 +33,13 @@ export type AskResult = { outcome: RestoreAskOutcome } | { errorCode: string } |
 type View =
   | { kind: "form"; reason: string | null }
   | { kind: "asking"; name: string | null }
-  | { kind: "unlock" }
-  | { kind: "installed" }
   | { kind: "nothing"; review: BackupMergeReview };
 
-export function AskFriendDialog({ status, friends, onAsk, onUnlock, onDone, onClose }: {
-  /** The search's latest state: `asking` while the ask runs, `installed` once it is back. */
+export function AskFriendDialog({ status, friends, onAsk, onClose }: {
+  /** The search's latest state while the ask runs. */
   status: RestoreBackupSearch | null;
   friends: readonly ContactSnapshot[];
   onAsk(target: AskTarget): Promise<AskResult>;
-  /** Restores a found copy the root could not open alone; resolves with the search after it. */
-  onUnlock(): Promise<RestoreBackupSearch | null>;
-  /** The copy is back: the person goes on. */
-  onDone(): void;
   onClose(): void;
 }) {
   const { messages } = useI18n();
@@ -55,7 +48,6 @@ export function AskFriendDialog({ status, friends, onAsk, onUnlock, onDone, onCl
   const formId = useId();
   const [code, setCode] = useState("");
   const [view, setView] = useState<View>({ kind: "form", reason: null });
-  const [unlocking, setUnlocking] = useState(false);
 
   async function run(target: AskTarget) {
     setView({ kind: "asking", name: "name" in target ? target.name : null });
@@ -68,13 +60,9 @@ export function AskFriendDialog({ status, friends, onAsk, onUnlock, onDone, onCl
       setView({ kind: "nothing", review: result.nothing });
       return;
     }
-    if (result.outcome === "installed") setView({ kind: "installed" });
-    else if (result.outcome === "needs_unlock") setView({ kind: "unlock" });
-    // An older copy than one this device knows: the restore step shows what it holds (#64).
-    else if (result.outcome === "needs_confirm") onClose();
-    // The owner closed this dialog and asks to merge the copy.
-    else if (result.outcome === "review") return;
-    else setView({ kind: "form", reason: ask.reason[result.outcome] ?? null });
+    if (result.outcome === "installed" || result.outcome === "needs_confirm" ||
+      result.outcome === "needs_unlock" || result.outcome === "review") return;
+    setView({ kind: "form", reason: ask.reason[result.outcome] ?? null });
   }
 
   function submit() {
@@ -86,29 +74,14 @@ export function AskFriendDialog({ status, friends, onAsk, onUnlock, onDone, onCl
     void run({ code: target });
   }
 
-  async function unlock() {
-    setUnlocking(true);
-    const next = await onUnlock();
-    setUnlocking(false);
-    if (next?.kind === "installed") setView({ kind: "installed" });
-  }
-
-  const installed = status?.kind === "installed" ? status : null;
   const holder = status?.kind === "asking" ? status.holderName?.trim() || null : null;
   const name = view.kind === "asking" ? holder ?? view.name : null;
   const phase = askPhase(status);
 
-  const footer = view.kind === "installed"
-    ? <HubButton variant="primary" onClick={onDone}>{text.continue}</HubButton>
-    : view.kind === "nothing"
+  const footer = view.kind === "nothing"
       ? <>
         <HubButton variant="secondary" onClick={() => setView({ kind: "form", reason: null })}>{text.askFriend}</HubButton>
         <HubButton variant="primary" onClick={onClose}>{messages.common.close}</HubButton>
-      </>
-      : view.kind === "unlock"
-      ? <>
-        <HubButton variant="secondary" disabled={unlocking} onClick={() => setView({ kind: "form", reason: null })}>{text.askFriend}</HubButton>
-        <HubButton variant="primary" state={Boolean(unlocking) ? "busy" : "idle"} disabled={unlocking} onClick={() => void unlock()}>{text.restore}</HubButton>
       </>
       : view.kind === "asking"
         ? <HubButton variant="secondary" onClick={onClose}>{messages.common.close}</HubButton>
@@ -118,15 +91,12 @@ export function AskFriendDialog({ status, friends, onAsk, onUnlock, onDone, onCl
         </>;
 
   if (view.kind !== "form") {
-    const step = view.kind === "installed" ? text.installed : view.kind === "unlock" ? text.needsUnlock
-      : view.kind === "nothing" ? ask.merge.nothingTitle
+    const step = view.kind === "nothing" ? ask.merge.nothingTitle
         : phase === "connecting" ? ask.connecting(name) : phase === "found" ? ask.found(name) : ask.restoring;
-    const result = view.kind === "installed" && installed !== null ? ask.back(installed.contacts, installed.spaces)
-      : view.kind === "nothing" ? ask.merge.nothingDetail
-        : null;
+    const result = view.kind === "nothing" ? ask.merge.nothingDetail : null;
     return <HubStatusDialog
       open
-      onClose={view.kind === "installed" ? onDone : onClose}
+      onClose={onClose}
       size="md"
       title={ask.title}
       closeLabel={messages.common.close}

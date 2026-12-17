@@ -251,6 +251,9 @@ export const deviceMessages: MessageCatalog["devices"] = {
     removed: (count: number) => `${count} cihaz kaldırıldı`,
     removeIncomplete: "Bazı cihazlar kaldırılamadı. Cihazlar'dan tekrar dene.",
     confirmTitle: "Yedeğin bulundu",
+    settingsOverwrite: "Geri yüklemeyi tamamlamak, bu cihazdaki ayarları yedekteki ayarlarla değiştirebilir.",
+    targetChanged: "Bu yedek artık geri yüklenemiyor.",
+    searchFailed: "Yedek araması tamamlanamadı.",
     confirmBody: (holder: string | null) =>
       holder === null
         ? "Güvendiğin bir arkadaşın yedeğinin bir kopyasını saklıyor. Geri yüklensin mi?"

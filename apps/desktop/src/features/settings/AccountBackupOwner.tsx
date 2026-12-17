@@ -3,15 +3,12 @@
 // then after each change of their owners (debounced), and hourly for the stored ones no store
 // announces. And when an import waits to be finished -- an import a restart cut short, or a file
 // added during a restore whose search ended without installing it -- it says so once, with the
-// way to Settings, Privacy. While a restore's backup search runs it says nothing: the search
-// installs the file chosen during the restore itself (Mac QA 2026-12-04: the prompt read the
-// status before that install finished and stayed up after it, asking for a second step the
-// restore had already done). It looks again on every account change, and takes the prompt back
-// once nothing waits.
+// way to Settings, Privacy. The search owns active restore decisions. Settings can resume
+// an install deferred after the copy was installed, including one with incomplete message history.
 
 import { useEffect } from "react";
+import { useStore } from "zustand";
 
-import { restoreBackupSearch } from "../../bridge/backend";
 import { listenForInvalidations } from "../../bridge/stateEvents";
 
 import { productRouter } from "../../app/router/router";
@@ -22,9 +19,11 @@ import { uiSoundPreferencesStore } from "../../app/sounds/uiSoundPreferences";
 import { useI18n } from "../../i18n/I18nProvider";
 import { toast, type ToastId } from "../../shared/ui/overlay/toast";
 import { appearanceStore } from "../../state/appearance/appearanceStore";
-import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { lockPreferencesStore } from "../lock/lockPreferences";
 import { linkPolicyStore } from "../messageBody/linkPolicyStore";
+import { restoreAskStore } from "../restore/restoreAskStore";
+import { restoreDisposition, restoreReadGuard, searchOpen } from "../restore/restoreModel";
 import { loadAccountBackupStatus, persistBackupPreferences } from "./accountStateExport";
 
 const PERSIST_DEBOUNCE_MS = 5_000;
@@ -38,11 +37,25 @@ export function AccountBackupOwner() {
       ? state.loadState.snapshot.account.accountId
       : null,
   );
+  const ownsImport = useStore(restoreAskStore, (state) => {
+    if (state.accountId !== accountId || state.status === null) return true;
+    if (state.status.kind === "installed") {
+      const { key } = state.status;
+      return key !== null && restoreDisposition(key) === null;
+    }
+    return searchOpen(state.status);
+  });
+  const isCurrentAccount = () => {
+    const { loadState } = canonicalStore.getState();
+    return loadState.kind === "ready" && loadState.snapshot.account.state === "ready" &&
+      loadState.snapshot.account.accountId === accountId;
+  };
 
   useEffect(() => {
     if (accountId === null) return;
     let timer: number | undefined;
     const persist = () => {
+      if (!isCurrentAccount()) return;
       // A capture that cannot be read now (a store that failed to save) waits for the next one.
       persistBackupPreferences(accountId, preference).catch(() => {});
     };
@@ -63,23 +76,23 @@ export function AccountBackupOwner() {
   }, [accountId, preference]);
 
   useEffect(() => {
-    if (accountId === null) return;
+    if (accountId === null || ownsImport) return;
     let current = true;
+    const reads = restoreReadGuard(() => current && isCurrentAccount());
     let shown: ToastId | null = null;
     const take = () => {
       if (shown !== null) toast.dismiss(shown);
       shown = null;
     };
     const look = async () => {
+      const latest = reads.read();
       const status = await loadAccountBackupStatus();
-      if (!current) return;
+      if (!latest()) return;
       if (!status.importPending) {
         take();
         return;
       }
-      const search = await restoreBackupSearch().catch(() => null);
-      if (!current || shown !== null) return;
-      if (search !== null && search.kind !== "none" && search.kind !== "ended") return;
+      if (shown !== null) return;
       shown = toast.show({
         tone: "info",
         title: text.accountBackupFinishPrompt,
@@ -88,7 +101,9 @@ export function AccountBackupOwner() {
         action: {
           label: text.accountBackupFinishImport,
           onAction() {
-            void productRouter.navigate(buildSettingsRoute("privacy"), { state: productLocationState(accountId) });
+            if (current && isCurrentAccount()) {
+              void productRouter.navigate(buildSettingsRoute("privacy"), { state: productLocationState(accountId) });
+            }
           },
         },
       });
@@ -113,7 +128,10 @@ export function AccountBackupOwner() {
     let unlisten: (() => void) | null = null;
     void listenForInvalidations((event) => {
       if (event.accountId !== null && event.accountId !== accountId) return;
-      if (event.full || event.scopes.some((scope) => scope.kind === "account")) check();
+      if (event.full || event.scopes.some((scope) => scope.kind === "account")) {
+        reads.supersede();
+        check();
+      }
     }).then((stop) => {
       if (!current) { stop(); return; }
       unlisten = stop;
@@ -123,7 +141,7 @@ export function AccountBackupOwner() {
       unlisten?.();
       take();
     };
-  }, [accountId, text]);
+  }, [accountId, ownsImport, text]);
 
   return null;
 }

@@ -257,6 +257,9 @@ export const deviceMessages = {
     removed: (count: number) => (count === 1 ? "1 device removed" : `${count} devices removed`),
     removeIncomplete: "Some devices were not removed. Try again from Devices.",
     confirmTitle: "Your backup was found",
+    settingsOverwrite: "Finishing this restore may replace settings on this device with settings from the backup.",
+    targetChanged: "This backup is no longer available to restore.",
+    searchFailed: "The backup search could not finish.",
     confirmBody: (holder: string | null) =>
       `${holder ?? "A trusted friend"} keeps a copy of your backup. Restore it?`,
     confirmMade: "Made",

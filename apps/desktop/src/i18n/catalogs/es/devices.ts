@@ -279,6 +279,9 @@ export const deviceMessages = {
     },
     removeIncomplete: "Algunos dispositivos no se quitaron. Inténtalo de nuevo desde Dispositivos.",
     confirmTitle: "Se encontró tu copia de seguridad",
+    settingsOverwrite: "Al completar la restauración, es posible que los ajustes de la copia sustituyan a los de este dispositivo.",
+    targetChanged: "Esta copia de seguridad ya no está disponible para restaurar.",
+    searchFailed: "No se pudo completar la búsqueda de la copia de seguridad.",
     confirmBody: (holder: string | null) =>
       `${holder ?? "Un amigo de confianza"} guarda una copia de seguridad tuya. ¿Restaurarla?`,
     confirmMade: "Creada",

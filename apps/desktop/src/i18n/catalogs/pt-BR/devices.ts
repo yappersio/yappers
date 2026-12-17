@@ -292,6 +292,9 @@ export const deviceMessages = {
     },
     removeIncomplete: "Alguns dispositivos não foram removidos. Tente de novo em Dispositivos.",
     confirmTitle: "Seu backup foi encontrado",
+    settingsOverwrite: "Concluir a restauração pode substituir as configurações deste dispositivo pelas do backup.",
+    targetChanged: "Este backup não está mais disponível para restauração.",
+    searchFailed: "Não foi possível concluir a busca pelo backup.",
     confirmBody: (holder: string | null) =>
       `${holder ?? "Um amigo de confiança"} guarda uma cópia do seu backup. Restaurar?`,
     confirmMade: "Feito",

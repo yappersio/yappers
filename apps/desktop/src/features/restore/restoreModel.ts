@@ -1,29 +1,80 @@
 // #32/#34: the pure rules of the restore step and the unused-device strip.
 
 import type {
-  BackupMergeReview, DeviceSnapshot, OwnDeviceReview, RestoreAskPhase, RestoreBackupSearch, RestoreSource,
+  BackupMergeReview, DeviceSnapshot, OwnDeviceReview, RestoreAskPhase, RestoreBackupSearch, RestoreCopyKey, RestoreSource,
 } from "../../bridge/backend";
 import { friendCodeToLookUp } from "../people/friendCodePreview";
 import { parseInviteInput } from "../shortCodes/shortCode";
+import { accountSessionStorage } from "../../shared/storage/scopedStorage";
 
-/**
- * Whether the backup search holds the person on the restore step: right after a restore from the words.
- * An installed copy holds once: `continuedVersion` is the installed version the person already went on
- * from in this window session (#65: a reload must not walk them through the step again).
- */
-export function restoreStepHolds(status: RestoreBackupSearch | null, continuedVersion: string | null = null): boolean {
+export function restoreCopyIdentity(key: RestoreCopyKey): string {
+  return [key.owner, key.version, key.authorDeviceId, key.authorGeneration, key.ciphertextHash].join(":");
+}
+
+type RestoreDisposition = "deferred" | "finished";
+const decisionStorageKey = (key: RestoreCopyKey) => `hub.restore.decision.v1.${restoreCopyIdentity(key)}`;
+
+export function restoreDisposition(key: RestoreCopyKey, storage: Pick<Storage, "getItem"> = accountSessionStorage): RestoreDisposition | null {
+  try {
+    const saved = storage.getItem(decisionStorageKey(key));
+    return saved === "deferred" || saved === "finished" ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+export function rememberRestoreDisposition(key: RestoreCopyKey, decision: RestoreDisposition, storage: Pick<Storage, "setItem"> = accountSessionStorage): void {
+  try {
+    storage.setItem(decisionStorageKey(key), decision);
+  } catch {
+    // The current window still keeps the decision if storage is unavailable.
+  }
+}
+
+/** Statuses with an exact, outstanding action. A counter-only Found is progress. */
+export function pendingRestoreCopy(status: RestoreBackupSearch | null): RestoreCopyKey | null {
+  if (status?.kind === "installed") return status.key;
+  if (status?.kind === "confirm_install" || status?.kind === "needs_unlock") {
+    return status.action.kind === "install" ? status.action.key : null;
+  }
+  return null;
+}
+
+export function restoreDecisionView(status: RestoreBackupSearch | null, handled: boolean): "review" | "finish" | null {
+  if (handled) return null;
+  if (status?.kind === "confirm_install") return "review";
+  if (status?.kind === "installed" && status.key !== null) return "finish";
+  return null;
+}
+
+/** Whether a foreground restore still has something to wait for or decide. */
+export function restoreStepHolds(status: RestoreBackupSearch | null, handled = false): boolean {
   if (status === null) return false;
   switch (status.kind) {
     case "searching":
       return status.foreground && !status.deviceSynced;
     case "found":
-    case "needs_unlock":
       return true;
+    case "needs_unlock":
+      return !handled;
+    case "confirm_install":
     case "installed":
-      return status.version !== continuedVersion;
+      return restoreDecisionView(status, handled) !== null;
     default:
       return false;
   }
+}
+
+/** Invalidate in-flight reads when an action, a newer read or an account change supersedes them. */
+export function restoreReadGuard(currentAccount: () => boolean) {
+  let revision = 0;
+  return {
+    read() {
+      const own = ++revision;
+      return () => own === revision && currentAccount();
+    },
+    supersede() { revision += 1; },
+  };
 }
 
 export type RestorePhase = "idle" | "backup" | "devices" | "done";
@@ -177,11 +228,14 @@ export function searchSummary(status: RestoreBackupSearch | null): SearchSummary
     case "confirm_install":
       return "waiting";
     case "installed":
-      return "restored";
+      return status.key === null ? "restored" : "waiting";
     case "ended":
       return status.installed ? "restored" : "not_found";
     case "none":
       return "not_found";
+    case "changed":
+    case "failed":
+      return "waiting";
   }
 }
 
