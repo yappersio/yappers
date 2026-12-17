@@ -1,7 +1,6 @@
 // Windowing policy of `HubTimeline` (design-system 6.46), independent of the
 // engine. Below the threshold every group is mounted and drawn; above it `@tanstack/react-virtual` (D10) picks
-// the range and this module turns the range into in-flow slices with
-// spacers. The timeline anchors a measured message row in either mode.
+// the range. The timeline anchors a measured message row in either mode.
 // Heights are cached per (experience, width bucket, group key) and serve as
 // the engine's estimates, so a switch into windowing starts from the heights
 // the reader already saw.
@@ -70,16 +69,7 @@ export class HeightCache {
 }
 
 // ---------------------------------------------------------------------------
-// Slices: the mounted groups in order, with spacers standing in for the rest.
-
-export interface ItemBox {
-  start: number;
-  end: number;
-}
-
-export type WindowSlice =
-  | { kind: "item"; index: number }
-  | { kind: "spacer"; key: string; height: number };
+// The mounted groups in DOM order.
 
 /**
  * Merges the engine's range with the indexes that must stay mounted (the
@@ -90,37 +80,6 @@ export function mountedIndexes(range: readonly number[], kept: readonly number[]
   for (const index of range) if (index >= 0 && index < count) all.add(index);
   for (const index of kept) if (index >= 0 && index < count) all.add(index);
   return [...all].sort((a, b) => a - b);
-}
-
-/**
- * Lays mounted indexes out in flow: a spacer before the first, between
- * non-adjacent ones and after the last, each as tall as the groups it
- * replaces. `origin` is the list's start offset in the scroller (the
- * engine's scroll margin); `total` its full height.
- */
-export function windowSlices(
-  indexes: readonly number[],
-  box: (index: number) => ItemBox,
-  origin: number,
-  total: number,
-): WindowSlice[] {
-  const slices: WindowSlice[] = [];
-  let cursor = origin;
-  for (const index of indexes) {
-    const { start, end } = box(index);
-    const gap = start - cursor;
-    if (gap > 0.5) slices.push({ kind: "spacer", key: `before-${index}`, height: gap });
-    slices.push({ kind: "item", index });
-    cursor = end;
-  }
-  const tail = origin + total - cursor;
-  if (tail > 0.5) slices.push({ kind: "spacer", key: "end", height: tail });
-  return slices;
-}
-
-/** Every group mounted: the unwindowed layout. */
-export function allSlices(count: number): WindowSlice[] {
-  return Array.from({ length: count }, (_, index) => ({ kind: "item", index }) as const);
 }
 
 // ---------------------------------------------------------------------------

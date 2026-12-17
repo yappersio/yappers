@@ -10,8 +10,8 @@
 // pages below the last group as the reader scrolls down, and the jump pill
 // takes the reader back to the newest messages.
 //
-// Groups stay in flow with spacers for unmounted ranges. The virtualizer supplies
-// sizes and indexes. TimelinePosition owns the reader's pin and offset in both
+// The virtualizer supplies stable coordinates for the windowed groups.
+// TimelinePosition owns the reader's pin and offset in both
 // modes, including late measurements, remounts and history replacements.
 
 import { measureElement as measureWithEngine, useVirtualizer } from "@tanstack/react-virtual";
@@ -54,7 +54,6 @@ import {
   HeightCache,
   OVERSCAN_GROUPS,
   READER_INTENT_MS,
-  allSlices,
   arrivalsToSettle,
   createAnnouncer,
   groupIndex,
@@ -66,11 +65,9 @@ import {
   shouldLoadNewer,
   shouldLoadOlder,
   shouldWindow,
-  windowSlices,
   type Announcer,
   type OlderStatus,
   type ReaderAnchor,
-  type WindowSlice,
 } from "./timelineWindow";
 
 export type { OlderStatus, TimelineGroupInfo };
@@ -351,7 +348,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
 
   // The group holding the reader's top row: kept mounted while windowed.
   const anchorIndex = resolveAnchorIndex(keyIndex, anchor.current);
-  let slices: WindowSlice[];
+  let indexes: number[];
+  let listHeight: number | undefined;
   if (windowed) {
     const range = virtualizer.getVirtualItems().map((item) => item.index);
     // The reader's group stays mounted through a data commit, whatever the range, so the
@@ -361,16 +359,12 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     // The destination itself must have a real height, even if the engine
     // still has the previous range or a tall estimate for the last group.
     if (position.atNewest || pendingFocus.current) kept.push(groups.length - 1);
-    const indexes = mountedIndexes(range, kept, groups.length);
-    const boxes = virtualizer.measurementsCache;
-    slices = windowSlices(
-      indexes,
-      (index) => boxes[index] ?? { start: listOrigin, end: listOrigin },
-      listOrigin,
-      virtualizer.getTotalSize(),
-    );
+    // Mounting an estimated group must not shift an already measured row.
+    // Allocate the height and place each group in the same coordinate system.
+    indexes = mountedIndexes(range, kept, groups.length);
+    listHeight = virtualizer.getTotalSize();
   } else {
-    slices = allSlices(groups.length);
+    indexes = groups.map((_, index) => index);
   }
 
   // -------------------------------------------------------------------------
@@ -808,7 +802,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     beginNewest();
   }, [followToken, beginNewest]);
 
-  // Includes virtual range and spacer changes, even if the outer box kept its size.
+  // Includes virtual measurements even if the outer box kept its size.
   useLayoutEffect(() => { reconcile(); });
   const pillRef = useRef<HTMLButtonElement>(null);
   function jumpToNewest() {
@@ -854,23 +848,14 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
               {head}
             </div>
           )}
-          <ol ref={listRef} data-scope="timeline" data-part="list" aria-label={label} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-list">
-            {slices.map((slice) => {
-              if (slice.kind === "spacer") {
-                return (
-                  <li
-                    key={`spacer-${slice.key}`}
-                    aria-hidden="true"
-                    data-scope="timeline"
-                    data-part="spacer"
-                    style={{ blockSize: slice.height }} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-spacer"
-                  />
-                );
-              }
-              const group = groups[slice.index];
+          <ol ref={listRef} data-scope="timeline" data-part="list" aria-label={label}
+            style={windowed ? { position: "relative", blockSize: listHeight } : undefined}
+            className="hub-has-scope hub-scope-timeline hub-has-part hub-part-list">
+            {indexes.map((index) => {
+              const group = groups[index];
               const key = groupKey(group);
-              const day = days?.[slice.index];
-              const opensDay = day !== undefined && (slice.index === 0 || days?.[slice.index - 1].key !== day.key);
+              const day = days?.[index];
+              const opensDay = day !== undefined && (index === 0 || days?.[index - 1].key !== day.key);
               const dayLabel = opensDay ? day.label : null;
               const dayDetail = opensDay ? (day.detail ?? null) : null;
               const arriving =
@@ -885,7 +870,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
                 <TimelineItem
                   key={key}
                   itemKey={key}
-                  index={slice.index}
+                  index={index}
+                  top={windowed ? (virtualizer.measurementsCache[index]?.start ?? listOrigin) - listOrigin : undefined}
                   setSize={setSize}
                   group={group}
                   renderGroup={renderGroup}

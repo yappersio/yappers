@@ -4,7 +4,6 @@ import {
   ESTIMATED_GROUP_HEIGHT_PX,
   HeightCache,
   WINDOW_THRESHOLD_MESSAGES,
-  allSlices,
   arrivalsToSettle,
   centredTop,
   createAnnouncer,
@@ -19,8 +18,6 @@ import {
   shouldLoadOlder,
   shouldLoadNewer,
   shouldWindow,
-  windowSlices,
-  type ItemBox,
   type ReaderAnchor,
 } from "./timelineWindow";
 
@@ -57,41 +54,6 @@ describe("HeightCache", () => {
 describe("mountedIndexes", () => {
   it("adds the kept groups to the range, sorted and unique", () => {
     expect(mountedIndexes([10, 11, 12], [3, 11, 40, 99], 50)).toEqual([3, 10, 11, 12, 40]);
-  });
-});
-
-describe("windowSlices", () => {
-  const boxes: ItemBox[] = Array.from({ length: 10 }, (_, index) => ({ start: 50 + index * 100, end: 150 + index * 100 }));
-  const box = (index: number) => boxes[index];
-
-  it("puts spacers before, between and after the mounted groups", () => {
-    const slices = windowSlices([2, 3, 7], box, 50, 1_000);
-    expect(slices).toEqual([
-      { kind: "spacer", key: "before-2", height: 200 },
-      { kind: "item", index: 2 },
-      { kind: "item", index: 3 },
-      { kind: "spacer", key: "before-7", height: 300 },
-      { kind: "item", index: 7 },
-      { kind: "spacer", key: "end", height: 200 },
-    ]);
-  });
-
-  it("keeps the list's total height", () => {
-    const slices = windowSlices([4, 5], box, 50, 1_000);
-    const height = slices.reduce((sum, slice) => sum + (slice.kind === "spacer" ? slice.height : 100), 0);
-    expect(height).toBe(1_000);
-  });
-
-  it("is one spacer before the engine has a range", () => {
-    expect(windowSlices([], box, 50, 1_000)).toEqual([{ kind: "spacer", key: "end", height: 1_000 }]);
-  });
-
-  it("mounts everything unwindowed", () => {
-    expect(allSlices(3)).toEqual([
-      { kind: "item", index: 0 },
-      { kind: "item", index: 1 },
-      { kind: "item", index: 2 },
-    ]);
   });
 });
 
