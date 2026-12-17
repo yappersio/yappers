@@ -13,6 +13,17 @@ export const MAX_DEVICE_NAME_LENGTH = 64;
 
 let defaultName: string | null = null;
 let draft: string | null = null;
+const listeners = new Set<() => void>();
+
+function notifyPairingDeviceName(): void {
+  for (const listener of [...listeners]) listener();
+}
+
+/** Subscribes the mounted field to the one displayed/submitted draft. */
+export function subscribePairingDeviceName(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
 
 /** The value the field shows: what the person typed, else the default host name. */
 export function pairingDeviceNameValue(): string {
@@ -21,30 +32,42 @@ export function pairingDeviceNameValue(): string {
 
 /** Remembers the machine's default name so the field is prefilled once it arrives. */
 export function setPairingDefaultDeviceName(name: string): void {
+  if (defaultName === name) return;
   defaultName = name;
+  notifyPairingDeviceName();
 }
 
 /** Records the person's edit; `""` means they cleared the field (which keeps the default). */
 export function setPairingDeviceNameDraft(value: string): void {
+  if (draft === value) return;
   draft = value;
+  notifyPairingDeviceName();
 }
 
 /** Clears only the edit; the default stays known for the next pairing screen. */
 export function clearPairingDeviceName(): void {
+  if (draft === null) return;
   draft = null;
+  notifyPairingDeviceName();
 }
 
 /** Test seam: forget both the cached default and any draft. */
 export function resetPairingDeviceName(): void {
+  if (defaultName === null && draft === null) return;
   defaultName = null;
   draft = null;
+  notifyPairingDeviceName();
 }
 
 /** Loads the machine's default name once; failures leave the field empty. */
 export async function loadDefaultPairingDeviceName(): Promise<string> {
   if (defaultName !== null) return defaultName;
   const name = await localDeviceDefaultName();
-  defaultName = typeof name === "string" ? name : "";
+  const resolved = typeof name === "string" ? name : "";
+  if (defaultName !== resolved) {
+    defaultName = resolved;
+    notifyPairingDeviceName();
+  }
   return defaultName;
 }
 

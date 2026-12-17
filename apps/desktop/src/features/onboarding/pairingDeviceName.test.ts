@@ -9,12 +9,14 @@ vi.mock("../../bridge/backend", () => bridge);
 import {
   applyChosenPairingDeviceName,
   chosenPairingDeviceName,
+  clearPairingDeviceName,
   loadDefaultPairingDeviceName,
   MAX_DEVICE_NAME_LENGTH,
   pairingDeviceNameValue,
   resetPairingDeviceName,
   setPairingDefaultDeviceName,
   setPairingDeviceNameDraft,
+  subscribePairingDeviceName,
 } from "./pairingDeviceName";
 
 beforeEach(() => {
@@ -55,5 +57,25 @@ describe("pairing device name", () => {
     setPairingDeviceNameDraft(" CANER-PC ");
     await expect(applyChosenPairingDeviceName()).resolves.toBeNull();
     expect(bridge.renameLocalDevice).not.toHaveBeenCalled();
+  });
+
+  it("clears the displayed draft on cancel so restarting pairing and completing keeps the default", async () => {
+    bridge.localDeviceDefaultName.mockResolvedValue("CANER-PC");
+    await loadDefaultPairingDeviceName();
+    const seen = vi.fn();
+    const unsubscribe = subscribePairingDeviceName(seen);
+    setPairingDeviceNameDraft("Work phone");
+    expect(pairingDeviceNameValue()).toBe("Work phone");
+    // Cancelling clears the one draft the field displays and the completion reads.
+    clearPairingDeviceName();
+    expect(seen).toHaveBeenCalledTimes(2);
+    expect(pairingDeviceNameValue()).toBe("CANER-PC");
+    expect(chosenPairingDeviceName()).toBeNull();
+    // Restarting pairing and accepting the displayed value without editing renames nothing.
+    await expect(applyChosenPairingDeviceName()).resolves.toBeNull();
+    expect(bridge.renameLocalDevice).not.toHaveBeenCalled();
+    unsubscribe();
+    setPairingDeviceNameDraft("Study phone");
+    expect(seen).toHaveBeenCalledTimes(2);
   });
 });
