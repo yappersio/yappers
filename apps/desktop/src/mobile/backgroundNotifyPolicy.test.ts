@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 
+import { spaceSummary } from "../app/notifications/notificationFixtures";
 import { notificationPreferencesStore } from "../app/notifications/notificationPreferences";
+import { SCOPED_SPACE_LIST_KEY } from "../features/scopedSpaces/scopedSpaceQueryRuntime";
+import { scopedSpaceQueryStore } from "../features/scopedSpaces/scopedSpaceQueryStore";
 import { backgroundPolicy, pushBackgroundPolicy, type BackgroundCopy } from "./backgroundNotifyPolicy";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -11,6 +14,7 @@ vi.mock("../app/notifications/readAccount", () => ({
 
 const native = vi.mocked(invoke);
 const originalPreferences = notificationPreferencesStore.getState().preferences;
+const originalEntries = scopedSpaceQueryStore.getState().entries;
 const copy = { untitledGroup: "Group" } as BackgroundCopy;
 
 beforeEach(() => {
@@ -22,6 +26,7 @@ beforeEach(() => {
 afterEach(() => {
   pushBackgroundPolicy(null, copy);
   notificationPreferencesStore.setState({ preferences: originalPreferences });
+  scopedSpaceQueryStore.setState({ entries: originalEntries });
   vi.useRealTimers();
 });
 
@@ -99,6 +104,18 @@ it("visits mute lists linearly and preserves every active choice", () => {
     });
     const spaces = Array.from({ length: size }, (_, i) => `space-${i}`);
     const channels = spaces.map(space => `${space}/channel`);
+    scopedSpaceQueryStore.setState({
+      entries: {
+        [SCOPED_SPACE_LIST_KEY]: {
+          kind: "spaceList",
+          status: "ready",
+          requestGeneration: 0,
+          errorCode: null,
+          spaces: spaces.map(spaceId => spaceSummary({ spaceId })),
+          syncing: [],
+        },
+      },
+    });
     notificationPreferencesStore.setState({
       preferences: {
         ...originalPreferences,
@@ -113,6 +130,8 @@ it("visits mute lists linearly and preserves every active choice", () => {
     const policy = backgroundPolicy("account", copy);
     expect(policy?.mutedSpaces).toEqual(spaces.slice(1));
     expect(policy?.mutedChannels).toEqual(channels.slice(1));
+    expect(policy?.levels[spaces[0]]).toBe("all");
+    expect(spaces.slice(1).every(space => policy?.levels[space] === "nothing")).toBe(true);
     return reads;
   }
   const small = visits(64);

@@ -7,11 +7,10 @@ import { invoke } from "@tauri-apps/api/core";
 
 import { notificationLevelsStore, spaceNotificationLevel } from "../app/notifications/notificationLevels";
 import {
-  activeMutedChannels,
-  activeMutedSpaces,
   activeTimedChatMutes,
   notificationPreferencesStore,
 } from "../app/notifications/notificationPreferences";
+import { channelMuteUntilKey, spaceMuteKey } from "../app/notifications/muteUntil";
 import { readReadyAccount } from "../app/notifications/readAccount";
 import { readChatPreferences } from "../features/groups/chatPreferences";
 import { groupDataSnapshot } from "../features/groups/groupData";
@@ -64,6 +63,18 @@ export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
   const { untitledGroup: _untitled, ...wireCopy } = copy;
   const account = readReadyAccount(canonicalStore, accountId);
   if (account === null) return null;
+  const muteActive = (key: string) => {
+    const end = preferences.mutedUntil[key];
+    return end === undefined || end > now;
+  };
+  const mutedSpaces = preferences.mutedSpaces.filter(room => muteActive(spaceMuteKey(room)));
+  const mutedChannels = preferences.mutedChannels.filter(channel => muteActive(channelMuteUntilKey(channel)));
+  const mutedSpaceIds = new Set(mutedSpaces);
+  const unmutedPreferences = { ...preferences, mutedSpaces: [] };
+  const notificationLevels = notificationLevelsStore.getState();
+  const notificationLevel = (room: string) => mutedSpaceIds.has(room)
+    ? "nothing"
+    : spaceNotificationLevel(unmutedPreferences, notificationLevels, room);
   const entries = scopedSpaceQueryStore.getState().entries;
   const memberNames = knownMemberNames(entries);
   const contacts: Record<string, string> = {};
@@ -76,7 +87,7 @@ export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
   const spaces: Record<string, { name: string; group: boolean; channels: Record<string, string> }> = {};
   const list = entries[SCOPED_SPACE_LIST_KEY];
   for (const space of list?.kind === "spaceList" ? list.spaces.slice(0, MAX_ENTRIES) : []) {
-    levels[space.spaceId] = spaceNotificationLevel(preferences, notificationLevelsStore.getState(), space.spaceId);
+    levels[space.spaceId] = notificationLevel(space.spaceId);
     const channels: Record<string, string> = {};
     const known = entries[scopedChannelsKey(space.spaceId)];
     for (const channel of known?.kind === "channels" ? known.channels.slice(0, MAX_ENTRIES) : []) channels[channel.channelId] = channel.name;
@@ -91,13 +102,13 @@ export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
       if (group.archived) continue;
       const name = groupLabel(group, namer, copy.untitledGroup);
       spaces[group.groupId] = { name, group: true, channels: { [group.textChannelId]: name } };
-      levels[group.groupId] = spaceNotificationLevel(preferences, notificationLevelsStore.getState(), group.groupId);
+      levels[group.groupId] = notificationLevel(group.groupId);
     }
   }
   return {
     accountId, enabled: preferences.desktop, showContent: preferences.showContent, doNotDisturb: preferences.doNotDisturb,
     eventsEnabled: inboxEventGates(inboxPreferencesStore.getState().preferences),
-    mutedSpaces: activeMutedSpaces(preferences, now).slice(0, MAX_ENTRIES), mutedChannels: activeMutedChannels(preferences, now).slice(0, MAX_ENTRIES),
+    mutedSpaces: mutedSpaces.slice(0, MAX_ENTRIES), mutedChannels: mutedChannels.slice(0, MAX_ENTRIES),
     mutedChats: [...new Set([...readChatPreferences(accountId).muted, ...activeTimedChatMutes(preferences, now)])].slice(0, MAX_ENTRIES), levels, ownNames: [...ownNames].slice(0, MAX_ENTRIES),
     contacts, spaces, copy: wireCopy,
   };
