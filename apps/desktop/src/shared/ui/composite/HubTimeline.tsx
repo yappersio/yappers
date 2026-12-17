@@ -436,7 +436,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   // prepend near the bottom must not start paging in the opposite direction.
   const olderIntent = useRef(false);
   const newerIntent = useRef(false);
-  const olderRequest = useRef<{ frontier: string | null; loading: boolean } | null>(null);
+  const olderRequest = useRef<{ frontier: string | null; loading: boolean; anchorSet: boolean } | null>(null);
   const newerRequest = useRef<{ frontier: string | null; loading: boolean } | null>(null);
   const requestNewer = useCallback((metrics: ScrollMetrics) => {
     const { hasNewer: more, newerStatus: status } = newer.current;
@@ -477,7 +477,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const input = { hasOlder: more, status, scrollTop, clientHeight };
     if (!shouldLoadOlder(input) || (!olderIntent.current && metrics.scrollHeight > clientHeight)) return;
     olderIntent.current = false;
-    olderRequest.current = { frontier: history.current.oldest, loading: false };
+    olderRequest.current = { frontier: history.current.oldest, loading: false, anchorSet: false };
     loadOlder.current();
   }, [position]);
 
@@ -487,6 +487,18 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     anchorContentTop.current = null;
     held.current = null;
   }, []);
+
+  const captureAnchor = useCallback((viewport: HTMLElement, list: HTMLElement) => {
+    const found = firstVisibleRow(viewport, list);
+    if (!found || found.offset >= viewport.clientHeight) {
+      clearAnchor();
+      return;
+    }
+    const { row, group, index } = found.anchor;
+    anchor.current = { row, group, fromEnd: groupCount.current - 1 - index };
+    anchorOffset.current = found.offset;
+    anchorContentTop.current = viewport.scrollTop + found.offset;
+  }, [clearAnchor]);
 
   // The saved row is a measurement from before the change. Compare it once
   // against layout after the commit, then remember the resulting offset.
@@ -500,8 +512,9 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const rawTop = viewport.scrollTop;
     const hold = held.current;
     const row = anchor.current && findRow(list, anchor.current.row);
-    const prepend = olderRequest.current !== null && olderRequest.current.frontier !== history.current.oldest;
-    const keepPrependAnchor = prepend && row !== null;
+    const olderPage = olderRequest.current;
+    const prepend = olderPage !== null && olderPage.frontier !== history.current.oldest;
+    const keepPrependAnchor = row !== null && (prepend || olderPage?.anchorSet === true);
     const offset = (element: HTMLElement) =>
       element.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
     let restoreGroup: HTMLElement | undefined;
@@ -542,13 +555,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     // combined layout correction and reader movement.
     if (position.atNewest) clearAnchor();
     else if (!position.awaitingNewest && (!keepPrependAnchor && result === "moved" || !row || hold?.element.isConnected)) {
-      const found = firstVisibleRow(viewport, list);
-      if (found && found.offset < viewport.clientHeight) {
-        const { row, group, index } = found.anchor;
-        anchor.current = { row, group, fromEnd: groupCount.current - 1 - index };
-        anchorOffset.current = found.offset;
-        anchorContentTop.current = viewport.scrollTop + found.offset;
-      } else clearAnchor();
+      captureAnchor(viewport, list);
     } else if (row && !position.awaitingNewest) {
       const rowOffset = offset(row);
       if (result === "moved") anchorOffset.current = rowOffset;
@@ -564,7 +571,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       requestOlder(metrics);
       requestNewer(metrics);
     }
-  }, [position, saved, clearAnchor, remember, syncPill, reportReader, markScrolling, requestOlder, requestNewer]);
+  }, [position, saved, clearAnchor, captureAnchor, remember, syncPill, reportReader, markScrolling, requestOlder, requestNewer]);
 
   // A collapsed run can keep its control in place up to the real end of
   // the list. Never manufacture scrollable space below the final message.
@@ -638,6 +645,12 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         touchY = y;
       }
       readerInput.current = direction;
+      const olderPage = olderRequest.current;
+      if (direction === "up" && olderPage !== null && !olderPage.anchorSet &&
+          olderPage.frontier === history.current.oldest && !position.atNewest) {
+        captureAnchor(viewport, list);
+        olderPage.anchorSet = true;
+      }
       if (direction === "up" && !olderRequest.current) olderIntent.current = true;
       else if (direction !== "up") olderIntent.current = false;
       newerIntent.current = direction === "down";
@@ -665,7 +678,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       window.removeEventListener("keydown", navigation, true);
       endScrolling();
     };
-  }, [position, reconcile, requestOlder, requestNewer, stopJump, endScrolling]);
+  }, [position, reconcile, captureAnchor, requestOlder, requestNewer, stopJump, endScrolling]);
 
   // A reveal or the first windowed commit can reuse existing item nodes.
   useLayoutEffect(() => {
