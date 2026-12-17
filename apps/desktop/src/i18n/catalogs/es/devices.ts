@@ -55,6 +55,7 @@ export const deviceMessages = {
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Directa" : path === "relayed" ? "Por retransmisión" : "Ruta desconocida",
   ledgerTitle: "Tus dispositivos",
   ledgerDescription: "Este dispositivo primero, luego tus otros dispositivos.",
+  hideRemoved: "Ocultar dispositivos revocados",
   securityNotesTitle: "Notas de seguridad",
   rootSeedNote:
     "Tus palabras de recuperación controlan tu cuenta. Nunca se envían a un dispositivo que emparejas.",

@@ -56,6 +56,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Doğrudan" : path === "relayed" ? "Sunucu üzerinden" : "Yol bilinmiyor",
   ledgerTitle: "Cihazların",
   ledgerDescription: "Önce bu cihaz, sonra diğer cihazların.",
+  hideRemoved: "Kaldırılan cihazları gizle",
   securityNotesTitle: "Güvenlik notları",
   rootSeedNote:
     "Hesabını kurtarma kelimelerin yönetir. Eşleştirdiğin cihazlara gönderilmez.",

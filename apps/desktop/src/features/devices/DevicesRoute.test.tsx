@@ -15,6 +15,7 @@ import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart } from "../../test/markup";
 import { DevicesRoute } from "./DevicesRoute";
 import { DeviceRemovalNotice } from "./DeviceRemovalNotice";
+import { setHideRemovedDevices } from "./deviceListPreferences";
 import type { DevicesProjection } from "./deviceModel";
 
 function device(
@@ -117,8 +118,9 @@ describe("DevicesRoute", () => {
     expect(html).toContain("This device isn&#x27;t listed");
   });
 
-  it("shows a revoked device as Removed, not as a cutoff explanation", () => {
-    const html = render(
+  it("hides a revoked device by default, and shows it as Removed when the checkbox is off", () => {
+    setHideRemovedDevices("account-1", true);
+    const hidden = render(
       <DevicesRoute
         projection={projection({
           devices: [
@@ -128,8 +130,26 @@ describe("DevicesRoute", () => {
         })}
       />,
     );
-    expect(html).toContain(">Removed<");
-    expect(html).not.toContain("cutoff");
+    expect(hidden).not.toContain(">Removed<");
+    expect(byRole(hidden, "checkbox", "Hide removed devices")?.attrs.checked).toBeDefined();
+
+    setHideRemovedDevices("account-1", false);
+    try {
+      const html = render(
+        <DevicesRoute
+          projection={projection({
+            devices: [
+              device("local", 1, "active", true),
+              device("b", 1, "revoked", false),
+            ],
+          })}
+        />,
+      );
+      expect(html).toContain(">Removed<");
+      expect(html).not.toContain("cutoff");
+    } finally {
+      setHideRemovedDevices("account-1", true);
+    }
   });
 
   it("shows where a background removal stands on its own row", () => {

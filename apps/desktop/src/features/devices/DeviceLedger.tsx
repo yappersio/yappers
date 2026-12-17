@@ -3,6 +3,7 @@ import { ChevronRight, Laptop } from "lucide-react";
 
 import type { DeviceSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { DeviceRemovalCue } from "./DeviceRemovalCue";
 import { DeviceStateCue } from "./DeviceStateCue";
 import {
@@ -11,6 +12,7 @@ import {
   orderedDevices,
   type DeviceTarget,
 } from "./deviceModel";
+import { setHideRemovedDevices, useHideRemovedDevices } from "./deviceListPreferences";
 
 /**
  * The device ledger (design-system 10.15, N): every device as a two-line row
@@ -33,7 +35,10 @@ export function DeviceLedger({
   onSelect(target: DeviceTarget): void;
 }) {
   const { messages } = useI18n();
+  const account = accountId ?? "";
+  const hideRemoved = useHideRemovedDevices(account);
   const ordered = orderedDevices(devices);
+  const visible = hideRemoved ? ordered.filter((device) => device.status !== "revoked") : ordered;
   return (
     <section className="device-ledger" aria-labelledby="device-ledger-title">
       <div className="device-section-heading">
@@ -47,8 +52,15 @@ export function DeviceLedger({
           {messages.devices.activeCount(deviceStateCounts(devices).active)}
         </span>
       </div>
+      <HubCheckbox
+        className="device-ledger-hide"
+        size={16}
+        checked={hideRemoved}
+        onCheckedChange={(checked) => setHideRemovedDevices(account, checked)}
+        label={messages.devices.hideRemoved}
+      />
       <ol className="device-ledger-list">
-        {ordered.map((device) => {
+        {visible.map((device) => {
           const name = deviceDisplayName(device, devices, messages.devices);
           const isSelected =
             selected !== null &&

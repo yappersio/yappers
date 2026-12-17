@@ -76,6 +76,10 @@
   color: var(--hub-text-tertiary);
 }
 
+.device-ledger-hide {
+  padding-inline: var(--hub-space-2);
+}
+
 .device-ledger > .device-section-heading {
   min-block-size: var(--hub-control-sm);
   margin-block-end: 0;
