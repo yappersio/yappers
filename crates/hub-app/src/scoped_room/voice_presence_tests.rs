@@ -1108,6 +1108,50 @@ async fn a_fresh_joiner_sees_who_is_in_voice_within_seconds() {
     let _ = owner_session.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_new_member_can_join_voice_while_channel_admission_catches_up() {
+    let owner = TestAccount::create("TEST-voice-owner").await;
+    let joiner = TestAccount::create("TEST-voice-member").await;
+    let (room_id, _) = space_with_members(&owner, &[], 1_000);
+    let voice = open_voice_channel(&owner, room_id, "lounge", 1_050);
+    for (holder, peer) in [(&owner, &joiner), (&joiner, &owner)] {
+        holder.app.scoped_rooms().register_account_authority(
+            peer.app.scoped_rooms().local_account_authority(room_id).unwrap(),
+        );
+    }
+    invite_and_join(&owner, &joiner, room_id, 1_100);
+    joiner.app.scoped_room_runtime.note_joining(
+        room_id,
+        owner.account_id(),
+        owner.endpoint_id(),
+    );
+    assert!(governance::state(&joiner.app, room_id).unwrap().is_member(joiner.account_id()));
+    assert!(!knows_channel(&joiner, room_id, voice));
+    let channel_ops =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::channel_scope(room_id, voice))
+            .unwrap();
+
+    let app = Arc::clone(&joiner.app);
+    let device = Arc::clone(&joiner.device);
+    let (joining, started) = tokio::sync::oneshot::channel();
+    let join = tokio::spawn(async move {
+        joining.send(()).unwrap();
+        app.scoped_rooms().join_voice(&device, room_id, voice)
+    });
+    started.await.unwrap();
+    // The same worker can admit the channel only after the join starts.
+    let app = Arc::clone(&joiner.app);
+    tokio::spawn(async move {
+        app.scoped_rooms()
+            .import_operations(room_id, channel_ops, Vec::new())
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    join.await.unwrap().expect("join as soon as channel standing commits");
+    assert_eq!(in_voice(&joiner, room_id, voice), [joiner.account_id()]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_voice_join_carries_no_camera_until_the_hub_publishes_one() {
     let owner = TestAccount::create("camera-listen-owner").await;
