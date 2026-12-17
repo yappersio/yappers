@@ -16,8 +16,9 @@ use hub_core::{
         SpaceWakeRegisteredState,
     },
 };
-use hub_crypto::DeviceKeyBundle;
-use hub_store::{SpaceWakeChannelChoice, SpaceWakeWakerRegistration};
+use hub_crypto::{DeviceKeyBundle, mailbox::MailboxSecret};
+use hub_room::GovernanceState;
+use hub_store::{SpaceWakeRegistrationRecord, SpaceWakeWakerRegistration};
 use std::{collections::BTreeSet, sync::Arc};
 
 use super::projection::SpaceWakeMessageFacts;
@@ -67,6 +68,15 @@ pub(crate) struct SpaceWakeRegisterAnswer {
     pub state: SpaceWakeRegisteredState,
 }
 
+fn known_membership(state: &GovernanceState, account: AccountId) -> Option<bool> {
+    if state.is_member(account) {
+        return Some(true);
+    }
+    // A partial room can contain its genesis before it has the join. A
+    // previously admitted join distinguishes that from a confirmed removal.
+    state.founded_here(account).then_some(false)
+}
+
 impl ScopedRoomUseCases {
     /// #170: whether this device is `room_id`'s active waker now.
     pub(crate) fn space_wake_active_waker(
@@ -75,20 +85,19 @@ impl ScopedRoomUseCases {
         device: DeviceId,
         now_ms: u64,
     ) -> bool {
-        self.space_wake_standing_wakers(room_id, now_ms)
-            .first()
-            .is_some_and(|waker| waker.device == device)
+        self.space_wake_standing_wakers(room_id, now_ms, None)
+            .is_some_and(|(wakers, _)| wakers.first().is_some_and(|waker| waker.device == device))
     }
 
     /// #170: whether `account` still holds the standing a waker needs: a
     /// current member whose role mask passes `grants_mirror`.
-    pub(crate) fn space_wake_waker_permitted(&self, room_id: RoomId, account: AccountId) -> bool {
-        governance::state(&self.app, room_id).is_ok_and(|state| {
-            state.is_member(account)
-                && state
-                    .permission_of(account)
-                    .is_some_and(RoomPermissions::grants_mirror)
-        })
+    pub(crate) fn space_wake_waker_permitted(
+        &self,
+        room_id: RoomId,
+        account: AccountId,
+    ) -> Option<bool> {
+        let state = governance::state(&self.app, room_id).ok()?;
+        known_membership(&state, account).map(|member| member && state.may_mirror(account))
     }
 
     /// #170: announces or clears this device's waker hint in one Space.
@@ -281,24 +290,6 @@ impl ScopedRoomUseCases {
             return refused;
         }
         let store = self.app.store();
-        let held = store
-            .space_wake_registration(room_id, peer_account, peer_device.0)
-            .ok()
-            .flatten();
-        if let Some(held) = &held
-            && held.revision >= registration.revision
-        {
-            let state = if held.revision == registration.revision && held == &registration {
-                SpaceWakeRegisteredState::STORED
-            } else {
-                SpaceWakeRegisteredState::STALE
-            };
-            return SpaceWakeRegisterAnswer {
-                revision: registration.revision,
-                current: held.revision,
-                state,
-            };
-        }
         let registration_revision = registration.revision;
         let accepted = if registration.is_clear() {
             store.clear_space_wake_registration(
@@ -314,38 +305,47 @@ impl ScopedRoomUseCases {
             Ok(current) => {
                 // Index the row the store actually holds, not merely the one
                 // this attempt sent: a racing newer revision wins locally too.
-                let change =
-                    match store.space_wake_registration(room_id, peer_account, peer_device.0) {
-                        Ok(Some(stored)) => Some(SpaceWakeRegistrationChange::Set(Box::new(
-                            SpaceWakeWakerRegistration {
-                                room: room_id,
-                                account: peer_account,
-                                device: peer_device.0,
-                                registration: stored,
-                            },
-                        ))),
-                        Ok(None) => Some(SpaceWakeRegistrationChange::Clear {
+                let Ok(held) = store.space_wake_registration(room_id, peer_account, peer_device.0)
+                else {
+                    self.app
+                        .sibling_wake
+                        .space_wake_registration_rebuild(room_id);
+                    return refused;
+                };
+                let exact = if registration.is_clear() {
+                    held.is_none()
+                } else {
+                    held.as_ref() == Some(&registration)
+                };
+                let current = held
+                    .as_ref()
+                    .map_or(current, |row| current.max(row.revision));
+                let change = match held {
+                    Some(registration) => {
+                        SpaceWakeRegistrationChange::Set(Box::new(SpaceWakeWakerRegistration {
                             room: room_id,
                             account: peer_account,
                             device: peer_device.0,
-                        }),
-                        Err(_) => None,
-                    };
-                match change {
-                    Some(change) => self
-                        .app
-                        .sibling_wake
-                        .space_wake_registration_changed(change),
-                    // The store could not be re-read; a reload is the safe answer.
-                    None => self
-                        .app
-                        .sibling_wake
-                        .space_wake_registration_rebuild(room_id),
-                }
+                            registration,
+                        }))
+                    }
+                    None => SpaceWakeRegistrationChange::Clear {
+                        room: room_id,
+                        account: peer_account,
+                        device: peer_device.0,
+                    },
+                };
+                self.app
+                    .sibling_wake
+                    .space_wake_registration_changed(change);
                 SpaceWakeRegisterAnswer {
                     revision: registration_revision,
                     current,
-                    state: SpaceWakeRegisteredState::STORED,
+                    state: if exact && current == registration_revision {
+                        SpaceWakeRegisteredState::STORED
+                    } else {
+                        SpaceWakeRegisteredState::STALE
+                    },
                 }
             }
             Err(_) => refused,
@@ -374,7 +374,7 @@ impl ScopedRoomUseCases {
     fn wake_governance(
         &self,
         room_id: RoomId,
-    ) -> Result<Arc<hub_room::GovernanceState>, super::ScopedRoomError> {
+    ) -> Result<Arc<GovernanceState>, super::ScopedRoomError> {
         #[cfg(test)]
         if FAIL_WAKE_GOVERNANCE.get() == Some(room_id) {
             FAIL_WAKE_GOVERNANCE.set(None);
@@ -391,13 +391,7 @@ impl ScopedRoomUseCases {
     ) -> Option<impl Fn(AccountId) -> Option<bool>> {
         let state = self.wake_governance(room_id).ok()?;
         state.genesis_operation_id()?;
-        Some(move |account| {
-            if state.is_member(account) {
-                Some(true)
-            } else {
-                state.founded_here(account).then_some(false)
-            }
-        })
+        Some(move |account| known_membership(&state, account))
     }
 
     /// Only a verified departure permits membership-based cleanup.
@@ -409,56 +403,85 @@ impl ScopedRoomUseCases {
         self.space_wake_membership_lookup(room_id)?(account)
     }
 
+    /// Member-side cleanup needs proof of prior standing before clearing.
+    pub(crate) fn space_wake_member_membership(
+        &self,
+        room_id: RoomId,
+        account: AccountId,
+    ) -> Option<bool> {
+        let directory = self.space_directory().ok()?;
+        let state = governance::state(&self.app, room_id).ok();
+        let entries = directory.entries();
+        let first = entries.partition_point(|entry| entry.room_id < room_id);
+        if entries
+            .get(first..)?
+            .iter()
+            .take_while(|entry| entry.room_id == room_id)
+            .any(|entry| {
+                !state
+                    .as_ref()
+                    .is_some_and(|state| state.is_admitted(entry.membership_operation_id))
+            })
+        {
+            return None;
+        }
+        let state = state?;
+        if directory.is_departed(room_id) {
+            // A new join can commit before directory upkeep publishes it.
+            // A sibling's LEFT must cover this exact incarnation.
+            if state
+                .membership(account)
+                .is_some_and(|id| !directory.has_left(room_id, id))
+            {
+                return None;
+            }
+            return Some(false);
+        }
+        if let Some(incarnation) = state.membership(account) {
+            return if directory.has_left(room_id, incarnation) {
+                None
+            } else {
+                Some(true)
+            };
+        }
+        // A bounded directory cannot rule out a live rejoin it omitted.
+        if directory.dropped() != 0 {
+            return None;
+        }
+        known_membership(&state, account)
+    }
+
+    // A cold projection without a genesis or the local join can return
+    // an empty channel list. It is not a verified replacement for All.
+    pub(crate) fn space_wake_channels(
+        &self,
+        account: AccountId,
+        room: RoomId,
+    ) -> Result<Vec<RoomChannelId>, ()> {
+        let state = governance::state(&self.app, room).map_err(|_| ())?;
+        if state.genesis_operation_id().is_none()
+            || (!state.is_archived() && !state.is_member(account))
+        {
+            return Err(());
+        }
+        self.channels(room)
+            .map(|channels| {
+                channels
+                    .into_iter()
+                    .map(|channel| channel.channel_id)
+                    .collect()
+            })
+            .map_err(|_| ())
+    }
+
     /// The account's existing wake interests for this Space, as a registration policy.
-    /// No local state, a muted Space, or a disabled choice sends nothing.
+    /// A missing snapshot leaves the current registration pending.
     pub(crate) fn space_wake_settings(
         &self,
         account: AccountId,
         room_id: RoomId,
-    ) -> SpaceWakeSettings {
-        let Some(local) = self.app.sibling_wake.local(account) else {
-            return SpaceWakeSettings {
-                enabled: false,
-                level: SpaceWakeLevel::MENTIONS,
-                channels: Vec::new(),
-            };
-        };
-        if !local.enabled || local.muted_spaces.as_slice().contains(&room_id) {
-            return SpaceWakeSettings {
-                enabled: false,
-                level: SpaceWakeLevel::MENTIONS,
-                channels: Vec::new(),
-            };
-        }
-        let mut channels: Vec<SpaceWakeChannelChoice> = local
-            .channels
-            .as_slice()
-            .iter()
-            .filter(|channel| channel.room == room_id)
-            .map(|channel| SpaceWakeChannelChoice {
-                channel: channel.channel,
-                all: channel.all,
-            })
-            .collect();
-        channels.sort_by_key(|choice| choice.channel);
-        channels.dedup_by_key(|choice| choice.channel);
-        // Push review: a Space this device chose "All" for is registered at level ALL with its
-        // channel mutes as the only overrides, so a channel the expansion missed (new, unlisted,
-        // past the 64-channel bound, or a failed channel lookup) still wakes. Any other Space
-        // stays mentions-only by default, an explicit All choice carried as that channel's ALL.
-        if self.app.sibling_wake.local_all_space(account, room_id) {
-            channels.retain(|choice| !choice.all);
-            return SpaceWakeSettings {
-                enabled: true,
-                level: SpaceWakeLevel::ALL,
-                channels,
-            };
-        }
-        SpaceWakeSettings {
-            enabled: true,
-            level: SpaceWakeLevel::MENTIONS,
-            channels,
-        }
+    ) -> Option<SpaceWakeSettings> {
+        self.app.sibling_wake.local_space_settings(account, room_id)
     }
 
     /// Up to two mailbox stores this device can be woken at, with the local
@@ -467,34 +490,28 @@ impl ScopedRoomUseCases {
         &self,
         account: AccountId,
         device: &DeviceKeyBundle,
-    ) -> Vec<SpaceWakeMailbox> {
-        let Ok(Some(image)) = self.app.store().mailbox().current_control_image(account) else {
-            return Vec::new();
-        };
-        let Ok(locator) = image.row().own_authority.decode() else {
-            return Vec::new();
-        };
+    ) -> Option<(Vec<SpaceWakeMailbox>, MailboxSecret)> {
+        let image = self
+            .app
+            .store()
+            .mailbox()
+            .current_control_image(account)
+            .ok()??;
+        let locator = image.row().own_authority.decode().ok()?;
         let mut mailboxes = Vec::new();
         for bytes in locator.routes.as_slice() {
-            let Ok(route_entry) = bytes.decode() else {
-                continue;
-            };
-            let Ok(introduction) = route_entry.store.decode() else {
-                continue;
-            };
+            let route_entry = bytes.decode().ok()?;
+            let introduction = route_entry.store.decode().ok()?;
             let store: StoreId = introduction.store_id;
-            let Ok(Some(control)) = self.app.store().mailbox().store_control(account, store) else {
-                continue;
-            };
-            let Ok(roster) = control.roster.decode() else {
-                continue;
-            };
-            let Ok(slot_key) = device.derive_mailbox_slot(store, roster.allocation) else {
-                continue;
-            };
-            let Ok(slot) = hub_crypto::mailbox::slot_id(slot_key.public_key(), store) else {
-                continue;
-            };
+            let control = self
+                .app
+                .store()
+                .mailbox()
+                .store_control(account, store)
+                .ok()??;
+            let roster = control.roster.decode().ok()?;
+            let slot_key = device.derive_mailbox_slot(store, roster.allocation).ok()?;
+            let slot = hub_crypto::mailbox::slot_id(slot_key.public_key(), store).ok()?;
             mailboxes.push(SpaceWakeMailbox {
                 store,
                 allocation: roster.allocation,
@@ -509,42 +526,139 @@ impl ScopedRoomUseCases {
                 break;
             }
         }
-        mailboxes
+        Some((mailboxes, MailboxSecret::from_bytes(image.row().mrs.into())))
     }
 
     /// The online devices that announced a waker hint and whose account may
     /// wake, in the one shared waker order.
-    pub(crate) fn space_wake_wakers(&self, room_id: RoomId, now_ms: u64) -> Vec<SpaceWakeWaker> {
-        let Some((local_device, _)) = self.space_wake_local() else {
-            return Vec::new();
-        };
-        self.space_wake_standing_wakers(room_id, now_ms)
-            .into_iter()
-            .filter(|waker| waker.device != local_device.device_id())
-            .collect()
+    #[cfg(test)]
+    pub(crate) fn space_wake_wakers(
+        &self,
+        room: RoomId,
+        local: DeviceId,
+        now_ms: u64,
+    ) -> Option<Vec<SpaceWakeWaker>> {
+        self.space_wake_candidates(room, local, now_ms)
+            .map(|(candidates, _)| candidates)
     }
 
-    /// Every online device with a waker hint whose account passes
-    /// `grants_mirror` and whose manifest names that device, this one
-    /// included. A raw presence hint from a plain member is ignored here.
-    fn space_wake_standing_wakers(&self, room_id: RoomId, now_ms: u64) -> Vec<SpaceWakeWaker> {
-        let Ok(state) = governance::state(&self.app, room_id) else {
-            return Vec::new();
-        };
-        let mut wakers = Vec::new();
-        for (account, device, mirror) in self
+    pub(crate) fn space_wake_candidates(
+        &self,
+        room_id: RoomId,
+        local_device: DeviceId,
+        now_ms: u64,
+    ) -> Option<(Vec<SpaceWakeWaker>, bool)> {
+        if !self
             .app
             .scoped_room_runtime
             .space_presence()
-            .waker_devices(room_id, now_ms)
+            .has_remote_wake_presence(room_id)
         {
-            if !state
-                .permission_of(account)
-                .is_some_and(RoomPermissions::grants_mirror)
-            {
+            return None;
+        }
+        self.space_wake_standing_wakers(room_id, now_ms, Some(local_device))
+    }
+
+    pub(crate) fn space_wake_observed_absence(
+        &self,
+        room: RoomId,
+        registration: &SpaceWakeRegistrationRecord,
+        now_ms: u64,
+    ) -> bool {
+        self.app
+            .scoped_room_runtime
+            .space_presence()
+            .observed_wake_absence(
+                room,
+                registration.account,
+                DeviceId::from_bytes(registration.device),
+                now_ms,
+            )
+    }
+
+    pub(crate) fn space_wake_saved_waker_permitted(
+        &self,
+        room: RoomId,
+        registration: &SpaceWakeRegistrationRecord,
+    ) -> Option<bool> {
+        if !self.space_wake_waker_permitted(room, registration.account)? {
+            return Some(false);
+        }
+        let authority = self.resolve_authority(room, registration.account).ok()?;
+        Some(
+            authority
+                .current_manifest()
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .any(|device| {
+                    device.device_id.into_bytes() == registration.device
+                        && device.iroh_endpoint_id.into_bytes() == registration.endpoint
+                }),
+        )
+    }
+
+    pub(crate) fn space_wake_current_waker(
+        &self,
+        room: RoomId,
+        waker: SpaceWakeWaker,
+        now_ms: u64,
+    ) -> bool {
+        if self.space_wake_waker_permitted(room, waker.account) != Some(true)
+            || !self
+                .app
+                .scoped_room_runtime
+                .space_presence()
+                .current_remote_waker(room, waker.account, waker.device, waker.generation, now_ms)
+        {
+            return false;
+        }
+        self.resolve_authority(room, waker.account)
+            .is_ok_and(|authority| {
+                authority
+                    .current_manifest()
+                    .id_body
+                    .active_devices
+                    .as_slice()
+                    .iter()
+                    .any(|device| {
+                        device.device_id == waker.device
+                            && device.device_generation == waker.generation
+                            && device.iroh_endpoint_id == waker.endpoint
+                            && device.encryption_public_key == waker.encryption_key
+                    })
+            })
+    }
+
+    /// Reads the first eligible distinct endpoints in presence order. The
+    /// device running a member pass is excluded before authority lookup.
+    fn space_wake_standing_wakers(
+        &self,
+        room: RoomId,
+        now_ms: u64,
+        exclude_local: Option<DeviceId>,
+    ) -> Option<(Vec<SpaceWakeWaker>, bool)> {
+        let state = governance::state(&self.app, room).ok()?;
+        let presence = self.app.scoped_room_runtime.space_presence();
+        let mut after = None;
+        let mut wakers: Vec<SpaceWakeWaker> = Vec::new();
+        let mut complete = true;
+        let limit = if exclude_local.is_some() { 2 } else { 1 };
+        while wakers.len() < limit {
+            let Some(candidate) = presence.next_waker(room, after, now_ms, exclude_local.is_none())
+            else {
+                break;
+            };
+            after = Some(candidate.order);
+            let (non_mirror, device, account) = candidate.order;
+            if Some(device) == exclude_local || !state.may_mirror(account) {
                 continue;
             }
-            let Ok(authority) = self.resolve_authority(room_id, account) else {
+            let Ok(authority) = self.resolve_authority(room, account) else {
+                // An unavailable manifest neither disqualifies this peer
+                // nor hides other independently verified candidates.
+                complete = false;
                 continue;
             };
             let Some(entry) = authority
@@ -553,20 +667,28 @@ impl ScopedRoomUseCases {
                 .active_devices
                 .as_slice()
                 .iter()
-                .find(|entry| entry.device_id == device)
+                .find(|entry| {
+                    entry.device_id == device && entry.device_generation == candidate.generation
+                })
             else {
                 continue;
             };
+            if wakers
+                .iter()
+                .any(|waker| waker.endpoint == entry.iroh_endpoint_id)
+            {
+                continue;
+            }
             wakers.push(SpaceWakeWaker {
                 endpoint: entry.iroh_endpoint_id,
                 account,
                 device,
+                generation: candidate.generation,
+                available_since_ms: candidate.available_since_ms,
                 encryption_key: entry.encryption_public_key,
-                mirror,
+                mirror: !non_mirror,
             });
         }
-        wakers
-            .sort_by_key(|waker| hub_core::space_wake::waker_order_key(waker.device, waker.mirror));
-        wakers
+        Some((wakers, complete))
     }
 }
