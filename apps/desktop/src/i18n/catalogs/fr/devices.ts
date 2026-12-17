@@ -107,6 +107,11 @@ export const deviceMessages = {
   platformLabel: "Plateforme",
   addedLabel: "Ajouté",
   lastSeenLabel: "Dernière activité",
+  rename: "Renommer",
+  renameTitle: "Renommer cet appareil",
+  renameDescription: "Le nom que vos autres appareils voient pour celui-ci.",
+  renameLabel: "Nom de l'appareil",
+  renameReset: "Utiliser le nom de l'ordinateur",
   platform: (platform: string): string => {
     switch (platform) {
       case "windows":

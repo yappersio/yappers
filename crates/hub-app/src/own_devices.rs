@@ -250,20 +250,6 @@ impl HubApp {
         }
     }
 
-    /// The label this device's newest signed declaration carries, if the account view can be
-    /// prepared: used at startup so a name chosen at pairing or by a rename survives a restart.
-    pub fn declared_own_device_label(&self) -> Option<DeviceLabel> {
-        let identity = self.store().local_identity().ok()??;
-        let prepared = self
-            .prepare_rebuilt_account_view(identity.account_id())
-            .ok()?;
-        prepared
-            .base
-            .device_features()
-            .get(&(identity.device_id(), identity.device_generation()))
-            .and_then(|declared| declared.label.clone())
-    }
-
     /// Renames this device and publishes the declaration at once so the account's other devices
     /// learn the new label. A failure leaves the previous local label in place.
     pub fn rename_local_device(
@@ -273,6 +259,29 @@ impl HubApp {
         platform: &str,
         now_ms: u64,
     ) -> Result<Option<OperationId>, crate::AccountCheckpointError> {
+        self.redeclare_local_device_label(device, name, platform, now_ms, true)
+    }
+
+    /// Resets this device's label to the machine's default name and publishes it, so automatic
+    /// names follow the OS again. A failure leaves the previous local label in place.
+    pub fn reset_local_device_label(
+        &self,
+        device: &DeviceKeyBundle,
+        name: &str,
+        platform: &str,
+        now_ms: u64,
+    ) -> Result<Option<OperationId>, crate::AccountCheckpointError> {
+        self.redeclare_local_device_label(device, name, platform, now_ms, false)
+    }
+
+    fn redeclare_local_device_label(
+        &self,
+        device: &DeviceKeyBundle,
+        name: &str,
+        platform: &str,
+        now_ms: u64,
+        edited: bool,
+    ) -> Result<Option<OperationId>, crate::AccountCheckpointError> {
         let previous = self
             .own_devices
             .label
@@ -281,7 +290,7 @@ impl HubApp {
         let previous_value = previous.value.clone();
         let previous_edited = previous.edited;
         drop(previous);
-        self.set_local_device_label(name, platform);
+        self.write_local_device_label(name, platform, edited);
         match self.account_checkpoints().declare_device(device, now_ms) {
             Ok(operation) => {
                 if operation.is_some()

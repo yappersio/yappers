@@ -123,6 +123,11 @@ describe("DeviceInspector", () => {
     expect(visible).not.toContain("Device local");
   });
 
+  it("offers Rename on this device's details only", () => {
+    expect(byRole(render([LOCAL, REMOTE], "local"), "button", "Rename")).not.toBeNull();
+    expect(byRole(render([LOCAL, REMOTE], "remote"), "button", "Rename")).toBeNull();
+  });
+
   it("folds the ids and the key version into collapsed Technical details", () => {
     const html = render([LOCAL, REMOTE], "remote");
     expect(isExpanded(html, "Technical details")).toBe(false);

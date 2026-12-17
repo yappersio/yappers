@@ -2603,6 +2603,49 @@ fn declarations_carry_labels_refresh_daily_and_age_a_silent_sibling() {
     assert!(!app.own_device_inactive(fixture.account_id, own, at(60)));
 }
 
+/// #81: an automatic name follows the machine's new default, an explicit rename publishes its
+/// chosen name, and resetting returns to the machine default.
+#[test]
+fn an_automatic_label_follows_the_machine_default_and_a_reset_drops_the_override() {
+    let fixture = Fixture::new("own-device-label-refresh");
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    let app = fixture.app();
+    let own = (device.device_id(), device.generation());
+    let shown = || {
+        fixture.prepared().base.device_features()[&own]
+            .label
+            .as_ref()
+            .unwrap()
+            .name
+            .as_str()
+            .to_owned()
+    };
+    app.init_local_device_label("Old PC", "windows");
+    assert!(
+        app.account_checkpoints()
+            .declare_device(device, NOW)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(shown(), "Old PC");
+    app.init_local_device_label("Study PC", "windows");
+    assert!(
+        app.account_checkpoints()
+            .declare_device(device, NOW)
+            .unwrap()
+            .is_some(),
+        "a changed machine name publishes without waiting for the daily refresh"
+    );
+    assert_eq!(shown(), "Study PC");
+    app.rename_local_device(device, "Work phone", "windows", NOW + 1)
+        .unwrap();
+    assert_eq!(shown(), "Work phone");
+    app.reset_local_device_label(device, "Study PC", "windows", NOW + 2)
+        .unwrap();
+    assert_eq!(shown(), "Study PC");
+}
+
 /// #84: a sibling with no declaration and no live observation has unknown last-seen evidence:
 /// never unused, inactive or unseen since a restore (this isn't even a restored device here).
 #[test]

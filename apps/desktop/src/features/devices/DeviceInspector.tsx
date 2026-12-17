@@ -18,6 +18,7 @@ import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { DeviceRemovalCue } from "./DeviceRemovalCue";
+import { RenameDeviceDialog } from "./RenameDeviceDialog";
 import { DeviceStateCue } from "./DeviceStateCue";
 import { DeviceCleanupPicker } from "./DeviceCleanupPicker";
 import { deviceRevokeRequest, type DeviceCleanupChoice } from "./deviceRevoke";
@@ -65,6 +66,7 @@ export function DeviceInspector({
   const openModal = useUtilityStore((state) => state.openModal);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [retryingRemoval, setRetryingRemoval] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const device = findProjectedDevice(projection, target);
   const name =
     device === null ? text.inspectorTitle : deviceDisplayName(device, projection.devices, text);
@@ -186,10 +188,22 @@ export function DeviceInspector({
                 )}
               </dd>
             </div>
-            {device.name !== null && (
+            {(device.name !== null || device.isLocal) && (
               <div>
                 <dt data-type="section-label">{text.nameLabel}</dt>
-                <dd dir="auto">{device.name}</dd>
+                <dd dir="auto">
+                  {device.name}
+                  {device.isLocal && (
+                    <HubButton
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setRenaming(true)}
+                    >
+                      {text.rename}
+                    </HubButton>
+                  )}
+                </dd>
               </div>
             )}
             {device.platform !== null && (
@@ -283,6 +297,13 @@ export function DeviceInspector({
         </>
       )}
     </SheetPanel>
+    {renaming && device?.isLocal === true && (
+      <RenameDeviceDialog
+        currentName={device.name ?? ""}
+        onSnapshot={(snapshot) => canonicalStore.getState().acceptSnapshot(snapshot)}
+        onClose={() => setRenaming(false)}
+      />
+    )}
     {password.prompt}
     </>
   );

@@ -123,12 +123,13 @@ impl DesktopState {
         super::device_book::local_label().0.unwrap_or_default()
     }
 
-    /// Renames this device and publishes the declaration at once; blank keeps the machine's
-    /// default. Returns the refreshed snapshot the app shows after the rename.
+    /// Renames this device and publishes the declaration at once; blank resets to the machine's
+    /// default name and forgets the explicit override. Returns the refreshed snapshot.
     pub async fn rename_local_device(&self, name: String) -> Result<AppSnapshot, DesktopStateError> {
         let (default_name, platform) = super::device_book::local_label();
         let trimmed = name.trim();
-        let chosen = if trimmed.is_empty() {
+        let reset = trimmed.is_empty();
+        let chosen = if reset {
             default_name.unwrap_or_default()
         } else {
             trimmed.to_owned()
@@ -141,14 +142,33 @@ impl DesktopState {
             device.lock();
             return Err(DesktopStateError::DeviceUnlock);
         }
-        let result = self.app.rename_local_device(
-            device.signing_device(),
-            &chosen,
-            platform,
-            super::now_ms(),
-        );
+        let result = if reset {
+            self.app.reset_local_device_label(
+                device.signing_device(),
+                &chosen,
+                platform,
+                super::now_ms(),
+            )
+        } else {
+            self.app.rename_local_device(
+                device.signing_device(),
+                &chosen,
+                platform,
+                super::now_ms(),
+            )
+        };
         device.lock();
         result.map_err(|_| DesktopStateError::StateUnavailable)?;
+        if let Ok(Some(identity)) = self.app.store().local_identity() {
+            let device_id = encode_id(identity.device_id().as_bytes());
+            if reset {
+                self.local_device_labels
+                    .forget(&device_id, identity.device_generation());
+            } else {
+                self.local_device_labels
+                    .remember(&device_id, identity.device_generation(), &chosen);
+            }
+        }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let account = *self
             .account

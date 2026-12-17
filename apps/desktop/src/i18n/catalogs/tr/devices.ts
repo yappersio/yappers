@@ -89,6 +89,11 @@ export const deviceMessages: MessageCatalog["devices"] = {
   platformLabel: "Platform",
   addedLabel: "Eklendi",
   lastSeenLabel: "Son görülme",
+  rename: "Yeniden adlandır",
+  renameTitle: "Bu cihazı yeniden adlandır",
+  renameDescription: "Diğer cihazlarının bu cihaz için gördüğü ad.",
+  renameLabel: "Cihaz adı",
+  renameReset: "Bilgisayarın adını kullan",
   platform: (platform: string): string => {
     switch (platform) {
       case "windows":
