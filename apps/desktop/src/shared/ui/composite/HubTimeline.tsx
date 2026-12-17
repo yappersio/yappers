@@ -920,29 +920,42 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       else if (!olderPage.settling &&
           (olderPage.loading || olderStatus === "error" || olderPage.frontier !== history.current.oldest || !hasOlder)) {
         olderPage.settling = true;
-        // Item observers deliver their measurements in an animation frame.
-        // Reconcile in that frame, then recapture after its layout commits.
-        requestAnimationFrame(() => {
+        let measured: { height: number; anchorTop: number | null } | undefined;
+        const settlePrepend = () => {
           if (olderRequest.current !== olderPage) return;
           reconcile();
-          requestAnimationFrame(() => {
-            if (olderRequest.current !== olderPage) return;
-            reconcile();
-            const viewport = viewportRef.current;
-            const list = listRef.current;
-            if (viewport !== null && list !== null && viewport.clientHeight > 0 && !position.restoring &&
-                !position.atNewest && !position.awaitingNewest) {
-              captureAnchor(viewport, list);
-              remember();
-              reportReader();
+          const viewport = viewportRef.current;
+          const list = listRef.current;
+          if (viewport !== null && list !== null && viewport.clientHeight > 0 && !position.restoring &&
+              !position.atNewest && !position.awaitingNewest) {
+            if (virtualizer.options.enabled) {
+              // A first offset correction can mount a different range. Keep
+              // the old anchor until those rows' measurements reach the DOM.
+              const height = virtualizer.getTotalSize();
+              const anchorTop = anchorContentTop.current;
+              const boxes = virtualizer.measurementsCache;
+              const pending = Math.abs(list.offsetHeight - height) > 1 ||
+                [...elements.current.values()].some((element) => {
+                  const box = boxes[Number(element.dataset.index)];
+                  return !box || Math.abs(element.offsetHeight - box.size) > 1;
+                });
+              if (pending || measured?.height !== height || measured?.anchorTop !== anchorTop) {
+                measured = { height, anchorTop };
+                requestAnimationFrame(settlePrepend);
+                return;
+              }
             }
-            olderRequest.current = null;
-            if (!viewport) return;
-            const metrics = metricsOf(viewport);
-            requestOlder(metrics);
-            requestNewer(metrics);
-          });
-        });
+            captureAnchor(viewport, list);
+            remember();
+            reportReader();
+          }
+          olderRequest.current = null;
+          if (!viewport) return;
+          const metrics = metricsOf(viewport);
+          requestOlder(metrics);
+          requestNewer(metrics);
+        };
+        requestAnimationFrame(settlePrepend);
       }
     }
     const newerPage = newerRequest.current;
