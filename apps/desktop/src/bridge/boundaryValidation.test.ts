@@ -89,6 +89,7 @@ it("reads current recovery preview statuses and runs the reviewed install and fi
   if (copy.kind !== "confirm_install") throw new Error("Expected a preview review");
   await expect(confirmRestoreBackup({ ...copy.action, token: "0".repeat(64) })).resolves.toEqual({ kind: "changed" });
   await expect(confirmRestoreBackup(copy.action)).resolves.toMatchObject({ kind: "installed", key: copy.action.key, ciphertextHash: null });
+  expect(backend.handles("finish_account_backup_import")).toBe(true);
   await expect(backend.invoke("finish_account_backup_import", { accountId: restoreKey.owner, ciphertextHash: copy.action.key.ciphertextHash }))
     .rejects.toMatchObject({ code: "account_import_selection_changed" });
   await expect(confirmRestoreBackup({ kind: "apply", key: copy.action.key })).resolves

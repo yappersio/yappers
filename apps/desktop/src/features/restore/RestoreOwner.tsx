@@ -366,9 +366,10 @@ function RestoreOwnerBody({
     return secret === null ? null : secret === "" ? undefined : secret;
   }
 
-  async function runRestoreAction<T>(action: () => Promise<T>, allowDismissedAsk = false): Promise<T | null> {
-    const request = friendRequests.get(accountId);
-    if (working.current || !current() || (request !== undefined && !(allowDismissedAsk && request.cancelled))) return null;
+  const askBlocksRestore = () => friendRequests.get(accountId)?.cancelled === false;
+
+  async function runRestoreAction<T>(action: () => Promise<T>): Promise<T | null> {
+    if (working.current || !current() || askBlocksRestore()) return null;
     working.current = true;
     reads.supersede();
     setBusy(true);
@@ -666,10 +667,11 @@ function RestoreOwnerBody({
   }
 
   if (phase === "devices" && devices !== null) return <DevicesStep accountId={accountId} devices={devices} onDone={finishDevices} />;
+  const waitingForAsk = askBlocksRestore();
   const view = restoreDecisionView(status, decision === "finished" || (decision === "deferred" && !askOpen));
   if (pending !== null && (!startedEmpty || askOpen) && view !== null &&
     (status?.kind === "confirm_install" || status?.kind === "installed")) {
-    return <RestoreDecisionDialog key={pendingIdentity} status={status} busy={busy}
+    return <RestoreDecisionDialog key={pendingIdentity} status={status} busy={busy} waitingForAsk={waitingForAsk}
       history={partial !== null && partial.identity === pendingIdentity ? partial.history : null}
       onDismiss={() => {
         if (working.current || !current() || currentStatus.current !== status) return;
@@ -686,7 +688,7 @@ function RestoreOwnerBody({
   }
   if (status?.kind === "needs_unlock" && (showFetch ||
     (pending !== null && (askOpen || (!startedEmpty && decision === null))))) {
-    return <BackupStep status={status} busy={busy} dismissOnly onSkip={() => {
+    return <BackupStep status={status} busy={busy} waitingForAsk={waitingForAsk} dismissOnly onSkip={() => {
       if (working.current || !current() || currentStatus.current !== status) return;
       if (pending !== null) remember(pending, "deferred");
       if (status.action.kind === "fetch") setDismissedFetch(status.action.target);
@@ -703,7 +705,7 @@ function RestoreOwnerBody({
   }
   if (!startedEmpty && phase === "backup" && status !== null &&
     (restoreStepHolds(status, decision !== null) || status.kind === "asking")) {
-    return <BackupStep status={status} busy={busy} onAsk={available ? openRestoreAsk : undefined} onSkip={() => {
+    return <BackupStep status={status} busy={busy} waitingForAsk={waitingForAsk} onAsk={available ? openRestoreAsk : undefined} onSkip={() => {
       void runRestoreAction(async () => {
         const text = messages.devices.restore;
         const answer = await confirm({ title: text.skipTitle, description: text.skipDescription,
@@ -718,7 +720,7 @@ function RestoreOwnerBody({
         // Leave only once Skip is saved. A failed save keeps this step.
         await skipRestoreBackupSearch();
         void toDevices();
-      }, true);
+      });
     }} />;
   }
   if (answered.length > 0 && !answeredDeferred && phase !== "backup" && phase !== "devices") {
@@ -738,9 +740,10 @@ function RestoreOwnerBody({
   return null;
 }
 
-function BackupStep({ status, busy, dismissOnly = false, onAsk, onSkip, onUnlock }: {
+function BackupStep({ status, busy, waitingForAsk, dismissOnly = false, onAsk, onSkip, onUnlock }: {
   status: RestoreBackupSearch;
   busy: boolean;
+  waitingForAsk: boolean;
   dismissOnly?: boolean;
   /** #59: opens "Get your backup from a trusted friend"; absent when this device may not ask. */
   onAsk?: () => void;
@@ -751,13 +754,14 @@ function BackupStep({ status, busy, dismissOnly = false, onAsk, onSkip, onUnlock
   const text = messages.devices.restore;
   const device = status.kind === "searching" ? status.deviceName : null;
   const fetching = status.kind === "needs_unlock" && status.action.kind === "fetch";
+  const dismissLocked = busy || (waitingForAsk && !dismissOnly);
   const footer = <>
-      <HubButton variant="secondary" disabled={busy} onClick={onSkip}>{dismissOnly ? text.notNow : text.continueWithoutBackup}</HubButton>
+      <HubButton variant="secondary" disabled={dismissLocked} onClick={onSkip}>{dismissOnly ? text.notNow : text.continueWithoutBackup}</HubButton>
       {!device && onAsk !== undefined && (status.kind === "searching" || status.kind === "asking") && (
-        <HubButton variant="primary" disabled={busy} onClick={onAsk}>{text.askFriend}</HubButton>
+        <HubButton variant="primary" disabled={busy || waitingForAsk} onClick={onAsk}>{text.askFriend}</HubButton>
       )}
       {status.kind === "needs_unlock" && (
-        <HubButton variant="primary" state={busy ? "busy" : "idle"} disabled={busy} onClick={onUnlock}>
+        <HubButton variant="primary" state={busy ? "busy" : "idle"} disabled={busy || waitingForAsk} onClick={onUnlock}>
           {fetching ? text.unlockToFetch : text.restore}
         </HubButton>
       )}
@@ -766,14 +770,17 @@ function BackupStep({ status, busy, dismissOnly = false, onAsk, onSkip, onUnlock
     <HubStatusDialog
       open
       onClose={onSkip}
-      dismissLocked={busy}
+      dismissLocked={dismissLocked}
       size="md"
       title={text.title}
       closeLabel={messages.common.close}
       step={status.kind === "found" ? text.found
         : status.kind === "needs_unlock" ? fetching ? text.fetchUnlock : text.needsUnlock
           : device ? text.connectingDevice(device) : text.searching}
-      content={status.kind === "needs_unlock" && status.action.kind === "install" ? text.settingsOverwrite : undefined}
+      content={<>
+        {waitingForAsk && <p role="status">{text.askPending}</p>}
+        {status.kind === "needs_unlock" && status.action.kind === "install" && text.settingsOverwrite}
+      </>}
       tip={!device && status.kind !== "needs_unlock" ? { label: messages.common.details, children: text.searchingDetail } : undefined}
       footer={footer}
     />
@@ -909,10 +916,11 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
   );
 }
 
-function RestoreDecisionDialog({ status, history, busy, onDismiss, onConfirm }: {
+function RestoreDecisionDialog({ status, history, busy, waitingForAsk, onDismiss, onConfirm }: {
   status: Extract<RestoreBackupSearch, { kind: "confirm_install" | "installed" }>;
   history: ImportedHistory | null;
   busy: boolean;
+  waitingForAsk: boolean;
   onDismiss(): void;
   onConfirm(): void;
 }) {
@@ -934,10 +942,11 @@ function RestoreDecisionDialog({ status, history, busy, onDismiss, onConfirm }: 
       description={review === null ? text.settingsOverwrite : text.confirmBody(holder)} closeLabel={messages.common.close}
       footer={<>
         <HubButton variant="secondary" disabled={busy} onClick={onDismiss}>{text.notNow}</HubButton>
-        <HubButton variant="primary" state={busy ? "busy" : "idle"} disabled={busy} onClick={onConfirm}>
+        <HubButton variant="primary" state={busy ? "busy" : "idle"} disabled={busy || waitingForAsk} onClick={onConfirm}>
           {history !== null ? messages.common.retry : review === null ? messages.settings.accountBackupFinishImport : text.restore}
         </HubButton>
       </>}>
+      {waitingForAsk && <p role="status">{text.askPending}</p>}
       {review !== null && <p>{text.settingsOverwrite}</p>}
       {history !== null && <p role="status">
         {messages.settings.accountBackupPartialHistory(history.entries, history.imported, history.refused)}

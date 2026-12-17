@@ -121,7 +121,8 @@ export const DEVICES_ACTIVITY_SCENARIOS = [
     route: "/devices",
     params: { restore: "installed", deviceRemoval: "failed", unusedDevices: "1" },
     steps: [
-      { kind: "click", role: "button", nameKey: "devices.restore.continue" },
+      { kind: "click", role: "button", nameKey: "settings.accountBackupFinishImport" },
+      { kind: "click", role: "button", nameKey: "devices.restore.review" },
       { kind: "wait-for", selector: '[data-scope="restore-devices"]' },
     ],
   },

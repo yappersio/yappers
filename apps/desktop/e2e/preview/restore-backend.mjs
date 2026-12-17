@@ -23,6 +23,7 @@
 // `window.__HUB_PREVIEW__.restore.set(kind)` moves the search on (a walk's "the friend answered").
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
+const BACKUP_HOLDER = "9c8f425a".repeat(8);
 const COMMANDS = [
   "restore_backup_search",
   "skip_restore_backup_search",
@@ -59,7 +60,8 @@ export function readRestoreParams(search) {
 /** Marks the world's laptop unused before the shell mock copies the snapshot. */
 export function applyRestoreParams(world, params) {
   if (!params.unusedDevices && params.deviceRemoval === null) return;
-  for (const device of world.snapshot?.account?.devices?.items ?? []) {
+  const devices = world.snapshot?.account?.devices?.items ?? [];
+  for (const device of devices) {
     if (!device.isLocal && device.status === "active") {
       if (params.unusedDevices) {
         device.unused = true;
@@ -67,6 +69,11 @@ export function applyRestoreParams(world, params) {
       }
       if (params.deviceRemoval !== null) device.removal = params.deviceRemoval;
     }
+  }
+  // The failed row stays in the review list when another unused device opens the review.
+  if (params.unusedDevices && params.deviceRemoval === "failed") {
+    const spare = devices.find((device) => !device.isLocal && device.status === "revoked");
+    if (spare) Object.assign(spare, { status: "active", unused: true, removal: null, lastActiveAtMs: Date.now() - 20 * DAY_MS });
   }
 }
 
@@ -82,23 +89,26 @@ function mergeReview(kind, holderName) {
   };
 }
 
-function statusOf(kind) {
+function statusOf(kind, key) {
   switch (kind) {
-    case "searching": return { kind: "searching", untilMs: Date.now() + 7 * DAY_MS, foreground: true };
-    case "found": return { kind: "found", version: "7" };
-    case "needs_unlock": return { kind: "needs_unlock" };
+    case "searching":
+      return { kind: "searching", untilMs: Date.now() + 7 * DAY_MS, foreground: true, deviceName: null, deviceSynced: false, source: null };
+    case "found": return { kind: "found", version: key.version };
+    case "needs_unlock": return { kind: "needs_unlock", action: { kind: "fetch", target: BACKUP_HOLDER } };
     case "installed":
-      return { kind: "installed", version: "7", contacts: 6, contactsWaiting: 0, contactsFailed: 0, spaces: 4, recordsLeft: 0, ciphertextHash: null,
-        preferences: null, settingsSkipped: [] };
+      return { kind: "installed", key, version: key.version, contacts: 6, contactsWaiting: 0, contactsFailed: 0, spaces: 4, recordsLeft: 0,
+        ciphertextHash: null, preferences: null, settingsSkipped: [], history: null };
     case "confirm":
-      return { kind: "confirm_install", holderAccount: "9c8f425a".repeat(8), holderName: "Kenji Sato", version: "7", foundAtMs: Date.now() - 3 * 3_600_000,
-        preview: { createdAtMs: Date.now() - 2 * DAY_MS, contacts: 6, spaces: 4 }, newerKnown: null };
     case "confirm_unread":
-      return { kind: "confirm_install", holderAccount: "9c8f425a".repeat(8), holderName: null, version: "7", foundAtMs: Date.now() - 3 * 3_600_000, preview: null,
-        newerKnown: null };
-    case "confirm_older":
-      return { kind: "confirm_install", holderAccount: "9c8f425a".repeat(8), holderName: "Kenji Sato", version: "7", foundAtMs: Date.now() - 3 * 3_600_000,
-        preview: { createdAtMs: Date.now() - 40 * DAY_MS, contacts: 3, spaces: 1 }, newerKnown: "9" };
+    case "confirm_older": {
+      const unread = kind === "confirm_unread";
+      const older = kind === "confirm_older";
+      const token = (older ? "3" : unread ? "2" : "1").repeat(64);
+      return { kind: "confirm_install", action: { kind: "install", key, token }, holderAccount: BACKUP_HOLDER,
+        holderName: unread ? null : "Kenji Sato", version: key.version, foundAtMs: Date.now() - 3 * 3_600_000,
+        preview: unread ? null : { createdAtMs: Date.now() - (older ? 40 : 2) * DAY_MS, contacts: older ? 3 : 6, spaces: older ? 1 : 4 },
+        newerKnown: older ? "9" : null };
+    }
     case "asking": return { kind: "asking", holderName: "Kenji Sato", phase: "connecting" };
     case "ended": return { kind: "ended", installed: false };
     default: return { kind: "none" };
@@ -106,7 +116,17 @@ function statusOf(kind) {
 }
 
 export function createRestoreBackend({ params, world, revoke }) {
-  let status = statusOf(params.restore);
+  const key = {
+    owner: world.snapshot?.account?.accountId ?? "a".repeat(64), version: "7", authorDeviceId: "b".repeat(64),
+    authorGeneration: 1, ciphertextHash: "c".repeat(64),
+  };
+  let status = statusOf(params.restore, key);
+  let applied = false;
+  function set(kind) {
+    status = statusOf(kind, key);
+    applied = false;
+  }
+  const matchesCopy = (other) => Object.keys(key).every((field) => other?.[field] === key[field]);
   let nextOffer = 0n;
   let pendingOfferId = null;
   const kept = new Set();
@@ -115,13 +135,43 @@ export function createRestoreBackend({ params, world, revoke }) {
     : [];
   const others = () => (world.snapshot?.account?.devices?.items ?? []).filter((device) => !device.isLocal && device.status !== "revoked");
   return {
-    handles: (command) => COMMANDS.includes(command),
-    set(kind) { status = statusOf(kind); },
+    handles: (command) => COMMANDS.includes(command) || (command === "finish_account_backup_import" && status.kind === "installed"),
+    set,
     async invoke(command, args) {
       switch (command) {
         case "restore_backup_search": return structuredClone(status);
-        case "skip_restore_backup_search": status = statusOf("ended"); return null;
-        case "confirm_restore_backup": status = args.install ? statusOf("installed") : statusOf("ended"); return structuredClone(status);
+        case "skip_restore_backup_search": set("ended"); return null;
+        case "confirm_restore_backup": {
+          const action = args.action;
+          switch (action?.kind) {
+            case "retry":
+              return structuredClone(status);
+            case "fetch":
+              if (status.kind !== "needs_unlock" || action.target !== status.action.target) return { kind: "changed" };
+              break;
+            case "install":
+              if (status.kind !== "confirm_install" || action.token !== status.action.token || !matchesCopy(action.key)) {
+                return { kind: "changed" };
+              }
+              break;
+            case "apply":
+              if (status.kind !== "installed" || status.key === null || !matchesCopy(action.key)) return { kind: "changed" };
+              applied = true;
+              return structuredClone({ ...status, ciphertextHash: key.ciphertextHash });
+            default:
+              return { kind: "changed" };
+          }
+          set("installed");
+          return structuredClone(status);
+        }
+        case "finish_account_backup_import":
+          if (args.finishId !== undefined) return null; // The preview's Settings file import has no pending search delivery.
+          if (!applied || args.accountId !== key.owner || args.ciphertextHash !== key.ciphertextHash) {
+            throw { code: "account_import_selection_changed" };
+          }
+          applied = false;
+          status = { ...status, key: null };
+          return null;
         case "restore_backup_available": return params.restoreAsk !== null;
         case "ask_friend_for_restore_backup": {
           const before = status;
@@ -138,7 +188,8 @@ export function createRestoreBackend({ params, world, revoke }) {
             status = { kind: "asking", holderName, phase };
             await new Promise((resolve) => setTimeout(resolve, params.askPhaseMs));
           }
-          status = outcome === "installed" ? statusOf("installed") : outcome === "needs_unlock" ? statusOf("needs_unlock") : before;
+          if (outcome === "installed" || outcome === "needs_unlock") set(outcome);
+          else status = before;
           return { outcome, status: structuredClone(status), review: null, offerId: null };
         }
         case "merge_friend_backup":
