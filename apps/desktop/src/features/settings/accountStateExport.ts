@@ -15,9 +15,10 @@ import { linkPolicyStore, LINK_POLICY_STORAGE_KEY, parseLinkPolicy, readLinkPoli
 import { storageKey } from "../../state/layout/storageAdapter";
 import { isLocale } from "../../i18n/locale";
 import { writeLocalePreference, type LocalePreference } from "../../i18n/localePreference";
-import { commandErrorCode, type BackupMergeResult } from "../../bridge/backend";
+import { commandErrorCode, confirmRestoreBackup, type BackupMergeResult, type RestoreBackupSearch } from "../../bridge/backend";
 import { openViaAndroidPicker, saveViaAndroidPicker } from "../../mobile/androidAttachmentActions";
 import { accountStorage, deviceStorage, VOICE_SHORTCUT_KEY } from "../../shared/storage/scopedStorage";
+import { restoreCopyIdentity } from "../restore/restoreModel";
 
 export interface CapturedAccountPreferences {
   accountId: string;
@@ -127,6 +128,26 @@ export type AccountBackupImportResult =
       reload: boolean;
     }
   | { kind: "failed"; code: string };
+
+type InstalledRestore = Extract<RestoreBackupSearch, { kind: "installed" }>;
+type RestoreInstallResult =
+  | { kind: "cancelled" }
+  | { kind: "incomplete"; history: ImportedHistory }
+  | { kind: "finished"; reload: boolean; delivery: InstalledRestore };
+
+const activeImports = new Map<string, "settings" | { identity: string; result: Promise<RestoreInstallResult> }>();
+
+async function runSettingsImport(accountId: string, action: () => Promise<AccountBackupImportResult>): Promise<AccountBackupImportResult> {
+  if (activeImports.has(accountId)) return { kind: "failed", code: "account_import_file_changed" };
+  activeImports.set(accountId, "settings");
+  try {
+    return await action();
+  } catch (error) {
+    return { kind: "failed", code: commandErrorCode(error) };
+  } finally {
+    activeImports.delete(accountId);
+  }
+}
 
 interface ImportResponse {
   owner: string;
@@ -275,7 +296,16 @@ export function completeBackupMerge(accountId: string, merged: BackupMergeResult
   return { settings: merged.settings + written, reload: written > 0 };
 }
 
-/** Stores the imported settings, then ends the import so a restart no longer resumes it. */
+/** Write the delivered preferences and await the native acknowledgement before reporting success. */
+async function finishDeliveredImport(
+  accountId: string, ciphertextHash: string, preferences: ImportResponse["preferences"], current: () => boolean, finishId?: string,
+): Promise<boolean | null> {
+  if (!current()) return null;
+  const reload = preferences !== null && installImportedPreferences(accountId, preferences) > 0;
+  await invoke("finish_account_backup_import", { accountId, ciphertextHash, ...(finishId === undefined ? {} : { finishId }) });
+  return current() ? reload : null;
+}
+
 async function completeImport(accountId: string, value: unknown, current: () => boolean): Promise<AccountBackupImportResult> {
   if (!current()) return { kind: "cancelled" };
   if (value && typeof value === "object" && "replacementId" in value) {
@@ -285,10 +315,13 @@ async function completeImport(accountId: string, value: unknown, current: () => 
     return { kind: "skipped", replacementId: value.replacementId };
   }
   const response = readImportResponse(accountId, value);
-  const reload = response.preferences !== null && installImportedPreferences(accountId, response.preferences) > 0;
   const { history, finishId, ciphertextHash } = response;
-  if (history.incomplete) return { kind: "incomplete", history, finishId, ciphertextHash, reload };
-  await invoke("finish_account_backup_import", { accountId, ciphertextHash, finishId });
+  if (history.incomplete) {
+    const reload = response.preferences !== null && installImportedPreferences(accountId, response.preferences) > 0;
+    return { kind: "incomplete", history, finishId, ciphertextHash, reload };
+  }
+  const reload = await finishDeliveredImport(accountId, ciphertextHash, response.preferences, current, finishId);
+  if (reload === null) return { kind: "cancelled" };
   return {
     kind: "imported", contacts: response.contacts, waiting: response.contactsWaiting, failed: response.contactsFailed, spaces: response.spaces, blocks: response.blocks,
     left: response.recordsLeft + response.lanesLeft, older: response.versionRelation === "older",
@@ -301,37 +334,39 @@ function rootPasswordArgument(rootPassword: string): string | null {
 }
 
 /** Picks a backup file and adopts it into this account; settings come back from the newest one. */
-export async function importAccountBackup(accountId: string, rootPassword: string, filterName: string, current: () => boolean = () => true): Promise<AccountBackupImportResult> {
-  try {
+export function importAccountBackup(accountId: string, rootPassword: string, filterName: string, current: () => boolean = () => true): Promise<AccountBackupImportResult> {
+  return runSettingsImport(accountId, async () => {
+    if (!current()) return { kind: "cancelled" };
     const path = isMobileRuntime() ? await openViaAndroidPicker() : undefined;
     if (path === null || !current()) return { kind: "cancelled" };
     const result = await invoke<unknown>("import_account_backup", { accountId, rootPassword: rootPasswordArgument(rootPassword), filterName, ...(path ? { path } : {}) });
     if (result === null) return { kind: "cancelled" };
-    return await completeImport(accountId, result, current);
-  } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
+    return completeImport(accountId, result, current);
+  });
 }
 
 /** Explicitly release the encrypted remainder after displaying the admission counts. */
-export async function discardIncompleteHistory(
+export function discardIncompleteHistory(
   accountId: string, partial: Extract<AccountBackupImportResult, { kind: "incomplete" }>,
 ): Promise<AccountBackupImportResult> {
-  try {
+  return runSettingsImport(accountId, async () => {
     await invoke("finish_account_backup_import", {
       accountId, ciphertextHash: partial.ciphertextHash, finishId: partial.finishId, discardIncomplete: true,
     });
     return { kind: "cancelled" };
-  } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
+  });
 }
 
-export async function resumeAccountBackupImport(
+export function resumeAccountBackupImport(
   accountId: string, rootPassword: string, replacementId?: string, current: () => boolean = () => true,
 ): Promise<AccountBackupImportResult> {
-  try {
+  return runSettingsImport(accountId, async () => {
+    if (!current()) return { kind: "cancelled" };
     const result = await invoke<unknown>("resume_account_backup_import", {
       accountId, rootPassword: rootPasswordArgument(rootPassword), ...(replacementId ? { replacementId } : {}),
     });
-    return await completeImport(accountId, result, current);
-  } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
+    return completeImport(accountId, result, current);
+  });
 }
 
 export type RestoreBackupStageResult =
@@ -480,23 +515,27 @@ export async function backUpToBuddies(accountId: string, language: LocalePrefere
   return readStatus(await invoke<unknown>("back_up_to_buddies", { input, rootPassword: rootPasswordArgument(rootPassword) }));
 }
 
-/**
- * #32: a backup the restore search installed (`restoreBackupSearch` answered `installed`): its
- * settings documents go where their owners read them, then the import ends so a restart no longer
- * resumes it. Returns whether settings were written (they apply after a reload).
- */
-export async function completeRestoreBackupInstall(
-  accountId: string,
-  installed: { ciphertextHash: string | null; preferences: unknown },
-): Promise<boolean> {
-  const preferences = installed.preferences;
-  let reload = false;
-  if (preferences !== null && typeof preferences === "object" && Array.isArray((preferences as { documents?: unknown }).documents)
-    && typeof (preferences as { language?: unknown }).language === "string") {
-    reload = installImportedPreferences(accountId, preferences as NonNullable<ImportResponse["preferences"]>) > 0;
+/** One apply and acknowledgement at a time per account, including across a remount. */
+export function completeRestoreBackupInstall(
+  accountId: string, installed: InstalledRestore, rootPassword?: string, current: () => boolean = () => true,
+): Promise<RestoreInstallResult> {
+  const { key } = installed;
+  if (key === null || key.owner !== accountId || !current()) return Promise.resolve({ kind: "cancelled" });
+  const identity = restoreCopyIdentity(key);
+  const running = activeImports.get(accountId);
+  if (running !== undefined) {
+    if (running !== "settings" && running.identity === identity) return running.result;
+    return Promise.reject({ code: "account_import_selection_changed" });
   }
-  if (installed.ciphertextHash !== null) {
-    await invoke("finish_account_backup_import", { accountId, ciphertextHash: installed.ciphertextHash });
-  }
-  return reload;
+  const result = (async (): Promise<RestoreInstallResult> => {
+    const delivery = await confirmRestoreBackup({ kind: "apply", key }, rootPassword);
+    if (!current()) return { kind: "cancelled" };
+    if (delivery.kind === "changed") throw { code: "account_import_selection_changed" };
+    if (delivery.kind !== "installed") throw { code: "account_import_failed" };
+    if (delivery.history?.incomplete) return { kind: "incomplete", history: delivery.history };
+    const reload = await finishDeliveredImport(accountId, key.ciphertextHash, delivery.preferences, current);
+    return reload === null ? { kind: "cancelled" } : { kind: "finished", reload, delivery };
+  })().finally(() => activeImports.delete(accountId));
+  activeImports.set(accountId, { identity, result });
+  return result;
 }

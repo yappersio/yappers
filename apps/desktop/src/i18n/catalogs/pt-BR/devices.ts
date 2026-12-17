@@ -253,6 +253,9 @@ export const deviceMessages = {
   // #32/#34: the restore step (the backup search, then the devices you no longer use) and the
   // unused-device strip.
   restore: {
+    fetchUnlock: "Desbloqueie sua conta para solicitar uma cópia do seu backup.",
+    unlockToFetch: "Desbloquear e pedir",
+    askPending: "Sua solicitação anterior ainda está em andamento. Tente novamente em instantes.",
     title: "Restaurando sua conta",
     connectingDevice: (name: string) => `Conectando ao seu dispositivo ${name}…`,
     searching: "Encontrando seu backup",
@@ -292,6 +295,9 @@ export const deviceMessages = {
     },
     removeIncomplete: "Alguns dispositivos não foram removidos. Tente de novo em Dispositivos.",
     confirmTitle: "Seu backup foi encontrado",
+    settingsOverwrite: "Concluir a restauração pode substituir as configurações deste dispositivo pelas do backup.",
+    targetChanged: "Este backup não está mais disponível para restauração.",
+    searchFailed: "Não foi possível concluir a busca pelo backup.",
     confirmBody: (holder: string | null) =>
       `${holder ?? "Um amigo de confiança"} guarda uma cópia do seu backup. Restaurar?`,
     confirmMade: "Feito",

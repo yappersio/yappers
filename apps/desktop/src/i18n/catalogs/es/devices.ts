@@ -246,6 +246,9 @@ export const deviceMessages = {
   // #32/#34: the restore step (the backup search, then the devices you no longer use) and the
   // unused-device strip.
   restore: {
+    fetchUnlock: "Desbloquea tu cuenta para solicitar una copia de tu respaldo.",
+    unlockToFetch: "Desbloquear y pedir",
+    askPending: "Tu solicitud anterior aún está en curso. Vuelve a intentarlo en un momento.",
     title: "Restaurando tu cuenta",
     connectingDevice: (name: string) => `Conectando con tu dispositivo ${name}…`,
     searching: "Buscando tu copia de seguridad",
@@ -279,6 +282,9 @@ export const deviceMessages = {
     },
     removeIncomplete: "Algunos dispositivos no se quitaron. Inténtalo de nuevo desde Dispositivos.",
     confirmTitle: "Se encontró tu copia de seguridad",
+    settingsOverwrite: "Al completar la restauración, es posible que los ajustes de la copia sustituyan a los de este dispositivo.",
+    targetChanged: "Esta copia de seguridad ya no está disponible para restaurar.",
+    searchFailed: "No se pudo completar la búsqueda de la copia de seguridad.",
     confirmBody: (holder: string | null) =>
       `${holder ?? "Un amigo de confianza"} guarda una copia de seguridad tuya. ¿Restaurarla?`,
     confirmMade: "Creada",

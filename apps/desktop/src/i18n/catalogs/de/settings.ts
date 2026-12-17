@@ -113,7 +113,7 @@ export const settingsMessages = {
     return `Du bewahrst Backups für ${friends} ${plural === "one" ? "Freund" : "Freunde"} auf (${size}).`;
   },
   accountBackupWaitingUnlock: "Dein Kontoschlüssel ist gesperrt. Wähle „Jetzt sichern“ und gib bei Aufforderung dein App-Passwort ein.",
-  accountBackupFinishPrompt: "Deine Backup-Datei ist bereit zum Importieren.",
+  accountBackupFinishPrompt: "Der Import eines Backups muss noch abgeschlossen werden.",
   accountBackupNoFriends: "Füge Freunde hinzu, um vertrauenswürdige Freunde auszuwählen.",
   accountBackupBuddyVerified: (ago: string) => `Du bist geschützt, bestätigt ${ago}`,
   accountBackupBuddyVerifiedNow: "Du bist geschützt, gerade eben bestätigt",

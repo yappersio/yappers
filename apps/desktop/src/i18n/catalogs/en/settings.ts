@@ -103,7 +103,7 @@ export const settingsMessages = {
   accountBackupHeldTotal: (friends: number, size: string) =>
     `You keep backups for ${friends} ${friends === 1 ? "friend" : "friends"} (${size}).`,
   accountBackupWaitingUnlock: "Your account key is locked. Choose “Back up now” and enter your app password if asked.",
-  accountBackupFinishPrompt: "Your backup file is ready to import.",
+  accountBackupFinishPrompt: "A backup is waiting to finish importing.",
   accountBackupNoFriends: "Add friends to choose trusted friends.",
   accountBackupBuddyVerified: (ago: string) => `They protect you, verified ${ago}`,
   accountBackupBuddyVerifiedNow: "They protect you, verified just now",

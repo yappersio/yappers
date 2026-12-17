@@ -8,6 +8,14 @@ use crate::{
     AccountBackupAdoption, AccountBackupImportError, AccountBackupMergePreview,
     account_backup_buddies::{FetchedBackup, fetch_backup_copy},
 };
+use std::cell::Cell;
+
+struct MergeOfferRequest {
+    id: String,
+    matched: Cell<Option<bool>>,
+}
+
+tokio::task_local! { static MERGE_OFFER_REQUEST: MergeOfferRequest; }
 
 /// A friend's copy waiting for the person's review: who keeps it and what it would add.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,13 +25,120 @@ pub struct BackupMergeReview {
     pub preview: AccountBackupMergePreview,
 }
 
-pub(super) struct MergeOffer {
+struct MergeOffer {
+    id: String,
     /// The copies the friend holds (A5): the chained one first.
     blobs: Vec<Vec<u8>>,
     review: BackupMergeReview,
 }
 
+#[derive(Default)]
+pub(super) struct MergeOfferSlot {
+    pending: Option<MergeOffer>,
+    last_published: Option<String>,
+}
+
+impl MergeOfferSlot {
+    fn publish(&mut self, offer: MergeOffer) {
+        self.last_published = Some(offer.id.clone());
+        self.pending = Some(offer);
+    }
+
+    fn restore_after_failure(&mut self, offer: MergeOffer) {
+        if self.pending.is_none() && self.last_published.as_ref() == Some(&offer.id) {
+            self.pending = Some(offer);
+        }
+    }
+}
+
 impl HubApp {
+    /// Ask for a backup under a fresh native offer ID and return it with a matching preview.
+    pub async fn request_backup_merge_offer<T, E>(
+        action: impl Future<Output = Result<T, E>>,
+        refusal: impl FnOnce(&'static str) -> E,
+    ) -> Result<(T, Option<String>), E> {
+        use hub_crypto::{EntropySource, OsEntropy};
+
+        let mut nonce = [0; 32];
+        if OsEntropy.fill(&mut nonce).is_err() {
+            return Err(refusal("backup_projection_failed"));
+        }
+        let id = data_encoding::HEXLOWER.encode(&nonce);
+        let (result, matched) = Self::with_backup_merge_offer(id.clone(), action).await;
+        let response = result?;
+        if matched == Some(false) {
+            return Err(refusal("account_import_selection_changed"));
+        }
+        Ok((response, (matched == Some(true)).then_some(id)))
+    }
+
+    /// Merge or decline the offer selected by the command, with the slot's native match required.
+    pub async fn act_on_backup_merge_offer<T, E>(
+        id: String,
+        action: impl Future<Output = Result<T, E>>,
+        refusal: impl FnOnce(&'static str) -> E,
+    ) -> Result<T, E> {
+        if id.len() != 64
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(refusal("account_import_selection_changed"));
+        }
+        let (result, matched) = Self::with_backup_merge_offer(id, action).await;
+        if matched == Some(false) || (matched.is_none() && result.is_ok()) {
+            return Err(refusal("account_import_selection_changed"));
+        }
+        result
+    }
+
+    /// Shares the command's offer ID with the preview lookup and slot operation it awaits.
+    /// Reports whether an offer lookup matched, if the command made one.
+    async fn with_backup_merge_offer<T>(
+        id: String,
+        action: impl Future<Output = T>,
+    ) -> (T, Option<bool>) {
+        MERGE_OFFER_REQUEST
+            .scope(
+                MergeOfferRequest {
+                    id,
+                    matched: Cell::new(None),
+                },
+                async {
+                    let result = action.await;
+                    let matched = MERGE_OFFER_REQUEST
+                        .try_with(|request| request.matched.get())
+                        .ok()
+                        .flatten();
+                    (result, matched)
+                },
+            )
+            .await
+    }
+
+    /// Supplies a verified backup fixture to swarm command tests without dialing a holder.
+    #[cfg(feature = "swarm-hooks")]
+    pub fn stage_swarm_merge_offer(
+        &self,
+        root: &RootVaultSession,
+        blob: Vec<u8>,
+    ) -> Result<BackupMergeReview, AccountBackupImportError> {
+        let id = MERGE_OFFER_REQUEST
+            .try_with(|request| request.id.clone())
+            .map_err(|_| AccountBackupImportError::Changed)?;
+        let preview = self.preview_account_backup_merge(root, &blob)?;
+        self.merge_offer().publish(MergeOffer {
+            id,
+            blobs: vec![blob],
+            review: BackupMergeReview {
+                holder_name: None,
+                preview,
+            },
+        });
+        self.backup_merge_review()
+            .ok_or(AccountBackupImportError::Changed)
+    }
+
     /// Fetches `holder`'s copies of this account's backup (A5: both it holds) and keeps them,
     /// with what they would add together, for the person's review.
     pub(super) async fn ask_friend_for_backup_merge(
@@ -33,7 +148,9 @@ impl HubApp {
         holder: AccountId,
         holder_name: Option<String>,
     ) -> RestoreBackupAskOutcome {
-        self.decline_backup_merge();
+        let Ok(offer_id) = MERGE_OFFER_REQUEST.try_with(|request| request.id.clone()) else {
+            return RestoreBackupAskOutcome::Unreachable;
+        };
         let Some(root) = SearchRoot::open(self, identity).await else {
             return RestoreBackupAskOutcome::NeedsUnlock;
         };
@@ -101,7 +218,8 @@ impl HubApp {
             "backup: the friend's copy waits for the person's review"
         );
         let holder_name = holder_name.or_else(|| super::holder_name(self, identity, holder));
-        *self.merge_offer() = Some(MergeOffer {
+        self.merge_offer().publish(MergeOffer {
+            id: offer_id,
             blobs: copies,
             review: BackupMergeReview {
                 holder_name,
@@ -111,57 +229,73 @@ impl HubApp {
         RestoreBackupAskOutcome::Review
     }
 
-    /// The friend's copy waiting for the person's review, if any.
+    /// The preview for the active command's exact offer, if still present.
     pub fn backup_merge_review(&self) -> Option<BackupMergeReview> {
-        self.merge_offer()
-            .as_ref()
-            .map(|offer| offer.review.clone())
+        MERGE_OFFER_REQUEST
+            .try_with(|request| {
+                let slot = self.merge_offer();
+                let offer = slot.pending.as_ref().filter(|offer| offer.id == request.id);
+                request.matched.set(Some(offer.is_some()));
+                offer.map(|offer| offer.review.clone())
+            })
+            .ok()
+            .flatten()
     }
 
     /// The person's yes to the reviewed copies: each merged under the root, which opens as for
-    /// the ask (`None` when no copy waits); the counts are the chained copy's. A root that does
-    /// not open keeps the copies for another try.
+    /// the ask. A failed merge keeps the same offer for retry while it remains current.
     pub async fn merge_reviewed_backup(
         self: &Arc<Self>,
     ) -> Result<Option<AccountBackupAdoption>, AccountBackupImportError> {
-        let identity = self
-            .store()
-            .local_identity()?
-            .ok_or(AccountBackupImportError::NoAccount)?;
-        let offer = self.merge_offer().take();
-        let Some(offer) = offer else {
-            return Ok(None);
-        };
-        let Some(root) = SearchRoot::open(self, identity).await else {
-            *self.merge_offer() = Some(offer);
-            return Err(AccountBackupImportError::WaitingForUnlock);
-        };
-        let merged = crate::run_store_work(|| {
-            let mut first = None;
-            for blob in &offer.blobs {
-                let adoption = self.merge_account_backup(root.session(), blob)?;
-                first.get_or_insert(adoption);
-            }
-            first.ok_or(AccountBackupImportError::Changed)
-        });
-        root.release();
-        match merged {
-            Ok(adoption) => Ok(Some(adoption)),
-            Err(error) => {
-                // The merge is additive and idempotent: a failed one is safe to retry with the
-                // same reviewed copy, which must not be lost by the error.
-                *self.merge_offer() = Some(offer);
-                Err(error)
-            }
+        let offer = self
+            .take_merge_offer()
+            .ok_or(AccountBackupImportError::Changed)?;
+        let merged = async {
+            let identity = self
+                .store()
+                .local_identity()?
+                .ok_or(AccountBackupImportError::NoAccount)?;
+            let root = SearchRoot::open(self, identity)
+                .await
+                .ok_or(AccountBackupImportError::WaitingForUnlock)?;
+            let merged = crate::run_store_work(|| {
+                let mut first = None;
+                for blob in &offer.blobs {
+                    let adoption = self.merge_account_backup(root.session(), blob)?;
+                    first.get_or_insert(adoption);
+                }
+                first.ok_or(AccountBackupImportError::Changed)
+            });
+            root.release();
+            merged
         }
+        .await;
+        if merged.is_err() {
+            self.merge_offer().restore_after_failure(offer);
+        }
+        merged.map(Some)
     }
 
-    /// The person's no to the reviewed copy, or a new ask: the copy goes.
+    /// Drops the offer only if its ID matches the command that declined it.
     pub fn decline_backup_merge(&self) {
-        *self.merge_offer() = None;
+        drop(self.take_merge_offer());
     }
 
-    fn merge_offer(&self) -> std::sync::MutexGuard<'_, Option<MergeOffer>> {
+    fn take_merge_offer(&self) -> Option<MergeOffer> {
+        MERGE_OFFER_REQUEST
+            .try_with(|request| {
+                let taken = self
+                    .merge_offer()
+                    .pending
+                    .take_if(|offer| offer.id == request.id);
+                request.matched.set(Some(taken.is_some()));
+                taken
+            })
+            .ok()
+            .flatten()
+    }
+
+    fn merge_offer(&self) -> std::sync::MutexGuard<'_, MergeOfferSlot> {
         self.account_restore
             .search
             .merge
@@ -190,13 +324,14 @@ fn union_preview(preview: &mut AccountBackupMergePreview, other: AccountBackupMe
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use hub_core::{
         account_state_export::ExportPreferences,
         bounded::{BoundedString, BoundedVec},
     };
+    use hub_crypto::{OsEntropy, VaultPassword};
 
     fn preferences() -> ExportPreferences {
         ExportPreferences {
@@ -212,18 +347,12 @@ mod tests {
         }
     }
 
-    /// M19: a merge that fails after a partial write must keep the reviewed copy, so the person
-    /// can retry it instead of getting "nothing is pending".
-    #[tokio::test]
-    async fn a_failed_merge_keeps_the_reviewed_copy_for_a_retry() {
-        let directory = tempfile::tempdir().unwrap();
-        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-        app.create_account(crate::InitialVaultProtector::WindowsUser)
-            .unwrap();
-        *app.merge_offer() = Some(MergeOffer {
-            blobs: vec![vec![0xff; 8]],
+    fn offer(id: &str, holder: &str, blob: Vec<u8>) -> MergeOffer {
+        MergeOffer {
+            id: id.to_owned(),
+            blobs: vec![blob],
             review: BackupMergeReview {
-                holder_name: Some("Friend".to_owned()),
+                holder_name: Some(holder.to_owned()),
                 preview: AccountBackupMergePreview {
                     created_at_ms: None,
                     friends: Vec::new(),
@@ -231,13 +360,132 @@ mod tests {
                     preferences: preferences(),
                 },
             },
-        });
-        assert!(app.merge_reviewed_backup().await.is_err());
-        assert!(
-            app.backup_merge_review().is_some(),
-            "the copy still waits for another try"
+        }
+    }
+
+    async fn publish_after_reload(app: &HubApp, first_page: MergeOffer, reloaded_page: MergeOffer) {
+        // The original page's request is still running when the reloaded page gets B.
+        let reloaded_id = reloaded_page.id.clone();
+        app.merge_offer().publish(reloaded_page);
+        let (review, matched) =
+            HubApp::with_backup_merge_offer(reloaded_id, async { app.backup_merge_review() }).await;
+        assert_eq!(matched, Some(true));
+        assert_eq!(
+            review.unwrap().holder_name.as_deref(),
+            Some("B")
         );
-        assert!(app.merge_reviewed_backup().await.is_err());
-        assert!(app.backup_merge_review().is_some());
+        // A's response lands on the same native runtime after B's preview was displayed.
+        app.merge_offer().publish(first_page);
+    }
+
+    #[tokio::test]
+    async fn merge_003_stale_page_confirmation_leaves_replacement_offer() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let password = VaultPassword::new("disposable merge offer test");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let root = app
+            .open_local_root_with_password(password, unix_now_ms_saturating())
+            .await
+            .unwrap();
+        let a = app
+            .export_account_state(Some(&root), preferences(), &mut OsEntropy)
+            .unwrap();
+        let b = app
+            .export_account_state(Some(&root), preferences(), &mut OsEntropy)
+            .unwrap();
+        assert_ne!(a.bytes(), b.bytes());
+        let a_id = "a".repeat(64);
+        let b_id = "b".repeat(64);
+        publish_after_reload(
+            &app,
+            offer(&a_id, "A", a.bytes().to_vec()),
+            offer(&b_id, "B", b.bytes().to_vec()),
+        )
+        .await;
+        let (stale, matched) =
+            HubApp::with_backup_merge_offer(b_id, app.merge_reviewed_backup()).await;
+        assert_eq!(matched, Some(false));
+        assert!(
+            matches!(stale, Err(AccountBackupImportError::Changed)),
+            "expected stale confirmation before opening the account, received {stale:?}"
+        );
+        assert_eq!(
+            app.merge_offer().pending.as_ref().unwrap().blobs[0].as_slice(),
+            a.bytes()
+        );
+        let (merged, matched) =
+            HubApp::with_backup_merge_offer(a_id, app.merge_reviewed_backup()).await;
+        assert_eq!(matched, Some(true));
+        assert_eq!(
+            merged.unwrap().unwrap().ciphertext_hash,
+            hub_core::account_backup::decode_account_backup(a.bytes())
+                .unwrap()
+                .envelope
+                .unsigned
+                .ciphertext_hash
+        );
+        assert!(app.merge_offer().pending.is_none());
+    }
+
+    #[tokio::test]
+    async fn merge_003_stale_page_decline_leaves_replacement_offer() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let a_id = "a".repeat(64);
+        let b_id = "b".repeat(64);
+        publish_after_reload(
+            &app,
+            offer(&a_id, "A", vec![1; 8]),
+            offer(&b_id, "B", vec![2; 8]),
+        )
+        .await;
+        let (review, matched) =
+            HubApp::with_backup_merge_offer(b_id.clone(), async { app.backup_merge_review() }).await;
+        assert!(review.is_none());
+        assert_eq!(matched, Some(false));
+        let (_, matched) =
+            HubApp::with_backup_merge_offer(b_id, async { app.decline_backup_merge() }).await;
+        assert_eq!(matched, Some(false));
+        assert_eq!(app.merge_offer().pending.as_ref().unwrap().id, a_id);
+        let (_, matched) =
+            HubApp::with_backup_merge_offer(a_id, async { app.decline_backup_merge() }).await;
+        assert_eq!(matched, Some(true));
+        assert!(app.merge_offer().pending.is_none());
+    }
+
+    #[test]
+    fn merge_003_failed_merge_keeps_a_newer_offer_in_charge() {
+        let mut slot = MergeOfferSlot::default();
+        slot.publish(offer("a", "A", vec![1; 8]));
+        let first = slot.pending.take().unwrap();
+        slot.publish(offer("b", "B", vec![2; 8]));
+        let second = slot.pending.take().unwrap();
+        slot.restore_after_failure(first);
+        assert!(slot.pending.is_none());
+        slot.restore_after_failure(second);
+        assert_eq!(slot.pending.unwrap().id, "b");
+    }
+
+    /// M19: a merge that fails after a partial write must keep the reviewed copy, so the person
+    /// can retry it instead of getting "nothing is pending".
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_failed_merge_keeps_the_reviewed_copy_for_a_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        app.create_account(crate::InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let id = "a".repeat(64);
+        app.merge_offer()
+            .publish(offer(&id, "Friend", vec![0xff; 8]));
+        for _ in 0..2 {
+            let (merged, matched) =
+                HubApp::with_backup_merge_offer(id.clone(), app.merge_reviewed_backup()).await;
+            assert_eq!(matched, Some(true));
+            assert!(merged.is_err());
+            assert_eq!(app.merge_offer().pending.as_ref().unwrap().id, id);
+        }
     }
 }
