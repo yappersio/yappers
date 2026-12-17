@@ -50,6 +50,48 @@ async function wheelUntil(page, direction, condition, maxSteps = 70) {
   return condition();
 }
 
+async function traceWheel(page) {
+  const read = await page.locator(viewport).first().evaluateHandle((element) => {
+    const events = [];
+    const push = (event) => {
+      events.push({ ...event, top: element.scrollTop });
+      if (events.length > 16) events.shift();
+    };
+    const input = (event) => push({
+      kind: "wheel",
+      delta: event.deltaY,
+      target: event.target instanceof Element ? event.target.closest("[data-scope]")?.getAttribute("data-scope") : null,
+      inTimeline: element.contains(event.target),
+      prevented: event.defaultPrevented,
+    });
+    const scroll = () => push({ kind: "scroll" });
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+    Object.defineProperty(element, "scrollTop", {
+      configurable: true,
+      get() { return descriptor.get.call(this); },
+      set(top) {
+        push({ kind: "timeline correction", requested: top });
+        descriptor.set.call(this, top);
+      },
+    });
+    window.addEventListener("wheel", input);
+    element.addEventListener("scroll", scroll);
+    return () => {
+      window.removeEventListener("wheel", input);
+      element.removeEventListener("scroll", scroll);
+      delete element.scrollTop;
+      return events;
+    };
+  });
+  return async () => {
+    try {
+      return await read.evaluate((finish) => finish());
+    } finally {
+      await read.dispose();
+    }
+  };
+}
+
 function atNewest(state, text) {
   return Math.abs(state.bottom) <= tolerance && state.newestText.includes(text);
 }
@@ -127,8 +169,11 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   await scrollUp(3);
   await frames(page, 10);
   const downFrom = await newest();
+  const finishTrace = await traceWheel(page);
   const down = await wheelUntil(page, 1, async () => atNewest(await newest(), seedNewest), 350);
-  record("wheel reaches newest", down && downFrom.bottom > tolerance, downFrom, await newest(), { olderReads: (await status()).reads });
+  const trace = await finishTrace();
+  record("wheel reaches newest", down && downFrom.bottom > tolerance, downFrom, await newest(),
+    { olderReads: (await status()).reads, ...(down ? {} : { trace }) });
 
   const reads = (await status()).reads;
   await scrollUp(reads + 2);

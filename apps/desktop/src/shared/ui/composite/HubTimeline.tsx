@@ -324,6 +324,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       return size;
     },
     overscan: OVERSCAN_GROUPS,
+    // A measurement can change the rendered range and resize the list again.
+    useAnimationFrameWithResizeObserver: true,
     scrollMargin: listOrigin,
     initialOffset: () => position.stick.lastTop,
     scrollToFn: () => {},
@@ -556,7 +558,14 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       reconcile();
       requestOlder(metricsOf(viewport));
     };
-    const observer = new ResizeObserver(measure);
+    let measureFrame: number | null = null;
+    const observer = new ResizeObserver(() => {
+      if (measureFrame !== null) return;
+      measureFrame = requestAnimationFrame(() => {
+        measureFrame = null;
+        measure();
+      });
+    });
     observer.observe(viewport);
     observer.observe(content);
     let touchY: number | undefined;
@@ -595,6 +604,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       position.restoring = true;
       stopJump();
       observer.disconnect();
+      if (measureFrame !== null) cancelAnimationFrame(measureFrame);
       for (const kind of inputs) viewport.removeEventListener(kind, intent, true);
       window.removeEventListener("keydown", navigation, true);
       endScrolling();
