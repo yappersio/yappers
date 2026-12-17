@@ -1,5 +1,7 @@
 //! One account-network-owned mailbox completion child, sharing its normal endpoint.
 use super::*;
+#[cfg(test)]
+use crate::account_restore_tests::WindowBoundary;
 use hub_core::time::unix_now_ms_saturating;
 use hub_crypto::DeviceKeyBundle;
 use hub_net::IrohEndpoint;
@@ -88,10 +90,15 @@ impl AccountRestoreServiceRuntime {
         };
         let (sender, status) = watch::channel(initial.clone().into());
         drop(service);
+        // Open the search at local handoff, even when the mailbox is unreachable. Keep the
+        // registered owner so a window failure uses the normal retry path during app startup.
+        let window = app
+            .require_restore_backup_search_window(
+                #[cfg(test)]
+                WindowBoundary::EarlyServiceOpen,
+            )
+            .map_err(|_| Reason::ActivationFailed);
         drop(slot);
-        // RS-4: the device is in, as itself: its trusted friends' backup search opens now, not
-        // only at Ready, which needs a reachable mailbox.
-        app.open_restore_backup_search(unix_now_ms_saturating());
         let task = tokio::spawn(run(
             app,
             endpoint,
@@ -102,6 +109,7 @@ impl AccountRestoreServiceRuntime {
             cancel.clone(),
             initial,
             sender,
+            window,
         ));
         Ok(Some(Self {
             cancel,
@@ -130,6 +138,21 @@ impl AccountRestoreServiceRuntime {
             task.await.map_err(|_| AccountRestoreError::OwnerStopped)?;
         }
         Ok(())
+    }
+}
+
+impl crate::HubApp {
+    pub(in crate::account_restore) fn require_restore_backup_search_window(
+        &self,
+        #[cfg(test)] boundary: WindowBoundary,
+    ) -> hub_store::StoreResult<()> {
+        #[cfg(test)]
+        crate::account_restore_tests::window_fault(self, boundary)?;
+        // The opener reports and logs failed reads and writes. A readable, expired window
+        // still belongs to this restore and the opener leaves its choices intact.
+        self.open_restore_backup_search(unix_now_ms_saturating())
+            .then_some(())
+            .ok_or(hub_store::StoreError::IdentityInitConflict)
     }
 }
 
@@ -207,15 +230,23 @@ async fn run(
     cancel: CancellationToken,
     mut status: hub_store::AccountRestoreJournalStatus,
     sender: watch::Sender<AccountRestoreStatus>,
+    mut window: Result<(), Reason>,
 ) {
     let mut failures = 0_u32;
+    let mut initial_window_error = window.err();
     publish(&app, &sender, &status);
     while current(&app, owner, identity, keys.nonce, &cancel) {
-        let result = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => break,
-            result = attempt(&app, &endpoint, identity, &device, &keys,
-                owner, &cancel, &mut status) => result,
+        // Publish the early window failure through the retry journal once. This child still
+        // owns inbox polling until Ready, so later turns must fetch even with a damaged window.
+        let result = if let Some(reason) = initial_window_error.take() {
+            Err(reason)
+        } else {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                result = attempt(&app, &endpoint, identity, &device, &keys, owner, &cancel, &mut status)
+                    => result,
+            }
         };
         match result {
             Ok(()) => break,
@@ -249,6 +280,14 @@ async fn run(
                 tokio::select! {
                     _ = cancel.cancelled() => break,
                     _ = tokio::time::sleep(delay) => {}
+                }
+                if window.is_err() {
+                    window = with_current(&app, owner, identity, keys.nonce, &cancel, || {
+                        app.require_restore_backup_search_window(
+                            #[cfg(test)]
+                            WindowBoundary::EarlyServiceOpen,
+                        )
+                    });
                 }
             }
         }
@@ -395,7 +434,10 @@ async fn attempt(
         }
         // RS-7: the search file is written before Ready commits, so a crash between them
         // never leaves a Ready restore without its backup search.
-        app.open_restore_backup_search(unix_now_ms_saturating());
+        app.require_restore_backup_search_window(
+            #[cfg(test)]
+            WindowBoundary::ServiceReady,
+        )?;
         app.store()
             .complete_account_restore(status.attempt_generation)
     })?;

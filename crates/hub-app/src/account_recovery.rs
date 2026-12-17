@@ -1273,7 +1273,7 @@ mod tests {
         let identity = target.activate_local_account().unwrap().unwrap();
         assert_eq!(identity.kind(), hub_store::LocalIdentityKind::Restored);
         let now_ms = hub_core::time::unix_now_ms_saturating();
-        target.open_restore_backup_search(now_ms);
+        assert!(target.open_restore_backup_search(now_ms));
         assert!(target.restore_backup_search_open(identity));
         let recovery = hub_crypto::DeviceRecoveryMaterial::derive_from_mnemonic(
             &AccountMnemonic::import(MNEMONIC).unwrap(),

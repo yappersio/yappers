@@ -3,6 +3,760 @@ use hub_crypto::{AccountMnemonic, VaultPassword};
 
 const WORDS: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const TORN_WINDOW: &[u8] = &[0; 3];
+const WINDOW_TEST_GREETING: &str = "Queued after restore handoff";
+const WINDOW_TEST_REQUEST: [u8; 16] = [93; 16];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowBoundary {
+    EarlyServiceOpen,
+    TemporaryReady,
+    ServiceReady,
+}
+
+#[derive(Clone, Copy)]
+enum WindowFault {
+    Observe,
+    FailWrite,
+}
+
+struct WindowFaults {
+    profile: std::path::PathBuf,
+    pending: std::collections::VecDeque<(WindowBoundary, WindowFault)>,
+}
+
+static WINDOW_FAULTS: std::sync::Mutex<Option<WindowFaults>> = std::sync::Mutex::new(None);
+
+pub(crate) fn window_fault(app: &HubApp, boundary: WindowBoundary) -> hub_store::StoreResult<()> {
+    let mut faults = WINDOW_FAULTS.lock().unwrap();
+    if let Some(faults) = faults.as_mut()
+        && faults.profile.as_path() == app.store().data_dir()
+        && let Some(&(expected, fault)) = faults.pending.front()
+        && expected == boundary
+    {
+        faults.pending.pop_front();
+        if matches!(fault, WindowFault::FailWrite) {
+            return Err(hub_store::StoreError::IdentityInitConflict);
+        }
+    }
+    Ok(())
+}
+
+fn track_window_boundaries(app: &HubApp, pending: &[(WindowBoundary, WindowFault)]) {
+    *WINDOW_FAULTS.lock().unwrap() = Some(WindowFaults {
+        profile: app.store().data_dir().to_owned(),
+        pending: pending.iter().copied().collect(),
+    });
+}
+
+fn assert_next_window_boundary(expected: Option<WindowBoundary>) {
+    let faults = WINDOW_FAULTS.lock().unwrap();
+    let pending = &faults.as_ref().unwrap().pending;
+    assert_eq!(pending.front().map(|(boundary, _)| *boundary), expected);
+}
+
+fn replace_test_search_row(
+    database: &std::path::Path,
+    key: &[u8],
+    row: Option<&[u8]>,
+) -> Option<Vec<u8>> {
+    let db = hub_store::open_database_file(database, false).unwrap();
+    let write = db.begin_write().unwrap();
+    let previous = {
+        let mut table = write
+            .open_table(redb::TableDefinition::<&[u8], &[u8]>::new(
+                "restore_backup_search",
+            ))
+            .unwrap();
+        let previous = match row {
+            Some(row) => table.insert(key, row).unwrap(),
+            None => table.remove(key).unwrap(),
+        };
+        previous.map(|value| value.value().to_vec())
+    };
+    write.commit().unwrap();
+    previous
+}
+
+#[tokio::test]
+async fn window_003_no_false_ready_after_failed_skip_and_start_empty_writes() {
+    let directory = tempfile::tempdir().unwrap();
+    let now = hub_core::time::unix_now_ms_saturating();
+    let password = VaultPassword::new("TEST restore window choices");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    app.import_account(WORDS, InitialVaultProtector::Password(&password))
+        .unwrap();
+    assert!(app.open_restore_backup_search(now));
+    let window = app.store().restore_backup_search_window().unwrap().unwrap();
+    let nonce = app
+        .store()
+        .pending_restore_material()
+        .unwrap()
+        .unwrap()
+        .nonce();
+    let database = app.store().database_path();
+    drop(app);
+
+    // This fault leaves reads intact but prevents both choices from binding their writes.
+    let good_binding = replace_test_search_row(&database, b"restore-binding/1", Some(&[0; 3]))
+        .expect("the initial window bound this restore");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    app.unlock_app_password(password, now).await.unwrap();
+    let asks = app.store().restore_history_asks().unwrap();
+    let search = app.restore_backup_search_status();
+    assert!(!app.skip_restore_backup_search());
+    assert!(!app.start_account_restore_empty());
+    assert!(!app.account_restore_start_empty_requested());
+    assert!(app.restore_password_is_open(nonce));
+    assert_eq!(app.restore_backup_search_status(), search);
+    assert_eq!(app.store().restore_history_asks().unwrap(), asks);
+    assert_eq!(
+        app.store().restore_backup_search_window().unwrap(),
+        Some(window)
+    );
+    drop(app);
+
+    assert_eq!(
+        replace_test_search_row(&database, b"restore-binding/1", Some(&good_binding)),
+        Some(vec![0; 3])
+    );
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        app.store().restore_backup_search_window().unwrap(),
+        Some(window)
+    );
+    assert_eq!(
+        app.store()
+            .pending_restore_material()
+            .unwrap()
+            .unwrap()
+            .nonce(),
+        nonce
+    );
+    assert!(app.start_account_restore_empty());
+    assert!(!crate::account_restore::backup_search::chose_fresh_start(
+        &app
+    ));
+    assert!(app.skip_restore_backup_search());
+    drop(app);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let saved = app.store().restore_backup_search_window().unwrap().unwrap();
+    assert_eq!(saved.opened_ms, window.opened_ms);
+    assert!(saved.started_empty && saved.skipped);
+}
+
+#[tokio::test]
+async fn window_003_no_false_ready() {
+    check_window_at_temporary_ready(b"window", true).await;
+}
+
+#[tokio::test]
+async fn window_003_temporary_completion_failed_write() {
+    check_window_at_temporary_ready(b"window-revision/1", false).await;
+}
+
+async fn check_window_at_temporary_ready(fault_key: &[u8], corrupt_read: bool) {
+    use crate::AccountRestoreReason::{ActivationFailed, MailboxUnavailable};
+    use hub_net::EndpointMode;
+    use std::{sync::Arc, time::Duration};
+
+    tokio::time::timeout(Duration::from_secs(180), async {
+        let fixture = WindowFixture::installed().await;
+        let database = fixture.database();
+        let original = replace_test_search_row(&database, fault_key, Some(&[0; 3]));
+        let app = fixture.open();
+        track_window_boundaries(
+            &app,
+            &[(WindowBoundary::TemporaryReady, WindowFault::Observe)],
+        );
+        let runtime = fixture.start(&app).await;
+        let stopped = window_failure_or_ready(&app, 0, None).await;
+        assert_next_window_boundary(None);
+        // Desktop starts a joined local handoff on this precise incomplete signal.
+        assert_eq!(stopped.phase, AccountRestorePhase::Incomplete);
+        assert_eq!(stopped.reason, Some(MailboxUnavailable));
+        assert!(!app.account_restore_start_empty_requested());
+        if corrupt_read {
+            assert!(app.store().restore_backup_search_window().is_err());
+            assert!(!app.skip_restore_backup_search());
+            assert!(!app.start_account_restore_empty());
+        } else {
+            assert!(
+                app.store()
+                    .restore_backup_search_window()
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let handoff = runtime.shutdown_into_local_handoff().await.unwrap();
+        let activated = app.consume_account_restore_local_handoff(handoff).unwrap();
+        assert_eq!(activated.identity, fixture.identity);
+        track_window_boundaries(
+            &app,
+            &[
+                (WindowBoundary::EarlyServiceOpen, WindowFault::Observe),
+                (WindowBoundary::ServiceReady, WindowFault::Observe),
+            ],
+        );
+        let network =
+            crate::AccountNetworkRuntime::start(Arc::clone(&app), EndpointMode::LocalOnly)
+                .await
+                .unwrap();
+        assert_eq!(network.identity(), fixture.identity);
+        let retrying =
+            window_failure_or_ready(&app, activated.status.attempt_generation + 1, None).await;
+        assert_eq!(retrying.phase, AccountRestorePhase::Incomplete);
+        assert_eq!(retrying.reason, Some(ActivationFailed));
+        if corrupt_read {
+            let (sender, store, copy) = Box::pin(fixture.queue_mailbox_greeting()).await;
+            let account = fixture.identity.account_id();
+            let received = tokio::time::timeout(Duration::from_secs(75), async {
+                loop {
+                    let mailbox = app.store().mailbox();
+                    if let Some(job) = mailbox.control_job(account, store, copy).unwrap() {
+                        break job.body.as_slice().to_vec();
+                    }
+                    if let Some(event) = mailbox
+                        .control_events(account, None, 64)
+                        .unwrap()
+                        .events
+                        .into_iter()
+                        .find(|event| event.peer == sender && event.logical == WINDOW_TEST_REQUEST)
+                    {
+                        break event.body.as_slice().to_vec();
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .expect(
+                "the restore service must receive the queued message while the window is corrupt",
+            );
+            let request = hub_core::codec::decode_canonical_body::<
+                hub_core::mailbox::request::RequestPlain,
+            >(&received)
+            .unwrap();
+            assert_eq!(request.request_id, WINDOW_TEST_REQUEST);
+            assert_eq!(request.sender, sender);
+            assert_eq!(request.greeting.as_slice(), WINDOW_TEST_GREETING.as_bytes());
+            let status =
+                window_failure_or_ready(&app, retrying.attempt_generation, Some(ActivationFailed))
+                    .await;
+            assert_eq!(status.phase, AccountRestorePhase::Incomplete);
+            assert!(app.store().restore_backup_search_window().is_err());
+            assert_next_window_boundary(None);
+        }
+        assert_eq!(
+            window_fixture_authorizations(&app, fixture.identity),
+            fixture.authorization
+        );
+        network.shutdown().await.unwrap();
+        drop(app);
+
+        // Read back the injected bytes through the encrypted backend before fixture repair.
+        assert_eq!(
+            replace_test_search_row(&database, fault_key, original.as_deref()),
+            Some(vec![0; 3])
+        );
+        let app = fixture.open();
+        let expired = corrupt_read.then_some(hub_store::RestoreBackupSearchWindow {
+            opened_ms: 1,
+            until_ms: 2,
+            skipped: false,
+            started_empty: false,
+        });
+        if let Some(window) = expired {
+            app.store()
+                .write_restore_backup_search_window(window)
+                .unwrap();
+        }
+        let runtime = fixture.start(&app).await;
+        wait_for_window_ready(&app).await;
+        runtime.shutdown().await.unwrap();
+        drop(app);
+        fixture.check_ready(expired);
+        fixture.mailbox.shutdown().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn window_003_service_retries_early_open_before_mailbox_and_failed_completion() {
+    use crate::AccountRestoreReason::ActivationFailed;
+    use hub_net::EndpointMode;
+    use std::{sync::Arc, time::Duration};
+
+    tokio::time::timeout(Duration::from_secs(180), async {
+        let mut fixture = WindowFixture::installed().await;
+        let app = fixture.open();
+        let activated = fixture.handoff(&app).await;
+
+        fixture.mailbox.pause().await;
+        track_window_boundaries(
+            &app,
+            &[
+                (WindowBoundary::EarlyServiceOpen, WindowFault::FailWrite),
+                (WindowBoundary::ServiceReady, WindowFault::FailWrite),
+            ],
+        );
+        let start = tokio::spawn({
+            let app = Arc::clone(&app);
+            async move { crate::AccountNetworkRuntime::start(app, EndpointMode::LocalOnly).await }
+        });
+        let status =
+            window_failure_or_ready(&app, activated.status.attempt_generation + 1, None).await;
+        assert_eq!(status.phase, AccountRestorePhase::Incomplete);
+        assert_eq!(status.reason, Some(ActivationFailed));
+        assert_next_window_boundary(Some(WindowBoundary::ServiceReady));
+
+        // The same service must retry the initial open before the paused mailbox can finish.
+        let window = loop {
+            if let Some(window) = app.store().restore_backup_search_window().unwrap() {
+                break window;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        assert!(!window.skipped && !window.started_empty);
+        let network = start.await.unwrap().unwrap();
+        assert_eq!(network.identity(), fixture.identity);
+        let endpoint = network.endpoint_addr().id;
+        let before = app
+            .account_restore_status()
+            .unwrap()
+            .unwrap()
+            .attempt_generation;
+        fixture.mailbox.lookup(network.endpoint());
+        fixture.mailbox.resume().await;
+        let status = window_failure_or_ready(&app, before, Some(ActivationFailed)).await;
+        assert_eq!(status.phase, AccountRestorePhase::Incomplete);
+        assert_eq!(status.reason, Some(ActivationFailed));
+        assert_next_window_boundary(None);
+
+        wait_for_window_ready(&app).await;
+        assert_eq!(network.endpoint_addr().id, endpoint);
+        network.shutdown().await.unwrap();
+        drop(app);
+        fixture.check_ready(Some(window));
+        fixture.mailbox.shutdown().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn window_003_service_completion_rejects_a_window_torn_after_open() {
+    use crate::AccountRestoreReason::ActivationFailed;
+    use hub_net::EndpointMode;
+    use std::{sync::Arc, time::Duration};
+
+    tokio::time::timeout(Duration::from_secs(180), async {
+        let mut fixture = WindowFixture::installed().await;
+        let app = fixture.open();
+        fixture.handoff(&app).await;
+        fixture.mailbox.pause().await;
+        track_window_boundaries(
+            &app,
+            &[
+                (WindowBoundary::EarlyServiceOpen, WindowFault::Observe),
+                (WindowBoundary::ServiceReady, WindowFault::Observe),
+            ],
+        );
+        let network =
+            crate::AccountNetworkRuntime::start(Arc::clone(&app), EndpointMode::LocalOnly)
+                .await
+                .unwrap();
+        let window = app.store().restore_backup_search_window().unwrap().unwrap();
+        assert_next_window_boundary(Some(WindowBoundary::ServiceReady));
+        app.store()
+            .write_raw_restore_backup_search_window(TORN_WINDOW)
+            .unwrap();
+        let before = app
+            .account_restore_status()
+            .unwrap()
+            .unwrap()
+            .attempt_generation;
+        fixture.mailbox.lookup(network.endpoint());
+        fixture.mailbox.resume().await;
+        let status = window_failure_or_ready(&app, before, Some(ActivationFailed)).await;
+        assert_eq!(status.phase, AccountRestorePhase::Incomplete);
+        assert_next_window_boundary(None);
+        network.shutdown().await.unwrap();
+        drop(app);
+
+        let app = fixture.open();
+        assert_eq!(
+            app.account_restore_status().unwrap().unwrap().phase,
+            AccountRestorePhase::Incomplete
+        );
+        assert!(app.store().restore_backup_search_window().is_err());
+        assert_eq!(
+            window_fixture_authorizations(&app, fixture.identity),
+            fixture.authorization
+        );
+        let database = app.store().database_path();
+        drop(app);
+        assert_eq!(
+            read_test_window_row(&database).as_deref(),
+            Some(TORN_WINDOW)
+        );
+
+        let app = fixture.open();
+        app.store()
+            .write_restore_backup_search_window(window)
+            .unwrap();
+        let runtime = fixture.start(&app).await;
+        wait_for_window_ready(&app).await;
+        runtime.shutdown().await.unwrap();
+        drop(app);
+        fixture.check_ready(Some(window));
+        fixture.mailbox.shutdown().await;
+    })
+    .await
+    .unwrap();
+}
+
+fn read_test_window_row(database: &std::path::Path) -> Option<Vec<u8>> {
+    let db = hub_store::open_database_file(database, true).unwrap();
+    let read = redb::ReadableDatabase::begin_read(&db).unwrap();
+    let table = read
+        .open_table(redb::TableDefinition::<&[u8], &[u8]>::new(
+            "restore_backup_search",
+        ))
+        .unwrap();
+    redb::ReadableTable::get(&table, b"window".as_slice())
+        .unwrap()
+        .map(|row| row.value().to_vec())
+}
+
+struct WindowFixture {
+    mailbox: crate::service_test_support::CurrentService,
+    directory: tempfile::TempDir,
+    password: VaultPassword,
+    identity: hub_store::LocalIdentity,
+    authorization: Vec<hub_core::ids::GovernanceOpId>,
+    discovery: hub_core::mailbox::request::FriendDiscovery,
+}
+
+impl WindowFixture {
+    async fn installed() -> Self {
+        use crate::service_test_support::CurrentService;
+        use hub_core::time::unix_now_ms_saturating;
+        use hub_net::EndpointMode;
+        use std::sync::{Arc, atomic::Ordering};
+
+        let mailbox = CurrentService::new(None).await;
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = HubApp::open(Some(source_dir.path())).unwrap();
+        let password = VaultPassword::new("TEST restore window completion");
+        let source_account = source
+            .create_account(InitialVaultProtector::Password(&password))
+            .unwrap();
+        assert!(source_account.is_ready());
+        let node = source
+            .unlock_local_device_password(&password, unix_now_ms_saturating())
+            .unwrap()
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let root = source
+            .store()
+            .vault()
+            .unlock_root_password(
+                hub_store::VaultKey::new(
+                    node.identity().account_id(),
+                    hub_crypto::VaultRecordKind::Root,
+                ),
+                &password,
+                unix_now_ms_saturating(),
+            )
+            .unwrap();
+        mailbox.bootstrap(&source, &node, &root).await;
+        let catalog = source.mailbox_catalog().unwrap();
+        let discovery = crate::mailbox::codes::own_discovery(
+            source.store(),
+            node.identity().account_id(),
+            "TEST restore recipient",
+            |store| catalog.pin(store).map(|pin| pin.service_key()),
+        )
+        .unwrap();
+        source.mailbox_resources.close_from(node.endpoint().id());
+        node.shutdown().await;
+
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        mailbox.configure(&app);
+        app.import_account(
+            &root.backup_words(),
+            InitialVaultProtector::Password(&password),
+        )
+        .unwrap();
+        app.account_restore
+            .fail_slot_admissions
+            .store(1, Ordering::Release);
+        let runtime = crate::AccountRestoreRuntime::start_with_password(
+            Arc::clone(&app),
+            EndpointMode::LocalOnly,
+            password.clone(),
+            unix_now_ms_saturating(),
+        )
+        .await
+        .unwrap();
+        let status = window_failure_or_ready(&app, 0, None).await;
+        assert_eq!(
+            status.reason,
+            Some(crate::AccountRestoreReason::ActivationFailed)
+        );
+        assert_eq!(
+            app.account_restore
+                .fail_slot_admissions
+                .load(Ordering::Acquire),
+            0
+        );
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let authorization = window_fixture_authorizations(&app, identity);
+        assert_eq!(authorization.len(), 1);
+        runtime.shutdown().await.unwrap();
+        assert!(
+            app.store()
+                .restore_backup_search_window()
+                .unwrap()
+                .is_none()
+        );
+        drop(app);
+        Self {
+            mailbox,
+            directory,
+            password,
+            identity,
+            authorization,
+            discovery,
+        }
+    }
+
+    async fn queue_mailbox_greeting(
+        &self,
+    ) -> (
+        hub_core::ids::AccountId,
+        hub_core::mailbox::ids::StoreId,
+        hub_core::mailbox::ids::CopyId,
+    ) {
+        use crate::mailbox::{
+            requests::{
+                PinnedRequestTransport, RequestAuthorInput, RequestSendCoordinator,
+                RequestSendTurn, author_request,
+            },
+            tickets::RequestDraft,
+        };
+        use hub_core::{codec::CanonicalBytes, time::unix_now_ms_saturating};
+        use hub_crypto::OsEntropy;
+        use hub_net::{IrohEndpointAddr, mailbox_probe::verify_probe_description};
+
+        let (_directory, sender, node) = self.mailbox.account().await;
+        let account = node.identity().account_id();
+        let catalog = sender.mailbox_catalog().unwrap();
+        let pins = |store| catalog.pin(store).map(|pin| pin.service_key());
+        sender
+            .store()
+            .mailbox()
+            .cache_request_discovery(
+                account,
+                &CanonicalBytes::from_value(&self.discovery).unwrap(),
+                pins,
+            )
+            .unwrap();
+        let now = unix_now_ms_saturating();
+        let request = author_request(
+            sender.store(),
+            node.signing_device(),
+            RequestAuthorInput {
+                direct_card: None,
+                account,
+                draft: RequestDraft {
+                    request_id: WINDOW_TEST_REQUEST,
+                    recipient: self.identity.account_id(),
+                    name: "TEST mailbox sender",
+                    greeting: WINDOW_TEST_GREETING,
+                    created_at: now,
+                },
+                work: None,
+                growth: None,
+                now_ms: now,
+            },
+            pins,
+            &mut OsEntropy,
+        )
+        .unwrap();
+        let destination = request
+            .intent
+            .destinations
+            .as_slice()
+            .first()
+            .unwrap()
+            .decode()
+            .unwrap();
+        let copy_id = destination
+            .copy
+            .decode()
+            .unwrap()
+            .header
+            .decode()
+            .unwrap()
+            .copy_id;
+        let configured = catalog.route(destination.store).unwrap();
+        let pin = configured.pin();
+        let resources = sender.mailbox_resources.get(account).unwrap();
+        let session = resources
+            .client
+            .connect(
+                node.endpoint(),
+                IrohEndpointAddr::new(*configured.endpoints().first().unwrap()),
+            )
+            .await
+            .unwrap();
+        let mut opportunity = resources.fetch.begin().unwrap();
+        let description = opportunity.describe(&session, [94; 16]).await.unwrap();
+        let route =
+            verify_probe_description(pin, *session.binding().remote_endpoint(), &description, now)
+                .unwrap();
+        let transport =
+            PinnedRequestTransport::new(session, route.introduction(), pin.service_key(), now)
+                .unwrap();
+        // Only RequestPut carries the greeting. No direct send or test-side inbox fetch runs.
+        assert_eq!(
+            RequestSendCoordinator::default()
+                .opportunity_admitted(
+                    sender.shared_store(),
+                    WINDOW_TEST_REQUEST,
+                    &transport,
+                    now,
+                    &mut OsEntropy,
+                    &opportunity,
+                )
+                .await
+                .unwrap(),
+            RequestSendTurn::Committed
+        );
+        drop(opportunity);
+        sender.mailbox_resources.close_from(node.endpoint().id());
+        node.shutdown().await;
+        (account, destination.store, copy_id)
+    }
+
+    async fn handoff(&self, app: &std::sync::Arc<HubApp>) -> hub_store::FinalizedAccountRestore {
+        use std::sync::atomic::Ordering;
+        app.account_restore
+            .fail_slot_admissions
+            .store(1, Ordering::Release);
+        let runtime = self.start(app).await;
+        let status = window_failure_or_ready(app, 0, None).await;
+        assert_eq!(
+            status.reason,
+            Some(crate::AccountRestoreReason::ActivationFailed)
+        );
+        let handoff = runtime.shutdown_into_local_handoff().await.unwrap();
+        app.consume_account_restore_local_handoff(handoff).unwrap()
+    }
+
+    fn database(&self) -> std::path::PathBuf {
+        let app = HubApp::open(Some(self.directory.path())).unwrap();
+        app.store().database_path()
+    }
+
+    fn open(&self) -> std::sync::Arc<HubApp> {
+        let app = std::sync::Arc::new(HubApp::open(Some(self.directory.path())).unwrap());
+        self.mailbox.configure(&app);
+        app
+    }
+
+    async fn start(&self, app: &std::sync::Arc<HubApp>) -> crate::AccountRestoreRuntime {
+        crate::AccountRestoreRuntime::start_with_password(
+            std::sync::Arc::clone(app),
+            hub_net::EndpointMode::LocalOnly,
+            self.password.clone(),
+            hub_core::time::unix_now_ms_saturating(),
+        )
+        .await
+        .unwrap()
+    }
+
+    fn check_ready(&self, expected: Option<hub_store::RestoreBackupSearchWindow>) {
+        let app = self.open();
+        assert_eq!(
+            app.account_restore_status().unwrap().unwrap().phase,
+            AccountRestorePhase::Ready
+        );
+        assert_eq!(app.store().local_identity().unwrap(), Some(self.identity));
+        assert_eq!(
+            window_fixture_authorizations(&app, self.identity),
+            self.authorization
+        );
+        let window = app.store().restore_backup_search_window().unwrap().unwrap();
+        assert!(!window.skipped && !window.started_empty);
+        if let Some(expected) = expected {
+            assert_eq!(window, expected);
+        }
+    }
+}
+
+fn window_fixture_authorizations(
+    app: &HubApp,
+    identity: hub_store::LocalIdentity,
+) -> Vec<hub_core::ids::GovernanceOpId> {
+    use hub_core::{
+        codec::decode_canonical_body, governance::DeviceAuthorizedPayload,
+        wire::GovernanceActionKind,
+    };
+    let page = app
+        .store()
+        .governance()
+        .load_page(identity.account_id(), None, 32)
+        .unwrap();
+    assert!(page.next_operation_id.is_none());
+    page.operations
+        .into_iter()
+        .filter_map(|operation| {
+            let body = &operation.unsigned.id_body;
+            if body.action_kind != GovernanceActionKind::AUTHORIZE {
+                return None;
+            }
+            let device =
+                decode_canonical_body::<DeviceAuthorizedPayload>(body.action_payload.as_slice())
+                    .unwrap();
+            (device.device_id == identity.device_id())
+                .then_some(operation.unsigned.governance_op_id)
+        })
+        .collect()
+}
+
+async fn window_failure_or_ready(
+    app: &HubApp,
+    after_generation: u64,
+    reason: Option<crate::AccountRestoreReason>,
+) -> crate::AccountRestoreStatus {
+    loop {
+        let status = app.account_restore_status().unwrap().unwrap();
+        if status.phase == AccountRestorePhase::Ready
+            || (status.phase == AccountRestorePhase::Incomplete
+                && status.retrying
+                && status.retry_at_ms.is_some()
+                && reason.is_none_or(|reason| status.reason == Some(reason))
+                && status.attempt_generation > after_generation)
+        {
+            return status;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
+async fn wait_for_window_ready(app: &HubApp) {
+    loop {
+        if app.account_restore_status().unwrap().unwrap().phase == AccountRestorePhase::Ready {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
 
 #[test]
 fn recovery_words_stage_restart_safe_credentials_without_authorizing_a_competing_root() {
@@ -1527,7 +2281,7 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
         restored
             .short_codes()
             .use_registry(Arc::clone(&registry) as Arc<dyn ShortCodeRegistry>);
-        restored.open_restore_backup_search(now);
+        assert!(restored.open_restore_backup_search(now));
         let node = restored
             .unlock_local_device_password(&VaultPassword::new("joined-local-handoff"), now)
             .unwrap()

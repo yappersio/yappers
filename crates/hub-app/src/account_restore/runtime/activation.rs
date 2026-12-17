@@ -8,6 +8,8 @@
     clippy::indexing_slicing
 )]
 use super::*;
+#[cfg(test)]
+use crate::account_restore_tests::WindowBoundary;
 
 /// Runs one existing owner attempt, including words gathering when identity is absent.
 pub(super) async fn attempt(input: Attempt<'_>) -> Result<(), Reason> {
@@ -160,14 +162,30 @@ pub(super) async fn attempt(input: Attempt<'_>) -> Result<(), Reason> {
             } else {
                 None
             };
-        // RS-7: the search file is written before Ready commits.
-        app.open_restore_backup_search(unix_now_ms_saturating());
-        *status = with_owned(app, owner, cancel, || {
+        // RS-7: the search window must be durable before Ready commits.
+        let ready = with_owned(app, owner, cancel, || {
+            if app
+                .require_restore_backup_search_window(
+                    #[cfg(test)]
+                    WindowBoundary::TemporaryReady,
+                )
+                .is_err()
+            {
+                return Ok(None);
+            }
+            let ready = app
+                .store()
+                .complete_account_restore(status.attempt_generation)?;
             if let Some(unlocked) = unlocked {
                 app.replace_app_password_open(Some(unlocked));
             }
-            app.store()
-                .complete_account_restore(status.attempt_generation)
+            Ok(Some(ready))
+        })?;
+        // Desktop uses this existing incomplete signal to join the temporary owner and
+        // revalidate local access. The normal account service will retry the window.
+        *status = ready.ok_or_else(|| {
+            tracing::info!("restore: backup search window deferred to the account service");
+            Reason::MailboxUnavailable
         })?;
         Ok(())
     }
