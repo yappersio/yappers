@@ -1019,7 +1019,7 @@ fn pruned_reread(friend_only: bool, compatible: bool) {
         );
         assert_eq!(app.store().opened_recovery_jobs(binding).unwrap().len(), if friend_only {1} else {2});
         if !friend_only {
-            assert!(app.account_restore.freshness_uncertain.load(std::sync::atomic::Ordering::Acquire));
+            assert!(app.account_restore_freshness_uncertain());
         }
         drop(app);
         for _ in 0..2 {
