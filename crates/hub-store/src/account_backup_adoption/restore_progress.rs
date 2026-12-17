@@ -340,10 +340,7 @@ impl AccountBackupAdoptionRepository<'_> {
     ) -> Result<Option<AccountBackupVersion>, AccountBackupAdoptionError> {
         let read = self.store.database().begin_read()?;
         let search = read.open_table(schema::RESTORE_BACKUP_SEARCH)?;
-        Ok(search
-            .get(identity.anchor_key().as_slice())?
-            .map(|row| decode_version(row.value()))
-            .transpose()?)
+        Ok(super::decision_anchor(&search, identity)?)
     }
 
     /// This key exists only after the old sealed file was successfully

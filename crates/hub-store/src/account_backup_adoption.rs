@@ -352,6 +352,20 @@ fn decode_version(row: &[u8]) -> Result<AccountBackupVersion, StoreError> {
     Err(StoreError::Corrupt("restore backup anchor"))
 }
 
+// Read both observations from the *same* snapshot, including inside the
+// begin writer. A mailbox promotion itself changes the reviewed inputs,
+// even if the owner stops before it can do any further restore work.
+fn decision_anchor(
+    search: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    identity: RestoreDecisionIdentity,
+) -> Result<Option<AccountBackupVersion>, StoreError> {
+    let discovery = search
+        .get(identity.anchor_key().as_slice())?
+        .map(|row| decode_version(row.value()))
+        .transpose()?;
+    Ok(discovery.max(crate::restore_backup_search::mailbox_anchor(search, identity)?))
+}
+
 fn history_digest(parts: &[Vec<u8>]) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     for part in parts {
@@ -680,10 +694,7 @@ impl AccountBackupAdoptionRepository<'_> {
             (None, None)
         };
         let anchor = if restore {
-            search
-                .get(identity.anchor_key().as_slice())?
-                .map(|row| decode_version(row.value()))
-                .transpose()?
+            decision_anchor(search, identity)?
         } else {
             None
         };

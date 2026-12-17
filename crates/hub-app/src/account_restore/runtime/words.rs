@@ -323,6 +323,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                         && let Err(error) = crate::run_store_work(|| {
                             crate::account_restore::mailbox::recovery_write(Some(evidence_owner), || {
                                 app.account_restore.backup_anchor.raise(app.store(), status.account_id, version)
+                                    .or_else(|_| app.account_restore.backup_anchor.retry_discovery(app.store(), status.account_id))
                                     .map_err(|_| Reason::MailboxUnavailable)
                             })
                         })

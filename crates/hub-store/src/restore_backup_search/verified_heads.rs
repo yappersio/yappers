@@ -514,19 +514,26 @@ impl Store {
         })
     }
 
-    /// Returns the recoverable maximum backup version recorded with promotion.
-    pub fn recovery_backup_observation(
+    #[cfg(test)]
+    fn recovery_backup_observation(
         &self,
         identity: RestoreDecisionIdentity,
     ) -> Result<Option<AccountBackupVersion>, AccountBackupAdoptionError> {
         self.check_recovery_identity(identity)?;
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::RESTORE_BACKUP_SEARCH)?;
-        Ok(table
-            .get(bound_key(BACKUP_PREFIX, identity, &[]).as_slice())?
-            .map(|row| decode_backup(row.value()))
-            .transpose()?)
+        Ok(mailbox_anchor(&table, identity)?)
     }
+}
+
+pub(crate) fn mailbox_anchor(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    identity: RestoreDecisionIdentity,
+) -> Result<Option<AccountBackupVersion>, StoreError> {
+    table
+        .get(bound_key(BACKUP_PREFIX, identity, &[]).as_slice())?
+        .map(|row| decode_backup(row.value()))
+        .transpose()
 }
 
 fn encode_witness(
@@ -577,10 +584,7 @@ fn put_backup(
     version: AccountBackupVersion,
 ) -> Result<(), StoreError> {
     let key = bound_key(BACKUP_PREFIX, identity, &[]);
-    let old = table
-        .get(key.as_slice())?
-        .map(|row| decode_backup(row.value()))
-        .transpose()?;
+    let old = mailbox_anchor(table, identity)?;
     if old.is_none_or(|old| version > old) {
         let row = postcard::to_allocvec(&version)
             .map_err(|_| StoreError::Corrupt("verified recovery backup"))?;

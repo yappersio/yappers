@@ -18,6 +18,7 @@ use redb::{ReadableDatabase, ReadableTable};
 use crate::{Store, StoreError, schema};
 
 mod verified_heads;
+pub(crate) use verified_heads::mailbox_anchor;
 
 const KEY: &[u8] = b"window";
 const HISTORY_ASKS_KEY: &[u8] = b"history-asks";

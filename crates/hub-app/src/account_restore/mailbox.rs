@@ -868,7 +868,6 @@ impl crate::HubApp {
                 app: self, generation: self.account_restore.owner.load(Ordering::Acquire), cancel: &cancel,
             }),
         )?;
-        assert!(raise_record_anchors(self, account, binding));
         if selection.candidates.is_empty() && selection.friend_only_blocked && !friends.is_empty() {
             return Err(AccountRestoreReason::MailboxUnavailable);
         }
@@ -973,26 +972,6 @@ fn merge_recovery_evidence(
     }
 }
 
-/// Flushes the recoverable backup observation persisted with record promotions.
-pub(super) fn raise_record_anchors(
-    app: &crate::HubApp,
-    account: AccountId,
-    identity: RestoreDecisionIdentity,
-) -> bool {
-    let version = match app.store().recovery_backup_observation(identity) {
-        Ok(Some(version)) => version,
-        Ok(None) => return true,
-        Err(_) => return false,
-    };
-    app.account_restore
-        .backup_anchor
-        .observe(app.store(), account, version);
-    app.store()
-        .account_backup_adoptions()
-        .restore_anchor(identity)
-        .is_ok_and(|saved| saved.is_some_and(|floor| floor >= version))
-}
-
 #[cfg(test)]
 #[test]
 #[allow(clippy::unwrap_used)]
@@ -1019,7 +998,8 @@ fn floor_003_failed_friend_raise_is_retried_without_a_mailbox_version() {
 }
 
 
-/// Replays a committed backup observation before the restore can move on.
+/// Mailbox observations already participate in admission. A friend raise
+/// can still be pending even if no mailbox metadata named a backup.
 pub(super) fn flush_record_anchors(
     owner: RecoveryOwner<'_>,
     account: AccountId,
@@ -1027,16 +1007,11 @@ pub(super) fn flush_record_anchors(
 ) -> Result<(), AccountRestoreReason> {
     recovery_write(Some(owner), || {
         let app = owner.app;
-        if !raise_record_anchors(app, account, identity) {
-            app.account_restore
-                .backup_anchor
-                .ensure(app.store(), account)
-                .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
-            if !raise_record_anchors(app, account, identity) {
-                return Err(AccountRestoreReason::MailboxUnavailable);
-            }
+        if app.store().account_backup_adoptions().restore_identity(account).ok() != Some(identity) {
+            return Err(AccountRestoreReason::MailboxUnavailable);
         }
-        Ok(())
+        app.account_restore.backup_anchor.retry_discovery(app.store(), account)
+            .map_err(|_| AccountRestoreReason::MailboxUnavailable)
     })
 }
 
@@ -1072,7 +1047,6 @@ async fn gather(
         None,
     )?;
     batch.candidates = evidence.candidates;
-    let _ = raise_record_anchors(app, account, identity);
     Ok(batch)
 }
 

@@ -756,12 +756,6 @@ fn floor_003_initialized_mailbox_only_removal_excludes_the_publisher() {
     );
     assert!(
         store
-            .recovery_backup_observation(binding)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        store
             .account_backup_adoptions()
             .restore_anchor(binding)
             .unwrap()
