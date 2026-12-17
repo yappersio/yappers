@@ -134,13 +134,6 @@ export function coalescedReads(read: () => Promise<void>): () => Promise<void> {
   };
 }
 
-/** The devices the restore review step pre-selects for removal: unused or unseen since this restore. */
-export function preselectedDevices(devices: readonly OwnDeviceReview[]): Set<string> {
-  return new Set(devices
-    .filter((device) => device.unused || device.unseenSinceRestore)
-    .map((device) => device.deviceId));
-}
-
 /** The account's other devices the Home strip names: unused for 14 days, not removed, not already being removed. */
 export function unusedDevices(devices: readonly DeviceSnapshot[]): DeviceSnapshot[] {
   return devices.filter((device) =>

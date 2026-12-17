@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { BackupMergeReview, DeviceSnapshot, OwnDeviceReview, RestoreBackupSearch, RestoreCopyKey } from "../../bridge/backend";
 
 import {
-  askCode, askOffersItself, askPhase, coalescedReads, mergeNames, mergeSummary, preselectedDevices, RESTORE_ASK_POLL_MS, RESTORE_STEP_POLL_MS,
+  askCode, askOffersItself, askPhase, coalescedReads, mergeNames, mergeSummary, RESTORE_ASK_POLL_MS, RESTORE_STEP_POLL_MS,
   liveReviewRows, restorePollMs, restoreRemovalTargets, restoreStepHolds, searchOpen, searchSummary, unusedDevices, unusedReviewRows,
   withReviewChoice,
 } from "./restoreModel";
@@ -60,10 +60,10 @@ describe("the restore step (#32/#34)", () => {
   });
 
   it("pre-selects the unused devices, and the strip names the unused ones still on the account", () => {
-    expect([...preselectedDevices([
+    expect(restoreRemovalTargets([
       { deviceId: "a", deviceGeneration: 1, name: null, platform: null, lastSeenMs: null, unused: true, unseenSinceRestore: false, inactive: false },
       { deviceId: "b", deviceGeneration: 1, name: null, platform: null, lastSeenMs: 5, unused: false, unseenSinceRestore: false, inactive: false },
-    ])]).toEqual(["a"]);
+    ], null, new Map()).map((entry) => entry.deviceId)).toEqual(["a"]);
     const devices = [device("local", { isLocal: true, unused: true }), device("old", { unused: true }),
       device("gone", { unused: true, status: "revoked" }), device("removing", { unused: true, removal: "removing" }),
       device("used")];
@@ -77,7 +77,7 @@ describe("the restore step (#32/#34)", () => {
     expect(unusedDevices([recent, unknown, old]).map((entry) => entry.deviceId)).toEqual(["old"]);
     const restoreRow = { deviceId: "recent", deviceGeneration: 1, name: null, platform: null, lastSeenMs: null,
       unused: false, unseenSinceRestore: true, inactive: false };
-    expect([...preselectedDevices([restoreRow])]).toEqual(["recent"]);
+    expect(restoreRemovalTargets([restoreRow], null, new Map()).map((entry) => entry.deviceId)).toEqual(["recent"]);
     expect(unusedReviewRows([restoreRow], [recent]).map((entry) => entry.deviceId)).toEqual(["recent"]);
     expect(unusedReviewRows([restoreRow], [device("recent")])).toEqual([]);
   });
