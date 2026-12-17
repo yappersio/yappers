@@ -162,6 +162,7 @@ fn install(
         input.floor_identity,
         candidates,
         &independent,
+        &issues,
         owner,
     )?;
     if candidates.is_empty() && friends.is_empty() {

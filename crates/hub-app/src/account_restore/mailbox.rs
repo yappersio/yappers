@@ -527,11 +527,19 @@ fn stored_mailbox_history(
         .transpose()
 }
 
+fn unavailable_floors(issues: &[RecoverySourceIssue]) -> impl Iterator<Item = StoreId> + '_ {
+    issues.iter().filter_map(|issue| match issue {
+        RecoverySourceIssue::FloorUnavailable(source) => Some(*source),
+        _ => None,
+    })
+}
+
 fn reopen_jobs(
     app: &crate::HubApp,
     identity: RestoreDecisionIdentity,
     candidates: Vec<RecoveryCandidate>,
     independent: &[ValidatedGovernanceClosure],
+    issues: &[RecoverySourceIssue],
     owner: Option<RecoveryOwner<'_>>,
     mut reopen: impl FnMut([u8; 16]) -> Result<RecoveryCandidate, AccountRestoreReason>,
 ) -> Result<Vec<RecoveryCandidate>, AccountRestoreReason> {
@@ -567,17 +575,22 @@ fn reopen_jobs(
     // A failed first marker write is retried before any later stream can
     // take its place. The job has already passed the encrypted reader.
     flush_opened_jobs(app, identity, owner)?;
-    if !awake
-        && !recovery_write(owner, || {
-            store
-                .remember_recovery_histories(identity, &[], &[])
-                .map_err(|_| unavailable)
-        })?
-    {
-        return Err(unavailable);
+    if !awake {
+        // The installed mailbox witness can also acquire the missing
+        // parents while this restore owner is stopped.
+        let account = independent.first().map(|history| history.account_id())
+            .or_else(|| fresh.values().next().map(|candidate| candidate.authority().account()));
+        let mailbox = account.map(|account| stored_mailbox_history(store, account)).transpose()?.flatten();
+        if !recovery_write(owner, || {
+            store.remember_recovery_histories(identity, &[], mailbox.as_ref()
+                .map_or(&[], |history| history.operation_ids())).map_err(|_| unavailable)
+        })? {
+            return Err(unavailable);
+        }
     }
+    let deferred: Vec<_> = unavailable_floors(issues).collect();
     let jobs = store
-        .opened_recovery_jobs(identity)
+        .ready_recovery_jobs(identity, &deferred)
         .map_err(|_| unavailable)?;
     let mut ordered = Vec::with_capacity(jobs.len());
     for job in jobs {
@@ -590,8 +603,13 @@ fn reopen_jobs(
         }
         ordered.push(candidate);
     }
-    if !fresh.is_empty() {
-        return Err(unavailable);
+    // A repeated fresh download of a deferred job is already represented
+    // in the witness. Any other omission would lose a newly opened record.
+    for candidate in fresh.into_values() {
+        let head = candidate.recovery_head();
+        if !deferred.contains(&head.store) && store.verified_recovery_head_is_older(identity, head).is_ok() {
+            return Err(unavailable);
+        }
     }
     Ok(ordered)
 }
@@ -603,10 +621,11 @@ pub(super) fn resume_recovery_jobs(
     identity: RestoreDecisionIdentity,
     candidates: Vec<RecoveryCandidate>,
     independent: &[ValidatedGovernanceClosure],
+    issues: &[RecoverySourceIssue],
     owner: RecoveryOwner<'_>,
 ) -> Result<Vec<RecoveryCandidate>, AccountRestoreReason> {
     let account = keys.root.root().account_id();
-    reopen_jobs(app, identity, candidates, independent, Some(owner), |job| {
+    reopen_jobs(app, identity, candidates, independent, issues, Some(owner), |job| {
         let progress = app
             .store()
             .mailbox()
@@ -655,13 +674,8 @@ pub(super) fn reconcile_evidence(
         hashes.push(hash);
     }
     let mut opened = Vec::with_capacity(candidates.len());
-    let mut blocked: HashSet<_> = issues
-        .iter()
-        .filter_map(|issue| match issue {
-            RecoverySourceIssue::FloorUnavailable(source) => Some(*source),
-            _ => None,
-        })
-        .collect();
+    let mut blocked: HashSet<_> = unavailable_floors(issues).collect();
+    let mut deferred = HashMap::new();
     let mut friend_only_blocked = !blocked.is_empty()
         || issues
             .iter()
@@ -684,6 +698,9 @@ pub(super) fn reconcile_evidence(
         if older {
             uncertain = true;
             friend_only_blocked = true;
+        }
+        if blocked.contains(&head.store) {
+            deferred.insert(head.store, candidate.job());
         }
         // Previously opened jobs can contain removals even after their transport is stale.
         opened.push((candidate, history, older));
@@ -734,6 +751,10 @@ pub(super) fn reconcile_evidence(
             .map_err(|_| unavailable)
     })?;
 
+    if !deferred.is_empty() {
+        let last: Vec<_> = deferred.into_values().collect();
+        recovery_write(owner, || store.defer_recovery_jobs(identity, &last).map_err(|_| unavailable))?;
+    }
     let authority = ValidatedMailboxAuthority::from_verified_closure(&closure)
         .map_err(|_| AccountRestoreReason::InvalidHistory)?;
     let mut admissible = Vec::new();
@@ -754,17 +775,16 @@ pub(super) fn reconcile_evidence(
     }
     // Keep first-observed order, including across restarts. Index forks
     // before promoting either side, without reordering S12 then S11.
-    let mut revisions = HashMap::new();
-    let mut forks = HashSet::new();
-    for (candidate, _) in &admissible {
+    let mut revisions: HashMap<_, Vec<_>> = HashMap::new();
+    for (candidate, history) in &admissible {
         let head = candidate.recovery_head();
-        let revision = (head.store, head.revision);
-        if revisions
-            .insert(revision, head.record_id)
-            .is_some_and(|id| id != head.record_id)
-        {
-            forks.insert(revision);
-        }
+        revisions.entry((head.store, head.revision)).or_default()
+            .push((head.record_id, history.clone()));
+    }
+    enum Admission {
+        Promote,
+        Replay,
+        Exclude,
     }
     let mut chosen = BTreeMap::new();
     for (candidate, history) in admissible {
@@ -772,16 +792,21 @@ pub(super) fn reconcile_evidence(
         if blocked.contains(&head.store) {
             continue;
         }
-        let promote = || -> Result<Option<bool>, AccountRestoreReason> {
+        let Some(branches) = revisions.remove(&(head.store, head.revision)) else {
+            // Handled with the other observations at this revision.
+            settled.push(candidate.job());
+            continue;
+        };
+        let promote = || -> Result<Admission, AccountRestoreReason> {
             if store
                 .verified_recovery_head_is_older(identity, head)
                 .map_err(|_| unavailable)?
             {
-                return Ok(None);
+                return Ok(Admission::Replay);
             }
             let (old, expected) =
                 load_recovery_witness(store, account, identity, Some(head.store))?;
-            let conflict = forks.contains(&(head.store, head.revision))
+            let conflict = branches.iter().any(|(id, _)| *id != head.record_id)
                 || store
                     .verified_recovery_head_refuses(identity, head)
                     .map_err(|_| unavailable)?;
@@ -799,11 +824,10 @@ pub(super) fn reconcile_evidence(
                 )
             });
             if conflict {
-                // Both branches remain requirements on any successor.
-                let required = match old.as_ref() {
-                    Some(old) if incompatible => old.union(&history).map_err(|_| unavailable)?,
-                    _ => history,
-                };
+                // Retain every branch with one indexed union, including
+                // a previously accepted record if a fork arrived later.
+                let required: Vec<_> = old.iter().chain(branches.iter().map(|(_, branch)| branch)).collect();
+                let required = merge_recovery_inputs(account, &required, |_| Ok(()))?.ok_or(unavailable)?;
                 let bytes = store
                     .encode_verified_recovery_witness(identity, &required)
                     .map_err(|_| unavailable)?;
@@ -812,12 +836,12 @@ pub(super) fn reconcile_evidence(
                         .record_recovery_conflict(identity, head, expected.as_deref(), &bytes)
                         .map_err(|_| unavailable)
                 })?;
-                return Ok(Some(false));
+                return Ok(Admission::Exclude);
             }
             if incompatible || lost_removal {
                 // This branch is already part of the attempt witness. An
                 // unproven replacement cannot advance the store's floor.
-                return Ok(Some(false));
+                return Ok(Admission::Exclude);
             }
             let bytes = if old
                 .as_ref()
@@ -844,18 +868,18 @@ pub(super) fn reconcile_evidence(
                         bytes,
                         candidate.newest_backup(),
                     )
-                    .map(Some)
+                    .map(|stands| if stands { Admission::Promote } else { Admission::Exclude })
                     .map_err(|_| unavailable)
             })
         };
         match promote() {
-            Ok(Some(true)) => {
+            Ok(Admission::Promote) => {
                 settled.push(candidate.job());
                 chosen.insert(head.store, candidate);
             }
             Ok(accepted) => {
                 settled.push(candidate.job());
-                if accepted.is_some() {
+                if matches!(accepted, Admission::Exclude) {
                     chosen.remove(&head.store);
                 }
                 uncertain = true;
@@ -989,7 +1013,7 @@ impl crate::HubApp {
             .restore_identity(account)
             .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
         let issues = failed_source.map(RecoverySourceIssue::FloorUnavailable);
-        let candidates = reopen_jobs(self, binding, candidates, friends, None, reopen)?;
+        let candidates = reopen_jobs(self, binding, candidates, friends, issues.as_slice(), None, reopen)?;
         let cancel = tokio_util::sync::CancellationToken::new();
         let selection = reconcile_evidence(
             self.store(),

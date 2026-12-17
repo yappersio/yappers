@@ -10,11 +10,12 @@ use crate::{AccountBackupAdoptionError, RestoreDecisionIdentity, Store, StoreErr
 const PREFIX: &[u8] = b"verified-recovery-head/1/";
 const WITNESS_PREFIX: &[u8] = b"verified-recovery-witness/1/";
 const PENDING_PREFIX: &[u8] = b"verified-recovery-promotion/1/";
-const OPENED_PREFIX: &[u8] = b"verified-recovery-job/2/";
+const OPENED_PREFIX: &[u8] = b"verified-recovery-job/3/";
 const SEQUENCE_PREFIX: &[u8] = b"verified-recovery-sequence/1/";
 const INPUT_PREFIX: &[u8] = b"verified-recovery-input/1/";
 const MISSING_PREFIX: &[u8] = b"verified-recovery-parent/1/";
-const ORDER_PREFIX: &[u8] = b"verified-recovery-order/1/";
+const ORDER_PREFIX: &[u8] = b"verified-recovery-order/2/";
+const CURSOR_PREFIX: &[u8] = b"verified-recovery-deferred/1/";
 const BACKUP_PREFIX: &[u8] = b"verified-recovery-backup/1/";
 const ROW_BYTES: usize = 41;
 
@@ -210,13 +211,19 @@ fn decode_position(row: &[u8]) -> Result<u64, StoreError> {
     Ok(n)
 }
 
+fn source_position(bytes: &[u8]) -> Result<(StoreId, u64), StoreError> {
+    let corrupt = || StoreError::Corrupt("recovery stream position");
+    let (store, position) = bytes.split_at_checked(16).ok_or_else(corrupt)?;
+    Ok((StoreId::from_bytes(store.try_into().map_err(|_| corrupt())?), decode_position(position)?))
+}
+
 fn check_position(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     identity: RestoreDecisionIdentity,
     job: &[u8; 16],
     position: &[u8],
 ) -> Result<Vec<u8>, StoreError> {
-    decode_position(position)?;
+    source_position(position)?;
     let key = bound_key(ORDER_PREFIX, identity, position);
     if table
         .get(key.as_slice())?
@@ -326,47 +333,94 @@ impl Store {
                 .checked_add(1)
                 .ok_or(StoreError::Corrupt("recovery job sequence"))?
                 .to_be_bytes();
-            let key = bound_key(ORDER_PREFIX, identity, &position);
+            let source = crate::mailbox::restore::recovery_reference(tx, identity.owner, job, true)?;
+            let suffix = [source.as_bytes().as_slice(), &position].concat();
+            let key = bound_key(ORDER_PREFIX, identity, &suffix);
             if table.get(key.as_slice())?.is_some() {
                 return Err(StoreError::Corrupt("duplicate recovery job position").into());
             }
-            crate::mailbox::restore::recovery_reference(tx, identity.owner, job, true)?;
             table.insert(counter.as_slice(), position.as_slice())?;
-            table.insert(reverse.as_slice(), position.as_slice())?;
+            table.insert(reverse.as_slice(), suffix.as_slice())?;
             table.insert(key.as_slice(), job.as_slice())?;
             Ok(())
         })
     }
 
-    /// Pending staging jobs in first-observed order, independent of random job IDs.
+    /// Pending staging jobs in first-observed order within each source.
     pub fn opened_recovery_jobs(
         &self,
         identity: RestoreDecisionIdentity,
+    ) -> Result<Vec<[u8; 16]>, AccountBackupAdoptionError> {
+        self.ready_recovery_jobs(identity, &[])
+    }
+
+    /// Once a store's governance is in the attempt witness, an unavailable
+    /// floor needs only new inputs. Seek past its old streams until it recovers.
+    pub fn ready_recovery_jobs(
+        &self,
+        identity: RestoreDecisionIdentity,
+        unavailable: &[StoreId],
     ) -> Result<Vec<[u8; 16]>, AccountBackupAdoptionError> {
         self.check_recovery_identity(identity)?;
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::RESTORE_BACKUP_SEARCH)?;
         let prefix = bound_key(ORDER_PREFIX, identity, &[]);
         let mut jobs = Vec::new();
-        for row in table.range(prefix.as_slice()..)? {
-            let (key, value) = row?;
-            let Some(position) = key.value().strip_prefix(prefix.as_slice()) else {
-                break;
-            };
-            decode_position(position)?;
-            let job: [u8; 16] = value
-                .value()
-                .try_into()
-                .map_err(|_| StoreError::Corrupt("verified recovery job"))?;
-            if table
-                .get(bound_key(OPENED_PREFIX, identity, &job).as_slice())?
-                .is_none_or(|row| row.value() != position)
-            {
-                return Err(StoreError::Corrupt("verified recovery job position").into());
+        let mut start = prefix.clone();
+        while let Some((row, _)) = table.range(start.as_slice()..)?.next().transpose()? {
+            let Some(suffix) = row.value().strip_prefix(prefix.as_slice()) else { break };
+            let (source, _) = source_position(suffix)?;
+            let floor_damaged = [key(identity, source), pending_key(identity, source)]
+                .iter().any(|key| matches!(read_floor(&table, key), Err(StoreError::Corrupt(_))));
+            let after = if unavailable.contains(&source) || floor_damaged {
+                table.get(bound_key(CURSOR_PREFIX, identity, source.as_bytes()).as_slice())?
+                    .map(|row| decode_position(row.value())).transpose()?.unwrap_or_default()
+            } else { 0 };
+            let group = bound_key(ORDER_PREFIX, identity, source.as_bytes());
+            let lower = [group.as_slice(), &after.to_be_bytes(), &[0]].concat();
+            let upper = [group.as_slice(), &u64::MAX.to_be_bytes()].concat();
+            for entry in table.range(lower.as_slice()..=upper.as_slice())? {
+                let (index, value) = entry?;
+                let position = index.value().strip_prefix(prefix.as_slice())
+                    .ok_or(StoreError::Corrupt("verified recovery prefix"))?;
+                source_position(position)?;
+                let job: [u8; 16] = value.value().try_into()
+                    .map_err(|_| StoreError::Corrupt("verified recovery job"))?;
+                if table.get(bound_key(OPENED_PREFIX, identity, &job).as_slice())?
+                    .is_none_or(|row| row.value() != position) {
+                    return Err(StoreError::Corrupt("verified recovery job position").into());
+                }
+                jobs.push(job);
             }
-            jobs.push(job);
+            start = upper;
+            start.push(0);
         }
         Ok(jobs)
+    }
+
+    /// Advance each deferred source only through observations included in
+    /// the saved attempt witness. Its exact pages stay pinned for promotion.
+    pub fn defer_recovery_jobs(
+        &self,
+        identity: RestoreDecisionIdentity,
+        last: &[[u8; 16]],
+    ) -> Result<(), AccountBackupAdoptionError> {
+        if last.is_empty() { return Ok(()); }
+        self.recovery_write(identity, |_, table| {
+            for job in last {
+                let (source, position) = {
+                    let row = table.get(bound_key(OPENED_PREFIX, identity, job).as_slice())?
+                        .ok_or(AccountBackupAdoptionError::Changed)?;
+                    source_position(row.value())?
+                };
+                let key = bound_key(CURSOR_PREFIX, identity, source.as_bytes());
+                let previous = table.get(key.as_slice())?.map(|row| decode_position(row.value())).transpose()?;
+                if previous.is_none_or(|old| position > old) {
+                    table.insert(key.as_slice(), position.to_be_bytes().as_slice())?;
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Release the staging reference only when its evidence is durable.
@@ -896,6 +950,12 @@ pub(crate) fn abandon_in_write(
             Err(error) => return Err(error),
         }
     }
+    let cursors = bound_key(CURSOR_PREFIX, identity, &[]);
+    for cursor in super::prefixed_keys(table, &cursors)? {
+        if cursor.len() == cursors.len() + 16 && table.get(cursor.as_slice())?.is_some_and(|row| decode_position(row.value()).is_ok()) {
+            table.remove(cursor.as_slice())?;
+        }
+    }
     let sequence = bound_key(SEQUENCE_PREFIX, identity, &[]);
     if table
         .get(sequence.as_slice())?
@@ -1353,7 +1413,7 @@ mod tests {
             record_id: [13; 32],
             page_count: 1,
             total_bytes: 100,
-            digest: hub_crypto::mailbox::record_digest([page.as_slice()].into_iter()).unwrap(),
+            digest: hub_crypto::mailbox::record_digest([page.as_slice()]).unwrap(),
             plaintext_hash: [5; 32],
             publisher_slot: hub_crypto::mailbox::slot_id(slot.public_key(), source).unwrap(),
             expected_current: None,

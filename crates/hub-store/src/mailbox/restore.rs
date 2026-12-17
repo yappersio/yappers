@@ -30,8 +30,8 @@ pub(crate) fn recovery_reference(
     account: AccountId,
     job: [u8; 16],
     acquire: bool,
-) -> Result<(), crate::StoreError> {
-    let update = || -> MailboxResult<()> {
+) -> Result<StoreId, crate::StoreError> {
+    let update = || -> MailboxResult<StoreId> {
         let mut row = load_job_write(tx, account, job)?.ok_or(MailboxError::NotFound)?;
         if row.peer != account
             || row.head.decode()?.kind != RecordKind::RECOVERY
@@ -55,7 +55,8 @@ pub(crate) fn recovery_reference(
             schema::MAILBOX_RESTORE_JOBS,
             &job_key(account, job),
             &encode_canonical_body(&row)?,
-        )
+        )?;
+        Ok(row.store)
     };
     update().map_err(|error| match error {
         MailboxError::Store(error) => error,

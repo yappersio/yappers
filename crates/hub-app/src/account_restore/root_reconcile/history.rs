@@ -105,6 +105,7 @@ fn install(
         floor_identity,
         gathered.candidates,
         std::slice::from_ref(&local_closure),
+        &gathered.issues,
         fence,
     )?;
     let evidence = reconcile_evidence(
