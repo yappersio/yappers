@@ -1149,18 +1149,7 @@ mod tests {
             let operation = waker
                 .app
                 .scoped_rooms()
-                .author_text(
-                    &waker.device,
-                    room,
-                    channel,
-                    "TEST P3 post",
-                    &[],
-                    None,
-                    None,
-                    at,
-                    None,
-                    None,
-                )
+                .send_text(&waker.device, room, channel, "TEST P3 post", at)
                 .unwrap()
                 .operation_id;
             (room, channel, operation)
