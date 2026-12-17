@@ -58,7 +58,7 @@ const NO_CONTACTS: readonly ContactSnapshot[] = [];
 const NO_DEVICES: readonly DeviceSnapshot[] = [];
 
 // Keep the direct ask open through review and cleanup, including owner remounts.
-const friendRequests = new Set<string>();
+const friendRequests = new Map<string, { cancelled: boolean }>();
 const offersToDecline = new Map<string, string>();
 
 async function declineOffer(accountId: string, offerId: string) {
@@ -366,8 +366,9 @@ function RestoreOwnerBody({
     return secret === null ? null : secret === "" ? undefined : secret;
   }
 
-  async function runRestoreAction<T>(action: () => Promise<T>): Promise<T | null> {
-    if (working.current || friendRequests.has(accountId) || !current()) return null;
+  async function runRestoreAction<T>(action: () => Promise<T>, allowDismissedAsk = false): Promise<T | null> {
+    const request = friendRequests.get(accountId);
+    if (working.current || !current() || (request !== undefined && !(allowDismissedAsk && request.cancelled))) return null;
     working.current = true;
     reads.supersede();
     setBusy(true);
@@ -494,7 +495,7 @@ function RestoreOwnerBody({
     if (!current() || working.current || friendRequests.has(accountId)) return { busy: true };
     const request = { cancelled: false };
     const currentAsk = () => current() && !request.cancelled;
-    friendRequests.add(accountId);
+    friendRequests.set(accountId, request);
     askRequest.current = request;
     let offerToDecline: string | undefined;
     setAsking(true);
@@ -717,7 +718,7 @@ function RestoreOwnerBody({
         // Leave only once Skip is saved. A failed save keeps this step.
         await skipRestoreBackupSearch();
         void toDevices();
-      });
+      }, true);
     }} />;
   }
   if (answered.length > 0 && !answeredDeferred && phase !== "backup" && phase !== "devices") {

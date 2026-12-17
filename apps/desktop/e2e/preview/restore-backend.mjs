@@ -107,6 +107,8 @@ function statusOf(kind) {
 
 export function createRestoreBackend({ params, world, revoke }) {
   let status = statusOf(params.restore);
+  let nextOffer = 0n;
+  let pendingOfferId = null;
   const kept = new Set();
   let answered = params.answered
     ? [{ accountId: "5b1e07c2".repeat(8), name: "Kenji Sato" }, { accountId: "e43a9d10".repeat(8), name: null }]
@@ -127,7 +129,8 @@ export function createRestoreBackend({ params, world, revoke }) {
           const holderName = args.code !== undefined ? "Kenji Sato" : (friend?.profile?.displayName ?? null);
           if (params.backupMerge !== null) {
             await new Promise((resolve) => setTimeout(resolve, params.askPhaseMs));
-            return { outcome: "review", status: structuredClone(status), review: mergeReview(params.backupMerge, holderName) };
+            pendingOfferId = (++nextOffer).toString(16).padStart(64, "0");
+            return { outcome: "review", status: structuredClone(status), review: mergeReview(params.backupMerge, holderName), offerId: pendingOfferId };
           }
           const outcome = params.restoreAsk ?? "installed";
           const phases = outcome === "installed" || outcome === "needs_unlock" ? ["connecting", "found", "restoring"] : ["connecting"];
@@ -136,13 +139,19 @@ export function createRestoreBackend({ params, world, revoke }) {
             await new Promise((resolve) => setTimeout(resolve, params.askPhaseMs));
           }
           status = outcome === "installed" ? statusOf("installed") : outcome === "needs_unlock" ? statusOf("needs_unlock") : before;
-          return { outcome, status: structuredClone(status), review: null };
+          return { outcome, status: structuredClone(status), review: null, offerId: null };
         }
         case "merge_friend_backup":
+        case "decline_friend_backup": {
+          if (pendingOfferId === null || args?.offerId !== pendingOfferId) {
+            throw { code: "account_import_selection_changed" };
+          }
+          pendingOfferId = null;
+          if (command === "decline_friend_backup") return null;
           await new Promise((resolve) => setTimeout(resolve, params.askPhaseMs));
           return { contacts: 1, contactsWaiting: 1, contactsFailed: 0, spaces: 2, settings: 1,
             preferences: { language: "en", theme: "system", documents: [] }, settingsSkipped: [] };
-        case "decline_friend_backup": return null;
+        }
         case "restore_device_review":
           return others().map((device, index) => ({
             deviceId: device.deviceId, deviceGeneration: device.deviceGeneration,
