@@ -2,24 +2,21 @@
 //! encrypted copies this device holds for mutually trusted friends -- and this account's own
 //! newest backup, which it hands out -- and the possession checks of this account's holders.
 //!
-//! A5: a holder keeps two copies of a friend's backup: the newest that chains to the copy it
-//! held ([`HeldSlot::Chained`]) and the newest that does not ([`HeldSlot::Other`]). Lineage
-//! only orders copies into the two slots; a copy leaves only for a newer one in its own slot,
-//! or for a descendant in the chained slot. A restore fetches both and merges them, so a
-//! partial baseline never displaces a rich copy.
-//!
-//! Every statement and file is verified before it is stored, and a held file is replaced in
-//! one transaction, so a crash shows the previous copies or the new ones. A row this build
-//! cannot read reads as absent: startup never fails on it, and the next verified statement or
-//! file replaces it.
+//! An independent branch can occupy a vacant slot. A signed base from
+//! the held device can advance its branch across missed exports. Verify
+//! each file separately and set damaged rows aside before repairing them.
 use hub_core::{
-    account_backup::{AccountBackupVersion, MAX_ACCOUNT_BACKUP_BYTES},
+    account_backup::{
+        AccountBackupExt, AccountBackupFormatError, AccountBackupVersion, MAX_ACCOUNT_BACKUP_BYTES,
+    },
     account_backup_buddy::SignedBackupTrust,
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeviceId},
     limits::ALLOWED_CLOCK_SKEW_MS,
 };
-use hub_crypto::account_backup::{verify_account_backup, verify_backup_trust};
+use hub_crypto::account_backup::{
+    AccountBackupCryptoError, verify_account_backup, verify_backup_trust,
+};
 use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{Store, StoreError, schema};
@@ -109,10 +106,9 @@ pub enum HoldOutcome {
 /// [`Self::Chained`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldSlot {
-    /// The newest copy that chains to what this holder held.
+    /// The first branch, or our own newest export.
     Chained,
-    /// The newest copy that does not chain to it: a restored device's partial baseline, the
-    /// copy a fresh start displaced, or a stale device's diverged copy.
+    /// An independent branch, including a restored device's partial baseline.
     Other,
 }
 
@@ -240,8 +236,12 @@ impl BackupBuddyRepository<'_> {
                 BackupTrustRecordOutcome::Recorded
             }
         };
-        if outcome == BackupTrustRecordOutcome::Recorded && !unsigned.granted {
-            remove_held(&write, peer)?;
+        if outcome == BackupTrustRecordOutcome::Recorded {
+            if !unsigned.granted {
+                remove_held(&write, peer)?;
+            }
+            // A check belongs to the exact pair of statements at challenge time.
+            // Even another grant starts a new revision.
             write
                 .open_table(schema::BACKUP_HOLDER_CHECKS)?
                 .remove(peer.as_bytes().as_slice())?;
@@ -287,19 +287,9 @@ impl BackupBuddyRepository<'_> {
         Ok(standings.into_iter().collect())
     }
 
-    /// Installs `file` as a copy of `owner`'s backup: `local`'s own newest backup (one slot,
-    /// only a higher version replaces it), or a mutually trusted friend's (A5, two slots):
-    ///
-    /// - a copy that builds on the chained copy (names it as its base, or names a later copy
-    ///   sealed by the same device) replaces it;
-    /// - the owner's fresh start, when newer, takes the chained slot, and the copy it displaces
-    ///   moves to the other slot when it is newer than the copy there;
-    /// - any other copy takes the other slot when it is newer than the copy there.
-    ///
-    /// There is no quota on friends, nor any total across them: the holder pays only for the
-    /// friends it chose to trust, two copies each (each at most the backup file limit, 16 MiB),
-    /// and the write touches that owner's rows alone. Only a full disk refuses a copy
-    /// ([`BackupBuddyStoreError::is_disk_full`]); the last copies stay.
+    /// Local exports advance independently. Friend copies can fill an empty slot
+    /// or name the held version or a later base from the same device. A counter
+    /// alone or a fresh start cannot displace an independent copy.
     pub fn hold(
         &self,
         local: AccountId,
@@ -307,6 +297,29 @@ impl BackupBuddyRepository<'_> {
         file: &[u8],
         now_ms: u64,
     ) -> Result<HoldOutcome, BackupBuddyStoreError> {
+        let standing = (local != owner)
+            .then(|| self.trust(local, owner))
+            .transpose()?;
+        let commit = self.prepare_hold(local, owner, file, now_ms, standing.as_ref())?;
+        commit()
+    }
+
+    /// Verify the offered file and inspect this owner's two slots outside the
+    /// writer. The protocol admits only the returned commit under its Off guard.
+    pub fn prepare_hold<'a>(
+        &'a self,
+        local: AccountId,
+        owner: AccountId,
+        file: &'a [u8],
+        now_ms: u64,
+        standing: Option<&'a BackupTrustStanding>,
+    ) -> Result<
+        impl FnOnce() -> Result<HoldOutcome, BackupBuddyStoreError> + 'a,
+        BackupBuddyStoreError,
+    > {
+        if owner != local && !standing.is_some_and(BackupTrustStanding::mutual) {
+            return Err(BackupBuddyStoreError::NotTrusted);
+        }
         if file.len() > MAX_ACCOUNT_BACKUP_BYTES {
             return Err(BackupBuddyStoreError::TooLarge);
         }
@@ -321,78 +334,71 @@ impl BackupBuddyRepository<'_> {
             received_at_ms: now_ms,
             challenged_at_ms: 0,
         };
-        let write = crate::durable_write(&self.store.database())?;
-        if owner != local {
-            let trust = write.open_table(schema::BACKUP_TRUST_RECORDS)?;
-            let standing = BackupTrustStanding {
-                own: read_trust(&trust, &trust_key(local, owner))?,
-                peer: read_trust(&trust, &trust_key(owner, local))?,
+        let (slots, target, outcome, repair) = {
+            let read = self.store.database().begin_read()?;
+            let meta = read.open_table(schema::BACKUP_HELD_META)?;
+            let files = read.open_table(schema::BACKUP_HELD_COPIES)?;
+            let inspect = |slot| inspect_slot(&meta, &files, owner, slot, |_| ());
+            let slots = [
+                (HeldSlot::Chained, inspect(HeldSlot::Chained)?),
+                (HeldSlot::Other, inspect(HeldSlot::Other)?),
+            ];
+            let (target, outcome) = select_slot(local, &incoming, &unsigned.ext, &slots)?;
+            let repair = if slots.iter().any(|(slot, state)| {
+                *slot == target && matches!(state, Slot::Isolated | Slot::Damaged(_))
+            }) {
+                let key = held_key(owner, target);
+                Some(prepare_repair(
+                    key,
+                    meta.get(key.as_slice())?,
+                    files.get(key.as_slice())?,
+                ))
+            } else {
+                None
             };
-            if !standing.mutual() {
-                return Err(BackupBuddyStoreError::NotTrusted);
-            }
-        }
-        let (chained, other) = {
-            let meta = write.open_table(schema::BACKUP_HELD_META)?;
-            (
-                read_meta(&meta, owner, HeldSlot::Chained)?,
-                read_meta(&meta, owner, HeldSlot::Other)?,
-            )
+            (slots, target, outcome, repair)
         };
-        for held in [chained, other].into_iter().flatten() {
-            if held.backup_version == incoming.backup_version {
-                if held.ciphertext_hash != incoming.ciphertext_hash {
-                    return Err(BackupBuddyStoreError::Conflict);
-                }
-                return Ok(HoldOutcome::AlreadyHeld);
+        Ok(move || {
+            let write = crate::durable_write(&self.store.database())?;
+            if let Some(expected) = standing {
+                require_standing(&write, local, owner, expected)?;
             }
-        }
-        let other_older = |version: AccountBackupVersion| {
-            other.is_none_or(|other| other.backup_version < version)
-        };
-        // 0.0.3 review B2: the version order proves no ancestry. A copy descends from a held
-        // one only when it names that very copy as its base, or a later copy sealed by the
-        // same device (a device's own copies build on each other, also across copies this
-        // holder missed). A higher copy of another device's branch is no descendant.
-        let descends = |held: &HeldBackupMeta| {
-            unsigned.ext.based_on.is_some_and(|based_on| {
-                based_on == held.backup_version
-                    || based_on.author_device_id == held.backup_version.author_device_id
-                        && based_on > held.backup_version
-            })
-        };
-        match chained {
-            None => put_copy(&write, HeldSlot::Chained, &incoming, file)?,
-            Some(held) if owner == local => {
-                if incoming.backup_version < held.backup_version {
-                    return Err(BackupBuddyStoreError::Rollback);
-                }
-                put_copy(&write, HeldSlot::Chained, &incoming, file)?;
-            }
-            Some(held) if descends(&held) => {
-                // A descendant carries everything the chained copy did.
-                put_copy(&write, HeldSlot::Chained, &incoming, file)?;
-            }
-            // A fresh start replaces only an older chained copy: a replayed older one never
-            // displaces what was held since.
-            Some(held)
-                if unsigned.ext.fresh_start.is_some()
-                    && incoming.backup_version > held.backup_version =>
+            // All changes to a file and its descriptor commit together. Never
+            // apply a precomputed decision to a slot another writer replaced.
             {
-                if other_older(held.backup_version) {
-                    move_copy(&write, owner, HeldSlot::Chained, HeldSlot::Other)?;
+                let meta = write.open_table(schema::BACKUP_HELD_META)?;
+                for (slot, before) in slots {
+                    let key = held_key(owner, slot);
+                    let row = meta.get(key.as_slice())?;
+                    let unchanged = match before {
+                        Slot::Empty if slot == target => {
+                            row.is_none()
+                                && write
+                                    .open_table(schema::BACKUP_HELD_COPIES)?
+                                    .get(key.as_slice())?
+                                    .is_none()
+                        }
+                        Slot::Empty => row.is_none(),
+                        // An isolated own copy gets a byte-for-byte check below.
+                        Slot::Isolated => slot != target || repair.is_some(),
+                        Slot::Valid(expected, ()) | Slot::Damaged(expected) => row
+                            .and_then(|v| decode_meta(owner, v.value()))
+                            .is_some_and(|current| same_copy(&current, &expected)),
+                    };
+                    if !unchanged {
+                        return Err(BackupBuddyStoreError::Conflict);
+                    }
                 }
-                put_copy(&write, HeldSlot::Chained, &incoming, file)?;
             }
-            Some(_) => {
-                if !other_older(incoming.backup_version) {
-                    return Err(BackupBuddyStoreError::Rollback);
+            if outcome == HoldOutcome::Installed {
+                if let Some(preserve) = repair {
+                    preserve(&write)?;
                 }
-                put_copy(&write, HeldSlot::Other, &incoming, file)?;
+                put_copy(&write, target, &incoming, file)?;
+                write.commit()?;
             }
-        }
-        write.commit()?;
-        Ok(HoldOutcome::Installed)
+            Ok(outcome)
+        })
     }
 
     /// The chained copy held of `owner`'s backup (this account's own newest backup for
@@ -417,15 +423,13 @@ impl BackupBuddyRepository<'_> {
         let read = self.store.database().begin_read()?;
         let meta = read.open_table(schema::BACKUP_HELD_META)?;
         let files = read.open_table(schema::BACKUP_HELD_COPIES)?;
-        let slot = |slot: HeldSlot| -> Result<_, BackupBuddyStoreError> {
-            let Some(held) = read_meta(&meta, owner, slot)? else {
-                return Ok(None);
-            };
-            let Some(file) = files.get(held_key(owner, slot).as_slice())? else {
-                return Ok(None);
-            };
-            let file = file.value().to_vec();
-            Ok((file.len() == held.file_len as usize).then_some((held, file)))
+        let slot = |slot| -> Result<_, BackupBuddyStoreError> {
+            Ok(
+                match inspect_slot(&meta, &files, owner, slot, <[u8]>::to_vec)? {
+                    Slot::Valid(held, bytes) => Some((held, bytes)),
+                    _ => None,
+                },
+            )
         };
         Ok(HeldBackupFiles {
             chained: slot(HeldSlot::Chained)?,
@@ -433,34 +437,50 @@ impl BackupBuddyRepository<'_> {
         })
     }
 
-    /// The chained copy of every owner held, this account's own included.
+    /// One descriptor per owner for scheduling. Adjacent keys are ordered by
+    /// owner, then slot, so a broken first row cannot hide the other one.
     pub fn held_copies(&self) -> Result<Vec<HeldBackupMeta>, BackupBuddyStoreError> {
         let read = self.store.database().begin_read()?;
         let meta = read.open_table(schema::BACKUP_HELD_META)?;
         let mut held = Vec::new();
+        let mut previous = None;
         for row in meta.iter()? {
             let (key, value) = row?;
-            let Some((owner, HeldSlot::Chained)) = decode_held_key(key.value()) else {
+            let Some((owner, _)) = decode_held_key(key.value()) else {
                 continue;
             };
-            if let Some(copy) = decode_meta(owner, value.value()) {
+            if previous != Some(owner)
+                && let Some(copy) = decode_meta(owner, value.value())
+            {
                 held.push(copy);
+                previous = Some(owner);
             }
         }
         Ok(held)
     }
 
-    /// The owner challenged the copies held of its backup at `now_ms`.
+    /// Stamp only the verified files used in this reply. Never rewrite a
+    /// damaged neighbor or mark a concurrent replacement as challenged.
     pub fn mark_challenged(
         &self,
+        local: AccountId,
         owner: AccountId,
+        expected: &BackupTrustStanding,
+        copies: &HeldBackupFiles,
         now_ms: u64,
     ) -> Result<(), BackupBuddyStoreError> {
         let write = self.store.database().begin_write()?;
+        require_standing(&write, local, owner, expected)?;
         {
             let mut meta = write.open_table(schema::BACKUP_HELD_META)?;
-            for slot in [HeldSlot::Chained, HeldSlot::Other] {
-                if let Some(mut held) = read_meta(&meta, owner, slot)? {
+            for (slot, file) in [
+                (HeldSlot::Chained, &copies.chained),
+                (HeldSlot::Other, &copies.other),
+            ] {
+                if let Some((verified, _)) = file {
+                    let mut held = read_meta(&meta, owner, slot)?
+                        .filter(|current| same_copy(current, verified))
+                        .ok_or(BackupBuddyStoreError::Conflict)?;
                     held.challenged_at_ms = held.challenged_at_ms.max(now_ms);
                     meta.insert(
                         held_key(owner, slot).as_slice(),
@@ -477,17 +497,51 @@ impl BackupBuddyRepository<'_> {
     pub fn drop_held(&self, owner: AccountId) -> Result<bool, BackupBuddyStoreError> {
         let write = crate::durable_write(&self.store.database())?;
         let dropped = remove_held(&write, owner)?;
+        write
+            .open_table(schema::BACKUP_HOLDER_CHECKS)?
+            .remove(owner.as_bytes().as_slice())?;
         write.commit()?;
         Ok(dropped)
     }
 
-    /// `holder` proved at `verified_at_ms` that it holds this version. An older version never
-    /// replaces a newer verified one.
-    pub fn record_holder_check(
+    /// A challenge may have waited on the network. Verify the local file again
+    /// without copying it or keeping a writer or policy permit during hashing.
+    pub fn prepare_holder_check<'a>(
+        &'a self,
+        local: AccountId,
+        expected: &'a BackupTrustStanding,
+        check: BackupHolderCheck,
+    ) -> Result<impl FnOnce() -> Result<(), BackupBuddyStoreError> + 'a, BackupBuddyStoreError>
+    {
+        let read = self.store.database().begin_read()?;
+        let meta = read.open_table(schema::BACKUP_HELD_META)?;
+        let files = read.open_table(schema::BACKUP_HELD_COPIES)?;
+        let Slot::Valid(held, ()) = inspect_slot(&meta, &files, local, HeldSlot::Chained, |_| ())?
+        else {
+            return Err(BackupBuddyStoreError::Unverified);
+        };
+        if held.backup_version != check.backup_version
+            || held.ciphertext_hash != check.ciphertext_hash
+        {
+            return Err(BackupBuddyStoreError::Conflict);
+        }
+        Ok(move || self.record_holder_check(held, expected, check))
+    }
+
+    fn record_holder_check(
         &self,
+        verified: HeldBackupMeta,
+        expected: &BackupTrustStanding,
         check: BackupHolderCheck,
     ) -> Result<(), BackupBuddyStoreError> {
         let write = self.store.database().begin_write()?;
+        require_standing(&write, verified.owner, check.holder, expected)?;
+        let meta = write.open_table(schema::BACKUP_HELD_META)?;
+        let current = read_meta(&meta, verified.owner, HeldSlot::Chained)?;
+        drop(meta);
+        if !current.is_some_and(|held| same_copy(&held, &verified)) {
+            return Err(BackupBuddyStoreError::Conflict);
+        }
         {
             let mut table = write.open_table(schema::BACKUP_HOLDER_CHECKS)?;
             let previous = table
@@ -586,28 +640,187 @@ fn put_copy(
     Ok(())
 }
 
-/// Moves the copy in `from` to `to`, in place of what `to` held.
-fn move_copy(
-    write: &redb::WriteTransaction,
+/// Keep both raw rows under the same extended key in their original tables.
+/// Only the 33-byte live keys are eligible for scheduling or retrieval.
+fn repair_key(key: &[u8; 33], digest: &[u8; 32]) -> Vec<u8> {
+    [key.as_slice(), b"/repair/1/", digest].concat()
+}
+
+/// Retain just the damaged pair from the read snapshot. Hash it outside the
+/// writer, distinguishing absent rows from empty ones and framing each part.
+fn prepare_repair(
+    key: [u8; 33],
+    meta: Option<redb::AccessGuard<'static, &'static [u8]>>,
+    file: Option<redb::AccessGuard<'static, &'static [u8]>>,
+) -> impl FnOnce(&redb::WriteTransaction) -> Result<(), BackupBuddyStoreError> {
+    let mut hash = blake3::Hasher::new();
+    for row in [&meta, &file] {
+        if let Some(row) = row {
+            let bytes = row.value();
+            hash.update(&(bytes.len() as u64).to_be_bytes());
+            hash.update(bytes);
+        } else {
+            hash.update(&u64::MAX.to_be_bytes());
+        }
+    }
+    let archive = repair_key(&key, hash.finalize().as_bytes());
+    move |write| {
+        for (table, row) in [
+            (schema::BACKUP_HELD_META, meta),
+            (schema::BACKUP_HELD_COPIES, file),
+        ] {
+            let mut table = write.open_table(table)?;
+            let expected = row.as_ref().map(|v| v.value());
+            // Even a repair of the very same version can change the file
+            // without changing the descriptor while this offer is pending.
+            if table.get(key.as_slice())?.as_ref().map(|v| v.value()) != expected {
+                return Err(BackupBuddyStoreError::Conflict);
+            }
+            if let Some(previous) = table.get(archive.as_slice())? {
+                if Some(previous.value()) != expected {
+                    return Err(BackupBuddyStoreError::Conflict);
+                }
+            } else if let Some(bytes) = expected {
+                table.insert(archive.as_slice(), bytes)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Only a missing pair is vacant. An isolated friend slot has no reliable
+/// version to continue. A damaged payload still has a readable descriptor.
+enum Slot<T> {
+    Empty,
+    Isolated,
+    Damaged(HeldBackupMeta),
+    Valid(HeldBackupMeta, T),
+}
+
+fn same_copy(a: &HeldBackupMeta, b: &HeldBackupMeta) -> bool {
+    a.owner == b.owner
+        && a.backup_version == b.backup_version
+        && a.ciphertext_hash == b.ciphertext_hash
+        && a.file_len == b.file_len
+}
+
+fn inspect_slot<T>(
+    meta: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    files: &impl ReadableTable<&'static [u8], &'static [u8]>,
     owner: AccountId,
-    from: HeldSlot,
-    to: HeldSlot,
-) -> Result<(), BackupBuddyStoreError> {
-    let (from, to) = (held_key(owner, from), held_key(owner, to));
-    for table in [schema::BACKUP_HELD_META, schema::BACKUP_HELD_COPIES] {
-        let mut table = write.open_table(table)?;
-        let moved = table
-            .remove(from.as_slice())?
-            .map(|row| row.value().to_vec());
-        match moved {
-            Some(value) => table.insert(to.as_slice(), value.as_slice())?,
-            None => table.remove(to.as_slice())?,
+    slot: HeldSlot,
+    keep: impl FnOnce(&[u8]) -> T,
+) -> Result<Slot<T>, BackupBuddyStoreError> {
+    let key = held_key(owner, slot);
+    let file = files.get(key.as_slice())?;
+    let Some(row) = meta.get(key.as_slice())? else {
+        return Ok(if file.is_some() {
+            Slot::Isolated
+        } else {
+            Slot::Empty
+        });
+    };
+    let Some(held) = decode_meta(owner, row.value()) else {
+        return Ok(Slot::Isolated);
+    };
+    let Some(file) = file else {
+        return Ok(Slot::Damaged(held));
+    };
+    let bytes = file.value();
+    match verify_account_backup(bytes, owner) {
+        Ok(verified) => {
+            let unsigned = &verified.envelope().unsigned;
+            if bytes.len() != held.file_len as usize
+                || unsigned.metadata.backup_version != held.backup_version
+                || unsigned.ciphertext_hash != held.ciphertext_hash
+            {
+                return Ok(Slot::Isolated);
+            }
+            Ok(Slot::Valid(held, keep(bytes)))
+        }
+        Err(AccountBackupCryptoError::Format(AccountBackupFormatError::NeedsNewerApp)) => {
+            Ok(Slot::Isolated)
+        }
+        Err(_) => Ok(Slot::Damaged(held)),
+    }
+}
+
+fn select_slot(
+    local: AccountId,
+    incoming: &HeldBackupMeta,
+    lineage: &AccountBackupExt,
+    slots: &[(HeldSlot, Slot<()>); 2],
+) -> Result<(HeldSlot, HoldOutcome), BackupBuddyStoreError> {
+    let mut empty = None;
+    let mut continuation = None;
+    let own = local == incoming.owner;
+    for (slot, state) in slots {
+        if own && *slot != HeldSlot::Chained {
+            continue;
+        }
+        let held = match state {
+            Slot::Empty => {
+                empty.get_or_insert(*slot);
+                continue;
+            }
+            Slot::Isolated if own => return Ok((*slot, HoldOutcome::Installed)),
+            Slot::Isolated => continue,
+            Slot::Valid(meta, ()) | Slot::Damaged(meta) => meta,
         };
+        if held.backup_version == incoming.backup_version {
+            if !same_copy(held, incoming) {
+                return Err(BackupBuddyStoreError::Conflict);
+            }
+            let outcome = if matches!(state, Slot::Valid(..)) {
+                HoldOutcome::AlreadyHeld
+            } else {
+                HoldOutcome::Installed
+            };
+            return Ok((*slot, outcome));
+        }
+        if own {
+            if incoming.backup_version < held.backup_version {
+                return Err(BackupBuddyStoreError::Rollback);
+            }
+            return Ok((*slot, HoldOutcome::Installed));
+        }
+        // A holder may already have two versions from one device. Continue
+        // the closest eligible one, preferring the exact base in either slot.
+        let version = held.backup_version;
+        if lineage.fresh_start.is_none()
+            && let Some(base) = lineage.based_on
+            && base.author_device_id == version.author_device_id
+            && base.counter >= version.counter
+            && incoming.backup_version.counter > version.counter
+            && continuation.is_none_or(|(counter, _)| counter < version.counter)
+        {
+            continuation = Some((version.counter, *slot));
+        }
+    }
+    continuation
+        .map(|(_, slot)| slot)
+        .or(empty)
+        .map(|slot| (slot, HoldOutcome::Installed))
+        .ok_or(BackupBuddyStoreError::Conflict)
+}
+
+fn require_standing(
+    write: &redb::WriteTransaction,
+    local: AccountId,
+    peer: AccountId,
+    expected: &BackupTrustStanding,
+) -> Result<(), BackupBuddyStoreError> {
+    let trust = write.open_table(schema::BACKUP_TRUST_RECORDS)?;
+    if !expected.mutual()
+        || read_trust(&trust, &trust_key(local, peer))? != expected.own
+        || read_trust(&trust, &trust_key(peer, local))? != expected.peer
+    {
+        return Err(BackupBuddyStoreError::NotTrusted);
     }
     Ok(())
 }
 
-/// Removes both copies of `owner`'s backup; whether one was held.
+/// A withdrawal covers the owner's live copies and their repair rows.
 fn remove_held(
     write: &redb::WriteTransaction,
     owner: AccountId,
@@ -615,13 +828,15 @@ fn remove_held(
     let mut dropped = false;
     for slot in [HeldSlot::Chained, HeldSlot::Other] {
         let key = held_key(owner, slot);
-        dropped |= write
-            .open_table(schema::BACKUP_HELD_META)?
-            .remove(key.as_slice())?
-            .is_some();
-        write
-            .open_table(schema::BACKUP_HELD_COPIES)?
-            .remove(key.as_slice())?;
+        let first = repair_key(&key, &[0; 32]);
+        let last = repair_key(&key, &[u8::MAX; 32]);
+        for table in [schema::BACKUP_HELD_META, schema::BACKUP_HELD_COPIES] {
+            let mut table = write.open_table(table)?;
+            dropped |= table.remove(key.as_slice())?.is_some();
+            table.retain_in(first.as_slice()..=last.as_slice(), |k, _| {
+                k.len() != first.len()
+            })?;
+        }
     }
     Ok(dropped)
 }
@@ -659,11 +874,15 @@ pub(crate) fn decode_meta(owner: AccountId, bytes: &[u8]) -> Option<HeldBackupMe
         return None;
     }
     let (backup_version, ciphertext_hash) = decode_version(bytes)?;
+    let file_len = u32::from_be_bytes(bytes[74..78].try_into().ok()?);
+    if !(1..=MAX_ACCOUNT_BACKUP_BYTES).contains(&(file_len as usize)) {
+        return None;
+    }
     Some(HeldBackupMeta {
         owner,
         backup_version,
         ciphertext_hash,
-        file_len: u32::from_be_bytes(bytes[74..78].try_into().ok()?),
+        file_len,
         received_at_ms: u64::from_be_bytes(bytes[78..86].try_into().ok()?),
         challenged_at_ms: u64::from_be_bytes(bytes[86..94].try_into().ok()?),
     })

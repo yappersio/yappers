@@ -165,12 +165,21 @@ impl FriendWithCopy {
         owner_account: AccountId,
         copies: &[Vec<u8>],
     ) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
-        for copy in copies {
-            self.friend
-                .store()
-                .backup_buddies()
-                .hold(self.account, owner_account, copy, now_ms())
-                .unwrap();
+        for (index, copy) in copies.iter().enumerate() {
+            let result = self.friend.store().backup_buddies().hold(
+                self.account,
+                owner_account,
+                copy,
+                now_ms(),
+            );
+            if index == 0 {
+                assert_eq!(result.unwrap(), hub_store::HoldOutcome::Installed);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(hub_store::BackupBuddyStoreError::Conflict)
+                ));
+            }
         }
         let held = self
             .friend
@@ -194,7 +203,7 @@ fn seal(app: &HubApp) -> Vec<u8> {
 
 /// A5: a restored, still empty device hands out its backups at once, and however far its own
 /// chain runs, none of its copies displaces the richer copy a trusted friend holds: each builds
-/// on nothing, so it takes the friend's second slot, the newest replacing the one before.
+/// on nothing. The first takes the second slot. None can prove it continues that copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_partial_baseline_never_displaces_a_rich_copy() {
     let service = CurrentService::new(None).await;
@@ -220,7 +229,7 @@ async fn a_partial_baseline_never_displaces_a_rich_copy() {
         Some(holder.full.as_slice()),
         "the empty restored account's backup displaced the friend's richer copy"
     );
-    assert_eq!(other.as_deref(), empty.last().map(Vec::as_slice));
+    assert_eq!(other.as_deref(), empty.first().map(Vec::as_slice));
     service.shutdown().await;
 }
 

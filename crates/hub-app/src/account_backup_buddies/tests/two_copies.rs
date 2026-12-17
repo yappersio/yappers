@@ -148,9 +148,168 @@ async fn a_restore_fetches_both_copies_and_merges_them() {
     bounded(owner_server.shutdown()).await;
 }
 
-/// A5: lineage only orders copies. A copy that builds on the chained one replaces it; a copy
-/// that does not takes the second slot when it is newer than the one there; a fresh start takes
-/// the chained slot and moves the copy it displaces to the second slot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hold_003_three_branches_never_overwrite_unrelated() {
+    use hub_core::account_backup::AccountBackupVersion;
+    let (owner, _owner_dir) = account();
+    let (buddy, _buddy_dir) = account();
+    let source = bounded(BuddyServer::start(owner.clone())).await;
+    let target = bounded(BuddyServer::start(buddy.clone())).await;
+    befriend(&owner, &source, &buddy, &target).await;
+    let (local, peer) = (source.account(), target.account());
+    let signer = root(&owner);
+    owner.set_backup_buddy(Some(&signer), peer, true).unwrap();
+    buddy
+        .set_backup_buddy(Some(&root(&buddy)), local, true)
+        .unwrap();
+    let holder = buddy.store().backup_buddies();
+    let original = owner.store().backup_buddies();
+    holder
+        .record_trust(peer, &original.trust(local, peer).unwrap().own.unwrap())
+        .unwrap();
+    let seal = |counter, device| {
+        signer
+            .seal_account_backup(
+                AccountBackupVersion {
+                    counter,
+                    author_device_id: hub_core::ids::DeviceId::from_bytes([device; 32]),
+                },
+                1,
+                &[device],
+                &mut OsEntropy,
+            )
+            .unwrap()
+    };
+    let (a, b, c) = (seal(5, 1), seal(8, 2), seal(9, 3));
+    owner.keep_own_backup_for_buddies(&c, now_ms()).unwrap();
+    for pair in [[&a, &b], [&b, &a]] {
+        for file in pair {
+            holder.hold(peer, local, file, now_ms()).unwrap();
+        }
+        assert_eq!(
+            bounded(protocol::meet(
+                &owner,
+                source.node.endpoint(),
+                peer,
+                now_ms()
+            ))
+            .await
+            .unwrap(),
+            protocol::MeetOutcome::Refused
+        );
+        assert!(original.holder_checks().unwrap().is_empty());
+        assert_eq!(original.held_file(local).unwrap().unwrap().1, c);
+        let copies = bounded(protocol::fetch_held_copies(
+            source.node.endpoint(),
+            target.node.endpoint().addr(),
+            signer.root(),
+            source.node.identity().iroh_endpoint_id(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(copies.len(), 2);
+        for ((_, file), expected) in copies.iter().zip(pair) {
+            assert_eq!(file, expected);
+        }
+        assert!(holder.drop_held(local).unwrap());
+    }
+    bounded(target.shutdown()).await;
+    bounded(source.shutdown()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hold_003_two_exports_between_meets_keep_verifying_the_latest_copy() {
+    let (owner, _owner_dir) = account();
+    let (buddy, _buddy_dir) = account();
+    let source = bounded(BuddyServer::start(owner.clone())).await;
+    let target = bounded(BuddyServer::start(buddy.clone())).await;
+    befriend(&owner, &source, &buddy, &target).await;
+    let (local, peer) = (source.account(), target.account());
+    let signer = root(&owner);
+    owner.set_backup_buddy(Some(&signer), peer, true).unwrap();
+    buddy
+        .set_backup_buddy(Some(&root(&buddy)), local, true)
+        .unwrap();
+
+    // The buddy sees only exports 1, 3 and 5. Each offer names the immediately
+    // preceding export, even when the buddy never received it.
+    let mut latest = Vec::new();
+    for count in [1, 2, 2] {
+        for _ in 0..count {
+            let backup = owner
+                .export_account_state(Some(&signer), preferences(), &mut OsEntropy)
+                .unwrap();
+            owner
+                .keep_own_backup_for_buddies(backup.bytes(), now_ms())
+                .unwrap();
+            latest = backup.bytes().to_vec();
+        }
+        assert_eq!(
+            bounded(protocol::meet(
+                &owner,
+                source.node.endpoint(),
+                peer,
+                now_ms()
+            ))
+            .await
+            .unwrap(),
+            protocol::MeetOutcome::Verified
+        );
+    }
+    let held = buddy.store().backup_buddies().held_files(local).unwrap();
+    assert_eq!(held.chained.unwrap().1, latest);
+    assert!(held.other.is_none());
+    bounded(target.shutdown()).await;
+    bounded(source.shutdown()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hold_003_sibling_recovery_survives_off_and_reports_failed_durable_keep() {
+    let (source, _dir) = account();
+    let (target, _target_dir) = fresh_sibling(&source);
+    let from = bounded(BuddyServer::start(source.clone())).await;
+    let to = bounded(BuddyServer::start(target.clone())).await;
+    let signer = root(&target);
+    let backup = source
+        .export_account_state(Some(&root(&source)), preferences(), &mut OsEntropy)
+        .unwrap();
+    source
+        .keep_own_backup_for_buddies(backup.bytes(), now_ms())
+        .unwrap();
+    source.set_friend_backup_policy(false, || Ok(())).unwrap();
+    let copies = bounded(protocol::fetch_held_copies(
+        to.node.endpoint(),
+        from.node.endpoint().addr(),
+        signer.root(),
+        to.node.identity().iroh_endpoint_id(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].1, backup.bytes());
+    target
+        .store()
+        .keep_found_restore_copy(copies[0].0.ciphertext_hash, b"damaged")
+        .unwrap();
+    assert_eq!(
+        bounded(retrieve_backup_for_restore(
+            &target,
+            to.node.endpoint(),
+            from.node.endpoint().addr(),
+            signer.root(),
+            to.node.identity().iroh_endpoint_id()
+        ))
+        .await,
+        RetrieveOutcome::Failed
+    );
+    assert_eq!(
+        target.store().found_restore_copies().unwrap()[0].1,
+        b"damaged"
+    );
+    bounded(to.shutdown()).await;
+    bounded(from.shutdown()).await;
+}
+
 #[test]
 fn copies_that_do_not_chain_take_the_second_slot() {
     use hub_core::account_backup::{AccountBackupExt, AccountBackupVersion};
@@ -217,88 +376,58 @@ fn copies_that_do_not_chain_take_the_second_slot() {
         },
     ))
     .unwrap();
-    // A restored device's partial baselines build on nothing: the second slot, the newest
-    // winning, even one counted above the rich copy.
-    hold(&seal(version(1, 2), AccountBackupExt::default())).unwrap();
-    assert_eq!(slots(), (Some(rich), Some(version(1, 2))));
-    hold(&seal(version(9, 2), AccountBackupExt::default())).unwrap();
-    assert_eq!(slots(), (Some(rich), Some(version(9, 2))));
-    assert!(matches!(
-        hold(&seal(version(2, 2), AccountBackupExt::default())),
-        Err(hub_store::BackupBuddyStoreError::Rollback)
-    ));
-    assert_eq!(slots(), (Some(rich), Some(version(9, 2))));
-    // A copy that builds on the chained one replaces it.
-    let next = version(6, 1);
-    hold(&seal(
-        next,
-        AccountBackupExt {
-            based_on: Some(rich),
-            ..Default::default()
-        },
-    ))
-    .unwrap();
-    assert_eq!(slots(), (Some(next), Some(version(9, 2))));
-    // A fresh start takes the chained slot; the copy it displaces is older than the second
-    // copy, so the newer one stays there.
-    let fresh = version(100, 3);
-    hold(&seal(
-        fresh,
-        AccountBackupExt {
-            fresh_start: Some(()),
-            ..Default::default()
-        },
-    ))
-    .unwrap();
-    assert_eq!(slots(), (Some(fresh), Some(version(9, 2))));
-    // A later fresh start moves the displaced, newer chained copy to the second slot.
-    let fresher = version(200, 4);
-    hold(&seal(
-        fresher,
-        AccountBackupExt {
-            fresh_start: Some(()),
-            ..Default::default()
-        },
-    ))
-    .unwrap();
-    assert_eq!(slots(), (Some(fresher), Some(fresh)));
-    // 0.0.3 review B2: a higher copy from another device's branch (its base is that device's
-    // own earlier copy) is no descendant of the chained copy, however high its counter: it
-    // takes the second slot and the chained copy, possibly the only one with its edits, stays.
-    let other_branch = version(300, 6);
-    hold(&seal(
-        other_branch,
-        AccountBackupExt {
-            based_on: Some(version(299, 6)),
-            ..Default::default()
-        },
-    ))
-    .unwrap();
-    assert_eq!(slots(), (Some(fresher), Some(other_branch)));
-    // The chained copy's own device building on a later copy of its own (one this holder
-    // missed) still replaces it.
-    let later_own = version(205, 4);
-    hold(&seal(
-        later_own,
-        AccountBackupExt {
-            based_on: Some(version(203, 4)),
-            ..Default::default()
-        },
-    ))
-    .unwrap();
-    assert_eq!(slots(), (Some(later_own), Some(other_branch)));
-    // A replayed fresh start older than the chained copy never displaces it.
-    assert!(matches!(
-        hold(&seal(
-            version(150, 7),
+    let other = version(8, 2);
+    hold(&seal(other, AccountBackupExt::default())).unwrap();
+    assert_eq!(slots(), (Some(rich), Some(other)));
+
+    // A signed reference to an exact held base advances just that slot, in either order.
+    let continuation = |next, base| {
+        seal(
+            next,
+            AccountBackupExt {
+                based_on: Some(base),
+                ..Default::default()
+            },
+        )
+    };
+    let b9 = version(9, 2);
+    hold(&continuation(b9, other)).unwrap();
+    assert_eq!(slots(), (Some(rich), Some(b9)));
+    let a6 = version(6, 1);
+    hold(&continuation(a6, rich)).unwrap();
+    assert_eq!(slots(), (Some(a6), Some(b9)));
+
+    // A later counter alone, another device's base, a stale reference and
+    // a fresh start cannot discard either independent head.
+    for file in [
+        seal(version(10, 2), AccountBackupExt::default()),
+        continuation(version(11, 1), version(10, 3)),
+        continuation(version(12, 2), other),
+        continuation(version(5, 3), a6),
+        seal(
+            version(100, 3),
             AccountBackupExt {
                 fresh_start: Some(()),
                 ..Default::default()
             },
-        )),
-        Err(hub_store::BackupBuddyStoreError::Rollback)
-    ));
-    assert_eq!(slots(), (Some(later_own), Some(other_branch)));
+        ),
+        seal(
+            version(101, 3),
+            AccountBackupExt {
+                fresh_start: Some(()),
+                based_on: Some(a6),
+                ..Default::default()
+            },
+        ),
+    ] {
+        assert!(hold(&file).is_err());
+        assert_eq!(slots(), (Some(a6), Some(b9)));
+    }
+    // We missed this device's intermediate exports. Its signed base still
+    // identifies which branch advances.
+    let later_own = version(11, 1);
+    hold(&continuation(later_own, version(10, 1))).unwrap();
+    assert_eq!(slots(), (Some(later_own), Some(b9)));
     owner_root.lock();
     buddy_root.lock();
 }
