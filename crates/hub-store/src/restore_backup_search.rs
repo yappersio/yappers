@@ -17,6 +17,9 @@ use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{Store, StoreError, schema};
 
+mod verified_heads;
+pub(crate) use verified_heads::mailbox_anchor;
+
 const KEY: &[u8] = b"window";
 const HISTORY_ASKS_KEY: &[u8] = b"history-asks";
 const HISTORY_PART_PREFIX: &[u8] = b"history-part/";
@@ -231,6 +234,9 @@ fn history_part_keys(
 pub(crate) fn abandon_in_write(write: &redb::WriteTransaction) -> Result<(), StoreError> {
     let mut table = write.open_table(schema::RESTORE_BACKUP_SEARCH)?;
     let binding = crate::account_backup_adoption::abandon_decision(write, &mut table)?;
+    if let Some(identity) = binding {
+        verified_heads::abandon_in_write(&mut table, identity)?;
+    }
     let mut indexed = std::collections::HashSet::new();
     let members = b"restore-member/1/".as_slice();
     let prefix_len = members.len() + b"decision-anchor/2/".len() + 32 + 32 + 4 + 32;

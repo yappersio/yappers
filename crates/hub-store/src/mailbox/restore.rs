@@ -22,6 +22,47 @@ pub use publication::{
 mod progress;
 pub(in crate::mailbox) mod retention;
 pub use retention::{RecordCleanupCursor, RecordCleanupPage};
+
+/// Pin a complete own recovery stream while the journal needs it. Releasing
+/// this pin leaves the record installable until normal cleanup.
+pub(crate) fn recovery_reference(
+    tx: &redb::WriteTransaction,
+    account: AccountId,
+    job: [u8; 16],
+    acquire: bool,
+) -> Result<StoreId, crate::StoreError> {
+    let update = || -> MailboxResult<StoreId> {
+        let mut row = load_job_write(tx, account, job)?.ok_or(MailboxError::NotFound)?;
+        if row.peer != account
+            || row.head.decode()?.kind != RecordKind::RECOVERY
+            || !matches!(
+                row.state,
+                RecordDownloadState::COMPLETE | RecordDownloadState::INSTALLED
+            )
+        {
+            return Err(MailboxError::StateChanged);
+        }
+        let count = row.ext.references.unwrap_or(0);
+        let next = if acquire {
+            count.checked_add(1)
+        } else {
+            count.checked_sub(1)
+        }
+        .ok_or(MailboxError::Integrity("recovery job references"))?;
+        row.ext.references = (next != 0).then_some(next);
+        storage::put(
+            tx,
+            schema::MAILBOX_RESTORE_JOBS,
+            &job_key(account, job),
+            &encode_canonical_body(&row)?,
+        )?;
+        Ok(row.store)
+    };
+    update().map_err(|error| match error {
+        MailboxError::Store(error) => error,
+        _ => crate::StoreError::Corrupt("recovery staging reference"),
+    })
+}
 mod publisher_download;
 pub(in crate::mailbox) mod storage;
 pub(in crate::mailbox) use evidence::retain_received;

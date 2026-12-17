@@ -35,6 +35,7 @@ impl BackupAnchor {
 
     /// The history and routes are independently useful. A failed floor write
     /// stays pending for the next observation or the mandatory admission check.
+    #[cfg(test)]
     pub(super) fn observe(&self, store: &Store, owner: AccountId, version: AccountBackupVersion) {
         if let Err(error) = crate::run_store_work(|| self.raise(store, owner, version)) {
             tracing::warn!(?error, "restore: retrying discovery floor before admission");
@@ -47,7 +48,17 @@ impl BackupAnchor {
         owner: AccountId,
         version: AccountBackupVersion,
     ) -> Result<(), AccountBackupImportError> {
-        self.persist(store, owner, Some(version))
+        self.persist(store, owner, Some(version), false)
+    }
+
+    /// Retry a failed discovery write without making activation depend on
+    /// reading or importing a previous installation's sealed document.
+    pub(super) fn retry_discovery(
+        &self,
+        store: &Store,
+        owner: AccountId,
+    ) -> Result<(), AccountBackupImportError> {
+        self.persist(store, owner, None, false)
     }
 
     pub(crate) fn ensure(
@@ -55,7 +66,7 @@ impl BackupAnchor {
         store: &Store,
         owner: AccountId,
     ) -> Result<(), AccountBackupImportError> {
-        self.persist(store, owner, None)
+        self.persist(store, owner, None, true)
     }
 
     fn persist(
@@ -63,6 +74,7 @@ impl BackupAnchor {
         store: &Store,
         owner: AccountId,
         observed: Option<AccountBackupVersion>,
+        admission: bool,
     ) -> Result<(), AccountBackupImportError> {
         let journal = store.account_backup_adoptions();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -84,7 +96,7 @@ impl BackupAnchor {
         // Discovery runs during words recovery. Durably raise its observation
         // even when a damaged previous document would prevent *installation*.
         // Admission below is the only operation allowed to mark the cutover.
-        if observed.is_some() {
+        if !admission {
             if let Some(version) = newest
                 && saved.is_none_or(|floor| version > floor)
             {

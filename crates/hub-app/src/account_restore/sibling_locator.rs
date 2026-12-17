@@ -137,28 +137,89 @@ pub(crate) async fn publish(
     Ok(PublishOutcome::Published)
 }
 
-/// The newest record of the epochs around `now_ms` (the next one too, so a restoring clock
-/// that runs behind still finds it); `None` when none stands.
-pub(crate) async fn fetch<R>(
+/// Observes each opened day immediately and chooses a route from completed lookups.
+async fn read_epochs<R, T>(
     registry: &R,
     keys: &SiblingLocatorKeys,
     now_ms: u64,
-) -> Result<Option<SiblingLocator>, SiblingLocatorError>
+    opened: impl Fn(&SiblingLocator) -> T + Sync,
+) -> (Option<SiblingLocator>, Vec<T>, bool)
 where
     R: ShortCodeRegistry + ?Sized,
 {
     let epoch = sibling_locator_epoch(now_ms);
-    let mut newest: Option<SiblingLocator> = None;
-    for epoch in [epoch.saturating_add(1), epoch, epoch.saturating_sub(1)] {
-        if let Some(locator) = read(registry, keys, epoch).await?
-            && newest
-                .as_ref()
-                .is_none_or(|held| locator.issued_at_ms > held.issued_at_ms)
-        {
-            newest = Some(locator);
+    let deadline = Instant::now() + RESTORE_TIMEOUT;
+    let opened = &opened;
+    let lookup = |day| async move {
+        match tokio::time::timeout_at(deadline, read(registry, keys, day)).await {
+            Ok(Ok(locator)) => Ok(locator.map(|locator| {
+                let observation = opened(&locator);
+                (locator, observation)
+            })),
+            Ok(Err(error)) => {
+                tracing::debug!(day, %error, "restore: sibling locator lookup failed");
+                Err(())
+            }
+            Err(_) => {
+                tracing::debug!(day, "restore: sibling locator lookup timed out");
+                Err(())
+            }
+        }
+    };
+    let (today, tomorrow, yesterday) = tokio::join!(
+        biased;
+        lookup(epoch),
+        lookup(epoch.saturating_add(1)),
+        async {
+            match epoch.checked_sub(1) {
+                Some(day) => lookup(day).await,
+                None => Ok(None),
+            }
+        }
+    );
+    let mut route: Option<SiblingLocator> = None;
+    let mut observations = Vec::new();
+    let mut incomplete = false;
+    for day in [today, tomorrow, yesterday] {
+        match day {
+            Ok(Some((locator, observation))) => {
+                observations.push(observation);
+                if route
+                    .as_ref()
+                    .is_none_or(|held| held.issued_at_ms < locator.issued_at_ms)
+                {
+                    route = Some(locator);
+                }
+            }
+            Ok(None) => {}
+            Err(()) => incomplete = true,
         }
     }
-    Ok(newest)
+    (route, observations, incomplete)
+}
+
+#[cfg(test)]
+async fn fetch_with_heads<R: ShortCodeRegistry + ?Sized>(
+    registry: &R,
+    keys: &SiblingLocatorKeys,
+    now_ms: u64,
+) -> Option<(SiblingLocator, Vec<SiblingLocatorRecoveryHead>)> {
+    let (route, heads, _) = read_epochs(registry, keys, now_ms, |locator| {
+        locator.recovery.as_slice().to_vec()
+    })
+    .await;
+    Some((route?, heads.into_iter().flatten().collect()))
+}
+
+#[cfg(test)]
+async fn fetch<R: ShortCodeRegistry + ?Sized>(
+    registry: &R,
+    keys: &SiblingLocatorKeys,
+    now_ms: u64,
+) -> Result<Option<SiblingLocator>, SiblingLocatorError> {
+    Ok(fetch_with_heads(registry, keys, now_ms)
+        .await
+        .map(|(locator, _)| locator))
 }
 
 /// The newest recovery record this device published to each of the account's own stores.
@@ -317,45 +378,60 @@ async fn run(
     }
 }
 
-/// A words-only restore's read of the record, bounded by [`RESTORE_TIMEOUT`]; kept on the app
-/// for the sibling sync's dial after Ready. `None` when none stands or the read failed.
-pub(crate) async fn restore<R>(
+/// Locator failures are distinct from ordinary absence.
+#[derive(Default)]
+pub(super) struct LocatorRead {
+    /// At least one epoch lookup did not complete successfully.
+    pub(super) incomplete: bool,
+}
+
+/// Saves authenticated heads independently of route choice and mailbox availability.
+pub(super) async fn restore_verified<R: ShortCodeRegistry + ?Sized>(
     app: &HubApp,
     registry: &R,
     keys: &SiblingLocatorKeys,
-) -> Option<SiblingLocator>
-where
-    R: ShortCodeRegistry + ?Sized,
-{
-    let fetched = tokio::time::timeout(
-        RESTORE_TIMEOUT,
-        fetch(registry, keys, hub_core::time::unix_now_ms_saturating()),
+    identity: hub_store::RestoreDecisionIdentity,
+    owner: Option<super::mailbox::RecoveryOwner<'_>>,
+) -> LocatorRead {
+    let (route, pending, incomplete) = read_epochs(
+        registry,
+        keys,
+        hub_core::time::unix_now_ms_saturating(),
+        |locator| {
+            super::mailbox::remember_locator_heads(
+                app,
+                identity,
+                locator.recovery.as_slice(),
+                owner,
+            )
+            .is_empty()
+        },
     )
     .await;
-    let locator = match fetched {
-        Ok(Ok(Some(locator))) => locator,
-        Ok(Ok(None)) => {
-            tracing::info!("restore: no sibling locator stands for this account");
-            return None;
-        }
-        Ok(Err(error)) => {
-            tracing::info!(%error, "restore: reading the sibling locator failed");
-            return None;
-        }
-        Err(_) => {
-            tracing::info!("restore: reading the sibling locator timed out");
-            return None;
-        }
-    };
-    tracing::info!(
-        heads = locator.recovery.len(),
-        relay = locator.relay_url.is_some(),
-        "restore: found a sibling of this account"
-    );
+    if let Some(route) = route {
+        remember_route(app, route);
+    }
+    LocatorRead {
+        incomplete: incomplete || pending.into_iter().any(|saved| !saved),
+    }
+}
+
+fn remember_route(app: &HubApp, locator: SiblingLocator) {
     *app.account_restore
         .sibling
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(locator.clone());
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(locator);
+}
+
+#[cfg(test)]
+async fn restore<R: ShortCodeRegistry + ?Sized>(
+    app: &HubApp,
+    registry: &R,
+    keys: &SiblingLocatorKeys,
+) -> Option<SiblingLocator> {
+    let (locator, _) =
+        fetch_with_heads(registry, keys, hub_core::time::unix_now_ms_saturating()).await?;
+    remember_route(app, locator.clone());
     Some(locator)
 }
 
@@ -387,3 +463,227 @@ impl HubApp {
 #[cfg(test)]
 #[path = "sibling_locator_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+pub(crate) mod floor_tests {
+    use super::*;
+    use hub_net::short_code_registry::{
+        ShortCodePublishReport, ShortCodeRegistryError, ShortCodeRegistryFuture,
+    };
+
+    struct AdjacentDays {
+        today: [u8; 32],
+        yesterday: [u8; 32],
+        sealed: Vec<u8>,
+        tomorrow: Option<([u8; 32], Vec<u8>)>,
+    }
+
+    impl ShortCodeRegistry for AdjacentDays {
+        fn publish<'a>(
+            &'a self,
+            _seed: &'a [u8; 32],
+            _payload: &'a [u8],
+        ) -> ShortCodeRegistryFuture<'a, Result<ShortCodePublishReport, ShortCodeRegistryError>>
+        {
+            Box::pin(async { Err(ShortCodeRegistryError::Unreachable) })
+        }
+
+        fn resolve<'a>(
+            &'a self,
+            seed: &'a [u8; 32],
+        ) -> ShortCodeRegistryFuture<'a, Result<Option<Vec<u8>>, ShortCodeRegistryError>> {
+            Box::pin(async move {
+                if *seed == self.today {
+                    Ok(Some(self.sealed.clone()))
+                } else if *seed == self.yesterday {
+                    std::future::pending().await
+                } else if let Some((_, sealed)) =
+                    self.tomorrow.as_ref().filter(|(day, _)| day == seed)
+                {
+                    Ok(Some(sealed.clone()))
+                } else {
+                    Err(ShortCodeRegistryError::Unreachable)
+                }
+            })
+        }
+    }
+
+    fn test_locator(
+        keys: &SiblingLocatorKeys,
+        local: &hub_store::mailbox::test_support::TestAccount,
+        head: SiblingLocatorRecoveryHead,
+    ) -> AdjacentDays {
+        let now = hub_core::time::unix_now_ms_saturating();
+        let epoch = sibling_locator_epoch(now);
+        let locator = SiblingLocator {
+            version: WireVersion::new(),
+            issued_at_ms: now,
+            device_id: local.device.device_id(),
+            device_generation: local.device.generation(),
+            endpoint_id: local.endpoint.endpoint_id(),
+            relay_url: None,
+            recovery: BoundedVec::new(vec![head]).unwrap(),
+            ext: Default::default(),
+        };
+        AdjacentDays {
+            today: *keys.seed(epoch),
+            yesterday: *keys.seed(epoch - 1),
+            sealed: keys
+                .seal(
+                    epoch,
+                    &encode_canonical_body(&locator).unwrap(),
+                    &mut OsEntropy,
+                )
+                .unwrap(),
+            tomorrow: None,
+        }
+    }
+
+    /// Opens a real test locator with tomorrow offline and yesterday hanging.
+    pub(crate) async fn seed_fixture_floor(
+        app: &HubApp,
+        local: &hub_store::mailbox::test_support::TestAccount,
+        identity: hub_store::RestoreDecisionIdentity,
+        head: SiblingLocatorRecoveryHead,
+    ) {
+        let keys = local
+            .mnemonic
+            .derive_restore_rendezvous()
+            .unwrap()
+            .sibling_locator_keys();
+        let registry = test_locator(&keys, local, head);
+        let read = restore_verified(app, &registry, &keys, identity, None).await;
+        assert!(read.incomplete);
+        assert!(super::super::mailbox::remember_locator_heads(app, identity, &[], None).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[allow(clippy::unwrap_used)]
+    async fn floor_003_opened_today_survives_cancelling_the_other_days() {
+        let hub_store::mailbox::test_support::Fixture {
+            directory,
+            store,
+            local,
+            ..
+        } = hub_store::mailbox::test_support::Fixture::new();
+        drop(store);
+        let account = local.account();
+        let keys = local
+            .mnemonic
+            .derive_restore_rendezvous()
+            .unwrap()
+            .sibling_locator_keys();
+        let today = SiblingLocatorRecoveryHead {
+            store: StoreId::from_bytes([1; 16]),
+            record_id: [12; 32],
+            revision: 12,
+        };
+        let registry = test_locator(&keys, &local, today);
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let binding = app
+            .store()
+            .account_backup_adoptions()
+            .restore_identity(account)
+            .unwrap();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                restore_verified(&app, &registry, &keys, binding, None)
+            )
+            .await
+            .is_err()
+        );
+        drop(app);
+
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let replay = SiblingLocatorRecoveryHead {
+            revision: 11,
+            record_id: [11; 32],
+            ..today
+        };
+        assert!(
+            app.store()
+                .verified_recovery_head_refuses(binding, replay)
+                .unwrap()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[allow(clippy::unwrap_used)]
+    async fn floor_003_final_read_keeps_s12() {
+        let now = 1_800_000_000_000;
+        let epoch = sibling_locator_epoch(now);
+        let mnemonic = hub_crypto::AccountMnemonic::import(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .unwrap();
+        let keys = mnemonic
+            .derive_restore_rendezvous()
+            .unwrap()
+            .sibling_locator_keys();
+        let head = SiblingLocatorRecoveryHead {
+            store: StoreId::from_bytes([1; 16]),
+            record_id: [12; 32],
+            revision: 12,
+        };
+        let written = SiblingLocator {
+            version: WireVersion::new(),
+            issued_at_ms: now,
+            device_id: DeviceId::from_bytes([1; 32]),
+            device_generation: 1,
+            endpoint_id: IrohEndpointId::from_bytes([2; 32]),
+            relay_url: None,
+            recovery: BoundedVec::new(vec![head]).unwrap(),
+            ext: Default::default(),
+        };
+        let registry = AdjacentDays {
+            today: *keys.seed(epoch),
+            yesterday: *keys.seed(epoch - 1),
+            sealed: keys
+                .seal(
+                    epoch,
+                    &encode_canonical_body(&written).unwrap(),
+                    &mut OsEntropy,
+                )
+                .unwrap(),
+            tomorrow: None,
+        };
+        let (found, heads) = tokio::time::timeout(
+            RESTORE_TIMEOUT + Duration::from_secs(1),
+            fetch_with_heads(&registry, &keys, now),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(heads, [head]);
+        let floor = found.recovery_head(head.store).unwrap();
+        assert!(floor.refuses(head.store, [11; 32], 11));
+        assert!(floor.refuses(head.store, [13; 32], 12));
+        assert!(!floor.refuses(head.store, head.record_id, 12));
+
+        let stale = SiblingLocatorRecoveryHead {
+            record_id: [11; 32],
+            revision: 11,
+            ..head
+        };
+        let mut later = written;
+        later.issued_at_ms += 1;
+        later.recovery = BoundedVec::new(vec![stale]).unwrap();
+        let registry = AdjacentDays {
+            tomorrow: Some((
+                *keys.seed(epoch + 1),
+                keys.seal(
+                    epoch + 1,
+                    &encode_canonical_body(&later).unwrap(),
+                    &mut OsEntropy,
+                )
+                .unwrap(),
+            )),
+            ..registry
+        };
+        let (route, heads) = fetch_with_heads(&registry, &keys, now).await.unwrap();
+        assert_eq!(route.issued_at_ms, later.issued_at_ms);
+        assert!(heads.contains(&head));
+        assert!(heads.contains(&stale));
+    }
+}

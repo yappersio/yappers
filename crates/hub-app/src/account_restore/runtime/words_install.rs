@@ -8,38 +8,41 @@
     clippy::indexing_slicing
 )]
 use super::*;
-use crate::mailbox::restore::{
-    RecoveryHistoryBinding, RestoreHistorySources, select_restore_history,
+use crate::account_restore::mailbox::{
+    GatheredMailboxRecovery, RecoveryOwner, RecoverySourceIssue, flush_record_anchors,
+    reconcile_evidence, remember_locator_heads, resume_recovery_jobs,
 };
+use crate::mailbox::restore::{
+    SelectedRestoreHistory, prepare_recovery_with_authority, recovery_control_or_friend,
+};
+use hub_viewbase::ValidatedGovernanceClosure;
 
 /// Every complete source reached before the finite gathering deadline.
 pub(super) struct Sources {
     /// Full encrypted candidates and explicit partial/unreachable observations.
-    pub(super) mailbox: Option<crate::account_restore::mailbox::GatheredMailboxRecovery>,
+    pub(super) mailbox: Option<GatheredMailboxRecovery>,
     /// Complete authenticated friend histories, bounded to eight.
     pub(super) histories: Vec<hub_net::friend_recovery::FetchedRecoveryClosure>,
-    /// F2: the mailbox read again right before the commit, preferred when it selects a strictly
-    /// longer governance (a checkpoint that landed while the restore gathered).
-    pub(super) reread: Option<crate::account_restore::mailbox::GatheredMailboxRecovery>,
+    /// Preserve the transport reason if no verified input can be recovered.
+    pub(super) error: Option<Reason>,
+    /// Last finite mailbox read before the commit.
+    pub(super) reread: Option<GatheredMailboxRecovery>,
+    /// A locator lookup or final source enumeration was incomplete.
+    pub(super) reread_incomplete: bool,
 }
-/// Selects only a nonempty set of complete sources; partial stages remain local.
+/// A replay or timeout can be the only network response after a crash.
+/// Decide availability after the final read and reopening saved streams.
 pub(super) fn gathered(
-    mailbox: Option<crate::account_restore::mailbox::GatheredMailboxRecovery>,
+    mailbox: Option<GatheredMailboxRecovery>,
     histories: Vec<hub_net::friend_recovery::FetchedRecoveryClosure>,
     error: Option<Reason>,
-) -> Result<Sources, Reason> {
-    if mailbox
-        .as_ref()
-        .is_some_and(|source| !source.candidates.is_empty())
-        || !histories.is_empty()
-    {
-        Ok(Sources {
-            mailbox,
-            histories,
-            reread: None,
-        })
-    } else {
-        Err(error.unwrap_or(Reason::HistoryNotFound))
+) -> Sources {
+    Sources {
+        mailbox,
+        histories,
+        error,
+        reread: None,
+        reread_incomplete: false,
     }
 }
 
@@ -49,6 +52,8 @@ pub(super) struct Commit {
     pub(super) status: hub_store::AccountRestoreJournalStatus,
     /// Complete gathered evidence; no partial record is converted into authority.
     pub(super) sources: Sources,
+    /// Account and journal attempt used by both mailbox passes.
+    pub(super) floor_identity: hub_store::RestoreDecisionIdentity,
     /// Existing app restore-owner generation.
     pub(super) owner: u64,
     /// Existing cancellation fence, retained after async waiter cancellation.
@@ -97,168 +102,136 @@ fn install(
     if !owned(app, input.owner, &input.cancel) {
         return Err(Reason::ActivationFailed);
     }
-    // RS-1: a friend history that does not prepare is left out; the restore fails only when
-    // no source is left.
-    let prepare = |fetched: &[hub_net::friend_recovery::FetchedRecoveryClosure]| {
-        let mut unsupported = false;
-        let mut histories = Vec::new();
-        for history in fetched {
-            match app
-                .store()
-                .prepare_account_restore_history(history.snapshot(), history.governance())
-            {
-                Ok(prepared) => histories.push(prepared),
-                Err(error) => {
-                    unsupported |= matches!(error, hub_store::StoreError::UnknownBody(_));
-                    tracing::info!(%error, "restore: a friend history was left out");
-                }
-            }
-        }
-        (histories, unsupported)
+    let account = input.status.account_id;
+    let owner = RecoveryOwner {
+        app,
+        generation: input.owner,
+        cancel: &input.cancel,
     };
-    let (histories, unsupported) = prepare(&input.sources.histories);
-    app.account_restore.freshness_uncertain.store(
-        input
-            .sources
-            .mailbox
-            .as_ref()
-            .is_none_or(|source| !source.issues.is_empty()),
-        Ordering::Release,
-    );
-    let candidates = input
+    let mut independent = Vec::new();
+    let mut friends = Vec::new();
+    let mut unsupported = false;
+    for friend in &input.sources.histories {
+        let snapshot = friend.snapshot();
+        if snapshot.account_id != account
+            || snapshot.claimant_endpoint_id != input.status.endpoint_id
+            || snapshot.nonce != keys.nonce
+        {
+            continue;
+        }
+        let history = match app
+            .store()
+            .prepare_account_restore_history(snapshot, friend.governance())
+        {
+            Ok(history) => history,
+            Err(error) => {
+                unsupported |= matches!(error, hub_store::StoreError::UnknownBody(_));
+                tracing::info!(%error, "restore: a friend history was left out");
+                continue;
+            }
+        };
+        let Ok(closure) =
+            ValidatedGovernanceClosure::validate(account, history.governance().iter().cloned())
+        else {
+            continue;
+        };
+        independent.push(closure);
+        friends.push(history);
+    }
+    let mut candidates = Vec::new();
+    let mut issues = Vec::new();
+    let uncertain = input.sources.reread_incomplete || input.sources.mailbox.is_none();
+    for batch in input
         .sources
         .mailbox
-        .map(|source| source.candidates)
-        .unwrap_or_default();
-    if candidates.is_empty() && histories.is_empty() {
-        return Err(no_source_left(unsupported));
+        .take()
+        .into_iter()
+        .chain(input.sources.reread.take())
+    {
+        candidates.extend(batch.candidates);
+        issues.extend(batch.issues);
     }
-    let catalog = app
-        .mailbox_catalog()
-        .map_err(|_| Reason::MailboxUnavailable)?;
-    let binding = || RecoveryHistoryBinding {
-        claimant: input.status.endpoint_id,
-        nonce: keys.nonce,
-    };
-    let pins = |store| catalog.pin(store).map(|pin| pin.service_key());
-    let reason = |error: crate::mailbox::restore::RestoreError| match error {
-        crate::mailbox::restore::RestoreError::Record(error) if error.is_unknown() => {
-            Reason::Unsupported
-        }
-        _ => Reason::InvalidHistory,
-    };
-    let with_mailbox = !candidates.is_empty();
-    let selected = match select_restore_history(
+    issues.extend(
+        remember_locator_heads(app, input.floor_identity, &[], Some(owner))
+            .into_iter()
+            .map(RecoverySourceIssue::FloorUnavailable),
+    );
+    let candidates = resume_recovery_jobs(
+        app,
+        keys,
+        input.floor_identity,
+        candidates,
+        &independent,
+        &issues,
+        owner,
+    )?;
+    if candidates.is_empty() && friends.is_empty() {
+        return Err(if input.sources.histories.is_empty() {
+            input.sources.error.unwrap_or(Reason::HistoryNotFound)
+        } else {
+            no_source_left(unsupported)
+        });
+    }
+    let evidence = reconcile_evidence(
         app.store(),
-        input.status.account_id,
-        RestoreHistorySources {
-            mailbox: candidates,
-            histories,
-        },
-        false,
-        binding(),
-        pins,
-    ) {
-        Ok(selected) => selected,
-        // RS-1: mailbox records no current publisher signed do not throw the friends'
-        // histories away: those alone still select, without the mailbox control.
-        Err(error) if with_mailbox && !input.sources.histories.is_empty() => {
-            tracing::info!(
-                ?error,
-                "restore: the mailbox records were unusable; friends only"
-            );
-            let (histories, _) = prepare(&input.sources.histories);
-            select_restore_history(
-                app.store(),
-                input.status.account_id,
-                RestoreHistorySources {
-                    mailbox: Vec::new(),
-                    histories,
-                },
-                false,
-                binding(),
-                pins,
+        account,
+        input.floor_identity,
+        candidates,
+        &issues,
+        Some(owner),
+    )?;
+    if evidence.candidates.is_empty() && !evidence.friends_can_authorize(&independent) {
+        return Err(Reason::MailboxUnavailable);
+    }
+    flush_record_anchors(owner, account, input.floor_identity)?;
+    let freshness = uncertain || evidence.uncertain;
+    let complete = evidence.closure.complete_governance();
+    let authority = evidence.authority;
+    let exact_friend = friends.into_iter().find(|friend| {
+        friend.governance() == authority.operations()
+            && authority
+                .clone()
+                .with_manifest(friend.snapshot().manifest.clone())
+                .is_ok()
+    });
+    let friend_fallback = exact_friend.is_some() && !evidence.friend_only_blocked;
+    let history = match exact_friend {
+        Some(friend) => friend,
+        None => app
+            .store()
+            .prepare_mailbox_account_restore_history(
+                &authority,
+                input.status.endpoint_id,
+                keys.nonce,
             )
-            .map_err(reason)?
-        }
-        Err(error) => return Err(reason(error)),
+            .map_err(|_| Reason::InvalidHistory)?,
     };
-    // F2: the re-read wins only when its selection holds strictly more accepted governance.
-    let selected = match input.sources.reread.take() {
-        Some(fresh) => {
-            let (histories, _) = prepare(&input.sources.histories);
-            match select_restore_history(
-                app.store(),
-                input.status.account_id,
-                RestoreHistorySources {
-                    mailbox: fresh.candidates,
-                    histories,
-                },
-                false,
-                binding(),
-                pins,
-            ) {
-                Ok(fresh)
-                    if crate::governance_checkpoint_writer::prefer_reread(
-                        input.status.account_id,
-                        selected.history.governance(),
-                        fresh.history.governance(),
-                    ) =>
-                {
-                    tracing::info!("restore: the mailbox re-read holds newer governance");
-                    fresh
-                }
-                _ => selected,
-            }
-        }
-        None => selected,
-    };
-    // m2: a friend's closure pruned below a newer checkpoint refuses an authorization over the
-    // selected heads (its parents are pruned there). The root is open here: the authorization is
-    // signed over that closure's heads instead.
-    let selected = {
-        let fetched = input
-            .sources
-            .histories
-            .iter()
-            .map(|history| history.governance())
-            .collect::<Vec<_>>();
-        match crate::governance_checkpoint_writer::pruned_past(
-            input.status.account_id,
-            selected.history.governance(),
-            &fetched,
-        )
-        .and_then(|index| input.sources.histories.get(index))
-        {
-            Some(pruned) => {
-                let (histories, _) = prepare(std::slice::from_ref(pruned));
-                match select_restore_history(
+    let control = if evidence.candidates.is_empty() {
+        None
+    } else {
+        match app.mailbox_catalog() {
+            Ok(catalog) => recovery_control_or_friend(
+                prepare_recovery_with_authority(
                     app.store(),
-                    input.status.account_id,
-                    RestoreHistorySources {
-                        mailbox: Vec::new(),
-                        histories,
-                    },
-                    false,
-                    binding(),
-                    pins,
-                ) {
-                    Ok(pruned) => {
-                        tracing::info!(
-                            "restore: a friend's copy pruned past the selected heads; \
-                             authorizing over its heads"
-                        );
-                        pruned
-                    }
-                    Err(error) => {
-                        tracing::info!(?error, "restore: the pruned friend copy did not select");
-                        selected
-                    }
+                    account,
+                    evidence.candidates,
+                    authority,
+                    |store| catalog.pin(store).map(|pin| pin.service_key()),
+                ),
+                friend_fallback,
+            )
+            .map_err(|error| {
+                if error.control_pending() {
+                    Reason::MailboxUnavailable
+                } else {
+                    Reason::InvalidHistory
                 }
-            }
-            None => selected,
+            })?,
+            Err(_) if friend_fallback => None,
+            Err(_) => return Err(Reason::MailboxUnavailable),
         }
     };
+    let selected = SelectedRestoreHistory { history, control };
     // Rank 35, path 1: the Spaces only the records this selection installs carry.
     let recovered_spaces = selected
         .control
@@ -266,9 +239,6 @@ fn install(
         .map(|control| control.spaces().to_vec())
         .unwrap_or_default();
     let history = selected.history;
-    let complete =
-        hub_viewbase::validate_complete_governance(input.status.account_id, history.governance())
-            .map_err(|_| Reason::InvalidHistory)?;
     let height = history
         .governance()
         .iter()
@@ -337,6 +307,9 @@ fn install(
             unix_now_ms_saturating(),
         )
         .map_err(|_| Reason::ActivationFailed)?;
+    app.account_restore
+        .freshness_uncertain
+        .store(freshness, Ordering::Release);
     drop(guard);
     app.rebuild_current_account_authority(input.status.account_id)
         .map_err(|_| Reason::ActivationFailed)?;
@@ -366,6 +339,117 @@ fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn floor_003_words_installs_the_interrupted_job_when_only_a_replay_arrives() {
+        use crate::account_restore::mailbox::tests::four_store_catalog;
+        use hub_store::mailbox::test_support::Fixture;
+        let fixture = Fixture::new();
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Arc::new(crate::HubApp::open(Some(dir.path())).unwrap());
+        let app = open();
+        let account = fixture.local.account();
+        let password = || VaultPassword::new("J9 test password");
+        app.import_account(
+            &fixture.local.mnemonic.expose_words(),
+            crate::InitialVaultProtector::Password(&password()),
+        )
+        .unwrap();
+        let id = app
+            .store()
+            .account_backup_adoptions()
+            .restore_identity(account)
+            .unwrap();
+        let job = app.stage_words_record(&fixture, 13);
+        let older = app.stage_words_record(&fixture, 12);
+        let read = |job| {
+            crate::mailbox::restore::read_recovery_staged(
+                app.store(),
+                account,
+                job,
+                &fixture.local.mnemonic,
+                |_| Some(hub_store::mailbox::test_support::owner_service().public_key()),
+            )
+            .unwrap()
+        };
+        app.store().remember_opened_recovery_job(id, job).unwrap();
+        app.store()
+            .interrupt_recovery_promotion_for_test(id, read(job).recovery_head())
+            .unwrap();
+        let stale = read(older).recovery_head();
+        drop(app);
+        let app = open();
+        app.configure_mailbox_providers(four_store_catalog(), vec![stale.store])
+            .unwrap();
+        app.unlock_app_password(password(), unix_now_ms_saturating())
+            .await
+            .unwrap();
+        let pending = app.store().pending_restore_material().unwrap().unwrap();
+        let keys = app.account_restore.credentials(pending.nonce()).unwrap();
+        let mut status = pending.status().clone();
+        let (sender, _) = watch::channel(status.clone().into());
+        let cancel = CancellationToken::new();
+        let owner = app.account_restore.owner.load(Ordering::Acquire);
+        set_phase(
+            &app,
+            owner,
+            &cancel,
+            &sender,
+            &mut status,
+            Phase::FetchingHistory,
+        )
+        .unwrap();
+        assert!(
+            app.store()
+                .verified_recovery_head_is_older(id, stale)
+                .unwrap()
+        );
+        let batch = || GatheredMailboxRecovery {
+            stores: vec![stale.store],
+            candidates: vec![],
+            issues: vec![RecoverySourceIssue::Replayed(stale.store)],
+        };
+        let version = hub_core::account_backup::AccountBackupVersion {
+            counter: 23,
+            author_device_id: fixture.local.device.device_id(),
+        };
+        app.account_restore.backup_anchor.fail_next_raise();
+        assert!(
+            app.account_restore
+                .backup_anchor
+                .raise(app.store(), account, version)
+                .is_err()
+        );
+        let mut sources = gathered(Some(batch()), vec![], Some(Reason::MailboxUnavailable));
+        sources.reread = Some(batch());
+        let result = finish(
+            app.clone(),
+            keys,
+            Commit {
+                status,
+                sources,
+                owner,
+                cancel,
+                sender,
+                floor_identity: id,
+            },
+        )
+        .await;
+        assert!(result.is_ok(), "{:?}", result.err());
+        assert!(app.store().local_identity().unwrap().is_some());
+        assert!(app.store().opened_recovery_jobs(id).unwrap().is_empty());
+        drop(result);
+        drop(app);
+        let app = open();
+        assert_eq!(
+            app.store()
+                .account_backup_adoptions()
+                .restore_anchor(id)
+                .unwrap(),
+            Some(version)
+        );
+    }
 
     /// A friend history that does not prepare says nothing about the next attempt: another
     /// friend that comes online later can still answer, so the driver keeps retrying. Only

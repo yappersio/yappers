@@ -1,5 +1,6 @@
 //! Words-only recovery uses complete paged records and one gathered governance union.
 use super::authority::{AuthorityError, reader::RecordReader};
+use hub_core::sibling_locator::SiblingLocatorRecoveryHead;
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body},
     ids::AccountId,
@@ -42,12 +43,20 @@ pub struct RecoveryCandidate {
     revision: u64,
 }
 impl RecoveryCandidate {
-    /// C4b: whether `locator` names a newer recovery record of this candidate's store: the
-    /// mailbox served an old one.
-    pub(crate) fn older_than(&self, locator: &hub_core::sibling_locator::SiblingLocator) -> bool {
-        locator
-            .recovery_head(self.source)
-            .is_some_and(|head| head.refuses(self.source, self.record_id, self.revision))
+    /// The signed head opened with this candidate.
+    pub(crate) fn recovery_head(&self) -> SiblingLocatorRecoveryHead {
+        SiblingLocatorRecoveryHead {
+            store: self.source,
+            record_id: self.record_id,
+            revision: self.revision,
+        }
+    }
+    /// Tests the publisher against all verified evidence available to this restore.
+    pub(crate) fn publisher_current_in(
+        &self,
+        gathered: &ValidatedMailboxAuthority,
+    ) -> Result<bool, RestoreError> {
+        selection::current_publisher(self, gathered)
     }
     /// Complete accepted governance contributed by this source, including retained revocations.
     pub fn authority(&self) -> &ValidatedMailboxAuthority {
@@ -77,6 +86,33 @@ pub enum RestoreError {
     /// The caller supplied no complete source or exceeded the finite gathered-source allowance.
     #[error("recovery source set is incomplete or exceeds its bound")]
     Sources,
+}
+
+impl RestoreError {
+    /// A control route can still become usable after fetching pins or retrying local storage.
+    pub(crate) fn control_pending(&self) -> bool {
+        matches!(
+            self,
+            Self::Record(AuthorityError::Repository(
+                hub_store::mailbox::MailboxError::PendingAuthority
+                    | hub_store::mailbox::MailboxError::NotFound
+                    | hub_store::mailbox::MailboxError::StateChanged
+                    | hub_store::mailbox::MailboxError::Store(_)
+            ))
+        )
+    }
+}
+
+/// An exact independent history can activate while its optional control remains pending.
+pub(crate) fn recovery_control_or_friend(
+    prepared: Result<PreparedRecovery, RestoreError>,
+    independent_history: bool,
+) -> Result<Option<PreparedRecovery>, RestoreError> {
+    match prepared {
+        Ok(control) => Ok(Some(control)),
+        Err(error) if independent_history && error.control_pending() => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 /// The Space directory `start`'s metadata carries, when it carries a readable one.
 fn record_spaces(
@@ -268,6 +304,17 @@ pub fn prepare_recovery(
 ) -> Result<PreparedRecovery, RestoreError> {
     let authority =
         selection::gather_authority(store, account, &candidates, gathered, devices_declared_lost)?;
+    prepare_recovery_with_authority(store, account, candidates, authority, pins)
+}
+
+/// Prepares control and Space evidence using the authority already selected by the gatherer.
+pub(crate) fn prepare_recovery_with_authority(
+    store: &hub_store::Store,
+    account: AccountId,
+    candidates: Vec<RecoveryCandidate>,
+    authority: ValidatedMailboxAuthority,
+    pins: impl Fn(StoreId) -> Option<Ed25519PublicKey>,
+) -> Result<PreparedRecovery, RestoreError> {
     let mut sources = Vec::new();
     let mut spaces = Vec::new();
     for candidate in candidates {

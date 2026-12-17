@@ -76,6 +76,27 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         listened,
     } = input;
     set_phase(app, owner, cancel, sender, status, Phase::FetchingHistory)?;
+    app.account_restore
+        .freshness_uncertain
+        .store(true, Ordering::Release);
+    let floor_identity = crate::run_store_work(|| {
+        app.store()
+            .account_backup_adoptions()
+            .restore_identity(status.account_id)
+    })
+    .map_err(|_| Reason::MailboxUnavailable)?;
+    let evidence_owner = crate::account_restore::mailbox::RecoveryOwner {
+        app,
+        generation: owner,
+        cancel,
+    };
+    crate::run_store_work(|| {
+        crate::account_restore::mailbox::flush_record_anchors(
+            evidence_owner,
+            status.account_id,
+            floor_identity,
+        )
+    })?;
     // RT-2 (fix 5): whatever the network says, this account's later grants and locators are
     // of a new seal epoch no grant issued before the restore opens.
     crate::account_restore::friends::continue_after_words_restore(app, None);
@@ -155,31 +176,43 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         // refuse an old record a mailbox replays, and its sibling is the first dial after Ready.
         let locator_keys = secrets.sibling_locator_keys();
         let locator_registry = registry.clone();
+        let locator_result = std::sync::OnceLock::new();
         let mailbox_read = async {
             let _permit = mailbox_permit;
             let locator = async {
-                match locator_registry.as_ref() {
+                let read = match locator_registry.as_ref() {
                     Some(registry) => {
-                        crate::account_restore::sibling_locator::restore(
+                        crate::account_restore::sibling_locator::restore_verified(
                             app,
                             registry.as_ref(),
                             &locator_keys,
+                            floor_identity,
+                            Some(evidence_owner),
                         )
                         .await
                     }
-                    None => None,
+                    None => Default::default(),
+                };
+                if read.incomplete {
+                    app.account_restore
+                        .freshness_uncertain
+                        .store(true, Ordering::Release);
                 }
+                let _ = locator_result.set(read);
             };
-            let (stores, locator) = tokio::join!(
+            let (stores, ()) = tokio::join!(
                 crate::account_restore::mailbox::source_ids(app, account),
                 locator
             );
-            crate::account_restore::mailbox::gather(
+            let deadline = tokio::time::Instant::now() + FRIEND_HISTORY_GRACE;
+            crate::account_restore::mailbox::gather_with_floors(
                 app,
                 keys,
                 &endpoint,
                 &stores?,
-                locator.as_ref(),
+                floor_identity,
+                deadline,
+                Some(evidence_owner),
             )
             .await
         };
@@ -208,7 +241,11 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                 && active.is_empty()
                 && mailbox_done
             {
-                break words_install::gathered(mailbox_result, histories, mailbox_error);
+                break Ok(words_install::gathered(
+                    mailbox_result,
+                    histories,
+                    mailbox_error,
+                ));
             }
             let end = grace_end.or(fallback_end);
             tokio::select! {
@@ -289,10 +326,17 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                         .proven_holders
                         .note(app.store().data_dir(), candidate.clone(), holder);
                     // RT-12: the grant it answers under may name a newer backup than it holds.
-                    if let Some(version) = current_candidate.newest_backup() {
-                        app.account_restore
-                            .backup_anchor
-                            .observe(app.store(), status.account_id, version);
+                    if let Some(version) = current_candidate.newest_backup()
+                        && let Err(error) = crate::run_store_work(|| {
+                            crate::account_restore::mailbox::recovery_write(Some(evidence_owner), || {
+                                app.account_restore.backup_anchor.raise(app.store(), status.account_id, version)
+                                    .or_else(|_| app.account_restore.backup_anchor.retry_discovery(app.store(), status.account_id))
+                                    .map_err(|_| Reason::MailboxUnavailable)
+                            })
+                        })
+                    {
+                        tracing::warn!(?error, "restore: could not save the friend backup anchor");
+                        break Err(Reason::MailboxUnavailable);
                     }
                     // One pair owns two transport slots and both response bounds until
                     // its last child completes or is aborted and joined. A failed history
@@ -399,7 +443,11 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                     }
                 } => {
                     *listened = listen_until.is_some();
-                    break words_install::gathered(mailbox_result, histories, mailbox_error);
+                    // Close discovery and let the finite reads already in flight
+                    // return their completed evidence.
+                    candidates_closed = true;
+                    grace_end = None;
+                    fallback_end = None;
                 },
             }
         };
@@ -415,23 +463,39 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         }
         backups.abort_all();
         while backups.join_next().await.is_some() {}
-        // F2: the first mailbox read may predate a checkpoint the account's devices wrote and
-        // then pruned below while this restore gathered. Read the mailbox once more right before
-        // the commit signs anything; the commit prefers that read when it selects a strictly
-        // longer governance (`prefer_reread`), so a replayed older record never wins. A failed
-        // or slow re-read keeps the first.
+        // The final pass can find a checkpoint published during gathering. It
+        // uses the same binding and any heads the first pass saved.
         match result {
-            Ok(mut sources) if sources.mailbox.is_some() => {
-                let reread = tokio::time::timeout(MAILBOX_REREAD, async {
-                    let stores = crate::account_restore::mailbox::source_ids(app, account).await?;
-                    crate::account_restore::mailbox::gather(app, keys, &endpoint, &stores, None)
-                        .await
-                })
-                .await;
-                if let Ok(Ok(fresh)) = reread
-                    && !fresh.candidates.is_empty()
-                {
-                    sources.reread = Some(fresh);
+            Ok(mut sources) => {
+                if let Some(locator) = locator_result.get() {
+                    sources.reread_incomplete |= locator.incomplete;
+                }
+                let deadline = tokio::time::Instant::now() + MAILBOX_REREAD;
+                let stores = match &sources.mailbox {
+                    Some(first) => Ok(first.stores.clone()),
+                    None => tokio::time::timeout_at(
+                        deadline,
+                        crate::account_restore::mailbox::source_ids(app, account),
+                    )
+                    .await
+                    .unwrap_or(Err(Reason::MailboxUnavailable)),
+                };
+                match stores {
+                    Ok(stores) => match crate::account_restore::mailbox::gather_with_floors(
+                        app,
+                        keys,
+                        &endpoint,
+                        &stores,
+                        floor_identity,
+                        deadline,
+                        Some(evidence_owner),
+                    )
+                    .await
+                    {
+                        Ok(fresh) => sources.reread = Some(fresh),
+                        Err(_) => sources.reread_incomplete = true,
+                    },
+                    Err(_) => sources.reread_incomplete = true,
                 }
                 Ok(sources)
             }
@@ -461,6 +525,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         words_install::Commit {
             status: status.clone(),
             sources,
+            floor_identity,
             owner,
             cancel: cancel.clone(),
             sender: sender.clone(),
