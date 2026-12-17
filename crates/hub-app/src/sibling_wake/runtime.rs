@@ -26,13 +26,13 @@ struct Snapshot {
     /// Whether the manifest lists another active device than this one.
     siblings: bool,
 }
-fn states(network: &PushNetwork) -> Snapshot {
-    let Ok(authority) = network.app.current_manifest_authority(network.account_id) else {
+fn states(app: &HubApp, account: AccountId, own: Device) -> Snapshot {
+    let Ok(authority) = app.current_manifest_authority(account) else {
         return Snapshot::default();
     };
     let Ok(reduction) = crate::account_view_publication::prepare_account_reduction_for_reading(
-        network.app.store(),
-        network.account_id,
+        app.store(),
+        account,
         Some(&authority),
     ) else {
         return Snapshot::default();
@@ -40,8 +40,8 @@ fn states(network: &PushNetwork) -> Snapshot {
     // A removed device leaves the manifest: it is no longer a reason to sign a read record.
     let siblings = crate::dm_history::has_other_active_device(
         authority.manifest(),
-        network.device.device_id(),
-        network.device.generation(),
+        own.0,
+        own.1,
     );
     let records = reduction.domain().decoded.iter().filter_map(|op| {
         let DecodedDomainBody::SiblingWakeState(state) = op.body() else {
@@ -112,7 +112,7 @@ impl SnapshotCache {
             .evidence_revision(network.account_id)
             .ok();
         if revision.is_none() || revision != self.revision {
-            self.snapshot = states(network);
+            self.snapshot = states(&network.app, network.account_id, (network.device.device_id(), network.device.generation()));
             self.revision = revision;
             return true;
         }
@@ -131,6 +131,11 @@ fn sibling_interests(snapshot: &Snapshot, own: DeviceId) -> BTreeMap<Device, &Si
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// A send's own timeout plus the margin its result needs to come back.
 const SEND_WINDOW: Duration = Duration::from_secs(6);
+fn restore_published(app: &HubApp, account: AccountId, state: &SiblingWakeState) {
+    app.sibling_wake.local.lock().unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(|| (account, state.clone()));
+}
+
 async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
     let app = Arc::clone(&network.app);
     let own = (network.device.device_id(), network.device.generation());
@@ -149,11 +154,7 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
     // The last own interests this device signed, compared in memory instead of refolding.
     let mut published = cache.snapshot.interests.get(&own).cloned();
     if let Some(state) = &published {
-        app.sibling_wake
-            .local
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert_with(|| (network.account_id, state.clone()));
+        restore_published(&app, network.account_id, state);
     }
     // Replay unsynced durable markers after a restart, once a sibling exists; this hint
     // contains no private IDs.
@@ -402,5 +403,39 @@ mod shutdown_tests {
             released.try_recv(),
             Err(tokio::sync::oneshot::error::TryRecvError::Closed)
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn registration_003_space_wake_cold_all_survives_either_startup_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let password = hub_crypto::VaultPassword::new("space cold startup");
+    let room = RoomId::from_bytes([31;32]);
+    let muted = RoomChannelId::from_bytes([41;32]);
+    let live = RoomChannelId::from_bytes([42;32]);
+    let choice = |channel, all| WakeChannel {room, channel, all};
+    let account = {
+        let app = HubApp::open(Some(dir.path())).unwrap();
+        let account = app.create_account(crate::InitialVaultProtector::Password(&password)).unwrap().account().identity().account_id();
+        let device = app.unlock_local_device_password(&password, 1).unwrap();
+        let state = sibling_wake_state(true, vec![choice(muted, true), choice(live, true)], vec![]).unwrap();
+        app.account_checkpoints().publish_sibling_wake_state(device.signing_device(), &state, 1_200).unwrap();
+        account
+    };
+    for preferences_first in [true, false] {
+        let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+        let device = app.unlock_local_device_password(&password, 2).unwrap();
+        let key = device.signing_device();
+        let own = (key.device_id(), key.generation());
+        let prefs = || app.set_sibling_wake_space_interests(account, true, vec![room], vec![choice(muted, false)], vec![]);
+        let early = preferences_first.then(prefs);
+        let snapshot = states(&app, account, own);
+        let published = snapshot.interests.get(&own).expect("verified own wake interests after reopen");
+        restore_published(&app, account, published);
+        let outcome = early.unwrap_or_else(prefs);
+        let merged = app.sibling_wake.local(account).unwrap();
+        assert_eq!(merged.channels.as_slice(), &[choice(muted, false), choice(live, true)]);
+        assert_eq!(outcome, Err("wake_interest_pending"));
     }
 }

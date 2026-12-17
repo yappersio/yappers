@@ -626,7 +626,21 @@ async fn wait_for_member_input(
 }
 
 async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
-    let mut membership = network.app.scoped_rooms().space_wake_membership_changes();
+    let app = std::sync::Arc::clone(&network.app);
+    run_member_loop(&app, network.account_id, move |room| {
+            let network = network.clone();
+            let sessions = sessions.clone();
+            async move {
+                WakeMember { app: &network.app, account_id: network.account_id }
+                    .reconcile_space_wake(&sessions, room, super::super::transport::wall_ms())
+                    .await
+            }
+        }).await;
+}
+
+async fn run_member_loop<Fut>(app: &std::sync::Arc<HubApp>, account_id: AccountId, mut reconcile: impl FnMut(RoomId) -> Fut)
+where Fut: std::future::Future<Output=Result<bool,SpaceWakeRunError>> + Send + 'static {
+    let mut membership = app.scoped_rooms().space_wake_membership_changes();
     let mut membership_open = true;
     let mut ticker = tokio::time::interval(Duration::from_secs(300));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -639,7 +653,7 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
     let mut deadlines = BTreeSet::<(Instant, RoomId)>::new();
     loop {
         let input = wait_for_member_input(
-            &network.app,
+            app,
             &mut membership,
             &mut membership_open,
             &mut ticker,
@@ -647,7 +661,7 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
             !deadlines.is_empty(),
         )
         .await;
-        let mut rooms = network.app.sibling_wake.take_member_waker_rooms();
+        let mut rooms = app.sibling_wake.take_member_waker_rooms();
         if matches!(input, MemberInput::Retry) {
             let now = Instant::now();
             while let Some(&(at, room)) = deadlines.first() {
@@ -659,27 +673,17 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
             }
         }
         if matches!(input, MemberInput::Sweep) {
-            if let Ok(directory) = network.app.scoped_rooms().space_directory() {
+            if let Ok(directory) = app.scoped_rooms().space_directory() {
                 rooms.extend(directory.entries().iter().map(|entry| entry.room_id));
             }
-            if let Ok(saved) = network
-                .app
+            if let Ok(saved) = app
                 .store()
-                .space_wake_member_rooms(network.account_id)
+                .space_wake_member_rooms(account_id)
             {
                 rooms.extend(saved);
             }
         }
-        let results = run_room_batch(rooms, |room| {
-            let network = network.clone();
-            let sessions = sessions.clone();
-            async move {
-                WakeMember { app: &network.app, account_id: network.account_id }
-                    .reconcile_space_wake(&sessions, room, super::super::transport::wall_ms())
-                    .await
-            }
-        })
-        .await;
+        let results = run_room_batch(rooms, &mut reconcile).await;
         for (room_id, result) in results {
             let attempt = pending.remove(&room_id).map_or(0, |(at, attempt)| {
                 deadlines.remove(&(at, room_id));
@@ -848,6 +852,72 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), &mut wait)
             .await
             .expect("a Space-wake change wakes the member runtime");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn registration_003_space_wake_route_arrives_last_with_both_consumers() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(HubApp::open(Some(dir.path())).unwrap());
+        let account = AccountId::from_bytes([42;32]);
+        let room = RoomId::from_bytes([55;32]);
+        app.store().set_space_wake_member(account,room,&SpaceWakeMemberRecord {route:[3;8], ..Default::default()}).unwrap();
+        let (tx,mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let scheduler = run_member_loop(&app, account, |id| {
+            let tx = tx.clone();
+            let route = app.store().space_wake_route(account).unwrap();
+            async move {
+                assert_eq!(room, id);
+                tx.send(route).unwrap();
+                route.map(|_| false).ok_or(SpaceWakeRunError::NotReady)
+            }
+        });
+        let incoming = app.sibling_wake.space_wake_changed.notified();
+        tokio::pin!(incoming);
+        tokio::pin!(scheduler);
+        tokio::select! {
+            biased;
+            _ = &mut incoming => panic!("no incoming work"),
+            _ = &mut scheduler => unreachable!(),
+            first = rx.recv() => assert_eq!(first, Some(None)),
+        }
+        super::super::super::registration::ensure_member_route(&app, account,[5;8]).unwrap();
+        tokio::select! {
+            biased;
+            _ = &mut incoming => panic!("the waker stole the member route event"),
+            _ = &mut scheduler => unreachable!(),
+            ready = tokio::time::timeout(Duration::from_secs(59), rx.recv()) => assert_eq!(ready.unwrap(), Some(Some([5;8]))),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn registration_003_space_wake_arrival_and_retry_during_saturated_sweep() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(HubApp::open(Some(dir.path())).unwrap());
+        let account = AccountId::from_bytes([42;32]);
+        let ready = RoomId::from_bytes([99;32]);
+        for id in 1..=28 {
+            app.store().set_space_wake_member(account, RoomId::from_bytes([id;32]), &SpaceWakeMemberRecord {route:[3;8], ..Default::default()}).unwrap();
+        }
+        let (tx,mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let scheduler = run_member_loop(&app,account, |room| {
+            let tx = tx.clone();
+            async move {
+                tx.send(room).unwrap();
+                if room != ready {tokio::time::sleep(Duration::from_secs(12)).await;}
+                Ok(room == ready)
+            }
+        });
+        let progress = async {
+            for _ in 0..4 {assert_ne!(rx.recv().await.unwrap(),ready);}
+            app.sibling_wake.member_waker_changed(ready);
+            for _ in 0..2 {
+                while rx.recv().await.unwrap() != ready {}
+            }
+        };
+        tokio::select! {
+            _ = scheduler => unreachable!(),
+            result = tokio::time::timeout(Duration::from_secs(59), progress) => result.expect("both the new room and its retry must run during the sweep"),
+        }
     }
 
     #[test]
