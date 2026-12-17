@@ -194,8 +194,9 @@ async function receive(status: RestoreBackupSearch, shown: RestoreBackupSearch =
 }
 
 const friend = (letter: string) => ({ accountId: letter.repeat(64), name: letter });
+const offerId = (name: string) => name.toLowerCase().repeat(64);
 const offer = (name: string) => ({
-  outcome: "review", status: { kind: "none" },
+  outcome: "review", status: { kind: "none" }, offerId: offerId(name),
   review: { holderName: name, createdAtMs: 10, friends: [name], spaces: [], settings: 0, documents: [] },
 });
 
@@ -213,12 +214,14 @@ it.each([false, true])("keeps exclusive ownership of a closed request until decl
       return result;
     }
     if (command === "decline_friend_backup") {
+      expect(args).toEqual({ offerId: offerId("A") });
       declined.push(nativeOffer);
       await decline.promise;
       nativeOffer = null;
       return null;
     }
     if (command === "merge_friend_backup") {
+      expect(args).toEqual({ offerId: offerId("B") });
       merged.push(nativeOffer);
       return { contacts: 0, contactsWaiting: 0, contactsFailed: 0, spaces: 0, settings: 0, settingsSkipped: [], preferences: null };
     }
@@ -272,10 +275,14 @@ it("keeps B out of A's confirmation until the native merge has settled", async (
       return Promise.resolve(offer(nativeOffer));
     }
     if (command === "merge_friend_backup") {
+      expect(args).toEqual({ offerId: offerId("A") });
       merged.push(nativeOffer);
       return nativeMerge.promise;
     }
-    if (command === "decline_friend_backup") declined.push(nativeOffer);
+    if (command === "decline_friend_backup") {
+      expect(args).toEqual({ offerId: offerId("B") });
+      declined.push(nativeOffer);
+    }
     return normalCommand(command);
   };
   owner.render();
@@ -294,6 +301,31 @@ it("keeps B out of A's confirmation until the native merge has settled", async (
   expect((confirmations[1].details as ReactElement<{ review: { holderName: string } }>).props.review.holderName).toBe("B");
   expect(merged).toEqual(["A"]);
   expect(declined).toEqual(["B"]);
+});
+
+it("sends the displayed offer ID for a stale merge and for its cleanup", async () => {
+  let nativeOffer = "B";
+  call = (command, args) => {
+    if (command === "ask_friend_for_restore_backup") return Promise.resolve(offer(nativeOffer));
+    if (command === "decline_friend_backup" || command === "merge_friend_backup") {
+      expect(args).toEqual({ offerId: offerId("B") });
+      return Promise.reject({ code: "account_import_selection_changed" });
+    }
+    return normalCommand(command);
+  };
+  ownerTest.confirm.mockImplementation(async (request: ConfirmRequest<unknown>) => {
+    expect((request.details as ReactElement<{ review: { offerId: string } }>).props.review.offerId).toBe(offerId("B"));
+    // The original page's response arrives after the reloaded page received its preview.
+    nativeOffer = "A";
+    expect(await request.action!(new AbortController().signal)).toMatchObject({ ok: false });
+    return { status: "cancelled" };
+  });
+  owner.render();
+  openRestoreAsk();
+  await owner.render()!.props.onAsk(friend("c"));
+  expect(nativeOffer).toBe("A");
+  expect(invoke).toHaveBeenCalledWith("merge_friend_backup", { offerId: offerId("B") });
+  expect(invoke).toHaveBeenCalledWith("decline_friend_backup", { offerId: offerId("B") });
 });
 
 it("defers a foreground review without settling and reopens the same token", async () => {

@@ -197,7 +197,7 @@ describe("the restore step (#32/#34)", () => {
 
 describe("a friend's copy on a working device (owner request 2026-11-06)", () => {
   const review = (extra: Partial<BackupMergeReview> = {}): BackupMergeReview => ({
-    holderName: "Ada", createdAtMs: 1, friends: [], spaces: [], settings: 0, documents: [], ...extra,
+    offerId: "a".repeat(64), holderName: "Ada", createdAtMs: 1, friends: [], spaces: [], settings: 0, documents: [], ...extra,
   });
 
   it("adds nothing when no friend, Space or setting is missing here", () => {

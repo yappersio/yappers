@@ -302,7 +302,7 @@ pub(crate) struct SearchState {
     next: Mutex<NextAction>,
     resume: tokio::sync::Notify,
     /// A friend's copy asked for outside a restore, until the person merges or drops it.
-    merge: Mutex<Option<merge::MergeOffer>>,
+    merge: Mutex<merge::MergeOfferSlot>,
     /// R-M1: the ciphertext hashes of copies this build can never adopt (a plaintext it
     /// cannot read, another owner, a conflict): never journaled again, so the search moves on.
     unusable: Mutex<std::collections::BTreeSet<[u8; 32]>>,

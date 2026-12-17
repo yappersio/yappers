@@ -2058,6 +2058,15 @@ pub async fn confirm_restore_backup(
     result.map_err(Into::into)
 }
 
+/// A direct ask and the native ID of its merge preview, when one is available.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreBackupAskWithOffer {
+    #[serde(flatten)]
+    response: crate::state::RestoreBackupAskResponse,
+    offer_id: Option<String>,
+}
+
 /// #59: asks a trusted friend (by friend code or known account) directly for the backup.
 #[tauri::command]
 pub async fn ask_friend_for_restore_backup(
@@ -2066,29 +2075,71 @@ pub async fn ask_friend_for_restore_backup(
     root_password: Option<String>,
     app: AppHandle,
     state: Active,
-) -> Result<crate::state::RestoreBackupAskResponse, CommandError> {
-    let result = state
-        .ask_friend_for_restore_backup(code, account_id, root_password)
-        .await;
+) -> Result<RestoreBackupAskWithOffer, CommandError> {
+    use hub_crypto::{EntropySource, OsEntropy};
+
+    let mut nonce = [0; 32];
+    OsEntropy
+        .fill(&mut nonce)
+        .map_err(|_| CommandError::from_code("backup_projection_failed"))?;
+    let offer_id = crate::state::encode_id(&nonce);
+    let (result, matched) = hub_app::HubApp::with_backup_merge_offer(
+        offer_id.clone(),
+        state.ask_friend_for_restore_backup(code, account_id, root_password),
+    )
+    .await;
     emit_revision(&app, &state, state.revision());
-    result.map_err(Into::into)
+    let response = result?;
+    if matched == Some(false) {
+        return Err(CommandError::from_code("account_import_selection_changed"));
+    }
+    Ok(RestoreBackupAskWithOffer {
+        response,
+        offer_id: (matched == Some(true)).then_some(offer_id),
+    })
+}
+
+fn require_backup_merge_offer_id(offer_id: &str) -> Result<(), CommandError> {
+    if offer_id.len() == 64
+        && offer_id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        Ok(())
+    } else {
+        Err(CommandError::from_code("account_import_selection_changed"))
+    }
 }
 
 /// Owner request 2026-11-06: merges the friend's copy the person reviewed.
 #[tauri::command]
 pub async fn merge_friend_backup(
+    offer_id: String,
     app: AppHandle,
     state: Active,
 ) -> Result<crate::state::BackupMergeResponse, CommandError> {
-    let result = state.merge_friend_backup().await;
+    require_backup_merge_offer_id(&offer_id)?;
+    let (result, matched) =
+        hub_app::HubApp::with_backup_merge_offer(offer_id, state.merge_friend_backup()).await;
     emit_revision(&app, &state, state.revision());
+    if matched == Some(false) {
+        return Err(CommandError::from_code("account_import_selection_changed"));
+    }
     result.map_err(Into::into)
 }
 
 /// Owner request 2026-11-06: drops the friend's copy the person reviewed.
 #[tauri::command]
-pub fn decline_friend_backup(state: Active) -> Result<(), CommandError> {
-    state.decline_friend_backup().map_err(Into::into)
+pub async fn decline_friend_backup(offer_id: String, state: Active) -> Result<(), CommandError> {
+    require_backup_merge_offer_id(&offer_id)?;
+    let (result, matched) =
+        hub_app::HubApp::with_backup_merge_offer(offer_id, async { state.decline_friend_backup() })
+            .await;
+    result?;
+    if matched != Some(true) {
+        return Err(CommandError::from_code("account_import_selection_changed"));
+    }
+    Ok(())
 }
 
 /// #59: whether "Get your backup from a trusted friend" offers itself after a restore.

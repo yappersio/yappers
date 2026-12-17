@@ -57,9 +57,18 @@ function liveDevicesOf(accountId: string): readonly DeviceSnapshot[] | null {
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 const NO_DEVICES: readonly DeviceSnapshot[] = [];
 
-// Native has one unkeyed merge offer per account. Keep it exclusive across owner remounts.
+// Keep the direct ask open through review and cleanup, including owner remounts.
 const friendRequests = new Set<string>();
-const offersToDecline = new Set<string>();
+const offersToDecline = new Map<string, string>();
+
+async function declineOffer(accountId: string, offerId: string) {
+  try {
+    await declineFriendBackup(offerId);
+  } catch (error) {
+    if (commandErrorCode(error) !== "account_import_selection_changed") throw error;
+  }
+  offersToDecline.delete(accountId);
+}
 type UnlockAction = Extract<RestoreBackupAction, { kind: "install" | "fetch" }>;
 
 /** The installed copy's omissions, kept across the reload that applies its settings. */
@@ -487,23 +496,19 @@ function RestoreOwnerBody({
     const currentAsk = () => current() && !request.cancelled;
     friendRequests.add(accountId);
     askRequest.current = request;
-    let cleanUpOffer = false;
+    let offerToDecline: string | undefined;
     setAsking(true);
     try {
-      if (offersToDecline.has(accountId)) {
-        await declineFriendBackup();
-        offersToDecline.delete(accountId);
-      }
+      const previousOffer = offersToDecline.get(accountId);
+      if (previousOffer !== undefined) await declineOffer(accountId, previousOffer);
       if (!currentAsk()) return { errorCode: "account_import_selection_changed" };
       const password = await rootPasswordForAction();
       if (password === null || !currentAsk()) return { errorCode: "app_password_current_required" };
-      // A failed response can leave an offer in the native slot.
-      cleanUpOffer = true;
       const result = await askFriendForRestoreBackup(
         "code" in target ? { code: target.code } : { accountId: target.accountId },
         password,
       );
-      cleanUpOffer = result.outcome === "review";
+      offerToDecline = result.review?.offerId;
       if (!currentAsk()) return { errorCode: "account_import_selection_changed" };
       acceptActionStatus(result.status);
       if (result.outcome === "installed" && pendingRestoreCopy(result.status) === null) closeAsk();
@@ -511,7 +516,7 @@ function RestoreOwnerBody({
         const summary = mergeSummary(result.review, unsetPreferenceDocuments(accountId, result.review.documents));
         if (summary === null) return { nothing: result.review };
         closeAsk();
-        cleanUpOffer = !await confirmMerge(result.review, summary, currentAsk);
+        if (await confirmMerge(result.review, summary, currentAsk)) offerToDecline = undefined;
         return { outcome: "review" };
       }
       // Outside a restore no found copy waits for an unlock: the account key did not open here.
@@ -520,12 +525,11 @@ function RestoreOwnerBody({
     } catch (error) {
       return { errorCode: commandErrorCode(error) };
     } finally {
-      if (cleanUpOffer) {
-        offersToDecline.add(accountId);
+      if (offerToDecline !== undefined) {
+        offersToDecline.set(accountId, offerToDecline);
         if (current()) {
           try {
-            await declineFriendBackup();
-            offersToDecline.delete(accountId);
+            await declineOffer(accountId, offerToDecline);
           } catch (error) {
             if (current()) toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-ask-decline" });
           }
@@ -561,7 +565,7 @@ function RestoreOwnerBody({
       action: async (signal) => {
         try {
           if (!currentAsk() || signal.aborted) return { ok: false, message: messages.devices.restore.targetChanged };
-          nativeMerge = mergeFriendBackup();
+          nativeMerge = mergeFriendBackup(review.offerId);
           const result = await nativeMerge;
           merged = true;
           return { ok: true, value: result };
