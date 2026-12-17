@@ -1,11 +1,131 @@
 import { invoke } from "@tauri-apps/api/core";
-import { expect, it, vi } from "vitest";
+import type { ReactElement } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { RestoreBackupSearch, RestoreCopyKey } from "../../bridge/backend";
 import { completeRestoreBackupInstall, resumeAccountBackupImport } from "../settings/accountStateExport";
 import { rememberRestoreDisposition, restoreDecisionView, restoreDisposition, restoreReadGuard, restoreStepHolds } from "./restoreModel";
+import { RestoreOwner } from "./RestoreOwner";
+import { openRestoreAsk, restoreAskStore } from "./restoreAskStore";
+import { accountSessionStorage } from "../../shared/storage/scopedStorage";
+import { inboxStore, resolveInbox } from "../../app/notifications/inboxStore";
+import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
+import { toast } from "../../shared/ui/overlay/toast";
+import type { ConfirmRequest, ConfirmResult } from "../../shared/ui/overlay/confirmQueue";
+
+const ownerTest = vi.hoisted(() => ({
+  hooks: null as OwnerHooks | null,
+  account: "a".repeat(64),
+  invalidate: () => {},
+  confirm: vi.fn(),
+}));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("react", async (original) => {
+  const react = await original<typeof import("react")>();
+  return {
+    ...react,
+    useState: (initial: unknown) => ownerTest.hooks ? ownerTest.hooks.state(initial) : react.useState(initial),
+    useRef: (initial: unknown) => ownerTest.hooks ? ownerTest.hooks.state(() => ({ current: initial }))[0] : react.useRef(initial),
+    useEffect: (effect: () => void | (() => void), deps?: readonly unknown[]) =>
+      ownerTest.hooks ? ownerTest.hooks.effect(effect, deps) : react.useEffect(effect, deps),
+  };
+});
+vi.mock("zustand", async (original) => ({
+  ...await original<typeof import("zustand")>(),
+  useStore: <T, R>(store: { getState(): T }, select: (state: T) => R) => select(store.getState()),
+}));
+vi.mock("../../state/canonical/canonicalStore", async (original) => {
+  const store = await original<typeof import("../../state/canonical/canonicalStore")>();
+  const getState = () => ({ loadState: { kind: "ready", snapshot: { account: {
+    state: "ready", accountId: ownerTest.account, devices: { items: [] }, contacts: [],
+  } } } });
+  return { ...store, canonicalStore: { getState }, useCanonicalStore: (select: (state: ReturnType<typeof getState>) => unknown) => select(getState()) };
+});
+vi.mock("../../bridge/stateEvents", async (original) => ({
+  ...await original<typeof import("../../bridge/stateEvents")>(),
+  listenForInvalidations: async (callback: (event: object) => void) => {
+    ownerTest.invalidate = () => callback({ accountId: ownerTest.account, full: true, scopes: [] });
+    return () => {};
+  },
+}));
+vi.mock("../../i18n/I18nProvider", async (original) => {
+  const { enCatalog } = await import("../../i18n/catalogs/en");
+  return { ...await original<typeof import("../../i18n/I18nProvider")>(), useI18n: () => ({ messages: enCatalog }) };
+});
+vi.mock("../lock/useRootPassword", () => ({
+  useRootPassword: () => ({ request: async () => "", prompt: null }),
+}));
+vi.mock("../../shared/ui/overlay/useConfirm", async (original) => ({
+  ...await original<typeof import("../../shared/ui/overlay/useConfirm")>(),
+  useConfirm: () => ownerTest.confirm,
+}));
+vi.mock("../../app/notifications/inboxPublisher", () => ({ publishInboxEvent: vi.fn() }));
+vi.mock("../../app/notifications/inboxStore", async (original) => ({
+  ...await original<typeof import("../../app/notifications/inboxStore")>(),
+  resolveInbox: vi.fn(),
+}));
+
+/** Run the owner's real JSX selection and handlers with in-memory hook slots and no WebView. */
+class OwnerHooks {
+  private index = 0;
+  private slots: unknown[] = [];
+  private effects: (() => void)[] = [];
+  private cleanup = new Map<number, () => void>();
+  private owner = (RestoreOwner({ accountId: ownerTest.account }).props as { children: [OwnerElement] }).children[0];
+
+  state(initial: unknown) {
+    const index = this.index++;
+    if (!(index in this.slots)) this.slots[index] = typeof initial === "function" ? initial() : initial;
+    return [this.slots[index], (value: unknown) => {
+      this.slots[index] = typeof value === "function" ? value(this.slots[index]) : value;
+    }] as const;
+  }
+
+  effect(effect: () => void | (() => void), deps?: readonly unknown[]) {
+    const index = this.index++;
+    const previous = this.slots[index] as readonly unknown[] | undefined;
+    if (deps && previous?.length === deps.length && deps.every((value, i) => Object.is(value, previous[i]))) return;
+    this.slots[index] = deps;
+    this.effects.push(() => {
+      this.cleanup.get(index)?.();
+      const cleanup = effect();
+      if (cleanup) this.cleanup.set(index, cleanup);
+      else this.cleanup.delete(index);
+    });
+  }
+
+  render(): OwnerElement | null {
+    this.index = 0;
+    this.effects = [];
+    ownerTest.hooks = this;
+    try {
+      return this.owner.type(this.owner.props);
+    } finally {
+      ownerTest.hooks = null;
+      for (const effect of this.effects) effect();
+    }
+  }
+
+  unmount() { for (const cleanup of this.cleanup.values()) cleanup(); }
+}
+
+interface ViewProps {
+  dismissOnly?: boolean;
+  onAsk(target: { accountId: string; name: string }): Promise<unknown>;
+  onClose(): void;
+  onConfirm(): void;
+  onDismiss(): void;
+  onSkip(): void;
+  onUnlock(): void;
+}
+type OwnerElement = ReactElement<ViewProps, ((props: ViewProps) => OwnerElement | null)>;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
 
 const account = "a".repeat(64);
 const copyA: RestoreCopyKey = {
@@ -22,6 +142,162 @@ function installed(key: RestoreCopyKey): Extract<RestoreBackupSearch, { kind: "i
   return { kind: "installed", key, version: key.version, contacts: 1, contactsWaiting: 0, contactsFailed: 0,
     spaces: 0, recordsLeft: 0, ciphertextHash: null, preferences: null, settingsSkipped: [], history: null };
 }
+
+let nativeStatus: RestoreBackupSearch;
+let owner: OwnerHooks;
+let call: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+const foreground = { kind: "searching", foreground: true, untilMs: 100, deviceName: null, deviceSynced: false, source: null } as const;
+
+function normalCommand(command: string): Promise<unknown> {
+  switch (command) {
+    case "restore_backup_search": return Promise.resolve(nativeStatus);
+    case "restore_answered_friends":
+    case "restore_device_review": return Promise.resolve([]);
+    case "restore_backup_available": return Promise.resolve(false);
+    default: return Promise.resolve(null);
+  }
+}
+
+beforeEach(() => {
+  ownerTest.account = account;
+  ownerTest.confirm.mockReset().mockResolvedValue({ status: "cancelled" });
+  const saved = new Map<string, string>();
+  vi.spyOn(accountSessionStorage, "getItem").mockImplementation((key) => saved.get(key) ?? null);
+  vi.spyOn(accountSessionStorage, "setItem").mockImplementation((key, value) => { saved.set(key, value); });
+  vi.spyOn(toast, "show").mockReturnValue(1);
+  vi.spyOn(toast, "dismiss").mockImplementation(() => {});
+  vi.stubGlobal("window", { setInterval: () => 1, clearInterval: () => {}, location: { reload: vi.fn() } });
+  inboxStore.setState({ accountId: account, ready: true });
+  vi.mocked(resolveInbox).mockClear();
+  vi.mocked(publishInboxEvent).mockClear();
+  nativeStatus = { kind: "none" };
+  call = normalCommand;
+  vi.mocked(invoke).mockReset().mockImplementation((command, args) => call(command, args as Record<string, unknown>) as Promise<never>);
+  owner = new OwnerHooks();
+});
+
+afterEach(() => {
+  owner.unmount();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+async function receive(status: RestoreBackupSearch) {
+  nativeStatus = status;
+  ownerTest.invalidate();
+  await vi.waitFor(() => expect(restoreAskStore.getState().status).toEqual(status));
+  return owner.render();
+}
+
+const friend = (letter: string) => ({ accountId: letter.repeat(64), name: letter });
+const offer = (name: string) => ({
+  outcome: "review", status: { kind: "none" },
+  review: { holderName: name, createdAtMs: 10, friends: [name], spaces: [], settings: 0, documents: [] },
+});
+
+it.each([false, true])("keeps exclusive ownership of a closed request until decline is acknowledged (B early: %s)", async (earlyB) => {
+  const a = deferred<unknown>();
+  const b = deferred<unknown>();
+  const decline = deferred<null>();
+  let nativeOffer: string | null = null;
+  const declined: (string | null)[] = [];
+  const merged: (string | null)[] = [];
+  call = async (command, args) => {
+    if (command === "ask_friend_for_restore_backup") {
+      const result = await (args?.accountId === friend("b").accountId ? a.promise : b.promise) as ReturnType<typeof offer>;
+      nativeOffer = result.review.holderName;
+      return result;
+    }
+    if (command === "decline_friend_backup") {
+      declined.push(nativeOffer);
+      await decline.promise;
+      nativeOffer = null;
+      return null;
+    }
+    if (command === "merge_friend_backup") {
+      merged.push(nativeOffer);
+      return { contacts: 0, contactsWaiting: 0, contactsFailed: 0, spaces: 0, settings: 0, settingsSkipped: [], preferences: null };
+    }
+    return normalCommand(command);
+  };
+  owner.render();
+  openRestoreAsk();
+  const first = owner.render()!;
+  const asked = first.props.onAsk(friend("b"));
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("ask_friend_for_restore_backup", expect.objectContaining({ accountId: friend("b").accountId })));
+  first.props.onClose();
+  openRestoreAsk();
+  if (earlyB) b.resolve(offer("B"));
+  void owner.render()!.props.onAsk(friend("c"));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "ask_friend_for_restore_backup")).toHaveLength(1);
+  a.resolve(offer("A"));
+  await vi.waitFor(() => expect(declined).toEqual(["A"]));
+  expect(ownerTest.confirm).not.toHaveBeenCalled();
+  await owner.render()!.props.onAsk(friend("c"));
+  expect(nativeOffer).toBe("A");
+  decline.resolve(null);
+  await asked;
+  ownerTest.confirm.mockImplementation(async (request: ConfirmRequest<unknown>) => {
+    expect((request.details as ReactElement<{ review: { holderName: string } }>).props.review.holderName).toBe("B");
+    const result = await request.action!(new AbortController().signal);
+    return result.ok ? { status: "confirmed", value: result.value } : { status: "cancelled" };
+  });
+  const askingB = owner.render()!.props.onAsk(friend("c"));
+  if (!earlyB) b.resolve(offer("B"));
+  await askingB;
+  expect(declined).toEqual(["A"]);
+  expect(merged).toEqual(["B"]);
+});
+
+it("defers a foreground review without settling and reopens the same token", async () => {
+  nativeStatus = foreground;
+  owner.render();
+  await receive(foreground);
+  openRestoreAsk();
+  const decision = (await receive(review(copyA)))!;
+  expect(decision.type.name).toBe("RestoreDecisionDialog");
+  decision.props.onDismiss();
+  expect(restoreDisposition(copyA)).toBe("deferred");
+  expect(invoke).not.toHaveBeenCalledWith("note_restore_attempt", { source: null, settle: true });
+  owner.unmount();
+  owner = new OwnerHooks();
+  owner.render();
+  await receive(review(copyA));
+  expect(owner.render()).toBeNull();
+  openRestoreAsk();
+  expect(owner.render()!.type.name).toBe("RestoreDecisionDialog");
+});
+
+it("keeps a rejected review token out of the dialog even when polling returns the same preview", async () => {
+  nativeStatus = review(copyA);
+  call = (command) => command === "confirm_restore_backup" ? Promise.resolve({ kind: "changed" }) : normalCommand(command);
+  owner.render();
+  openRestoreAsk();
+  (await receive(review(copyA)))!.props.onConfirm();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("confirm_restore_backup", { action: review(copyA).action, rootPassword: undefined }));
+  await receive(review(copyA));
+  openRestoreAsk();
+  expect(owner.render()!.type.name).not.toBe("RestoreDecisionDialog");
+  expect((await receive(review(copyB)))!.type.name).toBe("RestoreDecisionDialog");
+});
+
+it("lets the foreground fetch wait without asking for fresh-start consent", async () => {
+  nativeStatus = foreground;
+  owner.render();
+  await receive(foreground);
+  const fetch = { kind: "needs_unlock", action: { kind: "fetch", target: "d".repeat(64) } } as const;
+  call = (command) => command === "confirm_restore_backup" ? Promise.resolve(fetch) : normalCommand(command);
+  const shown = (await receive(fetch))!;
+  expect(shown.props.dismissOnly).toBe(true);
+  shown.props.onUnlock();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("confirm_restore_backup", { action: fetch.action, rootPassword: undefined }));
+  await receive(fetch);
+  owner.render()!.props.onSkip();
+  expect(invoke).not.toHaveBeenCalledWith("skip_restore_backup_search");
+  expect(ownerTest.confirm).not.toHaveBeenCalled();
+});
 
 it("defers one review across a remount, then retries an exact finish for a copy with the same counter", async () => {
   const saved = new Map<string, string>();
