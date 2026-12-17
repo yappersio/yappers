@@ -8,6 +8,7 @@ import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
 import type { DmAttachmentSnapshot } from "../../bridge/backend";
+import { listenMyYappsChanged } from "../../bridge/myYappSessionsBridge";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import type { ChatKey } from "../groups/chatModel";
@@ -205,7 +206,50 @@ export async function refreshWebxdcInstances(peerAccountId: string): Promise<voi
 }
 
 /**
- * Read one channel message's app again (S5): the host writes the instance the first time a card
+ * Read every listed instance again after the host says a Yapp update moved its store
+ * (`my-yapps-changed`): the DM conversations the cards show and every channel app they have read.
+ * A failed read keeps what was shown.
+ */
+export async function refreshWebxdcUpdates(): Promise<void> {
+  const state = webxdcStore.getState();
+  if (state.accountId === null) return;
+  const channels = new Map<string, { roomId: string; channelId: string }>();
+  for (const [operationId, app] of state.channelApps) {
+    if (app !== null && app !== undefined) {
+      channels.set(operationId, { roomId: app.roomId, channelId: app.channelId });
+    }
+  }
+  await Promise.all([
+    ...[...state.instances.keys()].map((peer) => refreshWebxdcInstances(peer)),
+    ...[...channels].map(([operationId, place]) =>
+      refreshChannelApp(place.roomId, place.channelId, operationId)),
+  ]);
+}
+
+/**
+ * Keeps the cards' listed rows current while the account's shell runs: every accepted Yapp
+ * update, authored here or synced from another device, emits `my-yapps-changed`. Returns the stop.
+ */
+export function startWebxdcUpdateSync(): () => void {
+  let stopped = false;
+  let unlisten: (() => void) | null = null;
+  void listenMyYappsChanged(() => {
+    void refreshWebxdcUpdates();
+  }).then(
+    (stop) => {
+      if (stopped) stop();
+      else unlisten = stop;
+    },
+    () => undefined,
+  );
+  return () => {
+    stopped = true;
+    unlisten?.();
+    unlisten = null;
+  };
+}
+
+/** Read one channel message's app again (S5): the host writes the instance the first time a card
  * asks. A failed read keeps what was shown.
  */
 export async function refreshChannelApp(

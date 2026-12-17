@@ -21,7 +21,7 @@ import { MobileYappBubbles } from "./MobileYappBubbles";
 import { WebxdcRunnerPane } from "./WebxdcRunnerPane";
 import { clearWebxdcDrafts, receiveWebxdcDraft } from "./webxdcDraft";
 import { closeWebxdcRunner } from "./webxdcRunner";
-import { activateWebxdcAccount, useWebxdcStore, webxdcChatLockKey, webxdcStore } from "./webxdcStore";
+import { activateWebxdcAccount, startWebxdcUpdateSync, useWebxdcStore, webxdcChatLockKey, webxdcStore } from "./webxdcStore";
 import { startYappThemeSync } from "./webxdcTheme";
 
 function closeCoveredSessions(all: boolean) {
@@ -41,6 +41,8 @@ export function WebxdcHost({ accountId, profileName }: { accountId: string; prof
 
   // The look themed Yapps use (`webxdcTheme.ts`), kept current while the account's shell runs.
   useEffect(() => startYappThemeSync(), []);
+  // A Yapp update (authored here or synced from another device) moves its card's summary.
+  useEffect(() => startWebxdcUpdateSync(), []);
 
   useEffect(() => {
     clearWebxdcDrafts();
