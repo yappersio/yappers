@@ -157,8 +157,10 @@ async function growLastGroup(page) {
       observer.disconnect();
       reject(new Error("Windowed last group did not grow"));
     }, 3000);
-    observer.observe(item);
-    item.style.paddingBlockEnd = `${parseFloat(getComputedStyle(item).paddingBlockEnd) + 120}px`;
+    observer.observe(item, { box: "border-box" });
+    requestAnimationFrame(() => {
+      item.style.paddingBlockEnd = `${parseFloat(getComputedStyle(item).paddingBlockEnd) + 120}px`;
+    });
   }));
 }
 
@@ -439,22 +441,26 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   await jumpToNewest("jump after incoming", "TEST incoming while reading");
   if (timeline === "dm") {
     await probe(() => window.__HUB_TIMELINE_TEST__.holdQuote());
-    const quote = page.locator(`${row}[data-archive-seq="${HISTORY_DM_QUOTE}"] button[data-scope="reply-quote"]`);
+    const quote = page.locator(`${row}[data-archive-seq="${HISTORY_DM_QUOTE}"] button[data-scope="reply-quote"][aria-label*="TEST history 101"]`);
     await quote.click();
     if (!await settle(page, async () => (await status()).quotePending)) throw new Error("Quote lookup did not start");
     const readsBeforeDecline = (await status()).reads;
     const atTop = await wheelUntil(page, -1, async () => (await newest()).top === 0);
     const declined = (await status()).reads === readsBeforeDecline;
     await probe(() => window.__HUB_TIMELINE_TEST__.failQuote());
-    await quote.waitFor({ state: "attached" });
-    await settle(page, async () => await quote.getAttribute("aria-busy") !== "true");
+    await settle(page, async () => !(await quote.count()) || await quote.getAttribute("aria-busy") !== "true");
     const beforeRetry = await newest();
+    const retryTrace = await traceWheel(page);
+    const box = await page.locator(viewport).first().boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.wheel(0, -32);
     await settle(page, async () => (await status()).reads > readsBeforeDecline);
     await frames(page, 12);
     const afterRetry = await newest();
     const reads = (await status()).reads - readsBeforeDecline;
-    record("next gesture after a declined page issues one read", atTop && declined && reads === 1, beforeRetry, afterRetry, { reads });
+    const trace = await retryTrace();
+    record("next gesture after a declined page issues one read", atTop && declined && reads === 1,
+      beforeRetry, afterRetry, { reads, ...(reads === 1 ? {} : { trace, atTop, declined }) });
   }
   return problems;
 }

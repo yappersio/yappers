@@ -462,6 +462,11 @@ export function createDirectMessageBackend(world, host, mock) {
       });
       publishActivity();
     },
+    redirectTimelineReply(peerAccountId, seq, replyTo) {
+      const message = conversation(peerAccountId).messages[seq - 1];
+      message.replyTo = replyTo;
+      publishActivity();
+    },
     handles(command) {
       return Object.hasOwn(commands, command);
     },

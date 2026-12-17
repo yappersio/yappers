@@ -24,8 +24,8 @@ export function seedTimelineHistory(world) {
   world.timelineHistory = true;
   world.directMessages[HISTORY_PEER] = {
     readThrough: HISTORY_SIZE,
-    messages: entries.map(({ own, minutes, text, attachments, replyTo }, index) =>
-      [own ? "out" : "in", minutes, text, attachments, index + 1 === HISTORY_DM_QUOTE ? 100 : replyTo]),
+    messages: entries.map(({ own, minutes, text, attachments, replyTo }) =>
+      [own ? "out" : "in", minutes, text, attachments, replyTo]),
   };
   world.dmReactions = {
     ...world.dmReactions,
@@ -61,7 +61,10 @@ export function timelineHistoryProbe(direct, scoped) {
       newerPending: releaseNewer !== null, quotePending: failQuote !== null }),
     holdOlder() { holdOlder = true; },
     holdNewer() { holdNewer = true; },
-    holdQuote() { holdQuote = true; },
+    holdQuote() {
+      direct.redirectTimelineReply(HISTORY_PEER, HISTORY_DM_QUOTE, 100);
+      holdQuote = true;
+    },
     failQuote() {
       holdQuote = false;
       failQuote?.({ code: "message_history_failed" });

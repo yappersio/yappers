@@ -907,7 +907,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (observer !== null && observedLastGroup.current !== lastGroupElement) {
       if (observedLastGroup.current !== null) observer.unobserve(observedLastGroup.current);
       observedLastGroup.current = lastGroupElement;
-      if (lastGroupElement !== null) observer.observe(lastGroupElement);
+      if (lastGroupElement !== null) observer.observe(lastGroupElement, { box: "border-box" });
     }
     if (attachOnRestore.current) {
       attachOnRestore.current = false;
@@ -920,24 +920,28 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       else if (!olderPage.settling &&
           (olderPage.loading || olderStatus === "error" || olderPage.frontier !== history.current.oldest || !hasOlder)) {
         olderPage.settling = true;
-        // The reply committed. Keep its anchor for the layout that incorporates
-        // the first measurements before another page can use the new frontier.
+        // Item observers deliver their measurements in an animation frame.
+        // Reconcile in that frame, then recapture after its layout commits.
         requestAnimationFrame(() => {
           if (olderRequest.current !== olderPage) return;
           reconcile();
-          const viewport = viewportRef.current;
-          const list = listRef.current;
-          if (viewport !== null && list !== null && viewport.clientHeight > 0 && !position.restoring &&
-              !position.atNewest && !position.awaitingNewest) {
-            captureAnchor(viewport, list);
-            remember();
-            reportReader();
-          }
-          olderRequest.current = null;
-          if (!viewport) return;
-          const metrics = metricsOf(viewport);
-          requestOlder(metrics);
-          requestNewer(metrics);
+          requestAnimationFrame(() => {
+            if (olderRequest.current !== olderPage) return;
+            reconcile();
+            const viewport = viewportRef.current;
+            const list = listRef.current;
+            if (viewport !== null && list !== null && viewport.clientHeight > 0 && !position.restoring &&
+                !position.atNewest && !position.awaitingNewest) {
+              captureAnchor(viewport, list);
+              remember();
+              reportReader();
+            }
+            olderRequest.current = null;
+            if (!viewport) return;
+            const metrics = metricsOf(viewport);
+            requestOlder(metrics);
+            requestNewer(metrics);
+          });
         });
       }
     }
