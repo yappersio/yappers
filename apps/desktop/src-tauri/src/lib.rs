@@ -284,6 +284,8 @@ use tauri::{AppHandle, Manager};
 pub use webview_environment::clear_webview_runtime_overrides;
 #[cfg(all(feature = "gui", target_os = "linux"))]
 pub use webview_environment::prefer_x11_backend;
+#[cfg(all(feature = "gui", target_os = "linux"))]
+pub use webview_environment::disable_dmabuf_renderer;
 
 #[cfg(target_os = "ios")]
 struct IosNativeHooks {

@@ -8,9 +8,6 @@
       },
       "rpm": {
         "desktopTemplate": "linux/yappers.desktop"
-      },
-      "appimage": {
-        "bundleMediaFramework": true
       }
     }
   }
