@@ -2078,6 +2078,143 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn p3_takeover_review_rebuild_during_an_earlier_delivery_moves_the_current_phone() {
+        let (delivery, records, dials) = SpaceWakeDelivery::scripted(
+            None,
+            [(Duration::from_millis(100), Ok(FrameReply::Accepted))],
+        );
+        let (_dir, mut waker) = test_waker(delivery);
+        let space = TestSpace::create(&waker);
+        let other = TestSpace::add_member(&waker, space.scopes, 1_100);
+        space.activate(&mut waker);
+        let room = space.scopes.0;
+        space.install(&waker, row(space.member, 1, vec![wake_store(1, 1)]));
+        space.install(&waker, row(other, 3, vec![wake_store(3, 3)]));
+        waker
+            .backoff
+            .record(route_key(1), DeliveryResult::Failed, Instant::now());
+
+        let waiting = space.mention(&waker, space.member, 2_000);
+        waker.app.sibling_wake.space_wake_admitted(waiting, 2_000);
+        tokio::time::advance(SIBLING_WAKE_DELAY).await;
+        waker.pass(12_000).await;
+        assert_eq!(waker.pending.len(), 1);
+        assert!(records.lock().unwrap().is_empty());
+
+        // This post is due at 20 s, before the first post's 30 s retry.
+        let earlier = space.mention(&waker, other, 12_000);
+        waker.app.sibling_wake.space_wake_admitted(earlier, 12_000);
+        tokio::time::advance(ROUTE_BACKOFF_MIN - SIBLING_WAKE_DELAY).await;
+        let app = Arc::clone(&waker.app);
+        tokio::join!(waker.pass(32_000), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(*dials.lock().unwrap(), vec![[3; 32]]);
+            let mut moved = row(space.member, 1, vec![wake_store(2, 2)]);
+            moved.room = room;
+            moved.registration.room = room;
+            moved.registration.revision = 2;
+            assert_eq!(
+                app.store()
+                    .set_space_wake_registration(
+                        room,
+                        moved.account,
+                        moved.device,
+                        &moved.registration,
+                    )
+                    .unwrap(),
+                2
+            );
+            app.sibling_wake.space_wake_registration_changed(
+                crate::sibling_wake::SpaceWakeRegistrationChange::Set(Box::new(moved)),
+            );
+            app.sibling_wake.space_wake_registration_rebuild(room);
+        });
+        assert_eq!(*dials.lock().unwrap(), vec![[3; 32], [2; 32]]);
+        // The queued Set is consumed on the next pass and must not replay B.
+        waker.pass(32_200).await;
+        assert!(waker.pending.is_empty());
+        assert!(waker.waiting.by_room.is_empty());
+        let sent = records.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].endpoint, [2; 32]);
+        assert_eq!(sent[1].entries, vec![wake_entry(2)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn p3_takeover_review_failed_governance_load_keeps_registrations_for_retry() {
+        let (delivery, records) = SpaceWakeDelivery::recording();
+        let (_dir, mut waker) = test_waker(delivery);
+        let space = TestSpace::create(&waker);
+        let room = space.scopes.0;
+        space.register(&waker, 1, 1, 1);
+        space.register(&waker, 2, 1, 1);
+        let message = space.post(&waker, 1_100);
+        let before = waker.app.store().space_wake_registrations(room).unwrap();
+        assert_eq!(before.len(), 2);
+        waker
+            .app
+            .scoped_rooms()
+            .fail_next_wake_governance_read(room);
+        let mut round = None;
+        let start = Instant::now();
+        let expiry = start + MAX_MESSAGE_AGE;
+        let retry = waker
+            .wake_due(message, 11_100, start, expiry, &mut round)
+            .await;
+        assert_eq!(
+            waker.app.store().space_wake_registrations(room).unwrap(),
+            before
+        );
+        assert_eq!(retry, Some(start + PASS_INTERVAL));
+        assert!(records.lock().unwrap().is_empty());
+        tokio::time::advance(PASS_INTERVAL).await;
+        assert!(
+            waker
+                .wake_due(message, 16_100, Instant::now(), expiry, &mut round)
+                .await
+                .is_none()
+        );
+        let sent = records.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].entries, vec![wake_entry(1), wake_entry(2)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn p3_takeover_review_unknown_local_membership_keeps_the_whole_room() {
+        let (delivery, records) = SpaceWakeDelivery::recording();
+        let (_dir, mut waker) = test_waker(delivery);
+        let space = TestSpace::create(&waker);
+        space.activate(&mut waker);
+        let room = space.scopes.0;
+        space.register(&waker, 1, 1, 1);
+        space.register(&waker, 2, 1, 1);
+        let message = space.post(&waker, 1_100);
+        waker.app.sibling_wake.space_wake_admitted(message, 1_100);
+        tokio::time::advance(SIBLING_WAKE_DELAY).await;
+        waker
+            .app
+            .scoped_rooms()
+            .fail_next_wake_governance_read(room);
+        waker.pass(11_100).await;
+        assert_eq!(
+            waker
+                .app
+                .store()
+                .space_wake_registrations(room)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(records.lock().unwrap().is_empty());
+        tokio::time::advance(PASS_INTERVAL).await;
+        waker.pass(16_100).await;
+        assert!(waker.pending.is_empty());
+        let sent = records.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].entries, vec![wake_entry(1), wake_entry(2)]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn p3_takeover_parked_work_survives_a_registration_index_rebuild() {
         let (delivery, records, dials) = SpaceWakeDelivery::scripted(None, []);
         let (_dir, mut waker) = test_waker(delivery);

@@ -22,6 +22,11 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use super::projection::SpaceWakeMessageFacts;
 
+#[cfg(test)]
+std::thread_local! {
+    static FAIL_WAKE_GOVERNANCE: std::cell::Cell<Option<RoomId>> = const { std::cell::Cell::new(None) };
+}
+
 /// What one waker answered a member's sealed registration (#170).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SpaceWakeAck {
@@ -361,9 +366,27 @@ impl ScopedRoomUseCases {
         self.app.scoped_room_runtime.space_presence().local_device()
     }
 
+    #[cfg(test)]
+    pub(crate) fn fail_next_wake_governance_read(&self, room_id: RoomId) {
+        FAIL_WAKE_GOVERNANCE.set(Some(room_id));
+    }
+
+    fn wake_governance(
+        &self,
+        room_id: RoomId,
+    ) -> Result<Arc<hub_room::GovernanceState>, super::ScopedRoomError> {
+        #[cfg(test)]
+        if FAIL_WAKE_GOVERNANCE.get() == Some(room_id) {
+            FAIL_WAKE_GOVERNANCE.set(None);
+            return Err(super::ScopedRoomError::ActionAdmissionUnavailable);
+        }
+        governance::state(&self.app, room_id)
+    }
+
     /// Whether `account` is currently a member of `room_id`.
     pub(crate) fn space_wake_membership(&self, room_id: RoomId, account: AccountId) -> bool {
-        governance::state(&self.app, room_id).is_ok_and(|state| state.is_member(account))
+        self.wake_governance(room_id)
+            .is_ok_and(|state| state.is_member(account))
     }
 
     /// The account's existing wake interests for this Space, as a registration policy.
