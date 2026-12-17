@@ -6,7 +6,7 @@
 
 import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { Blocks } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { DmAttachmentSnapshot } from "../../bridge/backend";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
@@ -20,7 +20,7 @@ import { PendingReminderOpen } from "./PendingReminderOpen";
 import { shownYappName } from "./yappName";
 import { useYappIcon, type YappIconSource } from "./yappIcon";
 import { closeWebxdcRunner } from "./webxdcRunner";
-import { ANDROID_OUTDATED, ENGINE_CHECK_FAILED, requestWebxdcOpen, useWebxdcStore, WEBVIEW_OUTDATED, WEBVIEW_PLAY_URL, type WebxdcChat } from "./webxdcStore";
+import { ANDROID_OUTDATED, ENGINE_CHECK_FAILED, requestWebxdcOpen, trackWebxdcCard, useWebxdcStore, WEBVIEW_OUTDATED, WEBVIEW_PLAY_URL, type WebxdcChat } from "./webxdcStore";
 
 /** The update button for an Android System WebView too old to run mini apps. */
 export function WebviewUpdateButton() {
@@ -80,6 +80,10 @@ export function WebxdcCard({
   const oldAndroid = useWebxdcStore((state) => unavailable && state.unavailableCode === ANDROID_OUTDATED);
   const engineCheck = useWebxdcStore((state) => unavailable && state.unavailableCode === ENGINE_CHECK_FAILED);
   const size = formatBytes(instance.bundleBytes, localeTag, messages.common.units);
+  const operationId = "operationId" in instance ? instance.operationId : null;
+  const cardChat = chat.kind === "dm" ? `dm:${chat.peerAccountId}` : `${chat.roomId}:${chat.channelId}`;
+  // Yapp update refreshes read only the conversations with a card on screen.
+  useEffect(() => trackWebxdcCard(chat, operationId), [cardChat, operationId]);
   // Forward behaviour: a Yapp a newer Yappers wrote never opens here, in any mode.
   const newer = instance.needsNewer;
   return (

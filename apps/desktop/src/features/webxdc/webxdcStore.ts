@@ -9,6 +9,7 @@ import { createStore } from "zustand/vanilla";
 
 import type { DmAttachmentSnapshot } from "../../bridge/backend";
 import { listenMyYappsChanged } from "../../bridge/myYappSessionsBridge";
+import { listenForInvalidations, type AppInvalidatedEvent } from "../../bridge/stateEvents";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import type { ChatKey } from "../groups/chatModel";
@@ -205,43 +206,76 @@ export async function refreshWebxdcInstances(peerAccountId: string): Promise<voi
   }
 }
 
+/** Cards mounted on screen, so an update reads only the conversations and channels they show. */
+const mountedDmCards = new Map<string, number>();
+const mountedChannelCards = new Map<string, { roomId: string; channelId: string; operationId: string; count: number }>();
+
+/** Registers one mounted Yapp card; returns the cleanup that removes it. */
+export function trackWebxdcCard(chat: WebxdcChat, operationId: string | null): () => void {
+  if (chat.kind === "dm") {
+    mountedDmCards.set(chat.peerAccountId, (mountedDmCards.get(chat.peerAccountId) ?? 0) + 1);
+    return () => {
+      const count = (mountedDmCards.get(chat.peerAccountId) ?? 1) - 1;
+      if (count > 0) mountedDmCards.set(chat.peerAccountId, count);
+      else mountedDmCards.delete(chat.peerAccountId);
+    };
+  }
+  if (operationId === null) return () => undefined;
+  const key = `${chat.roomId}:${chat.channelId}:${operationId}`;
+  const current = mountedChannelCards.get(key);
+  mountedChannelCards.set(key, {
+    roomId: chat.roomId,
+    channelId: chat.channelId,
+    operationId,
+    count: (current?.count ?? 0) + 1,
+  });
+  return () => {
+    const entry = mountedChannelCards.get(key);
+    if (entry === undefined) return;
+    if (entry.count > 1) mountedChannelCards.set(key, { ...entry, count: entry.count - 1 });
+    else mountedChannelCards.delete(key);
+  };
+}
+
 /**
- * Read every listed instance again after the host says a Yapp update moved its store
- * (`my-yapps-changed`): the DM conversations the cards show and every channel app they have read.
- * A failed read keeps what was shown.
+ * Read the mounted cards' conversations and channel apps again after the host says a Yapp update
+ * moved its store (`my-yapps-changed`). A failed read keeps what was shown.
  */
 export async function refreshWebxdcUpdates(): Promise<void> {
-  const state = webxdcStore.getState();
-  if (state.accountId === null) return;
-  const channels = new Map<string, { roomId: string; channelId: string }>();
-  for (const [operationId, app] of state.channelApps) {
-    if (app !== null && app !== undefined) {
-      channels.set(operationId, { roomId: app.roomId, channelId: app.channelId });
-    }
-  }
+  if (webxdcStore.getState().accountId === null) return;
   await Promise.all([
-    ...[...state.instances.keys()].map((peer) => refreshWebxdcInstances(peer)),
-    ...[...channels].map(([operationId, place]) =>
-      refreshChannelApp(place.roomId, place.channelId, operationId)),
+    ...[...mountedDmCards.keys()].map((peer) => refreshWebxdcInstances(peer)),
+    ...[...mountedChannelCards.values()].map((card) =>
+      refreshChannelApp(card.roomId, card.channelId, card.operationId)),
   ]);
+}
+
+function mountedChannelCardsIn(roomId: string, channelId: string) {
+  return [...mountedChannelCards.values()].filter((card) =>
+    card.roomId === roomId && card.channelId === channelId);
 }
 
 /** How long `my-yapps-changed` events settle before one refresh pass runs. */
 export const WEBXDC_UPDATE_SYNC_DELAY_MS = 400;
 
 /**
- * Keeps the cards' listed rows current while the account's shell runs: every accepted Yapp
- * update, authored here or synced from another device, emits `my-yapps-changed`. A realtime
- * Yapp emits many of these a second, so a burst is coalesced into one refresh: at most one
- * refresh runs at a time, events during it mark it dirty for one more after it finishes, and
- * a trailing delay lets a burst settle first. Returns the stop (no refresh runs after it).
+ * Keeps the mounted cards' listed rows current while the account's shell runs: every accepted
+ * Yapp update, authored here or synced from another device, emits `my-yapps-changed`, and a
+ * channel change reads the visible channel cards so their queued updates apply even with the pane
+ * closed. A realtime Yapp emits many of these a second, so a burst is coalesced into one refresh:
+ * at most one refresh runs at a time, events during it mark it dirty for one more after it
+ * finishes, and a trailing delay lets a burst settle first. Returns the stop (no refresh runs
+ * after it).
  */
 export function startWebxdcUpdateSync(): () => void {
   let stopped = false;
   let unlisten: (() => void) | null = null;
+  let unlistenInvalidations: (() => void) | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let inFlight = false;
   let dirty = false;
+  let pendingAll = false;
+  const pendingChannels = new Map<string, { roomId: string; channelId: string; operationId: string }>();
 
   function run() {
     if (stopped || inFlight) return;
@@ -249,6 +283,11 @@ export function startWebxdcUpdateSync(): () => void {
       clearTimeout(timer);
       timer = null;
     }
+    const all = pendingAll;
+    const channels = [...pendingChannels.values()];
+    pendingAll = false;
+    pendingChannels.clear();
+    if (!all && channels.length === 0) return;
     inFlight = true;
     const finish = () => {
       inFlight = false;
@@ -256,7 +295,11 @@ export function startWebxdcUpdateSync(): () => void {
       dirty = false;
       schedule();
     };
-    void refreshWebxdcUpdates().then(finish, finish);
+    const work = all
+      ? refreshWebxdcUpdates()
+      : Promise.all(channels.map((card) =>
+        refreshChannelApp(card.roomId, card.channelId, card.operationId))).then(() => undefined);
+    void work.then(finish, finish);
   }
 
   function schedule() {
@@ -267,10 +310,39 @@ export function startWebxdcUpdateSync(): () => void {
     }, WEBXDC_UPDATE_SYNC_DELAY_MS);
   }
 
-  const onChange = () => {
+  function markDirty() {
     if (stopped) return;
     if (inFlight) dirty = true;
     else schedule();
+  }
+
+  const onChange = () => {
+    if (stopped) return;
+    pendingAll = true;
+    markDirty();
+  };
+
+  const onInvalidated = (event: AppInvalidatedEvent) => {
+    if (stopped) return;
+    const accountId = webxdcStore.getState().accountId;
+    if (accountId === null || (event.accountId !== null && event.accountId !== accountId)) return;
+    let matched = false;
+    for (const scope of event.scopes) {
+      if (scope.kind !== "spaceChannel") continue;
+      for (const card of mountedChannelCardsIn(scope.spaceId, scope.channelId)) {
+        pendingChannels.set(card.operationId, {
+          roomId: card.roomId,
+          channelId: card.channelId,
+          operationId: card.operationId,
+        });
+        matched = true;
+      }
+    }
+    if (event.full && (mountedDmCards.size > 0 || mountedChannelCards.size > 0)) {
+      pendingAll = true;
+      matched = true;
+    }
+    if (matched) markDirty();
   };
 
   void listenMyYappsChanged(onChange).then(
@@ -280,15 +352,26 @@ export function startWebxdcUpdateSync(): () => void {
     },
     () => undefined,
   );
+  void listenForInvalidations(onInvalidated).then(
+    (stop) => {
+      if (stopped) stop();
+      else unlistenInvalidations = stop;
+    },
+    () => undefined,
+  );
   return () => {
     stopped = true;
     dirty = false;
+    pendingAll = false;
+    pendingChannels.clear();
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
     }
     unlisten?.();
     unlisten = null;
+    unlistenInvalidations?.();
+    unlistenInvalidations = null;
   };
 }
 

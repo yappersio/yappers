@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { listenMyYappsChanged } from "../../bridge/myYappSessionsBridge";
+import { listenForInvalidations, type AppInvalidatedEvent } from "../../bridge/stateEvents";
 import {
   webxdcChannelInstance,
   webxdcInstances,
@@ -9,6 +10,7 @@ import {
 } from "../../bridge/webxdcBridge";
 import {
   startWebxdcUpdateSync,
+  trackWebxdcCard,
   WEBXDC_UPDATE_SYNC_DELAY_MS,
   webxdcStore,
 } from "./webxdcStore";
@@ -16,6 +18,10 @@ import {
 vi.mock("../../bridge/myYappSessionsBridge", async (original) => ({
   ...(await original<typeof import("../../bridge/myYappSessionsBridge")>()),
   listenMyYappsChanged: vi.fn(),
+}));
+vi.mock("../../bridge/stateEvents", async (original) => ({
+  ...(await original<typeof import("../../bridge/stateEvents")>()),
+  listenForInvalidations: vi.fn(),
 }));
 vi.mock("../../bridge/webxdcBridge", async (original) => ({
   ...(await original<typeof import("../../bridge/webxdcBridge")>()),
@@ -73,16 +79,32 @@ async function flush() {
 
 async function startSync() {
   let fire!: () => void;
+  let fireInvalidation!: (event: AppInvalidatedEvent) => void;
   const stopListening = vi.fn();
+  const stopInvalidations = vi.fn();
   vi.mocked(listenMyYappsChanged).mockImplementation((onChange) => {
     fire = onChange;
     return Promise.resolve(stopListening);
   });
+  vi.mocked(listenForInvalidations).mockImplementation((onInvalidated) => {
+    fireInvalidation = onInvalidated;
+    return Promise.resolve(stopInvalidations);
+  });
   const stop = startWebxdcUpdateSync();
   await flush();
   expect(listenMyYappsChanged).toHaveBeenCalledOnce();
-  return { fire, stop, stopListening };
+  expect(listenForInvalidations).toHaveBeenCalledOnce();
+  return { fire, fireInvalidation, stop, stopListening, stopInvalidations };
 }
+
+const tracked: (() => void)[] = [];
+function mountCard(chat: Parameters<typeof trackWebxdcCard>[0], operationId: string | null = null) {
+  const stop = trackWebxdcCard(chat, operationId);
+  tracked.push(stop);
+  return stop;
+}
+const mountDm = () => mountCard({ kind: "dm", peerAccountId: PEER, name: "Peer" });
+const mountChannel = () => mountCard({ kind: "channel", roomId: ROOM, channelId: CHANNEL, name: "Channel" }, OPERATION);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -95,6 +117,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const stop of tracked.splice(0)) stop();
   vi.useRealTimers();
   vi.resetAllMocks();
   webxdcStore.setState(webxdcStore.getInitialState(), true);
@@ -102,6 +125,8 @@ afterEach(() => {
 
 describe("Yapp card summaries after an update", () => {
   it("refreshes the listed DM and channel instances on the host's update event", async () => {
+    mountDm();
+    mountChannel();
     const { fire, stop, stopListening } = await startSync();
     vi.mocked(webxdcInstances).mockResolvedValue([
       { ...dm, lastSerial: 5, summary: "5 of 5 done" },
@@ -125,6 +150,8 @@ describe("Yapp card summaries after an update", () => {
   });
 
   it("coalesces a 50-event burst into at most two refresh passes", async () => {
+    mountDm();
+    mountChannel();
     const { fire, stop } = await startSync();
     vi.mocked(webxdcInstances).mockResolvedValue([{ ...dm, summary: "5 of 5 done" }]);
     vi.mocked(webxdcChannelInstance).mockResolvedValue({ ...channel, summary: "5 of 5 done" });
@@ -146,6 +173,8 @@ describe("Yapp card summaries after an update", () => {
   });
 
   it("runs exactly one more refresh when an event arrives during a running refresh", async () => {
+    mountDm();
+    mountChannel();
     const { fire, stop } = await startSync();
     let releaseFirst!: () => void;
     const firstRefresh = new Promise<WebxdcInstance[]>((resolve) => {
@@ -184,13 +213,16 @@ describe("Yapp card summaries after an update", () => {
   });
 
   it("never refreshes after stop while a trailing timer waits", async () => {
-    const { fire, stop, stopListening } = await startSync();
+    mountDm();
+    mountChannel();
+    const { fire, stop, stopListening, stopInvalidations } = await startSync();
     vi.mocked(webxdcInstances).mockResolvedValue([dm]);
     vi.mocked(webxdcChannelInstance).mockResolvedValue(channel);
 
     fire();
     stop();
     expect(stopListening).toHaveBeenCalledOnce();
+    expect(stopInvalidations).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(WEBXDC_UPDATE_SYNC_DELAY_MS * 5);
     await flush();
     expect(webxdcInstances).not.toHaveBeenCalled();
@@ -198,6 +230,8 @@ describe("Yapp card summaries after an update", () => {
   });
 
   it("never refreshes again after stop while one refresh is in flight", async () => {
+    mountDm();
+    mountChannel();
     const { fire, stop } = await startSync();
     let releaseFirst!: () => void;
     const firstRefresh = new Promise<WebxdcInstance[]>((resolve) => {
@@ -221,5 +255,57 @@ describe("Yapp card summaries after an update", () => {
     await flush();
     expect(webxdcInstances).toHaveBeenCalledTimes(1);
     expect(webxdcChannelInstance).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes only conversations with mounted cards, not previously visited empty DMs", async () => {
+    const emptyPeer = "9".repeat(64);
+    webxdcStore.setState({
+      instances: new Map([[emptyPeer, []], [PEER, [dm]]]),
+      channelApps: new Map(),
+    });
+    mountDm();
+    const { fire, stop } = await startSync();
+    vi.mocked(webxdcInstances).mockResolvedValue([{ ...dm, summary: "5 of 5 done" }]);
+    fire();
+    await vi.advanceTimersByTimeAsync(WEBXDC_UPDATE_SYNC_DELAY_MS);
+    await flush();
+    expect(webxdcInstances).toHaveBeenCalledTimes(1);
+    expect(webxdcInstances).toHaveBeenCalledWith(PEER);
+    expect(webxdcInstances).not.toHaveBeenCalledWith(emptyPeer);
+    expect(webxdcStore.getState().instances.get(PEER)?.[0]?.summary).toBe("5 of 5 done");
+    stop();
+  });
+
+  it("applies a channel card's queued remote update on a channel change with no pane open", async () => {
+    const otherChannel = { ...channel, channelId: "8".repeat(64), operationId: "7".repeat(64) };
+    webxdcStore.setState({
+      instances: new Map(),
+      channelApps: new Map([[OPERATION, channel], [otherChannel.operationId, otherChannel]]),
+    });
+    mountChannel();
+    mountCard({ kind: "channel", roomId: ROOM, channelId: otherChannel.channelId, name: "Other" }, otherChannel.operationId);
+    const { fireInvalidation, stop } = await startSync();
+    vi.mocked(webxdcChannelInstance).mockResolvedValue({
+      ...channel,
+      lastSerial: 5,
+      summary: "5 of 5 done",
+    });
+    fireInvalidation({
+      revision: 1,
+      accountId: ACCOUNT,
+      sessionId: 1,
+      full: false,
+      fullCause: null,
+      // The channel invalidated by another member's synced checklist update.
+      scopes: [{ kind: "spaceChannel", spaceId: ROOM, channelId: CHANNEL }],
+    });
+    await vi.advanceTimersByTimeAsync(WEBXDC_UPDATE_SYNC_DELAY_MS);
+    await flush();
+    expect(webxdcChannelInstance).toHaveBeenCalledTimes(1);
+    expect(webxdcChannelInstance).toHaveBeenCalledWith(ROOM, CHANNEL, OPERATION);
+    expect(webxdcStore.getState().channelApps.get(OPERATION)?.summary).toBe("5 of 5 done");
+    expect(webxdcStore.getState().channelApps.get(otherChannel.operationId)?.summary).toBe("3 of 5 done");
+    expect(webxdcInstances).not.toHaveBeenCalled();
+    stop();
   });
 });
