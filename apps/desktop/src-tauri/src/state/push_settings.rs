@@ -438,7 +438,10 @@ mod tests {
         };
         let result = state.apply_sibling_wake_interests(interests, Some(true));
         let after = push.snapshot();
-        assert!(after.enabled, "push remained off after policy update: {result:?}");
+        assert!(
+            after.enabled,
+            "push remained off after policy update: {result:?}"
+        );
         assert_eq!(after.state, PushState::Pending);
         assert_eq!(after.explicit, before.explicit);
         assert_eq!(result, Ok(()));

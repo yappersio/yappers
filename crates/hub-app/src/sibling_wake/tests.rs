@@ -475,17 +475,27 @@ fn registration_003_review_all_lookup_failure_keeps_verified_channels_and_respec
         channel: first,
         all: false,
     }];
-    assert_eq!(
-        app.set_sibling_wake_space_interests_with(
-            account,
-            true,
-            vec![room],
-            muted.clone(),
-            vec![],
-            |_| Err(())
-        ),
-        Err("wake_interest_pending"),
-    );
+    let expansion_pending = || {
+        app.sibling_wake
+            .local_space_policy
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .1
+            .unresolved
+            .contains(&room)
+    };
+    app.set_sibling_wake_space_interests_with(
+        account,
+        true,
+        vec![room],
+        muted.clone(),
+        vec![],
+        |_| Err(()),
+    )
+    .unwrap();
+    assert!(expansion_pending());
     let signed = app.sibling_wake.local(account).unwrap();
     assert_eq!(
         signed.channels.as_slice(),
@@ -506,6 +516,7 @@ fn registration_003_review_all_lookup_failure_keeps_verified_channels_and_respec
         Ok(vec![first, second, third])
     })
     .unwrap();
+    assert!(!expansion_pending());
     assert!(
         app.sibling_wake
             .local(account)

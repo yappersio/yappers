@@ -1224,7 +1224,7 @@ async fn a_space_set_to_all_registers_its_level_with_mutes_as_overrides() {
             }],
             Vec::new(),
         )
-        .expect_err("room metadata is not available yet");
+        .expect("the local policy is accepted before room metadata arrives");
     let settings = owner
         .app
         .scoped_rooms()
@@ -1277,7 +1277,7 @@ async fn registration_003_rejected_account_cannot_change_the_all_snapshot() {
             }],
             Vec::new(),
         )
-        .expect_err("room metadata is not available yet");
+        .expect("the local policy is accepted before room metadata arrives");
     let before = rooms
         .space_wake_settings(owner.account_id(), room_id)
         .unwrap();
@@ -1315,7 +1315,7 @@ async fn registration_003_sibling_frame_overflow_keeps_the_full_local_policy() {
     owner
         .app
         .set_sibling_wake_space_interests(account, true, vec![all_room], Vec::new(), muted)
-        .expect_err("room metadata is not available yet");
+        .expect("the local policy is accepted before room metadata arrives");
     assert!(!owner.app.sibling_wake.local(account).unwrap().enabled);
     let rooms = owner.app.scoped_rooms();
     assert!(!rooms.space_wake_settings(account, omitted).unwrap().enabled);

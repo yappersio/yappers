@@ -482,6 +482,6 @@ fn registration_003_space_wake_cold_all_survives_either_startup_order() {
             merged.channels.as_slice(),
             &[choice(muted, false), choice(live, true)]
         );
-        assert_eq!(outcome, Err("wake_interest_pending"));
+        assert_eq!(outcome, Ok(()));
     }
 }
