@@ -3518,14 +3518,15 @@ mod tests {
         }
     }
 
-    /// Mirrors the established `state/*` test-harness convention (see e.g.
-    /// `state/device_unlock_lock_tests.rs`'s own `ready_state`): a fresh
-    /// account, no network. The returned directory owns the vault/store
-    /// files and must outlive `state`.
+    /// A fresh password-protected test account with a temporary vault and store.
+    /// The returned directory must outlive `state`.
     async fn ready_state() -> (tempfile::TempDir, DesktopState) {
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();
-        state.create_account().await.unwrap();
+        state
+            .create_account_with_password(Some("TEST-scoped-spaces".to_owned()))
+            .await
+            .unwrap();
         (directory, state)
     }
 
@@ -3887,6 +3888,35 @@ mod tests {
             let policy = state.scoped_join_policy(made.space_id).await.unwrap();
             assert_eq!(serde_json::to_value(policy).unwrap()["policy"], mode);
         }
+    }
+
+    #[tokio::test]
+    async fn create_space_survives_unrelated_writes_during_each_core_read() {
+        let (_directory, state) = ready_state().await;
+        let store = state.app.store();
+        let local = store.local_identity().unwrap().unwrap().account_id();
+        let views = store.account_views();
+        hub_store::touch_account_evidence_for_test(store, local);
+        views.set_core_writes_after_read_for_test(local, 3);
+        let created = state
+            .scoped_create_space_with_default_channels(
+                "Concurrent Space".to_owned(),
+                "approval".to_owned(),
+            )
+            .await;
+        let remaining_writes = views.take_remaining_core_writes_for_test();
+        let created = created.expect("concurrent core writes must allow Space genesis");
+        assert_eq!(remaining_writes, 2, "genesis uses a single core snapshot");
+        let spaces = state.scoped_list_spaces().await.unwrap();
+        assert_eq!(spaces.spaces.len(), 1);
+        assert_eq!(spaces.spaces[0].space_id, created.space_id);
+        assert!(created.default_channels_error.is_none());
+        assert_eq!(
+            listed_channels(&state, &created.space_id).await,
+            ["general-chat:text", "general-voice:voice"]
+        );
+        let policy = state.scoped_join_policy(created.space_id).await.unwrap();
+        assert_eq!(serde_json::to_value(policy).unwrap()["policy"], "approval");
     }
 
     /// Plan slice T15: a new Space lists `general-chat` (text), then

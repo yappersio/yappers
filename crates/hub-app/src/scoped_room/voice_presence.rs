@@ -117,6 +117,7 @@ use std::{
 use hub_core::{
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomScopeId},
     limits::ROOM_SCOPED_SESSION_VOICE_STATES,
+    room_permissions::RoomPermissions,
     room_scope::{RoomScopeKind, derive_room_scope_id},
     room_scoped_control::RoomChannelType,
     room_scoped_operation::SignedRoomScopedOperation,
@@ -146,6 +147,15 @@ use super::{
 
 /// How often a device in a voice channel repeats its state, as a new one.
 pub(super) const VOICE_HEARTBEAT_INTERVAL_MS: u64 = 30_000;
+
+const VOICE_JOIN_ADMISSION_WAIT: Duration = Duration::from_secs(2);
+
+#[derive(PartialEq, Eq)]
+enum VoiceJoinReadiness {
+    Ready,
+    AwaitingAuthority,
+    Denied,
+}
 
 /// How long after its creation a state stops counting, however it arrived:
 /// two and a half heartbeats, so one lost heartbeat never drops a
@@ -1555,18 +1565,20 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
     ) -> Result<(), ScopedRoomError> {
         let account_id = self.local_account_id()?;
-        let state = governance::state(&self.app, room_id)?;
-        // A call the person joins ends a mini app's live session first: its
-        // silent media must never carry into the call (note 33, S7r3).
-        if !self.app.scoped_app_realtime.holds(room_id, channel_id) {
-            self.leave_app_realtime()?;
-        }
-        if state.voice_standing(account_id, channel_id).is_none() {
+        if governance::committed_state(&self.app, room_id)?
+            .voice_standing(account_id, channel_id)
+            .is_none()
+        {
             return Err(ScopedRoomError::NoVoiceStanding {
                 room_id,
                 channel_id,
                 account_id,
             });
+        }
+        // A call the person joins ends a mini app's live session first: its
+        // silent media must never carry into the call (note 33, S7r3).
+        if !self.app.scoped_app_realtime.holds(room_id, channel_id) {
+            self.leave_app_realtime()?;
         }
         let presence = self.app.scoped_room_runtime.voice_presence();
         let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
@@ -1618,6 +1630,117 @@ impl ScopedRoomUseCases {
             )?
             .apply(&self.app);
         Ok(())
+    }
+
+    /// Waits for a recent join's local roster and channel authority before
+    /// entering the call slot. `join_voice` checks standing again before signing.
+    pub async fn await_voice_join_standing(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<(), ScopedRoomError> {
+        use VoiceJoinReadiness::{AwaitingAuthority, Denied, Ready};
+
+        let account_id = self.local_account_id()?;
+        let refusal = || ScopedRoomError::NoVoiceStanding {
+            room_id,
+            channel_id,
+            account_id,
+        };
+        let runtime = &self.app.scoped_room_runtime;
+        let read = || {
+            crate::run_store_work(|| -> Result<VoiceJoinReadiness, ScopedRoomError> {
+                let recently_joined = runtime.joining_issuer(room_id).is_some();
+                // Take the opening flag before reading governance so a completed
+                // exchange cannot settle an older snapshot of the channel.
+                let opening_settled = recently_joined && runtime.room_exchanged(room_id);
+                let state = match governance::committed_state(&self.app, room_id) {
+                    Ok(state) => state,
+                    Err(ScopedRoomError::SpaceNotFound { .. }) if recently_joined => {
+                        return Ok(AwaitingAuthority);
+                    }
+                    Err(error) => return Err(error),
+                };
+                if state.voice_standing(account_id, channel_id).is_some() {
+                    return Ok(Ready);
+                }
+                let channel_type = state.channel_type(channel_id);
+                if !recently_joined
+                    || state.is_archived()
+                    || state.is_banned(account_id)
+                    || state.is_channel_archived(channel_id)
+                    || !matches!(
+                        channel_type,
+                        None | Some(RoomChannelType::VOICE | RoomChannelType::APP)
+                    )
+                {
+                    return Ok(Denied);
+                }
+                if !state.is_member(account_id) {
+                    // The issuer can confirm a first join before sync delivers
+                    // the acceptance back to the local roster.
+                    return Ok(if state.founded_here(account_id) {
+                        Denied
+                    } else {
+                        AwaitingAuthority
+                    });
+                }
+                // Opening exchanges settle the peer's channel catalog and heads.
+                // A committed epoch may precede a grant in that channel history.
+                if (opening_settled && channel_type.is_some())
+                    || !state.permission_of(account_id).is_some_and(|permissions| {
+                        permissions.contains(RoomPermissions::JOIN_VOICE)
+                    })
+                {
+                    return Ok(Denied);
+                }
+                Ok(AwaitingAuthority)
+            })
+        };
+        match read()? {
+            Ready => return Ok(()),
+            Denied => return Err(refusal()),
+            AwaitingAuthority => {}
+        }
+        // Subscribe before the second read to catch a commit or completed
+        // opening racing the first.
+        let mut live = runtime.subscribe_live(room_id);
+        let mut invalidations = self.app.subscribe_state_invalidations();
+        let catalog = StateInvalidationScope::SpaceChannels { room_id };
+        let wait = async {
+            let mut standing = read()?;
+            while standing == AwaitingAuthority {
+                let changed = tokio::select! {
+                    event = live.recv() => match event {
+                        Ok(admission) => admission.operations.iter().any(|admitted| {
+                            let scope = &admitted.operation.unsigned.id_body.scope;
+                            scope.kind == RoomScopeKind::SPACE_GOVERNANCE
+                                || (scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
+                                    && scope.channel_id == Some(channel_id))
+                        }),
+                        Err(broadcast::error::RecvError::Lagged(_)) => true,
+                        Err(broadcast::error::RecvError::Closed) => return Ok(Denied),
+                    },
+                    event = invalidations.recv() => match event {
+                        Ok(change) => change.account_id == account_id
+                            && change.scopes.as_slice().contains(&catalog),
+                        Err(broadcast::error::RecvError::Lagged(_)) => true,
+                        Err(broadcast::error::RecvError::Closed) => return Ok(Denied),
+                    },
+                };
+                if changed {
+                    standing = read()?;
+                }
+            }
+            Ok(standing)
+        };
+        match tokio::time::timeout(VOICE_JOIN_ADMISSION_WAIT, wait)
+            .await
+            .unwrap_or_else(|_| read())?
+        {
+            Ready => Ok(()),
+            AwaitingAuthority | Denied => Err(refusal()),
+        }
     }
 
     /// The voice channel this device takes part in now, by its Space and
