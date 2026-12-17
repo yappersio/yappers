@@ -272,7 +272,8 @@ impl MailboxRepository<'_> {
         if request.member_device != device.device_id() {
             return Err(MailboxError::Integrity("wake grant member device"));
         }
-        let slot = hub_crypto::mailbox::slot_id(device.signing_key().public_key(), request.store)
+        let signer = device.derive_mailbox_slot(request.store, roster.allocation)?;
+        let slot = hub_crypto::mailbox::slot_id(signer.public_key(), request.store)
             .map_err(|_| MailboxError::Integrity("wake grant slot"))?;
         let secret = MailboxSecret::from_bytes(current.row().mrs.into());
         let tag = *secret.space_wake_grant_tag(
@@ -299,12 +300,23 @@ impl MailboxRepository<'_> {
                 || old.id != id
                 || old.ext.allocation_tag != Some(tag)
                 || old_grant.as_ref().is_none_or(|grant| {
-                    grant.id != id
-                        || grant.slot != slot
-                        || grant.waker_endpoint != *request.waker.as_bytes()
+                    grant.id != id || grant.waker_endpoint != *request.waker.as_bytes()
                 }))
         {
             return Err(MailboxError::Integrity("current own wake grant derivation"));
+        }
+        if let Some(grant) = &old_grant
+            && grant.slot != slot
+        {
+            // Previously the device signing key was used directly. Only that
+            // exact mistake on this device's verified ledger line may be repaired.
+            // Both renewals and revocations continue above its revision.
+            let legacy =
+                hub_crypto::mailbox::slot_id(device.signing_key().public_key(), request.store)
+                    .map_err(|_| MailboxError::Integrity("legacy wake grant slot"))?;
+            if grant.slot != legacy {
+                return Err(MailboxError::Integrity("current own wake grant slot"));
+            }
         }
         let unchanged = match (request.active, old_grant.as_ref()) {
             (true, Some(grant)) => {
@@ -341,7 +353,9 @@ impl MailboxRepository<'_> {
         let not_after_ms = if request.active {
             request.not_after_ms
         } else {
-            old_grant.map_or(request.not_after_ms, |grant| grant.not_after_ms)
+            old_grant
+                .as_ref()
+                .map_or(request.not_after_ms, |grant| grant.not_after_ms)
         };
         let grant = WakeGrant {
             id,
@@ -355,14 +369,17 @@ impl MailboxRepository<'_> {
             } else {
                 GrantState::REVOKED
             },
-            ext: Default::default(),
+            ext: old_grant.map_or_else(Default::default, |grant| grant.ext),
         };
         let decision = CanonicalBytes::from_value(&GrantUpdate {
             kind: GrantKind::WAKE,
             id,
             payload: BoundedBytes::new(encode_canonical_body(&grant)?)
                 .map_err(|_| MailboxError::Integrity("wake grant size"))?,
-            ext: AllocationBindingExtensions::new(tag),
+            ext: old.map_or_else(
+                || AllocationBindingExtensions::new(tag),
+                |update| update.ext,
+            ),
         })?;
         let _guard = self
             .store
@@ -375,6 +392,19 @@ impl MailboxRepository<'_> {
         }
         let tx = crate::durable_write(&database)?;
         local.check(self.store, database.generation(), &tx)?;
+        // The grant id and slot must still name this allocation at commit.
+        let expected_control = encode_canonical_body(&control)?;
+        let owner_matches = tx
+            .open_table(schema::MAILBOX_CONTROL)?
+            .get(owner::owner_key(account).as_slice())?
+            .is_some_and(|row| blake3::hash(row.value()).as_bytes() == &current.fingerprint());
+        let store_matches = tx
+            .open_table(schema::MAILBOX_STORE_CONTROL)?
+            .get(owner::store_key(account, request.store).as_slice())?
+            .is_some_and(|row| row.value() == expected_control);
+        if !owner_matches || !store_matches {
+            return Err(MailboxError::StateChanged);
+        }
         let actual = tx
             .open_table(schema::MAILBOX_OWN_GRANTS)?
             .get(owner::grant_decision_key(account, request.store, GrantKind::WAKE, id).as_slice())?

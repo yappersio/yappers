@@ -36,6 +36,8 @@ fn waker(endpoint: u8, mirror: bool) -> SpaceWakeWaker {
         endpoint: IrohEndpointId::from_bytes([endpoint; 32]),
         account: account(endpoint + 10),
         device: DeviceId::from_bytes([endpoint + 20; 32]),
+        generation: 1,
+        available_since_ms: 0,
         encryption_key: X25519PublicKey::from_bytes([endpoint + 30; 32]),
         mirror,
     }
@@ -95,8 +97,8 @@ fn registration_row(endpoint: u8) -> SpaceWakeRegistrationRecord {
 }
 
 /// M7: the planner must never compose a member record the store refuses: retained offline rows
-/// plus the selected wakers stay inside the store's caps, and configured channels are truncated
-/// exactly as the registration is.
+/// plus the selected wakers stay inside the store's caps, and the registration
+/// retains mutes ahead of optional All overrides.
 #[test]
 fn a_plan_never_exceeds_the_store_caps() {
     let endpoints = [5, 6];
@@ -119,10 +121,12 @@ fn a_plan_never_exceeds_the_store_caps() {
     settings.channels = (1..=70)
         .map(|index| SpaceWakeChannelChoice {
             channel: RoomChannelId::from_bytes([u8::try_from(index).unwrap(); 32]),
-            all: false,
+            all: index != 70,
         })
         .collect();
     let plan = plan(&state, &input(&mailboxes, &wakers, &settings, NOW));
+    assert!(grants(&plan).iter().any(|(_, _, active, _, _)| !active));
+    assert!(registrations(&plan).iter().any(|(_, reg)| reg.is_clear()));
     assert!(
         plan.state.wakers.len() <= 4,
         "the store accepts four waker rows"
@@ -135,6 +139,7 @@ fn a_plan_never_exceeds_the_store_caps() {
         plan.state.channels.len() <= SPACE_WAKE_CHANNELS,
         "the store accepts the registration's channel cap"
     );
+    assert!(plan.state.channels.iter().any(|choice| !choice.all));
     assert!(
         plan.state.wakers.iter().any(|row| row.endpoint == [7; 32]),
         "the selected waker keeps its grants"
@@ -145,6 +150,22 @@ fn a_plan_never_exceeds_the_store_caps() {
             .iter()
             .any(|row| row.endpoint == [7; 32]),
         "the selected waker keeps its registration"
+    );
+    let (_, sent) = registrations(&plan).pop().unwrap();
+    let mut lost_replacement = plan.state;
+    super::runtime::rearm_unacknowledged(
+        &state,
+        &mut lost_replacement,
+        wakers[0].endpoint.into_bytes(),
+    );
+    let next = super::plan(
+        &lost_replacement,
+        &input(&mailboxes, &wakers, &settings, NOW + 3),
+    );
+    assert!(
+        registrations(&next)
+            .iter()
+            .any(|(_, reg)| !reg.is_clear() && reg.revision > sent.revision)
     );
 }
 
@@ -179,6 +200,7 @@ fn input<'a>(
         settings: settings.clone(),
         wakers,
         lost_standing: &[],
+        observed_absences: &[],
         grant_id: &grant_id_for,
         now_ms,
     }
@@ -212,6 +234,170 @@ fn registrations(plan: &SpaceWakePlan) -> Vec<(IrohEndpointId, SpaceWakeRegistra
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn registration_003_saved_policy_survives_unknown() {
+    let mailboxes = [mailbox(1, 21)];
+    let online = [waker(2, true)];
+    let original = settings(true);
+    let first = plan(&state(), &input(&mailboxes, &online, &original, NOW));
+    let (endpoint, registration) = registrations(&first).pop().unwrap();
+    let mut saved = first.state;
+    record_stored_registration(
+        &mut saved,
+        endpoint,
+        online[0].account,
+        online[0].device,
+        online[0].encryption_key,
+        &registration,
+        registration.revision,
+    );
+
+    let mut changed = original;
+    changed.channels[0].all = false;
+    for (routes, wakers) in [(&[][..], &online[..]), (&mailboxes[..], &[][..])] {
+        let pending = plan(&saved, &input(routes, wakers, &changed, NOW + 1));
+        assert!(pending.actions.is_empty());
+        assert_eq!(pending.state, saved, "startup must retain the ACKed policy");
+    }
+
+    let recovered = plan(&saved, &input(&mailboxes, &online, &changed, NOW + 30_000));
+    let (_, registration) = registrations(&recovered).pop().unwrap();
+    assert!(!registration.is_clear());
+    assert!(registration.revision > saved.revision);
+    let mut lost_ack = recovered.state;
+    super::runtime::rearm_unacknowledged(&saved, &mut lost_ack, endpoint.into_bytes());
+    assert_eq!(
+        lost_ack.registrations[0].revision,
+        saved.registrations[0].revision
+    );
+    let retry_at = NOW + 59_000;
+    let retry = plan(&lost_ack, &input(&mailboxes, &online, &changed, retry_at));
+    let (_, retried_registration) = registrations(&retry).pop().unwrap();
+    assert!(retried_registration.revision > registration.revision);
+    assert!(!retried_registration.is_clear());
+
+    for (enabled, membership) in [(false, true), (true, false)] {
+        let mut off = input(&mailboxes, &[], &changed, NOW + 31_000);
+        off.settings.enabled = enabled;
+        off.membership = membership;
+        let cleared = plan(&saved, &off);
+        assert!(grants(&cleared).iter().all(|grant| !grant.2));
+        assert!(registrations(&cleared)[0].1.is_clear());
+    }
+}
+
+#[test]
+fn registration_003_review_lost_acks_survive_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let account = account(1);
+    let routes = [mailbox(1, 21)];
+    let online = [waker(2, true), waker(3, true)];
+    let original = settings(true);
+    let saved = plan(&state(), &input(&routes, &online, &original, NOW)).state;
+    let endpoint = online[0].endpoint.into_bytes();
+    let mut changed = settings(false);
+    for enabled in [true, false] {
+        changed.enabled = enabled;
+        let planned = plan(&saved, &input(&routes, &online[..1], &changed, NOW + 1));
+        let (_, sent) = registrations(&planned)
+            .into_iter()
+            .find(|(waker, _)| waker.into_bytes() == endpoint)
+            .unwrap();
+        let mut next = planned.state;
+        super::runtime::rearm_unacknowledged(&saved, &mut next, endpoint);
+        {
+            let app = crate::HubApp::open(Some(directory.path())).unwrap();
+            app.store()
+                .set_space_wake_member(account, room(), &next)
+                .unwrap();
+        }
+        let reopened = crate::HubApp::open(Some(directory.path())).unwrap();
+        let reloaded = reopened
+            .store()
+            .space_wake_member(account, room())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reloaded
+                .registrations
+                .iter()
+                .find(|row| row.endpoint == endpoint)
+                .unwrap()
+                .issued_at_ms,
+            NOW,
+            "v1 readers must see the actual issue time of the last ACK"
+        );
+        let retry = plan(&reloaded, &input(&routes, &online, &changed, NOW + 2));
+        let (_, retried) = registrations(&retry)
+            .into_iter()
+            .find(|(waker, _)| waker.into_bytes() == endpoint)
+            .unwrap();
+        assert_eq!(retried.is_clear(), !enabled);
+        assert!(retried.revision > sent.revision);
+    }
+}
+
+#[test]
+fn registration_003_review_replacement_accounts_for_every_displaced_grant() {
+    let routes = [mailbox(1, 21), mailbox(2, 22)];
+    let before = [waker(2, true), waker(3, true)];
+    let after = [waker(4, true)];
+    let policy = settings(true);
+    let saved = plan(&state(), &input(&routes, &before, &policy, NOW)).state;
+    let replaced = plan(&saved, &input(&routes, &after, &policy, NOW + 1));
+    for previous in saved.wakers.iter().filter(|row| row.active) {
+        let retained = replaced.state.wakers.iter().any(|row| {
+            row.endpoint == previous.endpoint && row.allocation == previous.allocation && row.active
+        });
+        let revoked = grants(&replaced)
+            .iter()
+            .any(|(allocation, endpoint, active, _, _)| {
+                *allocation == previous.allocation
+                    && endpoint.into_bytes() == previous.endpoint
+                    && !active
+            });
+        assert!(
+            retained || revoked,
+            "replacement silently dropped an active grant"
+        );
+    }
+}
+
+#[test]
+fn registration_003_policy_overflow_suppresses_a_saved_all_subscription() {
+    let mailboxes = [mailbox(1, 21)];
+    let online = [waker(2, true)];
+    let mut policy = settings(true);
+    let saved = plan(&state(), &input(&mailboxes, &online, &policy, NOW)).state;
+    policy.channels = (1..=SPACE_WAKE_CHANNELS + 1)
+        .map(|index| SpaceWakeChannelChoice {
+            channel: RoomChannelId::from_bytes([u8::try_from(index).unwrap(); 32]),
+            all: false,
+        })
+        .collect();
+    let suppressed = plan(&saved, &input(&mailboxes, &online, &policy, NOW + 1));
+    assert!(suppressed.policy_pending);
+    assert!(registrations(&suppressed)[0].1.is_clear());
+    assert_eq!(grants(&suppressed).len(), 1);
+    assert!(!grants(&suppressed)[0].2);
+    assert_eq!(policy.channels.len(), SPACE_WAKE_CHANNELS + 1);
+
+    policy.channels.pop();
+    let restored = plan(
+        &suppressed.state,
+        &input(&mailboxes, &online, &policy, NOW + 2),
+    );
+    let (_, registration) = registrations(&restored).pop().unwrap();
+    assert_eq!(registration.level, SpaceWakeLevel::ALL);
+    assert_eq!(registration.channels.len(), SPACE_WAKE_CHANNELS);
+    assert!(!restored.policy_pending);
+    let directory = tempfile::tempdir().unwrap();
+    let app = crate::HubApp::open(Some(directory.path())).unwrap();
+    app.store()
+        .set_space_wake_member(account(1), room(), &restored.state)
+        .unwrap();
 }
 
 #[test]
@@ -265,9 +451,17 @@ fn a_policy_change_marks_a_retained_offline_registration_due() {
         .iter()
         .find(|row| row.endpoint == [5; 32])
         .expect("the offline waker's row is retained");
-    assert_eq!(
-        retained.issued_at_ms, 0,
-        "the retained row must be due for the new policy"
+    assert_eq!(retained.issued_at_ms, NOW, "retain the original issue time");
+    let mut returned = waker(5, true);
+    returned.available_since_ms = NOW + 1;
+    let after = super::plan(
+        &plan.state,
+        &input(&mailboxes, &[returned, wakers[0]], &settings(true), NOW + 2),
+    );
+    assert!(
+        registrations(&after)
+            .iter()
+            .any(|(target, reg)| *target == returned.endpoint && reg.level == SpaceWakeLevel::ALL)
     );
 }
 
@@ -410,7 +604,7 @@ fn an_empty_presence_book_on_startup_writes_nothing_to_the_ledger() {
     let startup = plan(&first.state, &input(&mailboxes, &[], &settings, NOW + 1));
     assert!(grants(&startup).is_empty());
     assert_eq!(startup.state.wakers.len(), 4);
-    assert_eq!(startup.state.level, 0);
+    assert_eq!(startup.state, first.state);
 }
 
 /// S1: a waker that merely leaves presence keeps its grant and registration.
@@ -455,10 +649,14 @@ fn an_offline_waker_keeps_its_grant_until_standing_is_lost_or_seven_days_pass() 
     );
     assert_eq!(losing.state.registrations.len(), 1);
 
-    let gone = plan(
-        &first.state,
-        &input(&mailboxes, &[], &settings, NOW + SPACE_WAKE_REFRESH_MS + 1),
+    let mut gone_input = input(&mailboxes, &[], &settings, NOW + SPACE_WAKE_REFRESH_MS + 1);
+    assert!(
+        plan(&first.state, &gone_input).actions.is_empty(),
+        "startup has no evidence about these devices"
     );
+    let observed = all.map(|waker| waker.endpoint);
+    gone_input.observed_absences = &observed;
+    let gone = plan(&first.state, &gone_input);
     assert_eq!(grants(&gone).len(), 4);
     assert!(grants(&gone).iter().all(|(_, _, active, _, _)| !*active));
     assert_eq!(gone.state.wakers.len(), 4);
@@ -614,4 +812,120 @@ fn no_route_or_no_mailbox_never_changes_anything() {
     assert!(plan_without_route.actions.is_empty());
     let plan_without_mailbox = plan(&state(), &input(&[], &all, &settings, NOW));
     assert!(plan_without_mailbox.actions.is_empty());
+}
+
+#[test]
+fn registration_003_review_returned_waker_is_immediately_due() {
+    let routes = [mailbox(1, 21)];
+    let original = settings(true);
+    let mut online = [waker(2, true)];
+    let initial = plan(&state(), &input(&routes, &online, &original, NOW));
+    let (_, first_registration) = registrations(&initial).pop().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let waker_app = crate::HubApp::open(Some(directory.path())).unwrap();
+    let remote = waker_app.store();
+    let member = account(1);
+    let device = DeviceId::from_bytes([9; 32]);
+    remote
+        .set_space_wake_registration(room(), member, device, &first_registration)
+        .unwrap();
+    remote.clear_space_wake_registrations(room()).unwrap();
+    assert!(
+        remote
+            .space_wake_registration(room(), member, device)
+            .unwrap()
+            .is_none()
+    );
+    let saved = initial.state;
+    online[0].available_since_ms = NOW + 5_000;
+    let retry = plan(&saved, &input(&routes, &online, &original, NOW + 5_001));
+    let (endpoint, registration) = registrations(&retry).pop().unwrap();
+    assert!(registration.issued_at_ms - NOW < 60_000);
+    assert_eq!(
+        remote
+            .set_space_wake_registration(room(), member, device, &registration)
+            .unwrap(),
+        registration.revision,
+    );
+    assert_eq!(
+        remote
+            .space_wake_registration(room(), member, device)
+            .unwrap(),
+        Some(registration.clone())
+    );
+    let mut acked = retry.state;
+    record_stored_registration(
+        &mut acked,
+        endpoint,
+        online[0].account,
+        online[0].device,
+        online[0].encryption_key,
+        &registration,
+        registration.revision,
+    );
+    assert!(
+        plan(&acked, &input(&routes, &online, &original, NOW + 15_000))
+            .actions
+            .is_empty()
+    );
+}
+
+#[test]
+fn registration_003_space_wake_two_refused_clears_leave_capacity_after_reopen() {
+    let routes = [mailbox(1, 21), mailbox(2, 22)];
+    let before = [waker(2, true), waker(3, true)];
+    let policy = settings(true);
+    let saved = plan(&state(), &input(&routes, &before, &policy, NOW)).state;
+    let lost = before.map(|w| w.endpoint);
+    let mut cleanup = input(&routes, &[], &policy, NOW + 1);
+    cleanup.lost_standing = &lost;
+    let mut waiting = plan(&saved, &cleanup).state;
+    assert!(waiting.wakers.iter().all(|row| !row.active));
+    for endpoint in lost {
+        runtime::rearm_unacknowledged(&saved, &mut waiting, endpoint.into_bytes());
+    }
+    let directory = tempfile::tempdir().unwrap();
+    {
+        let app = crate::HubApp::open(Some(directory.path())).unwrap();
+        app.store()
+            .set_space_wake_member(account(1), room(), &waiting)
+            .unwrap();
+    }
+    let app = crate::HubApp::open(Some(directory.path())).unwrap();
+    let held = app
+        .store()
+        .space_wake_member(account(1), room())
+        .unwrap()
+        .unwrap();
+    let replacement = waker(4, true);
+    let online = [replacement];
+    let mut ready = input(&routes, &online, &policy, NOW + 5_000);
+    ready.lost_standing = &lost;
+    let next = plan(&held, &ready);
+    let (_, sent) = registrations(&next)
+        .into_iter()
+        .find(|(target, reg)| *target == replacement.endpoint && !reg.is_clear())
+        .expect("revoked grants must free active capacity");
+    let mut committing = next.state;
+    for endpoint in lost {
+        runtime::rearm_unacknowledged(&held, &mut committing, endpoint.into_bytes());
+    }
+    record_stored_registration(
+        &mut committing,
+        replacement.endpoint,
+        replacement.account,
+        replacement.device,
+        replacement.encryption_key,
+        &sent,
+        sent.revision,
+    );
+    app.store()
+        .set_space_wake_member(account(1), room(), &committing)
+        .unwrap();
+    assert!(
+        committing
+            .wakers
+            .iter()
+            .any(|row| row.active && row.endpoint == replacement.endpoint.into_bytes())
+    );
 }

@@ -5,6 +5,7 @@ use crate::HubApp;
 use hub_core::{
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     sibling_wake::{SiblingWakeState, WakeChannel},
+    space_wake::SpaceWakeLevel,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -57,14 +58,74 @@ impl SpaceWakeRegistrationChange {
 
 const MAX_SPACE_WAKE_REGISTRATION_CHANGES: usize = 4_096;
 
+/// Full device-local policy. The signed sibling frame is a bounded projection.
+#[derive(PartialEq, Eq)]
+struct LocalSpaceWakePolicy {
+    enabled: bool,
+    all_spaces: BTreeSet<RoomId>,
+    unresolved: BTreeSet<RoomId>,
+    muted_spaces: BTreeSet<RoomId>,
+    channels: BTreeMap<RoomId, BTreeMap<RoomChannelId, bool>>,
+}
+
+impl LocalSpaceWakePolicy {
+    // Only channels from a still-selected, unresolved All room may carry
+    // forward. Current explicit choices (especially mutes) always win.
+    fn retain_expansion(&self, next: &mut SiblingWakeState, previous: &SiblingWakeState) {
+        use hub_core::sibling_wake::MAX_WAKE_CHANNELS;
+        if self.unresolved.is_empty() || !next.enabled {
+            return;
+        }
+        let mut choices: BTreeMap<_, _> = next
+            .channels
+            .as_slice()
+            .iter()
+            .cloned()
+            .map(|choice| ((choice.room, choice.channel), choice))
+            .collect();
+        for channel in previous.channels.as_slice() {
+            if choices.len() == MAX_WAKE_CHANNELS {
+                break;
+            }
+            if channel.all && self.unresolved.contains(&channel.room) {
+                choices
+                    .entry((channel.room, channel.channel))
+                    .or_insert_with(|| channel.clone());
+            }
+        }
+        next.channels = hub_core::bounded::BoundedVec::new(choices.into_values().collect())
+            .expect("bounded expansion");
+    }
+
+    fn new(
+        enabled: bool,
+        all_spaces: impl IntoIterator<Item = RoomId>,
+        muted_spaces: impl IntoIterator<Item = RoomId>,
+        channels: impl IntoIterator<Item = WakeChannel>,
+    ) -> Self {
+        let mut by_room = BTreeMap::<_, BTreeMap<_, _>>::new();
+        for channel in channels {
+            by_room
+                .entry(channel.room)
+                .or_default()
+                .entry(channel.channel)
+                .and_modify(|all| *all &= channel.all)
+                .or_insert(channel.all);
+        }
+        Self {
+            enabled,
+            all_spaces: all_spaces.into_iter().collect(),
+            unresolved: BTreeSet::new(),
+            muted_spaces: muted_spaces.into_iter().collect(),
+            channels: by_room,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct WakeState {
     local: Mutex<Option<(AccountId, SiblingWakeState)>>,
-    /// Push review: the Spaces this device chose "All" for, as the host last said. The
-    /// device's own Space wake registration carries them as the Space's level, so a channel
-    /// the expansion missed (new, unlisted, past a bound, or a failed lookup) still wakes.
-    /// Device-local only; the signed interests keep their expanded channels.
-    local_all_spaces: Mutex<Option<(AccountId, BTreeSet<RoomId>)>>,
+    local_space_policy: Mutex<Option<(AccountId, LocalSpaceWakePolicy)>>,
     pub(crate) reads_dirty: std::sync::atomic::AtomicBool,
     /// Whether the account's manifest lists another active device: the gate for signing read
     /// records, which every sibling adopts whatever its wake interests.
@@ -99,6 +160,10 @@ pub(crate) struct WakeState {
     space_wake_registration_changes: Mutex<Vec<SpaceWakeRegistrationChange>>,
     /// Wakes the waker runtime on a registration, consent or admission change.
     pub(crate) space_wake_changed: Notify,
+    /// A validated remote waker change only affects its own Space.
+    member_waker_rooms: Mutex<BTreeSet<RoomId>>,
+    pub(crate) member_waker_changed: Notify,
+    pub(crate) member_policy_changed: Notify,
     /// Conversations a sibling device read, for the host to dismiss their notices here.
     reads_elsewhere:
         std::sync::OnceLock<tokio::sync::broadcast::Sender<(AccountId, ReadElsewhere)>>,
@@ -290,13 +355,58 @@ impl WakeState {
             .map(|(_, state)| state)
     }
 
-    /// Whether this device chose "All" for `room` (as the host last said).
-    pub(crate) fn local_all_space(&self, account: AccountId, room: RoomId) -> bool {
-        self.local_all_spaces
+    pub(crate) fn member_waker_changed(&self, room: RoomId) {
+        if self
+            .member_waker_rooms
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|(owner, rooms)| *owner == account && rooms.contains(&room))
+            .insert(room)
+        {
+            self.member_waker_changed.notify_one();
+        }
+    }
+
+    pub(crate) fn take_member_waker_rooms(&self) -> BTreeSet<RoomId> {
+        std::mem::take(
+            &mut *self
+                .member_waker_rooms
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    pub(crate) fn local_space_settings(
+        &self,
+        account: AccountId,
+        room: RoomId,
+    ) -> Option<crate::push_registration::SpaceWakeSettings> {
+        use crate::push_registration::SpaceWakeSettings;
+
+        let held = self
+            .local_space_policy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (_, policy) = held.as_ref().filter(|(owner, _)| *owner == account)?;
+        if !policy.enabled || policy.muted_spaces.contains(&room) {
+            return Some(SpaceWakeSettings::disabled());
+        }
+        let all_messages = policy.all_spaces.contains(&room);
+        Some(SpaceWakeSettings {
+            enabled: true,
+            level: if all_messages {
+                SpaceWakeLevel::ALL
+            } else {
+                SpaceWakeLevel::MENTIONS
+            },
+            channels: policy
+                .channels
+                .get(&room)
+                .into_iter()
+                .flatten()
+                .filter(|(_, all)| !all_messages || !**all)
+                .map(|(&channel, &all)| hub_store::SpaceWakeChannelChoice { channel, all })
+                .collect(),
+        })
     }
 }
 impl HubApp {
@@ -314,71 +424,110 @@ impl HubApp {
     }
 
     /// Expand All-message Spaces from native metadata, independent of WebView query caches.
-    /// `channels` holds only explicit choices; a muted Space needs none. Past a bound, the
-    /// most specific entries stay: channel mutes, then explicit All channels, then the
-    /// expanded All Spaces. A drop is logged once and never disables the device's wakes.
+    /// `channels` holds only explicit choices. Keep the complete local policy
+    /// while publishing the subset the sibling frame can express safely.
     pub fn set_sibling_wake_space_interests(
         self: &std::sync::Arc<Self>,
         account: AccountId,
         enabled: bool,
         all_spaces: Vec<RoomId>,
-        mut channels: Vec<WakeChannel>,
-        mut muted: Vec<RoomId>,
+        channels: Vec<WakeChannel>,
+        muted: Vec<RoomId>,
+    ) -> Result<(), &'static str> {
+        self.set_sibling_wake_space_interests_with(
+            account,
+            enabled,
+            all_spaces,
+            channels,
+            muted,
+            |room| self.scoped_rooms().space_wake_channels(account, room),
+        )
+    }
+
+    fn set_sibling_wake_space_interests_with(
+        &self,
+        account: AccountId,
+        enabled: bool,
+        all_spaces: Vec<RoomId>,
+        channels: Vec<WakeChannel>,
+        muted: Vec<RoomId>,
+        lookup: impl Fn(RoomId) -> Result<Vec<RoomChannelId>, ()>,
     ) -> Result<(), &'static str> {
         use hub_core::sibling_wake::{MAX_WAKE_CHANNELS, MAX_WAKE_MUTED_SPACES};
-        let all_set: BTreeSet<RoomId> = all_spaces.iter().copied().collect();
-        let changed = {
-            let mut held = self
-                .sibling_wake
-                .local_all_spaces
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let next = Some((account, all_set));
-            let changed = *held != next;
-            *held = next;
-            changed
-        };
-        if changed {
-            self.sibling_wake.space_wake_changed.notify_one();
-        }
-        muted.sort();
-        muted.dedup();
-        let mut dropped = muted.len().saturating_sub(MAX_WAKE_MUTED_SPACES);
-        let muted_all = muted.clone();
-        muted.truncate(MAX_WAKE_MUTED_SPACES);
-        channels.sort_by_key(|channel| channel.all);
+        self.validate_wake_account(account)?;
+        let mut policy = LocalSpaceWakePolicy::new(enabled, all_spaces, muted, channels);
         let mut selected = BTreeMap::new();
+        let mut omitted_all = false;
+        let mut omitted_mute = policy.muted_spaces.len() > MAX_WAKE_MUTED_SPACES;
         let mut select = |channel: WakeChannel| {
             let key = (channel.room, channel.channel);
-            if muted_all.binary_search(&channel.room).is_ok() || selected.contains_key(&key) {
-                return;
+            if policy.muted_spaces.contains(&channel.room) || selected.contains_key(&key) {
+                return true;
             }
             if selected.len() < MAX_WAKE_CHANNELS {
                 selected.insert(key, channel);
-            } else {
-                dropped += 1;
+                return true;
             }
+            false
         };
-        for channel in channels {
-            select(channel);
-        }
-        for room in all_spaces {
-            for channel in self.scoped_rooms().channels(room).unwrap_or_default() {
-                select(WakeChannel {
-                    room,
-                    channel: channel.channel_id,
-                    all: true,
-                });
+        for all in [false, true] {
+            for (&room, channels) in &policy.channels {
+                for (&channel, &choice) in channels {
+                    if all == choice && !select(WakeChannel { room, channel, all }) {
+                        omitted_all |= all;
+                        omitted_mute |= !all;
+                    }
+                }
             }
         }
-        static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if dropped > 0 && !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        'expand: for &room in &policy.all_spaces {
+            if !enabled || policy.muted_spaces.contains(&room) {
+                continue;
+            }
+            let expanded = match lookup(room) {
+                Ok(channels) => channels,
+                Err(()) => {
+                    policy.unresolved.insert(room);
+                    continue;
+                }
+            };
+            for channel in expanded {
+                if !select(WakeChannel {
+                    room,
+                    channel,
+                    all: true,
+                }) {
+                    omitted_all = true;
+                    break 'expand;
+                }
+            }
+        }
+        // A missing mute authorizes mentions in the existing sibling frame.
+        // The device-wide disable is its only safe projection in that case.
+        let next = sibling_wake_state(
+            enabled && !omitted_mute,
+            selected.into_values().collect(),
+            policy
+                .muted_spaces
+                .iter()
+                .copied()
+                .take(MAX_WAKE_MUTED_SPACES)
+                .collect(),
+        )?;
+        let unresolved_rooms = policy.unresolved.len();
+        let changed = self.publish_local_wake_policy(account, next, policy)?;
+        if changed && enabled && (omitted_mute || omitted_all) {
             tracing::warn!(
-                dropped,
-                "sibling wake interests exceed their bound; the most specific are kept"
+                suppressed = omitted_mute,
+                "sibling wake interests pending because the current frame is full"
             );
         }
-        self.set_sibling_wake_interests(account, enabled, selected.into_values().collect(), muted)
+        // The local policy was accepted. Pending channel expansion must not
+        // prevent iOS from applying the device's notification permission.
+        if changed && unresolved_rooms != 0 {
+            tracing::debug!(unresolved_rooms, "All Space channel expansion pending");
+        }
+        Ok(())
     }
 
     /// Device-local notification policy, mirrored only into this account's signed core.
@@ -390,7 +539,22 @@ impl HubApp {
         mut channels: Vec<WakeChannel>,
         mut muted_spaces: Vec<RoomId>,
     ) -> Result<(), &'static str> {
-        use hub_core::{bounded::BoundedVec, codec::CanonicalBody, wire::WireVersion};
+        self.validate_wake_account(account)?;
+        channels.sort_by_key(|c| (c.room, c.channel));
+        muted_spaces.sort();
+        muted_spaces.dedup();
+        let next = sibling_wake_state(enabled, channels, muted_spaces)?;
+        let policy = LocalSpaceWakePolicy::new(
+            enabled,
+            [],
+            next.muted_spaces.as_slice().iter().copied(),
+            next.channels.as_slice().iter().cloned(),
+        );
+        self.publish_local_wake_policy(account, next, policy)?;
+        Ok(())
+    }
+
+    fn validate_wake_account(&self, account: AccountId) -> Result<(), &'static str> {
         if self
             .store()
             .local_identity()
@@ -399,35 +563,61 @@ impl HubApp {
         {
             return Err("wake_account_mismatch");
         }
-        channels.sort_by_key(|c| (c.room, c.channel));
-        muted_spaces.sort();
-        muted_spaces.dedup();
-        let next = SiblingWakeState {
-            version: WireVersion::new(),
-            enabled,
-            channels: BoundedVec::new(channels).map_err(|_| "wake_interest_capacity")?,
-            muted_spaces: BoundedVec::new(muted_spaces).map_err(|_| "wake_interest_capacity")?,
-            ext: Default::default(),
-        };
-        next.validate_shape().map_err(|_| "wake_interest_invalid")?;
-        let mut local = self
-            .sibling_wake
-            .local
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if local
-            .as_ref()
-            .is_none_or(|(owner, current)| *owner != account || current != &next)
-        {
-            *local = Some((account, next));
-            self.sibling_wake.changed.notify_one();
-            // Push review (startup race): the Space wake registration reads these same
-            // interests; before them it registers nothing, so their arrival must reach that
-            // task too instead of waiting for its 300 s tick.
-            self.sibling_wake.space_wake_changed.notify_one();
-        }
         Ok(())
     }
+
+    fn publish_local_wake_policy(
+        &self,
+        account: AccountId,
+        mut sibling: SiblingWakeState,
+        space: LocalSpaceWakePolicy,
+    ) -> Result<bool, &'static str> {
+        let (sibling_changed, space_changed) = {
+            let book = &self.sibling_wake;
+            let mut local = book.local.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut policy = book
+                .local_space_policy
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.validate_wake_account(account)?;
+            if let Some((_, previous)) = local.as_ref().filter(|(owner, _)| *owner == account) {
+                space.retain_expansion(&mut sibling, previous);
+            }
+            let sibling = Some((account, sibling));
+            let space = Some((account, space));
+            let changed = (*local != sibling, *policy != space);
+            *local = sibling;
+            *policy = space;
+            changed
+        };
+        if sibling_changed {
+            self.sibling_wake.changed.notify_one();
+        }
+        if space_changed {
+            self.sibling_wake.member_policy_changed.notify_one();
+        }
+        Ok(sibling_changed || space_changed)
+    }
+}
+
+fn sibling_wake_state(
+    enabled: bool,
+    channels: Vec<WakeChannel>,
+    muted_spaces: Vec<RoomId>,
+) -> Result<SiblingWakeState, &'static str> {
+    use hub_core::{bounded::BoundedVec, codec::CanonicalBody, wire::WireVersion};
+
+    let state = SiblingWakeState {
+        version: WireVersion::new(),
+        enabled,
+        channels: BoundedVec::new(channels).map_err(|_| "wake_interest_capacity")?,
+        muted_spaces: BoundedVec::new(muted_spaces).map_err(|_| "wake_interest_capacity")?,
+        ext: Default::default(),
+    };
+    state
+        .validate_shape()
+        .map_err(|_| "wake_interest_invalid")?;
+    Ok(state)
 }
 
 #[derive(Clone, Copy)]

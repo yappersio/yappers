@@ -87,6 +87,21 @@ pub(super) fn outcome(result: Result<PushState, FetchError>) -> Result<(), PushA
     }
 }
 
+pub(super) fn ensure_member_route(
+    app: &crate::HubApp,
+    account: hub_core::ids::AccountId,
+    candidate: [u8; 8],
+) -> Result<[u8; 8], PushAttemptError> {
+    let route = app
+        .store()
+        .ensure_space_wake_route(account, candidate)
+        .map_err(|_| PushAttemptError::Retry)?;
+    // The waker consumes incoming messages on a different Notify. A member
+    // waiting for its first route must retain this permit even between passes.
+    app.sibling_wake.member_policy_changed.notify_one();
+    Ok(route)
+}
+
 pub(super) async fn register(
     network: &PushNetwork,
     tokens: Option<PushRegistrationPlain>,
@@ -155,14 +170,7 @@ pub(super) async fn register(
                     OsEntropy
                         .fill(&mut candidate)
                         .map_err(|_| PushAttemptError::Retry)?;
-                    let route = network
-                        .app
-                        .store()
-                        .ensure_space_wake_route(network.account_id, candidate)
-                        .map_err(|_| PushAttemptError::Retry)?;
-                    // Push review (startup race): a Space registration waits for this route;
-                    // its task hears of it now instead of at its next 300 s tick.
-                    network.app.sibling_wake.space_wake_changed.notify_one();
+                    let route = ensure_member_route(&network.app, network.account_id, candidate)?;
                     // Keep the host's route key when it supplied one, so a native wake
                     // names the same registration; otherwise derive it from the stored route.
                     plain.ext.route_key = Some(

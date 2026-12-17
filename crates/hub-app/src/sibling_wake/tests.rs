@@ -327,7 +327,7 @@ fn channel_cap_and_account_mismatch_reject_atomically() {
 }
 
 #[test]
-fn interest_overflow_keeps_the_most_specific_entries_and_never_disables_wakes() {
+fn interest_overflow_keeps_mutes_and_suspends_only_when_a_mute_cannot_fit() {
     let dir = tempfile::tempdir().unwrap();
     let app = std::sync::Arc::new(HubApp::open(Some(dir.path())).unwrap());
     let account = app
@@ -353,10 +353,17 @@ fn interest_overflow_keeps_the_most_specific_entries_and_never_disables_wakes() 
     let muted: Vec<_> = (0..hub_core::sibling_wake::MAX_WAKE_MUTED_SPACES as u32 + 2)
         .map(|n| RoomId::from_bytes(id(n, 9)))
         .collect();
-    app.set_sibling_wake_space_interests(account, true, vec![], channels, muted)
+    app.set_sibling_wake_space_interests(account, true, vec![], channels.clone(), vec![])
+        .unwrap();
+    assert!(app.sibling_wake.local(account).unwrap().enabled);
+
+    app.set_sibling_wake_space_interests(account, true, vec![], channels.clone(), muted.clone())
         .unwrap();
     let state = app.sibling_wake.local(account).unwrap();
-    assert!(state.enabled, "an overflow never turns every wake off");
+    assert!(
+        !state.enabled,
+        "an omitted Space mute must not authorize mentions"
+    );
     assert_eq!(
         state.channels.len(),
         hub_core::sibling_wake::MAX_WAKE_CHANNELS
@@ -370,6 +377,13 @@ fn interest_overflow_keeps_the_most_specific_entries_and_never_disables_wakes() 
         state.muted_spaces.len(),
         hub_core::sibling_wake::MAX_WAKE_MUTED_SPACES
     );
+    let fitting = muted
+        .into_iter()
+        .take(hub_core::sibling_wake::MAX_WAKE_MUTED_SPACES)
+        .collect();
+    app.set_sibling_wake_space_interests(account, true, vec![], channels, fitting)
+        .unwrap();
+    assert!(app.sibling_wake.local(account).unwrap().enabled);
 }
 
 #[test]
@@ -433,5 +447,83 @@ fn registration_changes_are_taken_once_and_a_burst_falls_back_to_a_rebuild() {
     assert_eq!(
         changes[0].room(),
         room((MAX_SPACE_WAKE_REGISTRATION_CHANGES % 250) as u8)
+    );
+}
+
+#[test]
+fn registration_003_review_all_lookup_failure_keeps_verified_channels_and_respects_new_mutes() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let account = app
+        .create_account(crate::InitialVaultProtector::Password(
+            &hub_crypto::VaultPassword::new("TEST pending sibling policy"),
+        ))
+        .unwrap()
+        .account()
+        .identity()
+        .account_id();
+    let room = message(3).0;
+    let first = RoomChannelId::from_bytes([11; 32]);
+    let second = RoomChannelId::from_bytes([12; 32]);
+    let third = RoomChannelId::from_bytes([13; 32]);
+    app.set_sibling_wake_space_interests_with(account, true, vec![room], vec![], vec![], |_| {
+        Ok(vec![first, second])
+    })
+    .unwrap();
+    let muted = vec![WakeChannel {
+        room,
+        channel: first,
+        all: false,
+    }];
+    let expansion_pending = || {
+        app.sibling_wake
+            .local_space_policy
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .1
+            .unresolved
+            .contains(&room)
+    };
+    app.set_sibling_wake_space_interests_with(
+        account,
+        true,
+        vec![room],
+        muted.clone(),
+        vec![],
+        |_| Err(()),
+    )
+    .unwrap();
+    assert!(expansion_pending());
+    let signed = app.sibling_wake.local(account).unwrap();
+    assert_eq!(
+        signed.channels.as_slice(),
+        &[
+            WakeChannel {
+                room,
+                channel: first,
+                all: false
+            },
+            WakeChannel {
+                room,
+                channel: second,
+                all: true
+            }
+        ]
+    );
+    app.set_sibling_wake_space_interests_with(account, true, vec![room], muted, vec![], |_| {
+        Ok(vec![first, second, third])
+    })
+    .unwrap();
+    assert!(!expansion_pending());
+    assert!(
+        app.sibling_wake
+            .local(account)
+            .unwrap()
+            .channels
+            .as_slice()
+            .iter()
+            .any(|channel| channel.channel == third && channel.all)
     );
 }
