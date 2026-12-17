@@ -215,7 +215,7 @@ it("rejects fields native never sends and accepts the ones it leaves out", () =>
 it("validates nested ready-account data and optional device flags", () => {
   const device = { deviceId: "b".repeat(64), deviceGeneration: 1, status: "active", isLocal: true,
     irohEndpointId: null, name: null, platform: null, addedAtMs: 0, lastActiveAtMs: null,
-    unused: false, inactive: false };
+    unused: false, unseenSinceRestore: false, inactive: false };
   const account = { ...snapshotFixture.account, contacts: [contact],
     profile: { ...contact.profile, revision: 0 }, devices: { manifestId: "c".repeat(64), items: [device] },
     pairingApproval: { sessionId: "e".repeat(32), words: ["merge", "live", "lumber", "hard"],

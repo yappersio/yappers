@@ -137,8 +137,10 @@ pub(crate) struct DeviceDetails {
     /// The last time the device was seen active: now for this device; another's from its
     /// declarations its siblings share (`hub_app::own_devices`).
     pub(crate) last_active_at_ms: Option<u64>,
-    /// #34: another device not seen for 14 days (or since this restore), unless "I still use it".
+    /// #34: another device not seen for 14 days, unless "I still use it".
     pub(crate) unused: bool,
+    /// #84: on a restored device, another device not seen since this restore, unless "I still use it".
+    pub(crate) unseen_since_restore: bool,
     /// #34: another device not seen for 30 days: this device stops dialing it.
     pub(crate) inactive: bool,
     /// #180: where a removal this machine started stands, while it runs.

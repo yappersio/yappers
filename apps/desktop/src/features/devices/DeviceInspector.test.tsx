@@ -31,7 +31,7 @@ function device(
     status,
     isLocal,
     irohEndpointId,
-    name: null, platform: null, addedAtMs: null, lastActiveAtMs: null, unused: false, inactive: false,
+    name: null, platform: null, addedAtMs: null, lastActiveAtMs: null, unused: false, unseenSinceRestore: false, inactive: false,
     ...details,
   };
 }

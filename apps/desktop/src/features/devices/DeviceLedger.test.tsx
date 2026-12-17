@@ -24,6 +24,7 @@ function device(
     addedAtMs: null,
     lastActiveAtMs: null,
     unused: false,
+    unseenSinceRestore: false,
     inactive: false,
     ...details,
   };

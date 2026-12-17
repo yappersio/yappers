@@ -1,8 +1,8 @@
 // #34: a strip over the stage on every route while one of the account's other devices is unused
-// (not seen for 14 days, or not since a restore from the words): it says the real effect (until it
-// is removed it can still read new messages), with Review (the Devices page) and "I still use it",
-// which silences each named device for 30 days. A device without the account's recovery words is
-// told where the removal is done.
+// (not seen for 14 days; a restored device's "not seen since the restore" signal belongs only to
+// the restore step): it says the real effect (until it is removed it can still read new messages),
+// with Review (the Devices page) and "I still use it", which silences each named device for 30
+// days. A device without the account's recovery words is told where the removal is done.
 
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";

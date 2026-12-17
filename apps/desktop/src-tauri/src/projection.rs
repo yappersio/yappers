@@ -147,8 +147,10 @@ struct DeviceSnapshot {
     added_at_ms: Option<u64>,
     /// The last time the device was seen active: now, for this device.
     last_active_at_ms: Option<u64>,
-    /// #34: not seen for 14 days or since this restore; the Devices strip names it.
+    /// #34: not seen for 14 days; the Home strip names it.
     unused: bool,
+    /// #84: on a restored device, not seen since this restore; only the restore step's review uses it.
+    unseen_since_restore: bool,
     /// #34: not seen for 30 days: no longer dialed until it is seen again.
     inactive: bool,
     /// #180: a removal this machine runs in the background: removing (friends re-sync before it
@@ -209,8 +211,9 @@ pub fn ready_account_snapshot(
                 details.name = seen.name;
                 details.platform = seen.platform;
                 details.last_active_at_ms = seen.last_seen_ms;
-                details.unused =
-                    seen.unused && !device_book.kept(&device_id, device.device_generation, now_ms);
+                let kept = device_book.kept(&device_id, device.device_generation, now_ms);
+                details.unused = seen.unused && !kept;
+                details.unseen_since_restore = seen.unseen_since_restore && !kept;
                 details.inactive = seen.inactive;
             }
             // A removal that failed, or was interrupted before it signed, is cleared once the
@@ -346,6 +349,7 @@ fn map_projection(
                     added_at_ms: details.added_at_ms,
                     last_active_at_ms: details.last_active_at_ms,
                     unused: details.unused,
+                    unseen_since_restore: details.unseen_since_restore,
                     inactive: details.inactive,
                     removal: details.removal.map(DeviceRemoval::as_str),
                 })
@@ -393,6 +397,7 @@ mod tests {
             added_at_ms: details.added_at_ms,
             last_active_at_ms: details.last_active_at_ms,
             unused: details.unused,
+            unseen_since_restore: details.unseen_since_restore,
             inactive: details.inactive,
             removal: details.removal.map(DeviceRemoval::as_str),
         }

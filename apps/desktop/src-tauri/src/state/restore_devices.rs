@@ -216,8 +216,10 @@ pub struct OwnDeviceResponse {
     name: Option<String>,
     platform: Option<String>,
     last_seen_ms: Option<u64>,
-    /// Pre-selected for removal: not seen for 14 days, or not since this restore.
+    /// Pre-selected for removal: not seen for 14 days.
     unused: bool,
+    /// On a restored device, not seen since this restore: the restore step pre-selects it too.
+    unseen_since_restore: bool,
     inactive: bool,
 }
 
@@ -230,6 +232,7 @@ impl From<OwnDeviceReview> for OwnDeviceResponse {
             platform: device.platform,
             last_seen_ms: device.last_seen_ms,
             unused: device.unused,
+            unseen_since_restore: device.unseen_since_restore,
             inactive: device.inactive,
         }
     }

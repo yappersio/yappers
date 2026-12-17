@@ -122,7 +122,7 @@ describe("Connected peers presentation", () => {
     const devices: DeviceSnapshot[] = [{
       deviceId: "d".repeat(64), deviceGeneration: 2, status: "active", isLocal: false,
       irohEndpointId: null, name: "omarchy", platform: "linux", addedAtMs: 1, lastActiveAtMs: 2,
-      unused: false, inactive: false,
+      unused: false, unseenSinceRestore: false, inactive: false,
     }];
     const html = renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}>
       <ConnectedPeersView devices={devices} state={{ status: "ready", snapshot: data, refreshing: false, errorCode: null }} onRefresh={() => {}} />

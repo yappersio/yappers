@@ -29,7 +29,7 @@ it("does not offer a friend while the restored account is connecting to its own 
 
 function device(id: string, extra: Partial<DeviceSnapshot> = {}): DeviceSnapshot {
   return { deviceId: id, deviceGeneration: 1, status: "active", isLocal: false, irohEndpointId: null, name: null, platform: null,
-    addedAtMs: null, lastActiveAtMs: null, unused: false, inactive: false, ...extra };
+    addedAtMs: null, lastActiveAtMs: null, unused: false, unseenSinceRestore: false, inactive: false, ...extra };
 }
 
 describe("the restore step (#32/#34)", () => {
@@ -60,8 +60,8 @@ describe("the restore step (#32/#34)", () => {
 
   it("pre-selects the unused devices, and the strip names the unused ones still on the account", () => {
     expect([...preselectedDevices([
-      { deviceId: "a", deviceGeneration: 1, name: null, platform: null, lastSeenMs: null, unused: true, inactive: false },
-      { deviceId: "b", deviceGeneration: 1, name: null, platform: null, lastSeenMs: 5, unused: false, inactive: false },
+      { deviceId: "a", deviceGeneration: 1, name: null, platform: null, lastSeenMs: null, unused: true, unseenSinceRestore: false, inactive: false },
+      { deviceId: "b", deviceGeneration: 1, name: null, platform: null, lastSeenMs: 5, unused: false, unseenSinceRestore: false, inactive: false },
     ])]).toEqual(["a"]);
     const devices = [device("local", { isLocal: true, unused: true }), device("old", { unused: true }),
       device("gone", { unused: true, status: "revoked" }), device("removing", { unused: true, removal: "removing" }),
@@ -71,7 +71,7 @@ describe("the restore step (#32/#34)", () => {
 
   it("warns of a review row only while the live list names it unused, by account device and generation (#66)", () => {
     const review = (id: string, generation = 1) => ({ deviceId: id, deviceGeneration: generation, name: null, platform: null,
-      lastSeenMs: null, unused: true, inactive: false });
+      lastSeenMs: null, unused: true, unseenSinceRestore: false, inactive: false });
     const rows = [review("old"), review("used"), review("again", 1)];
     const live = [device("old", { unused: true }), device("used"), device("again", { unused: true, deviceGeneration: 2 })];
     expect(unusedReviewRows(rows, live).map((entry) => entry.deviceId)).toEqual(["old"]);
@@ -82,7 +82,7 @@ describe("the restore step (#32/#34)", () => {
 
   it("keeps the review rows still on the account and a failed removal for retry (#66)", () => {
     const review = (id: string) => ({ deviceId: id, deviceGeneration: 1, name: null, platform: null, lastSeenMs: null,
-      unused: true, inactive: false });
+      unused: true, unseenSinceRestore: false, inactive: false });
     const rows = [review("gone"), review("revoked"), review("failed"), review("kept")];
     const live = [device("revoked", { status: "revoked" }), device("failed", { removal: "failed" }), device("kept")];
     expect(liveReviewRows(rows, live).map((entry) => entry.deviceId)).toEqual(["failed", "kept"]);

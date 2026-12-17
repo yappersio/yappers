@@ -134,26 +134,36 @@ export function coalescedReads(read: () => Promise<void>): () => Promise<void> {
   };
 }
 
-/** The devices the review step pre-selects for removal: the unused ones. */
+/** The devices the restore review step pre-selects for removal: unused or unseen since this restore. */
 export function preselectedDevices(devices: readonly OwnDeviceReview[]): Set<string> {
-  return new Set(devices.filter((device) => device.unused).map((device) => device.deviceId));
+  return new Set(devices
+    .filter((device) => device.unused || device.unseenSinceRestore)
+    .map((device) => device.deviceId));
 }
 
-/** The account's other devices the strip names: unused, not removed, not already being removed. */
+/** The account's other devices the Home strip names: unused for 14 days, not removed, not already being removed. */
 export function unusedDevices(devices: readonly DeviceSnapshot[]): DeviceSnapshot[] {
   return devices.filter((device) =>
     !device.isLocal && device.status !== "revoked" && device.unused === true && device.removal == null);
 }
 
+/** The account's other devices the restore step's review names: unused or unseen since this restore. */
+export function restoreReviewDevices(devices: readonly DeviceSnapshot[]): DeviceSnapshot[] {
+  return devices.filter((device) =>
+    !device.isLocal && device.status !== "revoked" && device.removal == null &&
+    (device.unused === true || device.unseenSinceRestore === true));
+}
+
 const deviceKey = (device: { deviceId: string; deviceGeneration: number }) => `${device.deviceId}:${device.deviceGeneration}`;
 
 /**
- * #66: the review rows the live device list still names unused (same device and generation): the
- * "Remove unused devices" notice warns only while one exists, from the same source as the strip.
+ * #66: the review rows the live device list still names for the restore step's review (same device
+ * and generation): unused or unseen since the restore. The "Remove unused devices" notice warns
+ * only while one exists; the Home strip reads only `unused` and never this signal.
  */
 export function unusedReviewRows(review: readonly OwnDeviceReview[], live: readonly DeviceSnapshot[]): OwnDeviceReview[] {
-  const unused = new Set(unusedDevices(live).map(deviceKey));
-  return review.filter((device) => unused.has(deviceKey(device)));
+  const flagged = new Set(restoreReviewDevices(live).map(deviceKey));
+  return review.filter((device) => flagged.has(deviceKey(device)));
 }
 
 /**

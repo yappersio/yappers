@@ -39,8 +39,8 @@ import {
 import { startedEmptyRemembered, takeRecoverySource, type RecoverySource } from "../recovery/recoverySource";
 import {
   askOffersItself, coalescedReads, liveReviewRows, mergeSummary, pendingRestoreCopy, preselectedDevices,
-  rememberRestoreDisposition, restoreCopyIdentity, restoreDecisionView, restoreDisposition, restorePollMs, restoreReadGuard, restoreStepHolds, searchOpen,
-  unusedDevices, unusedReviewRows, type MergeSummary, type RestorePhase,
+  rememberRestoreDisposition, restoreCopyIdentity, restoreDecisionView, restoreDisposition, restorePollMs, restoreReadGuard, restoreStepHolds, restoreReviewDevices, searchOpen,
+  unusedReviewRows, type MergeSummary, type RestorePhase,
 } from "./restoreModel";
 import { accountSessionStorage } from "../../shared/storage/scopedStorage";
 import type { ToastId } from "../../shared/ui/overlay/toast";
@@ -605,11 +605,11 @@ function RestoreOwnerBody({
   const dismissReview = useRef(dismissReviewToast);
   dismissReview.current = dismissReviewToast;
   useEffect(() => () => dismissReview.current(), [accountId]);
-  // The same live source as the unused-devices strip: this account's devices, by device and generation.
+  // The restore step's live source: this account's devices, unused or unseen since the restore.
   const liveUnused = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       && state.loadState.snapshot.account.accountId === accountId
-      ? unusedDevices(state.loadState.snapshot.account.devices.items).map((device) => `${device.deviceId}:${device.deviceGeneration}`).join(",")
+      ? restoreReviewDevices(state.loadState.snapshot.account.devices.items).map((device) => `${device.deviceId}:${device.deviceGeneration}`).join(",")
       : null);
   useEffect(() => {
     if (reviewToast.current === null) return;
@@ -891,7 +891,7 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
           const platform = device.platform === null ? null : (text.platform[device.platform] ?? device.platform);
           const removal = removalOf(device);
           return (
-            <li key={device.deviceId} data-scope="restore-devices" data-part="row" data-unused={device.unused || undefined}
+            <li key={device.deviceId} data-scope="restore-devices" data-part="row" data-unused={(device.unused || device.unseenSinceRestore) || undefined}
               data-removal={removal ?? undefined}
               className="hub-has-scope hub-scope-restore-devices hub-has-part hub-part-row">
               <HubCheckbox checked={chosen.has(device.deviceId)} disabled={busy || removal !== null}

@@ -91,7 +91,7 @@ export function pairedAccount() {
           deviceGeneration: 1,
           status: "active",
           isLocal: true,
-          unused: false, inactive: false,
+          unused: false, unseenSinceRestore: false, inactive: false,
           irohEndpointId: hexId("endpoint:preview-paired"),
           name: "PREVIEW-MAC",
           platform: "macos",

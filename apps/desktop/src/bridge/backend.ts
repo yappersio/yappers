@@ -257,8 +257,10 @@ export interface DeviceSnapshot {
   addedAtMs: number | null;
   /** The last time the device was seen active: now, for this device; another's from its signed declarations. */
   lastActiveAtMs: number | null;
-  /** #34: another device not seen for 14 days (or since this restore), unless "I still use it". */
+  /** #34: another device not seen for 14 days, unless "I still use it". */
   unused: boolean;
+  /** #84: on a restored device, another device not seen since this restore; only the restore step uses it. */
+  unseenSinceRestore: boolean;
   /** #34: another device not seen for 30 days: this device stops dialing it until it returns. */
   inactive: boolean;
   /**
@@ -908,8 +910,10 @@ export interface OwnDeviceReview {
   name: string | null;
   platform: string | null;
   lastSeenMs: number | null;
-  /** Pre-selected for removal. */
+  /** Pre-selected for removal: not seen for 14 days. */
   unused: boolean;
+  /** On a restored device, not seen since this restore: the restore step pre-selects it too. */
+  unseenSinceRestore: boolean;
   inactive: boolean;
 }
 

@@ -14,8 +14,11 @@
 //!   window's `opened_ms` in the store as its restore time (`restored_at_ms`). The window opens
 //!   once for that restore; opening, skipping, backgrounding or closing it never resets
 //!   `opened_ms`, and a later launch leaves the existing window as it is.
-//! - **Unused** ([`UNUSED_AFTER_MS`]): not seen for 14 days. The UI's strip and the restore step
-//!   read it.
+//! - **Unused** ([`UNUSED_AFTER_MS`]): not seen for 14 days. The Home strip reads it.
+//! - **Unseen since restore**: on a device restored from the recovery words, an active device
+//!   not seen since that restore. Only the restore step's device review reads it, never the Home
+//!   strip; a device unseen for less than [`UNUSED_AFTER_MS`] is not unused just because it was
+//!   not seen since the restore.
 //! - **Inactive** ([`INACTIVE_AFTER_MS`]): not seen for 30 days. Computed, never stored and
 //!   never a governance change: this device stops retrying account sync with it and stops
 //!   dialing it directly; its first verified contact makes it active again and the normal sync
@@ -105,8 +108,10 @@ pub struct OwnDeviceReview {
     pub name: Option<String>,
     pub platform: Option<String>,
     pub last_seen_ms: Option<u64>,
-    /// Not seen for [`UNUSED_AFTER_MS`], or not since this device was restored.
+    /// Not seen for [`UNUSED_AFTER_MS`].
     pub unused: bool,
+    /// On a restored device, not seen since that restore: the restore step's review uses it.
+    pub unseen_since_restore: bool,
     /// Not seen for [`INACTIVE_AFTER_MS`].
     pub inactive: bool,
 }
@@ -177,6 +182,12 @@ fn removable(status: DeviceAuthorityStatus) -> bool {
 
 fn unseen_for(last_seen: Option<u64>, now_ms: u64, limit: u64) -> bool {
     last_seen.is_some_and(|seen| now_ms.saturating_sub(seen) >= limit)
+}
+
+/// Whether an active device was not seen since this device's restore. The restore step's
+/// signal only: the Home strip uses [`unseen_for`] with [`UNUSED_AFTER_MS`].
+fn unseen_since_restore(seen: Option<u64>, restored_at_ms: Option<u64>) -> bool {
+    restored_at_ms.is_some_and(|restored| seen.is_none_or(|seen| seen < restored))
 }
 
 impl HubApp {
@@ -378,8 +389,7 @@ impl HubApp {
             .and_then(|declared| declared.label);
         let seen = self.own_device_last_seen(identity, device, now_ms);
         let active = status == DeviceAuthorityStatus::Active;
-        let before_restore =
-            restored_at.is_some_and(|restored| seen.is_none_or(|seen| seen < restored));
+        let before_restore = unseen_since_restore(seen, restored_at);
         Some(OwnDeviceReview {
             device_id: device.0,
             device_generation: device.1,
@@ -387,7 +397,8 @@ impl HubApp {
             name: label.as_ref().map(|label| label.name.as_str().to_owned()),
             platform: label.map(|label| label.platform.as_str().to_owned()),
             last_seen_ms: seen,
-            unused: active && (before_restore || unseen_for(seen, now_ms, UNUSED_AFTER_MS)),
+            unused: active && unseen_for(seen, now_ms, UNUSED_AFTER_MS),
+            unseen_since_restore: active && before_restore,
             inactive: active && unseen_for(seen, now_ms, INACTIVE_AFTER_MS),
         })
     }

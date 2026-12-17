@@ -73,7 +73,7 @@ export function applyRestoreParams(world, params) {
   // The failed row stays in the review list when another unused device opens the review.
   if (params.unusedDevices && params.deviceRemoval === "failed") {
     const spare = devices.find((device) => !device.isLocal && device.status === "revoked");
-    if (spare) Object.assign(spare, { status: "active", unused: true, removal: null, lastActiveAtMs: Date.now() - 20 * DAY_MS });
+    if (spare) Object.assign(spare, { status: "active", unused: true, unseenSinceRestore: false, removal: null, lastActiveAtMs: Date.now() - 20 * DAY_MS });
   }
 }
 
@@ -207,7 +207,7 @@ export function createRestoreBackend({ params, world, revoke }) {
           return others().map((device, index) => ({
             deviceId: device.deviceId, deviceGeneration: device.deviceGeneration,
             name: device.name ?? (index === 0 ? "DENIZ-LAPTOP" : null), platform: device.platform ?? (index === 0 ? "windows" : "android"),
-            lastSeenMs: index === 0 ? Date.now() - 20 * DAY_MS : null, unused: true, inactive: false,
+            lastSeenMs: index === 0 ? Date.now() - 20 * DAY_MS : null, unused: true, unseenSinceRestore: index !== 0, inactive: false,
           }));
         case "remove_devices": {
           let last = null;
