@@ -563,7 +563,7 @@ fn a_legacy_wake_grant_is_repaired_in_place_and_unknown_slots_are_preserved() {
     let account = f.local.account();
     let repo = f.store.mailbox();
     let mut request = wake_request(&f, true, 1_000_000, 100);
-    let prepare = |req| repo.prepare_space_wake_grant(&f.local.device, account, req);
+    let prepare = |req: &SpaceWakeGrantRequest| repo.prepare_space_wake_grant(&f.local.device, account, req);
     let first = prepare(&request).unwrap();
     let mut old = wake_grant(&first);
     let mut update = first.update.decode().unwrap();
