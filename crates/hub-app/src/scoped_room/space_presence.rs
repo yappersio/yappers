@@ -4297,9 +4297,8 @@ pub(super) fn waker_changed(app: &Arc<HubApp>, room_id: RoomId, waker: bool) {
         .space_presence()
         .set_waker(room_id, waker, now_ms, can_sign)
         .apply(app);
-    // The local device never registers with itself. Remote signed state
-    // changes separately name the affected room for the member runtime.
-    app.sibling_wake.space_wake_changed.notify_waiters();
+    // The consent setter signals its batch and the waker task is already
+    // running when it refreshes this hint. Neither needs a member sweep.
 }
 
 fn tick(app: &Arc<HubApp>, room_id: RoomId, now_ms: u64) {
