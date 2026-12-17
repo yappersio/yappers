@@ -38,9 +38,9 @@ import {
 } from "./restoreAskStore";
 import { startedEmptyRemembered, takeRecoverySource, type RecoverySource } from "../recovery/recoverySource";
 import {
-  askOffersItself, coalescedReads, liveReviewRows, mergeSummary, pendingRestoreCopy, preselectedDevices,
-  rememberRestoreDisposition, restoreCopyIdentity, restoreDecisionView, restoreDisposition, restorePollMs, restoreReadGuard, restoreStepHolds, restoreReviewDevices, searchOpen,
-  unusedReviewRows, type MergeSummary, type RestorePhase,
+  askOffersItself, coalescedReads, liveReviewRows, mergeSummary, pendingRestoreCopy,
+  rememberRestoreDisposition, restoreCopyIdentity, restoreDecisionView, restoreDisposition, restorePollMs, restoreReadGuard, restoreStepHolds, restoreReviewDevices, restoreRemovalTargets, searchOpen,
+  unusedReviewRows, withReviewChoice, type MergeSummary, type RestoreChoices, type RestorePhase,
 } from "./restoreModel";
 import { accountSessionStorage } from "../../shared/storage/scopedStorage";
 import type { ToastId } from "../../shared/ui/overlay/toast";
@@ -805,11 +805,9 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
   // #66: a device removed meanwhile (here, on the Devices page or by a sibling) leaves the list; a
   // failed removal stays for its retry.
   const devices = liveReviewRows(reviewed, liveDevices);
-  const [chosen, setChosen] = useState(() => {
-    const initial = preselectedDevices(devices);
-    for (const device of devices) if (removalOf(device) !== null) initial.delete(device.deviceId);
-    return initial;
-  });
+  const [choices, setChoices] = useState<RestoreChoices>(() => new Map());
+  const chosenDevices = restoreRemovalTargets(reviewed, liveDevices, choices);
+  const chosen = new Set(chosenDevices.map((device) => device.deviceId));
   const [busy, setBusy] = useState(false);
   const named = devices.map((device) => ({ ...device, isLocal: false }));
   const now = Date.now();
@@ -821,7 +819,7 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
   };
   const failed = devices.filter((device) => removalOf(device) === "failed");
   const hasRemoval = devices.some((device) => removalOf(device) !== null);
-  const chosenCount = devices.filter((device) => chosen.has(device.deviceId)).length;
+  const chosenCount = chosenDevices.length;
   const resolved = devices.length === 0 && !busy;
   const done = useRef(onDone);
   done.current = onDone;
@@ -840,11 +838,6 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
       if (result.snapshot !== null) canonicalStore.getState().acceptSnapshot(result.snapshot);
       if (result.removed > 0) toast.show({ tone: "positive", title: text.removed(result.removed), dedupeKey: "restore-removed" });
       if (result.incomplete) toast.show({ tone: "warning", title: text.removeIncomplete, dedupeKey: "restore-remove-incomplete" });
-      setChosen((current) => {
-        const next = new Set(current);
-        for (const device of targets) next.delete(device.deviceId);
-        return next;
-      });
       const after = result.snapshot !== null && result.snapshot.account.state === "ready"
         ? result.snapshot.account.devices.items
         : projectionDevices;
@@ -858,12 +851,14 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
   }
 
   async function remove() {
-    const picked = devices.filter((device) => chosen.has(device.deviceId));
+    const picked = restoreRemovalTargets(reviewed, liveDevicesOf(accountId), choices);
     if (picked.length === 0) return;
     const answer = await confirm({ title: text.removeTitle(picked.length), description: text.removeDescription,
       confirmLabel: text.removeSelected(picked.length), tone: "danger" });
     if (answer.status !== "confirmed") return;
-    await runRemoval(picked, true);
+    const targets = restoreRemovalTargets(reviewed, liveDevicesOf(accountId), choices);
+    if (targets.length === 0) return;
+    await runRemoval(targets, true);
   }
 
   return (
@@ -901,11 +896,7 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
                     ? <span data-type="caption">{seen(device.lastSeenMs)}</span>
                     : <DeviceRemovalCue removal={removal} />}
                 </span>}
-                onCheckedChange={(checked) => setChosen((current) => {
-                  const next = new Set(current);
-                  if (checked) next.add(device.deviceId); else next.delete(device.deviceId);
-                  return next;
-                })} />
+                onCheckedChange={(checked) => setChoices((current) => withReviewChoice(current, device, checked))} />
             </li>
           );
         })}

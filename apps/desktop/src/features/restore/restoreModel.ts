@@ -156,6 +156,9 @@ export function restoreReviewDevices(devices: readonly DeviceSnapshot[]): Device
 
 const deviceKey = (device: { deviceId: string; deviceGeneration: number }) => `${device.deviceId}:${device.deviceGeneration}`;
 
+/** Explicit checkbox choices, keyed by device and generation; automatic choices stay derived from live flags. */
+export type RestoreChoices = ReadonlyMap<string, boolean>;
+
 /**
  * #66: the review rows the live device list still names for the restore step's review (same device
  * and generation): unused or unseen since the restore. The "Remove unused devices" notice warns
@@ -168,15 +171,54 @@ export function unusedReviewRows(review: readonly OwnDeviceReview[], live: reado
 
 /**
  * #66: the review rows still on the account: a removed (revoked) or missing device goes, one whose
- * removal failed stays for a retry. `null` (no live list yet) keeps every row.
+ * removal failed stays for a retry. Facts and flags come from the latest matching live device and
+ * generation, so a device that syncs or is kept updates the displayed time and automatic choice.
+ * `null` (no live list yet) keeps every row as reviewed.
  */
 export function liveReviewRows(review: readonly OwnDeviceReview[], live: readonly DeviceSnapshot[] | null): OwnDeviceReview[] {
   if (live === null) return [...review];
   const rows = new Map(live.map((device) => [deviceKey(device), device]));
-  return review.filter((device) => {
+  return review.flatMap((device) => {
     const row = rows.get(deviceKey(device));
-    return row !== undefined && row.status !== "revoked";
+    if (row === undefined || row.status === "revoked") return [];
+    return [{
+      ...device,
+      name: row.name,
+      platform: row.platform,
+      lastSeenMs: row.lastActiveAtMs,
+      unused: row.unused,
+      unseenSinceRestore: row.unseenSinceRestore,
+      inactive: row.inactive,
+    }];
   });
+}
+
+/** Whether a review row is checked now: the explicit choice if any, else its latest automatic flag. */
+export function reviewDeviceSelected(device: OwnDeviceReview, choices: RestoreChoices): boolean {
+  return choices.get(deviceKey(device)) ?? (device.unused || device.unseenSinceRestore);
+}
+
+/** Records one explicit checkbox choice, dropping the override once it matches the automatic state. */
+export function withReviewChoice(choices: RestoreChoices, device: OwnDeviceReview, checked: boolean): Map<string, boolean> {
+  const next = new Map(choices);
+  const key = deviceKey(device);
+  if (checked === (device.unused || device.unseenSinceRestore)) next.delete(key);
+  else next.set(key, checked);
+  return next;
+}
+
+/**
+ * The rows a removal would target now, rechecked against the latest live list: still present,
+ * not already being removed, and either explicitly chosen or automatically flagged by live facts.
+ */
+export function restoreRemovalTargets(
+  review: readonly OwnDeviceReview[],
+  live: readonly DeviceSnapshot[] | null,
+  choices: RestoreChoices,
+): OwnDeviceReview[] {
+  const removal = live === null ? null : new Map(live.map((device) => [deviceKey(device), device.removal]));
+  return liveReviewRows(review, live).filter((device) =>
+    (removal?.get(deviceKey(device)) ?? null) === null && reviewDeviceSelected(device, choices));
 }
 
 /**

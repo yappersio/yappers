@@ -223,8 +223,12 @@ pub struct OwnDeviceResponse {
     inactive: bool,
 }
 
-impl From<OwnDeviceReview> for OwnDeviceResponse {
-    fn from(device: OwnDeviceReview) -> Self {
+impl OwnDeviceResponse {
+    fn from_review(mut device: OwnDeviceReview, kept: bool) -> Self {
+        if kept {
+            device.unused = false;
+            device.unseen_since_restore = false;
+        }
         Self {
             device_id: encode_id(device.device_id.as_bytes()),
             device_generation: device.device_generation,
@@ -972,7 +976,13 @@ impl DesktopState {
             .own_device_review(now_ms)
             .map_err(|_| DesktopStateError::DeviceProjection)?
             .into_iter()
-            .map(OwnDeviceResponse::from)
+            .map(|device| {
+                let device_id = encode_id(device.device_id.as_bytes());
+                let kept = self
+                    .device_book
+                    .kept(&device_id, device.device_generation, now_ms);
+                OwnDeviceResponse::from_review(device, kept)
+            })
             .collect())
     }
 
@@ -1000,6 +1010,26 @@ mod tests {
     #[test]
     fn keep_silence_is_thirty_days() {
         assert_eq!(KEEP_SILENCE_MS, 30 * 24 * 60 * 60 * 1_000);
+    }
+
+    #[test]
+    fn a_kept_device_is_not_preselected_in_the_restore_list() {
+        let review = OwnDeviceReview {
+            device_id: hub_core::ids::DeviceId::from_bytes([3; 32]),
+            device_generation: 1,
+            status: hub_app::DeviceAuthorityStatus::Active,
+            name: Some("Old phone".to_owned()),
+            platform: Some("android".to_owned()),
+            last_seen_ms: Some(10),
+            unused: true,
+            unseen_since_restore: true,
+            inactive: false,
+        };
+        let kept = OwnDeviceResponse::from_review(review.clone(), true);
+        assert!(!kept.unused && !kept.unseen_since_restore);
+        assert_eq!(kept.name.as_deref(), Some("Old phone"));
+        let active = OwnDeviceResponse::from_review(review, false);
+        assert!(active.unused && active.unseen_since_restore);
     }
 
     #[cfg(windows)]

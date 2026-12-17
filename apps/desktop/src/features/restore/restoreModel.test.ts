@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import type { BackupMergeReview, DeviceSnapshot, RestoreBackupSearch, RestoreCopyKey } from "../../bridge/backend";
+import type { BackupMergeReview, DeviceSnapshot, OwnDeviceReview, RestoreBackupSearch, RestoreCopyKey } from "../../bridge/backend";
 
 import {
   askCode, askOffersItself, askPhase, coalescedReads, mergeNames, mergeSummary, preselectedDevices, RESTORE_ASK_POLL_MS, RESTORE_STEP_POLL_MS,
-  liveReviewRows, restorePollMs, restoreStepHolds, searchOpen, searchSummary, unusedDevices, unusedReviewRows,
+  liveReviewRows, restorePollMs, restoreRemovalTargets, restoreStepHolds, searchOpen, searchSummary, unusedDevices, unusedReviewRows,
+  withReviewChoice,
 } from "./restoreModel";
 
 const key: RestoreCopyKey = {
@@ -99,6 +100,37 @@ describe("the restore step (#32/#34)", () => {
     const live = [device("revoked", { status: "revoked" }), device("failed", { removal: "failed" }), device("kept")];
     expect(liveReviewRows(rows, live).map((entry) => entry.deviceId)).toEqual(["failed", "kept"]);
     expect(liveReviewRows(rows, null)).toEqual(rows);
+  });
+
+  it("updates review facts and automatic selections from the latest matching live device, keeping explicit choices (#84)", () => {
+    const reviewed = (extra: Partial<OwnDeviceReview> = {}): OwnDeviceReview => ({
+      deviceId: "laptop", deviceGeneration: 1, name: "Laptop", platform: "linux", lastSeenMs: 100,
+      unused: false, unseenSinceRestore: true, inactive: false, ...extra,
+    });
+    const laptop = reviewed();
+    const rows = liveReviewRows([laptop], [device("laptop", {
+      name: "Work laptop", platform: "windows", lastActiveAtMs: 200, unused: false, unseenSinceRestore: false,
+    })]);
+    expect(rows).toEqual([{ ...laptop, name: "Work laptop", platform: "windows", lastSeenMs: 200,
+      unused: false, unseenSinceRestore: false }]);
+    expect(restoreRemovalTargets([laptop], [device("laptop", { unused: false, unseenSinceRestore: false })], new Map())).toEqual([]);
+    // A kept device's suppressed flags in the live projection also clear its automatic selection.
+    expect(restoreRemovalTargets([laptop], [device("laptop", { unused: false, unseenSinceRestore: false })], new Map())).toEqual([]);
+    // A different generation is not the reviewed device.
+    expect(liveReviewRows([laptop], [device("laptop", { deviceGeneration: 2, unused: true, unseenSinceRestore: true })])).toEqual([]);
+    // Already removing or publishing rows are not targeted.
+    expect(restoreRemovalTargets([laptop], [device("laptop", { unseenSinceRestore: true, removal: "removing" })], new Map())).toEqual([]);
+
+    // An explicit check on an unflagged device survives live flags staying clear.
+    const desk = reviewed({ deviceId: "desk", unused: false, unseenSinceRestore: false });
+    const checked = withReviewChoice(new Map(), desk, true);
+    expect(restoreRemovalTargets([desk], [device("desk")], checked).map((row) => row.deviceId)).toEqual(["desk"]);
+    // An explicit uncheck of a flagged device survives the live flags still being set.
+    const unchecked = withReviewChoice(new Map(), laptop, false);
+    expect(restoreRemovalTargets([laptop], [device("laptop", { unseenSinceRestore: true })], unchecked)).toEqual([]);
+    // Rechecking before removal uses the latest flags: a device that synced after review drops out.
+    expect(restoreRemovalTargets([laptop], [device("laptop", { unseenSinceRestore: true })], new Map())).toHaveLength(1);
+    expect(restoreRemovalTargets([laptop], [device("laptop", { unseenSinceRestore: false })], new Map())).toEqual([]);
   });
 
   it("reads on its own only while the step shows a running search (G7-03)", () => {
