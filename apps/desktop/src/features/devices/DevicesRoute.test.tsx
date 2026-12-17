@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import { SnapshotOwner } from "../../app/bootstrap/SnapshotOwner";
 import type { DeviceSnapshot } from "../../bridge/backend";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { byRole, hasPart } from "../../test/markup";
+import { byRole, hasPart, isChecked } from "../../test/markup";
 import { DevicesRoute } from "./DevicesRoute";
 import { DeviceRemovalNotice } from "./DeviceRemovalNotice";
 import { setHideRemovedDevices } from "./deviceListPreferences";
@@ -131,7 +131,7 @@ describe("DevicesRoute", () => {
       />,
     );
     expect(hidden).not.toContain(">Removed<");
-    expect(byRole(hidden, "checkbox", "Hide removed devices")?.attrs.checked).toBeDefined();
+    expect(isChecked(hidden, "Hide removed devices")).toBe(true);
 
     setHideRemovedDevices("account-1", false);
     try {
@@ -147,6 +147,7 @@ describe("DevicesRoute", () => {
       );
       expect(html).toContain(">Removed<");
       expect(html).not.toContain("cutoff");
+      expect(isChecked(html, "Hide removed devices")).toBe(false);
     } finally {
       setHideRemovedDevices("account-1", true);
     }

@@ -140,7 +140,7 @@ describe("Yapp card summaries after an update", () => {
 
     await vi.advanceTimersByTimeAsync(WEBXDC_UPDATE_SYNC_DELAY_MS * 5);
     await flush();
-    expect(webxdcInstances.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(vi.mocked(webxdcInstances).mock.calls.length).toBeLessThanOrEqual(2);
     expect(webxdcInstances).toHaveBeenCalledTimes(1);
     stop();
   });

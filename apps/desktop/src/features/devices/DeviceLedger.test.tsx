@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { DeviceSnapshot } from "../../bridge/backend";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { byRole } from "../../test/markup";
+import { byRole, isChecked } from "../../test/markup";
 import { DeviceLedger } from "./DeviceLedger";
 import { setHideRemovedDevices } from "./deviceListPreferences";
 
@@ -54,7 +54,7 @@ describe("DeviceLedger removed devices checkbox", () => {
     const hidden = render(hiddenAccount, devices);
     const hiddenBox = byRole(hidden, "checkbox", "Hide removed devices");
     expect(hiddenBox).not.toBeNull();
-    expect(hiddenBox?.attrs.checked).toBeDefined();
+    expect(isChecked(hidden, "Hide removed devices")).toBe(true);
     expect(hidden).toContain("omarchy");
     expect(hidden).not.toContain("Old phone");
 
@@ -63,7 +63,7 @@ describe("DeviceLedger removed devices checkbox", () => {
     const shown = render(shownAccount, devices);
     const shownBox = byRole(shown, "checkbox", "Hide removed devices");
     expect(shownBox).not.toBeNull();
-    expect(shownBox?.attrs.checked).toBeUndefined();
+    expect(isChecked(shown, "Hide removed devices")).toBe(false);
     expect(shown).toContain("Old phone");
     expect(shown).toContain("Removed");
   });

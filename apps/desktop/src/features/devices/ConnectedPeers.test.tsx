@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { DeviceSnapshot } from "../../bridge/backend";
 import type { ConnectedPeer, ConnectedPeersSnapshot } from "../../bridge/connectedPeersBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole } from "../../test/markup";
@@ -118,7 +119,7 @@ describe("Connected peers presentation", () => {
       deviceId: "d".repeat(64), deviceGeneration: 2,
     });
     const data = snapshot({ peers: [omarchy] });
-    const devices = [{
+    const devices: DeviceSnapshot[] = [{
       deviceId: "d".repeat(64), deviceGeneration: 2, status: "active", isLocal: false,
       irohEndpointId: null, name: "omarchy", platform: "linux", addedAtMs: 1, lastActiveAtMs: 2,
       unused: false, inactive: false,
