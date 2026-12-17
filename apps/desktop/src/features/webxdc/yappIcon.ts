@@ -7,6 +7,9 @@
 import { useEffect, useRef, useState } from "react";
 
 import { webxdcIcon } from "../../bridge/webxdcBridge";
+import { memoryScaledBudget } from "../../shared/browser/deviceMemory";
+import { BoundedLruCache } from "../../shared/cache/boundedLruCache";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 /**
  * Where an icon is read from: a Yapp held on this device (official or in My Yapps) by bundle
@@ -17,9 +20,17 @@ export type YappIconSource =
   | { kind: "held"; id: string }
   | { kind: "instance"; instance: string; iconHash: string | null };
 
+export const YAPP_ICON_CACHE_MAX_ENTRIES = 128;
+const YAPP_ICON_CACHE_BASE_BYTES = 4 * 1024 * 1024;
+
+/** Only calls still in flight: settled answers move into the bounded cache below. */
 const loads = new Map<string, Promise<string | null>>();
 /** The answers already in, so a row drawn again shows its icon on its first paint. */
-const settled = new Map<string, string | null>();
+const settled = new BoundedLruCache<string | null>({
+  maxEntries: YAPP_ICON_CACHE_MAX_ENTRIES,
+  maxBytes: memoryScaledBudget(isMobileRuntime() ? YAPP_ICON_CACHE_BASE_BYTES / 2 : YAPP_ICON_CACHE_BASE_BYTES),
+  sizeOf: (url) => (url === null ? 16 : url.length * 2 + 16),
+});
 
 /** What identifies the icon's bytes; equal keys are the same picture. */
 export function yappIconKey(source: YappIconSource): string | null {
@@ -31,19 +42,21 @@ export function yappIconKey(source: YappIconSource): string | null {
 export function loadYappIcon(source: YappIconSource): Promise<string | null> {
   const key = yappIconKey(source);
   if (key === null) return Promise.resolve(null);
+  const cached = settled.get(key);
+  if (cached !== undefined) return Promise.resolve(cached);
   const pending = loads.get(key);
   if (pending !== undefined) return pending;
-  const load = webxdcIcon(source.kind === "held" ? source : { kind: "instance", instance: source.instance }).then(
+  let load: Promise<string | null>;
+  load = webxdcIcon(source.kind === "held" ? source : { kind: "instance", instance: source.instance }).then(
     (icon) => {
       const url = icon === null ? null : `data:${icon.mime};base64,${icon.base64}`;
       settled.set(key, url);
       return url;
     },
-    () => {
-      loads.delete(key);
-      return null;
-    },
-  );
+    () => null,
+  ).finally(() => {
+    if (loads.get(key) === load) loads.delete(key);
+  });
   loads.set(key, load);
   return load;
 }
@@ -73,5 +86,5 @@ export function useYappIcon(source: YappIconSource | null | undefined): string |
   }, [key]);
   if (key === null) return null;
   if (answer !== null && answer.key === key) return answer.url;
-  return settled.get(key) ?? null;
+  return settled.peek(key) ?? null;
 }

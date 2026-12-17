@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { INLINE_ATTACHMENT_MAX_BYTES } from "./inlineAttachmentPreview";
-import { drawSenderPoster, SENDER_POSTER_MAX_SOURCE_BYTES, videoPosterEligible } from "./videoPoster";
+import {
+  cachedVideoPoster,
+  clearVideoPosterCache,
+  drawSenderPoster,
+  SENDER_POSTER_MAX_SOURCE_BYTES,
+  takeVideoPoster,
+  VIDEO_POSTER_CACHE_MAX_ENTRIES,
+  videoPosterEligible,
+} from "./videoPoster";
 
 interface FakeCanvas {
   width: number;
@@ -22,7 +30,7 @@ interface FakeVideo {
   src: string;
 }
 
-function fakeDom() {
+function fakeDom(delayMs = 0) {
   const canvases: FakeCanvas[] = [];
   const videos: FakeVideo[] = [];
   const createElement = (tag: string) => {
@@ -40,7 +48,8 @@ function fakeDom() {
         get currentTime() { return time; },
         set currentTime(value: number) {
           time = value;
-          window.setTimeout(() => emit("seeked"), 2);
+          if (delayMs > 0) window.setTimeout(() => emit("seeked"), delayMs);
+          else queueMicrotask(() => emit("seeked"));
         },
         addEventListener(type, listener) {
           let set = listeners.get(type);
@@ -115,7 +124,7 @@ describe("drawSenderPoster bounds and cleanup", () => {
   });
 
   it("runs one poster extraction at a time", async () => {
-    fakeDom();
+    fakeDom(2);
     let created = 0;
     vi.stubGlobal("URL", {
       createObjectURL: () => `blob:poster-${(created += 1)}`,
@@ -127,5 +136,26 @@ describe("drawSenderPoster bounds and cleanup", () => {
     expect(created).toBe(1);
     await Promise.all([first, second]);
     expect(created).toBe(2);
+  });
+
+  it("bounds the poster cache by entry count and drops the least recently used blob", async () => {
+    clearVideoPosterCache();
+    fakeDom();
+    let created = 0;
+    vi.stubGlobal("URL", {
+      createObjectURL: () => `blob:poster-${(created += 1)}`,
+      revokeObjectURL: vi.fn(),
+    });
+    const source = {
+      fileName: "clip.mp4",
+      mediaType: "video/mp4",
+      sizeBytes: 8,
+      load: async () => new ArrayBuffer(8),
+    };
+    for (let index = 0; index <= VIDEO_POSTER_CACHE_MAX_ENTRIES; index += 1) {
+      await takeVideoPoster(`poster-${index}`, source, () => true);
+    }
+    expect(cachedVideoPoster("poster-0")).toBeUndefined();
+    expect(cachedVideoPoster(`poster-${VIDEO_POSTER_CACHE_MAX_ENTRIES}`)).toBeDefined();
   });
 });

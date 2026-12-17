@@ -20,7 +20,9 @@ import { createStore } from "zustand/vanilla";
 
 import { readProfileAvatar, type AppSnapshot } from "../../bridge/backend";
 import { scopedMemberPhoto, type ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
-import { createImageLoader, type ImageLoader } from "../../shared/ui/photo/imageLoader";
+import { memoryScaledBudget } from "../../shared/browser/deviceMemory";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { createImageLoader, DEFAULT_IMAGE_LOADER_OPTIONS, type ImageLoader } from "../../shared/ui/photo/imageLoader";
 import { useImageUrl } from "../../shared/ui/photo/useImage";
 import { canonicalStore, type LoadState } from "../canonical/canonicalStore";
 
@@ -172,6 +174,9 @@ export function marksOfMembers(
   return marks;
 }
 
+export const PERSON_PHOTO_CACHE_MAX_ENTRIES = 512;
+export const PERSON_PHOTO_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+
 export const personPhotoLoader: ImageLoader<string> = createImageLoader<string>({
   async load(accountId) {
     const spaceId = marks.get(accountId)?.spaceId ?? null;
@@ -181,6 +186,12 @@ export const personPhotoLoader: ImageLoader<string> = createImageLoader<string>(
   },
   createObjectUrl: (blob) => URL.createObjectURL(blob),
   revokeObjectUrl: (url) => URL.revokeObjectURL(url),
+}, {
+  ...DEFAULT_IMAGE_LOADER_OPTIONS,
+  maxEntries: PERSON_PHOTO_CACHE_MAX_ENTRIES,
+  maxBytes: memoryScaledBudget(isMobileRuntime()
+    ? PERSON_PHOTO_CACHE_MAX_BYTES / 3
+    : PERSON_PHOTO_CACHE_MAX_BYTES),
 });
 
 /** Forgets every mark and photo: the account changed, and another account's people are not these. */

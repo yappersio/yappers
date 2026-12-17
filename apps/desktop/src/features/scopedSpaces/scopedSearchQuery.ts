@@ -33,6 +33,11 @@ import { nextRequestGeneration } from "./scopedSpaceQueryRuntime";
 import { validateScopedSearchQuery, type ScopedSearchStatus } from "./scopedSearchModel";
 
 const DEFAULT_SCOPED_SEARCH_PAGE_LIMIT = 50;
+/** The search cache keeps at most this many channel/query entries and approximate bytes. */
+export const MAX_SCOPED_SEARCH_ENTRIES = 8;
+export const MAX_SCOPED_SEARCH_BYTES = 4 * 1024 * 1024;
+/** One query keeps at most this many newest results in memory; its cursor continues paging. */
+export const MAX_SCOPED_SEARCH_RESULTS = 200;
 
 export interface ScopedSearchEntry {
   status: ScopedSearchStatus;
@@ -48,23 +53,51 @@ export interface ScopedSearchEntry {
 
 export interface ScopedSearchState {
   entries: Record<string, ScopedSearchEntry>;
+  /** LRU order: the oldest replaced key first. */
+  recency: readonly string[];
   replace(key: string, entry: ScopedSearchEntry): void;
   remove(key: string): void;
 }
 
 export type ScopedSearchStore = StoreApi<ScopedSearchState>;
 
+function approximateEntryBytes(entry: ScopedSearchEntry): number {
+  // JSON length approximates the retained strings and objects without retaining the text itself.
+  return 64 + entry.query.length * 2 + JSON.stringify(entry.results).length + (entry.nextCursor?.length ?? 0) * 2;
+}
+
+function boundedEntry(entry: ScopedSearchEntry): ScopedSearchEntry {
+  return entry.results.length <= MAX_SCOPED_SEARCH_RESULTS
+    ? entry
+    : { ...entry, results: entry.results.slice(0, MAX_SCOPED_SEARCH_RESULTS) };
+}
+
 export function createScopedSearchStore(): ScopedSearchStore {
   return createStore<ScopedSearchState>()((set) => ({
     entries: {},
+    recency: [],
     replace: (key, entry) =>
-      set((state) => ({ entries: { ...state.entries, [key]: entry } })),
+      set((state) => {
+        const entries: Record<string, ScopedSearchEntry> = { ...state.entries, [key]: boundedEntry(entry) };
+        let recency = [...state.recency.filter((item) => item !== key && item in entries), key];
+        const totalBytes = () => recency.reduce((sum, item) => sum + approximateEntryBytes(entries[item]!), 0);
+        while (
+          recency.length > MAX_SCOPED_SEARCH_ENTRIES
+          || (recency.length > 1 && totalBytes() > MAX_SCOPED_SEARCH_BYTES)
+        ) {
+          const oldest = recency.find((item) => item !== key) ?? recency[0];
+          if (oldest === undefined) break;
+          delete entries[oldest];
+          recency = recency.filter((item) => item !== oldest);
+        }
+        return { entries, recency };
+      }),
     remove: (key) =>
       set((state) => {
         if (!(key in state.entries)) return state;
-        const entries = { ...state.entries };
+        const entries: Record<string, ScopedSearchEntry> = { ...state.entries };
         delete entries[key];
-        return { entries };
+        return { entries, recency: state.recency.filter((item) => item !== key) };
       }),
   }));
 }
@@ -180,7 +213,7 @@ export async function loadMoreScopedSearchResults(
     store.getState().replace(key, {
       status: "ready",
       query: current.query,
-      results: [...current.results, ...response.results],
+      results: [...current.results, ...response.results].slice(0, MAX_SCOPED_SEARCH_RESULTS),
       nextCursor: response.nextCursor,
       errorCode: null,
       requestGeneration: generation,

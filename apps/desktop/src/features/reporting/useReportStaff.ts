@@ -1,5 +1,6 @@
 import { useStore } from "zustand";
 
+import { BoundedLruCache } from "../../shared/cache/boundedLruCache";
 import { scopedMembersKey, scopedRolesKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, type ScopedSpaceQueryState } from "../scopedSpaces/scopedSpaceQueryStore";
 
@@ -22,28 +23,30 @@ function sameStaff(left: ReadonlySet<string>, right: ReadonlySet<string>): boole
   return true;
 }
 
+export const MAX_REPORT_STAFF_CACHE_ENTRIES = 64;
+export const MAX_REPORT_STAFF_CACHE_BYTES = 2 * 1024 * 1024;
+
 /**
- * F1: the last staff set of each Space, kept while its contents stay the same. A member list that
- * changes in a way that does not touch who moderates reports keeps this object, so the message
- * rows that ask (one each) do not re-render for it.
+ * F1: the last derived staff set of each Space, kept while who moderates reports stays the same.
+ * Only the derived ids are cached (never the member or role query entries), bounded by entries
+ * and approximate bytes: a member list that changes without touching moderators still keeps the
+ * same set object, so message rows do not re-render.
  */
-const staffBySpace = new Map<string, { members: unknown; roles: unknown; staff: ReadonlySet<string> }>();
+const staffBySpace = new BoundedLruCache<ReadonlySet<string>>({
+  maxEntries: MAX_REPORT_STAFF_CACHE_ENTRIES,
+  maxBytes: MAX_REPORT_STAFF_CACHE_BYTES,
+  sizeOf: (staff) => staff.size * 160,
+});
 
 /**
  * The store selector behind `useReportStaff`: the same set object while who moderates reports
  * stays the same, even when the member list is read again.
  */
 export function reportStaffSelector(state: ScopedSpaceQueryState, spaceId: string): ReadonlySet<string> {
-  const members = state.entries[scopedMembersKey(spaceId)];
-  const roles = state.entries[scopedRolesKey(spaceId)];
-  const cached = staffBySpace.get(spaceId);
-  if (cached !== undefined && cached.members === members && cached.roles === roles) return cached.staff;
   const staff = reportStaffOf(state, spaceId);
-  if (cached !== undefined && sameStaff(cached.staff, staff)) {
-    staffBySpace.set(spaceId, { members, roles, staff: cached.staff });
-    return cached.staff;
-  }
-  staffBySpace.set(spaceId, { members, roles, staff });
+  const cached = staffBySpace.get(spaceId);
+  if (cached !== undefined && sameStaff(cached, staff)) return cached;
+  staffBySpace.set(spaceId, staff);
   return staff;
 }
 

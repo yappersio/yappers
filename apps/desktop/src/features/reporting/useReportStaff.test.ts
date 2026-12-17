@@ -8,7 +8,7 @@ import {
 } from "../scopedSpaces/scopedSpaceQueryStore";
 import { scopedMembersKey, scopedRolesKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
 
-import { reportStaffSelector } from "./useReportStaff";
+import { MAX_REPORT_STAFF_CACHE_ENTRIES, reportStaffSelector } from "./useReportStaff";
 
 const SPACE = "a".repeat(64);
 
@@ -67,6 +67,17 @@ describe("the report staff set a message row reads (F1)", () => {
     const after = reportStaffSelector(store.getState(), SPACE);
     expect(after).not.toBe(before);
     expect([...after].sort()).toEqual(["1".repeat(64), "2".repeat(64)]);
+  });
+
+  it("bounds the cached staff sets and drops the least recently used Space", () => {
+    const store = loaded([member("1", { isOwner: true })], []);
+    const before = reportStaffSelector(store.getState(), SPACE);
+    for (let index = 0; index < MAX_REPORT_STAFF_CACHE_ENTRIES; index += 1) {
+      reportStaffSelector(store.getState(), `other-${index}`);
+    }
+    const after = reportStaffSelector(store.getState(), SPACE);
+    expect(after).not.toBe(before);
+    expect([...after]).toEqual(["1".repeat(64)]);
   });
 
   it("changes when a role starts or stops granting report moderation", () => {

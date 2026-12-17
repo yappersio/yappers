@@ -8,6 +8,8 @@ import {
 import {
   createScopedSearchStore,
   loadMoreScopedSearchResults,
+  MAX_SCOPED_SEARCH_ENTRIES,
+  MAX_SCOPED_SEARCH_RESULTS,
   scopedSearchKey,
   searchScopedChannelMessages,
 } from "./scopedSearchQuery";
@@ -81,6 +83,37 @@ describe("searchScopedChannelMessages", () => {
       results: [result("2")],
       nextCursor: null,
     });
+  });
+
+  it("bounds the channel search cache as an LRU over entries", async () => {
+    const store = createScopedSearchStore();
+    vi.mocked(scopedSearchMessages).mockResolvedValue({ results: [result("1")], nextCursor: null });
+    const channel = (index: number) => index.toString(16).padStart(64, "0");
+    for (let index = 0; index < MAX_SCOPED_SEARCH_ENTRIES; index += 1) {
+      await searchScopedChannelMessages(store, SPACE_ID, channel(index), "hello");
+    }
+    await searchScopedChannelMessages(store, SPACE_ID, channel(0), "hello");
+    await searchScopedChannelMessages(store, SPACE_ID, channel(MAX_SCOPED_SEARCH_ENTRIES), "hello");
+    const entries = store.getState().entries;
+    expect(Object.keys(entries)).toHaveLength(MAX_SCOPED_SEARCH_ENTRIES);
+    expect(entries[scopedSearchKey(SPACE_ID, channel(0))]).toBeDefined();
+    expect(entries[scopedSearchKey(SPACE_ID, channel(1))]).toBeUndefined();
+    expect(entries[scopedSearchKey(SPACE_ID, channel(MAX_SCOPED_SEARCH_ENTRIES))]).toBeDefined();
+  });
+
+  it("keeps at most the newest result window and drains old pages from memory", async () => {
+    const store = createScopedSearchStore();
+    const page = (offset: number, nextCursor: string | null) => ({
+      results: Array.from({ length: 50 }, (_, index) => result(String((offset + index) % 10))),
+      nextCursor,
+    });
+    vi.mocked(scopedSearchMessages).mockResolvedValueOnce(page(0, "cursor-1"));
+    await searchScopedChannelMessages(store, SPACE_ID, CHANNEL_ID, "hello");
+    for (let index = 1; index <= 4; index += 1) {
+      vi.mocked(scopedSearchMessages).mockResolvedValueOnce(page(index * 50, index < 4 ? `cursor-${index + 1}` : null));
+      await loadMoreScopedSearchResults(store, SPACE_ID, CHANNEL_ID);
+    }
+    expect(store.getState().entries[KEY]?.results).toHaveLength(MAX_SCOPED_SEARCH_RESULTS);
   });
 
   it("surfaces the bridge's own error code and keeps no stale results", async () => {

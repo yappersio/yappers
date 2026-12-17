@@ -5,6 +5,7 @@
 import { useEffect, useState } from "react";
 
 import { accountsAvatar, type AccountSlotEntry } from "../../../bridge/accountsBridge";
+import { BoundedLruCache } from "../../cache/boundedLruCache";
 import { HubAvatar, type HubAvatarSize } from "../primitive/HubAvatar";
 
 /**
@@ -14,13 +15,27 @@ import { HubAvatar, type HubAvatarSize } from "../primitive/HubAvatar";
  */
 export const ACCOUNT_ROW_AVATAR_SIZE = "xl" as const satisfies HubAvatarSize;
 
-const cached = new Map<string, Promise<ArrayBuffer | null>>();
+export const ACCOUNT_AVATAR_CACHE_MAX_ENTRIES = 16;
+export const ACCOUNT_AVATAR_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+
+const cached = new BoundedLruCache<ArrayBuffer | null>({
+  maxEntries: ACCOUNT_AVATAR_CACHE_MAX_ENTRIES,
+  maxBytes: ACCOUNT_AVATAR_CACHE_MAX_BYTES,
+  sizeOf: (bytes) => (bytes === null ? 16 : bytes.byteLength),
+});
+const pendingLoads = new Map<string, Promise<ArrayBuffer | null>>();
 
 function avatarBytes(slot: string): Promise<ArrayBuffer | null> {
-  let pending = cached.get(slot);
+  const known = cached.get(slot);
+  if (known !== undefined) return Promise.resolve(known);
+  let pending = pendingLoads.get(slot);
   if (pending === undefined) {
-    pending = accountsAvatar(slot).catch(() => null);
-    cached.set(slot, pending);
+    pending = accountsAvatar(slot).catch(() => null).then((bytes) => {
+      cached.set(slot, bytes);
+      pendingLoads.delete(slot);
+      return bytes;
+    });
+    pendingLoads.set(slot, pending);
   }
   return pending;
 }

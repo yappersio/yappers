@@ -7,13 +7,18 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { pinnedDirectMessages, type ConversationMessageSnapshot } from "../../bridge/backend";
-import type { ScopedMessage } from "../../bridge/scopedMessageDto";
+import { pinnedDirectMessages } from "../../bridge/backend";
 import { scopedPinnedMessages } from "../../bridge/scopedMessagesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { PendingReminderOpen } from "./PendingReminderOpen";
 import { WebxdcAppIcon, webxdcDisplayName } from "./WebxdcCard";
 import { channelBundleMessages, channelPinnedYapps, dmPinnedYapps } from "./pinnedYapps";
+import {
+  channelPinnedPage,
+  dmPinnedPage,
+  rememberChannelPinnedPage,
+  rememberDmPinnedPage,
+} from "./pinnedYappsCache";
 import {
   refreshChannelApp,
   requestWebxdcOpen,
@@ -71,10 +76,6 @@ export function PinnedYappsStripView({ chips, ready }: { chips: readonly PinnedY
   );
 }
 
-/** The last pinned page each chat showed, so a chat opened again draws its strip at once. */
-const lastDmPins = new Map<string, readonly ConversationMessageSnapshot[]>();
-const lastChannelPins = new Map<string, readonly ScopedMessage[]>();
-
 /**
  * A DM's strip. `pinsKey` moves whenever a pin of the loaded history changes; the pinned page is
  * read again then. The instances come from the conversation's own instance list.
@@ -90,17 +91,17 @@ export function DmPinnedYappsStrip({
   selfName: string;
   pinsKey: string;
 }) {
-  const [pinned, setPinned] = useState(() => lastDmPins.get(peerAccountId) ?? []);
+  const [pinned, setPinned] = useState(() => dmPinnedPage(peerAccountId) ?? []);
   const instances = useWebxdcStore((state) => state.instances.get(peerAccountId));
   const available = useWebxdcStore((state) => state.available);
   const running = useWebxdcStore((state) => state.runner?.instance.instance ?? null);
   useEffect(() => {
     let live = true;
-    setPinned(lastDmPins.get(peerAccountId) ?? []);
+    setPinned(dmPinnedPage(peerAccountId) ?? []);
     void pinnedDirectMessages(peerAccountId, null).then(
       (page) => {
         if (!live) return;
-        lastDmPins.set(peerAccountId, page.messages);
+        rememberDmPinnedPage(peerAccountId, page.messages);
         setPinned(page.messages);
       },
       () => undefined,
@@ -137,22 +138,22 @@ export function ChannelPinnedYappsStrip({
   nameOf(accountId: string): string;
 }) {
   const key = `${spaceId}:${channelId}`;
-  const [pinned, setPinned] = useState(() => lastChannelPins.get(key) ?? []);
+  const [pinned, setPinned] = useState(() => channelPinnedPage(key) ?? []);
   const apps = useWebxdcStore((state) => state.channelApps);
   const available = useWebxdcStore((state) => state.available);
   const running = useWebxdcStore((state) => state.runner?.instance.instance ?? null);
   useEffect(() => {
     let live = true;
-    setPinned(lastChannelPins.get(key) ?? []);
+    setPinned(channelPinnedPage(key) ?? []);
     if (pinnedCount === 0) {
-      lastChannelPins.set(key, []);
+      rememberChannelPinnedPage(key, []);
       setPinned([]);
       return undefined;
     }
     void scopedPinnedMessages(spaceId, channelId, null).then(
       (page) => {
         if (!live) return;
-        lastChannelPins.set(key, page.messages);
+        rememberChannelPinnedPage(key, page.messages);
         setPinned(page.messages);
         for (const message of channelBundleMessages(page.messages)) {
           void refreshChannelApp(spaceId, channelId, message.createOperationId);

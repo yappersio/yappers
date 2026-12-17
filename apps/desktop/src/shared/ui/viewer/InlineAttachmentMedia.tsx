@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { Pause, Play } from "lucide-react";
 import { useObjectUrl } from "../photo/useObjectUrl";
 import { canAutomaticallyDownloadPhoto, subscribeAutoDownloadPolicy } from "../../files/autoDownloadPolicy";
+import { BoundedLruCache } from "../../cache/boundedLruCache";
 
 import { useI18n } from "../../../i18n/I18nProvider";
 import { displayFileName } from "../../files/fileKind";
@@ -58,7 +59,12 @@ export interface ImageSize {
  * The sizes pictures were drawn at, by attachment identity: a picture scrolled away and back (or
  * a message re-rendered) takes its frame at once, without a jump while it decodes again.
  */
-const imageSizes = new Map<string, ImageSize>();
+const IMAGE_SIZE_CACHE_MAX_ENTRIES = 3_000;
+const imageSizes = new BoundedLruCache<ImageSize>({
+  maxEntries: IMAGE_SIZE_CACHE_MAX_ENTRIES,
+  maxBytes: IMAGE_SIZE_CACHE_MAX_ENTRIES * 96,
+  sizeOf: () => 96,
+});
 
 /**
  * How a preview `size` big (the native thumbnail) is drawn: `image`, the picture fitted inside

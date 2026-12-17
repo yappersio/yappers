@@ -3,7 +3,10 @@
 // bytes are read from the local file (never fetched for this), decoded off screen, one frame is
 // drawn to a canvas, and the result is a small JPEG Blob. The app permits blob: images only for local previews.
 
+import { memoryScaledBudget } from "../../browser/deviceMemory";
 import { previewBlobType } from "../../files/fileKind";
+import { isMobileRuntime } from "../../platform/mobileRuntime";
+import { BoundedLruCache } from "../../cache/boundedLruCache";
 import { INLINE_ATTACHMENT_MAX_BYTES } from "./inlineAttachmentPreview";
 import type { ViewerSource } from "./previewContent";
 
@@ -24,7 +27,13 @@ export interface VideoPoster {
 }
 
 type LocalPoster = Omit<VideoPoster, "url"> & { blob: Blob };
-const posters = new Map<string, LocalPoster>();
+export const VIDEO_POSTER_CACHE_MAX_ENTRIES = 256;
+const POSTER_CACHE_BASE_BYTES = 8 * 1024 * 1024;
+const posters = new BoundedLruCache<LocalPoster>({
+  maxEntries: VIDEO_POSTER_CACHE_MAX_ENTRIES,
+  maxBytes: memoryScaledBudget(isMobileRuntime() ? POSTER_CACHE_BASE_BYTES / 2 : POSTER_CACHE_BASE_BYTES),
+  sizeOf: (poster) => poster.blob.size,
+});
 
 /** One poster extraction at a time: decoding a frame holds a video decoder and a canvas. */
 let posterGate: Promise<void> = Promise.resolve();
@@ -37,6 +46,11 @@ function runPosterExclusive<T>(job: () => Promise<T>): Promise<T> {
 /** Cache successful frames only. A failed read can be temporary. */
 export function cachedVideoPoster(identity: string): LocalPoster | undefined {
   return posters.get(identity);
+}
+
+/** Drops every cached poster (an account change, or a test). */
+export function clearVideoPosterCache(): void {
+  posters.clear();
 }
 
 /** A poster is drawn only for a video that is here already and small enough to play inline. */
