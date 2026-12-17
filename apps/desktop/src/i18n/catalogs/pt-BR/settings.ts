@@ -120,7 +120,7 @@ export const settingsMessages = {
     return `Você guarda backups de ${friends} ${plural.select(friends) === "one" ? "amigo" : "amigos"} (${size}).`;
   },
   accountBackupWaitingUnlock: "A chave da sua conta está bloqueada. Selecione “Fazer backup agora” e digite a senha do aplicativo se for solicitada.",
-  accountBackupFinishPrompt: "Seu arquivo de backup está pronto para importar.",
+  accountBackupFinishPrompt: "Há um backup aguardando a conclusão da importação.",
   accountBackupNoFriends: "Adicione amigos para escolher amigos de confiança.",
   accountBackupBuddyVerified: (ago: string) => `Sua proteção foi verificada ${ago}`,
   accountBackupBuddyVerifiedNow: "Sua proteção foi verificada agora mesmo",

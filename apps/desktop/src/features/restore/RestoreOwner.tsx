@@ -1,46 +1,16 @@
-import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
-// #32/#34: what a restore from the recovery words shows once the account is ready.
-//
-// 1. The backup step: while the backend's search holds the person (`restoreStepHolds`), a full page
-//    says "Looking for your backup with trusted friends", then that it was found and installs, asks
-//    for an unlock when the root does not open alone, or says the friends and Spaces are back.
-//    "Continue without backup" lets the person go on at any time; the search keeps looking.
-// 2. The device review: once the restore is through, a gentle notice "Remove unused devices"
-//    with Review, never a dialog in the restore's way (Mac QA 2026-12-04). Review opens the
-//    account's other devices with their platform and when they were last seen, the unused ones
-//    pre-selected; "Remove selected" (asks first, one root signature) or "Keep all". A restore
-//    that reloads to apply its settings leaves it to the unused-devices strip.
-// 3. Later, anywhere: a copy found after "continue without backup" asks "<friend> keeps a copy of
-//    your backup. Restore it?" with when the copy was made (else when it was found) and what it holds
-//    (#64), and Restore and Not now (until the next start).
-// 4. #59 "Get your backup from a trusted friend" (`AskFriendDialog`): on a device restored from the
-//    recovery words it opens by itself once, over the restore step or at the first start after it,
-//    until the person dismisses or finishes it; the restore step and Settings open it again.
-// 5. Owner request 2026-11-06: Settings opens the same ask on every device. Outside a restore the
-//    friend's copy installs nothing: the person sees what it would add (friends, Spaces, settings)
-//    and confirms, and the merge only fills in what this device lacks. A copy that adds nothing
-//    says so and is dropped.
-// 6. RT-12: a found copy older than a backup the restore learned of never installs by itself; the
-//    confirmation in 3 shows, during the backup step too, and says a newer backup exists.
-// 7. RT-2: "These people answered as your friends": the holders that proved themselves to the
-//    restore, each unchecked. "Send friend requests" re-links the checked ones and skips the rest;
-//    "Not now" decides nothing, and the list shows again at the next start.
-//
-// The search's state is read at start and on account invalidations (every change of the search
-// publishes one), and every 2 s while the step shows a running search. Reads never overlap.
-//
-// #65: the backend keeps an installed copy's status for the whole run, so a reload (the one that
-// applies the installed settings, for one) used to walk the person through the installed step and
-// the device step again. Each shows once per window session: the installed version the person went on
-// from and the finished device review are kept in the account's session storage.
+// Owns the recovery backup search, the exact copy decision, and the optional device review.
+// A friend asked from Settings outside recovery still uses the fill-only merge review.
 
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 
+import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
+import { inboxStore, resolveInbox } from "../../app/notifications/inboxStore";
 import {
   askFriendForRestoreBackup, confirmRestoreBackup, decideRestoreAnsweredFriends, declineFriendBackup, mergeFriendBackup, noteRestoreAttempt, removeDevices,
   restoreAnsweredFriends, restoreBackupAvailable, restoreBackupSearch, restoreDeviceReview, skipRestoreBackupSearch, type BackupMergeResult,
-  type BackupMergeReview, type ContactSnapshot, type DeviceSnapshot, type OwnDeviceReview, type RestoreAnsweredFriend, type RestoreBackupSearch,
+  type BackupMergeReview, type ContactSnapshot, type DeviceSnapshot, type OwnDeviceReview, type RestoreAnsweredFriend,
+  type RestoreBackupAction, type RestoreBackupSearch, type RestoreCopyKey,
 } from "../../bridge/backend";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { useRootPassword } from "../lock/useRootPassword";
@@ -56,9 +26,10 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { refreshBackupBuddies } from "../backup/backupBuddyStore";
 import { DeviceRemovalCue } from "../devices/DeviceRemovalCue";
 import { deviceDisplayName } from "../devices/deviceModel";
-import { completeBackupMerge, completeRestoreBackupInstall, unsetPreferenceDocuments } from "../settings/accountStateExport";
+import { completeBackupMerge, completeRestoreBackupInstall, unsetPreferenceDocuments, type ImportedHistory } from "../settings/accountStateExport";
 
 import { AskFriendDialog, type AskResult, type AskTarget } from "./AskFriendDialog";
 import { BackupMergeFacts } from "./BackupMergeFacts";
@@ -67,7 +38,8 @@ import {
 } from "./restoreAskStore";
 import { startedEmptyRemembered, takeRecoverySource, type RecoverySource } from "../recovery/recoverySource";
 import {
-  askOffersItself, coalescedReads, liveReviewRows, mergeSummary, preselectedDevices, restorePollMs, restoreStepHolds, searchOpen,
+  askOffersItself, coalescedReads, liveReviewRows, mergeSummary, pendingRestoreCopy, preselectedDevices,
+  rememberRestoreDisposition, restoreCopyIdentity, restoreDecisionView, restoreDisposition, restorePollMs, restoreReadGuard, restoreStepHolds, searchOpen,
   unusedDevices, unusedReviewRows, type MergeSummary, type RestorePhase,
 } from "./restoreModel";
 import { accountSessionStorage } from "../../shared/storage/scopedStorage";
@@ -85,10 +57,22 @@ function liveDevicesOf(accountId: string): readonly DeviceSnapshot[] | null {
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 const NO_DEVICES: readonly DeviceSnapshot[] = [];
 
+// Keep the direct ask open through review and cleanup, including owner remounts.
+const friendRequests = new Map<string, { cancelled: boolean }>();
+const offersToDecline = new Map<string, string>();
+
+async function declineOffer(accountId: string, offerId: string) {
+  try {
+    await declineFriendBackup(offerId);
+  } catch (error) {
+    if (commandErrorCode(error) !== "account_import_selection_changed") throw error;
+  }
+  offersToDecline.delete(accountId);
+}
+type UnlockAction = Extract<RestoreBackupAction, { kind: "install" | "fetch" }>;
+
 /** The installed copy's omissions, kept across the reload that applies its settings. */
 const OMISSIONS_KEY = "hub.restore.omissions.v1";
-/** `<account>:<version>`: the installed copy the person went on from. */
-const CONTINUED_KEY = "hub.restore.continued.v1";
 /** The account whose device review the person finished. */
 const REVIEWED_KEY = "hub.restore.devicesReviewed.v1";
 
@@ -108,12 +92,6 @@ function writeSession(key: string, value: string) {
   }
 }
 
-function continuedVersion(accountId: string): string | null {
-  const saved = readSession(CONTINUED_KEY);
-  const prefix = `${accountId}:`;
-  return saved !== null && saved.startsWith(prefix) ? saved.slice(prefix.length) : null;
-}
-
 interface RestoreOmissions {
   skipped: boolean;
   left: boolean;
@@ -123,7 +101,7 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
   const password = useRootPassword(accountId);
   return (
     <>
-      <RestoreOwnerBody accountId={accountId} requestPassword={password.request} />
+      <RestoreOwnerBody key={accountId} accountId={accountId} requestPassword={password.request} />
       {password.prompt}
     </>
   );
@@ -140,26 +118,36 @@ function RestoreOwnerBody({
   const confirm = useConfirm();
   const [phase, setPhase] = useState<RestorePhase>("idle");
   const [status, setLocalStatus] = useState<RestoreBackupSearch | null>(null);
+  const currentStatus = useRef(status);
   const setStatus = (next: RestoreBackupSearch) => {
+    currentStatus.current = next;
     setLocalStatus(next);
     restoreAskStore.setState({ status: next });
   };
+  const alive = useRef(true);
+  const current = () => alive.current && liveDevicesOf(accountId) !== null;
+  const [reads] = useState(() => restoreReadGuard(current));
+  const working = useRef(false);
+  const [busy, setBusy] = useState(false);
   const askOpen = useStore(restoreAskStore, (state) => state.open);
   const available = useStore(restoreAskStore, (state) => state.available);
   const [asking, setAsking] = useState(false);
+  const askRequest = useRef<{ cancelled: boolean } | null>(null);
+  const rejectedTokens = useRef(new Set<string>());
+  const [reviewNeedsRetry, setReviewNeedsRetry] = useState(false);
+  const [dismissedFetch, setDismissedFetch] = useState<string | null>(null);
   const contacts = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.contacts
       : NO_CONTACTS,
   );
   const [devices, setDevices] = useState<OwnDeviceReview[] | null>(null);
-  const reload = useRef(false);
-  const completed = useRef(false);
   // #179: the person chose Start empty; a later found copy is a bell item, never a blocking step.
   const [startedEmpty, setStartedEmpty] = useState(false);
   const startedEmptyRef = useRef(false);
-  // A found copy the person said "Not now" to, by version, until the next start.
-  const [deferred, setDeferred] = useState<string | null>(null);
+  const decisions = useRef(new Map<string, "deferred" | "finished">());
+  const [partial, setPartial] = useState<{ identity: string; history: ImportedHistory } | null>(null);
+  const disposition = (key: RestoreCopyKey) => decisions.current.get(restoreCopyIdentity(key)) ?? restoreDisposition(key);
   // RT-2: the holders that answered as friends, and whether the person said "Not now" to them.
   const [answered, setAnswered] = useState<RestoreAnsweredFriend[]>([]);
   const [answeredDeferred, setAnsweredDeferred] = useState(false);
@@ -168,57 +156,76 @@ function RestoreOwnerBody({
 
   // #59: Settings reads the search and whether the ask may show from here.
   useEffect(() => {
+    alive.current = true;
     restoreAskStore.setState({ accountId, available: false, status: null, open: false });
-    let alive = true;
     restoreBackupAvailable().then((next) => {
-      if (alive) restoreAskStore.setState({ available: next });
+      if (current()) restoreAskStore.setState({ available: next });
     }, () => undefined);
-    return () => { alive = false; };
+    return () => {
+      if (askRequest.current !== null) askRequest.current.cancelled = true;
+      alive.current = false;
+      reads.supersede();
+    };
   }, [accountId]);
 
-  // One answer of the search, read or returned by a command: shown, announced, and an installed
-  // copy's settings put in place once.
-  const acceptStatus = useRef<(next: RestoreBackupSearch) => Promise<void>>(async () => undefined);
-  acceptStatus.current = async (next) => {
-    setStatus(next);
-    if (next.kind === "found" || next.kind === "confirm_install" || next.kind === "installed") publishInboxEvent(accountId, {
-      id: `backup-found:${next.version}`, kind: "backupFound", at: Date.now(), actor: "", context: next.kind === "confirm_install" ? next.holderName ?? "" : "",
-      source: { type: "status", key: `backup-found:${next.version}`, route: "/settings/privacy?tab=security" }, ext: {},
-    });
-    if (phaseRef.current === "idle" && !startedEmptyRef.current && restoreStepHolds(next, continuedVersion(accountId))) setPhase("backup");
-    if (next.kind === "searching" && next.deviceSynced && phaseRef.current === "backup") {
-      // A device sync has no export preferences to install. Keep the
-      // backup listener alive in case a verified copy follows.
-      await toDevices();
-    }
-    if (next.kind === "installed" && !completed.current) {
-      completed.current = true;
-      try {
-        reload.current = await completeRestoreBackupInstall(accountId, next);
-        announceRestoreOmissions(next, reload.current);
-      } catch {
-        // The import resumes at the next start (`resume_account_backup_import`).
+  const rejectedKey = (token: string) => `hub.restore.rejected-review.v1.${accountId}.${token}`;
+  const reviewRejected = (token: string) => rejectedTokens.current.has(token) || readSession(rejectedKey(token)) === "1";
+
+  const acceptStatus = useRef<(next: RestoreBackupSearch) => void>(() => undefined);
+  acceptStatus.current = (next) => {
+    if (!current()) return;
+    const key = pendingRestoreCopy(next);
+    if (key !== null && key.owner !== accountId) return;
+    if ((next.kind === "confirm_install" || next.kind === "needs_unlock") && next.action.kind === "install") {
+      if (reviewRejected(next.action.token)) {
+        setReviewNeedsRetry(true);
+        next = { kind: "changed" };
+      } else {
+        setReviewNeedsRetry(false);
       }
+    } else if (next.kind === "installed" || next.kind === "ended" || next.kind === "none") {
+      setReviewNeedsRetry(false);
+    }
+    setStatus(next);
+    if (next.kind === "needs_unlock" && next.action.kind === "fetch") return;
+    const holds = restoreStepHolds(next, key !== null && disposition(key) !== null);
+    if (phaseRef.current === "idle" && !startedEmptyRef.current && holds) setRestorePhase("backup");
+    if (phaseRef.current === "backup" && !holds && next.kind !== "asking") {
+      closeAsk();
+      if (next.kind === "changed" || next.kind === "failed") setRestorePhase("done");
+      else void toDevices(key === null);
     }
   };
+
+  function setRestorePhase(next: RestorePhase) {
+    phaseRef.current = next;
+    setPhase(next);
+  }
+
+  function acceptActionStatus(next: RestoreBackupSearch) {
+    reads.supersede();
+    acceptStatus.current(next);
+  }
 
   // The newest effect's read; `readStatus` runs it one at a time across effect restarts.
   const latestRead = useRef<() => Promise<void>>(async () => undefined);
   const [readStatus] = useState(() => coalescedReads(() => latestRead.current()));
   useEffect(() => {
-    let alive = true;
+    let listening = true;
     latestRead.current = async () => {
+      if (!listening || working.current) return;
+      const latest = reads.read();
       let next: RestoreBackupSearch;
       try {
         next = await restoreBackupSearch();
       } catch {
         return;
       }
-      if (!alive) return;
-      await acceptStatus.current(next);
+      if (!listening || !latest()) return;
+      acceptStatus.current(next);
       try {
         const friends = await restoreAnsweredFriends();
-        if (alive) setAnswered(friends);
+        if (listening && latest()) setAnswered(friends);
       } catch {
         // Read again at the next account change.
       }
@@ -227,14 +234,17 @@ function RestoreOwnerBody({
     let unlisten: (() => void) | null = null;
     void listenForInvalidations((event) => {
       if (event.accountId !== null && event.accountId !== accountId) return;
-      if (event.full || event.scopes.some((scope) => scope.kind === "account")) void readStatus();
+      if (event.full || event.scopes.some((scope) => scope.kind === "account")) {
+        reads.supersede();
+        void readStatus();
+      }
     }).then((stop) => {
-      if (!alive) { stop(); return; }
+      if (!listening) { stop(); return; }
       unlisten = stop;
       // A change between the first read and the subscription.
       void readStatus();
     }, () => undefined);
-    return () => { alive = false; unlisten?.(); };
+    return () => { listening = false; reads.supersede(); unlisten?.(); };
   }, [accountId, readStatus]);
   const pollMs = restorePollMs(phase, status, asking);
   useEffect(() => {
@@ -242,6 +252,35 @@ function RestoreOwnerBody({
     const timer = window.setInterval(() => void readStatus(), pollMs);
     return () => window.clearInterval(timer);
   }, [pollMs, readStatus]);
+
+  const pending = pendingRestoreCopy(status);
+  const pendingIdentity = pending === null ? null : restoreCopyIdentity(pending);
+  const decision = pending === null ? null : disposition(pending);
+  const inboxKey = pendingIdentity !== null && decision === null ? `backup-found:${pendingIdentity}` : null;
+  const inboxReady = useStore(inboxStore, (state) => state.accountId === accountId && state.ready);
+  const holder = status?.kind === "confirm_install" ? status.holderName ?? "" : "";
+  const settledStatus = status?.kind === "none" || status?.kind === "ended" || status?.kind === "installed";
+  useEffect(() => {
+    if (!inboxReady || (pendingIdentity === null && !settledStatus)) return;
+    const reconcile = () => {
+      const inbox = inboxStore.getState();
+      if (!current() || inbox.accountId !== accountId) return;
+      const settled = new Set(inbox.document.items.flatMap((item) =>
+        item.kind === "backupFound" && item.source.type === "status" && item.outcome === null && item.source.key !== inboxKey
+          ? [item.source.key] : []));
+      if (settled.size > 0) resolveInbox({ resolvedStatuses: settled });
+    };
+    reconcile();
+    // The publisher can insert a queued event after the user has already made a decision.
+    const stop = inboxStore.subscribe((next, previous) => {
+      if (next.document.items !== previous.document.items) reconcile();
+    });
+    if (inboxKey !== null) publishInboxEvent(accountId, {
+      id: inboxKey, kind: "backupFound", at: Date.now(), actor: "", context: holder,
+      source: { type: "status", key: inboxKey, route: "/settings/privacy?tab=security" }, ext: {},
+    });
+    return stop;
+  }, [accountId, inboxKey, inboxReady, holder, pendingIdentity, settledStatus]);
 
   // What the installed copy could not bring back yet: settings that did not apply, and signed
   // records that wait for a friend or device to sync them. Before a reload, it waits in
@@ -317,12 +356,6 @@ function RestoreOwnerBody({
       offered.current = true;
       return;
     }
-    if (chosenSource.current === "friend") {
-      if (!available) return;
-      offered.current = true;
-      openRestoreAsk();
-      return;
-    }
     if (!askOffersItself(available, restoreAskDismissed(accountId), status, chosenSource.current)) return;
     offered.current = true;
     openRestoreAsk();
@@ -333,93 +366,231 @@ function RestoreOwnerBody({
     return secret === null ? null : secret === "" ? undefined : secret;
   }
 
+  const askBlocksRestore = () => friendRequests.get(accountId)?.cancelled === false;
+
+  async function runRestoreAction<T>(action: () => Promise<T>): Promise<T | null> {
+    if (working.current || !current() || askBlocksRestore()) return null;
+    working.current = true;
+    reads.supersede();
+    setBusy(true);
+    try {
+      return await action();
+    } catch (error) {
+      if (current()) toast.show({ tone: "danger", title: messages.settings.accountBackupImportFailed(commandErrorCode(error)), dedupeKey: "restore-confirm" });
+      return null;
+    } finally {
+      working.current = false;
+      if (current()) {
+        setBusy(false);
+        void readStatus();
+      }
+    }
+  }
+
+  function remember(key: RestoreCopyKey, result: "deferred" | "finished") {
+    const identity = restoreCopyIdentity(key);
+    decisions.current.set(identity, result);
+    rememberRestoreDisposition(key, result);
+    if (inboxStore.getState().accountId === accountId) {
+      resolveInbox({ resolvedStatuses: new Set([`backup-found:${identity}`]) });
+    }
+  }
+
+  async function finishInstall(installed: Extract<RestoreBackupSearch, { kind: "installed" }>, secret?: string) {
+    const { key } = installed;
+    if (key === null) return;
+    const identity = restoreCopyIdentity(key);
+    const stillSelected = () => {
+      const shown = currentStatus.current;
+      return current() && shown?.kind === "installed" && shown.key !== null && restoreCopyIdentity(shown.key) === identity;
+    };
+    if (!stillSelected()) return;
+    let result;
+    try {
+      result = await completeRestoreBackupInstall(accountId, installed, secret, stillSelected);
+    } catch (error) {
+      if (secret !== undefined || commandErrorCode(error) !== "app_password_current_required" || !stillSelected()) throw error;
+      const password = await rootPasswordForAction();
+      if (password === null || !stillSelected()) return;
+      result = await completeRestoreBackupInstall(accountId, installed, password, stillSelected);
+    }
+    if (!stillSelected() || result.kind === "cancelled") return;
+    if (result.kind === "incomplete") {
+      setPartial({ identity, history: result.history });
+      return;
+    }
+    remember(key, "finished");
+    setPartial(null);
+    closeAsk();
+    void refreshBackupBuddies().catch(() => undefined);
+    if (phaseRef.current !== "backup") void noteRestoreAttempt(null, true).catch(() => undefined);
+    acceptActionStatus({ ...result.delivery, key: null, ciphertextHash: null, preferences: null, history: null });
+    announceRestoreOmissions(result.delivery, result.reload);
+    toast.show({ tone: "positive", title: messages.devices.restore.installedDetail(installed.contacts,
+      installed.spaces, installed.contactsWaiting, installed.contactsFailed), dedupeKey: "restore-installed" });
+    if (result.reload) window.location.reload();
+  }
+
+  function runUnlock(action: UnlockAction) {
+    const matches = () => {
+      const shown = currentStatus.current;
+      if (!current() || (shown?.kind !== "confirm_install" && shown?.kind !== "needs_unlock")) return false;
+      const next = shown.action;
+      return action.kind === "fetch"
+        ? next.kind === "fetch" && next.target === action.target
+        : !reviewRejected(action.token) && next.kind === "install" && next.token === action.token &&
+          restoreCopyIdentity(next.key) === restoreCopyIdentity(action.key);
+    };
+    return runRestoreAction(async () => {
+      if (!matches()) return null;
+      const password = await rootPasswordForAction();
+      if (password === null || !matches()) return null;
+      const next = await confirmRestoreBackup(action, password);
+      if (!current()) return null;
+      if (action.kind === "install" && next.kind === "changed") {
+        rejectedTokens.current.add(action.token);
+        writeSession(rejectedKey(action.token), "1");
+        setReviewNeedsRetry(true);
+        setRestorePhase("done");
+      }
+      acceptActionStatus(next);
+      if (next.kind === "changed" || next.kind === "failed" || next.kind === "ended" || next.kind === "none") closeAsk();
+      if (action.kind === "install" && next.kind === "installed") await finishInstall(next, password);
+      return next;
+    });
+  }
+
+  const fetchAction = status?.kind === "needs_unlock" && status.action.kind === "fetch" ? status.action : null;
+  const showFetch = fetchAction !== null && (askOpen ||
+    (!startedEmpty && phase !== "done" && dismissedFetch !== fetchAction.target));
+  const retryFetchTarget = fetchAction !== null && !showFetch && !startedEmpty ? fetchAction.target : null;
+  const retry = useRef<(target: string | null) => void>(() => {});
+  retry.current = (target) => {
+    if (target !== null) {
+      void runUnlock({ kind: "fetch", target });
+      return;
+    }
+    void runRestoreAction(async () => {
+      acceptActionStatus(await confirmRestoreBackup({ kind: "retry" }));
+    });
+  };
+  const searchFailure = retryFetchTarget !== null ? "fetch" : reviewNeedsRetry ? "changed"
+    : status?.kind === "changed" || status?.kind === "failed" ? status.kind : null;
+  useEffect(() => {
+    if (searchFailure === null) return;
+    const text = messages.devices.restore;
+    let active = true;
+    const cue = toast.show({
+      tone: "warning", title: searchFailure === "fetch" ? text.fetchUnlock
+        : searchFailure === "changed" ? text.targetChanged : text.searchFailed,
+      duration: "persistent", dedupeKey: "restore-search-retry",
+      action: { label: messages.common.retry, onAction() { if (active) retry.current(retryFetchTarget); } },
+    });
+    return () => {
+      active = false;
+      toast.dismiss(cue);
+    };
+  }, [searchFailure, retryFetchTarget, messages]);
+
   async function askFriend(target: AskTarget): Promise<AskResult> {
+    if (!current() || working.current || friendRequests.has(accountId)) return { busy: true };
+    const request = { cancelled: false };
+    const currentAsk = () => current() && !request.cancelled;
+    friendRequests.set(accountId, request);
+    askRequest.current = request;
+    let offerToDecline: string | undefined;
     setAsking(true);
     try {
+      const previousOffer = offersToDecline.get(accountId);
+      if (previousOffer !== undefined) await declineOffer(accountId, previousOffer);
+      if (!currentAsk()) return { errorCode: "account_import_selection_changed" };
       const password = await rootPasswordForAction();
-      if (password === null) return { errorCode: "app_password_current_required" };
+      if (password === null || !currentAsk()) return { errorCode: "app_password_current_required" };
       const result = await askFriendForRestoreBackup(
         "code" in target ? { code: target.code } : { accountId: target.accountId },
         password,
       );
-      await acceptStatus.current(result.status);
+      offerToDecline = result.review?.offerId;
+      if (!currentAsk()) return { errorCode: "account_import_selection_changed" };
+      acceptActionStatus(result.status);
+      if (result.outcome === "installed" && pendingRestoreCopy(result.status) === null) closeAsk();
       if (result.outcome === "review" && result.review !== null) {
         const summary = mergeSummary(result.review, unsetPreferenceDocuments(accountId, result.review.documents));
-        if (summary === null) {
-          void declineFriendBackup().catch(() => undefined);
-          return { nothing: result.review };
-        }
+        if (summary === null) return { nothing: result.review };
         closeAsk();
-        void confirmMerge(result.review, summary);
+        if (await confirmMerge(result.review, summary, currentAsk)) offerToDecline = undefined;
         return { outcome: "review" };
       }
       // Outside a restore no found copy waits for an unlock: the account key did not open here.
       if (result.outcome === "needs_unlock" && !searchOpen(result.status)) return { errorCode: "device_admin_unavailable" };
-      // Closed while it ran: the result still says what came back.
-      if (!restoreAskStore.getState().open && result.status.kind === "installed") {
-        toast.show({ tone: "positive", title: messages.devices.restore.ask.back(result.status.contacts, result.status.spaces), dedupeKey: "restore-ask" });
-      }
       return { outcome: result.outcome };
     } catch (error) {
       return { errorCode: commandErrorCode(error) };
     } finally {
-      setAsking(false);
-    }
-  }
-  async function unlockAsked(): Promise<RestoreBackupSearch | null> {
-    try {
-      const password = await rootPasswordForAction();
-      if (password === null) return null;
-      const next = await confirmRestoreBackup(true, password);
-      await acceptStatus.current(next);
-      return next;
-    } catch (error) {
-      toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-confirm" });
-      return null;
+      if (offerToDecline !== undefined) {
+        offersToDecline.set(accountId, offerToDecline);
+        if (current()) {
+          try {
+            await declineOffer(accountId, offerToDecline);
+          } catch (error) {
+            if (current()) toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-ask-decline" });
+          }
+        }
+      }
+      askRequest.current = null;
+      friendRequests.delete(accountId);
+      if (current()) {
+        setAsking(false);
+        void readStatus();
+      }
     }
   }
   function closeAsk() {
+    if (!current()) return;
     dismissRestoreAsk(accountId);
     closeRestoreAsk();
   }
+  function dismissAsk() {
+    if (askRequest.current !== null) askRequest.current.cancelled = true;
+    closeAsk();
+  }
   // Owner request 2026-11-06: the reviewed copy merges only once the person confirms.
-  async function confirmMerge(review: BackupMergeReview, summary: MergeSummary) {
+  async function confirmMerge(review: BackupMergeReview, summary: MergeSummary, currentAsk: () => boolean): Promise<boolean> {
     const merge = messages.devices.restore.ask.merge;
+    let nativeMerge: Promise<BackupMergeResult> | undefined;
+    let merged = false;
     const answer = await confirm<BackupMergeResult>({
       title: merge.title,
       description: merge.description,
       details: <BackupMergeFacts review={review} summary={summary} />,
       confirmLabel: merge.confirm,
-      action: async () => {
+      action: async (signal) => {
         try {
-          return { ok: true, value: await mergeFriendBackup() };
+          if (!currentAsk() || signal.aborted) return { ok: false, message: messages.devices.restore.targetChanged };
+          nativeMerge = mergeFriendBackup(review.offerId);
+          const result = await nativeMerge;
+          merged = true;
+          return { ok: true, value: result };
         } catch (error) {
           return { ok: false, message: messages.devices.error(commandErrorCode(error)) };
         }
       },
     });
-    if (answer.status !== "confirmed") {
-      void declineFriendBackup().catch(() => undefined);
-      return;
-    }
-    if (answer.value === undefined) return;
-    const merged = answer.value;
-    const filled = completeBackupMerge(accountId, merged);
+    // Closing the confirmation host can resolve its queue before the native command returns.
+    await nativeMerge?.catch(() => undefined);
+    if (!currentAsk() || answer.status !== "confirmed" || answer.value === undefined) return merged;
+    const result = answer.value;
+    const filled = completeBackupMerge(accountId, result);
     toast.show({
       tone: "positive",
-      title: merge.added(merged.contacts + merged.contactsWaiting, merged.spaces, filled.settings),
+      title: merge.added(result.contacts + result.contactsWaiting, result.spaces, filled.settings),
       dedupeKey: "backup-merge",
       ...(filled.reload ? { action: { label: messages.settings.accountBackupImportRestart, onAction() { window.location.reload(); } } } : {}),
     });
-    if (merged.settingsSkipped.length > 0) {
+    if (result.settingsSkipped.length > 0) {
       toast.show({ tone: "warning", title: messages.settings.accountBackupSettingsSkipped, dedupeKey: "backup-merge-skipped" });
     }
-  }
-  function finishAsk() {
-    closeAsk();
-    const current = restoreAskStore.getState().status;
-    if (current?.kind === "installed") writeSession(CONTINUED_KEY, `${accountId}:${current.version}`);
-    void toDevices();
+    return merged;
   }
 
   // #66: the "Remove unused devices" notice: its id, so it goes on Review, on the review's end, when
@@ -446,11 +617,12 @@ function RestoreOwnerBody({
     if (live !== null && unusedReviewRows(reviewRows.current, live).length === 0) dismissReview.current();
   }, [accountId, liveUnused]);
 
-  async function toDevices() {
-    finish();
+  async function toDevices(settle = true) {
+    if (!current()) return;
+    setRestorePhase("done");
     // #65: the person went on from the restore step: no prompt of this restore offers itself again.
-    void noteRestoreAttempt(null, true).catch(() => undefined);
-    if (reload.current || readSession(REVIEWED_KEY) === accountId) return;
+    if (settle) void noteRestoreAttempt(null, true).catch(() => undefined);
+    if (readSession(REVIEWED_KEY) === accountId) return;
     let others: OwnDeviceReview[];
     try {
       // Only devices the account still lets act: a removed one never comes back here.
@@ -458,7 +630,7 @@ function RestoreOwnerBody({
     } catch {
       return;
     }
-    const live = liveDevicesOf(accountId);
+    const live = current() ? liveDevicesOf(accountId) : null;
     if (live === null || unusedReviewRows(others, live).length === 0) return;
     const text = messages.devices.restore;
     dismissReviewToast();
@@ -472,76 +644,83 @@ function RestoreOwnerBody({
       action: {
         label: text.review,
         onAction() {
+          if (!current()) return;
           dismissReview.current();
           // The list as it is now, not as it was when the notice appeared.
           void restoreDeviceReview().then((current) => {
-            const rows = liveReviewRows(current, liveDevicesOf(accountId));
+            const live = liveDevicesOf(accountId);
+            if (!alive.current || live === null) return;
+            const rows = liveReviewRows(current, live);
             if (rows.length === 0) return;
             setDevices(rows);
-            setPhase("devices");
+            setRestorePhase("devices");
           }, () => undefined);
         },
       },
     });
   }
   function finishDevices() {
+    if (!current()) return;
     writeSession(REVIEWED_KEY, accountId);
     dismissReviewToast();
-    finish();
-  }
-  function finish() {
-    setPhase("done");
-    if (reload.current) window.location.reload();
+    setRestorePhase("done");
   }
 
-  if (askOpen && phase !== "devices" && !startedEmpty) {
-    return <AskFriendDialog status={status} friends={contacts.filter((contact) => contact.state === "accepted")}
-      onAsk={askFriend} onUnlock={unlockAsked} onDone={finishAsk} onClose={closeAsk} />;
-  }
-  if (!startedEmpty && phase === "backup" && status !== null && !(status.kind === "searching" && status.deviceSynced)) {
-    return <BackupStep status={status} onAsk={available ? openRestoreAsk : undefined} onSkip={async () => {
-      // Skipping is the person's "start fresh": a later backup may replace the old copies.
-      const text = messages.devices.restore;
-      const answer = await confirm({ title: text.skipTitle, description: text.skipDescription,
-        confirmLabel: text.continueWithoutBackup, tone: "danger" });
-      if (answer.status !== "confirmed") return;
-      // U1: leave only once the choice is saved; a failed save keeps this step.
-      try {
-        await skipRestoreBackupSearch();
-      } catch (error) {
-        toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-skip" });
-        return;
-      }
-      void toDevices();
-    }}
-      onContinue={() => {
-        if (status.kind === "installed") writeSession(CONTINUED_KEY, `${accountId}:${status.version}`);
-        void toDevices();
-      }} onUnlock={async () => {
-        const password = await rootPasswordForAction();
-        if (password !== null) await acceptStatus.current(await confirmRestoreBackup(true, password));
+  if (phase === "devices" && devices !== null) return <DevicesStep accountId={accountId} devices={devices} onDone={finishDevices} />;
+  const waitingForAsk = askBlocksRestore();
+  const view = restoreDecisionView(status, decision === "finished" || (decision === "deferred" && !askOpen));
+  if (pending !== null && (!startedEmpty || askOpen) && view !== null &&
+    (status?.kind === "confirm_install" || status?.kind === "installed")) {
+    return <RestoreDecisionDialog key={pendingIdentity} status={status} busy={busy} waitingForAsk={waitingForAsk}
+      history={partial !== null && partial.identity === pendingIdentity ? partial.history : null}
+      onDismiss={() => {
+        if (working.current || !current() || currentStatus.current !== status) return;
+        remember(pending, "deferred");
+        closeAsk();
+        setStatus({ ...status });
+        if (phase === "backup") void toDevices(false);
+        void readStatus();
+      }}
+      onConfirm={() => {
+        if (status.kind === "confirm_install") void runUnlock(status.action);
+        else void runRestoreAction(() => finishInstall(status));
       }} />;
   }
-  if (phase === "devices" && devices !== null) return <DevicesStep accountId={accountId} devices={devices} onDone={finishDevices} />;
-  // RT-12: a copy older than a known newer backup waits for the person even during the backup step.
-  if (!startedEmpty && status?.kind === "confirm_install" && deferred !== status.version
-    && (phase !== "backup" || status.newerKnown !== null)) {
-    return <ConfirmInstall status={status} onAnswer={async (install) => {
-      if (!install) { setDeferred(status.version); return; }
-      try {
-        const password = await rootPasswordForAction();
-        if (password === null) return;
-        const next = await confirmRestoreBackup(true, password);
-        setStatus(next);
-        if (next.kind === "installed" && !completed.current) {
-          completed.current = true;
-          const reloadNow = await completeRestoreBackupInstall(accountId, next);
-          announceRestoreOmissions(next, reloadNow);
-          if (reloadNow) window.location.reload();
-        }
-      } catch (error) {
-        toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-confirm" });
-      }
+  if (status?.kind === "needs_unlock" && (showFetch ||
+    (pending !== null && (askOpen || (!startedEmpty && decision === null))))) {
+    return <BackupStep status={status} busy={busy} waitingForAsk={waitingForAsk} dismissOnly onSkip={() => {
+      if (working.current || !current() || currentStatus.current !== status) return;
+      if (pending !== null) remember(pending, "deferred");
+      if (status.action.kind === "fetch") setDismissedFetch(status.action.target);
+      dismissAsk();
+      setStatus({ ...status });
+      if (phase === "backup") void toDevices(false);
+      else setRestorePhase("done");
+      void readStatus();
+    }} onUnlock={() => void runUnlock(status.action)} />;
+  }
+  if (askOpen) {
+    return <AskFriendDialog status={status} friends={contacts.filter((contact) => contact.state === "accepted")}
+      onAsk={askFriend} onClose={dismissAsk} />;
+  }
+  if (!startedEmpty && phase === "backup" && status !== null &&
+    (restoreStepHolds(status, decision !== null) || status.kind === "asking")) {
+    return <BackupStep status={status} busy={busy} waitingForAsk={waitingForAsk} onAsk={available ? openRestoreAsk : undefined} onSkip={() => {
+      void runRestoreAction(async () => {
+        const text = messages.devices.restore;
+        const answer = await confirm({ title: text.skipTitle, description: text.skipDescription,
+          confirmLabel: text.continueWithoutBackup, tone: "danger" });
+        if (answer.status !== "confirmed" || !current()) return;
+        // A review or install that arrived during the confirmation owns the next decision.
+        const latest = await restoreBackupSearch();
+        if (!current()) return;
+        acceptActionStatus(latest);
+        if (latest.kind === "needs_unlock" || restoreDecisionView(latest, false) !== null ||
+          !(restoreStepHolds(latest) || latest.kind === "asking")) return;
+        // Leave only once Skip is saved. A failed save keeps this step.
+        await skipRestoreBackupSearch();
+        void toDevices();
+      });
     }} />;
   }
   if (answered.length > 0 && !answeredDeferred && phase !== "backup" && phase !== "devices") {
@@ -549,8 +728,10 @@ function RestoreOwnerBody({
       const skip = answered.map((friend) => friend.accountId).filter((id) => !keep.includes(id));
       try {
         await decideRestoreAnsweredFriends(keep, skip);
-        setAnswered([]);
-        void readStatus();
+        if (current()) {
+          setAnswered([]);
+          void readStatus();
+        }
       } catch (error) {
         toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-answered" });
       }
@@ -559,43 +740,48 @@ function RestoreOwnerBody({
   return null;
 }
 
-function BackupStep({ status, onAsk, onSkip, onContinue, onUnlock }: {
+function BackupStep({ status, busy, waitingForAsk, dismissOnly = false, onAsk, onSkip, onUnlock }: {
   status: RestoreBackupSearch;
+  busy: boolean;
+  waitingForAsk: boolean;
+  dismissOnly?: boolean;
   /** #59: opens "Get your backup from a trusted friend"; absent when this device may not ask. */
   onAsk?: () => void;
   onSkip(): void;
-  onContinue(): void;
-  onUnlock(): Promise<void>;
+  onUnlock?: () => void;
 }) {
   const { messages } = useI18n();
   const text = messages.devices.restore;
-  const [unlocking, setUnlocking] = useState(false);
-  const installed = status.kind === "installed" ? status : null;
   const device = status.kind === "searching" ? status.deviceName : null;
-  const footer = installed !== null
-    ? <HubButton variant="primary" onClick={onContinue}>{text.continue}</HubButton>
-    : <>
-      <HubButton variant="secondary" onClick={onSkip}>{text.continueWithoutBackup}</HubButton>
+  const fetching = status.kind === "needs_unlock" && status.action.kind === "fetch";
+  const dismissLocked = busy || (waitingForAsk && !dismissOnly);
+  const footer = <>
+      <HubButton variant="secondary" disabled={dismissLocked} onClick={onSkip}>{dismissOnly ? text.notNow : text.continueWithoutBackup}</HubButton>
       {!device && onAsk !== undefined && (status.kind === "searching" || status.kind === "asking") && (
-        <HubButton variant="primary" onClick={onAsk}>{text.askFriend}</HubButton>
+        <HubButton variant="primary" disabled={busy || waitingForAsk} onClick={onAsk}>{text.askFriend}</HubButton>
       )}
       {status.kind === "needs_unlock" && (
-        <HubButton variant="primary" state={Boolean(unlocking) ? "busy" : "idle"} disabled={unlocking}
-          onClick={() => { setUnlocking(true); void onUnlock().finally(() => setUnlocking(false)); }}>{text.restore}</HubButton>
+        <HubButton variant="primary" state={busy ? "busy" : "idle"} disabled={busy || waitingForAsk} onClick={onUnlock}>
+          {fetching ? text.unlockToFetch : text.restore}
+        </HubButton>
       )}
     </>;
   return (
     <HubStatusDialog
       open
-      onClose={installed !== null ? onContinue : onSkip}
+      onClose={onSkip}
+      dismissLocked={dismissLocked}
       size="md"
       title={text.title}
       closeLabel={messages.common.close}
-      step={installed !== null ? text.installed : status.kind === "found" ? text.found
-        : status.kind === "needs_unlock" ? text.needsUnlock : device ? text.connectingDevice(device) : text.searching}
-      result={installed === null ? null
-        : text.installedDetail(installed.contacts, installed.spaces, installed.contactsWaiting, installed.contactsFailed)}
-      tip={installed === null && !device ? { label: messages.common.details, children: text.searchingDetail } : undefined}
+      step={status.kind === "found" ? text.found
+        : status.kind === "needs_unlock" ? fetching ? text.fetchUnlock : text.needsUnlock
+          : device ? text.connectingDevice(device) : text.searching}
+      content={<>
+        {waitingForAsk && <p role="status">{text.askPending}</p>}
+        {status.kind === "needs_unlock" && status.action.kind === "install" && text.settingsOverwrite}
+      </>}
+      tip={!device && status.kind !== "needs_unlock" ? { label: messages.common.details, children: text.searchingDetail } : undefined}
       footer={footer}
     />
   );
@@ -730,16 +916,20 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
   );
 }
 
-function ConfirmInstall({ status, onAnswer }: {
-  status: Extract<RestoreBackupSearch, { kind: "confirm_install" }>;
-  onAnswer(install: boolean): Promise<void>;
+function RestoreDecisionDialog({ status, history, busy, waitingForAsk, onDismiss, onConfirm }: {
+  status: Extract<RestoreBackupSearch, { kind: "confirm_install" | "installed" }>;
+  history: ImportedHistory | null;
+  busy: boolean;
+  waitingForAsk: boolean;
+  onDismiss(): void;
+  onConfirm(): void;
 }) {
   const { messages, localeTag } = useI18n();
   const text = messages.devices.restore;
-  const [busy, setBusy] = useState(false);
   // #64: the holder by name, never by id; the copy's own date, else when it was found.
-  const holder = status.holderName?.trim() || null;
-  const made = status.preview?.createdAtMs ?? null;
+  const review = status.kind === "confirm_install" ? status : null;
+  const holder = review?.holderName?.trim() || null;
+  const made = review?.preview?.createdAtMs ?? null;
   const fact = (label: string, value: string) => (
     <div data-scope="restore-confirm" data-part="fact" className="hub-has-scope hub-scope-restore-confirm hub-has-part hub-part-fact">
       <dt data-type="caption">{label}</dt>
@@ -747,22 +937,29 @@ function ConfirmInstall({ status, onAnswer }: {
     </div>
   );
   return (
-    <HubDialog open onClose={() => void onAnswer(false)} size="sm" role="alertdialog" title={text.confirmTitle}
-      description={text.confirmBody(holder)} closeLabel={messages.common.close}
+    <HubDialog open onClose={onDismiss} dismissLocked={busy} busy={busy} size="sm" role="alertdialog"
+      title={review === null ? messages.settings.accountBackupFinishImport : text.confirmTitle}
+      description={review === null ? text.settingsOverwrite : text.confirmBody(holder)} closeLabel={messages.common.close}
       footer={<>
-        <HubButton variant="secondary" disabled={busy} onClick={() => void onAnswer(false)}>{text.notNow}</HubButton>
-        <HubButton variant="primary" state={Boolean(busy) ? "busy" : "idle"} disabled={busy}
-          onClick={() => { setBusy(true); void onAnswer(true).finally(() => setBusy(false)); }}>{text.restore}</HubButton>
+        <HubButton variant="secondary" disabled={busy} onClick={onDismiss}>{text.notNow}</HubButton>
+        <HubButton variant="primary" state={busy ? "busy" : "idle"} disabled={busy || waitingForAsk} onClick={onConfirm}>
+          {history !== null ? messages.common.retry : review === null ? messages.settings.accountBackupFinishImport : text.restore}
+        </HubButton>
       </>}>
-      {status.newerKnown !== null && (
+      {waitingForAsk && <p role="status">{text.askPending}</p>}
+      {review !== null && <p>{text.settingsOverwrite}</p>}
+      {history !== null && <p role="status">
+        {messages.settings.accountBackupPartialHistory(history.entries, history.imported, history.refused)}
+      </p>}
+      {review?.newerKnown != null && (
         <p data-scope="restore-confirm" data-part="older" className="hub-has-scope hub-scope-restore-confirm hub-has-part hub-part-older">
-          {text.olderCopy(status.newerKnown)}
+          {text.olderCopy(review.newerKnown)}
         </p>
       )}
-      <dl data-scope="restore-confirm" data-part="facts" className="hub-has-scope hub-scope-restore-confirm hub-has-part hub-part-facts">
-        {fact(made === null ? text.confirmFound : text.confirmMade, formatDateTime(made ?? status.foundAtMs, localeTag))}
-        {status.preview !== null && fact(text.confirmHolds, text.holds(status.preview.contacts, status.preview.spaces))}
-      </dl>
+      {review !== null && <dl data-scope="restore-confirm" data-part="facts" className="hub-has-scope hub-scope-restore-confirm hub-has-part hub-part-facts">
+        {fact(made === null ? text.confirmFound : text.confirmMade, formatDateTime(made ?? review.foundAtMs, localeTag))}
+        {review.preview !== null && fact(text.confirmHolds, text.holds(review.preview.contacts, review.preview.spaces))}
+      </dl>}
     </HubDialog>
   );
 }

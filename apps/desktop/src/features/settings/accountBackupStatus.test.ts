@@ -22,6 +22,18 @@ it("file_003 resumes to the exact delivery and waits for a successful finish", a
   await expect(resumeAccountBackupImport(account, "")).resolves.toMatchObject({ kind: "imported" });
 });
 
+it("file_003 ignores a finish acknowledgement after the account changes", async () => {
+  let current = true;
+  let acknowledge!: (value: unknown) => void;
+  vi.mocked(invoke).mockReset().mockResolvedValueOnce(imported)
+    .mockReturnValueOnce(new Promise((resolve) => { acknowledge = resolve; }));
+  const result = resumeAccountBackupImport(account, "", undefined, () => current);
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+  current = false;
+  acknowledge(null);
+  await expect(result).resolves.toEqual({ kind: "cancelled" });
+});
+
 it("file_003 leaves refused and gapped history pending until explicit discard", async () => {
   for (const refused of [0, 1]) {
     const history = { ...imported.history, refused, incomplete: true };
@@ -55,8 +67,12 @@ it("file_003 keeps the skipped file until its exact replacement is confirmed", a
 });
 
 it("file_003 discards only after a separate acknowledgment and ignores a superseded import", async () => {
-  vi.mocked(invoke).mockReset().mockResolvedValueOnce(imported);
-  await expect(resumeAccountBackupImport(account, "", undefined, () => false)).resolves.toEqual({ kind: "cancelled" });
+  let current = true;
+  vi.mocked(invoke).mockReset().mockImplementationOnce(async () => {
+    current = false;
+    return imported;
+  });
+  await expect(resumeAccountBackupImport(account, "", undefined, () => current)).resolves.toEqual({ kind: "cancelled" });
   expect(invoke).toHaveBeenCalledTimes(1);
   const partial = { ...imported, history: { ...imported.history, incomplete: true } };
   vi.mocked(invoke).mockResolvedValueOnce(partial);

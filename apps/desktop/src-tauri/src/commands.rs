@@ -2058,6 +2058,15 @@ pub async fn confirm_restore_backup(
     result.map_err(Into::into)
 }
 
+/// A direct ask and the native ID of its merge preview, when one is available.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreBackupAskWithOffer {
+    #[serde(flatten)]
+    response: crate::state::RestoreBackupAskResponse,
+    offer_id: Option<String>,
+}
+
 /// #59: asks a trusted friend (by friend code or known account) directly for the backup.
 #[tauri::command]
 pub async fn ask_friend_for_restore_backup(
@@ -2066,29 +2075,48 @@ pub async fn ask_friend_for_restore_backup(
     root_password: Option<String>,
     app: AppHandle,
     state: Active,
-) -> Result<crate::state::RestoreBackupAskResponse, CommandError> {
-    let result = state
-        .ask_friend_for_restore_backup(code, account_id, root_password)
-        .await;
+) -> Result<RestoreBackupAskWithOffer, CommandError> {
+    let result = hub_app::HubApp::request_backup_merge_offer(
+        async {
+            state
+                .ask_friend_for_restore_backup(code, account_id, root_password)
+                .await
+                .map_err(CommandError::from)
+        },
+        CommandError::from_code,
+    )
+    .await;
     emit_revision(&app, &state, state.revision());
-    result.map_err(Into::into)
+    let (response, offer_id) = result?;
+    Ok(RestoreBackupAskWithOffer { response, offer_id })
 }
 
 /// Owner request 2026-11-06: merges the friend's copy the person reviewed.
 #[tauri::command]
 pub async fn merge_friend_backup(
+    offer_id: String,
     app: AppHandle,
     state: Active,
 ) -> Result<crate::state::BackupMergeResponse, CommandError> {
-    let result = state.merge_friend_backup().await;
+    let result = hub_app::HubApp::act_on_backup_merge_offer(
+        offer_id,
+        async { state.merge_friend_backup().await.map_err(CommandError::from) },
+        CommandError::from_code,
+    )
+    .await;
     emit_revision(&app, &state, state.revision());
-    result.map_err(Into::into)
+    result
 }
 
 /// Owner request 2026-11-06: drops the friend's copy the person reviewed.
 #[tauri::command]
-pub fn decline_friend_backup(state: Active) -> Result<(), CommandError> {
-    state.decline_friend_backup().map_err(Into::into)
+pub async fn decline_friend_backup(offer_id: String, state: Active) -> Result<(), CommandError> {
+    hub_app::HubApp::act_on_backup_merge_offer(
+        offer_id,
+        async { state.decline_friend_backup().map_err(CommandError::from) },
+        CommandError::from_code,
+    )
+    .await
 }
 
 /// #59: whether "Get your backup from a trusted friend" offers itself after a restore.

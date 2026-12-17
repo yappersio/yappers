@@ -105,7 +105,7 @@ export const settingsMessages = {
     return `Guardas copias de seguridad de ${friends} ${rules.select(friends) === "one" ? "amigo" : "amigos"} (${size}).`;
   },
   accountBackupWaitingUnlock: "La clave de tu cuenta está bloqueada. Selecciona «Hacer copia ahora» e introduce la contraseña de la aplicación si se te pide.",
-  accountBackupFinishPrompt: "Tu archivo de copia de seguridad está listo para importar.",
+  accountBackupFinishPrompt: "Hay una copia de seguridad pendiente de terminar de importar.",
   accountBackupNoFriends: "Añade amigos para elegir amigos de confianza.",
   accountBackupBuddyVerified: (ago: string) => `Te protegen, verificado ${ago}`,
   accountBackupBuddyVerifiedNow: "Te protegen, verificado ahora mismo",
