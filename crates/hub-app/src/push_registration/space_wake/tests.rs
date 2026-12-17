@@ -163,6 +163,18 @@ fn a_plan_never_exceeds_the_store_caps() {
             .any(|row| row.endpoint == [7; 32]),
         "the selected waker keeps its registration"
     );
+    let (_, sent) = registrations(&plan).pop().unwrap();
+    let mut lost_replacement = plan.state;
+    super::runtime::rearm_unacknowledged(
+        &cleanup.state,
+        &mut lost_replacement,
+        wakers[0].endpoint.into_bytes(),
+    );
+    let next = super::plan(
+        &lost_replacement,
+        &input(&mailboxes, &wakers, &settings, NOW + 3),
+    );
+    assert!(registrations(&next)[0].1.revision > sent.revision);
 }
 
 /// The test's stand-in for the secret-keyed id: deterministic and device-blind.

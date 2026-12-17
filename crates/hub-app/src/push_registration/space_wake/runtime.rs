@@ -247,6 +247,14 @@ impl PushNetwork {
                         current,
                     )
                     .await;
+            } else if membership {
+                // A displaced waker can still accept a clear over a new session.
+                // Former members use the sessions they still hold.
+                let _ = tokio::time::timeout(
+                    DIAL_WAIT,
+                    sessions.ensure_session_with_device(room_id, *waker_account, *waker_device),
+                )
+                .await;
             }
             if active && current_after_dial {
                 // Re-read the ledger on retry even if the planned row was
@@ -284,23 +292,23 @@ impl PushNetwork {
                     registration.not_after_ms = registration.not_after_ms.min(expiry);
                 }
             }
-            if !active || current_after_dial {
-                let acked = self
-                    .send_registration(
-                        sessions,
-                        room_id,
-                        *endpoint,
-                        *waker_account,
-                        *waker_device,
-                        *encryption_key,
-                        registration,
-                        &device,
-                        &mut next,
-                        current,
-                    )
-                    .await?;
-                retry |= !acked;
-            }
+            let answer = if !active || current_after_dial {
+                self.send_registration(
+                    sessions,
+                    room_id,
+                    *endpoint,
+                    *waker_account,
+                    *waker_device,
+                    *encryption_key,
+                    registration,
+                    &device,
+                    &mut next,
+                    current,
+                )
+                .await
+            } else {
+                Ok(false)
+            };
             if active && !current() {
                 // The policy, signer or recipient changed while we were waiting.
                 // Retire the exact grants tracked for this attempted recipient.
@@ -329,6 +337,7 @@ impl PushNetwork {
             self.app
                 .store()
                 .set_space_wake_member(account, room_id, &next)?;
+            retry |= !answer?;
         }
         if !membership
             && next.level == 0
@@ -351,11 +360,18 @@ impl PushNetwork {
         waker: &SpaceWakeWaker,
     ) -> bool {
         let rooms = self.app.scoped_rooms();
-        rooms.space_wake_local().is_some_and(|(live, account)| {
-            account == self.account_id
-                && live.device_id() == device.device_id()
-                && live.generation() == device.generation()
-        }) && rooms.space_wake_member_membership(room, self.account_id) == Some(true)
+        self.app
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .is_some_and(|identity| identity.account_id() == self.account_id)
+            && rooms.space_wake_local().is_some_and(|(live, account)| {
+                account == self.account_id
+                    && live.device_id() == device.device_id()
+                    && live.generation() == device.generation()
+            })
+            && rooms.space_wake_member_membership(room, self.account_id) == Some(true)
             && rooms.space_wake_settings(self.account_id, room).as_ref() == Some(settings)
             && rooms.space_wake_current_waker(room, *waker, super::super::transport::wall_ms())
     }
