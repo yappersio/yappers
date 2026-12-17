@@ -48,6 +48,14 @@ describe("connected peer kinds", () => {
       en.connectedFriendRequest,
     ]);
   });
+  it("names this account's own device from its announced name, numbering only unnamed devices", () => {
+    const named = peer("1", { kind: "own_device", deviceId: "c".repeat(64), deviceGeneration: 2 });
+    const unnamed = peer("2", { kind: "own_device", deviceId: "d".repeat(64), deviceGeneration: 1 });
+    const names = connectedPeerNames(snapshot([named, unnamed]), en, () => null,
+      (row) => row.deviceId === "c".repeat(64) ? "omarchy" : null);
+    expect(names.get(named.endpointId)).toBe("omarchy");
+    expect(names.get(unnamed.endpointId)).toBe(en.otherDevice(null));
+  });
   it("uses the reported relay host and direct-path class in the caption", () => {
     expect(connectedPeerPath(peer("1", { directPaths: ["direct_lan"] }), en)).toBe(en.connectedDirectLan);
     expect(connectedPeerPath(peer("2", { directPaths: ["direct_internet"] }), en)).toBe(en.connectedDirectInternet);

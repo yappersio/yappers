@@ -28,17 +28,22 @@ export function connectedPeerGroups(snapshot: ConnectedPeersSnapshot): {
 
 /**
  * Every connected peer's name, by endpoint. The purpose tag the authenticating protocol attached
- * is the first source; a known server role or the Space/member name follows it. "Unknown
- * connection" is reserved for an endpoint no protocol has authenticated, never numbered.
+ * is the first source; a known server role or the Space/member name follows it. One of the
+ * account's own devices takes the name Device details knows from its signed declaration (else
+ * any identity name), and "Another device" is the fallback only when no name is known anywhere.
+ * "Unknown connection" is reserved for an endpoint no protocol has authenticated, never numbered.
  */
 export function connectedPeerNames(
   snapshot: ConnectedPeersSnapshot,
   text: MessageCatalog["devices"],
   contactName: (accountId: string) => string | null,
+  ownDeviceName: (peer: ConnectedPeer) => string | null = () => null,
 ): Map<string, string> {
   const known = (peer: ConnectedPeer) =>
     peer.displayName !== null && peer.displayName.trim() !== "" ? peer.displayName
       : peer.purposeAccountId !== null ? contactName(peer.purposeAccountId) : null;
+  const siblingName = (peer: ConnectedPeer): string | null =>
+    ownDeviceName(peer) ?? known(peer);
   const name = (peer: ConnectedPeer): string => {
     switch (peer.purpose) {
       case "space_member":
@@ -59,12 +64,12 @@ export function connectedPeerNames(
       case "unknown": return text.connectedUnknown;
     }
   };
-  const siblings = snapshot.peers.filter((peer) => peer.kind === "own_device" && known(peer) === null);
+  const siblings = snapshot.peers.filter((peer) => peer.kind === "own_device" && siblingName(peer) === null);
   const names = new Map<string, string>();
   for (const peer of snapshot.peers) {
     if (peer.kind === "own_device") {
       const sibling = siblings.indexOf(peer);
-      names.set(peer.endpointId, known(peer)
+      names.set(peer.endpointId, siblingName(peer)
         ?? text.otherDevice(siblings.length > 1 ? sibling + 1 : null));
     } else {
       names.set(peer.endpointId, name(peer));
