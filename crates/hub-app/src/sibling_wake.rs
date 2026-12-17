@@ -63,11 +63,29 @@ const MAX_SPACE_WAKE_REGISTRATION_CHANGES: usize = 4_096;
 struct LocalSpaceWakePolicy {
     enabled: bool,
     all_spaces: BTreeSet<RoomId>,
+    unresolved: BTreeSet<RoomId>,
     muted_spaces: BTreeSet<RoomId>,
     channels: BTreeMap<RoomId, BTreeMap<RoomChannelId, bool>>,
 }
 
 impl LocalSpaceWakePolicy {
+    // Only channels from a still-selected, unresolved All room may carry
+    // forward. Current explicit choices (especially mutes) always win.
+    fn retain_expansion(&self, next: &mut SiblingWakeState, previous: &SiblingWakeState) {
+        use hub_core::sibling_wake::MAX_WAKE_CHANNELS;
+        if self.unresolved.is_empty() || !next.enabled { return; }
+        let mut choices: BTreeMap<_,_> = next.channels.as_slice().iter().cloned()
+            .map(|choice| ((choice.room,choice.channel), choice)).collect();
+        for channel in previous.channels.as_slice() {
+            if choices.len() == MAX_WAKE_CHANNELS { break; }
+            if channel.all && self.unresolved.contains(&channel.room) {
+                choices.entry((channel.room,channel.channel)).or_insert_with(|| channel.clone());
+            }
+        }
+        next.channels = hub_core::bounded::BoundedVec::new(choices.into_values().collect())
+            .expect("bounded expansion");
+    }
+
     fn new(
         enabled: bool,
         all_spaces: impl IntoIterator<Item = RoomId>,
@@ -86,6 +104,7 @@ impl LocalSpaceWakePolicy {
         Self {
             enabled,
             all_spaces: all_spaces.into_iter().collect(),
+            unresolved: BTreeSet::new(),
             muted_spaces: muted_spaces.into_iter().collect(),
             channels: by_room,
         }
@@ -411,15 +430,7 @@ impl HubApp {
             channels,
             muted,
             |room| {
-                self.scoped_rooms()
-                    .channels(room)
-                    .map(|channels| {
-                        channels
-                            .into_iter()
-                            .map(|channel| channel.channel_id)
-                            .collect()
-                    })
-                    .map_err(|_| ())
+                self.scoped_rooms().space_wake_channels(account, room)
             },
         )
     }
@@ -435,11 +446,10 @@ impl HubApp {
     ) -> Result<(), &'static str> {
         use hub_core::sibling_wake::{MAX_WAKE_CHANNELS, MAX_WAKE_MUTED_SPACES};
         self.validate_wake_account(account)?;
-        let policy = LocalSpaceWakePolicy::new(enabled, all_spaces, muted, channels);
+        let mut policy = LocalSpaceWakePolicy::new(enabled, all_spaces, muted, channels);
         let mut selected = BTreeMap::new();
         let mut omitted_all = false;
         let mut omitted_mute = policy.muted_spaces.len() > MAX_WAKE_MUTED_SPACES;
-        let mut unresolved = false;
         let mut select = |channel: WakeChannel| {
             let key = (channel.room, channel.channel);
             if policy.muted_spaces.contains(&channel.room) || selected.contains_key(&key) {
@@ -461,20 +471,6 @@ impl HubApp {
                 }
             }
         }
-        let mut previous = BTreeMap::<RoomId, Vec<RoomChannelId>>::new();
-        if let Some(state) = self.sibling_wake.local(account) {
-            for channel in state
-                .channels
-                .as_slice()
-                .iter()
-                .filter(|channel| channel.all)
-            {
-                previous
-                    .entry(channel.room)
-                    .or_default()
-                    .push(channel.channel);
-            }
-        }
         'expand: for &room in &policy.all_spaces {
             if !enabled || policy.muted_spaces.contains(&room) {
                 continue;
@@ -482,8 +478,8 @@ impl HubApp {
             let expanded = match lookup(room) {
                 Ok(channels) => channels,
                 Err(()) => {
-                    unresolved = true;
-                    previous.remove(&room).unwrap_or_default()
+                    policy.unresolved.insert(room);
+                    continue;
                 }
             };
             for channel in expanded {
@@ -509,6 +505,7 @@ impl HubApp {
                 .take(MAX_WAKE_MUTED_SPACES)
                 .collect(),
         )?;
+        let unresolved = !policy.unresolved.is_empty();
         if self.publish_local_wake_policy(account, next, policy)?
             && enabled
             && (omitted_mute || omitted_all)
@@ -564,7 +561,7 @@ impl HubApp {
     fn publish_local_wake_policy(
         &self,
         account: AccountId,
-        sibling: SiblingWakeState,
+        mut sibling: SiblingWakeState,
         space: LocalSpaceWakePolicy,
     ) -> Result<bool, &'static str> {
         let (sibling_changed, space_changed) = {
@@ -575,6 +572,9 @@ impl HubApp {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             self.validate_wake_account(account)?;
+            if let Some((_, previous)) = local.as_ref().filter(|(owner, _)| *owner == account) {
+                space.retain_expansion(&mut sibling, previous);
+            }
             let sibling = Some((account, sibling));
             let space = Some((account, space));
             let changed = (*local != sibling, *policy != space);

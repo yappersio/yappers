@@ -21,6 +21,7 @@ impl SiblingWakeRuntime {
 }
 #[derive(Default)]
 struct Snapshot {
+    verified: bool,
     interests: BTreeMap<Device, SiblingWakeState>,
     reads: ReadPositions,
     /// Whether the manifest lists another active device than this one.
@@ -60,6 +61,7 @@ fn states(app: &HubApp, account: AccountId, own: Device) -> Snapshot {
         None,
     );
     Snapshot {
+        verified: true,
         interests: latest
             .into_iter()
             .map(|(key, (_, state))| (key, state.clone()))
@@ -113,7 +115,7 @@ impl SnapshotCache {
             .ok();
         if revision.is_none() || revision != self.revision {
             self.snapshot = states(&network.app, network.account_id, (network.device.device_id(), network.device.generation()));
-            self.revision = revision;
+            self.revision = self.snapshot.verified.then_some(revision).flatten();
             return true;
         }
         false
@@ -132,8 +134,12 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// A send's own timeout plus the margin its result needs to come back.
 const SEND_WINDOW: Duration = Duration::from_secs(6);
 fn restore_published(app: &HubApp, account: AccountId, state: &SiblingWakeState) {
-    app.sibling_wake.local.lock().unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_with(|| (account, state.clone()));
+    let mut local = app.sibling_wake.local.lock().unwrap_or_else(PoisonError::into_inner);
+    let policy = app.sibling_wake.local_space_policy.lock().unwrap_or_else(PoisonError::into_inner);
+    let (owner, next) = local.get_or_insert_with(|| (account, state.clone()));
+    if *owner == account && let Some((_, policy)) = policy.as_ref().filter(|(owner,_)| *owner == account) {
+        policy.retain_expansion(next, state);
+    }
 }
 
 async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
@@ -177,7 +183,16 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
             _ = app.sibling_wake.changed.notified() => {},
             _ = async { match deadline { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {},
         }
-        if let Some(local) = app
+        // Never sign an incomplete startup projection before reading the
+        // last verified state from this device and generation.
+        let refolded = crate::run_store_work(|| cache.refresh(&network));
+        if refolded && cache.snapshot.verified {
+            published = cache.snapshot.interests.get(&own).cloned();
+            if let Some(state) = &published {
+                restore_published(&app, network.account_id, state);
+            }
+        }
+        if cache.snapshot.verified && let Some(local) = app
             .sibling_wake
             .local(network.account_id)
             .filter(|local| published.as_ref() != Some(local))
@@ -196,7 +211,6 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                 ),
             }
         }
-        let refolded = crate::run_store_work(|| cache.refresh(&network));
         let siblings = sibling_interests(&cache.snapshot, own.0);
         app.sibling_wake.set_sibling_interests(!siblings.is_empty());
         app.sibling_wake.set_siblings(cache.snapshot.siblings);
@@ -205,7 +219,7 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
         if refolded || adoption_left {
             adoption_left = adopt_reads(&app, &cache.snapshot, &mut adopted);
         }
-        read_wait = None;
+        read_wait = (!cache.snapshot.verified).then(|| Instant::now() + Duration::from_secs(30));
         if cache.snapshot.siblings
             && app
                 .sibling_wake
@@ -406,7 +420,6 @@ mod shutdown_tests {
     }
 }
 
-#[cfg(test)]
 #[test]
 fn registration_003_space_wake_cold_all_survives_either_startup_order() {
     let dir = tempfile::tempdir().unwrap();

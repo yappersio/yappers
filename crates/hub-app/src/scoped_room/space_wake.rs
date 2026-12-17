@@ -411,6 +411,16 @@ impl ScopedRoomUseCases {
         known_membership(&state, account)
     }
 
+    // A cold projection without a genesis or the local join can return
+    // an empty channel list. It is not a verified replacement for All.
+    pub(crate) fn space_wake_channels(&self, account: AccountId, room: RoomId) -> Result<Vec<RoomChannelId>, ()> {
+        let state = governance::state(&self.app, room).map_err(|_| ())?;
+        if state.genesis_operation_id().is_none() || (!state.is_archived() && !state.is_member(account)) {
+            return Err(());
+        }
+        self.channels(room).map(|channels| channels.into_iter().map(|channel| channel.channel_id).collect()).map_err(|_| ())
+    }
+
     /// The account's existing wake interests for this Space, as a registration policy.
     /// A missing snapshot leaves the current registration pending.
     pub(crate) fn space_wake_settings(
