@@ -204,6 +204,12 @@ export function DeviceInspector({
                 <dd>{formatDateTime(device.addedAtMs, localeTag)}</dd>
               </div>
             )}
+            {!device.isLocal && device.lastActiveAtMs !== null && (
+              <div>
+                <dt data-type="section-label">{text.lastSeenLabel}</dt>
+                <dd>{formatDateTime(device.lastActiveAtMs, localeTag)}</dd>
+              </div>
+            )}
 
           </dl>
 

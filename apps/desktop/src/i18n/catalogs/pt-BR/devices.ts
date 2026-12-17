@@ -105,6 +105,7 @@ export const deviceMessages = {
   nameLabel: "Nome",
   platformLabel: "Plataforma",
   addedLabel: "Adicionado",
+  lastSeenLabel: "Visto pela última vez",
   platform: (platform: string): string => {
     switch (platform) {
       case "windows":

@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import type { DeviceSnapshot } from "../../bridge/backend";
+import { formatDateTime } from "../../i18n/format";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import {
   byRole,
@@ -181,6 +182,30 @@ describe("DeviceInspector", () => {
     const html = render([LOCAL, publishing], "remote");
     expect(splitText(html).visible).toContain("Finishing the removal");
     expect(byRole(html, "button", "Retry removal")).toBeNull();
+  });
+
+  it("shows a non-current device's added date, platform and last seen when known, omitting unknown rows", () => {
+    const addedAtMs = Date.UTC(2025, 2, 14, 9, 30);
+    const lastActiveAtMs = Date.UTC(2025, 2, 15, 10, 15);
+    const known = device("remote", "active", false, "endpoint-remote", {
+      name: "omarchy",
+      platform: "linux",
+      addedAtMs,
+      lastActiveAtMs,
+    });
+    const { visible } = splitText(render([LOCAL, known], "remote"));
+    expect(visible).toContain("omarchy");
+    expect(visible).toContain("Platform");
+    expect(visible).toContain("Linux");
+    expect(visible).toContain("Added");
+    expect(visible).toContain(formatDateTime(addedAtMs, "en"));
+    expect(visible).toContain("Last seen");
+    expect(visible).toContain(formatDateTime(lastActiveAtMs, "en"));
+
+    const unknown = splitText(render([LOCAL, REMOTE], "remote")).visible;
+    expect(unknown).not.toContain("Platform");
+    expect(unknown).not.toContain("Added");
+    expect(unknown).not.toContain("Last seen");
   });
 
   it("shows a plain not-found state once the device leaves the account snapshot", () => {

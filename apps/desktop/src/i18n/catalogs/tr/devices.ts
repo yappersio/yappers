@@ -88,6 +88,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   nameLabel: "Ad",
   platformLabel: "Platform",
   addedLabel: "Eklendi",
+  lastSeenLabel: "Son görülme",
   platform: (platform: string): string => {
     switch (platform) {
       case "windows":
