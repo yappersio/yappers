@@ -22,11 +22,11 @@ use hub_app::{
     ScopedMessageContent, ScopedMessageView, ScopedReplyState, ScopedTextReference,
     ScopedTextReferenceTarget,
 };
-use hub_core::ids::{AccountId, RoomChannelId, RoomId};
+use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomOperationId};
 use hub_core::sync::LockExt;
 use hub_store::{ChatLockTarget, RoomScopedReadMarkerPosition};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -207,8 +207,84 @@ pub(crate) struct Notice {
     pub target: Option<String>,
 }
 
-type ReportedChannels =
-    HashMap<(AccountId, RoomId, RoomChannelId), BTreeSet<RoomScopedReadMarkerPosition>>;
+type ReportedChannels = HashMap<(AccountId, RoomId, RoomChannelId), ReportedChannel>;
+
+struct ReportedChannel {
+    read_through: RoomScopedReadMarkerPosition,
+    operations: HashSet<RoomOperationId>,
+    // Ordered by the highest bit that differs from read_through in the fixed-width cursor.
+    by_position: BTreeMap<u32, Vec<RoomScopedReadMarkerPosition>>,
+}
+
+impl Default for ReportedChannel {
+    fn default() -> Self {
+        Self {
+            read_through: RoomScopedReadMarkerPosition::new(
+                0,
+                RoomOperationId::from_bytes([0; 32]),
+            ),
+            operations: HashSet::new(),
+            by_position: BTreeMap::new(),
+        }
+    }
+}
+
+impl ReportedChannel {
+    fn bucket(&self, position: RoomScopedReadMarkerPosition) -> u32 {
+        const OPERATION_BITS: u32 = 256;
+        let time_difference = self.read_through.created_at_ms ^ position.created_at_ms;
+        if time_difference != 0 {
+            return OPERATION_BITS + u64::BITS - time_difference.leading_zeros();
+        }
+        let mut bits = OPERATION_BITS;
+        for (&read, &message) in self
+            .read_through
+            .operation_id
+            .as_bytes()
+            .iter()
+            .zip(position.operation_id.as_bytes())
+        {
+            let difference = read ^ message;
+            if difference != 0 {
+                return bits - difference.leading_zeros();
+            }
+            bits -= u8::BITS;
+        }
+        0
+    }
+
+    fn record(&mut self, position: RoomScopedReadMarkerPosition) {
+        if self.operations.insert(position.operation_id) {
+            let bucket = self.bucket(position);
+            self.by_position.entry(bucket).or_default().push(position);
+        }
+    }
+
+    fn reconcile(&mut self, marker: RoomScopedReadMarkerPosition) {
+        if marker <= self.read_through {
+            return;
+        }
+        let boundary = self.bucket(marker);
+        self.read_through = marker;
+        let remaining = self.by_position.split_off(&boundary);
+        let read = std::mem::replace(&mut self.by_position, remaining);
+        for position in read.into_values().flatten() {
+            self.operations.remove(&position.operation_id);
+        }
+        // Only the boundary bucket overlaps the marker. Its survivors move to lower buckets,
+        // so each position is revisited at most once per bit over the entire suspension.
+        if let Some(overlap) = self.by_position.remove(&boundary) {
+            for position in overlap {
+                if position <= marker {
+                    self.operations.remove(&position.operation_id);
+                } else {
+                    let bucket = self.bucket(position);
+                    self.by_position.entry(bucket).or_default().push(position);
+                }
+            }
+        }
+    }
+}
 
 /// The installed policy and the messages reported during the current background stay.
 struct BackgroundNoticeSession {
@@ -1219,36 +1295,36 @@ async fn channel_message(
                 // Sibling adoption can commit while the page or policy is being prepared.
                 // Read it at the point where this pass reconciles and records its subject.
                 let marker = read_marker()?;
-                if let Some((entries, marker)) = channels
+                if let Some((reported, marker)) = channels
                     .as_mut()
                     .and_then(|channels| channels.get_mut(&key))
                     .zip(marker)
                 {
-                    // Positions already retired by the marker never need to be visited again.
-                    while entries.first().is_some_and(|position| *position <= marker) {
-                        entries.pop_first();
-                    }
+                    reported.reconcile(marker);
                 }
                 let Some(level) = level else {
                     return Ok(());
                 };
                 let reported = channels.as_ref().and_then(|channels| channels.get(&key));
-                candidates.retain(|(message, _)| {
-                    marker.is_none_or(|marker| message.position > marker)
-                        && reported.is_none_or(|entries| !entries.contains(&message.position))
+                candidates.retain(|(message, mention)| {
+                    level_admits(level, *mention)
+                        && marker.is_none_or(|marker| message.position > marker)
+                        && reported.is_none_or(|reported| {
+                            message.position > reported.read_through
+                                && !reported.operations.contains(&message.position.operation_id)
+                        })
                 });
                 let Some((subject, mention)) = channel_subject(&candidates) else {
                     return Ok(());
                 };
-                if !level_admits(level, mention) {
-                    return Ok(());
-                }
                 let reported = channels
                     .get_or_insert_with(HashMap::new)
                     .entry(key)
                     .or_default();
-                reported.extend(candidates.iter().map(|(message, _)| message.position));
-                let count = u32::try_from(reported.len()).unwrap_or(u32::MAX);
+                for (message, _) in candidates {
+                    reported.record(message.position);
+                }
+                let count = u32::try_from(reported.operations.len()).unwrap_or(u32::MAX);
                 let notice = if chat_locked {
                     let target = (!app_locked && !hidden).then(|| {
                     serde_json::json!({ "kind": "channel", "spaceId": space, "channelId": channel })

@@ -204,7 +204,7 @@ impl NoticeRoom {
 }
 
 fn copy_notice_room(source: &DesktopState, destination: &DesktopState, room: RoomId) {
-    let _ = copy_notice_room_delaying_body(source, destination, room, None);
+    copy_notice_room_delaying_body(source, destination, room, None);
 }
 
 fn copy_notice_room_delaying_body(
@@ -212,9 +212,8 @@ fn copy_notice_room_delaying_body(
     destination: &DesktopState,
     room: RoomId,
     delayed: Option<RoomOperationId>,
-) -> Option<hub_store::RoomScopedAdmissionObject> {
+) {
     let store = source.app().store();
-    let mut delayed_body = None;
     let mut scopes = store.room_scoped_known_scopes(room).unwrap();
     scopes.sort_by_key(|scope| match scope.kind {
         RoomScopeKind::SPACE_GOVERNANCE => 0,
@@ -243,13 +242,10 @@ fn copy_notice_room_delaying_body(
                     &publication.commitment,
                 )
                 .unwrap();
-                let body = store.room_scoped_object(digest).unwrap();
                 if delayed == Some(operation.unsigned.operation_id) {
-                    delayed_body = body;
-                    None
-                } else {
-                    body
+                    return None;
                 }
+                store.room_scoped_object(digest).unwrap()
             })
             .collect();
         let report = destination
@@ -259,7 +255,6 @@ fn copy_notice_room_delaying_body(
             .unwrap();
         assert!(report.rejected.is_empty(), "{report:?}");
     }
-    delayed_body
 }
 
 fn adopt_notice_read(
@@ -281,6 +276,32 @@ fn adopt_notice_read(
         .unwrap()
         .unwrap();
     assert!(reads[0].moved);
+}
+
+#[test]
+fn notice_004_reported_positions_retire_in_marker_order() {
+    let positions: Vec<_> = (1..=128)
+        .map(|id| {
+            let mut operation = [0; 32];
+            operation[31] = id;
+            RoomScopedReadMarkerPosition::new(
+                u64::from(id / 64),
+                RoomOperationId::from_bytes(operation),
+            )
+        })
+        .collect();
+    let mut reported = ReportedChannel::default();
+    // Arrival order is independent of the read marker's order.
+    for position in positions.iter().rev().copied() {
+        reported.record(position);
+        reported.record(position);
+    }
+    for (read, marker) in positions.iter().enumerate() {
+        reported.reconcile(*marker);
+        assert!(!reported.operations.contains(&marker.operation_id));
+        assert_eq!(reported.operations.len(), positions.len() - read - 1);
+    }
+    assert!(reported.by_position.is_empty());
 }
 
 #[tokio::test]
@@ -343,23 +364,38 @@ async fn notice_004_equal_receipts_keep_distinct_operations() {
     let delayed = room
         .author("body arrived later at the same receipt time", &[])
         .await;
-    let body = copy_notice_room_delaying_body(
+    copy_notice_room_delaying_body(
         &room.author,
         &room.reader,
         room.room,
         Some(delayed.operation_id),
-    )
-    .unwrap();
+    );
+    let pending = room
+        .reader
+        .scoped_channel_messages(
+            encode_id(room.room.as_bytes()),
+            encode_id(room.channel.as_bytes()),
+            None,
+            PAGE_MESSAGES,
+        )
+        .await
+        .unwrap();
+    let pending = serde_json::to_value(pending).unwrap();
+    assert!(
+        pending["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| {
+                message["createOperationId"] == encode_id(delayed.operation_id.as_bytes())
+                    && message["content"]["kind"] == "contentPending"
+            })
+    );
     let first = room.posts(&session).await;
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].body, "first");
-    let report = room
-        .reader
-        .app()
-        .scoped_rooms()
-        .import_operations(room.room, Vec::new(), vec![body])
-        .unwrap();
-    assert!(report.rejected.is_empty(), "{report:?}");
+    // A split import carries the signed publication again with its object.
+    copy_notice_room(&room.author, &room.reader, room.room);
     let second = room.posts(&session).await;
     assert_eq!(second.len(), 1);
     assert!(

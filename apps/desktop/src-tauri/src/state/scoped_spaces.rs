@@ -1556,6 +1556,9 @@ fn read_marker_position(cursor: ScopedMessageCursor) -> RoomScopedReadMarkerPosi
     )
 }
 
+type ReadNoticeMarker<'a> =
+    &'a dyn Fn() -> Result<Option<RoomScopedReadMarkerPosition>, DesktopStateError>;
+
 #[cfg(test)]
 thread_local! {
     static FAILED_NOTICE_MARKER_ROOM: std::cell::Cell<Option<RoomId>> = const { std::cell::Cell::new(None) };
@@ -2946,7 +2949,7 @@ impl DesktopState {
         limit: usize,
         consume: impl FnOnce(
             hub_app::ScopedMessagePage,
-            &dyn Fn() -> Result<Option<RoomScopedReadMarkerPosition>, DesktopStateError>,
+            ReadNoticeMarker<'_>,
         ) -> Result<(), DesktopStateError>,
     ) -> Result<(), DesktopStateError> {
         let (identity, before) = self
