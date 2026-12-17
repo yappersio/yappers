@@ -50,11 +50,13 @@ fn a_logs_file_is_named_by_the_moment_it_is_saved() {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[test]
 fn the_logs_file_holds_the_diagnostics_first_and_the_log_after() {
-    let file = compose_logs_file(DIAGNOSTICS, LOGS, SAVED_AT);
+    let logs = [("app.log".to_owned(), LOGS.to_owned())];
+    let file = compose_logs_file(DIAGNOSTICS, &logs, SAVED_AT);
     assert!(file.starts_with(DIAGNOSTICS.trim_end()));
     let log_heading = file.find("\nLog\n").expect("the log has a heading");
     assert!(log_heading > DIAGNOSTICS.trim_end().len() - 1);
     assert!(file.find("relay lost").expect("the log is there") > log_heading);
+    assert!(file.contains("--- app.log (2026-09-30T10:00:00Z .. 2026-09-30T10:00:05Z) ---"));
     assert!(file.contains("saved at 2026-09-21T14:13:20Z"));
     assert!(file.ends_with(LOGS));
 }
@@ -62,7 +64,7 @@ fn the_logs_file_holds_the_diagnostics_first_and_the_log_after() {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[test]
 fn an_empty_log_says_nothing_was_logged() {
-    let file = compose_logs_file(DIAGNOSTICS, "", SAVED_AT);
+    let file = compose_logs_file(DIAGNOSTICS, &[], SAVED_AT);
     assert!(file.contains("(nothing was logged)"));
     assert!(file.starts_with(DIAGNOSTICS.trim_end()));
 }
@@ -70,9 +72,9 @@ fn an_empty_log_says_nothing_was_logged() {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[test]
 fn the_headings_of_the_logs_file_survive_the_redaction() {
-    let file = compose_logs_file(DIAGNOSTICS, "", SAVED_AT);
+    let file = compose_logs_file(DIAGNOSTICS, &[], SAVED_AT);
     for kept in [
-        "kept: warnings from every part of Yappers and notes from Yappers's own code, newest last, at most 5 MiB",
+        "kept: warnings from every part of Yappers and notes from Yappers's own code, newest last, at most 6 MiB across this and the previous log files",
         "cut out: keys, tokens, passwords and links are removed from this file; message text and \
          recovery words are never logged",
     ] {
@@ -85,7 +87,10 @@ fn the_headings_of_the_logs_file_survive_the_redaction() {
 fn keys_and_tokens_are_cut_out_of_the_diagnostics_and_of_the_log() {
     let key = "3f2a91bc".repeat(8);
     let diagnostics = format!("{DIAGNOSTICS}  relay: https://deniz:s3cret@relay.example.org/\n");
-    let logs = format!("2026-09-30T10:00:00Z  WARN hub_app: peer {key} lost token=abc123\n");
+    let logs = [(
+        "app.log".to_owned(),
+        format!("2026-09-30T10:00:00Z  WARN hub_app: peer {key} lost token=abc123\n"),
+    )];
     let file = compose_logs_file(&diagnostics, &logs, SAVED_AT);
     assert!(!file.contains(&key));
     assert!(!file.contains("s3cret"));
@@ -96,6 +101,79 @@ fn keys_and_tokens_are_cut_out_of_the_diagnostics_and_of_the_log() {
 "
     ));
     assert!(!file.contains("relay.example.org"));
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn write_sealed_log(path: &Path, key: &hub_crypto::DataAtRestKey, lines: &[&str]) {
+    let sealer = key.sealed_files(hub_crypto::DataPurpose::Logs);
+    let mut bytes = Vec::new();
+    for line in lines {
+        let sealed = sealer
+            .seal("app-log", line.as_bytes(), &mut hub_crypto::OsEntropy)
+            .expect("seal a log line");
+        bytes.extend_from_slice(&(sealed.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&sealed);
+    }
+    std::fs::create_dir_all(path.parent().expect("the log folder")).expect("create the log folder");
+    std::fs::write(path, bytes).expect("write the log file");
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[test]
+fn save_logs_includes_the_current_and_rotated_log_files_in_order() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let key = hub_crypto::DataAtRestKey::generate(&mut hub_crypto::OsEntropy).expect("a test key");
+    let folder = dir.path().join("logs");
+    write_sealed_log(
+        &folder.join("app.2.log"),
+        &key,
+        &["2026-09-30T08:00:00.000000Z  WARN hub_app: oldest session\n"],
+    );
+    write_sealed_log(
+        &folder.join("app.1.log"),
+        &key,
+        &[
+            "2026-09-30T09:00:00.000000Z  WARN hub_app: previous session\n",
+            "2026-09-30T09:30:00.000000Z  INFO hub_app: previous end\n",
+        ],
+    );
+    write_sealed_log(
+        &folder.join("app.log"),
+        &key,
+        &["2026-09-30T10:00:00.000000Z  INFO hub_app: current session\n"],
+    );
+    let logs = log_capture::snapshot_log_dir(dir.path(), &key, LOG_FILES_MAX_BYTES)
+        .expect("the fake log dir decrypts");
+    assert_eq!(
+        logs.iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["app.2.log", "app.1.log", "app.log"]
+    );
+    let file = compose_logs_file(DIAGNOSTICS, &logs, SAVED_AT);
+    let oldest = file
+        .find("--- app.2.log (")
+        .expect("the oldest file has a header");
+    let previous = file
+        .find("--- app.1.log (")
+        .expect("the previous file has a header");
+    let current = file
+        .find("--- app.log (")
+        .expect("the current file has a header");
+    assert!(oldest < previous && previous < current);
+    assert!(file.contains(
+        "--- app.2.log (2026-09-30T08:00:00.000000Z .. 2026-09-30T08:00:00.000000Z) ---"
+    ));
+    assert!(file.contains(
+        "--- app.1.log (2026-09-30T09:00:00.000000Z .. 2026-09-30T09:30:00.000000Z) ---"
+    ));
+    assert!(file.contains(
+        "--- app.log (2026-09-30T10:00:00.000000Z .. 2026-09-30T10:00:00.000000Z) ---"
+    ));
+    let oldest_at = file.find("oldest session").expect("oldest line kept");
+    let previous_at = file.find("previous session").expect("previous line kept");
+    let current_at = file.find("current session").expect("current line kept");
+    assert!(oldest_at < previous_at && previous_at < current_at);
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

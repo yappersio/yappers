@@ -5,7 +5,7 @@
 //! The files are encrypted at rest (ADR 0067): each line is one append-only record, its length
 //! (u32, little endian) then the line sealed with XChaCha20-Poly1305 under the data folder's log
 //! key. A torn last record ends the read and is cut back at open, so the writer never appends
-//! inside it; "Save logs" decrypts the files into its archive.
+//! inside it; "Save logs" and the ZIP export decrypt the files.
 //!
 //! What is kept: the warnings of every crate and the info lines of Hub's own (`hub_app`, this
 //! crate); `RUST_LOG` overrides that. With `HUB_TRACE_LATENCY` set the lines also go to stderr and
@@ -15,7 +15,7 @@ use hub_core::sync::LockExt;
 use std::{
     collections::VecDeque,
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
@@ -87,6 +87,51 @@ fn id_salt() -> [u8; 32] {
 }
 
 const LOG_NAMES: [&str; 3] = ["app.log", "app.1.log", "app.2.log"];
+/// The most the current and rotated log files hold together.
+pub(crate) const LOG_FILES_MAX_BYTES: usize = LOG_FILE_MAX_BYTES * LOG_NAMES.len();
+
+/// The timestamp at the start of a tracing line (`YYYY-MM-DDTHH:MM:SS`, optional fractional
+/// seconds, then `Z`), if it has one.
+fn line_timestamp(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    if bytes.len() < 20 {
+        return None;
+    }
+    if !([0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
+        .into_iter()
+        .all(|index| bytes[index].is_ascii_digit()))
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let mut end = 19;
+    if bytes.get(end) == Some(&b'.') {
+        end += 1;
+        let start = end;
+        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+        if end == start {
+            return None;
+        }
+    }
+    if bytes.get(end) != Some(&b'Z') {
+        return None;
+    }
+    line.get(..end + 1)
+}
+
+/// The first and last timestamp in `text` (their first and last log lines), for a saved section.
+pub(crate) fn time_range(text: &str) -> Option<(&str, &str)> {
+    let mut stamps = text.lines().filter_map(line_timestamp);
+    let first = stamps.next()?;
+    let last = stamps.last().unwrap_or(first);
+    Some((first, last))
+}
 
 struct RotatingLogs {
     folder: PathBuf,
@@ -282,30 +327,13 @@ impl RotatingLogs {
     }
 
     fn snapshot(&mut self) -> io::Result<Vec<(String, String)>> {
-        use std::io::Read;
         if let Some(file) = self.file.as_mut()
             && let Err(error) = file.flush()
         {
             self.file = None;
             return Err(error);
         }
-        let mut logs = Vec::new();
-        for name in LOG_NAMES.into_iter().rev() {
-            let path = self.folder.join(name);
-            let metadata = match fs::symlink_metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
-            };
-            if !metadata.is_file() || metadata.len() > self.limit as u64 {
-                return Err(io::Error::other("invalid log file"));
-            }
-            let mut bytes = Vec::new();
-            fs::File::open(path)?
-                .take(self.limit as u64)
-                .read_to_end(&mut bytes)?;
-            logs.push((name.to_owned(), open_records(&self.sealer, &bytes)));
-        }
+        let mut logs = read_log_folder(&self.folder, &self.sealer, self.limit)?;
         #[cfg(any(target_os = "android", test))]
         {
             let name = "last-panic.log";
@@ -320,9 +348,48 @@ impl RotatingLogs {
     }
 }
 
+/// Decrypts the current and rotated log files in `folder`, oldest first.
+fn read_log_folder(
+    folder: &Path,
+    sealer: &hub_crypto::data_at_rest::SealedFiles,
+    limit: usize,
+) -> io::Result<Vec<(String, String)>> {
+    let mut logs = Vec::new();
+    for name in LOG_NAMES.into_iter().rev() {
+        let path = folder.join(name);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if !metadata.is_file() || metadata.len() > limit as u64 {
+            return Err(io::Error::other("invalid log file"));
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(limit as u64)
+            .read_to_end(&mut bytes)?;
+        logs.push((name.to_owned(), open_records(sealer, &bytes)));
+    }
+    Ok(logs)
+}
+
+/// The decrypted log files of a data folder, for a test fixture that writes its own log dir.
+#[cfg(test)]
+pub(crate) fn snapshot_log_dir(
+    data_dir: &Path,
+    key: &hub_crypto::DataAtRestKey,
+    limit: usize,
+) -> io::Result<Vec<(String, String)>> {
+    read_log_folder(
+        &data_dir.join("logs"),
+        &key.sealed_files(hub_crypto::DataPurpose::Logs),
+        limit,
+    )
+}
+
 #[cfg(any(target_os = "android", test))]
 fn crash_bytes(path: &Path) -> Option<Vec<u8>> {
-    use std::io::Read;
     const LIMIT: u64 = 32 * 1024;
     if !fs::symlink_metadata(path).ok()?.is_file() {
         return None;

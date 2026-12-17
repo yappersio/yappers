@@ -68,10 +68,7 @@ pub async fn save_logs(diagnostics: String, app: AppHandle) -> Result<StagedLogs
     tokio::task::spawn_blocking(move || {
         let seconds = hub_core::time::unix_now_ms_saturating() / 1_000;
         let path = folder.join(format!("yappers-logs-{seconds}.txt"));
-        #[cfg(target_os = "android")]
-        let history = android_history()?;
-        #[cfg(target_os = "ios")]
-        let history = log_capture::recent_logs();
+        let history = exported_history()?;
         let text = logs_file(&diagnostics, &history, seconds);
         write_new_private(&path, &text).map_err(|error| {
             tracing::warn!(%error, "the logs file could not be written");
@@ -85,15 +82,26 @@ pub async fn save_logs(diagnostics: String, app: AppHandle) -> Result<StagedLogs
     .map_err(|_| refused("save_file_write_failed"))?
 }
 
-/// The memory ring starts empty after a crash. Include the same oldest-first
-/// snapshot and process crash records as the ZIP exports.
-#[cfg(target_os = "android")]
-fn android_history() -> Result<String, SaveLogsError> {
+/// The memory ring starts empty after a crash. Include the same oldest-first decrypted snapshot
+/// as the ZIP exports, with this and the previous rotated log files, each named with its time
+/// range.
+fn exported_history() -> Result<String, SaveLogsError> {
     let logs = log_capture::export_snapshot().map_err(|_| refused("save_file_write_failed"))?;
     let mut history = String::new();
     for (name, contents) in logs {
-        history.push_str(&format!("\n{name}\n"));
+        if contents.is_empty() {
+            continue;
+        }
+        match log_capture::time_range(&contents) {
+            Some((first, last)) => {
+                history.push_str(&format!("\n--- {name} ({first} .. {last}) ---\n"));
+            }
+            None => history.push_str(&format!("\n--- {name} (time range unknown) ---\n")),
+        }
         history.push_str(&contents);
+        if !contents.ends_with('\n') {
+            history.push('\n');
+        }
     }
     Ok(history)
 }

@@ -1,7 +1,8 @@
-// Save logs (test round 1, T26): Settings > About's second way to take the diagnostics out of the
-// app -- with the desktop's recent log, in a file the user picks through the native save dialog
-// (`saveLogs` in `saveFilesBridge.ts`). The desktop writes the file and cuts the secrets out of
-// it; this only makes the report, waits, and words the outcome.
+// Save logs (test round 1, T26; owner finding #74): Settings > About's second way to take the
+// diagnostics out of the app -- with the desktop's current and previous sessions' logs, in a file
+// the user picks through the native save dialog (`saveLogs` in `saveFilesBridge.ts`). The desktop
+// writes the file, decrypts the rotated logs, and cuts the secrets out of them; this only makes
+// the report, waits, and words the outcome.
 //
 // Every outcome is one of four: the file was written (the notice names it), the user cancelled
 // the dialog (nothing is said: they know), it failed (the notice says why in plain words), or on
