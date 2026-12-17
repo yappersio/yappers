@@ -90,7 +90,8 @@ export function createScopedBackend(world, host) {
   return {
     receiveTimelineMessage(spaceId, channelId, text) {
       const channel = context.space(spaceId).channels.find((candidate) => candidate.channelId === channelId);
-      channel.messages.push(messageRecord("tokyo", "general", world.localKey, channel.messages.length, ["aiko", 0, text]));
+      const incoming = messageRecord("tokyo", "general", world.localKey, channel.messages.length, ["aiko", 0, text]);
+      channel.messages.push({ ...incoming, createdAtMs: Date.now() });
       context.invalidate(scope.channel(spaceId, channelId));
     },
     handles(command) {

@@ -85,12 +85,14 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   const scrollUp = (steps) => wheelUntil(page, -1, async () => (await status()).reads >= steps);
   const jumpToNewest = async (name, text, keyboard = false) => {
     const before = await newest();
-    if (await jump.count()) {
+    const activated = (await jump.count()) > 0;
+    if (activated) {
       if (keyboard) { await jump.focus(); await page.keyboard.press("Enter"); }
       else await jump.click();
     }
     await waitNewest(text);
-    record(name, atNewest(await newest(), text), before, await newest());
+    const after = await newest();
+    record(name, activated && atNewest(after, text), before, after, { activated });
   };
 
   try {
@@ -125,7 +127,7 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   await scrollUp(3);
   await frames(page, 10);
   const downFrom = await newest();
-  const down = await wheelUntil(page, 1, async () => atNewest(await newest(), seedNewest));
+  const down = await wheelUntil(page, 1, async () => atNewest(await newest(), seedNewest), 350);
   record("wheel reaches newest", down && downFrom.bottom > tolerance, downFrom, await newest(), { olderReads: (await status()).reads });
 
   const reads = (await status()).reads;

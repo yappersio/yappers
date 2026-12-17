@@ -156,6 +156,20 @@ describe("one timeline position across layout and input", () => {
     expect(box.scrollTop).toBe(2000);
   });
 
+  it("holds an explicit newest jump through an offset change from the previous scroll", () => {
+    const { position, box, layout, move } = scroller();
+    move(500);
+    position.follow();
+    layout();
+    box.scrollTop = 1200;
+    layout();
+    expect(box.scrollTop).toBe(2000);
+    expect(position.atNewest).toBe(true);
+    move(1750);
+    expect(box.scrollTop).toBe(1750);
+    expect(position.atNewest).toBe(false);
+  });
+
   it("retains the reading offset across hidden, empty and clamped commits", () => {
     const { move, layout, box, position } = scroller();
     move(650);
