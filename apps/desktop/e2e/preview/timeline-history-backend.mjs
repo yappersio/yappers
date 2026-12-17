@@ -2,7 +2,7 @@ import { accountId, channelId, spaceId } from "./ids.mjs";
 import { messageRecord, withReplies } from "./scoped-state.mjs";
 
 export const HISTORY_SIZE = 2_050;
-export const HISTORY_PEER = accountId("aiko");
+export const HISTORY_PEER = accountId("kenji");
 export const HISTORY_SPACE = spaceId("tokyo");
 export const HISTORY_CHANNEL = channelId("tokyo", "general");
 
