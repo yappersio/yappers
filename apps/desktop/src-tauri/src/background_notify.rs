@@ -18,11 +18,15 @@
 //! notification per conversation so the webview's own after a resume replaces it.
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
+use hub_app::{
+    ScopedMessageContent, ScopedMessageView, ScopedReplyState, ScopedTextReference,
+    ScopedTextReferenceTarget,
+};
 use hub_core::ids::{AccountId, RoomChannelId, RoomId};
 use hub_core::sync::LockExt;
-use hub_store::RoomScopedReadMarkerPosition;
+use hub_store::{ChatLockTarget, RoomScopedReadMarkerPosition};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -50,7 +54,7 @@ pub(crate) enum Level {
 
 /// The wording, from the catalog: templates with `{space}`, `{channel}`, `{sender}`, `{text}`
 /// and `{name}` where the webview's functions take arguments.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NoticeCopy {
     new_message: String,
@@ -108,7 +112,7 @@ pub(crate) struct ChatLockNoticeCopy {
 
 /// What the device knows of a Space or a group: its name, its channels' names, whether it is a
 /// group chat (muted as `group:<id>`).
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SpaceFacts {
     #[serde(default)]
@@ -119,7 +123,7 @@ pub(crate) struct SpaceFacts {
     channels: HashMap<String, String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Policy {
     account_id: String,
@@ -203,10 +207,15 @@ pub(crate) struct Notice {
     pub target: Option<String>,
 }
 
-/// When the window last went to the background, in Unix milliseconds; 0 while it is shown.
+type ReportedChannels =
+    HashMap<(AccountId, RoomId, RoomChannelId), BTreeSet<RoomScopedReadMarkerPosition>>;
+
+/// The installed policy and the messages reported during the current background stay.
 struct BackgroundNoticeSession {
     policy: Mutex<Option<Arc<Policy>>>,
+    /// The suspension time in Unix milliseconds. Zero while the window is shown.
     since: AtomicU64,
+    channels: Mutex<Option<ReportedChannels>>,
     #[cfg(test)]
     before_dispatch: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
@@ -216,6 +225,7 @@ struct BackgroundNoticeSession {
 static SESSION: BackgroundNoticeSession = BackgroundNoticeSession {
     policy: Mutex::new(None),
     since: AtomicU64::new(0),
+    channels: Mutex::new(None),
     #[cfg(test)]
     before_dispatch: Mutex::new(None),
     #[cfg(test)]
@@ -230,7 +240,10 @@ static TOLD_COUNTS: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
 /// Forgets the policy and every "told" mark: they belong to the account that
 /// just ended, and the next account installs its own policy.
 pub(crate) fn forget_process_state() {
-    *SESSION.policy.lock_unpoisoned() = None;
+    let mut policy = SESSION.policy.lock_unpoisoned();
+    let mut channels = SESSION.channels.lock_unpoisoned();
+    *policy = None;
+    *channels = None;
     SESSION.since.store(0, Ordering::Release);
     *TOLD.lock_unpoisoned() = None;
     *TOLD_COUNTS.lock_unpoisoned() = None;
@@ -247,6 +260,7 @@ pub(crate) fn poison_process_state_for_test() {
 pub(crate) fn process_state_is_empty_for_test() -> bool {
     SESSION.policy.lock_unpoisoned().is_none()
         && SESSION.since.load(Ordering::Acquire) == 0
+        && SESSION.channels.lock_unpoisoned().is_none()
         && TOLD.lock_unpoisoned().is_none()
         && TOLD_COUNTS.lock_unpoisoned().is_none()
 }
@@ -277,11 +291,17 @@ fn apply_background_notify_policy(
         Some(policy) if !state.background_policy_account_matches(&policy.account_id) => {
             return Err("account_mismatch".to_owned());
         }
-        other => other.map(Arc::new),
+        other => other,
+    };
+    let policy = {
+        let mut installed = session.policy.lock_unpoisoned();
+        if installed.as_deref() != policy.as_ref() {
+            *installed = policy.map(Arc::new);
+        }
+        installed.clone()
     };
     let interests = policy.as_deref().map(wake_interests);
     let notifications_allowed = policy.as_deref().is_some_and(Policy::open);
-    *session.policy.lock_unpoisoned() = policy;
     if let Some(interests) = interests {
         publish(interests, notifications_allowed)?;
     }
@@ -610,7 +630,9 @@ pub(crate) fn tell_yapp_reminders(
 
 /// The window went to the background (`now_ms`) or came back (`None`).
 pub(crate) fn set_background(now_ms: Option<u64>) {
+    let mut channels = SESSION.channels.lock_unpoisoned();
     SESSION.since.store(now_ms.unwrap_or(0), Ordering::Release);
+    *channels = None;
     // Each background stay starts its own counts; on screen the app shows what is unread.
     TOLD_COUNTS.lock_unpoisoned().take();
 }
@@ -998,63 +1020,117 @@ fn mentions_any(text: &str, names: &[String]) -> bool {
     names.iter().any(|name| mentions_name(text, name))
 }
 
-/// What a background notice reads of one channel message, typed (code review P5 #9): a renamed
-/// field fails the build instead of silently ending background notices.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(crate) struct ChannelNoticeView<'a> {
-    pub author_account_id: &'a str,
-    pub blocked_author: bool,
+/// Native notification facts from one admitted channel message.
+struct ChannelNoticeView<'a> {
+    author: AccountId,
+    blocked_author: bool,
     /// The content is available here (not pending, deleted or malformed).
-    pub available: bool,
-    pub text: &'a str,
+    available: bool,
+    text: &'a str,
+    references: &'a [ScopedTextReference],
     /// The channel's creation position, shared with the synchronized read marker.
-    pub position: RoomScopedReadMarkerPosition,
+    position: RoomScopedReadMarkerPosition,
     /// When it was received here, else when it was written.
-    pub received_at_ms: u64,
-    pub newcomer: bool,
+    received_at_ms: u64,
+    newcomer: bool,
     /// An admitted mention or a reply to one of the reader's own messages.
-    pub mentions_reader: bool,
+    mentions_reader: bool,
 }
 
-/// The message a channel's background notice tells of, among those `account` did not write,
-/// from no blocked author, readable, unread at `marker` and received from `since` on. Choose
-/// the first mention or the newest message and count only messages eligible for the notice.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(crate) fn channel_subject<'m, 'a>(
-    messages: &'m [ChannelNoticeView<'a>],
-    account: &str,
-    since: u64,
-    own_names: &[String],
-    marker: Option<RoomScopedReadMarkerPosition>,
-) -> Option<(u64, &'m ChannelNoticeView<'a>, bool, usize)> {
-    let mut newest: Option<&ChannelNoticeView<'_>> = None;
-    let mut mention = None;
-    let mut count = 0;
-    for message in messages.iter().filter(|message| {
-        message.author_account_id != account
-            && !message.blocked_author
-            && message.available
-            && message.received_at_ms >= since
-            && marker.is_none_or(|marker| message.position > marker)
-    }) {
-        count += 1;
-        if newest.is_none_or(|previous| message.received_at_ms > previous.received_at_ms) {
-            newest = Some(message);
-        }
-        if mention.is_none()
-            && !message.newcomer
-            && (message.mentions_reader || mentions_any(message.text, own_names))
-        {
-            mention = Some(message);
+impl<'a> ChannelNoticeView<'a> {
+    fn from_message(message: &'a ScopedMessageView, account: AccountId) -> Self {
+        let (available, text) = match &message.content {
+            ScopedMessageContent::Available { text, .. } => {
+                (true, text.as_deref().unwrap_or_default())
+            }
+            _ => (false, ""),
+        };
+        let reply_mentions_reader = message.reply_to.as_ref().is_some_and(|reply| {
+            matches!(
+                &reply.state,
+                ScopedReplyState::Available {
+                    mentions_reader: true,
+                    ..
+                } | ScopedReplyState::Deleted {
+                    mentions_reader: true,
+                    ..
+                }
+            )
+        });
+        let member_mention = message.references.iter().any(|reference| {
+            matches!(&reference.target, ScopedTextReferenceTarget::Member { account_id, .. } if *account_id == account)
+        });
+        Self {
+            author: message.author_account_id,
+            blocked_author: message.blocked_author,
+            available,
+            text,
+            references: &message.references,
+            position: RoomScopedReadMarkerPosition::new(
+                message.created_at_ms,
+                message.create_operation_id,
+            ),
+            received_at_ms: message.received_at_ms.unwrap_or(message.created_at_ms),
+            newcomer: message.newcomer,
+            mentions_reader: message.role_mention || reply_mentions_reader || member_mention,
         }
     }
-    let newest = newest?;
-    Some((
-        newest.received_at_ms,
-        mention.unwrap_or(newest),
-        mention.is_some(),
-        count,
-    ))
+
+    fn mentions(&self, own_names: &[String]) -> bool {
+        if self.newcomer {
+            return false;
+        }
+        if self.mentions_reader {
+            return true;
+        }
+        let mut end = 0;
+        for reference in self.references {
+            if self
+                .text
+                .get(end..reference.start)
+                .is_some_and(|text| mentions_any(text, own_names))
+            {
+                return true;
+            }
+            end = end.max(reference.end);
+        }
+        self.text
+            .get(end..)
+            .is_some_and(|text| mentions_any(text, own_names))
+    }
+}
+
+type ChannelCandidate<'m, 'a> = (&'m ChannelNoticeView<'a>, bool);
+
+fn channel_candidates<'m, 'a>(
+    messages: &'m [ChannelNoticeView<'a>],
+    account: AccountId,
+    since: u64,
+    own_names: &[String],
+) -> Vec<ChannelCandidate<'m, 'a>> {
+    messages
+        .iter()
+        .filter(|message| {
+            message.author != account
+                && !message.blocked_author
+                && message.available
+                && message.received_at_ms >= since
+        })
+        .map(|message| (message, message.mentions(own_names)))
+        .collect()
+}
+
+fn channel_subject<'m, 'a>(fresh: &[ChannelCandidate<'m, 'a>]) -> Option<ChannelCandidate<'m, 'a>> {
+    fresh
+        .iter()
+        .copied()
+        .find(|(_, mention)| *mention)
+        .or_else(|| {
+            fresh
+                .iter()
+                .copied()
+                .max_by_key(|(message, _)| (message.received_at_ms, message.position))
+        })
 }
 
 /// Whether the app is locked; a failed read counts as locked.
@@ -1086,18 +1162,22 @@ async fn channel_message(
     else {
         return;
     };
-    let Some(level) = channel_level(&policy, &space, &channel) else {
+    if channel_level(&policy, &space, &channel).is_none() {
         return;
-    };
-    let key = format!("{space}/{channel}");
+    }
+    let key = (account_id, room_id, channel_id);
     let _ = state
         .with_background_channel_page(
             account_id,
             room_id,
             channel_id,
             PAGE_MESSAGES,
-            |page, marker, chat_locked| {
-                let views = page.notice_views();
+            |page, read_marker| {
+                let views: Vec<_> = page
+                    .messages
+                    .iter()
+                    .map(|message| ChannelNoticeView::from_message(message, account_id))
+                    .collect();
                 #[cfg(test)]
                 let views = match session.receipt_at {
                     Some(at) => views
@@ -1109,50 +1189,88 @@ async fn channel_message(
                         .collect(),
                     None => views,
                 };
-                let from = news_from(&key, since);
-                let Some((newest, subject, mention, fresh)) =
-                    channel_subject(&views, &account, from, &policy.own_names, marker)
-                else {
-                    return;
-                };
-                if !level_admits(level, mention) {
-                    return;
-                }
-                let app_locked = locked(state);
-                let hidden = chat_locked && state.chat_lock_entry_hidden();
+                let mut candidates =
+                    channel_candidates(&views, account_id, since, &policy.own_names);
                 #[cfg(test)]
-                if let Some(pause) = session.before_dispatch.lock_unpoisoned().take() {
-                    pause();
+                {
+                    let pause = session.before_dispatch.lock_unpoisoned().take();
+                    if let Some(pause) = pause {
+                        pause();
+                    }
                 }
                 let active_policy = session.policy.lock_unpoisoned();
-                if session.since.load(Ordering::Acquire) != since
-                    || !active_policy
-                        .as_ref()
-                        .is_some_and(|active| Arc::ptr_eq(active, &policy))
-                    || !first_tell(&key, newest, since)
-                {
-                    return;
+                let Some(active) = active_policy
+                    .as_ref()
+                    .filter(|active| active.account_id == account)
+                else {
+                    return Ok(());
+                };
+                if active.own_names != policy.own_names {
+                    candidates = channel_candidates(&views, account_id, since, &active.own_names);
                 }
-                let count = count_told(&key, fresh);
+                let level = channel_level(active, &space, &channel);
+                let chat_locked = state.chat_lock_is_locked(ChatLockTarget::room(room_id));
+                let app_locked = locked(state);
+                let hidden = chat_locked && state.chat_lock_entry_hidden();
+                let mut channels = session.channels.lock_unpoisoned();
+                if session.since.load(Ordering::Acquire) != since {
+                    return Ok(());
+                }
+                // Sibling adoption can commit while the page or policy is being prepared.
+                // Read it at the point where this pass reconciles and records its subject.
+                let marker = read_marker()?;
+                if let Some((entries, marker)) = channels
+                    .as_mut()
+                    .and_then(|channels| channels.get_mut(&key))
+                    .zip(marker)
+                {
+                    // Positions already retired by the marker never need to be visited again.
+                    while entries.first().is_some_and(|position| *position <= marker) {
+                        entries.pop_first();
+                    }
+                }
+                let Some(level) = level else {
+                    return Ok(());
+                };
+                let reported = channels.as_ref().and_then(|channels| channels.get(&key));
+                candidates.retain(|(message, _)| {
+                    marker.is_none_or(|marker| message.position > marker)
+                        && reported.is_none_or(|entries| !entries.contains(&message.position))
+                });
+                let Some((subject, mention)) = channel_subject(&candidates) else {
+                    return Ok(());
+                };
+                if !level_admits(level, mention) {
+                    return Ok(());
+                }
+                let reported = channels
+                    .get_or_insert_with(HashMap::new)
+                    .entry(key)
+                    .or_default();
+                reported.extend(candidates.iter().map(|(message, _)| message.position));
+                let count = u32::try_from(reported.len()).unwrap_or(u32::MAX);
                 let notice = if chat_locked {
                     let target = (!app_locked && !hidden).then(|| {
                     serde_json::json!({ "kind": "channel", "spaceId": space, "channelId": channel })
                         .to_string()
                 });
-                    chat_locked_notice(&policy, target, count)
+                    chat_locked_notice(active, target, count)
                 } else {
+                    let author = encode_id(subject.author.as_bytes());
                     let message = ChannelMessage {
-                        sender: policy
-                            .contacts
-                            .get(subject.author_account_id)
-                            .map(String::as_str),
+                        sender: active.contacts.get(&author).map(String::as_str),
                         text: subject.text,
                         mention,
                     };
-                    channel_notice(&policy, &space, &channel, &message, app_locked)
+                    summarized(
+                        active,
+                        channel_notice(active, &space, &channel, &message, app_locked),
+                        count,
+                    )
                 };
                 tracing::info!(mention, count, "background notice: channel message posted");
-                post(&account, &summarized(&policy, notice, count));
+                post(&account, &notice);
+                Ok(())
             },
         )
         .await;

@@ -153,6 +153,7 @@ impl NoticeRoom {
         Arc::new(BackgroundNoticeSession {
             policy: Mutex::new(Some(Arc::new(self.rules(level)))),
             since: AtomicU64::new(self.now.saturating_sub(1_000)),
+            channels: Mutex::new(None),
             before_dispatch: Mutex::new(None),
             receipt_at: None,
         })
@@ -203,7 +204,17 @@ impl NoticeRoom {
 }
 
 fn copy_notice_room(source: &DesktopState, destination: &DesktopState, room: RoomId) {
+    let _ = copy_notice_room_delaying_body(source, destination, room, None);
+}
+
+fn copy_notice_room_delaying_body(
+    source: &DesktopState,
+    destination: &DesktopState,
+    room: RoomId,
+    delayed: Option<RoomOperationId>,
+) -> Option<hub_store::RoomScopedAdmissionObject> {
     let store = source.app().store();
+    let mut delayed_body = None;
     let mut scopes = store.room_scoped_known_scopes(room).unwrap();
     scopes.sort_by_key(|scope| match scope.kind {
         RoomScopeKind::SPACE_GOVERNANCE => 0,
@@ -232,7 +243,13 @@ fn copy_notice_room(source: &DesktopState, destination: &DesktopState, room: Roo
                     &publication.commitment,
                 )
                 .unwrap();
-                store.room_scoped_object(digest).unwrap()
+                let body = store.room_scoped_object(digest).unwrap();
+                if delayed == Some(operation.unsigned.operation_id) {
+                    delayed_body = body;
+                    None
+                } else {
+                    body
+                }
             })
             .collect();
         let report = destination
@@ -242,6 +259,7 @@ fn copy_notice_room(source: &DesktopState, destination: &DesktopState, room: Roo
             .unwrap();
         assert!(report.rejected.is_empty(), "{report:?}");
     }
+    delayed_body
 }
 
 fn adopt_notice_read(
@@ -287,6 +305,16 @@ async fn notice_004_real_delivery_and_commit_time_read() {
         adopt_notice_read(&reader, account, room_id, channel, racing);
     }));
     assert!(room.posts(&session).await.is_empty());
+
+    let read_during_dispatch = room.admit("read alongside the next post", &[]).await;
+    room.admit("still unread", &[]).await;
+    let reader = Arc::clone(&room.reader);
+    *session.before_dispatch.lock_unpoisoned() = Some(Box::new(move || {
+        adopt_notice_read(&reader, account, room_id, channel, read_during_dispatch);
+    }));
+    let posts = room.posts(&session).await;
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].body, "still unread");
 }
 
 #[tokio::test]
@@ -311,16 +339,33 @@ async fn notice_004_equal_receipts_keep_distinct_operations() {
     let mut room = NoticeRoom::open().await;
     let mut session = room.session(Level::All);
     Arc::get_mut(&mut session).unwrap().receipt_at = Some(room.now);
-    room.admit("first", &[]).await;
-    assert_eq!(room.posts(&session).await.len(), 1);
-    room.admit("later admission at the same receipt time", &[])
+    room.author("first", &[]).await;
+    let delayed = room
+        .author("body arrived later at the same receipt time", &[])
         .await;
+    let body = copy_notice_room_delaying_body(
+        &room.author,
+        &room.reader,
+        room.room,
+        Some(delayed.operation_id),
+    )
+    .unwrap();
+    let first = room.posts(&session).await;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].body, "first");
+    let report = room
+        .reader
+        .app()
+        .scoped_rooms()
+        .import_operations(room.room, Vec::new(), vec![body])
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
     let second = room.posts(&session).await;
     assert_eq!(second.len(), 1);
     assert!(
         second[0]
             .body
-            .ends_with("later admission at the same receipt time")
+            .ends_with("body arrived later at the same receipt time")
     );
     assert!(room.posts(&session).await.is_empty());
 }
@@ -688,14 +733,14 @@ fn a_told_mention_is_never_told_again_when_later_traffic_arrives() {
     let key = "s1/c-mentions";
     let first = [view("bob", "hi @Ada", 200)];
     let from = news_from(key, 100);
-    let (newest, subject, mention, _) = channel_subject(&first, "me", from, &names, None).unwrap();
+    let (newest, subject, mention, _) = test_subject(&first, "me", from, &names, None).unwrap();
     assert_eq!((subject.text, mention), ("hi @Ada", true));
     assert!(first_tell(key, newest, 100));
 
     let second = [view("carl", "lunch?", 300), view("bob", "hi @Ada", 200)];
     let from = news_from(key, 100);
     assert_eq!(from, 201);
-    let (newest, subject, mention, _) = channel_subject(&second, "me", from, &names, None).unwrap();
+    let (newest, subject, mention, _) = test_subject(&second, "me", from, &names, None).unwrap();
     assert_eq!((newest, subject.text, mention), (300, "lunch?", false));
     assert!(!level_admits(Level::Mentions, mention));
 
@@ -705,7 +750,7 @@ fn a_told_mention_is_never_told_again_when_later_traffic_arrives() {
         view("bob", "hi @Ada", 200),
     ];
     let (newest, subject, mention, _) =
-        channel_subject(&third, "me", news_from(key, 100), &names, None).unwrap();
+        test_subject(&third, "me", news_from(key, 100), &names, None).unwrap();
     assert_eq!(
         (newest, subject.text, mention),
         (400, "@Ada see this", true)
@@ -720,12 +765,19 @@ fn a_policy_past_its_bounds_is_refused() {
     assert!(!rules.bounded());
 }
 
-fn view<'a>(author: &'a str, text: &'a str, at: u64) -> ChannelNoticeView<'a> {
+fn test_author(name: &str) -> AccountId {
+    let mut id = [0; 32];
+    id[..name.len()].copy_from_slice(name.as_bytes());
+    AccountId::from_bytes(id)
+}
+
+fn view<'a>(author: &str, text: &'a str, at: u64) -> ChannelNoticeView<'a> {
     ChannelNoticeView {
-        author_account_id: author,
+        author: test_author(author),
         blocked_author: false,
         available: true,
         text,
+        references: &[],
         position: RoomScopedReadMarkerPosition::new(
             at,
             hub_core::ids::RoomOperationId::from_bytes([1; 32]),
@@ -734,6 +786,23 @@ fn view<'a>(author: &'a str, text: &'a str, at: u64) -> ChannelNoticeView<'a> {
         newcomer: false,
         mentions_reader: false,
     }
+}
+
+fn test_subject<'m, 'a>(
+    messages: &'m [ChannelNoticeView<'a>],
+    account: &str,
+    since: u64,
+    names: &[String],
+    marker: Option<RoomScopedReadMarkerPosition>,
+) -> Option<(u64, &'m ChannelNoticeView<'a>, bool, usize)> {
+    let mut candidates = channel_candidates(messages, test_author(account), since, names);
+    candidates.retain(|(message, _)| marker.is_none_or(|marker| message.position > marker));
+    let (subject, mention) = channel_subject(&candidates)?;
+    let newest = candidates
+        .iter()
+        .map(|(message, _)| message.received_at_ms)
+        .max()?;
+    Some((newest, subject, mention, candidates.len()))
 }
 
 #[test]
@@ -773,9 +842,7 @@ fn notice_003_seen_before_display() {
         let mut seen = view("bob", if locked { "" } else { "hi @Ada" }, 12_000);
         seen.position = seen_at;
         seen.mentions_reader = true;
-        assert!(
-            channel_subject(std::slice::from_ref(&seen), "me", 10_000, &names, marker).is_none()
-        );
+        assert!(test_subject(std::slice::from_ref(&seen), "me", 10_000, &names, marker).is_none());
 
         let mut earlier = view("bob", "", 14_000);
         earlier.position = older;
@@ -789,7 +856,7 @@ fn notice_003_seen_before_display() {
         unavailable.available = false;
         let page = [unavailable, blocked, earlier, seen, unread];
         let (newest, subject, mention, count) =
-            channel_subject(&page, "me", 10_000, &names, marker).unwrap();
+            test_subject(&page, "me", 10_000, &names, marker).unwrap();
         assert_eq!(
             (newest, subject.position, mention, count),
             (13_000, newer, false, 1)
@@ -803,7 +870,7 @@ fn notice_003_locked_notice_uses_typed_mentions_without_a_preview() {
     let mut message = view("bob", "", 12_000);
     message.mentions_reader = true;
     let page = [message];
-    let (_, subject, mention, count) = channel_subject(&page, "me", 10_000, &[], None).unwrap();
+    let (_, subject, mention, count) = test_subject(&page, "me", 10_000, &[], None).unwrap();
     assert!(level_admits(Level::Mentions, mention));
     assert_eq!(subject.text, "");
     let notice = chat_locked_notice(&rules, None, u32::try_from(count).unwrap());
@@ -830,16 +897,16 @@ fn the_channel_notice_subject_is_the_mention_else_the_newest_fresh_message() {
         view("carl", "hi @Ada", 500),
     ];
     let (newest, subject, mention, count) =
-        channel_subject(&messages, "me", 100, &names, None).unwrap();
+        test_subject(&messages, "me", 100, &names, None).unwrap();
     assert_eq!(newest, 600);
     assert_eq!(count, 2);
     assert_eq!(subject.text, "hi @Ada");
     assert!(mention);
 
     let plain = [view("bob", "hello", 600), view("carl", "later", 700)];
-    let (newest, subject, mention, _) = channel_subject(&plain, "me", 100, &names, None).unwrap();
+    let (newest, subject, mention, _) = test_subject(&plain, "me", 100, &names, None).unwrap();
     assert_eq!((newest, subject.text, mention), (700, "later", false));
-    assert!(channel_subject(&plain, "me", 800, &names, None).is_none());
+    assert!(test_subject(&plain, "me", 800, &names, None).is_none());
 }
 
 #[test]
