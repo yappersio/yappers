@@ -50,11 +50,13 @@ it("defers one review across a remount, then retries an exact finish for a copy 
 
 it("joins concurrent attempts for one copy and keeps partial history pending", async () => {
   const history = { parts: 2, entries: 10, imported: 6, refused: 1, incomplete: true };
-  vi.mocked(invoke).mockReset().mockResolvedValueOnce({ ...installed(copyB), history });
+  let deliver!: (value: unknown) => void;
+  vi.mocked(invoke).mockReset().mockReturnValueOnce(new Promise((resolve) => { deliver = resolve; }));
   const first = completeRestoreBackupInstall(account, installed(copyB));
   expect(completeRestoreBackupInstall(account, installed(copyB))).toBe(first);
   await expect(completeRestoreBackupInstall(account, installed(copyA))).rejects.toMatchObject({ code: "account_import_selection_changed" });
-  await expect(resumeAccountBackupImport(account, "")).resolves.toMatchObject({ kind: "failed" });
+  await expect(resumeAccountBackupImport(account, "")).resolves.toEqual({ kind: "failed", code: "account_import_file_changed" });
+  deliver({ ...installed(copyB), history });
   await expect(first).resolves.toEqual({ kind: "incomplete", history });
   expect(invoke).toHaveBeenCalledTimes(1);
 });
