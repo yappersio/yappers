@@ -175,7 +175,7 @@ mod tests {
             .app
             .friend_authoring()
             .request(
-                &local.device,
+                local.device.as_ref(),
                 local_authority.clone(),
                 &local.card,
                 &peer.card,
@@ -196,7 +196,7 @@ mod tests {
             .app
             .friend_authoring()
             .accept(
-                &peer.device,
+                peer.device.as_ref(),
                 peer_authority,
                 &peer.card,
                 local.id,
