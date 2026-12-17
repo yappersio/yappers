@@ -6,7 +6,9 @@
 
 use super::{
     mailbox::{DeliveryResult, FrameReply, FrameSource, SpaceWakeDelivery, WakeEntry},
-    registrations::{RoomRegistrationIndex, RouteKey, route_key},
+    registrations::{
+        RoomRegistrationIndex, RouteEntries, RouteKey, RoutedEntry, WakeDevice, route_key,
+    },
 };
 use crate::{
     push_registration::PushNetwork, scoped_room::SpaceWakeTargetClass,
@@ -19,7 +21,7 @@ use hub_core::{
 };
 use hub_store::SpaceWakeWakerRegistration;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque, hash_map::Entry},
     hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
@@ -57,7 +59,6 @@ const ROUTE_BACKOFF_MAX: Duration = Duration::from_secs(5 * 60);
 const MAX_ROUTE_BACKOFF: usize = 4_096;
 
 type Message = (RoomId, RoomChannelId, RoomOperationId);
-type WakeDevice = (AccountId, DeviceId);
 type Cooldowns = Arc<Mutex<DeviceCooldowns>>;
 
 #[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -356,6 +357,7 @@ impl SpaceWaker {
                     .into_iter()
                     .map(|target| (target.account, target.class, target.devices)),
                 |target| !coalesce.blocks(room_id, target, now),
+                |key| self.backoff.due(key).is_some_and(|due| due > now),
             );
             for route in &mut round.ready {
                 self.fanouts.share(route);
@@ -504,6 +506,7 @@ impl SpaceWaker {
             validate,
         });
         let mut tasks = JoinSet::new();
+        let mut active: HashMap<RouteKey, Option<DeliveryRoute>> = HashMap::new();
         let mut report = Dispatch::default();
         let mut yielded = Vec::new();
         loop {
@@ -511,6 +514,19 @@ impl SpaceWaker {
                 let Some(route) = round.next_route(&self.backoff, Instant::now()) else {
                     break;
                 };
+                match active.entry(route.key.clone()) {
+                    Entry::Occupied(mut held) => {
+                        if let Some(waiting) = held.get_mut() {
+                            waiting.merge(route);
+                        } else {
+                            held.insert(Some(route));
+                        }
+                        continue;
+                    }
+                    Entry::Vacant(entry) => {
+                        entry.insert(None);
+                    }
+                }
                 let delivery = self.delivery.clone();
                 let scope = Arc::clone(&scope);
                 tasks.spawn(async move { send_route(route, delivery, scope, deadline).await });
@@ -523,15 +539,18 @@ impl SpaceWaker {
                 continue;
             };
             let RouteAttempt {
-                route,
+                mut route,
                 result,
                 changes,
             } = attempt;
             let now = Instant::now();
+            if let Some(waiting) = active.remove(&route.key).flatten() {
+                route.merge(waiting);
+            }
             if !changes.retry.is_empty() {
                 let mut retry = RouteGroup::new(route.mailbox.clone());
                 for (entry, target) in changes.retry {
-                    retry.add(entry, target);
+                    retry.add(entry, target.device);
                 }
                 round.defer(now + PASS_INTERVAL, retry.route);
             }
@@ -548,15 +567,18 @@ impl SpaceWaker {
                     replacements
                         .entry(key)
                         .or_insert_with(|| RouteGroup::new(replacement.store.mailbox))
-                        .add(entry, replacement.target);
+                        .add(entry, replacement.target.device);
                 }
+            }
+            if let Some(replacement) = replacements.remove(&route.key) {
+                route.merge(replacement.route);
             }
             round
                 .ready
                 .extend(replacements.into_values().map(|group| group.route));
 
             match result {
-                DeliveryResult::Completed => report.completed += 1,
+                DeliveryResult::Completed | DeliveryResult::Skipped => report.completed += 1,
                 DeliveryResult::TimedOut => report.timed_out += 1,
                 DeliveryResult::Failed | DeliveryResult::RetryAfter(_) => report.failed += 1,
                 DeliveryResult::Yielded => {
@@ -567,10 +589,13 @@ impl SpaceWaker {
             if let Some(until) = self.backoff.record(route.key.clone(), result, now) {
                 tracing::debug!(?result, "a Space wake route will retry");
                 round.defer(until, route);
+            } else if route.seek() {
+                round.ready.push_back(route);
             }
         }
         report.unstarted = round.ready.len();
         round.ready.extend(yielded);
+        round.ready.extend(active.into_values().flatten());
         report
     }
 }
@@ -607,21 +632,6 @@ struct WakeTarget {
     class: SpaceWakeTargetClass,
 }
 
-impl Hash for WakeTarget {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.device.hash(state);
-        std::mem::discriminant(&self.class).hash(state);
-    }
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct RoutedEntry {
-    entry: WakeEntry,
-    targets: Vec<WakeTarget>,
-}
-
-type RouteEntries = Vec<RoutedEntry>;
-
 #[derive(Default)]
 struct FanoutCache {
     by_route: HashMap<(RouteKey, u64), Weak<RouteEntries>>,
@@ -634,6 +644,9 @@ impl FanoutCache {
     }
 
     fn share(&mut self, route: &mut DeliveryRoute) {
+        if Arc::strong_count(&route.entries) > 1 {
+            return;
+        }
         let mut hash = DefaultHasher::new();
         route.entries.hash(&mut hash);
         let key = (route.key.clone(), hash.finish());
@@ -647,16 +660,45 @@ impl FanoutCache {
     }
 }
 
+struct RouteCursor {
+    entries: Arc<RouteEntries>,
+    next: usize,
+}
+
 struct DeliveryRoute {
     key: RouteKey,
     mailbox: SpaceWakeMailboxRoute,
     entries: Arc<RouteEntries>,
     next: usize,
+    following: VecDeque<RouteCursor>,
+}
+
+impl DeliveryRoute {
+    fn merge(&mut self, other: Self) {
+        if other.next < other.entries.len() {
+            self.following.push_back(RouteCursor {
+                entries: other.entries,
+                next: other.next,
+            });
+        }
+        self.following.extend(other.following);
+    }
+
+    fn seek(&mut self) -> bool {
+        while self.next >= self.entries.len() {
+            let Some(cursor) = self.following.pop_front() else {
+                return false;
+            };
+            self.entries = cursor.entries;
+            self.next = cursor.next;
+        }
+        true
+    }
 }
 
 struct RouteGroup {
     route: DeliveryRoute,
-    by_entry: HashMap<WakeEntry, usize>,
+    by_entry: Option<HashMap<WakeEntry, usize>>,
 }
 
 impl RouteGroup {
@@ -668,23 +710,32 @@ impl RouteGroup {
                 mailbox,
                 entries: Arc::default(),
                 next: 0,
+                following: VecDeque::new(),
             },
-            by_entry: HashMap::new(),
+            by_entry: Some(HashMap::new()),
         }
     }
 
-    fn add(&mut self, entry: WakeEntry, target: WakeTarget) {
+    fn share_membership(&mut self, entries: Arc<RouteEntries>) {
+        self.route.entries = entries;
+        self.by_entry = None;
+    }
+
+    fn add(&mut self, entry: WakeEntry, device: WakeDevice) {
+        let Some(by_entry) = &mut self.by_entry else {
+            return;
+        };
         let entries = Arc::make_mut(&mut self.route.entries);
-        let position = *self.by_entry.entry(entry).or_insert_with(|| {
+        let position = *by_entry.entry(entry).or_insert_with(|| {
             let position = entries.len();
             entries.push(RoutedEntry {
                 entry,
-                targets: Vec::new(),
+                devices: Vec::new(),
             });
             position
         });
         if let Some(routed) = entries.get_mut(position) {
-            routed.targets.push(target);
+            routed.devices.push(device);
         }
     }
 }
@@ -729,6 +780,7 @@ impl Drop for FrameClaim {
 struct WakeRound {
     ready: VecDeque<DeliveryRoute>,
     deferred: BTreeMap<(Instant, usize), DeliveryRoute>,
+    deferred_keys: HashMap<RouteKey, BTreeSet<(Instant, usize)>>,
     next_deferred: usize,
     phones: Arc<Mutex<RoundPhones>>,
     rerouted: HashSet<(RouteKey, WakeEntry, WakeDevice, u32)>,
@@ -746,28 +798,53 @@ impl WakeRound {
     }
 
     fn defer(&mut self, due: Instant, route: DeliveryRoute) {
-        self.deferred.insert((due, self.next_deferred), route);
+        let time = (due, self.next_deferred);
         self.next_deferred += 1;
+        self.deferred_keys
+            .entry(route.key.clone())
+            .or_default()
+            .insert(time);
+        self.deferred.insert(time, route);
+    }
+
+    fn remove_deferred(&mut self, time: (Instant, usize)) -> Option<DeliveryRoute> {
+        let route = self.deferred.remove(&time)?;
+        if let Entry::Occupied(mut entry) = self.deferred_keys.entry(route.key.clone()) {
+            entry.get_mut().remove(&time);
+            if entry.get().is_empty() {
+                entry.remove();
+            }
+        }
+        Some(route)
     }
 
     fn next_route(&mut self, backoff: &RouteBackoffs, now: Instant) -> Option<DeliveryRoute> {
         loop {
-            let route = if let Some(route) = self.ready.pop_front() {
+            let mut route = if let Some(route) = self.ready.pop_front() {
                 route
-            } else if self
-                .deferred
-                .first_key_value()
-                .is_some_and(|((due, _), _)| *due <= now)
-            {
-                self.deferred.pop_first()?.1
             } else {
-                return None;
+                let (&time, _) = self.deferred.first_key_value()?;
+                if time.0 > now {
+                    return None;
+                }
+                self.remove_deferred(time)?
             };
             if let Some(due) = backoff.due(&route.key).filter(|due| *due > now) {
                 self.defer(due, route);
-            } else {
-                return Some(route);
+                continue;
             }
+            // Collect only work for the selected route. Other ready and due
+            // routes keep their existing scheduling order.
+            while let Some(&time) = self.deferred_keys.get(&route.key).and_then(BTreeSet::first) {
+                if time.0 > now {
+                    break;
+                }
+                let Some(other) = self.remove_deferred(time) else {
+                    break;
+                };
+                route.merge(other);
+            }
+            return Some(route);
         }
     }
 }
@@ -776,6 +853,7 @@ fn group_routes(
     index: &RoomRegistrationIndex,
     targets: impl IntoIterator<Item = (AccountId, SpaceWakeTargetClass, BTreeSet<DeviceId>)>,
     eligible: impl Fn(WakeTarget) -> bool,
+    is_blocked: impl Fn(&RouteKey) -> bool,
 ) -> WakeRound {
     let mut routes: Vec<RouteGroup> = Vec::new();
     let mut by_key = HashMap::new();
@@ -808,11 +886,17 @@ fn group_routes(
                 let key = route_key(mailbox);
                 let route_index = *by_key.entry(key).or_insert_with(|| {
                     let index = routes.len();
-                    routes.push(RouteGroup::new(mailbox.clone()));
+                    let mut group = RouteGroup::new(mailbox.clone());
+                    if is_blocked(&group.route.key)
+                        && let Some(entries) = index.route_members(&group.route.key)
+                    {
+                        group.share_membership(entries);
+                    }
+                    routes.push(group);
                     index
                 });
                 if let Some(group) = routes.get_mut(route_index) {
-                    group.add((store.grant_id, store.slot), target);
+                    group.add((store.grant_id, store.slot), target.device);
                     largest = largest.max(group.route.entries.len());
                 }
             }
@@ -906,20 +990,99 @@ impl<F> RoundDispatch<F> {
     }
 }
 
+struct PreparedFrame {
+    entries: FrameTargets,
+    retry: FrameTargets,
+}
+
 struct RouteFrames<'a, F> {
     route: &'a mut DeliveryRoute,
     scope: &'a RoundDispatch<F>,
     deadline: Instant,
     end: usize,
     claim: Option<FrameClaim>,
+    prepared: Option<PreparedFrame>,
     page_retry: FrameTargets,
     changes: FrameCheck,
+}
+
+impl<F> RouteFrames<'_, F>
+where
+    F: Fn(&SpaceWakeMailboxRoute, &mut FrameTargets) -> FrameCheck,
+{
+    fn check(&mut self, page: &mut PreparedFrame) {
+        if page.entries.is_empty() {
+            return;
+        }
+        let checked = (self.scope.validate)(&self.route.mailbox, &mut page.entries);
+        self.changes.replacements.extend(checked.replacements);
+        page.retry.extend(checked.retry);
+    }
+
+    fn next_page(&mut self) -> Option<PreparedFrame> {
+        while Instant::now() < self.deadline && self.route.seek() {
+            self.end = (self.route.next + MAX_SPACE_WAKE_TARGETS).min(self.route.entries.len());
+            let entries = self.route.entries.get(self.route.next..self.end)?;
+            let mut page = {
+                let phones = self
+                    .scope
+                    .phones
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let entries = entries
+                    .iter()
+                    .flat_map(|routed| {
+                        routed
+                            .devices
+                            .iter()
+                            .copied()
+                            .filter(|device| !phones.covered.contains(device))
+                            .map(move |device| {
+                                (
+                                    routed.entry,
+                                    WakeTarget {
+                                        device,
+                                        class: SpaceWakeTargetClass::Mention,
+                                    },
+                                )
+                            })
+                    })
+                    .collect();
+                PreparedFrame {
+                    entries,
+                    retry: Vec::new(),
+                }
+            };
+            self.check(&mut page);
+            {
+                let cooldowns = self
+                    .scope
+                    .coalesce
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let now = Instant::now();
+                page.entries
+                    .retain(|&(_, target)| !cooldowns.blocks(self.scope.room, target, now));
+            }
+            if !page.entries.is_empty() {
+                return Some(page);
+            }
+            self.changes.retry.extend(page.retry);
+            self.route.next = self.end;
+        }
+        None
+    }
 }
 
 impl<F> FrameSource for RouteFrames<'_, F>
 where
     F: Fn(&SpaceWakeMailboxRoute, &mut FrameTargets) -> FrameCheck + Send + Sync,
 {
+    fn prepare(&mut self) -> bool {
+        self.prepared = self.next_page();
+        self.prepared.is_some()
+    }
+
     async fn next(&mut self, reply: Option<FrameReply>) -> Option<Vec<WakeEntry>> {
         if let Some(reply) = reply {
             self.route.next = self.end;
@@ -931,55 +1094,28 @@ where
             }
         }
 
-        while self.route.next < self.route.entries.len() && Instant::now() < self.deadline {
-            self.end = (self.route.next + MAX_SPACE_WAKE_TARGETS).min(self.route.entries.len());
-            let entries = self.route.entries.get(self.route.next..self.end)?;
-            let mut candidates: FrameTargets = {
-                let phones = self
-                    .scope
-                    .phones
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let coalesce = self
-                    .scope
-                    .coalesce
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let now = Instant::now();
-                entries
-                    .iter()
-                    .flat_map(|routed| {
-                        routed
-                            .targets
-                            .iter()
-                            .copied()
-                            .map(move |target| (routed.entry, target))
-                    })
-                    .filter(|&(_, target)| {
-                        !phones.covered.contains(&target.device)
-                            && !coalesce.blocks(self.scope.room, target, now)
-                    })
-                    .collect()
-            };
-            let check = if candidates.is_empty() {
-                FrameCheck::default()
+        while Instant::now() < self.deadline {
+            let mut page = if let Some(mut page) = self.prepared.take() {
+                // Connecting may have taken long enough for an edit, a
+                // registration clear or another route's reply.
+                self.check(&mut page);
+                page
             } else {
-                (self.scope.validate)(&self.route.mailbox, &mut candidates)
+                self.next_page()?
             };
-            match self.scope.claim(&mut candidates) {
+            match self.scope.claim(&mut page.entries) {
                 Ok(claim) => {
-                    self.changes.replacements.extend(check.replacements);
                     if let Some(claim) = claim {
                         // Until this frame settles, its cursor already retains the uncertain rows.
-                        self.page_retry = check.retry;
+                        self.page_retry = page.retry;
                         self.claim = Some(claim);
                         let distinct: HashSet<_> =
-                            candidates.into_iter().map(|(entry, _)| entry).collect();
+                            page.entries.into_iter().map(|(entry, _)| entry).collect();
                         let mut frame: Vec<_> = distinct.into_iter().collect();
                         frame.sort_unstable();
                         return Some(frame);
                     }
-                    self.changes.retry.extend(check.retry);
+                    self.changes.retry.extend(page.retry);
                     self.route.next = self.end;
                 }
                 Err(mut settled) => {
@@ -1018,17 +1154,19 @@ async fn send_route(
         scope: &scope,
         deadline,
         claim: None,
+        prepared: None,
         page_retry: Vec::new(),
         changes: FrameCheck::default(),
     };
     let result = delivery.deliver(&mailbox, deadline, &mut frames).await;
     let changes = std::mem::take(&mut frames.changes);
     drop(frames);
-    let result = if result == DeliveryResult::Completed && route.next < route.entries.len() {
-        DeliveryResult::Yielded
-    } else {
-        result
-    };
+    let result =
+        if matches!(result, DeliveryResult::Completed | DeliveryResult::Skipped) && route.seek() {
+            DeliveryResult::Yielded
+        } else {
+            result
+        };
     RouteAttempt {
         route,
         result,
@@ -1075,7 +1213,7 @@ impl RouteBackoffs {
                 self.remove(&key);
                 return None;
             }
-            DeliveryResult::Yielded => return None,
+            DeliveryResult::Yielded | DeliveryResult::Skipped => return None,
             DeliveryResult::Failed | DeliveryResult::TimedOut => None,
             DeliveryResult::RetryAfter(wait) => Some(wait),
         };
@@ -1271,6 +1409,7 @@ mod tests {
                 .into_iter()
                 .map(|(account, devices)| (account, SpaceWakeTargetClass::Mention, devices)),
             |_| true,
+            |_| false,
         )
     }
 
@@ -1282,14 +1421,12 @@ mod tests {
             entries: (1..=entries)
                 .map(|tag| RoutedEntry {
                     entry: wake_entry(tag),
-                    targets: vec![WakeTarget {
-                        device: (account, DeviceId::from_bytes([tag; 32])),
-                        class: SpaceWakeTargetClass::Mention,
-                    }],
+                    devices: vec![(account, DeviceId::from_bytes([tag; 32]))],
                 })
                 .collect::<Vec<_>>()
                 .into(),
             next: 0,
+            following: VecDeque::new(),
         }
     }
 
@@ -1877,10 +2014,7 @@ mod tests {
             phone[..16].copy_from_slice(&bytes);
             Arc::make_mut(&mut route.entries).push(RoutedEntry {
                 entry: (GrantId::from_bytes(bytes), SlotId::from_bytes(bytes)),
-                targets: vec![WakeTarget {
-                    device: (AccountId::from_bytes([8; 32]), DeviceId::from_bytes(phone)),
-                    class: SpaceWakeTargetClass::Mention,
-                }],
+                devices: vec![(AccountId::from_bytes([8; 32]), DeviceId::from_bytes(phone))],
             });
         }
         let mut round = WakeRound {
@@ -2061,6 +2195,7 @@ mod tests {
             &index,
             [(account, SpaceWakeTargetClass::Mention, devices)],
             |target| !coalesce.blocks(room(), target, now),
+            |_| false,
         );
         assert_eq!(round.ready.front().unwrap().key, route_key(2));
         assert_eq!(round.ready.back().unwrap().entries.len(), 1);
@@ -2083,10 +2218,7 @@ mod tests {
             phone[..16].copy_from_slice(&bytes);
             Arc::make_mut(&mut route.entries).push(RoutedEntry {
                 entry: (GrantId::from_bytes(bytes), SlotId::from_bytes(bytes)),
-                targets: vec![WakeTarget {
-                    device: (account, DeviceId::from_bytes(phone)),
-                    class: SpaceWakeTargetClass::Mention,
-                }],
+                devices: vec![(account, DeviceId::from_bytes(phone))],
             });
         }
         let mut round = WakeRound {

@@ -29,6 +29,9 @@ pub(super) type WakeEntry = (GrantId, SlotId);
 
 /// Supplies a frame after the dial, when its targets can be checked and claimed.
 pub(super) trait FrameSource {
+    /// Reconcile pending entries before opening a connection, without claiming a phone.
+    fn prepare(&mut self) -> bool;
+
     fn next(
         &mut self,
         reply: Option<FrameReply>,
@@ -48,6 +51,7 @@ pub(crate) enum DeliveryResult {
     RetryAfter(Duration),
     TimedOut,
     Yielded,
+    Skipped,
 }
 
 #[cfg(test)]
@@ -187,6 +191,12 @@ impl SpaceWakeDelivery {
         deadline: Instant,
         frames: &mut impl FrameSource,
     ) -> DeliveryResult {
+        if Instant::now() >= deadline {
+            return DeliveryResult::Yielded;
+        }
+        if !frames.prepare() {
+            return DeliveryResult::Skipped;
+        }
         if Instant::now() >= deadline {
             return DeliveryResult::Yielded;
         }
