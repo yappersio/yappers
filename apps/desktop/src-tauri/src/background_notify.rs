@@ -295,6 +295,12 @@ struct BackgroundNoticeSession {
     #[cfg(test)]
     before_dispatch: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
+    after_lock_sample: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    after_reconcile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    before_handoff: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
     receipt_at: Option<u64>,
 }
 
@@ -304,6 +310,12 @@ static SESSION: BackgroundNoticeSession = BackgroundNoticeSession {
     channels: Mutex::new(None),
     #[cfg(test)]
     before_dispatch: Mutex::new(None),
+    #[cfg(test)]
+    after_lock_sample: Mutex::new(None),
+    #[cfg(test)]
+    after_reconcile: Mutex::new(None),
+    #[cfg(test)]
+    before_handoff: Mutex::new(None),
     #[cfg(test)]
     receipt_at: None,
 };
@@ -397,6 +409,17 @@ pub(crate) struct WakeInterests {
     pub muted: Vec<String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static MUTE_SELECTOR_VISITS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+fn channel_mute_selector(key: &str) -> Option<(&str, &str)> {
+    #[cfg(test)]
+    MUTE_SELECTOR_VISITS.with(|visits| visits.set(visits.get().map(|count| count + 1)));
+    key.split_once('/')
+}
+
 pub(crate) fn wake_interests(policy: &Policy) -> WakeInterests {
     use std::collections::{BTreeMap, BTreeSet};
     let muted: BTreeSet<String> = policy
@@ -425,7 +448,7 @@ pub(crate) fn wake_interests(policy: &Policy) -> WakeInterests {
         .collect();
     let mut channels = BTreeMap::new();
     for key in &policy.muted_channels {
-        if let Some((room, channel)) = key.split_once('/')
+        if let Some((room, channel)) = channel_mute_selector(key)
             && !muted.contains(room)
         {
             channels.insert((room.to_owned(), channel.to_owned()), false);
@@ -792,7 +815,7 @@ fn channel_level(policy: &Policy, space_id: &str, channel_id: &str) -> Option<Le
         || policy
             .muted_channels
             .iter()
-            .any(|muted| muted.split_once('/') == Some((space_id, channel_id)))
+            .any(|muted| channel_mute_selector(muted) == Some((space_id, channel_id)))
     {
         return None;
     }
@@ -1288,6 +1311,8 @@ async fn channel_message(
                 let chat_locked = state.chat_lock_is_locked(ChatLockTarget::room(room_id));
                 let app_locked = locked(state);
                 let hidden = chat_locked && state.chat_lock_entry_hidden();
+                #[cfg(test)]
+                run_notice_test_pause(&session.after_lock_sample);
                 let mut channels = session.channels.lock_unpoisoned();
                 if session.since.load(Ordering::Acquire) != since {
                     return Ok(());
@@ -1302,6 +1327,8 @@ async fn channel_message(
                 {
                     reported.reconcile(marker);
                 }
+                #[cfg(test)]
+                run_notice_test_pause(&session.after_reconcile);
                 let Some(level) = level else {
                     return Ok(());
                 };
@@ -1344,12 +1371,22 @@ async fn channel_message(
                         count,
                     )
                 };
+                #[cfg(test)]
+                run_notice_test_pause(&session.before_handoff);
                 tracing::info!(mention, count, "background notice: channel message posted");
                 post(&account, &notice);
                 Ok(())
             },
         )
         .await;
+}
+
+#[cfg(test)]
+fn run_notice_test_pause(slot: &Mutex<Option<Box<dyn FnOnce() + Send>>>) {
+    let pause = slot.lock_unpoisoned().take();
+    if let Some(pause) = pause {
+        pause();
+    }
 }
 
 // -- The watcher (Android) --

@@ -3,6 +3,7 @@ use crate::state::{ChatLockGate, DesktopState, encode_id};
 use hub_core::{
     channel_message_payload::{TextRef, TextRefTarget},
     ids::RoomOperationId,
+    room_permissions::RoomPermissions,
     room_scope::{
         RoomScopeGenerationIdBody, RoomScopeKind, derive_room_scope_generation_id,
         derive_room_scope_id,
@@ -155,6 +156,9 @@ impl NoticeRoom {
             since: AtomicU64::new(self.now.saturating_sub(1_000)),
             channels: Mutex::new(None),
             before_dispatch: Mutex::new(None),
+            after_lock_sample: Mutex::new(None),
+            after_reconcile: Mutex::new(None),
+            before_handoff: Mutex::new(None),
             receipt_at: None,
         })
     }
@@ -178,29 +182,63 @@ impl NoticeRoom {
     }
 
     async fn lock_chat(&self, hidden: bool) {
-        let gate = || ChatLockGate {
-            password: Some("TEST-notice-room".into()),
-            use_password: true,
-            reason: "TEST lock a Space".into(),
-        };
-        self.reader.chat_lock_open(gate()).await.unwrap();
-        self.reader
-            .chat_lock_set(
-                &format!("group:{}", encode_id(self.room.as_bytes())),
-                true,
-                gate(),
-            )
+        lock_notice_room(&self.reader, self.room, hidden).await;
+    }
+
+    async fn assign_role(&mut self, name: &str) -> RoomOperationId {
+        let device = self
+            .author
+            .app()
+            .unlock_local_device_platform_user()
             .await
             .unwrap();
-        if hidden {
-            self.reader
-                .chat_lock_set_code(Some("TEST-code"))
-                .await
-                .unwrap();
-            self.reader.chat_lock_set_entry_hidden(true).await.unwrap();
-        }
-        assert!(self.reader.chat_lock_close());
+        let roles = self.author.app().scoped_rooms();
+        self.now += 1;
+        let role = roles
+            .define_role(
+                device.signing_device(),
+                self.room,
+                name,
+                RoomPermissions::NONE,
+                hub_app::ScopedRoleLook::default(),
+                self.now,
+            )
+            .unwrap();
+        self.now += 1;
+        roles
+            .assign_role(
+                device.signing_device(),
+                self.room,
+                role,
+                self.reader_id,
+                self.now,
+            )
+            .unwrap();
+        copy_notice_room(&self.author, &self.reader, self.room);
+        role
     }
+}
+
+async fn lock_notice_room(reader: &DesktopState, room: RoomId, hidden: bool) {
+    let gate = || ChatLockGate {
+        password: Some("TEST-notice-room".into()),
+        use_password: true,
+        reason: "TEST lock a Space".into(),
+    };
+    reader.chat_lock_open(gate()).await.unwrap();
+    reader
+        .chat_lock_set(
+            &format!("group:{}", encode_id(room.as_bytes())),
+            true,
+            gate(),
+        )
+        .await
+        .unwrap();
+    if hidden {
+        reader.chat_lock_set_code(Some("TEST-code")).await.unwrap();
+        reader.chat_lock_set_entry_hidden(true).await.unwrap();
+    }
+    assert!(reader.chat_lock_close());
 }
 
 fn copy_notice_room(source: &DesktopState, destination: &DesktopState, room: RoomId) {
@@ -517,31 +555,208 @@ async fn notice_004_typed_members_win_over_display_names() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn notice_005_lock_changes_after_the_first_sample_hide_content_and_target() {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::All);
+    room.admit("private preview", &[]).await;
+    let reader = Arc::clone(&room.reader);
+    let room_id = room.room;
+    *session.after_lock_sample.lock_unpoisoned() = Some(Box::new(move || {
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(lock_notice_room(&reader, room_id, true));
+        });
+    }));
+    let posts = room.posts(&session).await;
+    assert!(
+        room.reader
+            .chat_lock_is_locked(ChatLockTarget::room(room.room))
+    );
+    assert!(room.reader.chat_lock_entry_hidden());
+    assert!(
+        posts
+            .iter()
+            .all(|notice| notice.body == "New message" && notice.target.is_none()),
+        "{posts:?}"
+    );
+}
+
+#[tokio::test]
+async fn notice_005_second_read_during_reconciliation_retires_the_subject() {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::All);
+    let first = room.admit("first", &[]).await;
+    assert_eq!(room.posts(&session).await.len(), 1);
+    let second = room.admit("read during reconciliation", &[]).await;
+    let (reader, account, room_id, channel) = (
+        Arc::clone(&room.reader),
+        room.reader_id,
+        room.room,
+        room.channel,
+    );
+    adopt_notice_read(&reader, account, room_id, channel, first);
+    *session.after_reconcile.lock_unpoisoned() = Some(Box::new(move || {
+        adopt_notice_read(&reader, account, room_id, channel, second);
+    }));
+    assert!(room.posts(&session).await.is_empty());
+    room.admit("next unread", &[]).await;
+    let posts = room.posts(&session).await;
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].body, "next unread");
+}
+
+#[tokio::test]
+async fn notice_005_dismissal_overtakes_a_pending_handoff() {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::All);
+    let seen = room.admit("pending preview", &[]).await;
+    let (reader, account, room_id, channel) = (
+        Arc::clone(&room.reader),
+        room.reader_id,
+        room.room,
+        room.channel,
+    );
+    let dismissed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dismiss = Arc::clone(&dismissed);
+    *session.before_handoff.lock_unpoisoned() = Some(Box::new(move || {
+        adopt_notice_read(&reader, account, room_id, channel, seen);
+        dismiss.store(true, Ordering::Release);
+    }));
+    let posts = room.posts(&session).await;
+    assert!(dismissed.load(Ordering::Acquire));
+    assert!(posts.is_empty(), "{posts:?}");
+    assert!(room.posts(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn notice_005_typed_roles_use_assignment_and_plain_roles_skip_references() {
+    for locked in [false, true] {
+        let mut room = NoticeRoom::open().await;
+        room.assign_role("Ada").await;
+        let short_role = room.assign_role("X").await;
+        let session = room.session(Level::Mentions);
+        if locked {
+            room.lock_chat(false).await;
+        }
+        let other_member = TextRef {
+            start: 0,
+            end: 4,
+            target: TextRefTarget::Member(room.author_id),
+        };
+        room.admit("@Ada", &[other_member]).await;
+        let foreign = room.posts(&session).await;
+        room.admit(
+            "@X",
+            &[TextRef {
+                start: 0,
+                end: 2,
+                target: TextRefTarget::Role(short_role),
+            }],
+        )
+        .await;
+        let role = room.posts(&session).await;
+        let mut rules = room.rules(Level::Mentions);
+        rules.own_names.clear();
+        *session.policy.lock_unpoisoned() = Some(Arc::new(rules));
+        room.admit("@Ada and @Ada", &[other_member]).await;
+        let plain = room.posts(&session).await;
+        assert_eq!((foreign.len(), role.len(), plain.len()), (0, 1, 1));
+        if locked {
+            assert_eq!(role[0].body, "New message");
+            assert_eq!(plain[0].body, "2 new messages");
+        }
+    }
+}
+
+#[test]
+fn notice_005_wake_mute_visits_scale_linearly() {
+    fn visits(size: usize) -> usize {
+        let mut rules = policy();
+        rules.levels = HashMap::from([("mentions".into(), Level::Mentions)]);
+        rules.spaces = HashMap::from([
+            (
+                "mentions".into(),
+                SpaceFacts {
+                    group: false,
+                    name: "Mentions".into(),
+                    channels: (0..size)
+                        .map(|index| (format!("c{index:03}"), "channel".into()))
+                        .collect(),
+                },
+            ),
+            (
+                "group".into(),
+                SpaceFacts {
+                    group: true,
+                    name: "Group".into(),
+                    channels: HashMap::from([
+                        ("quiet".into(), "Quiet".into()),
+                        ("all".into(), "All".into()),
+                    ]),
+                },
+            ),
+        ]);
+        rules.muted_channels = (0..size)
+            .map(|index| format!("unrelated/c{index:03}"))
+            .collect();
+        rules.muted_channels.push("group/quiet".into());
+        MUTE_SELECTOR_VISITS.with(|visits| visits.set(Some(0)));
+        let interests = wake_interests(&rules);
+        let examined = MUTE_SELECTOR_VISITS.with(|visits| visits.replace(None).unwrap());
+        let mut expected = vec![
+            ("group".into(), "all".into(), true),
+            ("group".into(), "quiet".into(), false),
+        ];
+        expected.extend((0..size).map(|index| ("unrelated".into(), format!("c{index:03}"), false)));
+        assert_eq!(interests.channels, expected);
+        assert!(interests.all_spaces.is_empty());
+        examined
+    }
+    let small = visits(64);
+    let large = visits(128);
+    assert!(
+        large <= 2 * small && large <= 2 * 129,
+        "{small} visits at 64, {large} at 128"
+    );
+}
+
 #[cfg(feature = "gui")]
 #[tokio::test]
 async fn notice_004_native_publication_error_keeps_local_generation() {
-    let room = NoticeRoom::open().await;
+    let mut room = NoticeRoom::open().await;
     let session = room.session(Level::All);
-    let rules = room.rules(Level::All);
+    let space = encode_id(room.room.as_bytes());
+    let channel = encode_id(room.channel.as_bytes());
+    let mut rules = room.rules(Level::All);
+    let mut attempts = 0;
+    assert_eq!(channel_level(&rules, &space, &channel), Some(Level::All));
+    rules.muted_channels.push(format!("{space}/{channel}"));
     let error = apply_background_notify_policy(
         &session,
         &room.reader,
         Some(rules.clone()),
         |mut interests, allowed| {
+            attempts += 1;
             interests.all_spaces.push("invalid scope".into());
             room.reader.sibling_wake_interests(interests, allowed)
         },
     );
     assert_eq!(error, Err("background_policy_publication_failed".into()));
     let installed = session.policy.lock_unpoisoned().clone().unwrap();
-    assert_eq!(installed.account_id, rules.account_id);
+    assert_eq!(channel_level(&installed, &space, &channel), None);
+    room.admit("muted despite publication error", &[]).await;
+    assert!(room.posts(&session).await.is_empty());
     let retry = apply_background_notify_policy(
         &session,
         &room.reader,
         Some(rules),
-        |interests, allowed| room.reader.sibling_wake_interests(interests, allowed),
+        |interests, allowed| {
+            attempts += 1;
+            room.reader.sibling_wake_interests(interests, allowed)
+        },
     );
     assert_eq!(retry, Ok(()));
+    assert_eq!(attempts, 2);
     assert!(Arc::ptr_eq(
         &installed,
         session.policy.lock_unpoisoned().as_ref().unwrap()
