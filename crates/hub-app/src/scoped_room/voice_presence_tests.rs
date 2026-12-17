@@ -27,6 +27,7 @@ use hub_core::{
     },
     room_scope::derive_room_scope_id,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType},
+    room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind, RoomScopedVoiceStates,
     },
@@ -1108,8 +1109,15 @@ async fn a_fresh_joiner_sees_who_is_in_voice_within_seconds() {
     let _ = owner_session.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn a_new_member_can_join_voice_across_channel_creation_and_grant() {
+struct SplitVoiceAdmission {
+    owner: TestAccount,
+    joiner: TestAccount,
+    room_id: RoomId,
+    voice: RoomChannelId,
+    grants: Vec<SignedRoomScopedOperation>,
+}
+
+async fn split_voice_admission() -> SplitVoiceAdmission {
     let owner = TestAccount::create("TEST-voice-owner").await;
     let joiner = TestAccount::create("TEST-voice-member").await;
     let (room_id, _) = space_with_members(&owner, &[], 1_000);
@@ -1140,8 +1148,10 @@ async fn a_new_member_can_join_voice_across_channel_creation_and_grant() {
     .unwrap();
     let (creation, grants): (Vec<_>, Vec<_>) = channel_ops
         .into_iter()
+        .filter(|operation| operation.unsigned.id_body.author_seq <= 3)
         .partition(|operation| operation.unsigned.id_body.author_seq == 1);
     assert_eq!(creation.len(), 1);
+    assert_eq!(grants.len(), 2);
     joiner
         .app
         .scoped_rooms()
@@ -1150,30 +1160,95 @@ async fn a_new_member_can_join_voice_across_channel_creation_and_grant() {
     let state = governance::state(&joiner.app, room_id).unwrap();
     assert_eq!(state.channel_type(voice), Some(RoomChannelType::VOICE));
     assert!(state.voice_standing(joiner.account_id(), voice).is_none());
+    SplitVoiceAdmission {
+        owner,
+        joiner,
+        room_id,
+        voice,
+        grants,
+    }
+}
 
-    let app = Arc::clone(&joiner.app);
-    let device = Arc::clone(&joiner.device);
-    let (joining, started) = tokio::sync::oneshot::channel();
-    let join = tokio::spawn(async move {
-        joining.send(()).unwrap();
-        app.scoped_rooms().join_voice(&device, room_id, voice)
-    });
-    started.await.unwrap();
-    // The same worker can admit the grants only after the join starts.
-    let app = Arc::clone(&joiner.app);
-    tokio::spawn(async move {
-        app.scoped_rooms()
-            .import_operations(room_id, grants, Vec::new())
-            .unwrap();
-    })
-    .await
-    .unwrap();
-    tokio::time::timeout(Duration::from_secs(1), join)
+#[tokio::test(start_paused = true)]
+async fn a_new_member_can_join_voice_across_channel_creation_and_grant() {
+    let SplitVoiceAdmission {
+        joiner,
+        room_id,
+        voice,
+        grants,
+        ..
+    } = split_voice_admission().await;
+    let rooms = joiner.app.scoped_rooms();
+    let standing = rooms.await_voice_join_standing(room_id, voice);
+    tokio::pin!(standing);
+    tokio::select! {
+        biased;
+        result = &mut standing => panic!("the founding grants have not arrived: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    assert!(in_voice(&joiner, room_id, voice).is_empty());
+
+    rooms
+        .import_operations(room_id, grants, Vec::new())
+        .unwrap();
+    tokio::time::timeout(Duration::from_millis(100), standing)
         .await
-        .unwrap()
-        .unwrap()
-        .expect("join as soon as channel standing commits");
+        .expect("the grant wakes the waiting join")
+        .unwrap();
+    rooms.join_voice(&joiner.device, room_id, voice).unwrap();
     assert_eq!(in_voice(&joiner, room_id, voice), [joiner.account_id()]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn voice_wait_timeout_and_removal_leave_no_participation() {
+    let SplitVoiceAdmission {
+        owner,
+        joiner,
+        room_id,
+        voice,
+        ..
+    } = split_voice_admission().await;
+    let rooms = joiner.app.scoped_rooms();
+    let started = tokio::time::Instant::now();
+    let timed_out = tokio::time::timeout(
+        Duration::from_secs(3),
+        rooms.await_voice_join_standing(room_id, voice),
+    )
+    .await
+    .expect("standing wait has a deadline");
+    assert!(matches!(
+        timed_out,
+        Err(ScopedRoomError::NoVoiceStanding { .. })
+    ));
+    assert!(started.elapsed() >= Duration::from_secs(2));
+    assert!(in_voice(&joiner, room_id, voice).is_empty());
+
+    let standing = rooms.await_voice_join_standing(room_id, voice);
+    tokio::pin!(standing);
+    tokio::select! {
+        biased;
+        result = &mut standing => panic!("the member is still waiting for standing: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, joiner.account_id(), 1_200)
+        .unwrap();
+    let operations =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+            .unwrap();
+    rooms
+        .import_operations(room_id, operations, Vec::new())
+        .unwrap();
+    let removed = tokio::time::timeout(Duration::from_millis(100), standing)
+        .await
+        .expect("membership removal wakes the waiting join");
+    assert!(matches!(
+        removed,
+        Err(ScopedRoomError::NoVoiceStanding { .. })
+    ));
+    assert!(in_voice(&joiner, room_id, voice).is_empty());
 }
 
 #[tokio::test(start_paused = true)]

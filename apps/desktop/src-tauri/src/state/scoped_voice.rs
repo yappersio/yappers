@@ -993,13 +993,26 @@ impl DesktopState {
     ) -> Result<ScopedVoiceStateResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
-        let (device, binding) = self
+        // Keep the original identity across readiness and open the vault afterward.
+        let binding = self
+            .capture_device_unlock_binding(DesktopStateError::DeviceUnlock)
+            .await?;
+        self.app
+            .dm_calls()
+            .join_space_voice(|| ())
+            .map_err(map_dm_call_error)?;
+        self.app
+            .scoped_rooms()
+            .await_voice_join_standing(room_id, channel_id)
+            .await
+            .map_err(map_scoped_room_error)?;
+        let (device, unlocked_binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         let mut media = self.voice.media.lock().await;
         let identity = {
             let _operation = self.operations.write().await;
-            if !self.device_binding_is_current(&binding, &device) {
+            if binding != unlocked_binding || !self.device_binding_is_current(&binding, &device) {
                 device.lock();
                 return Err(scoped_stale_binding());
             }
@@ -1505,6 +1518,15 @@ mod tests {
             result = &mut join => panic!("voice join finished before an unrelated desktop read: {result:?}"),
             spaces = member.scoped_list_spaces() => { spaces.unwrap(); }
         }
+        let app = member.app.clone();
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            tokio::task::spawn_blocking(move || app.dm_calls().join_space_voice(|| ())),
+        )
+        .await
+        .expect("the DM call slot stays available while waiting")
+        .unwrap()
+        .unwrap();
         assert!(member.app.scoped_rooms().local_voice_channel().is_none());
         let _ = joined.stop().await;
         let _ = admitted.stop().await;
