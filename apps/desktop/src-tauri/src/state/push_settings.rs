@@ -75,6 +75,17 @@ impl DesktopPushSettings {
 impl DesktopState {
     pub(crate) fn sibling_wake_interests(
         &self,
+        interests: crate::background_notify::WakeInterests,
+        notifications_allowed: bool,
+    ) -> Result<(), String> {
+        self.apply_sibling_wake_interests(
+            interests,
+            cfg!(target_os = "ios").then_some(notifications_allowed),
+        )
+    }
+
+    fn apply_sibling_wake_interests(
+        &self,
         crate::background_notify::WakeInterests {
             account_id,
             enabled,
@@ -82,7 +93,7 @@ impl DesktopState {
             channels,
             muted,
         }: crate::background_notify::WakeInterests,
-        notifications_allowed: bool,
+        notifications_allowed: Option<bool>,
     ) -> Result<(), String> {
         let account =
             super::parse_account_id(&account_id).map_err(|_| "invalid_wake_selector".to_owned())?;
@@ -124,7 +135,7 @@ impl DesktopState {
         self.app
             .set_sibling_wake_space_interests(account, enabled, all_spaces, channels, muted)
             .map_err(str::to_owned)?;
-        if cfg!(target_os = "ios") {
+        if let Some(notifications_allowed) = notifications_allowed {
             self.push_registration()
                 .map_err(|_| "push_notification_policy_unavailable".to_owned())?
                 .set_notifications_allowed(notifications_allowed)
@@ -396,6 +407,43 @@ impl DesktopState {
 mod tests {
     use super::*;
     use hub_app::push_registration::PushRecord;
+
+    #[test]
+    fn registration_003_unresolved_all_space_still_enables_ios_push() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = DesktopState::open(Some(dir.path())).unwrap();
+        let password = hub_crypto::VaultPassword::new("TEST iOS push policy");
+        let account = state
+            .app
+            .create_account(hub_app::InitialVaultProtector::Password(&password))
+            .unwrap()
+            .account()
+            .identity()
+            .account_id();
+        // A fresh iOS registration starts off until the WebView supplies its policy.
+        let storage = Arc::new(SettingsFile(dir.path().join("push-settings.json")));
+        let push = Arc::new(PushRegistration::open(storage, true, false, None).unwrap());
+        state.push_settings.registration = Some(Arc::clone(&push));
+        let before = push.start(false, true).unwrap();
+        assert!(!before.enabled);
+        assert_eq!(before.state, PushState::Off);
+
+        let interests = crate::background_notify::WakeInterests {
+            account_id: encode_id(account.as_bytes()),
+            enabled: true,
+            // No genesis or membership has been projected for this Space.
+            all_spaces: vec![encode_id(&[7; 32])],
+            channels: vec![],
+            muted: vec![],
+        };
+        let result = state.apply_sibling_wake_interests(interests, Some(true));
+        let after = push.snapshot();
+        assert!(after.enabled, "push remained off after policy update: {result:?}");
+        assert_eq!(after.state, PushState::Pending);
+        assert_eq!(after.explicit, before.explicit);
+        assert_eq!(result, Ok(()));
+    }
+
     #[test]
     fn existing_settings_file_round_trips_push_state_without_store_tables() {
         let dir = tempfile::tempdir().unwrap();
