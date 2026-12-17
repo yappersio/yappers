@@ -2002,16 +2002,19 @@ impl ScopedSpacePresence {
     }
 
     /// The online devices that announced the waker hint in `room_id`, with
-    /// whether each also announced the mirror hint.
+    /// whether each also announced the mirror hint. A member pass waits
+    /// for evidence of remote presence before treating absences as known.
     pub(super) fn waker_devices(
         &self,
         room_id: RoomId,
         now_ms: u64,
-    ) -> BTreeSet<(AccountId, DeviceId, bool)> {
+        require_remote: bool,
+    ) -> Option<BTreeSet<(AccountId, DeviceId, bool)>> {
         let book = self.state();
-        let Some(room) = book.rooms.get(&room_id) else {
-            return BTreeSet::new();
-        };
+        let room = book.rooms.get(&room_id)?;
+        if require_remote && room.held.is_empty() && room.floors.is_empty() {
+            return None;
+        }
         let mut result: BTreeSet<_> = room
             .held
             .iter()
@@ -2021,7 +2024,7 @@ impl ScopedSpacePresence {
         if let Some((account, device, mirror)) = own_waker(&book, room, now_ms) {
             result.insert((account, device, mirror));
         }
-        result
+        Some(result)
     }
 
     /// #69 (owner decision 2026-12-14): whether one device of `account_id` shows online in
@@ -4928,6 +4931,30 @@ mod tests {
             },
             device_signature: Ed25519Signature::from_bytes([1; 64]),
         }
+    }
+
+    #[test]
+    fn registration_003_remote_waker_changes_exclude_renewals_and_regular_presence() {
+        let presence = ScopedSpacePresence::default();
+        let mut waker = state(5, 1, 1, 1, PresenceFlags::NONE, NOW);
+        waker.unsigned.ext.waker = Some(());
+        let regular = state(6, 1, 1, 1, PresenceFlags::NONE, NOW);
+        let first = presence.admit(room(), vec![waker.clone(), regular], Vec::new(), NOW);
+        assert_eq!(
+            first.wakers_changed,
+            BTreeMap::from([(room(), BTreeSet::from([account(5)]))])
+        );
+
+        waker.unsigned.sequence += 1;
+        waker.unsigned.created_at_ms += 1;
+        let renewal = presence.admit(room(), vec![waker.clone()], Vec::new(), NOW + 1);
+        assert!(renewal.wakers_changed.is_empty());
+
+        waker.unsigned.sequence += 1;
+        waker.unsigned.created_at_ms += 1;
+        waker.unsigned.ext.waker = None;
+        let withdrawn = presence.admit(room(), vec![waker], Vec::new(), NOW + 2);
+        assert_eq!(withdrawn.wakers_changed, first.wakers_changed);
     }
 
     /// Whether the book shows `account_id` online at `now_ms`, and its last

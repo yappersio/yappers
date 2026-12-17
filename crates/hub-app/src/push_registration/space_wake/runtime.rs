@@ -108,7 +108,7 @@ impl PushNetwork {
             return Err(SpaceWakeRunError::NotReady);
         }
         let (membership, settings) = member_policy(
-            rooms.space_wake_membership(room_id, account),
+            rooms.space_wake_member_membership(room_id, account),
             rooms.space_wake_settings(account, room_id),
         )
         .ok_or(SpaceWakeRunError::NotReady)?;
@@ -340,11 +340,10 @@ impl PushNetwork {
     ) -> Result<bool, SpaceWakeRunError> {
         for _ in 0..2 {
             if !registration.is_clear()
-                && self
+                && !self
                     .app
                     .scoped_rooms()
                     .space_wake_membership(room_id, self.account_id)
-                    != Some(true)
             {
                 return Ok(false);
             }

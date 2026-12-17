@@ -920,7 +920,7 @@ async fn registration_003_rejected_account_cannot_change_the_all_snapshot() {
             .is_none()
     );
     assert_eq!(
-        rooms.space_wake_membership(room_id, owner.account_id()),
+        rooms.space_wake_member_membership(room_id, owner.account_id()),
         None
     );
     assert_eq!(
@@ -985,6 +985,60 @@ async fn registration_003_sibling_frame_overflow_keeps_the_full_local_policy() {
     let preserved = rooms.space_wake_settings(account, all_room).unwrap();
     assert!(preserved.enabled);
     assert_eq!(preserved.level, SpaceWakeLevel::ALL);
+}
+
+#[tokio::test]
+async fn registration_003_cold_presence_and_unseen_membership_remain_unknown() {
+    let owner = TestAccount::create("TEST Space wake waker");
+    let member = TestAccount::create("TEST Space wake member");
+    let (room_id, _) = room_with_members(&owner, &[&member], 1_000);
+    let rooms = member.app.scoped_rooms();
+    assert_eq!(
+        rooms.space_wake_member_membership(room_id, member.account_id()),
+        Some(true)
+    );
+    assert_eq!(
+        rooms.space_wake_member_membership(room_id, AccountId::from_bytes([0x5c; 32])),
+        None
+    );
+    assert!(
+        rooms
+            .space_wake_wakers(room_id, member.device_id(), 1_200)
+            .is_none()
+    );
+    let signed_waker = owner
+        .device()
+        .sign_presence_state(PresenceStateUnsigned {
+            version: WireVersion::new(),
+            room_id,
+            account_id: owner.account_id(),
+            device_id: owner.device_id(),
+            device_generation: owner.device().generation(),
+            incarnation: PresenceIncarnation::from_bytes([7; 16]),
+            sequence: 1,
+            flags: PresenceFlags::NONE,
+            created_at_ms: 1_200,
+            ext: PresenceStateExt {
+                waker: Some(()),
+                ..PresenceStateExt::default()
+            },
+        })
+        .unwrap();
+    member
+        .app
+        .scoped_room_runtime
+        .space_presence()
+        .admit_validated(room_id, vec![signed_waker], 1_200);
+    let wakers = rooms
+        .space_wake_wakers(room_id, member.device_id(), 1_200)
+        .unwrap();
+    assert_eq!(wakers.len(), 1);
+    assert_eq!(wakers[0].device, owner.device_id());
+    rooms.leave_space(member.device(), room_id, 1_300).unwrap();
+    assert_eq!(
+        rooms.space_wake_member_membership(room_id, member.account_id()),
+        Some(false)
+    );
 }
 
 /// M2/M9: the waker's answer carries the revision it holds, so a stale

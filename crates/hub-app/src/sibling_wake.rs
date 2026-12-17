@@ -413,35 +413,37 @@ impl HubApp {
         let mut select = |channel: WakeChannel| {
             let key = (channel.room, channel.channel);
             if policy.muted_spaces.contains(&channel.room) || selected.contains_key(&key) {
-                return;
+                return true;
             }
             if selected.len() < MAX_WAKE_CHANNELS {
                 selected.insert(key, channel);
-            } else if channel.all {
-                omitted_all = true;
-            } else {
-                omitted_mute = true;
+                return true;
             }
+            false
         };
         for all in [false, true] {
             for (&room, channels) in &policy.channels {
                 for (&channel, &choice) in channels {
-                    if all == choice {
-                        select(WakeChannel { room, channel, all });
+                    if all == choice && !select(WakeChannel { room, channel, all }) {
+                        omitted_all |= all;
+                        omitted_mute |= !all;
                     }
                 }
             }
         }
-        for &room in &policy.all_spaces {
+        'expand: for &room in &policy.all_spaces {
             if policy.muted_spaces.contains(&room) {
                 continue;
             }
             for channel in self.scoped_rooms().channels(room).unwrap_or_default() {
-                select(WakeChannel {
+                if !select(WakeChannel {
                     room,
                     channel: channel.channel_id,
                     all: true,
-                });
+                }) {
+                    omitted_all = true;
+                    break 'expand;
+                }
             }
         }
         // A missing mute authorizes mentions in the existing sibling frame.

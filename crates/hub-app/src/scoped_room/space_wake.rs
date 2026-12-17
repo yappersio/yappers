@@ -17,6 +17,7 @@ use hub_core::{
     },
 };
 use hub_crypto::{DeviceKeyBundle, mailbox::MailboxSecret};
+use hub_room::GovernanceState;
 use hub_store::SpaceWakeWakerRegistration;
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -62,6 +63,15 @@ pub(crate) struct SpaceWakeRegisterAnswer {
     pub state: SpaceWakeRegisteredState,
 }
 
+fn known_membership(state: &GovernanceState, account: AccountId) -> Option<bool> {
+    if state.is_member(account) {
+        return Some(true);
+    }
+    // A partial room can contain its genesis before it has the join. A
+    // previously admitted join distinguishes that from a confirmed removal.
+    state.founded_here(account).then_some(false)
+}
+
 impl ScopedRoomUseCases {
     /// #170: whether this device is `room_id`'s active waker now.
     pub(crate) fn space_wake_active_waker(
@@ -81,9 +91,8 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         account: AccountId,
     ) -> Option<bool> {
-        governance::state(&self.app, room_id)
-            .ok()
-            .map(|state| state.is_member(account) && state.may_mirror(account))
+        let state = governance::state(&self.app, room_id).ok()?;
+        known_membership(&state, account).map(|member| member && state.may_mirror(account))
     }
 
     /// #170: announces or clears this device's waker hint in one Space.
@@ -361,15 +370,19 @@ impl ScopedRoomUseCases {
         self.app.scoped_room_runtime.space_presence().local_device()
     }
 
-    /// A completed governance read can confirm membership or its loss.
-    pub(crate) fn space_wake_membership(
+    /// The sender requires current membership for every wake target.
+    pub(crate) fn space_wake_membership(&self, room_id: RoomId, account: AccountId) -> bool {
+        governance::state(&self.app, room_id).is_ok_and(|state| state.is_member(account))
+    }
+
+    /// Member-side cleanup needs proof of prior standing before clearing.
+    pub(crate) fn space_wake_member_membership(
         &self,
         room_id: RoomId,
         account: AccountId,
     ) -> Option<bool> {
-        governance::state(&self.app, room_id)
-            .ok()
-            .map(|state| state.is_member(account))
+        let state = governance::state(&self.app, room_id).ok()?;
+        known_membership(&state, account)
     }
 
     /// The account's existing wake interests for this Space, as a registration policy.
@@ -455,7 +468,7 @@ impl ScopedRoomUseCases {
             .app
             .scoped_room_runtime
             .space_presence()
-            .waker_devices(room_id, now_ms)
+            .waker_devices(room_id, now_ms, require_authority)?
         {
             if !state
                 .permission_of(account)
@@ -487,8 +500,8 @@ impl ScopedRoomUseCases {
                 mirror,
             });
         }
-        Some(wakers)
-            .sort_by_key(|waker| hub_core::space_wake::waker_order_key(waker.device, waker.mirror));
         wakers
+            .sort_by_key(|waker| hub_core::space_wake::waker_order_key(waker.device, waker.mirror));
+        Some(wakers)
     }
 }
