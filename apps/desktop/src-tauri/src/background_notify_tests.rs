@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::{DesktopState, encode_id};
+use crate::state::{ChatLockGate, DesktopState, encode_id};
 use hub_core::{
     channel_message_payload::{TextRef, TextRefTarget},
     ids::RoomOperationId,
@@ -176,18 +176,29 @@ impl NoticeRoom {
         posts
     }
 
-    fn lock_chat(&self, hidden: bool) {
-        let app = self.reader.app();
-        app.chat_lock_lock(
-            self.reader_id,
-            hub_store::ChatLockTarget::room(self.room),
-            self.now,
-        )
-        .unwrap();
-        let mut settings = app.chat_lock_settings(self.reader_id).unwrap();
-        settings.entry_hidden = hidden;
-        app.chat_lock_write_settings(self.reader_id, settings)
+    async fn lock_chat(&self, hidden: bool) {
+        let gate = || ChatLockGate {
+            password: Some("TEST-notice-room".into()),
+            use_password: true,
+            reason: "TEST lock a Space".into(),
+        };
+        self.reader.chat_lock_open(gate()).await.unwrap();
+        self.reader
+            .chat_lock_set(
+                &format!("group:{}", encode_id(self.room.as_bytes())),
+                true,
+                gate(),
+            )
+            .await
             .unwrap();
+        if hidden {
+            self.reader
+                .chat_lock_set_code(Some("TEST-code"))
+                .await
+                .unwrap();
+            self.reader.chat_lock_set_entry_hidden(true).await.unwrap();
+        }
+        assert!(self.reader.chat_lock_close());
     }
 }
 
@@ -346,7 +357,7 @@ async fn notice_004_summary_follows_partial_and_full_reads() {
         let mut room = NoticeRoom::open().await;
         let session = room.session(Level::All);
         if locked {
-            room.lock_chat(true);
+            room.lock_chat(true).await;
         }
         let first = room.admit("first", &[]).await;
         room.posts(&session).await;
@@ -379,7 +390,7 @@ async fn notice_004_locked_plural_is_rendered_once() {
     for hidden in [false, true] {
         let mut room = NoticeRoom::open().await;
         let session = room.session(Level::All);
-        room.lock_chat(hidden);
+        room.lock_chat(hidden).await;
         room.admit("secret first", &[]).await;
         room.admit("secret second", &[]).await;
         let posts = room.posts(&session).await;
@@ -395,7 +406,7 @@ async fn notice_004_typed_members_win_over_display_names() {
         let mut room = NoticeRoom::open().await;
         let session = room.session(Level::Mentions);
         if locked {
-            room.lock_chat(false);
+            room.lock_chat(false).await;
         }
         room.admit(
             "@Ada",
