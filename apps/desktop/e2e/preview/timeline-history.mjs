@@ -242,22 +242,14 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     windowedBefore = before.windowed;
     const pending = await status();
     if (!requested) throw new Error("Timeline did not request its next older page");
-    const resizeAfter = timeline === "space" && before.windowed &&
-      !caseName.includes("terminal-dark") && !caseName.includes("relay-dark");
-    const step = resizeAfter ? 40 : 32;
-    const steps = resizeAfter ? Math.min(12, Math.floor((before.top - 8) / step)) : 3;
-    const wheelDelta = -step * steps;
+    const wheelDelta = -96;
     const finishPrependTrace = await traceWheel(page, before.first);
-    const beforeRelease = resizeAfter ? steps - 2 : 1;
-    for (let turn = 0; turn < beforeRelease; turn += 1) {
-      await page.mouse.wheel(0, -step);
-      await frames(page, 2);
-    }
+    await page.mouse.wheel(0, -32);
+    await frames(page, 2);
     await probe(() => window.__HUB_TIMELINE_TEST__.releaseOlder());
-    for (let turn = beforeRelease; turn < steps; turn += 1) {
-      await page.mouse.wheel(0, -step);
-      await frames(page, 2);
-    }
+    await page.mouse.wheel(0, -32);
+    await frames(page, 2);
+    await page.mouse.wheel(0, -32);
     const loaded = await settle(page, async () => (await status()).completed > pending.completed &&
       (await newest()).count > before.count);
     await frames(page, 10);
@@ -268,35 +260,58 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     // WebKit can coalesce wheel events around a layout correction. Account for
     // the native movement separately from every scrollTop write by the UI.
     const nativeDelta = after.top - before.top - written - unreported;
-    const preserved =
-      loaded && counts.completed === pending.completed + 1 && counts.reads === pending.reads &&
+    const applied = loaded && counts.completed === pending.completed + 1 && counts.reads === pending.reads;
+    // Before windowing, verify the commit itself. A late thumbnail resize
+    // below the newly visible row has its own anchor after settlement.
+    const correction = events.find((event) => event.kind === "timeline correction" && event.requested > event.top + 100);
+    const committedOffset = correction === undefined ? null : correction.rowOffset - (correction.requested - correction.top);
+    const wheelAtCommit = correction === undefined ? null : correction.top - before.top;
+    const preservedAtCommit = wheelAtCommit !== null && before.offset !== null &&
+      Math.abs(committedOffset - before.offset + wheelAtCommit) <= tolerance;
+    const preservedWindowed =
       before.first !== null && before.offset !== null && after.offset !== null && prepended > 0 &&
       nativeDelta <= -32 + tolerance && nativeDelta >= wheelDelta - tolerance &&
       Math.abs(after.offset - before.offset + nativeDelta) <= tolerance;
+    const preserved = applied && (before.windowed || after.windowed ? preservedWindowed : preservedAtCommit);
     record(before.windowed ? "wheel during windowed prepend" : after.windowed ? "wheel during windowing transition" : "wheel during prepend",
       preserved, before, after,
       { prepended, wheelDelta, nativeDelta, completed: counts.completed, ...(preserved ? {} : { events }) });
     if (!loaded) throw new Error("Timeline did not finish applying the older page");
-    if (resizeAfter) {
-      const reading = await newest();
-      const changed = await page.locator(viewport).first().evaluate((element, { row, first, original }) => {
-        const rows = [...element.querySelectorAll(row)];
-        const start = rows.findIndex((candidate) => candidate.dataset.key === first);
-        const end = rows.findIndex((candidate) => candidate.dataset.key === original);
-        if (start < 0 || end - start < 2) return null;
-        const between = rows[start + 1];
-        between.style.paddingBlockEnd = `${parseFloat(getComputedStyle(between).paddingBlockEnd) + 120}px`;
-        return between.dataset.key;
-      }, { row, first: reading.first, original: before.first });
-      await frames(page, 12);
-      const grown = await sample(page, reading.first);
-      record("late resize below the settled reader row keeps its position", changed !== null &&
-        grown.first === reading.first && Math.abs(grown.offset - reading.offset) <= tolerance &&
-        Math.abs(grown.top - reading.top) <= tolerance, reading, grown, { grew: changed, original: before.first });
-      if (changed !== null) await page.locator(`${row}[data-key="${changed}"]`).evaluate((element) =>
-        element.style.removeProperty("padding-block-end"));
-      await frames(page, 8);
+  }
+
+  if (timeline === "space" && caseName.includes("base-")) {
+    await probe(() => window.__HUB_TIMELINE_TEST__.holdOlder());
+    if (!await wheelUntil(page, -1, async () => (await status()).pending)) {
+      throw new Error("No held older page for the late resize");
     }
+    const before = await newest();
+    for (let step = 0; step < 6; step += 1) {
+      await page.mouse.wheel(0, -40);
+      await frames(page, 2);
+    }
+    await probe(() => window.__HUB_TIMELINE_TEST__.releaseOlder());
+    if (!await settle(page, async () => (await newest()).count > before.count)) {
+      throw new Error("The late-resize prepend did not finish");
+    }
+    await frames(page, 12);
+    const reading = await newest();
+    const changed = await page.locator(viewport).first().evaluate((element, { row, first, original }) => {
+      const rows = [...element.querySelectorAll(row)];
+      const start = rows.findIndex((candidate) => candidate.dataset.key === first);
+      const end = rows.findIndex((candidate) => candidate.dataset.key === original);
+      if (start < 0 || end - start < 2) return null;
+      const between = rows[start + 1];
+      between.style.paddingBlockEnd = `${parseFloat(getComputedStyle(between).paddingBlockEnd) + 120}px`;
+      return between.dataset.key;
+    }, { row, first: reading.first, original: before.first });
+    await frames(page, 12);
+    const grown = await sample(page, reading.first);
+    record("late resize below the settled reader row keeps its position", changed !== null &&
+      grown.first === reading.first && Math.abs(grown.offset - reading.offset) <= tolerance &&
+      Math.abs(grown.top - reading.top) <= tolerance, reading, grown, { grew: changed, original: before.first });
+    if (changed !== null) await page.locator(`${row}[data-key="${changed}"]`).evaluate((element) =>
+      element.style.removeProperty("padding-block-end"));
+    await frames(page, 8);
   }
 
   const windowed = await newest();
@@ -440,6 +455,12 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   reading, stayed);
   await jumpToNewest("jump after incoming", "TEST incoming while reading");
   if (timeline === "dm") {
+    const queryState = () => page.evaluate(async () => {
+      const { conversationStore } = await import("/src/features/messages/conversationStore.ts");
+      const entry = Object.values(conversationStore.getState().entries).find((entry) =>
+        entry.messages.some((message) => message.text.startsWith("TEST history ")));
+      return { strategy: entry?.newestStrategy, older: entry?.older.status, cursor: entry?.nextBeforeSeq };
+    });
     await probe(() => window.__HUB_TIMELINE_TEST__.holdQuote());
     const quote = page.locator(`${row}[data-archive-seq="${HISTORY_DM_QUOTE}"] button[data-scope="reply-quote"][aria-label*="TEST history 101"]`);
     await quote.click();
@@ -447,8 +468,10 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     const readsBeforeDecline = (await status()).reads;
     const atTop = await wheelUntil(page, -1, async () => (await newest()).top === 0);
     const declined = (await status()).reads === readsBeforeDecline;
+    const held = await queryState();
     await probe(() => window.__HUB_TIMELINE_TEST__.failQuote());
-    await settle(page, async () => !(await quote.count()) || await quote.getAttribute("aria-busy") !== "true");
+    const quoteSettled = await settle(page, async () => (await queryState()).strategy === null);
+    const settledQuery = await queryState();
     const beforeRetry = await newest();
     const retryTrace = await traceWheel(page);
     const box = await page.locator(viewport).first().boundingBox();
@@ -459,8 +482,9 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     const afterRetry = await newest();
     const reads = (await status()).reads - readsBeforeDecline;
     const trace = await retryTrace();
-    record("next gesture after a declined page issues one read", atTop && declined && reads === 1,
-      beforeRetry, afterRetry, { reads, ...(reads === 1 ? {} : { trace, atTop, declined }) });
+    record("next gesture after a declined page issues one read", atTop && declined && held.strategy === "around" &&
+      quoteSettled && reads === 1, beforeRetry, afterRetry,
+    { reads, ...(reads === 1 ? {} : { trace, atTop, declined, held, settledQuery, quoteSettled }) });
   }
   return problems;
 }
