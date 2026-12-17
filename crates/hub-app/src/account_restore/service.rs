@@ -233,16 +233,20 @@ async fn run(
     mut window: Result<(), Reason>,
 ) {
     let mut failures = 0_u32;
+    let mut initial_window_error = window.err();
     publish(&app, &sender, &status);
     while current(&app, owner, identity, keys.nonce, &cancel) {
-        let result = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => break,
-            result = async {
-                window?;
-                attempt(&app, &endpoint, identity, &device, &keys, owner, &cancel, &mut status)
-                    .await
-            } => result,
+        // Publish the early window failure through the retry journal once. This child still
+        // owns inbox polling until Ready, so later turns must fetch even with a damaged window.
+        let result = if let Some(reason) = initial_window_error.take() {
+            Err(reason)
+        } else {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                result = attempt(&app, &endpoint, identity, &device, &keys, owner, &cancel, &mut status)
+                    => result,
+            }
         };
         match result {
             Ok(()) => break,
