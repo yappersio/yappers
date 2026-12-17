@@ -463,9 +463,11 @@ export function createDirectMessageBackend(world, host, mock) {
       publishActivity();
     },
     redirectTimelineReply(peerAccountId, seq, replyTo) {
-      const message = conversation(peerAccountId).messages[seq - 1];
+      const { messages } = conversation(peerAccountId);
+      const message = messages[seq - 1];
       message.replyTo = replyTo;
       publishActivity();
+      return deliveryIdFor(peerAccountId, messages[replyTo].seq);
     },
     handles(command) {
       return Object.hasOwn(commands, command);

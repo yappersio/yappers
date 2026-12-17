@@ -55,18 +55,17 @@ export function timelineHistoryProbe(direct, scoped) {
   let failQuote = null;
   let holdOlder = false;
   let holdNewer = false;
-  let holdQuote = false;
+  let heldQuoteId = null;
   return {
     status: () => ({ cursor, reads, completed, newerCompleted, pending: releaseOlder !== null,
       newerPending: releaseNewer !== null, quotePending: failQuote !== null }),
     holdOlder() { holdOlder = true; },
     holdNewer() { holdNewer = true; },
     holdQuote() {
-      direct.redirectTimelineReply(HISTORY_PEER, HISTORY_DM_QUOTE, 100);
-      holdQuote = true;
+      heldQuoteId = direct.redirectTimelineReply(HISTORY_PEER, HISTORY_DM_QUOTE, 100);
     },
     failQuote() {
-      holdQuote = false;
+      heldQuoteId = null;
       failQuote?.({ code: "message_history_failed" });
       failQuote = null;
     },
@@ -81,7 +80,8 @@ export function timelineHistoryProbe(direct, scoped) {
       releaseNewer = null;
     },
     async beforeRead(command, args) {
-      if (holdQuote && command === "get_conversation_page_around" && args.peerAccountId === HISTORY_PEER) {
+      if (heldQuoteId !== null && command === "get_conversation_page_around" &&
+          args.peerAccountId === HISTORY_PEER && args.deliveryId === heldQuoteId) {
         await new Promise((_, reject) => { failQuote = reject; });
       }
       const older = command === "get_conversation_page" && args.peerAccountId === HISTORY_PEER
