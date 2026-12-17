@@ -183,13 +183,8 @@ export function ConnectedPeersView({ state, contactName = NO_CONTACT, onRefresh,
     return devices.filter((device) => !device.isLocal && device.status === "active" && offline.has(deviceTargetKey(device)))
       .map((device) => ({ id: deviceTargetKey(device), label: deviceDisplayName(device, devices, text) }));
   }, [devices, snapshot, text]);
-  const ownDeviceName = useCallback((peer: ConnectedPeer) => {
-    if (peer.deviceId === null || peer.deviceGeneration === null) return null;
-    return devices.find((device) =>
-      device.deviceId === peer.deviceId && device.deviceGeneration === peer.deviceGeneration)?.name ?? null;
-  }, [devices]);
-  const names = useMemo(() => snapshot === null ? null : connectedPeerNames(snapshot, text, contactName, ownDeviceName),
-    [snapshot, text, contactName, ownDeviceName]);
+  const names = useMemo(() => snapshot === null ? null : connectedPeerNames(snapshot, text, contactName, devices),
+    [snapshot, text, contactName, devices]);
   const groups = useMemo(() => snapshot === null ? null : connectedPeerGroups(snapshot), [snapshot]);
   const controller = useRef<OrbitController | null>(null);
   const lines = useActivity(snapshot, names, controller);

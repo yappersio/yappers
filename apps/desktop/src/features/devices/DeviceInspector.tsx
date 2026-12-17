@@ -192,11 +192,11 @@ export function DeviceInspector({
                 )}
               </dd>
             </div>
-            {(device.name !== null || device.isLocal) && (
+            {(device.name !== null || device.isLocal || embedded) && (
               <div>
                 <dt data-type="section-label">{text.nameLabel}</dt>
                 <dd dir="auto">
-                  {device.name}
+                  {device.name ?? name}
                   {device.isLocal && (
                     <HubButton
                       type="button"

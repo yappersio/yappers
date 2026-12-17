@@ -240,6 +240,24 @@ describe("DeviceInspector", () => {
     expect(html).toContain("Device id");
   });
 
+  it("shows the roster's fallback name in the embedded phone facts for an unnamed device", () => {
+    const first = device("first", "active", false);
+    const second = device("second", "active", false);
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <DeviceInspector
+          projection={projection([LOCAL, first, second])}
+          target={{ deviceId: "second", deviceGeneration: 3 }}
+          sessionId={1}
+          onClose={() => undefined}
+          embedded
+        />
+      </I18nProvider>,
+    );
+    expect(html).toContain("Another device 2");
+    expect(html).toContain("Name");
+  });
+
 
   it("speaks plain Turkish, with no generation or projection words", () => {
     const html = render([LOCAL, REMOTE], "remote", { locale: "tr" });

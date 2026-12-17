@@ -1,5 +1,7 @@
+import type { DeviceSnapshot } from "../../bridge/backend";
 import type { ConnectedPeer, ConnectedPeerBinding, ConnectedPeersSnapshot } from "../../bridge/connectedPeersBridge";
 import type { MessageCatalog } from "../../i18n/types";
+import { deviceDisplayName } from "./deviceModel";
 import { relayLabelForHost } from "./globe/globeModel";
 
 export function connectedBindingKey(binding: ConnectedPeerBinding): string {
@@ -29,21 +31,27 @@ export function connectedPeerGroups(snapshot: ConnectedPeersSnapshot): {
 /**
  * Every connected peer's name, by endpoint. The purpose tag the authenticating protocol attached
  * is the first source; a known server role or the Space/member name follows it. One of the
- * account's own devices takes the name Device details knows from its signed declaration (else
- * any identity name), and "Another device" is the fallback only when no name is known anywhere.
- * "Unknown connection" is reserved for an endpoint no protocol has authenticated, never numbered.
+ * account's own devices matched in the full device roster takes the same `deviceDisplayName` the
+ * ledger and Device details show (else any identity name), so unnamed siblings keep the same
+ * numbering in every view. "Unknown connection" is reserved for an endpoint no protocol has
+ * authenticated, never numbered.
  */
 export function connectedPeerNames(
   snapshot: ConnectedPeersSnapshot,
   text: MessageCatalog["devices"],
   contactName: (accountId: string) => string | null,
-  ownDeviceName: (peer: ConnectedPeer) => string | null = () => null,
+  devices: readonly DeviceSnapshot[] = [],
 ): Map<string, string> {
   const known = (peer: ConnectedPeer) =>
     peer.displayName !== null && peer.displayName.trim() !== "" ? peer.displayName
       : peer.purposeAccountId !== null ? contactName(peer.purposeAccountId) : null;
-  const siblingName = (peer: ConnectedPeer): string | null =>
-    ownDeviceName(peer) ?? known(peer);
+  const siblingName = (peer: ConnectedPeer): string | null => {
+    const device = peer.deviceId === null || peer.deviceGeneration === null
+      ? undefined
+      : devices.find((row) =>
+        row.deviceId === peer.deviceId && row.deviceGeneration === peer.deviceGeneration);
+    return (device === undefined ? null : deviceDisplayName(device, devices, text)) ?? known(peer);
+  };
   const name = (peer: ConnectedPeer): string => {
     switch (peer.purpose) {
       case "space_member":
