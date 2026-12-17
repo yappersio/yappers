@@ -1,9 +1,6 @@
-//! One room's in-memory registration index (#170): accounts to their member
-//! devices, the per-channel ALL set and the roles the registered accounts
-//! hold. A message looks up only its mention refs, reply author and role
-//! holders, never every registration of the room. A registration change
-//! updates one account in place; the index is rebuilt only when it was not
-//! loaded.
+//! DeliveryIndex maps a message's interests to mailboxes and their phones.
+//! RoomRegistrationIndex presents just the selected rows to the shared
+//! eligibility checks, including when a frame is rechecked after dialing.
 
 use super::mailbox::WakeEntry;
 use hub_core::{
@@ -128,6 +125,10 @@ impl DeliveryIndex {
 
     pub(super) fn row(&self, device: WakeDevice) -> Option<&SpaceWakeWakerRegistration> {
         self.rows.get(&device).map(|held| &held.row)
+    }
+
+    pub(super) fn rows(&self) -> impl Iterator<Item = &SpaceWakeWakerRegistration> {
+        self.rows.values().map(|held| &held.row)
     }
 
     pub(super) fn routes(&self, interest: Interest) -> impl Iterator<Item = &RouteKey> {
