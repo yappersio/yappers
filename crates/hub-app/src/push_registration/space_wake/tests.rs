@@ -95,8 +95,8 @@ fn registration_row(endpoint: u8) -> SpaceWakeRegistrationRecord {
 }
 
 /// M7: the planner must never compose a member record the store refuses: retained offline rows
-/// plus the selected wakers stay inside the store's caps, and configured channels are truncated
-/// exactly as the registration is.
+/// plus the selected wakers stay inside the store's caps, and the registration
+/// retains mutes ahead of optional All overrides.
 #[test]
 fn a_plan_never_exceeds_the_store_caps() {
     let endpoints = [5, 6];
@@ -119,7 +119,7 @@ fn a_plan_never_exceeds_the_store_caps() {
     settings.channels = (1..=70)
         .map(|index| SpaceWakeChannelChoice {
             channel: RoomChannelId::from_bytes([u8::try_from(index).unwrap(); 32]),
-            all: false,
+            all: index != 70,
         })
         .collect();
     let plan = plan(&state, &input(&mailboxes, &wakers, &settings, NOW));
@@ -135,6 +135,7 @@ fn a_plan_never_exceeds_the_store_caps() {
         plan.state.channels.len() <= SPACE_WAKE_CHANNELS,
         "the store accepts the registration's channel cap"
     );
+    assert!(plan.state.channels.iter().any(|choice| !choice.all));
     assert!(
         plan.state.wakers.iter().any(|row| row.endpoint == [7; 32]),
         "the selected waker keeps its grants"
@@ -244,6 +245,17 @@ fn registration_003_saved_policy_survives_unknown() {
     let (_, registration) = registrations(&recovered).pop().unwrap();
     assert!(!registration.is_clear());
     assert!(registration.revision > saved.revision);
+    let mut lost_ack = recovered.state;
+    super::runtime::rearm_unacknowledged(&saved, &mut lost_ack, endpoint.into_bytes());
+    assert_eq!(
+        lost_ack.registrations[0].revision,
+        saved.registrations[0].revision
+    );
+    let retry_at = NOW + 59_000;
+    let retry = plan(&lost_ack, &input(&mailboxes, &online, &changed, retry_at));
+    let (_, retried_registration) = registrations(&retry).pop().unwrap();
+    assert!(retried_registration.revision > registration.revision);
+    assert!(!retried_registration.is_clear());
 
     for (enabled, membership) in [(false, true), (true, false)] {
         let mut off = input(&mailboxes, &[], &changed, NOW + 31_000);
@@ -253,6 +265,36 @@ fn registration_003_saved_policy_survives_unknown() {
         assert!(grants(&cleared).iter().all(|grant| !grant.2));
         assert!(registrations(&cleared)[0].1.is_clear());
     }
+}
+
+#[test]
+fn registration_003_policy_overflow_suppresses_a_saved_all_subscription() {
+    let mailboxes = [mailbox(1, 21)];
+    let online = [waker(2, true)];
+    let mut policy = settings(true);
+    let saved = plan(&state(), &input(&mailboxes, &online, &policy, NOW)).state;
+    policy.channels = (0..=SPACE_WAKE_CHANNELS)
+        .map(|index| SpaceWakeChannelChoice {
+            channel: RoomChannelId::from_bytes([u8::try_from(index).unwrap(); 32]),
+            all: false,
+        })
+        .collect();
+    let suppressed = plan(&saved, &input(&mailboxes, &online, &policy, NOW + 1));
+    assert!(suppressed.policy_pending);
+    assert!(registrations(&suppressed)[0].1.is_clear());
+    assert_eq!(grants(&suppressed).len(), 1);
+    assert!(!grants(&suppressed)[0].2);
+    assert_eq!(policy.channels.len(), SPACE_WAKE_CHANNELS + 1);
+
+    policy.channels.pop();
+    let restored = plan(
+        &suppressed.state,
+        &input(&mailboxes, &online, &policy, NOW + 2),
+    );
+    let (_, registration) = registrations(&restored).pop().unwrap();
+    assert_eq!(registration.level, SpaceWakeLevel::ALL);
+    assert_eq!(registration.channels.len(), SPACE_WAKE_CHANNELS);
+    assert!(!restored.policy_pending);
 }
 
 #[test]
@@ -451,7 +493,7 @@ fn an_empty_presence_book_on_startup_writes_nothing_to_the_ledger() {
     let startup = plan(&first.state, &input(&mailboxes, &[], &settings, NOW + 1));
     assert!(grants(&startup).is_empty());
     assert_eq!(startup.state.wakers.len(), 4);
-    assert_eq!(startup.state.level, 0);
+    assert_eq!(startup.state, first.state);
 }
 
 /// S1: a waker that merely leaves presence keeps its grant and registration.

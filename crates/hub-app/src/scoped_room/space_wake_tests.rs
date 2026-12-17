@@ -337,6 +337,78 @@ async fn a_mention_wakes_an_asleep_member_once_and_ordinary_messages_do_not() {
     assert_eq!(records.lock().unwrap().len(), 1);
 }
 
+#[tokio::test]
+async fn registration_003_signed_online_desktop_keeps_the_sleeping_phone_eligible() {
+    let owner = TestAccount::create("TEST Space wake owner");
+    let desktop = TestAccount::create("TEST Space wake desktop");
+    let (room_id, channel_id) = room_with_members(&owner, &[&desktop], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([room_id]));
+    let phone = DeviceId::from_bytes([0x5b; 32]);
+    let mobile = registration(room_id);
+    let mut desktop_registration = mobile.clone();
+    desktop_registration.stores = BoundedVec::new(vec![SpaceWakeStore {
+        slot: SlotId::from_bytes([6; 16]),
+        ..mobile.stores.as_slice()[0].clone()
+    }])
+    .unwrap();
+    for (device, row) in [(phone, mobile), (desktop.device_id(), desktop_registration)] {
+        owner
+            .app
+            .store()
+            .set_space_wake_registration(room_id, desktop.account_id(), device, &row)
+            .unwrap();
+    }
+    let online = desktop
+        .device()
+        .sign_presence_state(PresenceStateUnsigned {
+            version: WireVersion::new(),
+            room_id,
+            account_id: desktop.account_id(),
+            device_id: desktop.device_id(),
+            device_generation: desktop.device().generation(),
+            incarnation: PresenceIncarnation::from_bytes([7; 16]),
+            sequence: 1,
+            flags: PresenceFlags::NONE,
+            created_at_ms: 1_200,
+            ext: PresenceStateExt::default(),
+        })
+        .unwrap();
+    owner
+        .app
+        .scoped_room_runtime
+        .space_presence()
+        .admit_validated(room_id, vec![online], 1_200);
+    let (delivery, records) = SpaceWakeDelivery::recording();
+    let session = owner.unlocked.duplicate_vault_session().unwrap();
+    let (device, _endpoint) = session.into_parts();
+    let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
+    let mention = send(
+        &owner,
+        room_id,
+        channel_id,
+        "@desktop hi",
+        Some(desktop.account_id()),
+        1_201,
+    );
+    waker
+        .wake_message(
+            (room_id, channel_id, mention),
+            1_202,
+            11_202,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    let delivered = records.lock().unwrap();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(
+        delivered[0].entries,
+        vec![(GrantId::from_bytes([8; 16]), SlotId::from_bytes([7; 16]))]
+    );
+}
+
 /// Push review (multi-device): eligibility was decided per account and then every registered
 /// device of it was woken, so one phone's choice woke a second phone that muted the channel.
 /// Each device's registration answers for itself (#69).
@@ -730,7 +802,12 @@ async fn a_plain_member_announcing_mirror_and_waker_hints_with_a_low_device_id_i
     assert!(rooms.space_wake_active_waker(room_id, owner.device_id(), now));
     // Only the local device is left standing, and a member never registers
     // with itself.
-    assert!(rooms.space_wake_wakers(room_id, now).is_empty());
+    assert!(
+        rooms
+            .space_wake_wakers(room_id, owner.device_id(), now)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// M10: an explicit All choice for one channel must not turn every unconfigured channel into
@@ -766,7 +843,8 @@ async fn a_single_all_channel_stays_a_channel_override() {
     let settings = owner
         .app
         .scoped_rooms()
-        .space_wake_settings(owner.account_id(), room_id);
+        .space_wake_settings(owner.account_id(), room_id)
+        .unwrap();
     assert_eq!(settings.level, SpaceWakeLevel::MENTIONS);
     assert_eq!(
         settings
@@ -813,7 +891,8 @@ async fn a_space_set_to_all_registers_its_level_with_mutes_as_overrides() {
     let settings = owner
         .app
         .scoped_rooms()
-        .space_wake_settings(owner.account_id(), room_id);
+        .space_wake_settings(owner.account_id(), room_id)
+        .unwrap();
     assert_eq!(settings.level, SpaceWakeLevel::ALL);
     assert_eq!(settings.channels.len(), 1);
     assert_eq!(settings.channels[0].channel, muted_channel);
@@ -822,8 +901,90 @@ async fn a_space_set_to_all_registers_its_level_with_mutes_as_overrides() {
     let other = owner
         .app
         .scoped_rooms()
-        .space_wake_settings(owner.account_id(), RoomId::from_bytes([9; 32]));
+        .space_wake_settings(owner.account_id(), RoomId::from_bytes([9; 32]))
+        .unwrap();
     assert_eq!(other.level, SpaceWakeLevel::MENTIONS);
+}
+
+#[tokio::test]
+async fn registration_003_rejected_account_cannot_change_the_all_snapshot() {
+    use hub_core::sibling_wake::WakeChannel;
+
+    let owner = TestAccount::create("TEST Space wake policy owner");
+    let room_id = RoomId::from_bytes([3; 32]);
+    let muted_channel = RoomChannelId::from_bytes([5; 32]);
+    let rooms = owner.app.scoped_rooms();
+    assert!(
+        rooms
+            .space_wake_settings(owner.account_id(), room_id)
+            .is_none()
+    );
+    assert_eq!(
+        rooms.space_wake_membership(room_id, owner.account_id()),
+        None
+    );
+    assert_eq!(
+        rooms.space_wake_waker_permitted(room_id, owner.account_id()),
+        None
+    );
+    owner
+        .app
+        .set_sibling_wake_space_interests(
+            owner.account_id(),
+            true,
+            vec![room_id],
+            vec![WakeChannel {
+                room: room_id,
+                channel: muted_channel,
+                all: false,
+            }],
+            Vec::new(),
+        )
+        .unwrap();
+    let before = rooms
+        .space_wake_settings(owner.account_id(), room_id)
+        .unwrap();
+    assert_eq!(before.level, SpaceWakeLevel::ALL);
+    assert_eq!(
+        owner.app.set_sibling_wake_space_interests(
+            AccountId::from_bytes([0x5f; 32]),
+            false,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ),
+        Err("wake_account_mismatch"),
+    );
+    assert_eq!(
+        rooms.space_wake_settings(owner.account_id(), room_id),
+        Some(before)
+    );
+}
+
+#[tokio::test]
+async fn registration_003_sibling_frame_overflow_keeps_the_full_local_policy() {
+    use hub_core::sibling_wake::MAX_WAKE_MUTED_SPACES;
+
+    let owner = TestAccount::create("TEST sibling wake mute overflow");
+    let account = owner.account_id();
+    let room = |index: usize| {
+        let mut bytes = [0; 32];
+        bytes[..4].copy_from_slice(&u32::try_from(index).unwrap().to_be_bytes());
+        RoomId::from_bytes(bytes)
+    };
+    let muted: Vec<_> = (1..=MAX_WAKE_MUTED_SPACES + 1).map(room).collect();
+    let omitted = room(MAX_WAKE_MUTED_SPACES + 1);
+    let all_room = room(MAX_WAKE_MUTED_SPACES + 2);
+    owner
+        .app
+        .set_sibling_wake_space_interests(account, true, vec![all_room], Vec::new(), muted)
+        .unwrap();
+    assert!(!owner.app.sibling_wake.local(account).unwrap().enabled);
+    let rooms = owner.app.scoped_rooms();
+    assert!(!rooms.space_wake_settings(account, omitted).unwrap().enabled);
+    let preserved = rooms.space_wake_settings(account, all_room).unwrap();
+    assert!(preserved.enabled);
+    assert_eq!(preserved.level, SpaceWakeLevel::ALL);
 }
 
 /// M2/M9: the waker's answer carries the revision it holds, so a stale

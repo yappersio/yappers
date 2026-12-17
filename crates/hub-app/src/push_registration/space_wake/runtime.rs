@@ -11,7 +11,13 @@ use crate::scoped_room::ScopedRoomSessionClient;
 use hub_crypto::OsEntropy;
 use hub_store::mailbox::MailboxError;
 use hub_store::mailbox::control::SpaceWakeGrantRequest;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
+use tokio::time::{Instant, Interval, MissedTickBehavior};
+
+const MEMBER_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 
 /// How far above the sent revision one stale answer may move a member device;
 /// a waker cannot push the room's revision to the registry's ceiling.
@@ -43,7 +49,7 @@ fn stored_revision(sent: u32, ack: &crate::scoped_room::SpaceWakeAck) -> Option<
 /// Every way one member-side Space wake pass can end without storing its plan.
 #[derive(Debug, thiserror::Error)]
 pub enum SpaceWakeRunError {
-    #[error("space wake needs the running Space presence and a stored push route")]
+    #[error("space wake is waiting for validated policy, membership, wakers or routes")]
     NotReady,
     #[error("space wake could not record its grants in the account ledger")]
     Grants,
@@ -93,21 +99,19 @@ impl PushNetwork {
         sessions: &ScopedRoomSessionClient,
         room_id: RoomId,
         now_ms: u64,
-    ) -> Result<(), SpaceWakeRunError> {
-        let Some((device, account)) = self.app.scoped_rooms().space_wake_local() else {
+    ) -> Result<bool, SpaceWakeRunError> {
+        let rooms = self.app.scoped_rooms();
+        let Some((device, account)) = rooms.space_wake_local() else {
             return Err(SpaceWakeRunError::NotReady);
         };
         if account != self.account_id {
             return Err(SpaceWakeRunError::NotReady);
         }
-        let settings = self
-            .app
-            .scoped_rooms()
-            .space_wake_settings(account, room_id);
-        let membership = self
-            .app
-            .scoped_rooms()
-            .space_wake_membership(room_id, account);
+        let (membership, settings) = member_policy(
+            rooms.space_wake_membership(room_id, account),
+            rooms.space_wake_settings(account, room_id),
+        )
+        .ok_or(SpaceWakeRunError::NotReady)?;
         let state = self
             .app
             .store()
@@ -118,16 +122,23 @@ impl PushNetwork {
             && (!membership || !settings.enabled)
         {
             // Nothing was ever registered here, so there is nothing to revoke.
-            return Ok(());
+            return Ok(false);
         }
         let Some(route) = self.app.store().space_wake_route(account)? else {
             return Err(SpaceWakeRunError::NotReady);
         };
-        let mailboxes = self
-            .app
-            .scoped_rooms()
-            .space_wake_mailboxes(account, &device);
-        let wakers = self.app.scoped_rooms().space_wake_wakers(room_id, now_ms);
+        let (mailboxes, secret) = rooms
+            .space_wake_mailboxes(account, &device)
+            .filter(|(mailboxes, _)| !mailboxes.is_empty())
+            .ok_or(SpaceWakeRunError::NotReady)?;
+        let permit_new = membership && settings.enabled && settings.mutes_fit();
+        let wakers = if permit_new {
+            rooms
+                .space_wake_wakers(room_id, device.device_id(), now_ms)
+                .ok_or(SpaceWakeRunError::NotReady)?
+        } else {
+            Vec::new()
+        };
         let mut state = state;
         if state.route == [0; 8] {
             state.route = route;
@@ -137,40 +148,20 @@ impl PushNetwork {
         // is read from governance.
         let online: BTreeSet<_> = wakers.iter().map(|waker| waker.endpoint).collect();
         let mut lost_standing = Vec::new();
-        for waker in &state.wakers {
-            let endpoint = IrohEndpointId::from_bytes(waker.endpoint);
+        for registration in state.registrations.iter().filter(|_| permit_new) {
+            let endpoint = IrohEndpointId::from_bytes(registration.endpoint);
             if online.contains(&endpoint) {
                 continue;
             }
-            let Some(account) = state
-                .registrations
-                .iter()
-                .find(|row| row.endpoint == waker.endpoint)
-                .map(|row| row.account)
-            else {
-                continue;
-            };
-            if !self
-                .app
-                .scoped_rooms()
-                .space_wake_waker_permitted(room_id, account)
-            {
-                lost_standing.push(endpoint);
+            match rooms.space_wake_waker_permitted(room_id, registration.account) {
+                Some(false) => lost_standing.push(endpoint),
+                Some(true) => {}
+                None => return Err(SpaceWakeRunError::NotReady),
             }
         }
         // The permanent grant id is keyed by the account's mailbox secret. The
         // planner only names wakers and mailboxes; this closure derives the id
         // the ledger will actually hold.
-        let Some(image) = self
-            .app
-            .store()
-            .mailbox()
-            .current_control_image(account)
-            .map_err(|_| SpaceWakeRunError::NotReady)?
-        else {
-            return Err(SpaceWakeRunError::NotReady);
-        };
-        let secret = hub_crypto::mailbox::MailboxSecret::from_bytes(image.row().mrs.into());
         let mut grant_ids = BTreeMap::new();
         for mailbox in &mailboxes {
             for waker in &wakers {
@@ -202,13 +193,19 @@ impl PushNetwork {
                 now_ms,
             },
         );
+        if plan.policy_pending {
+            tracing::debug!(
+                ?room_id,
+                "Space wake policy pending because the current frame is full"
+            );
+        }
         if plan.actions.is_empty() {
             if plan.state != state {
                 self.app
                     .store()
                     .set_space_wake_member(account, room_id, &plan.state)?;
             }
-            return Ok(());
+            return Ok(false);
         }
         let requests = grant_requests(&plan, &mailboxes)?;
         let mut next = plan.state.clone();
@@ -299,21 +296,9 @@ impl PushNetwork {
                 failed.insert(endpoint.into_bytes());
             }
         }
+        let retry = !failed.is_empty();
         for endpoint in failed {
-            if let Some(previous) = state
-                .registrations
-                .iter()
-                .find(|row| row.endpoint == endpoint)
-            {
-                // Push review: the new policy is saved below, so the old row would compare as
-                // current and the waker would keep the old policy until the weekly refresh. The
-                // restored row is due again at the next pass instead.
-                let mut previous = *previous;
-                previous.issued_at_ms = 0;
-                upsert_registration(&mut next.registrations, previous);
-            } else {
-                next.registrations.retain(|row| row.endpoint != endpoint);
-            }
+            rearm_unacknowledged(&state, &mut next, endpoint);
         }
         let fully_cleared = !membership
             && next.level == 0
@@ -331,7 +316,7 @@ impl PushNetwork {
                 .store()
                 .set_space_wake_member(account, room_id, &next)?;
         }
-        Ok(())
+        Ok(retry)
     }
 
     /// Sends one registration and awaits the waker's ack, retrying once
@@ -354,6 +339,15 @@ impl PushNetwork {
         next: &mut SpaceWakeMemberRecord,
     ) -> Result<bool, SpaceWakeRunError> {
         for _ in 0..2 {
+            if !registration.is_clear()
+                && self
+                    .app
+                    .scoped_rooms()
+                    .space_wake_membership(room_id, self.account_id)
+                    != Some(true)
+            {
+                return Ok(false);
+            }
             let sealed = hub_crypto::space_wake::seal_space_wake_registration(
                 encryption_key,
                 room_id,
@@ -406,6 +400,38 @@ impl PushNetwork {
     }
 }
 
+fn member_policy(
+    membership: Option<bool>,
+    settings: Option<SpaceWakeSettings>,
+) -> Option<(bool, SpaceWakeSettings)> {
+    match (membership, settings) {
+        (Some(false), _) => Some((false, SpaceWakeSettings::disabled())),
+        (Some(true), Some(settings)) => Some((true, settings)),
+        (None, Some(settings)) if !settings.enabled => Some((true, settings)),
+        _ => None,
+    }
+}
+
+pub(super) fn rearm_unacknowledged(
+    previous: &SpaceWakeMemberRecord,
+    next: &mut SpaceWakeMemberRecord,
+    endpoint: [u8; 32],
+) {
+    if let Some(row) = previous
+        .registrations
+        .iter()
+        .find(|row| row.endpoint == endpoint)
+    {
+        // The saved policy can be newer than the waker's ACKed row. Make
+        // that row due on the next pass using the saved revision high-water.
+        let mut row = *row;
+        row.issued_at_ms = 0;
+        upsert_registration(&mut next.registrations, row);
+    } else {
+        next.registrations.retain(|row| row.endpoint != endpoint);
+    }
+}
+
 /// The member-side task: re-plans every Space this account holds when its wake
 /// interests, membership or presence may have moved, and on a slow timer for
 /// the seven-day renewal and 30-day expiry.
@@ -428,57 +454,88 @@ impl SpaceWakeMemberRuntime {
     }
 }
 
-/// Waits for the next input that can change a Space-wake plan: a membership/interests change or
-/// the slow renewal ticker. Sibling-wake admissions and read changes wake only the sibling-wake
-/// runtime, so they must not be consumed here.
+enum MemberInput {
+    Sweep,
+    Wakers,
+    Retry,
+}
+
+/// Remote waker changes reconcile just their rooms. Other configuration inputs
+/// and the slow renewal timer can change the full directory.
 async fn wait_for_member_input(
     app: &HubApp,
     membership: &mut tokio::sync::watch::Receiver<u64>,
     membership_open: &mut bool,
-    ticker: &mut tokio::time::Interval,
-) {
+    ticker: &mut Interval,
+    retry: &mut Interval,
+    has_pending: bool,
+) -> MemberInput {
     tokio::select! {
-        _ = app.sibling_wake.space_wake_changed.notified() => {}
+        _ = app.sibling_wake.space_wake_changed.notified() => MemberInput::Sweep,
+        _ = app.sibling_wake.member_policy_changed.notified() => MemberInput::Sweep,
+        _ = app.sibling_wake.member_waker_changed.notified() => MemberInput::Wakers,
         changed = membership.changed(), if *membership_open => {
             *membership_open = changed.is_ok();
+            MemberInput::Sweep
         }
-        _ = ticker.tick() => {}
+        _ = ticker.tick() => MemberInput::Sweep,
+        _ = retry.tick(), if has_pending => MemberInput::Retry,
     }
 }
 
 async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
     let mut membership = network.app.scoped_rooms().space_wake_membership_changes();
     let mut membership_open = true;
-    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(300));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut ticker = tokio::time::interval(Duration::from_secs(300));
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut retry = tokio::time::interval_at(
+        Instant::now() + MEMBER_RETRY_INTERVAL,
+        MEMBER_RETRY_INTERVAL,
+    );
+    retry.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut pending = BTreeSet::new();
     loop {
-        wait_for_member_input(
+        let input = wait_for_member_input(
             &network.app,
             &mut membership,
             &mut membership_open,
             &mut ticker,
+            &mut retry,
+            !pending.is_empty(),
         )
         .await;
-        let mut rooms: BTreeSet<RoomId> = BTreeSet::new();
-        if let Ok(directory) = network.app.scoped_rooms().space_directory() {
-            rooms.extend(directory.entries().iter().map(|entry| entry.room_id));
+        let mut rooms = network.app.sibling_wake.take_member_waker_rooms();
+        if matches!(input, MemberInput::Sweep | MemberInput::Retry) {
+            rooms.append(&mut pending);
         }
-        // A Space this account left may already be gone from the directory;
-        // its saved registrations still owe the wakers a clear.
-        if let Ok(saved) = network
-            .app
-            .store()
-            .space_wake_member_rooms(network.account_id)
-        {
-            rooms.extend(saved);
+        if matches!(input, MemberInput::Sweep) {
+            if let Ok(directory) = network.app.scoped_rooms().space_directory() {
+                rooms.extend(directory.entries().iter().map(|entry| entry.room_id));
+            }
+            // A left Space can still owe clears after leaving the directory.
+            if let Ok(saved) = network
+                .app
+                .store()
+                .space_wake_member_rooms(network.account_id)
+            {
+                rooms.extend(saved);
+            }
         }
         for room_id in rooms {
             let now_ms = super::super::transport::wall_ms();
-            if let Err(error) = network
+            pending.remove(&room_id);
+            match network
                 .reconcile_space_wake(&sessions, room_id, now_ms)
                 .await
             {
-                tracing::debug!(?room_id, ?error, "space wake member pass did not finish");
+                Ok(false) => {}
+                Ok(true) => {
+                    pending.insert(room_id);
+                }
+                Err(error) => {
+                    pending.insert(room_id);
+                    tracing::debug!(?room_id, ?error, "space wake member pass did not finish");
+                }
             }
         }
     }
@@ -573,16 +630,88 @@ mod tests {
         let mut membership_open = true;
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(300));
         ticker.tick().await;
-        let wait = wait_for_member_input(&app, &mut membership, &mut membership_open, &mut ticker);
+        let mut retry = tokio::time::interval(MEMBER_RETRY_INTERVAL);
+        let wait = wait_for_member_input(
+            &app,
+            &mut membership,
+            &mut membership_open,
+            &mut ticker,
+            &mut retry,
+            false,
+        );
         tokio::pin!(wait);
         app.sibling_wake.changed.notify_one();
         tokio::select! {
-            () = &mut wait => panic!("a sibling admission woke the Space-wake member runtime"),
+            _ = &mut wait => panic!("a sibling admission woke the Space-wake member runtime"),
             () = tokio::task::yield_now() => {}
         }
         app.sibling_wake.space_wake_changed.notify_one();
         tokio::time::timeout(std::time::Duration::from_secs(1), &mut wait)
             .await
             .expect("a Space-wake change wakes the member runtime");
+    }
+
+    #[test]
+    fn registration_003_unknown_membership_or_policy_cannot_grant_or_revoke() {
+        let mut on = SpaceWakeSettings::disabled();
+        on.enabled = true;
+        let off = SpaceWakeSettings::disabled();
+        assert!(member_policy(None, Some(on.clone())).is_none());
+        assert!(member_policy(Some(true), None).is_none());
+        assert!(member_policy(None, None).is_none());
+        assert_eq!(
+            member_policy(Some(true), Some(on.clone())),
+            Some((true, on))
+        );
+        assert_eq!(
+            member_policy(None, Some(off.clone())),
+            Some((true, off.clone()))
+        );
+        assert_eq!(member_policy(Some(false), None), Some((false, off)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn registration_003_remote_changes_coalesce_and_pending_pass_retries_within_a_minute() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let mut membership = app.scoped_rooms().space_wake_membership_changes();
+        let mut membership_open = true;
+        let mut ticker = tokio::time::interval(Duration::from_secs(300));
+        ticker.tick().await;
+        let began = Instant::now();
+        let mut retry =
+            tokio::time::interval_at(began + MEMBER_RETRY_INTERVAL, MEMBER_RETRY_INTERVAL);
+        let room = RoomId::from_bytes([17; 32]);
+        app.sibling_wake.member_waker_changed(room);
+        app.sibling_wake.member_waker_changed(room);
+        assert!(matches!(
+            wait_for_member_input(
+                &app,
+                &mut membership,
+                &mut membership_open,
+                &mut ticker,
+                &mut retry,
+                true,
+            )
+            .await,
+            MemberInput::Wakers
+        ));
+        assert_eq!(
+            app.sibling_wake.take_member_waker_rooms(),
+            BTreeSet::from([room])
+        );
+        assert!(matches!(
+            wait_for_member_input(
+                &app,
+                &mut membership,
+                &mut membership_open,
+                &mut ticker,
+                &mut retry,
+                true,
+            )
+            .await,
+            MemberInput::Retry
+        ));
+        assert!(began.elapsed() < Duration::from_secs(60));
     }
 }

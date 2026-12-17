@@ -756,6 +756,8 @@ struct RoomChange {
     /// before, or under a new incarnation, whatever the account's other
     /// devices show.
     device_came_online: Vec<AccountId>,
+    /// Signed remote devices whose effective waker hint or order changed.
+    wakers_changed: BTreeSet<AccountId>,
 }
 
 /// What one change to the book sends, stores and publishes, acted on once
@@ -794,6 +796,7 @@ struct Effects {
     /// The Spaces where one of `holders` came online: a mirror of one on this device fetches
     /// the files it waits for now (test 0.0.1 #211).
     holder_rooms: BTreeSet<RoomId>,
+    wakers_changed: BTreeMap<RoomId, BTreeSet<AccountId>>,
 }
 
 impl Effects {
@@ -870,6 +873,15 @@ impl Effects {
         {
             tracing::debug!(?error, "scoped space presence: pruning last seen failed");
         }
+        for (room_id, accounts) in self.wakers_changed {
+            if governance::state(app, room_id).is_ok_and(|state| {
+                accounts
+                    .into_iter()
+                    .any(|account| state.is_member(account) && state.may_mirror(account))
+            }) {
+                app.sibling_wake.member_waker_changed(room_id);
+            }
+        }
         if self.publish.is_empty() && self.holders.is_empty() {
             return;
         }
@@ -908,6 +920,12 @@ impl Effects {
         self.holders.extend(change.came_online.iter().copied());
         self.holders.extend(change.device_came_online);
         self.came_online.extend(change.came_online);
+        if !change.wakers_changed.is_empty() {
+            self.wakers_changed
+                .entry(room_id)
+                .or_default()
+                .extend(change.wakers_changed);
+        }
         if publish {
             self.publish.insert(room_id);
         }
@@ -1142,6 +1160,19 @@ impl RoomBook {
         // incarnation is a restart, a return too, though the state it replaces still reads
         // online: its process ended without an `OFFLINE` state.
         let was_online = replaced.as_ref().filter(|held| held.is_online(now_ms));
+        let previous_waker = was_online
+            .filter(|held| held.state.unsigned.waker())
+            .map(|held| {
+                (
+                    held.state.unsigned.mirror(),
+                    held.state.unsigned.device_generation,
+                )
+            });
+        let next_waker =
+            (online && unsigned.waker()).then(|| (unsigned.mirror(), unsigned.device_generation));
+        if previous_waker != next_waker {
+            change.wakers_changed.insert(account_id);
+        }
         let restarted =
             was_online.is_some_and(|held| held.state.unsigned.incarnation != incarnation);
         if online && (was_online.is_none() || restarted) {
@@ -1256,6 +1287,9 @@ impl RoomBook {
             if let Some(held) = self.held.remove(key) {
                 self.ids.remove(&held.gossip_id);
                 let unsigned = held.state.unsigned;
+                if unsigned.waker() && !unsigned.flags.contains(PresenceFlags::OFFLINE) {
+                    change.wakers_changed.insert(key.0);
+                }
                 let keep_until_ms = unsigned.created_at_ms.saturating_add(FLOOR_KEEP_MS);
                 if now_ms < keep_until_ms {
                     let floor = Floor {
@@ -4260,6 +4294,8 @@ pub(super) fn waker_changed(app: &Arc<HubApp>, room_id: RoomId, waker: bool) {
         .space_presence()
         .set_waker(room_id, waker, now_ms, can_sign)
         .apply(app);
+    // The local device never registers with itself. Remote signed state
+    // changes separately name the affected room for the member runtime.
     app.sibling_wake.space_wake_changed.notify_waiters();
 }
 

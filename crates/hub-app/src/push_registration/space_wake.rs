@@ -65,6 +65,24 @@ pub struct SpaceWakeSettings {
     pub channels: Vec<SpaceWakeChannelChoice>,
 }
 
+impl SpaceWakeSettings {
+    pub(crate) fn disabled() -> Self {
+        Self {
+            enabled: false,
+            level: SpaceWakeLevel::MENTIONS,
+            channels: Vec::new(),
+        }
+    }
+
+    fn mutes_fit(&self) -> bool {
+        self.channels
+            .iter()
+            .filter(|choice| !choice.all)
+            .nth(SPACE_WAKE_CHANNELS)
+            .is_none()
+    }
+}
+
 /// Everything one plan needs; membership and waker permission are already decided.
 #[derive(Clone)]
 pub struct SpaceWakeInput<'a> {
@@ -113,6 +131,7 @@ pub enum SpaceWakeAction {
 pub struct SpaceWakePlan {
     pub state: SpaceWakeMemberRecord,
     pub actions: Vec<SpaceWakeAction>,
+    policy_pending: bool,
 }
 
 /// Plans the next grants and registrations for one Space.
@@ -120,10 +139,12 @@ pub struct SpaceWakePlan {
 pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceWakePlan {
     let mut next = state.clone();
     let mut actions = Vec::new();
+    let (settings, policy_pending) = normalized_settings(&input.settings);
     if next.route == [0; 8] || input.mailboxes.is_empty() {
         return SpaceWakePlan {
             state: next,
             actions,
+            policy_pending,
         };
     }
 
@@ -137,10 +158,10 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
         return SpaceWakePlan {
             state: next,
             actions,
+            policy_pending,
         };
     }
 
-    let settings = normalized_settings(&input.settings);
     let selected = if input.membership && settings.enabled {
         choose_wakers(input.wakers)
     } else {
@@ -239,12 +260,15 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
     }
 
     if selected.is_empty() {
-        next.level = 0;
-        next.channels.clear();
+        if !keep_absent {
+            next.level = 0;
+            next.channels.clear();
+        }
         cap_member_rows(&mut next, &selected_endpoints);
         return SpaceWakePlan {
             state: next,
             actions,
+            policy_pending,
         };
     }
 
@@ -344,6 +368,9 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
             settings_changed
                 || mailboxes_changed
                 || refreshed
+                || row.account != waker.account
+                || row.device != waker.device.into_bytes()
+                || row.encryption_key != *waker.encryption_key.as_bytes()
                 || input.now_ms >= row.issued_at_ms.saturating_add(SPACE_WAKE_REFRESH_MS)
         });
         if due {
@@ -404,6 +431,7 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
     SpaceWakePlan {
         state: next,
         actions,
+        policy_pending,
     }
 }
 
@@ -433,16 +461,37 @@ fn choose_wakers(wakers: &[SpaceWakeWaker]) -> Vec<SpaceWakeWaker> {
     ordered
 }
 
-fn normalized_settings(settings: &SpaceWakeSettings) -> SpaceWakeSettings {
-    let mut channels = settings.channels.clone();
-    channels.sort_by_key(|choice| choice.channel);
-    channels.dedup_by_key(|choice| choice.channel);
-    channels.truncate(SPACE_WAKE_CHANNELS);
-    SpaceWakeSettings {
-        enabled: settings.enabled,
-        level: settings.level,
-        channels,
+fn normalized_settings(settings: &SpaceWakeSettings) -> (SpaceWakeSettings, bool) {
+    if !settings.enabled {
+        return (SpaceWakeSettings::disabled(), false);
     }
+    let mut channels = settings.channels.clone();
+    channels.sort_by_key(|choice| (choice.channel, choice.all));
+    channels.dedup_by_key(|choice| choice.channel);
+    let muted = channels.iter().filter(|choice| !choice.all).count();
+    if muted > SPACE_WAKE_CHANNELS {
+        // Even mentions-only admits wakes on an omitted mute. Clear this
+        // subscription until its policy fits while keeping the source intact.
+        return (SpaceWakeSettings::disabled(), true);
+    }
+    let policy_pending = channels.len() > SPACE_WAKE_CHANNELS;
+    let mut all_left = SPACE_WAKE_CHANNELS - muted;
+    channels.retain(|choice| {
+        if !choice.all {
+            return true;
+        }
+        let fits = all_left > 0;
+        all_left = all_left.saturating_sub(1);
+        fits
+    });
+    (
+        SpaceWakeSettings {
+            enabled: settings.enabled,
+            level: settings.level,
+            channels,
+        },
+        policy_pending,
+    )
 }
 
 fn registration_stores(
