@@ -436,7 +436,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   // prepend near the bottom must not start paging in the opposite direction.
   const olderIntent = useRef(false);
   const newerIntent = useRef(false);
-  const olderRequest = useRef<{ frontier: string | null; loading: boolean; anchorSet: boolean } | null>(null);
+  const olderRequest = useRef<{ frontier: string | null; loading: boolean; anchorSet: boolean; settling: boolean } | null>(null);
   const newerRequest = useRef<{ frontier: string | null; loading: boolean } | null>(null);
   const requestNewer = useCallback((metrics: ScrollMetrics) => {
     const { hasNewer: more, newerStatus: status } = newer.current;
@@ -477,7 +477,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const input = { hasOlder: more, status, scrollTop, clientHeight };
     if (!shouldLoadOlder(input) || (!olderIntent.current && metrics.scrollHeight > clientHeight)) return;
     olderIntent.current = false;
-    olderRequest.current = { frontier: history.current.oldest, loading: false, anchorSet: false };
+    olderRequest.current = { frontier: history.current.oldest, loading: false, anchorSet: false, settling: false };
     loadOlder.current();
   }, [position]);
 
@@ -883,8 +883,21 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const olderPage = olderRequest.current;
     if (olderPage !== null) {
       if (olderStatus === "loading") olderPage.loading = true;
-      else if (olderPage.loading || olderStatus === "error" || olderPage.frontier !== history.current.oldest || !hasOlder) {
-        olderRequest.current = null;
+      else if (!olderPage.settling &&
+          (olderPage.loading || olderStatus === "error" || olderPage.frontier !== history.current.oldest || !hasOlder)) {
+        olderPage.settling = true;
+        // The reply committed. Keep its anchor for the layout that incorporates
+        // the first measurements before another page can use the new frontier.
+        requestAnimationFrame(() => {
+          if (olderRequest.current !== olderPage) return;
+          reconcile();
+          olderRequest.current = null;
+          const viewport = viewportRef.current;
+          if (!viewport) return;
+          const metrics = metricsOf(viewport);
+          requestOlder(metrics);
+          requestNewer(metrics);
+        });
       }
     }
     const newerPage = newerRequest.current;

@@ -51,14 +51,17 @@ async function wheelUntil(page, direction, condition, maxSteps = 70) {
   return condition();
 }
 
-async function traceWheel(page) {
-  const read = await page.locator(viewport).first().evaluateHandle((element) => {
+async function traceWheel(page, watched = null) {
+  const read = await page.locator(viewport).first().evaluateHandle((element, watched) => {
     const events = [];
     let written = 0;
     let unreported = 0;
     let lastObserved = element.scrollTop;
     const push = (event) => {
-      events.push({ ...event, top: element.scrollTop });
+      const target = watched === null ? null : element.querySelector(`[data-key="${CSS.escape(watched)}"][data-part="row"]`);
+      const rowTop = target?.getBoundingClientRect().top;
+      events.push({ ...event, top: element.scrollTop, height: element.scrollHeight,
+        ...(rowTop === undefined ? {} : { rowOffset: rowTop - element.getBoundingClientRect().top }) });
       if (events.length > 16) events.shift();
     };
     const input = (event) => push({
@@ -95,7 +98,7 @@ async function traceWheel(page) {
       delete element.scrollTop;
       return { events, written, unreported };
     };
-  });
+  }, watched);
   return async () => {
     try {
       return await read.evaluate((finish) => finish());
@@ -217,7 +220,7 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     const pending = await status();
     if (!requested) throw new Error("Timeline did not request its next older page");
     const wheelDelta = -96;
-    const finishPrependTrace = await traceWheel(page);
+    const finishPrependTrace = await traceWheel(page, before.first);
     await page.mouse.wheel(0, -32);
     await frames(page, 2);
     await probe(() => window.__HUB_TIMELINE_TEST__.releaseOlder());
