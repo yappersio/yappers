@@ -25,7 +25,9 @@ pub(in crate::account_restore) async fn refresh_initialized_history(
     owner: u64,
     cancel: &CancellationToken,
 ) -> Result<(), AccountRestoreReason> {
-    app.account_restore.freshness_uncertain.store(true, Ordering::Release);
+    app.account_restore
+        .freshness_uncertain
+        .store(true, Ordering::Release);
     let floor_identity = crate::run_store_work(|| {
         app.store()
             .account_backup_adoptions()
@@ -239,7 +241,9 @@ fn install(
     })
     .map_err(|_| AccountRestoreReason::ActivationFailed)?;
     if active(app, owner, cancel) {
-        app.account_restore.freshness_uncertain.store(evidence.uncertain, Ordering::Release);
+        app.account_restore
+            .freshness_uncertain
+            .store(evidence.uncertain, Ordering::Release);
     }
     Ok(())
 }

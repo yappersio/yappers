@@ -348,7 +348,8 @@ async fn gather_source(
             return if older {
                 Err(RecoverySourceIssue::Replayed(source))
             } else {
-                let _ = crate::run_store_work(|| remember_opened_job(app, identity, &candidate, owner));
+                let _ =
+                    crate::run_store_work(|| remember_opened_job(app, identity, &candidate, owner));
                 Ok(candidate)
             };
         }
@@ -437,7 +438,12 @@ fn remember_opened_job(
     owner: Option<RecoveryOwner<'_>>,
 ) -> Result<(), AccountRestoreReason> {
     let job = candidate.job();
-    let ids = candidate.authority().operations().iter().map(|op| op.unsigned.governance_op_id).collect();
+    let ids = candidate
+        .authority()
+        .operations()
+        .iter()
+        .map(|op| op.unsigned.governance_op_id)
+        .collect();
     recovery_write(owner, || {
         pending_observations(app, identity, |observed| {
             if observed.queued.insert(job) {
@@ -455,8 +461,11 @@ fn flush_opened_jobs(
     owner: Option<RecoveryOwner<'_>>,
 ) -> Result<(), AccountRestoreReason> {
     recovery_write(owner, || {
-        while let Some((job, ids)) = pending_observations(app, identity, |pending| pending.jobs.front().cloned()) {
-            app.store().remember_recovery_stream(identity, job, &ids)
+        while let Some((job, ids)) =
+            pending_observations(app, identity, |pending| pending.jobs.front().cloned())
+        {
+            app.store()
+                .remember_recovery_stream(identity, job, &ids)
                 .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
             pending_observations(app, identity, |pending| {
                 if pending.queued.remove(&job) {
@@ -489,8 +498,15 @@ impl RecoveryEvidence {
         if self.friend_only_blocked || friends.is_empty() {
             return false;
         }
-        let current: HashSet<_> = friends.iter().flat_map(|friend| friend.operation_ids()).collect();
-        self.closure.complete_governance().reduction().governance_heads.iter()
+        let current: HashSet<_> = friends
+            .iter()
+            .flat_map(|friend| friend.operation_ids())
+            .collect();
+        self.closure
+            .complete_governance()
+            .reduction()
+            .governance_heads
+            .iter()
             .all(|head| current.contains(head))
     }
 }
@@ -526,12 +542,20 @@ fn reopen_jobs(
     let mut encoded = Vec::with_capacity(independent.len());
     let mut supplied = Vec::new();
     for history in independent {
-        encoded.push(store.encode_verified_recovery_witness(identity, history).map_err(|_| unavailable)?);
+        encoded.push(
+            store
+                .encode_verified_recovery_witness(identity, history)
+                .map_err(|_| unavailable)?,
+        );
         supplied.extend_from_slice(history.operation_ids());
     }
     let awake = recovery_write(owner, || {
-        app.account_restore.freshness_uncertain.store(true, Ordering::Release);
-        store.remember_recovery_histories(identity, &encoded, &supplied).map_err(|_| unavailable)
+        app.account_restore
+            .freshness_uncertain
+            .store(true, Ordering::Release);
+        store
+            .remember_recovery_histories(identity, &encoded, &supplied)
+            .map_err(|_| unavailable)
     })?;
     let mut fresh = HashMap::new();
     for candidate in candidates {
@@ -543,12 +567,18 @@ fn reopen_jobs(
     // A failed first marker write is retried before any later stream can
     // take its place. The job has already passed the encrypted reader.
     flush_opened_jobs(app, identity, owner)?;
-    if !awake && !recovery_write(owner, || {
-        store.remember_recovery_histories(identity, &[], &[]).map_err(|_| unavailable)
-    })? {
+    if !awake
+        && !recovery_write(owner, || {
+            store
+                .remember_recovery_histories(identity, &[], &[])
+                .map_err(|_| unavailable)
+        })?
+    {
         return Err(unavailable);
     }
-    let jobs = store.opened_recovery_jobs(identity).map_err(|_| unavailable)?;
+    let jobs = store
+        .opened_recovery_jobs(identity)
+        .map_err(|_| unavailable)?;
     let mut ordered = Vec::with_capacity(jobs.len());
     for job in jobs {
         let candidate = match fresh.remove(&job) {
@@ -560,7 +590,9 @@ fn reopen_jobs(
         }
         ordered.push(candidate);
     }
-    if !fresh.is_empty() { return Err(unavailable); }
+    if !fresh.is_empty() {
+        return Err(unavailable);
+    }
     Ok(ordered)
 }
 
@@ -613,8 +645,13 @@ pub(super) fn reconcile_evidence(
     let mailbox = stored_mailbox_history(store, account)?;
     let mut pending = Vec::new();
     let mut hashes = Vec::new();
-    for (hash, operations) in store.pending_recovery_histories(identity).map_err(|_| unavailable)? {
-        pending.push(ValidatedGovernanceClosure::validate(account, operations).map_err(|_| unavailable)?);
+    for (hash, operations) in store
+        .pending_recovery_histories(identity)
+        .map_err(|_| unavailable)?
+    {
+        pending.push(
+            ValidatedGovernanceClosure::validate(account, operations).map_err(|_| unavailable)?,
+        );
         hashes.push(hash);
     }
     let mut opened = Vec::with_capacity(candidates.len());
@@ -659,9 +696,12 @@ pub(super) fn reconcile_evidence(
         .collect();
     let Some(closure) = merge_recovery_inputs(account, &inputs, |missing| {
         recovery_write(owner, || {
-            store.wait_for_recovery_parents(identity, missing).map_err(|_| unavailable)
+            store
+                .wait_for_recovery_parents(identity, missing)
+                .map_err(|_| unavailable)
         })
-    })? else {
+    })?
+    else {
         return Err(if friend_only_blocked {
             unavailable
         } else {
@@ -719,7 +759,10 @@ pub(super) fn reconcile_evidence(
     for (candidate, _) in &admissible {
         let head = candidate.recovery_head();
         let revision = (head.store, head.revision);
-        if revisions.insert(revision, head.record_id).is_some_and(|id| id != head.record_id) {
+        if revisions
+            .insert(revision, head.record_id)
+            .is_some_and(|id| id != head.record_id)
+        {
             forks.insert(revision);
         }
     }
@@ -730,20 +773,30 @@ pub(super) fn reconcile_evidence(
             continue;
         }
         let promote = || -> Result<Option<bool>, AccountRestoreReason> {
-            if store.verified_recovery_head_is_older(identity, head).map_err(|_| unavailable)? {
+            if store
+                .verified_recovery_head_is_older(identity, head)
+                .map_err(|_| unavailable)?
+            {
                 return Ok(None);
             }
-            let (old, expected) = load_recovery_witness(store, account, identity, Some(head.store))?;
+            let (old, expected) =
+                load_recovery_witness(store, account, identity, Some(head.store))?;
             let conflict = forks.contains(&(head.store, head.revision))
-                || store.verified_recovery_head_refuses(identity, head).map_err(|_| unavailable)?;
+                || store
+                    .verified_recovery_head_refuses(identity, head)
+                    .map_err(|_| unavailable)?;
             let reduction = history.complete_governance().reduction();
             // A bridge can make the operations reduce together even when
             // the pruned checkpoint itself bypassed a friend's removal.
             let lost_removal = reduction.base_checkpoint.is_some()
                 && !crate::governance_checkpoint_writer::retains_all_removals(
-                    std::iter::once(closure.complete_governance().reduction()), reduction);
+                    std::iter::once(closure.complete_governance().reduction()),
+                    reduction,
+                );
             let incompatible = old.as_ref().is_some_and(|old| {
-                !crate::governance_checkpoint_writer::retains_recovery_history_in(old, &history, &closure)
+                !crate::governance_checkpoint_writer::retains_recovery_history_in(
+                    old, &history, &closure,
+                )
             });
             if conflict {
                 // Both branches remain requirements on any successor.
@@ -751,9 +804,12 @@ pub(super) fn reconcile_evidence(
                     Some(old) if incompatible => old.union(&history).map_err(|_| unavailable)?,
                     _ => history,
                 };
-                let bytes = store.encode_verified_recovery_witness(identity, &required).map_err(|_| unavailable)?;
+                let bytes = store
+                    .encode_verified_recovery_witness(identity, &required)
+                    .map_err(|_| unavailable)?;
                 recovery_write(owner, || {
-                    store.record_recovery_conflict(identity, head, expected.as_deref(), &bytes)
+                    store
+                        .record_recovery_conflict(identity, head, expected.as_deref(), &bytes)
                         .map_err(|_| unavailable)
                 })?;
                 return Ok(Some(false));
@@ -763,15 +819,33 @@ pub(super) fn reconcile_evidence(
                 // unproven replacement cannot advance the store's floor.
                 return Ok(Some(false));
             }
-            let bytes = if old.as_ref().is_some_and(|old| old.operations() == history.operations()) {
+            let bytes = if old
+                .as_ref()
+                .is_some_and(|old| old.operations() == history.operations())
+            {
                 None
             } else {
-                Some(store.encode_verified_recovery_witness(identity, &history).map_err(|_| unavailable)?)
+                Some(
+                    store
+                        .encode_verified_recovery_witness(identity, &history)
+                        .map_err(|_| unavailable)?,
+                )
             };
             recovery_write(owner, || {
-                let bytes = bytes.as_deref().or(expected.as_deref()).ok_or(unavailable)?;
-                store.promote_checked_recovery_head(identity, head, expected.as_deref(),
-                    bytes, candidate.newest_backup()).map(Some).map_err(|_| unavailable)
+                let bytes = bytes
+                    .as_deref()
+                    .or(expected.as_deref())
+                    .ok_or(unavailable)?;
+                store
+                    .promote_checked_recovery_head(
+                        identity,
+                        head,
+                        expected.as_deref(),
+                        bytes,
+                        candidate.newest_backup(),
+                    )
+                    .map(Some)
+                    .map_err(|_| unavailable)
             })
         };
         match promote() {
@@ -833,7 +907,11 @@ fn merge_recovery_inputs(
     inputs: &[&ValidatedGovernanceClosure],
     mut wait: impl FnMut(&[hub_core::ids::GovernanceOpId]) -> Result<(), AccountRestoreReason>,
 ) -> Result<Option<ValidatedGovernanceClosure>, AccountRestoreReason> {
-    let Some(largest) = inputs.iter().copied().max_by_key(|history| history.operations().len()) else {
+    let Some(largest) = inputs
+        .iter()
+        .copied()
+        .max_by_key(|history| history.operations().len())
+    else {
         return Ok(None);
     };
     // Index exact envelopes once. Validating a growing prefix for each
@@ -841,7 +919,10 @@ fn merge_recovery_inputs(
     let mut indexed = HashMap::new();
     for operation in inputs.iter().flat_map(|closure| closure.operations()) {
         let id = operation.unsigned.governance_op_id;
-        if indexed.insert(id, operation).is_some_and(|previous| previous != operation) {
+        if indexed
+            .insert(id, operation)
+            .is_some_and(|previous| previous != operation)
+        {
             return Err(AccountRestoreReason::MailboxUnavailable);
         }
     }
@@ -855,20 +936,29 @@ fn merge_recovery_inputs(
         let mut pending = reduction.governance_heads.clone();
         let mut reached = HashSet::new();
         while let Some(id) = pending.pop() {
-            if reached.insert(id) && let Some(op) = indexed.get(&id) {
+            if reached.insert(id)
+                && let Some(op) = indexed.get(&id)
+            {
                 pending.extend(op.unsigned.id_body.parents.as_slice());
             }
         }
-        let priors = inputs.iter().map(|history| history.complete_governance().reduction());
-        if priors.clone().all(|prior| prior.governance_heads.iter().all(|id| reached.contains(id)))
+        let priors = inputs
+            .iter()
+            .map(|history| history.complete_governance().reduction());
+        if priors
+            .clone()
+            .all(|prior| prior.governance_heads.iter().all(|id| reached.contains(id)))
             && crate::governance_checkpoint_writer::retains_all_removals(priors, reduction)
         {
             return Ok(Some(merged));
         }
     }
-    let missing: HashSet<_> = indexed.values()
-        .flat_map(|op| op.unsigned.id_body.parents.as_slice()).copied()
-        .filter(|parent| !indexed.contains_key(parent)).collect();
+    let missing: HashSet<_> = indexed
+        .values()
+        .flat_map(|op| op.unsigned.id_body.parents.as_slice())
+        .copied()
+        .filter(|parent| !indexed.contains_key(parent))
+        .collect();
     if !missing.is_empty() {
         wait(&missing.into_iter().collect::<Vec<_>>())?;
     }
@@ -908,10 +998,15 @@ impl crate::HubApp {
             candidates,
             issues.as_slice(),
             Some(RecoveryOwner {
-                app: self, generation: self.account_restore.owner.load(Ordering::Acquire), cancel: &cancel,
+                app: self,
+                generation: self.account_restore.owner.load(Ordering::Acquire),
+                cancel: &cancel,
             }),
         )?;
-        if selection.candidates.is_empty() && !friends.is_empty() && !selection.friends_can_authorize(friends) {
+        if selection.candidates.is_empty()
+            && !friends.is_empty()
+            && !selection.friends_can_authorize(friends)
+        {
             return Err(AccountRestoreReason::MailboxUnavailable);
         }
         Ok((
@@ -997,27 +1092,44 @@ fn load_recovery_witness(
 #[test]
 #[allow(clippy::unwrap_used)]
 fn floor_003_failed_friend_raise_is_retried_without_a_mailbox_version() {
-    let hub_store::mailbox::test_support::Fixture {directory, store, local, ..} =
-        hub_store::mailbox::test_support::Fixture::new();
+    let hub_store::mailbox::test_support::Fixture {
+        directory,
+        store,
+        local,
+        ..
+    } = hub_store::mailbox::test_support::Fixture::new();
     let account = local.account();
-    let id = store.account_backup_adoptions().restore_identity(account).unwrap();
+    let id = store
+        .account_backup_adoptions()
+        .restore_identity(account)
+        .unwrap();
     drop(store);
     let app = crate::HubApp::open(Some(directory.path())).unwrap();
     let version = hub_core::account_backup::AccountBackupVersion {
-        counter: 23, author_device_id: local.device.device_id(),
+        counter: 23,
+        author_device_id: local.device.device_id(),
     };
     app.account_restore.backup_anchor.fail_next_raise();
-    assert!(app.account_restore.backup_anchor.raise(app.store(), account, version).is_err());
+    assert!(
+        app.account_restore
+            .backup_anchor
+            .raise(app.store(), account, version)
+            .is_err()
+    );
     let cancel = tokio_util::sync::CancellationToken::new();
     let owner = RecoveryOwner {
-        app: &app, generation: app.account_restore.owner.load(Ordering::Acquire), cancel: &cancel,
+        app: &app,
+        generation: app.account_restore.owner.load(Ordering::Acquire),
+        cancel: &cancel,
     };
     flush_record_anchors(owner, account, id).unwrap();
     drop(app);
     let store = hub_store::Store::open(Some(directory.path())).unwrap();
-    assert_eq!(store.account_backup_adoptions().restore_anchor(id).unwrap(), Some(version));
+    assert_eq!(
+        store.account_backup_adoptions().restore_anchor(id).unwrap(),
+        Some(version)
+    );
 }
-
 
 /// Mailbox observations already participate in admission. A friend raise
 /// can still be pending even if no mailbox metadata named a backup.
@@ -1028,10 +1140,18 @@ pub(super) fn flush_record_anchors(
 ) -> Result<(), AccountRestoreReason> {
     recovery_write(Some(owner), || {
         let app = owner.app;
-        if app.store().account_backup_adoptions().restore_identity(account).ok() != Some(identity) {
+        if app
+            .store()
+            .account_backup_adoptions()
+            .restore_identity(account)
+            .ok()
+            != Some(identity)
+        {
             return Err(AccountRestoreReason::MailboxUnavailable);
         }
-        app.account_restore.backup_anchor.retry_discovery(app.store(), account)
+        app.account_restore
+            .backup_anchor
+            .retry_discovery(app.store(), account)
             .map_err(|_| AccountRestoreReason::MailboxUnavailable)
     })
 }

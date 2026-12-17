@@ -516,25 +516,29 @@ pub(crate) fn retains_all_removals<'a>(
             }
         }
     }
-    priors.all(|prior| prior.removed_generations.iter().all(|(id, generations)| {
-        generations.iter().all(|generation| removals.contains(&(id, generation)))
-    }) && prior.devices.iter().all(|device| {
-        device.generations.iter().all(|generation| {
-            generation.freezes.iter().all(|freeze| {
-                freezes.get(&(
-                    device.device_id,
-                    generation.device_generation,
-                    freeze.governance_op_id,
-                )) == Some(&freeze)
-            }) && generation.restatements.iter().all(|restatement| {
-                restatements.get(&(
-                    device.device_id,
-                    generation.device_generation,
-                    restatement.freeze.governance_op_id,
-                )) == Some(&restatement)
+    priors.all(|prior| {
+        prior.removed_generations.iter().all(|(id, generations)| {
+            generations
+                .iter()
+                .all(|generation| removals.contains(&(id, generation)))
+        }) && prior.devices.iter().all(|device| {
+            device.generations.iter().all(|generation| {
+                generation.freezes.iter().all(|freeze| {
+                    freezes.get(&(
+                        device.device_id,
+                        generation.device_generation,
+                        freeze.governance_op_id,
+                    )) == Some(&freeze)
+                }) && generation.restatements.iter().all(|restatement| {
+                    restatements.get(&(
+                        device.device_id,
+                        generation.device_generation,
+                        restatement.freeze.governance_op_id,
+                    )) == Some(&restatement)
+                })
             })
         })
-    }))
+    })
 }
 
 /// m2: which of the `fetched` closures refuses an authorization signed over `chosen`'s heads

@@ -363,7 +363,9 @@ fn decision_anchor(
         .get(identity.anchor_key().as_slice())?
         .map(|row| decode_version(row.value()))
         .transpose()?;
-    Ok(discovery.max(crate::restore_backup_search::mailbox_anchor(search, identity)?))
+    Ok(discovery.max(crate::restore_backup_search::mailbox_anchor(
+        search, identity,
+    )?))
 }
 
 fn history_digest(parts: &[Vec<u8>]) -> [u8; 32] {

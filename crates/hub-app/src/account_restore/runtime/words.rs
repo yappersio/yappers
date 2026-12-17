@@ -76,7 +76,9 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         listened,
     } = input;
     set_phase(app, owner, cancel, sender, status, Phase::FetchingHistory)?;
-    app.account_restore.freshness_uncertain.store(true, Ordering::Release);
+    app.account_restore
+        .freshness_uncertain
+        .store(true, Ordering::Release);
     let floor_identity = crate::run_store_work(|| {
         app.store()
             .account_backup_adoptions()
@@ -239,7 +241,11 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                 && active.is_empty()
                 && mailbox_done
             {
-                break Ok(words_install::gathered(mailbox_result, histories, mailbox_error));
+                break Ok(words_install::gathered(
+                    mailbox_result,
+                    histories,
+                    mailbox_error,
+                ));
             }
             let end = grace_end.or(fallback_end);
             tokio::select! {

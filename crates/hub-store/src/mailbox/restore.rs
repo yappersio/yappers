@@ -33,16 +33,29 @@ pub(crate) fn recovery_reference(
 ) -> Result<(), crate::StoreError> {
     let update = || -> MailboxResult<()> {
         let mut row = load_job_write(tx, account, job)?.ok_or(MailboxError::NotFound)?;
-        if row.peer != account || row.head.decode()?.kind != RecordKind::RECOVERY
-            || !matches!(row.state, RecordDownloadState::COMPLETE | RecordDownloadState::INSTALLED)
+        if row.peer != account
+            || row.head.decode()?.kind != RecordKind::RECOVERY
+            || !matches!(
+                row.state,
+                RecordDownloadState::COMPLETE | RecordDownloadState::INSTALLED
+            )
         {
             return Err(MailboxError::StateChanged);
         }
         let count = row.ext.references.unwrap_or(0);
-        let next = if acquire { count.checked_add(1) } else { count.checked_sub(1) }
-            .ok_or(MailboxError::Integrity("recovery job references"))?;
+        let next = if acquire {
+            count.checked_add(1)
+        } else {
+            count.checked_sub(1)
+        }
+        .ok_or(MailboxError::Integrity("recovery job references"))?;
         row.ext.references = (next != 0).then_some(next);
-        storage::put(tx, schema::MAILBOX_RESTORE_JOBS, &job_key(account, job), &encode_canonical_body(&row)?)
+        storage::put(
+            tx,
+            schema::MAILBOX_RESTORE_JOBS,
+            &job_key(account, job),
+            &encode_canonical_body(&row)?,
+        )
     };
     update().map_err(|error| match error {
         MailboxError::Store(error) => error,
