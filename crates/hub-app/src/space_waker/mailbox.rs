@@ -15,17 +15,25 @@ use hub_core::{
 };
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{IrohEndpoint, IrohEndpointAddr, MailboxClient};
-use std::time::Duration;
 #[cfg(test)]
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
 };
+use std::{future::Future, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
 const DELIVER_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) type WakeEntry = (GrantId, SlotId);
+
+/// Supplies a frame after the dial, when its targets can be checked and claimed.
+pub(super) trait FrameSource {
+    fn next(
+        &mut self,
+        reply: Option<FrameReply>,
+    ) -> impl Future<Output = Option<Vec<WakeEntry>>> + Send;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FrameReply {
@@ -39,6 +47,7 @@ pub(crate) enum DeliveryResult {
     Failed,
     RetryAfter(Duration),
     TimedOut,
+    Yielded,
 }
 
 #[cfg(test)]
@@ -145,21 +154,18 @@ impl SpaceWakeDelivery {
         &self,
         route: &SpaceWakeMailboxRoute,
         deadline: Instant,
-        mut next_frame: impl FnMut(Option<FrameReply>) -> Option<Vec<WakeEntry>>,
+        frames: &mut impl FrameSource,
     ) -> DeliveryResult {
         if Instant::now() >= deadline {
-            return DeliveryResult::TimedOut;
+            return DeliveryResult::Yielded;
         }
         match self {
             #[cfg(test)]
             Self::Recording(records) => {
-                record_frames(route, records, next_frame, || Ok(FrameReply::Accepted))
+                record_frames(route, records, frames, || Ok(FrameReply::Accepted)).await
             }
             #[cfg(test)]
             Self::Delayed { delays, records } => {
-                if next_frame(None).is_none() {
-                    return DeliveryResult::Completed;
-                }
                 let delay = delays
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -172,17 +178,20 @@ impl SpaceWakeDelivery {
                 {
                     return DeliveryResult::TimedOut;
                 }
-                record_frames(route, records, next_frame, || Ok(FrameReply::Accepted))
+                record_frames(route, records, frames, || Ok(FrameReply::Accepted)).await
             }
             #[cfg(test)]
-            Self::Replies { replies, records } => record_frames(route, records, next_frame, || {
-                replies
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get_mut(&route.endpoint)
-                    .and_then(VecDeque::pop_front)
-                    .unwrap_or(Ok(FrameReply::Accepted))
-            }),
+            Self::Replies { replies, records } => {
+                record_frames(route, records, frames, || {
+                    replies
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get_mut(&route.endpoint)
+                        .and_then(VecDeque::pop_front)
+                        .unwrap_or(Ok(FrameReply::Accepted))
+                })
+                .await
+            }
             #[cfg(test)]
             Self::HeldReply {
                 endpoint,
@@ -190,7 +199,7 @@ impl SpaceWakeDelivery {
                 records,
             } => {
                 let mut previous = None;
-                while let Some(entries) = next_frame(previous) {
+                while let Some(entries) = frames.next(previous).await {
                     record_frame(route, records, entries);
                     previous = if route.endpoint == *endpoint {
                         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -205,9 +214,6 @@ impl SpaceWakeDelivery {
                 DeliveryResult::Completed
             }
             Self::Mailbox { endpoint, client } => {
-                if next_frame(None).is_none() {
-                    return DeliveryResult::Completed;
-                }
                 let Some(destination) = destination(route) else {
                     return DeliveryResult::Failed;
                 };
@@ -222,12 +228,12 @@ impl SpaceWakeDelivery {
                     Err(_) => return timeout_result(deadline),
                 };
                 // A parallel route may have covered targets during the dial.
-                let Some(mut entries) = next_frame(None) else {
+                let Some(mut entries) = frames.next(None).await else {
                     return DeliveryResult::Completed;
                 };
                 loop {
                     if Instant::now() >= deadline {
-                        return DeliveryResult::TimedOut;
+                        return DeliveryResult::Yielded;
                     }
                     let Ok(entries_for_wire) = BoundedVec::new(entries) else {
                         return DeliveryResult::Failed;
@@ -261,7 +267,7 @@ impl SpaceWakeDelivery {
                         Ok(Err(_)) => return DeliveryResult::Failed,
                         Err(_) => return timeout_result(deadline),
                     };
-                    let Some(next) = next_frame(Some(reply)) else {
+                    let Some(next) = frames.next(Some(reply)).await else {
                         return DeliveryResult::Completed;
                     };
                     entries = next;
@@ -304,14 +310,14 @@ fn destination(route: &SpaceWakeMailboxRoute) -> Option<IrohEndpointAddr> {
 }
 
 #[cfg(test)]
-fn record_frames(
+async fn record_frames(
     route: &SpaceWakeMailboxRoute,
     records: &Records,
-    mut next_frame: impl FnMut(Option<FrameReply>) -> Option<Vec<WakeEntry>>,
+    frames: &mut impl FrameSource,
     mut reply: impl FnMut() -> Result<FrameReply, DeliveryResult>,
 ) -> DeliveryResult {
     let mut previous = None;
-    while let Some(entries) = next_frame(previous) {
+    while let Some(entries) = frames.next(previous).await {
         record_frame(route, records, entries);
         match reply() {
             Ok(reply) => previous = Some(reply),

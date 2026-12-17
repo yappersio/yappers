@@ -7,16 +7,28 @@
 
 use hub_core::{
     ids::{AccountId, DeviceId, RoomChannelId, RoomOperationId},
-    space_wake::{SpaceWakeChannelState, SpaceWakeLevel},
+    mailbox::ids::StoreId,
+    space_wake::{SpaceWakeChannelState, SpaceWakeLevel, SpaceWakeMailboxRoute},
 };
 use hub_store::SpaceWakeWakerRegistration;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+pub(super) type RouteKey = (StoreId, [u8; 32], Vec<u8>);
+
+pub(super) fn route_key(route: &SpaceWakeMailboxRoute) -> RouteKey {
+    (
+        route.store,
+        route.endpoint,
+        route.relay_hint.as_slice().to_vec(),
+    )
+}
 
 /// Every registration one waker holds for one Space, indexed for the
 /// per-message target lookup.
 pub(crate) struct RoomRegistrationIndex {
     /// Each account's member-device rows, in the order the store returned.
     accounts: BTreeMap<AccountId, Vec<SpaceWakeWakerRegistration>>,
+    route_counts: HashMap<RouteKey, usize>,
     /// Each channel's explicit ALL overrides.
     all_overrides: BTreeMap<RoomChannelId, BTreeSet<AccountId>>,
     /// Each channel's explicit mutes, so a level-ALL account muted there is
@@ -47,6 +59,7 @@ impl RoomRegistrationIndex {
         }
         let mut index = Self {
             accounts: BTreeMap::new(),
+            route_counts: HashMap::new(),
             all_overrides: BTreeMap::new(),
             muted_overrides: BTreeMap::new(),
             all_level: BTreeSet::new(),
@@ -57,6 +70,9 @@ impl RoomRegistrationIndex {
             indexed: std::cell::Cell::new(0),
         };
         for (account, rows) in grouped {
+            for row in &rows {
+                index.add_routes(row);
+            }
             index.insert_account(account, rows, &roles_of);
         }
         index
@@ -71,7 +87,9 @@ impl RoomRegistrationIndex {
     ) {
         let account = row.account;
         let mut rows = self.accounts.remove(&account).unwrap_or_default();
+        self.add_routes(&row);
         if let Some(existing) = rows.iter_mut().find(|held| held.device == row.device) {
+            self.remove_routes(existing);
             *existing = row;
         } else {
             rows.push(row);
@@ -90,11 +108,48 @@ impl RoomRegistrationIndex {
         let Some(mut rows) = self.accounts.remove(&account) else {
             return;
         };
-        rows.retain(|held| held.device != device);
+        rows.retain(|held| {
+            if held.device != device {
+                return true;
+            }
+            self.remove_routes(held);
+            false
+        });
         self.remove_account(account);
         if !rows.is_empty() {
             self.insert_account(account, rows, &roles_of);
         }
+    }
+
+    fn add_routes(&mut self, row: &SpaceWakeWakerRegistration) {
+        for store in row.registration.stores.as_slice() {
+            *self
+                .route_counts
+                .entry(route_key(&store.mailbox))
+                .or_default() += 1;
+        }
+    }
+
+    fn remove_routes(&mut self, row: &SpaceWakeWakerRegistration) {
+        for store in row.registration.stores.as_slice() {
+            let key = route_key(&store.mailbox);
+            if let std::collections::hash_map::Entry::Occupied(mut count) =
+                self.route_counts.entry(key)
+            {
+                *count.get_mut() -= 1;
+                if *count.get() == 0 {
+                    count.remove();
+                }
+            }
+        }
+    }
+
+    pub(super) fn route_count(&self) -> usize {
+        self.route_counts.len()
+    }
+
+    pub(super) fn routes(&self) -> impl Iterator<Item = &RouteKey> {
+        self.route_counts.keys()
     }
 
     fn insert_account(

@@ -5,8 +5,8 @@
 //! delays a notice.
 
 use super::{
-    mailbox::{DeliveryResult, FrameReply, SpaceWakeDelivery, WakeEntry},
-    registrations::RoomRegistrationIndex,
+    mailbox::{DeliveryResult, FrameReply, FrameSource, SpaceWakeDelivery, WakeEntry},
+    registrations::{RoomRegistrationIndex, RouteKey, route_key},
 };
 use crate::{
     push_registration::PushNetwork, scoped_room::SpaceWakeTargetClass,
@@ -14,16 +14,21 @@ use crate::{
 };
 use hub_core::{
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
-    mailbox::{ids::StoreId, requests::MAX_SPACE_WAKE_TARGETS},
-    space_wake::SpaceWakeMailboxRoute,
+    mailbox::requests::MAX_SPACE_WAKE_TARGETS,
+    space_wake::{SpaceWakeMailboxRoute, SpaceWakeStore},
 };
 use hub_store::SpaceWakeWakerRegistration;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
-    sync::{Arc, Mutex, PoisonError},
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
 };
-use tokio::{task::JoinSet, time::Instant};
+use tokio::{
+    sync::watch,
+    task::JoinSet,
+    time::{Instant, timeout_at},
+};
 
 /// The quiet period after an accepted mention frame for a phone.
 const MENTION_COALESCE: Duration = Duration::from_secs(30);
@@ -52,7 +57,6 @@ const ROUTE_BACKOFF_MAX: Duration = Duration::from_secs(5 * 60);
 const MAX_ROUTE_BACKOFF: usize = 4_096;
 
 type Message = (RoomId, RoomChannelId, RoomOperationId);
-type RouteKey = (StoreId, [u8; 32], Vec<u8>);
 type WakeDevice = (AccountId, DeviceId);
 type Cooldowns = Arc<Mutex<DeviceCooldowns>>;
 
@@ -133,6 +137,9 @@ pub(crate) struct SpaceWaker {
     rooms: BTreeMap<RoomId, RoomRegistrationIndex>,
     /// Routes that failed or asked for quiet, with when they may try again.
     backoff: RouteBackoffs,
+    fanouts: FanoutCache,
+    #[cfg(test)]
+    registration_read_fault: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SpaceWaker {
@@ -150,6 +157,9 @@ impl SpaceWaker {
             coalesce: Cooldowns::default(),
             rooms: BTreeMap::new(),
             backoff: RouteBackoffs::default(),
+            fanouts: FanoutCache::default(),
+            #[cfg(test)]
+            registration_read_fault: Arc::default(),
         }
     }
 
@@ -162,6 +172,7 @@ impl SpaceWaker {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .prune(now);
+        self.fanouts.prune();
         let Some((_, local_account)) = app.scoped_rooms().space_wake_local() else {
             app.sibling_wake.set_space_wake_wanted(false);
             return;
@@ -314,9 +325,12 @@ impl SpaceWaker {
     ) -> Option<Instant> {
         let app = Arc::clone(&self.app);
         let scoped = app.scoped_rooms();
-        let mut facts = scoped
-            .space_wake_message_facts(&self.device, room_id, channel_id, operation)
-            .ok()??;
+        let facts =
+            match scoped.space_wake_message_facts(&self.device, room_id, channel_id, operation) {
+                Ok(Some(facts)) => facts,
+                Ok(None) => return None,
+                Err(_) => return Some(now + PASS_INTERVAL),
+            };
         if facts.deleted || facts.held_for_review || facts.newcomer {
             return None;
         }
@@ -324,64 +338,107 @@ impl SpaceWaker {
             return Some(now + PASS_INTERVAL);
         }
 
-        let resumed = pending.is_some();
-        if !resumed {
-            let index = room_index(&app, &mut self.rooms, room_id, now_ms)?;
+        if pending.is_none() {
+            let Some(index) = room_index(&app, &mut self.rooms, room_id, now_ms) else {
+                return Some(now + PASS_INTERVAL);
+            };
+            // A room whose routes are all quiet needs only the pending
+            // message and its original expiry. Recheck on the existing
+            // ticker so a registration refresh can make a new route due.
+            if self.backoff.all_deferred(index, now) {
+                return Some(now + PASS_INTERVAL);
+            }
             let targets = scoped.space_wake_targets(room_id, channel_id, &facts, index, now_ms);
             let coalesce = self.coalesce.lock().unwrap_or_else(PoisonError::into_inner);
-            *pending = Some(group_routes(
+            let mut round = group_routes(
                 index,
                 targets
                     .into_iter()
                     .map(|target| (target.account, target.class, target.devices)),
                 |target| !coalesce.blocks(room_id, target, now),
-            ));
+            );
+            for route in &mut round.ready {
+                self.fanouts.share(route);
+            }
+            *pending = Some(round);
         }
         let round = pending.as_mut()?;
-        let mentioned: HashSet<_> = std::mem::take(&mut facts.member_refs).into_iter().collect();
-        let validate = move |route: &SpaceWakeMailboxRoute,
-                             entries: &mut Vec<(WakeEntry, WakeTarget)>| {
-            if !resumed {
-                return;
+        let device = Arc::clone(&self.device);
+        #[cfg(test)]
+        let registration_read_fault = Arc::clone(&self.registration_read_fault);
+        let validate = move |route: &SpaceWakeMailboxRoute, entries: &mut FrameTargets| {
+            let scoped = app.scoped_rooms();
+            let mut facts =
+                match scoped.space_wake_message_facts(&device, room_id, channel_id, operation) {
+                    Ok(Some(facts)) => facts,
+                    Ok(None) => {
+                        entries.clear();
+                        return FrameCheck::default();
+                    }
+                    Err(_) => {
+                        return FrameCheck {
+                            retry: std::mem::take(entries),
+                            ..FrameCheck::default()
+                        };
+                    }
+                };
+            if facts.deleted || facts.held_for_review || facts.newcomer {
+                entries.clear();
+                return FrameCheck::default();
             }
-            // Recheck only the devices in the next frame. A registration
-            // refresh, mute, membership change, edit or reconnect can happen
-            // while this message is waiting for a mailbox.
-            let mut rows = HashMap::new();
+            if facts.poll_pending {
+                return FrameCheck {
+                    retry: std::mem::take(entries),
+                    ..FrameCheck::default()
+                };
+            }
+
+            // A current read for each device in this frame distinguishes a
+            // cleared row from a failure and supplies replacement routes.
+            let mut seen = HashSet::new();
+            let mut failed = HashSet::new();
+            let mut rows = Vec::new();
+            let mut stores = HashMap::new();
             for &(_, target) in entries.iter() {
+                if !seen.insert(target.device) {
+                    continue;
+                }
+                #[cfg(test)]
+                if registration_read_fault.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    failed.insert(target.device);
+                    continue;
+                }
                 let (account, device) = target.device;
-                rows.entry(target.device).or_insert_with(|| {
-                    app.store()
-                        .space_wake_registration(room_id, account, device)
-                        .ok()
-                        .flatten()
-                        .map(|registration| SpaceWakeWakerRegistration {
+                match app
+                    .store()
+                    .space_wake_registration(room_id, account, device)
+                {
+                    Ok(Some(registration)) => {
+                        stores.insert(
+                            target.device,
+                            (registration.revision, registration.stores.clone()),
+                        );
+                        rows.push(SpaceWakeWakerRegistration {
                             room: room_id,
                             account,
                             device,
                             registration,
-                        })
-                });
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        failed.insert(target.device);
+                    }
+                }
             }
-            entries.retain(|&(entry, target)| {
-                rows.get(&target.device)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|row| {
-                        row.registration.stores.as_slice().iter().any(|store| {
-                            store.mailbox == *route && (store.grant_id, store.slot) == entry
-                        })
-                    })
-            });
-            let mut facts = facts.clone();
-            let mut accounts: HashSet<_> = rows.keys().map(|(account, _)| *account).collect();
+            let accounts: HashSet<_> = rows.iter().map(|row| row.account).collect();
+            facts
+                .member_refs
+                .retain(|account| accounts.contains(account));
             facts.reply_author = facts
                 .reply_author
-                .filter(|author| accounts.contains(author));
-            accounts.retain(|account| mentioned.contains(account));
-            facts.member_refs.extend(accounts);
-            let scoped = app.scoped_rooms();
-            let index = scoped
-                .space_wake_registration_index(room_id, rows.into_values().flatten().collect());
+                .filter(|account| accounts.contains(account));
+            let index = scoped.space_wake_registration_index(room_id, rows);
             let current_ms = now_ms.saturating_add(elapsed_ms(now, Instant::now()));
             let eligible: HashMap<_, _> = scoped
                 .space_wake_targets(room_id, channel_id, &facts, &index, current_ms)
@@ -393,7 +450,37 @@ impl SpaceWaker {
                         .map(move |device| ((target.account, device), target.class))
                 })
                 .collect();
-            entries.retain(|&(_, target)| eligible.get(&target.device) == Some(&target.class));
+
+            let mut check = FrameCheck::default();
+            entries.retain_mut(|(entry, target)| {
+                if failed.contains(&target.device) {
+                    check.retry.push((*entry, *target));
+                    return false;
+                }
+                let Some(&class) = eligible.get(&target.device) else {
+                    return false;
+                };
+                let Some((revision, stores)) = stores.get(&target.device) else {
+                    return false;
+                };
+                target.class = class;
+                let stores = stores.as_slice();
+                if stores
+                    .iter()
+                    .any(|store| store.mailbox == *route && (store.grant_id, store.slot) == *entry)
+                {
+                    return true;
+                }
+                check
+                    .replacements
+                    .extend(stores.iter().cloned().map(|store| Replacement {
+                        store,
+                        target: *target,
+                        revision: *revision,
+                    }));
+                false
+            });
+            check
         };
         self.deliver_round(room_id, round, expires, validate).await;
         round.next_due()
@@ -404,7 +491,7 @@ impl SpaceWaker {
         room: RoomId,
         round: &mut WakeRound,
         expires: Instant,
-        validate: impl Fn(&SpaceWakeMailboxRoute, &mut Vec<(WakeEntry, WakeTarget)>)
+        validate: impl Fn(&SpaceWakeMailboxRoute, &mut FrameTargets) -> FrameCheck
         + Send
         + Sync
         + 'static,
@@ -413,11 +500,12 @@ impl SpaceWaker {
         let scope = Arc::new(RoundDispatch {
             room,
             coalesce: Arc::clone(&self.coalesce),
-            covered: Arc::clone(&round.covered),
+            phones: Arc::clone(&round.phones),
             validate,
         });
         let mut tasks = JoinSet::new();
         let mut report = Dispatch::default();
+        let mut yielded = Vec::new();
         loop {
             while tasks.len() < DELIVERY_CONCURRENCY && Instant::now() < deadline {
                 let Some(route) = round.next_route(&self.backoff, Instant::now()) else {
@@ -431,23 +519,58 @@ impl SpaceWaker {
             let Some(joined) = tasks.join_next().await else {
                 break;
             };
-            let Ok((route, result)) = joined else {
+            let Ok(attempt) = joined else {
                 continue;
             };
+            let RouteAttempt {
+                route,
+                result,
+                changes,
+            } = attempt;
+            let now = Instant::now();
+            if !changes.retry.is_empty() {
+                let mut retry = RouteGroup::new(route.mailbox.clone());
+                for (entry, target) in changes.retry {
+                    retry.add(entry, target);
+                }
+                round.defer(now + PASS_INTERVAL, retry.route);
+            }
+            let mut replacements = HashMap::new();
+            for replacement in changes.replacements {
+                let key = route_key(&replacement.store.mailbox);
+                let entry = (replacement.store.grant_id, replacement.store.slot);
+                if round.rerouted.insert((
+                    key.clone(),
+                    entry,
+                    replacement.target.device,
+                    replacement.revision,
+                )) {
+                    replacements
+                        .entry(key)
+                        .or_insert_with(|| RouteGroup::new(replacement.store.mailbox))
+                        .add(entry, replacement.target);
+                }
+            }
+            round
+                .ready
+                .extend(replacements.into_values().map(|group| group.route));
+
             match result {
                 DeliveryResult::Completed => report.completed += 1,
                 DeliveryResult::TimedOut => report.timed_out += 1,
                 DeliveryResult::Failed | DeliveryResult::RetryAfter(_) => report.failed += 1,
+                DeliveryResult::Yielded => {
+                    yielded.push(route);
+                    continue;
+                }
             }
-            if let Some(until) = self
-                .backoff
-                .record(route.key.clone(), result, Instant::now())
-            {
-                tracing::debug!(?room, store = ?route.key.0, "a Space wake route asked for a retry");
+            if let Some(until) = self.backoff.record(route.key.clone(), result, now) {
+                tracing::debug!(?result, "a Space wake route will retry");
                 round.defer(until, route);
             }
         }
         report.unstarted = round.ready.len();
+        round.ready.extend(yielded);
         report
     }
 }
@@ -478,21 +601,56 @@ fn may_wait(value: (Instant, u64), now: Instant, now_ms: u64) -> bool {
         && now.saturating_duration_since(value.0) <= MAX_MESSAGE_AGE
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct WakeTarget {
     device: WakeDevice,
     class: SpaceWakeTargetClass,
 }
 
+impl Hash for WakeTarget {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.device.hash(state);
+        std::mem::discriminant(&self.class).hash(state);
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct RoutedEntry {
     entry: WakeEntry,
     targets: Vec<WakeTarget>,
 }
 
+type RouteEntries = Vec<RoutedEntry>;
+
+#[derive(Default)]
+struct FanoutCache {
+    by_route: HashMap<(RouteKey, u64), Weak<RouteEntries>>,
+}
+
+impl FanoutCache {
+    fn prune(&mut self) {
+        self.by_route
+            .retain(|_, entries| entries.strong_count() > 0);
+    }
+
+    fn share(&mut self, route: &mut DeliveryRoute) {
+        let mut hash = DefaultHasher::new();
+        route.entries.hash(&mut hash);
+        let key = (route.key.clone(), hash.finish());
+        if let Some(shared) = self.by_route.get(&key).and_then(Weak::upgrade)
+            && shared == route.entries
+        {
+            route.entries = shared;
+        } else {
+            self.by_route.insert(key, Arc::downgrade(&route.entries));
+        }
+    }
+}
+
 struct DeliveryRoute {
     key: RouteKey,
     mailbox: SpaceWakeMailboxRoute,
-    entries: Vec<RoutedEntry>,
+    entries: Arc<RouteEntries>,
     next: usize,
 }
 
@@ -501,13 +659,79 @@ struct RouteGroup {
     by_entry: HashMap<WakeEntry, usize>,
 }
 
+impl RouteGroup {
+    fn new(mailbox: SpaceWakeMailboxRoute) -> Self {
+        let key = route_key(&mailbox);
+        Self {
+            route: DeliveryRoute {
+                key,
+                mailbox,
+                entries: Arc::default(),
+                next: 0,
+            },
+            by_entry: HashMap::new(),
+        }
+    }
+
+    fn add(&mut self, entry: WakeEntry, target: WakeTarget) {
+        let entries = Arc::make_mut(&mut self.route.entries);
+        let position = *self.by_entry.entry(entry).or_insert_with(|| {
+            let position = entries.len();
+            entries.push(RoutedEntry {
+                entry,
+                targets: Vec::new(),
+            });
+            position
+        });
+        if let Some(routed) = entries.get_mut(position) {
+            routed.targets.push(target);
+        }
+    }
+}
+
+#[derive(Default)]
+struct RoundPhones {
+    covered: HashSet<WakeDevice>,
+    in_flight: HashMap<WakeDevice, watch::Receiver<()>>,
+}
+
+/// An in-flight frame owns its devices until the reply, failure or
+/// cancellation. Dropping the sender wakes the competing route.
+struct FrameClaim {
+    phones: Arc<Mutex<RoundPhones>>,
+    targets: Vec<WakeTarget>,
+    _settled: watch::Sender<()>,
+}
+
+impl FrameClaim {
+    fn accept(&self, room: RoomId, cooldowns: &Cooldowns, now: Instant) {
+        let mut phones = self.phones.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cooldowns = cooldowns.lock().unwrap_or_else(PoisonError::into_inner);
+        for &target in &self.targets {
+            phones.covered.insert(target.device);
+            cooldowns.accept(room, target, now);
+        }
+    }
+}
+
+impl Drop for FrameClaim {
+    fn drop(&mut self) {
+        let mut phones = self.phones.lock().unwrap_or_else(PoisonError::into_inner);
+        for target in &self.targets {
+            phones.in_flight.remove(&target.device);
+        }
+    }
+}
+
 /// Each route has its own frame cursor. The ready queue is consumed from the
 /// front and the deferred queue is ordered by the next eligible attempt.
 #[derive(Default)]
 struct WakeRound {
     ready: VecDeque<DeliveryRoute>,
-    deferred: BTreeMap<(Instant, RouteKey), DeliveryRoute>,
-    covered: Arc<Mutex<HashSet<WakeDevice>>>,
+    deferred: BTreeMap<(Instant, usize), DeliveryRoute>,
+    next_deferred: usize,
+    phones: Arc<Mutex<RoundPhones>>,
+    rerouted: HashSet<(RouteKey, WakeEntry, WakeDevice, u32)>,
     #[cfg(test)]
     group_visits: usize,
 }
@@ -522,7 +746,8 @@ impl WakeRound {
     }
 
     fn defer(&mut self, due: Instant, route: DeliveryRoute) {
-        self.deferred.insert((due, route.key.clone()), route);
+        self.deferred.insert((due, self.next_deferred), route);
+        self.next_deferred += 1;
     }
 
     fn next_route(&mut self, backoff: &RouteBackoffs, now: Instant) -> Option<DeliveryRoute> {
@@ -580,39 +805,15 @@ fn group_routes(
                     group_visits += 1;
                 }
                 let mailbox = &store.mailbox;
-                let key = (
-                    mailbox.store,
-                    mailbox.endpoint,
-                    mailbox.relay_hint.as_slice().to_vec(),
-                );
-                let route_index = *by_key.entry(key.clone()).or_insert_with(|| {
+                let key = route_key(mailbox);
+                let route_index = *by_key.entry(key).or_insert_with(|| {
                     let index = routes.len();
-                    routes.push(RouteGroup {
-                        route: DeliveryRoute {
-                            key,
-                            mailbox: mailbox.clone(),
-                            entries: Vec::new(),
-                            next: 0,
-                        },
-                        by_entry: HashMap::new(),
-                    });
+                    routes.push(RouteGroup::new(mailbox.clone()));
                     index
                 });
-                let Some(group) = routes.get_mut(route_index) else {
-                    continue;
-                };
-                let entry = (store.grant_id, store.slot);
-                let position = *group.by_entry.entry(entry).or_insert_with(|| {
-                    let position = group.route.entries.len();
-                    group.route.entries.push(RoutedEntry {
-                        entry,
-                        targets: Vec::new(),
-                    });
+                if let Some(group) = routes.get_mut(route_index) {
+                    group.add((store.grant_id, store.slot), target);
                     largest = largest.max(group.route.entries.len());
-                    position
-                });
-                if let Some(routed) = group.route.entries.get_mut(position) {
-                    routed.targets.push(target);
                 }
             }
         }
@@ -648,89 +849,192 @@ struct Dispatch {
     unstarted: usize,
 }
 
+type FrameTargets = Vec<(WakeEntry, WakeTarget)>;
+
+struct Replacement {
+    store: SpaceWakeStore,
+    target: WakeTarget,
+    revision: u32,
+}
+
+#[derive(Default)]
+struct FrameCheck {
+    retry: FrameTargets,
+    replacements: Vec<Replacement>,
+}
+
+impl FrameCheck {
+    fn extend(&mut self, check: Self) {
+        self.retry.extend(check.retry);
+        self.replacements.extend(check.replacements);
+    }
+}
+
 struct RoundDispatch<F> {
     room: RoomId,
     coalesce: Cooldowns,
-    covered: Arc<Mutex<HashSet<WakeDevice>>>,
+    phones: Arc<Mutex<RoundPhones>>,
     validate: F,
+}
+
+impl<F> RoundDispatch<F> {
+    fn claim(&self, entries: &mut FrameTargets) -> Result<Option<FrameClaim>, watch::Receiver<()>> {
+        let mut phones = self.phones.lock().unwrap_or_else(PoisonError::into_inner);
+        let coalesce = self.coalesce.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        entries.retain(|&(_, target)| {
+            !phones.covered.contains(&target.device) && !coalesce.blocks(self.room, target, now)
+        });
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        if let Some(wait) = entries
+            .iter()
+            .find_map(|&(_, target)| phones.in_flight.get(&target.device))
+        {
+            return Err(wait.clone());
+        }
+
+        let (settled, waiting) = watch::channel(());
+        let mut targets = Vec::new();
+        for &(_, target) in entries.iter() {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                phones.in_flight.entry(target.device)
+            {
+                entry.insert(waiting.clone());
+                targets.push(target);
+            }
+        }
+        Ok(Some(FrameClaim {
+            phones: Arc::clone(&self.phones),
+            targets,
+            _settled: settled,
+        }))
+    }
+}
+
+struct RouteFrames<'a, F> {
+    route: &'a mut DeliveryRoute,
+    scope: &'a RoundDispatch<F>,
+    deadline: Instant,
+    end: usize,
+    claim: Option<FrameClaim>,
+    changes: FrameCheck,
+}
+
+impl<F> FrameSource for RouteFrames<'_, F>
+where
+    F: Fn(&SpaceWakeMailboxRoute, &mut FrameTargets) -> FrameCheck + Send + Sync,
+{
+    async fn next(&mut self, reply: Option<FrameReply>) -> Option<Vec<WakeEntry>> {
+        if let Some(reply) = reply {
+            self.route.next = self.end;
+            if let Some(claim) = self.claim.take()
+                && reply == FrameReply::Accepted
+            {
+                claim.accept(self.scope.room, &self.scope.coalesce, Instant::now());
+            }
+        }
+
+        while self.route.next < self.route.entries.len() && Instant::now() < self.deadline {
+            self.end = (self.route.next + MAX_SPACE_WAKE_TARGETS).min(self.route.entries.len());
+            let entries = self.route.entries.get(self.route.next..self.end)?;
+            let mut candidates: FrameTargets = {
+                let phones = self
+                    .scope
+                    .phones
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let coalesce = self
+                    .scope
+                    .coalesce
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let now = Instant::now();
+                entries
+                    .iter()
+                    .flat_map(|routed| {
+                        routed
+                            .targets
+                            .iter()
+                            .copied()
+                            .map(move |target| (routed.entry, target))
+                    })
+                    .filter(|&(_, target)| {
+                        !phones.covered.contains(&target.device)
+                            && !coalesce.blocks(self.scope.room, target, now)
+                    })
+                    .collect()
+            };
+            let check = if candidates.is_empty() {
+                FrameCheck::default()
+            } else {
+                (self.scope.validate)(&self.route.mailbox, &mut candidates)
+            };
+            match self.scope.claim(&mut candidates) {
+                Ok(claim) => {
+                    self.changes.extend(check);
+                    if let Some(claim) = claim {
+                        self.claim = Some(claim);
+                        let distinct: HashSet<_> =
+                            candidates.into_iter().map(|(entry, _)| entry).collect();
+                        let mut frame: Vec<_> = distinct.into_iter().collect();
+                        frame.sort_unstable();
+                        return Some(frame);
+                    }
+                    self.route.next = self.end;
+                }
+                Err(mut settled) => {
+                    // The current page stays pending. Revalidate after the
+                    // competing reply, with no locks held during the wait.
+                    if timeout_at(self.deadline, settled.changed()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+struct RouteAttempt {
+    route: DeliveryRoute,
+    result: DeliveryResult,
+    changes: FrameCheck,
 }
 
 async fn send_route(
     mut route: DeliveryRoute,
     delivery: SpaceWakeDelivery,
-    scope: Arc<RoundDispatch<impl Fn(&SpaceWakeMailboxRoute, &mut Vec<(WakeEntry, WakeTarget)>)>>,
+    scope: Arc<
+        RoundDispatch<
+            impl Fn(&SpaceWakeMailboxRoute, &mut FrameTargets) -> FrameCheck + Send + Sync,
+        >,
+    >,
     deadline: Instant,
-) -> (DeliveryRoute, DeliveryResult) {
-    let mut submitted: Vec<(WakeEntry, WakeTarget)> = Vec::new();
-    let mut end = route.next;
-    let result = delivery
-        .deliver(&route.mailbox, deadline, |reply| {
-            let now = Instant::now();
-            if let Some(reply) = reply {
-                route.next = end;
-                if reply == FrameReply::Accepted {
-                    let mut covered = scope.covered.lock().unwrap_or_else(PoisonError::into_inner);
-                    let mut coalesce = scope
-                        .coalesce
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    for (_, target) in submitted.drain(..) {
-                        if covered.insert(target.device) {
-                            coalesce.accept(scope.room, target, now);
-                        }
-                    }
-                }
-            }
-
-            while route.next < route.entries.len() && Instant::now() < deadline {
-                end = (route.next + MAX_SPACE_WAKE_TARGETS).min(route.entries.len());
-                let Some(entries) = route.entries.get(route.next..end) else {
-                    break;
-                };
-                submitted.clear();
-                {
-                    let covered = scope.covered.lock().unwrap_or_else(PoisonError::into_inner);
-                    let coalesce = scope
-                        .coalesce
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    for routed in entries {
-                        submitted.extend(
-                            routed
-                                .targets
-                                .iter()
-                                .copied()
-                                .filter(|target| {
-                                    !covered.contains(&target.device)
-                                        && !coalesce.blocks(scope.room, *target, now)
-                                })
-                                .map(|target| (routed.entry, target)),
-                        );
-                    }
-                }
-                if !submitted.is_empty() {
-                    (scope.validate)(&route.mailbox, &mut submitted);
-                }
-                if !submitted.is_empty() {
-                    let distinct: HashSet<_> = submitted.iter().map(|&(entry, _)| entry).collect();
-                    let mut frame: Vec<_> = distinct.into_iter().collect();
-                    // Each request requires ascending, distinct grant/slot pairs.
-                    // The number of different pairs is bounded by the frame size.
-                    frame.sort_unstable();
-                    return Some(frame);
-                }
-                route.next = end;
-            }
-            None
-        })
-        .await;
-    // The frame supplier can itself reach the deadline while filtering work.
+) -> RouteAttempt {
+    let mailbox = route.mailbox.clone();
+    let mut frames = RouteFrames {
+        end: route.next,
+        route: &mut route,
+        scope: &scope,
+        deadline,
+        claim: None,
+        changes: FrameCheck::default(),
+    };
+    let result = delivery.deliver(&mailbox, deadline, &mut frames).await;
+    let changes = std::mem::take(&mut frames.changes);
+    drop(frames);
     let result = if result == DeliveryResult::Completed && route.next < route.entries.len() {
-        DeliveryResult::TimedOut
+        DeliveryResult::Yielded
     } else {
         result
     };
-    (route, result)
+    RouteAttempt {
+        route,
+        result,
+        changes,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -748,6 +1052,14 @@ struct RouteBackoffs {
 }
 
 impl RouteBackoffs {
+    fn all_deferred(&self, registrations: &RoomRegistrationIndex, now: Instant) -> bool {
+        registrations.route_count() != 0
+            && registrations.route_count() <= self.by_route.len()
+            && registrations
+                .routes()
+                .all(|key| self.due(key).is_some_and(|due| due > now))
+    }
+
     fn due(&self, key: &RouteKey) -> Option<Instant> {
         self.by_route.get(key).map(|held| held.until)
     }
@@ -759,12 +1071,16 @@ impl RouteBackoffs {
     }
 
     fn record(&mut self, key: RouteKey, result: DeliveryResult, now: Instant) -> Option<Instant> {
-        let previous = self.remove(&key);
         let retry_after = match result {
-            DeliveryResult::Completed => return None,
+            DeliveryResult::Completed => {
+                self.remove(&key);
+                return None;
+            }
+            DeliveryResult::Yielded => return None,
             DeliveryResult::Failed | DeliveryResult::TimedOut => None,
             DeliveryResult::RetryAfter(wait) => Some(wait),
         };
+        let previous = self.remove(&key);
         let failures = previous
             .filter(|held| held.until + MAX_MESSAGE_AGE > now)
             .map_or(1, |held| held.failures.saturating_add(1));
@@ -876,7 +1192,7 @@ mod tests {
     use super::*;
     use hub_core::{
         bounded::{BoundedBytes, BoundedVec},
-        mailbox::ids::{GrantId, SlotId},
+        mailbox::ids::{GrantId, SlotId, StoreId},
         space_wake::{SpaceWakeLevel, SpaceWakeRegistration, SpaceWakeStore},
         wire::WireVersion,
     };
@@ -972,14 +1288,17 @@ mod tests {
                         class: SpaceWakeTargetClass::Mention,
                     }],
                 })
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
             next: 0,
         }
     }
 
     async fn dispatch(waker: &mut SpaceWaker, round: &mut WakeRound) -> Dispatch {
         waker
-            .deliver_round(room(), round, Instant::now() + MAX_MESSAGE_AGE, |_, _| {})
+            .deliver_round(room(), round, Instant::now() + MAX_MESSAGE_AGE, |_, _| {
+                FrameCheck::default()
+            })
             .await
     }
 
@@ -1276,6 +1595,86 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn p3_review_temporary_registration_read_failure_leaves_phone_due() {
+        let (delivery, records) =
+            SpaceWakeDelivery::replies([([1; 32], Err(DeliveryResult::Failed))]);
+        let (_dir, mut waker) = test_waker(delivery);
+        let space = TestSpace::create(&waker);
+        space.register(&waker, 1, 1, 1);
+        let message = space.post(&waker, 1_100);
+        let now = Instant::now();
+        let expires = now + MAX_MESSAGE_AGE;
+        let mut pending = None;
+        assert!(
+            waker
+                .wake_due(message, 11_100, now, expires, &mut pending)
+                .await
+                .is_some()
+        );
+
+        tokio::time::advance(ROUTE_BACKOFF_MIN).await;
+        waker
+            .registration_read_fault
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            waker
+                .wake_due(message, 41_100, Instant::now(), expires, &mut pending)
+                .await
+                .is_some()
+        );
+        assert_eq!(records.lock().unwrap().len(), 1);
+
+        tokio::time::advance(PASS_INTERVAL).await;
+        assert!(
+            waker
+                .wake_due(message, 46_100, Instant::now(), expires, &mut pending)
+                .await
+                .is_none()
+        );
+        let records = records.lock().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[1].entries, vec![wake_entry(1)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn p3_review_mixed_rounds_share_the_blocked_route_membership() {
+        let (delivery, records) = SpaceWakeDelivery::recording();
+        let (_dir, mut waker) = test_waker(delivery);
+        let space = TestSpace::create(&waker);
+        for phone in 1..=16 {
+            space.register(&waker, phone, 1, 1);
+        }
+        space.register(&waker, 17, 2, 1);
+        let now = Instant::now();
+        let expires = now + MAX_MESSAGE_AGE;
+        waker
+            .backoff
+            .record(route_key(1), DeliveryResult::Failed, now);
+        let mut waiting = Vec::new();
+        for at in 1_100..1_116 {
+            let message = space.post(&waker, at);
+            let mut pending = None;
+            assert!(
+                waker
+                    .wake_due(message, at + 10_000, now, expires, &mut pending)
+                    .await
+                    .is_some()
+            );
+            waiting.push(pending.unwrap());
+        }
+        let payloads: HashSet<_> = waiting
+            .iter()
+            .flat_map(|round| round.deferred.values())
+            .map(|route| Arc::as_ptr(&route.entries))
+            .collect();
+        assert_eq!(payloads.len(), 1);
+        let records = records.lock().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].endpoint, [2; 32]);
+        assert_eq!(records[0].entries, vec![wake_entry(17)]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn waker_003_deadline_leaves_unstarted_phone_due() {
         let (delivery, records) = SpaceWakeDelivery::delayed(
             (1..=4).map(|endpoint| ([endpoint; 32], Duration::from_secs(5))),
@@ -1417,7 +1816,7 @@ mod tests {
             bytes[..8].copy_from_slice(&(id as u64).to_be_bytes());
             let mut phone = [1; 32];
             phone[..16].copy_from_slice(&bytes);
-            route.entries.push(RoutedEntry {
+            Arc::make_mut(&mut route.entries).push(RoutedEntry {
                 entry: (GrantId::from_bytes(bytes), SlotId::from_bytes(bytes)),
                 targets: vec![WakeTarget {
                     device: (account, DeviceId::from_bytes(phone)),
@@ -1434,7 +1833,10 @@ mod tests {
         assert_eq!(first.failed, 1);
         let retry = &round.deferred.first_key_value().unwrap().1;
         assert_eq!(retry.next, MAX_SPACE_WAKE_TARGETS);
-        assert_eq!(round.covered.lock().unwrap().len(), MAX_SPACE_WAKE_TARGETS);
+        assert_eq!(
+            round.phones.lock().unwrap().covered.len(),
+            MAX_SPACE_WAKE_TARGETS
+        );
 
         tokio::time::advance(ROUTE_BACKOFF_MIN).await;
         let second = dispatch(&mut waker, &mut round).await;
