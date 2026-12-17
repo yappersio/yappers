@@ -2454,13 +2454,18 @@ impl DesktopState {
         );
         let local_device_labels = LocalDeviceLabelOverrides::open(app.store().data_dir());
         let (default_name, platform) = device_book::local_label();
-        let explicit_name = app.store().local_identity().ok().flatten().and_then(|identity| {
-            let device_id = encode_id(identity.device_id().as_bytes());
-            local_device_labels.name(&device_id, identity.device_generation())
-        });
+        let overrides_unreadable = local_device_labels.is_unreadable();
+        let explicit_name = if overrides_unreadable {
+            None
+        } else {
+            app.store().local_identity().ok().flatten().and_then(|identity| {
+                let device_id = encode_id(identity.device_id().as_bytes());
+                local_device_labels.name(&device_id, identity.device_generation())
+            })
+        };
         if let Some(name) = explicit_name {
             app.set_local_device_label(&name, platform);
-        } else {
+        } else if !overrides_unreadable {
             app.init_local_device_label(&default_name, platform);
         }
         let app_lock = DesktopAppLock::open(&app);

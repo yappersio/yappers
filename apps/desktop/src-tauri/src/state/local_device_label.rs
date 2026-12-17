@@ -33,34 +33,49 @@ struct StoredDeviceLabelOverrides {
     overrides: Vec<StoredDeviceLabelOverride>,
 }
 
+struct LocalDeviceLabelState {
+    stored: StoredDeviceLabelOverrides,
+    /// The settings file exists but could not be read (as opposed to being absent).
+    unreadable: bool,
+}
+
 pub(crate) struct LocalDeviceLabelOverrides {
     path: PathBuf,
-    stored: Mutex<StoredDeviceLabelOverrides>,
+    state: Mutex<LocalDeviceLabelState>,
 }
 
 impl LocalDeviceLabelOverrides {
     pub(crate) fn open(data_dir: &Path) -> Self {
         let path = data_dir.join(OVERRIDES_FILE);
-        let stored = match read_sealed_settings_file::<StoredDeviceLabelOverrides>(&path) {
-            Ok(stored) => stored.unwrap_or_default(),
+        let (stored, unreadable) = match read_sealed_settings_file::<StoredDeviceLabelOverrides>(&path) {
+            Ok(stored) => (stored.unwrap_or_default(), false),
             Err(error) => {
                 eprintln!(
-                    "Hub desktop device label overrides unreadable; automatic names are used: {error}"
+                    "Hub desktop device label overrides unreadable; the signed device name is kept: {error}"
                 );
-                StoredDeviceLabelOverrides::default()
+                (StoredDeviceLabelOverrides::default(), true)
             }
         };
         Self {
             path,
-            stored: Mutex::new(stored),
+            state: Mutex::new(LocalDeviceLabelState { stored, unreadable }),
         }
+    }
+
+    /// Whether the override file exists but could not be read at startup.
+    pub(crate) fn is_unreadable(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unreadable
     }
 
     /// The explicit name this device generation was given, if the person chose one.
     pub(crate) fn name(&self, device_id: &str, device_generation: u32) -> Option<String> {
-        self.stored
+        self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .stored
             .overrides
             .iter()
             .find(|entry| {
@@ -69,51 +84,61 @@ impl LocalDeviceLabelOverrides {
             .map(|entry| entry.name.clone())
     }
 
-    /// Remembers a chosen name for this exact device generation.
-    pub(crate) fn remember(&self, device_id: &str, device_generation: u32, name: &str) {
-        let mut stored = self
-            .stored
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = stored.overrides.iter_mut().find(|entry| {
+    /// Remembers a chosen name for this exact device generation. The in-memory name changes only
+    /// after the sealed settings file is written, so a failed write stays retryable.
+    pub(crate) fn remember(
+        &self,
+        device_id: &str,
+        device_generation: u32,
+        name: &str,
+    ) -> std::io::Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.unreadable
+            && state.stored.overrides.iter().any(|entry| {
+                entry.device_id == device_id
+                    && entry.device_generation == device_generation
+                    && entry.name == name
+            })
+        {
+            return Ok(());
+        }
+        let mut next = state.stored.clone();
+        if let Some(entry) = next.overrides.iter_mut().find(|entry| {
             entry.device_id == device_id && entry.device_generation == device_generation
         }) {
-            if entry.name == name {
-                return;
-            }
             entry.name = name.to_owned();
         } else {
-            if stored.overrides.len() >= MAX_OVERRIDES {
-                stored.overrides.remove(0);
+            if next.overrides.len() >= MAX_OVERRIDES {
+                next.overrides.remove(0);
             }
-            stored.overrides.push(StoredDeviceLabelOverride {
+            next.overrides.push(StoredDeviceLabelOverride {
                 device_id: device_id.to_owned(),
                 device_generation,
                 name: name.to_owned(),
             });
         }
-        save(&self.path, &stored);
+        write_sealed_settings_file(&self.path, &next)?;
+        state.stored = next;
+        state.unreadable = false;
+        Ok(())
     }
 
     /// Forgets the explicit name for this device generation, returning to automatic OS names.
-    pub(crate) fn forget(&self, device_id: &str, device_generation: u32) {
-        let mut stored = self
-            .stored
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let before = stored.overrides.len();
-        stored.overrides.retain(|entry| {
+    /// The file is written before memory changes; a failed write leaves the old name retryable.
+    pub(crate) fn forget(&self, device_id: &str, device_generation: u32) -> std::io::Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = state.stored.clone();
+        let before = next.overrides.len();
+        next.overrides.retain(|entry| {
             entry.device_id != device_id || entry.device_generation != device_generation
         });
-        if stored.overrides.len() != before {
-            save(&self.path, &stored);
+        if !state.unreadable && next.overrides.len() == before {
+            return Ok(());
         }
-    }
-}
-
-fn save(path: &Path, stored: &StoredDeviceLabelOverrides) {
-    if let Err(error) = write_sealed_settings_file(path, stored) {
-        eprintln!("Hub desktop device label override was not saved: {error}");
+        write_sealed_settings_file(&self.path, &next)?;
+        state.stored = next;
+        state.unreadable = false;
+        Ok(())
     }
 }
 
@@ -126,7 +151,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let overrides = LocalDeviceLabelOverrides::open(directory.path());
         assert_eq!(overrides.name("phone", 1), None);
-        overrides.remember("phone", 1, "Work phone");
+        overrides.remember("phone", 1, "Work phone").unwrap();
         assert_eq!(overrides.name("phone", 1).as_deref(), Some("Work phone"));
         assert_eq!(
             overrides.name("phone", 2),
@@ -136,14 +161,64 @@ mod tests {
         drop(overrides);
         let reopened = LocalDeviceLabelOverrides::open(directory.path());
         assert_eq!(reopened.name("phone", 1).as_deref(), Some("Work phone"));
-        reopened.remember("phone", 1, "Travel phone");
+        reopened.remember("phone", 1, "Travel phone").unwrap();
         assert_eq!(reopened.name("phone", 1).as_deref(), Some("Travel phone"));
-        reopened.forget("phone", 1);
+        reopened.forget("phone", 1).unwrap();
         assert_eq!(reopened.name("phone", 1), None);
         drop(reopened);
         assert_eq!(
             LocalDeviceLabelOverrides::open(directory.path()).name("phone", 1),
             None
         );
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_old_name_and_a_same_name_retry_persists_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let overrides = LocalDeviceLabelOverrides::open(directory.path());
+        overrides.remember("phone", 1, "Work phone").unwrap();
+        let path = directory.path().join(OVERRIDES_FILE);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(overrides.remember("phone", 1, "Travel phone").is_err());
+        assert_eq!(
+            overrides.name("phone", 1).as_deref(),
+            Some("Work phone"),
+            "a failed write leaves the saved override in place"
+        );
+        assert!(overrides.remember("phone", 1, "Travel phone").is_err());
+        std::fs::remove_dir(&path).unwrap();
+        overrides.remember("phone", 1, "Travel phone").unwrap();
+        assert_eq!(
+            overrides.name("phone", 1).as_deref(),
+            Some("Travel phone"),
+            "retrying the same value after a failure writes it"
+        );
+        drop(overrides);
+        assert_eq!(
+            LocalDeviceLabelOverrides::open(directory.path())
+                .name("phone", 1)
+                .as_deref(),
+            Some("Travel phone")
+        );
+    }
+
+    #[test]
+    fn an_unreadable_file_is_not_an_absent_one_and_a_write_repairs_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = LocalDeviceLabelOverrides::open(directory.path());
+        assert!(!missing.is_unreadable());
+        assert_eq!(missing.name("phone", 1), None);
+
+        std::fs::write(
+            directory.path().join(OVERRIDES_FILE),
+            b"not a sealed settings document",
+        )
+        .unwrap();
+        let unreadable = LocalDeviceLabelOverrides::open(directory.path());
+        assert!(unreadable.is_unreadable());
+        assert_eq!(unreadable.name("phone", 1), None);
+        unreadable.forget("phone", 1).unwrap();
+        assert!(!unreadable.is_unreadable());
     }
 }

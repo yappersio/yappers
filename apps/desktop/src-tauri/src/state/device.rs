@@ -143,6 +143,29 @@ impl DesktopState {
             device.lock();
             return Err(DesktopStateError::DeviceUnlock);
         }
+        let identity = self.app.store().local_identity().ok().flatten();
+        let previous_override = identity.as_ref().and_then(|identity| {
+            let device_id = encode_id(identity.device_id().as_bytes());
+            self.local_device_labels
+                .name(&device_id, identity.device_generation())
+        });
+        let persisted = identity.as_ref().map_or(Ok(()), |identity| {
+            let device_id = encode_id(identity.device_id().as_bytes());
+            if reset {
+                self.local_device_labels
+                    .forget(&device_id, identity.device_generation())
+            } else {
+                self.local_device_labels.remember(
+                    &device_id,
+                    identity.device_generation(),
+                    &chosen,
+                )
+            }
+        });
+        if persisted.is_err() {
+            device.lock();
+            return Err(DesktopStateError::StateUnavailable);
+        }
         let result = if reset {
             self.app.reset_local_device_label(
                 device.signing_device(),
@@ -158,18 +181,27 @@ impl DesktopState {
                 super::now_ms(),
             )
         };
-        device.lock();
-        result.map_err(|_| DesktopStateError::StateUnavailable)?;
-        if let Ok(Some(identity)) = self.app.store().local_identity() {
+        if result.is_err()
+            && let Some(identity) = identity.as_ref()
+        {
             let device_id = encode_id(identity.device_id().as_bytes());
-            if reset {
-                self.local_device_labels
-                    .forget(&device_id, identity.device_generation());
-            } else {
-                self.local_device_labels
-                    .remember(&device_id, identity.device_generation(), &chosen);
+            match previous_override {
+                Some(name) => {
+                    let _ = self.local_device_labels.remember(
+                        &device_id,
+                        identity.device_generation(),
+                        &name,
+                    );
+                }
+                None => {
+                    let _ = self
+                        .local_device_labels
+                        .forget(&device_id, identity.device_generation());
+                }
             }
         }
+        device.lock();
+        result.map_err(|_| DesktopStateError::StateUnavailable)?;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let account = *self
             .account
