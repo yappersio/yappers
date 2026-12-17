@@ -810,11 +810,40 @@ fn registration_003_review_returned_waker_is_immediately_due() {
     let routes = [mailbox(1, 21)];
     let original = settings(true);
     let mut online = [waker(2, true)];
-    let saved = plan(&state(), &input(&routes, &online, &original, NOW)).state;
+    let initial = plan(&state(), &input(&routes, &online, &original, NOW));
+    let (_, first_registration) = registrations(&initial).pop().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let waker_app = crate::HubApp::open(Some(directory.path())).unwrap();
+    let remote = waker_app.store();
+    let member = account(1);
+    let device = DeviceId::from_bytes([9; 32]);
+    remote
+        .set_space_wake_registration(room(), member, device, &first_registration)
+        .unwrap();
+    remote.clear_space_wake_registrations(room()).unwrap();
+    assert!(
+        remote
+            .space_wake_registration(room(), member, device)
+            .unwrap()
+            .is_none()
+    );
+    let saved = initial.state;
     online[0].available_since_ms = NOW + 5_000;
     let retry = plan(&saved, &input(&routes, &online, &original, NOW + 5_001));
     let (endpoint, registration) = registrations(&retry).pop().unwrap();
     assert!(registration.issued_at_ms - NOW < 60_000);
+    assert_eq!(
+        remote
+            .set_space_wake_registration(room(), member, device, &registration)
+            .unwrap(),
+        registration.revision,
+    );
+    assert_eq!(
+        remote
+            .space_wake_registration(room(), member, device)
+            .unwrap(),
+        Some(registration.clone())
+    );
     let mut acked = retry.state;
     record_stored_registration(
         &mut acked,

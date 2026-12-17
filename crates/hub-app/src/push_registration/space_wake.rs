@@ -306,14 +306,13 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
             {
                 row.active = false;
             }
-        } else {
-            if waker.last_seen_ms == 0
-                && let Some(row) = next.wakers.iter_mut().find(|row| {
-                    row.endpoint == waker.endpoint && row.allocation == waker.allocation
-                })
-            {
-                row.last_seen_ms = input.now_ms;
-            }
+        } else if waker.last_seen_ms == 0
+            && let Some(row) = next
+                .wakers
+                .iter_mut()
+                .find(|row| row.endpoint == waker.endpoint && row.allocation == waker.allocation)
+        {
+            row.last_seen_ms = input.now_ms;
         }
     }
 
