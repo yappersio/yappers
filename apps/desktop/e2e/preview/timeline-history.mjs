@@ -183,10 +183,13 @@ export async function auditTimelineHistory(page, timeline, caseName) {
 
   // The data window has evicted its newest page once its separate newer band appears.
   const newerBand = page.locator('[data-scope="timeline"][data-part="older"][data-edge="newer"]');
+  const finishEvictionTrace = await traceWheel(page);
   const eviction = await wheelUntil(page, -1, async () => (await newerBand.count()) > 0, 550);
+  const evictionTrace = await finishEvictionTrace();
   await frames(page, 10);
   const detached = await newest();
-  record("newest page evicted", eviction, newestAfterJump, detached, { olderReads: (await status()).reads });
+  record("newest page evicted", eviction, newestAfterJump, detached,
+    { olderReads: (await status()).reads, ...(eviction ? {} : { trace: evictionTrace }) });
   await jumpToNewest("keyboard jump after eviction", seedNewest, true);
 
   await wheelUntil(page, -1, async () => (await newest()).bottom > 650);

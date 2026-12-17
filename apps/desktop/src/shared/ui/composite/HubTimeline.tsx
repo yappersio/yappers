@@ -503,16 +503,16 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (result === "moved" && !cancelJump.current) {
       downAt.current = position.stick.lastTop > previous ? now : Number.NEGATIVE_INFINITY;
     }
-    // The virtualizer observes the resulting native scroll. Forcing its range
-    // here would feed partially measured spacers into another layout commit.
+    // Layout reconciles the stored offset. Re-sampling it here would turn
+    // fractional rounding and intermediate spacer layouts into reader movement.
     if (position.stick.pinned) clearAnchor();
-    else {
+    else if (result === "moved" || !row || hold?.element.isConnected) {
       const found = firstVisibleRow(viewport, list);
       if (found && found.offset < viewport.clientHeight) {
         const { row, group, index } = found.anchor;
         anchor.current = { row, group, fromEnd: groupCount.current - 1 - index };
         anchorOffset.current = found.offset;
-      } else if (result === "moved" || !row) clearAnchor();
+      } else clearAnchor();
     }
     remember();
     const metrics = metricsOf(viewport);
