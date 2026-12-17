@@ -55,6 +55,8 @@ async function traceWheel(page) {
   const read = await page.locator(viewport).first().evaluateHandle((element) => {
     const events = [];
     let written = 0;
+    let unreported = 0;
+    let lastObserved = element.scrollTop;
     const push = (event) => {
       events.push({ ...event, top: element.scrollTop });
       if (events.length > 16) events.shift();
@@ -66,16 +68,23 @@ async function traceWheel(page) {
       inTimeline: element.contains(event.target),
       prevented: event.defaultPrevented,
     });
-    const scroll = () => push({ kind: "scroll" });
+    const scroll = () => {
+      lastObserved = element.scrollTop;
+      push({ kind: "scroll" });
+    };
     const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
     Object.defineProperty(element, "scrollTop", {
       configurable: true,
       get() { return descriptor.get.call(this); },
       set(top) {
         const before = descriptor.get.call(this);
+        // The browser can clamp to zero during the in-flow to windowed commit.
+        // A 32 px wheel step cannot produce this change.
+        if (before === 0 && lastObserved > 96) unreported -= lastObserved;
         push({ kind: "timeline correction", requested: top });
         descriptor.set.call(this, top);
-        written += descriptor.get.call(this) - before;
+        lastObserved = descriptor.get.call(this);
+        written += lastObserved - before;
       },
     });
     window.addEventListener("wheel", input, { passive: true });
@@ -84,7 +93,7 @@ async function traceWheel(page) {
       window.removeEventListener("wheel", input);
       element.removeEventListener("scroll", scroll);
       delete element.scrollTop;
-      return { events, written };
+      return { events, written, unreported };
     };
   });
   return async () => {
@@ -219,12 +228,12 @@ export async function auditTimelineHistory(page, timeline, caseName) {
       (await newest()).count > before.count);
     await frames(page, 10);
     const after = await sample(page, before.first);
-    const { events, written } = await finishPrependTrace();
+    const { events, written, unreported } = await finishPrependTrace();
     const counts = await status();
     const prepended = after.anchorTop === null || before.anchorTop === null ? null : after.anchorTop - before.anchorTop;
     // WebKit can coalesce wheel events around a layout correction. Account for
     // the native movement separately from every scrollTop write by the UI.
-    const nativeDelta = after.top - before.top - written;
+    const nativeDelta = after.top - before.top - written - unreported;
     const preserved =
       loaded && counts.completed === pending.completed + 1 && counts.reads === pending.reads &&
       before.first !== null && before.offset !== null && after.offset !== null && prepended > 0 &&

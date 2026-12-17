@@ -15,10 +15,10 @@ function scroller(stick: StickState = INITIAL_STICK, archived = false) {
     set scrollTop(value) { writes.push(value); top = value; },
   };
   let row: number | null = null;
-  function layout(reader: boolean | ReaderIntent = false, jumping = false, count = 20, displacement?: number) {
+  function layout(reader: boolean | ReaderIntent = false, jumping = false, count = 20, displacement?: number, prepending = false) {
     const intent = typeof reader === "boolean" ? reader ? "either" : null : reader;
     return position.reconcile(box, count, intent, jumping, () => row === null ? null : row - box.scrollTop,
-      () => displacement ?? null);
+      () => displacement ?? null, prepending);
   }
   function move(value: number, input = true) {
     top = value;
@@ -107,6 +107,16 @@ describe("one timeline position across layout and input", () => {
     anchor(3570);
     box.scrollTop = 530;
     expect(layout("up", false, 40, 3000)).toBe("moved");
+    expect(box.scrollTop).toBe(3530);
+  });
+
+  it("keeps the last reader offset through a zero clamp during the windowing commit", () => {
+    const { box, move, anchor, layout } = scroller();
+    move(530);
+    box.scrollHeight += 3000;
+    anchor(3530);
+    box.scrollTop = 0;
+    expect(layout("up", false, 120, 3000, true)).toBe("layout");
     expect(box.scrollTop).toBe(3530);
   });
 

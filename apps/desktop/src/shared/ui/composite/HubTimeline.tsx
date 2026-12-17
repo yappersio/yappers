@@ -500,7 +500,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const rawTop = viewport.scrollTop;
     const hold = held.current;
     const row = anchor.current && findRow(list, anchor.current.row);
-    const keepPrependAnchor = olderRequest.current !== null && row !== null;
+    const prepend = olderRequest.current !== null && olderRequest.current.frontier !== history.current.oldest;
+    const keepPrependAnchor = prepend && row !== null;
     const offset = (element: HTMLElement) =>
       element.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
     let restoreGroup: HTMLElement | undefined;
@@ -525,6 +526,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         return row && anchorOffset.current !== null ? offset(row) - anchorOffset.current : null;
       },
       () => row && anchorContentTop.current !== null ? rawTop + offset(row) - anchorContentTop.current : null,
+      prepend,
     );
     if (result === "hidden") return;
     if (result === "moved" && !cancelJump.current) {

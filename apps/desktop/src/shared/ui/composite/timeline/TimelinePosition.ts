@@ -77,6 +77,7 @@ export class TimelinePosition {
     jumping: boolean,
     drift: () => number | null,
     contentDisplacement: () => number | null = () => null,
+    prepending = false,
   ): "hidden" | "moved" | "layout" {
     if (!count || !viewport.clientHeight || !viewport.scrollHeight) {
       this.restoring = true;
@@ -101,7 +102,11 @@ export class TimelinePosition {
     const input = readerIntent === null
       ? !this.stick.pinned && (top > previous || (top > 0 && !changed))
       : !reversed;
-    const reader = !jumping && !this.awaitingNewest && !this.restoring && this.bottom !== null && moved && input;
+    // At the virtualization boundary WebKit can briefly clamp the old scroll box
+    // during the commit, before reporting a native movement.
+    const prependClamp = prepending && top === 0 && previous > 0;
+    const reader = !jumping && !this.awaitingNewest && !this.restoring && this.bottom !== null &&
+      !prependClamp && moved && input;
     let target: number | null = null;
     if (reader) {
       const displacement = contentDisplacement() ?? 0;
