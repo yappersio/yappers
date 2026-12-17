@@ -13,6 +13,7 @@
 // notifications), `bring=1` adds replies to two Yapp messages (Bring back to chat), `pins=yapps` pins #general's Checklist, and `notify=granted|denied|off` is the
 // Events Yapp's permission (default: never asked).
 
+import { decodeBinaryArgs } from "./binary-args.mjs";
 import { dmContentId } from "./dm-files-backend.mjs";
 import { accountId, categoryId, channelId, hexId, spaceId } from "./ids.mjs";
 import { messageRecord } from "./scoped-state.mjs";
@@ -468,7 +469,8 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
     webxdc_channel_instance: ({ request }) => (channelApps.has(request.operationId)
       ? channelApps.get(request.operationId)
       : channelApp(request)),
-    webxdc_send_channel_instance: ({ request }) => {
+    webxdc_send_channel_instance: (args) => {
+      const { request } = decodeBinaryArgs(args);
       const operationId = hexId(`webxdc:channel-sent:${channelApps.size}`);
       channelApp({ roomId: request.roomId, channelId: request.channelId, operationId });
       return { messageId: hexId(`message:${operationId}`), operationId };
@@ -477,7 +479,8 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
       if (request.channelId !== channelId("tokyo", TOKYO_APP_ROOM)) return { canInstall: false, pin: null };
       return { canInstall: appRoom !== "member", pin: roomPin === null ? null : { ...roomPin } };
     },
-    webxdc_set_channel_app: ({ request }) => {
+    webxdc_set_channel_app: (args) => {
+      const { request } = decodeBinaryArgs(args);
       if (roomPin?.ledger === true && request.resetState) refuse("scoped_rejected");
       const name = request.fileName.replace(/\.xdc$/iu, "");
       roomPin = {
@@ -498,12 +501,16 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
       };
       return hexId(`webxdc:room:pin:${Date.now()}`);
     },
-    webxdc_send_instance: ({ request }) => {
+    webxdc_send_instance: (args) => {
+      decodeBinaryArgs(args);
       const instance = hexId(`webxdc:sent:${instances.length}`).slice(0, 32);
       return { instance, deliveryId: hexId(`delivery:sent:${instance}`).slice(0, 32), packetId: hexId(`packet:${instance}`) };
     },
     // ADR 0069: the preview's stand-in bundles declare no setup fields.
-    webxdc_bundle_setup: () => [],
+    webxdc_bundle_setup: (args) => {
+      decodeBinaryArgs(args);
+      return [];
+    },
     webxdc_catalog_fetch: async ({ request }) => {
       if (!ipConfirmed && request.acknowledgeIp !== true) refuse("webxdc_catalog_privacy_required");
       ipConfirmed = true;
@@ -542,7 +549,10 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
       return { sessions: [...dm, ...channel], next: null };
     },
     my_yapps_list: () => ({ official: OFFICIAL_YAPPS.map((yapp) => ({ ...yapp })), yapps: myYapps.map((yapp) => structuredClone(yapp)) }),
-    my_yapps_add_file: ({ request }) => keepYapp(request.fileName.replace(/\.xdc$/iu, ""), request.fileName, request.bundle.length, null, { kind: "file" }),
+    my_yapps_add_file: (args) => {
+      const { request } = decodeBinaryArgs(args);
+      return keepYapp(request.fileName.replace(/\.xdc$/iu, ""), request.fileName, request.bundle.length, null, { kind: "file" });
+    },
     my_yapps_add_catalog: async ({ request }) => {
       const app = CATALOG.apps.find((item) => item.id === request.appId) ?? refuse("webxdc_catalog_unknown_app");
       if (!app.supported) refuse("webxdc_catalog_needs_newer_app");
@@ -578,8 +588,8 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
       return myYapps.length !== before;
     },
     my_yapps_bundle: ({ request }) => {
-      const yapp = OFFICIAL_YAPPS.find((item) => item.id === request.id) ?? myYapps.find((item) => item.id === request.id) ?? refuse("my_yapps_missing");
-      return { fileName: yapp.fileName, bytes: [80, 75, 5, 6] };
+      OFFICIAL_YAPPS.find((item) => item.id === request.id) ?? myYapps.find((item) => item.id === request.id) ?? refuse("my_yapps_missing");
+      return Uint8Array.of(80, 75, 5, 6).buffer;
     },
   };
 

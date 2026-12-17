@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { encodeBinaryEnvelope } from "./binaryBridge";
 import {
   answerYappStorageQuota,
   parseWebxdcAppRoom,
@@ -208,9 +209,9 @@ describe("mini app bridge in channels (S5)", () => {
     vi.mocked(invoke).mockResolvedValueOnce({ messageId: "5".repeat(64), operationId: "6".repeat(64) });
     await expect(webxdcSendChannelInstance("1".repeat(64), "2".repeat(64), "app.xdc", new Uint8Array([1, 2])))
       .resolves.toBe("6".repeat(64));
-    expect(invoke).toHaveBeenCalledWith("webxdc_send_channel_instance", {
-      request: { roomId: "1".repeat(64), channelId: "2".repeat(64), fileName: "app.xdc", bundle: [1, 2], setup: null },
-    });
+    expect(invoke).toHaveBeenCalledWith("webxdc_send_channel_instance", encodeBinaryEnvelope({
+      request: { roomId: "1".repeat(64), channelId: "2".repeat(64), fileName: "app.xdc", setup: null },
+    }, new Uint8Array([1, 2])));
     vi.mocked(invoke).mockResolvedValueOnce({ messageId: "5".repeat(64), operationId: "6".repeat(64), extra: 1 });
     await expect(webxdcSendChannelInstance("1".repeat(64), "2".repeat(64), "app.xdc", new Uint8Array([1])))
       .rejects.toThrow();
@@ -261,11 +262,11 @@ describe("mini app bridge in app rooms (S6)", () => {
     await expect(webxdcSetChannelApp("1".repeat(64), "2".repeat(64), "chess.xdc", new Uint8Array([7]), {
       resetState: true,
     })).resolves.toBe("4".repeat(64));
-    expect(invoke).toHaveBeenCalledWith("webxdc_set_channel_app", {
+    expect(invoke).toHaveBeenCalledWith("webxdc_set_channel_app", encodeBinaryEnvelope({
       request: {
-        roomId: "1".repeat(64), channelId: "2".repeat(64), fileName: "chess.xdc", bundle: [7], resetState: true, setup: null,
+        roomId: "1".repeat(64), channelId: "2".repeat(64), fileName: "chess.xdc", resetState: true, setup: null,
       },
-    });
+    }, new Uint8Array([7])));
     vi.mocked(invoke).mockResolvedValueOnce({ canInstall: true, pin: null });
     await expect(webxdcAppRoom("1".repeat(64), "2".repeat(64))).resolves.toEqual({ canInstall: true, pin: null });
     expect(invoke).toHaveBeenLastCalledWith("webxdc_app_room", { request: { roomId: "1".repeat(64), channelId: "2".repeat(64) } });

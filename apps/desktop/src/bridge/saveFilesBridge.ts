@@ -12,6 +12,7 @@ import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 import { invoke } from "@tauri-apps/api/core";
 
 import { saveViaAndroidPicker } from "../mobile/androidAttachmentActions";
+import { encodeBase64 } from "./base64";
 import { BridgeValidationError } from "./commandErrors";
 import { assertNonEmptyString, exactKeys, record } from "./scopedValidation";
 import type { LookId } from "../shared/theme/experiences";
@@ -87,7 +88,7 @@ export async function saveSpaceTemplate(
 export async function saveStickerPack(bytes: Uint8Array, packId: string): Promise<SavedFile | null> {
   if (isMobileRuntime()) {
     const saved = await saveViaAndroidPicker(`${packId}.zip`, "application/zip", () =>
-      invoke<unknown>("save_sticker_pack", { bytes: Array.from(bytes), packId }).then(parseSavedFile));
+      invoke<unknown>("save_sticker_pack", { data: encodeBase64(bytes), packId }).then(parseSavedFile));
     return saved === null ? null : { destination: saved.name };
   }
   return invoke<unknown>("save_sticker_pack", bytes, { headers: { "x-yappers-pack-id": packId } }).then(parseSavedFile);

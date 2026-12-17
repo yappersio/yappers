@@ -11,17 +11,30 @@ use crate::state::{
     StickerSendInput, StoredStickerDto,
 };
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoreStickerRequest {
+    #[serde(default)]
+    preview: Option<bool>,
+}
+
 /// Stores sticker bytes the renderer holds (a built-in, received or linked
 /// pack's sticker) as a personal sticker, through the import pipeline; with
-/// `preview`, only for a look before Save (the add sticker dialog).
+/// `preview`, only for a look before Save (the add sticker dialog). The bytes
+/// cross IPC raw (or base64 on a mobile WebView without a raw body), never as
+/// JSON numbers.
 #[tauri::command]
 pub async fn expressions_store_sticker(
-    bytes: Vec<u8>,
-    preview: Option<bool>,
+    request: tauri::ipc::Request<'_>,
     state: Active,
 ) -> Result<StoredStickerDto, CommandError> {
+    let (meta, bytes) = crate::ipc_binary::parse_binary::<StoreStickerRequest>(
+        &request,
+        hub_app::STICKER_SOURCE_MAX_BYTES as usize,
+    )
+    .ok_or_else(|| CommandError::from_code("scoped_invalid_input"))?;
     tauri::async_runtime::spawn_blocking(move || {
-        if preview == Some(true) {
+        if meta.preview == Some(true) {
             state.expressions_preview_sticker(&bytes)
         } else {
             state.expressions_store_sticker(&bytes)

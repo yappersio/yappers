@@ -54,8 +54,8 @@ beforeEach(() => {
 
 describe("Yapp picker bundle sources", () => {
   it("reads an official or kept Yapp's bundle", async () => {
-    vi.mocked(myYappsBundle).mockResolvedValue({ fileName: "checklist.xdc", bytes: Uint8Array.of(1, 2) });
-    await expect(keptYappPick("official:x", "x", "Checklist")).resolves.toEqual({
+    vi.mocked(myYappsBundle).mockResolvedValue(Uint8Array.of(1, 2));
+    await expect(keptYappPick("official:x", "x", "Checklist", "checklist.xdc")).resolves.toEqual({
       key: "official:x",
       name: "Checklist",
       fileName: "checklist.xdc",
@@ -66,7 +66,7 @@ describe("Yapp picker bundle sources", () => {
 
   it("downloads a catalog app into My Yapps and keeps its signed source", async () => {
     vi.mocked(myYappsAddCatalog).mockResolvedValue(YAPP);
-    vi.mocked(myYappsBundle).mockResolvedValue({ fileName: "checklist.xdc", bytes: Uint8Array.of(1, 2) });
+    vi.mocked(myYappsBundle).mockResolvedValue(Uint8Array.of(1, 2));
 
     const picked = await catalogYappPick(APP, CATALOG, "Checklist");
 

@@ -85,17 +85,26 @@ pub async fn save_space_template(
     .map_err(Into::into)
 }
 
-/// Stages a sticker pack zip (the sticker pack maker's file) for the system save picker.
+/// Stages a sticker pack zip (the sticker pack maker's file) for the system save picker. The
+/// bytes arrive as one base64 string beside the pack id, never a JSON number array.
 #[tauri::command]
 pub async fn save_sticker_pack(
-    bytes: Vec<u8>,
-    pack_id: String,
+    request: tauri::ipc::Request<'_>,
     app: AppHandle,
 ) -> Result<Option<SavedFile>, SaveFileCommandError> {
+    let tauri::ipc::InvokeBody::Json(value) = request.body() else {
+        return Err(SaveFileError::Unavailable.into());
+    };
+    let bytes = crate::commands::json_body_bytes(value, "data", MAX_STICKER_PACK_BYTES)
+        .ok_or(SaveFileError::StickerPackTooLarge)?;
     if bytes.is_empty() || bytes.len() > MAX_STICKER_PACK_BYTES {
         return Err(SaveFileError::StickerPackTooLarge.into());
     }
-    let path = staged(&app, &sticker_pack_file_name(&pack_id))?;
+    let pack_id = value
+        .get("packId")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let path = staged(&app, &sticker_pack_file_name(pack_id))?;
     tokio::task::spawn_blocking(move || {
         write_private_file_with(&path, |file| {
             file.write_all(&bytes).and_then(|()| file.sync_all())

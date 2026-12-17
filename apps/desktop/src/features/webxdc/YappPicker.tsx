@@ -151,7 +151,7 @@ export function YappPickerView({
                 aria-label={text.pickerChoose(yapp.name)}
                 aria-pressed={selected?.key === key}
                 data-state={selected?.key === key ? "selected" : undefined}
-                onClick={() => void model.pickOfficial(yapp.id, yapp.name)}
+                onClick={() => void model.pickOfficial(yapp)}
               >
                 <WebxdcAppIcon size="sm" icon={{ kind: "held", id: yapp.id }} />
                 <span {...scope("app-text")}>

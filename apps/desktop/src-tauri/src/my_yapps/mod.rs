@@ -47,14 +47,6 @@ pub(crate) struct MyYappsList {
     yapps: Vec<MyYapp>,
 }
 
-/// A Yapp's bundle, ready for the instance commands that send it into a chat.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MyYappBundle {
-    file_name: String,
-    bytes: Vec<u8>,
-}
-
 /// What an add link fetched, shown before it is added.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,7 +66,6 @@ pub(crate) struct MyYappLinkPreview {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AddFileRequest {
     file_name: String,
-    bundle: Vec<u8>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -229,13 +220,18 @@ pub(crate) fn list(state: &crate::state::DesktopState) -> MyYappsList {
 
 #[tauri::command]
 pub(crate) fn my_yapps_add_file(
+    request: tauri::ipc::Request<'_>,
     state: Active,
-    request: AddFileRequest,
 ) -> Result<MyYapp, CommandError> {
+    let (meta, bundle) = crate::ipc_binary::parse_binary_request::<AddFileRequest>(
+        &request,
+        crate::webxdc::MAX_BUNDLE_BYTES,
+    )
+    .ok_or_else(|| CommandError::from_code("webxdc_invalid_bundle"))?;
     keep(
         &state,
-        &request.file_name,
-        &request.bundle,
+        &meta.file_name,
+        &bundle,
         None,
         MyYappSource::File,
         None,
@@ -497,34 +493,29 @@ pub(crate) fn my_yapps_remove(state: Active, request: IdRequest) -> Result<bool,
     store_of(&state).remove(&request.id).map_err(storage_error)
 }
 
-/// The bundle of an official or an added Yapp, for the commands that send it into a chat.
+/// The bundle of an official or an added Yapp, for the commands that send it into a chat, as raw
+/// bytes (an `ArrayBuffer` in the webview), never a JSON number array.
 #[tauri::command]
 pub(crate) fn my_yapps_bundle(
     state: Active,
     request: IdRequest,
-) -> Result<MyYappBundle, CommandError> {
-    bundle(&state, request)
+) -> Result<tauri::ipc::Response, CommandError> {
+    bundle(&state, request).map(tauri::ipc::Response::new)
 }
 
 /// [`my_yapps_bundle`] on the account's state.
 pub(crate) fn bundle(
     state: &crate::state::DesktopState,
     request: IdRequest,
-) -> Result<MyYappBundle, CommandError> {
-    if let Some((yapp, bytes)) = official().iter().find(|(yapp, _)| yapp.id == request.id) {
-        return Ok(MyYappBundle {
-            file_name: yapp.file_name.clone(),
-            bytes: bytes.to_vec(),
-        });
+) -> Result<Vec<u8>, CommandError> {
+    if let Some((_, bytes)) = official().iter().find(|(yapp, _)| yapp.id == request.id) {
+        return Ok(bytes.to_vec());
     }
-    let (yapp, bytes) = store_of(state)
+    let (_, bytes) = store_of(state)
         .get(&request.id)
         .map_err(storage_error)?
         .ok_or_else(|| CommandError::from_code("my_yapps_missing"))?;
-    Ok(MyYappBundle {
-        file_name: yapp.file_name,
-        bytes,
-    })
+    Ok(bytes)
 }
 
 /// For a bot's AI agent (`local_mcp.rs`, `headless_account.rs`): the official Yapps and the

@@ -1,10 +1,39 @@
-import { describe, expect, it } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { parseMyYappLinkPreview, parseMyYappsList } from "./myYappsBridge";
+import { encodeBinaryEnvelope } from "./binaryBridge";
+import { myYappsAddFile, myYappsBundle, parseMyYappLinkPreview, parseMyYappsList } from "./myYappsBridge";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 const ID = "a".repeat(64);
 
+beforeEach(() => {
+  vi.mocked(invoke).mockReset();
+});
+
 describe("My Yapps over the bridge", () => {
+  it("adds a Yapp file as a binary envelope, never a JSON number array", async () => {
+    const yapp = { id: ID, name: "Board", description: null, fileName: "board.xdc", size: 3, version: null, source: { kind: "file" }, addedAtMs: 1 };
+    vi.mocked(invoke).mockResolvedValue(yapp);
+    const bytes = Uint8Array.of(0, 255, 3);
+    await expect(myYappsAddFile("board.xdc", bytes)).resolves.toEqual(yapp);
+    expect(invoke).toHaveBeenCalledWith(
+      "my_yapps_add_file",
+      encodeBinaryEnvelope({ request: { fileName: "board.xdc" } }, bytes),
+    );
+  });
+
+  it("reads a held Yapp's bundle as raw ArrayBuffer bytes", async () => {
+    const bytes = Uint8Array.of(80, 75, 5, 6).buffer;
+    vi.mocked(invoke).mockResolvedValue(bytes);
+    await expect(myYappsBundle(ID)).resolves.toEqual(new Uint8Array(bytes));
+    expect(invoke).toHaveBeenCalledWith("my_yapps_bundle", { request: { id: ID } });
+    vi.mocked(invoke).mockResolvedValue([80, 75, 5, 6]);
+    await expect(myYappsBundle(ID)).rejects.toThrow();
+    await expect(myYappsBundle("../x")).rejects.toThrow();
+  });
+
   it("reads the official list and each kept Yapp with its source", () => {
     const list = parseMyYappsList({
       official: [{ id: ID, name: "Checklist", description: "A list.", fileName: "checklist.xdc", size: 9_664 }],

@@ -105,6 +105,7 @@ mod heap_trim;
 #[cfg(feature = "gui")]
 mod installer_splash;
 mod invalidation;
+mod ipc_binary;
 #[cfg(target_os = "ios")]
 mod ios_audio;
 #[cfg(any(target_os = "ios", test))]

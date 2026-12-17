@@ -1532,7 +1532,13 @@ fn target_from_request(
 ) -> Option<ChatLockTarget> {
     match spec {
         TargetSpec::PasteHeader => paste_target(payload, headers),
-        _ => target_from_payload(spec, payload),
+        _ => match payload {
+            InvokeBody::Json(_) => target_from_payload(spec, payload),
+            InvokeBody::Raw(_) => {
+                let meta = crate::ipc_binary::envelope_meta(payload)?;
+                target_from_payload(spec, &InvokeBody::Json(meta))
+            }
+        },
     }
 }
 
@@ -2177,6 +2183,29 @@ mod tests {
                 "a locked Space must refuse {command}'s real invoke body"
             );
         }
+    }
+
+    #[test]
+    fn binary_envelopes_name_their_chat_for_the_guard() {
+        let dm = crate::state::encode_id(&[7; 32]);
+        let spec = TargetSpec::Nested("request", "peerAccountId", DM);
+        let envelope = InvokeBody::Raw(crate::ipc_binary::encode_envelope(
+            &serde_json::json!({ "request": { "peerAccountId": dm, "fileName": "app.xdc" } }),
+            &[1, 2, 3],
+        ));
+        let target = target_from_request(&spec, &envelope, &HeaderMap::new())
+            .expect("the envelope names its DM");
+        assert_eq!(target.kind(), ChatLockKind::Dm);
+        let mobile = InvokeBody::Json(serde_json::json!({
+            "request": { "peerAccountId": dm, "fileName": "app.xdc" },
+            "data": "AQID"
+        }));
+        assert_eq!(
+            target_from_request(&spec, &mobile, &HeaderMap::new())
+                .expect("the mobile fallback names its DM")
+                .kind(),
+            ChatLockKind::Dm
+        );
     }
 
     #[test]

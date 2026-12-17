@@ -4,10 +4,13 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
+import { invokeBinary } from "./binaryBridge";
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertSafeCount, exactKeys, record } from "./scopedValidation";
 
 const BUNDLE_ID = /^[0-9a-f]{64}$/u;
+/** The host's compressed Yapp archive bound (`webxdc::archive::MAX_ARCHIVE_BYTES`). */
+const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
 
 export interface OfficialYapp {
   id: string;
@@ -145,7 +148,8 @@ export async function myYappsList(): Promise<MyYappsList> {
 }
 
 export async function myYappsAddFile(fileName: string, bundle: Uint8Array): Promise<MyYapp> {
-  return parseMyYapp(await invoke<unknown>("my_yapps_add_file", { request: { fileName, bundle: Array.from(bundle) } }));
+  const value = await invokeBinary<unknown>("my_yapps_add_file", { request: { fileName } }, bundle);
+  return parseMyYapp(value);
 }
 
 /**
@@ -182,12 +186,11 @@ export async function myYappsRemove(id: string): Promise<boolean> {
   return (await invoke<unknown>("my_yapps_remove", { request: { id } })) === true;
 }
 
-export async function myYappsBundle(id: string): Promise<{ fileName: string; bytes: Uint8Array }> {
-  const dto = record(await invoke<unknown>("my_yapps_bundle", { request: { id } }), "Yapp bundle");
-  exactKeys(dto, ["fileName", "bytes"], "Yapp bundle");
-  const bytes = array(dto.bytes, "Yapp bundle bytes");
-  if (!bytes.every((byte) => typeof byte === "number" && Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
-    throw new BridgeValidationError("Yapp bundle bytes are invalid");
+export async function myYappsBundle(id: string): Promise<Uint8Array> {
+  bundleId(id, "My Yapp id");
+  const value = await invoke<ArrayBuffer>("my_yapps_bundle", { request: { id } });
+  if (!(value instanceof ArrayBuffer) || value.byteLength === 0 || value.byteLength > MAX_BUNDLE_BYTES) {
+    throw new BridgeValidationError("Yapp bundle is invalid");
   }
-  return { fileName: text(dto.fileName, "Yapp bundle file"), bytes: Uint8Array.from(bytes as number[]) };
+  return new Uint8Array(value);
 }

@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { parseSpaceAttachmentSelection, type SpaceAttachmentSelection } from "./backend";
+import { invokeBinary } from "./binaryBridge";
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertBoolean, assertSafeCount, assertScopedId, exactKeys, record } from "./scopedValidation";
 import type { Locale } from "../i18n/locale";
@@ -475,7 +476,7 @@ export async function webxdcSendInstance(
 ): Promise<string> {
   assertScopedId(peerAccountId, "peerAccountId");
   const response = record(
-    await invoke<unknown>("webxdc_send_instance", { request: { peerAccountId, fileName, bundle: Array.from(bundle), setup } }),
+    await invokeBinary<unknown>("webxdc_send_instance", { request: { peerAccountId, fileName, setup } }, bundle),
     "Mini app send",
   );
   assertHexId(response.instance, "Mini app sent instance");
@@ -519,9 +520,9 @@ export async function webxdcSetChannelApp(
 ): Promise<string> {
   assertScopedId(roomId, "roomId");
   assertScopedId(channelId, "channelId");
-  const operation = await invoke<unknown>("webxdc_set_channel_app", {
-    request: { roomId, channelId, fileName, bundle: Array.from(bundle), resetState: options.resetState, setup },
-  });
+  const operation = await invokeBinary<unknown>("webxdc_set_channel_app", {
+    request: { roomId, channelId, fileName, resetState: options.resetState, setup },
+  }, bundle);
   assertScopedId(operation, "App room pin operation");
   return operation;
 }
@@ -537,9 +538,9 @@ export async function webxdcSendChannelInstance(
   assertScopedId(roomId, "roomId");
   assertScopedId(channelId, "channelId");
   const response = record(
-    await invoke<unknown>("webxdc_send_channel_instance", {
-      request: { roomId, channelId, fileName, bundle: Array.from(bundle), setup },
-    }),
+    await invokeBinary<unknown>("webxdc_send_channel_instance", {
+      request: { roomId, channelId, fileName, setup },
+    }, bundle),
     "Mini app channel send",
   );
   exactKeys(response, ["messageId", "operationId"], "Mini app channel send");
