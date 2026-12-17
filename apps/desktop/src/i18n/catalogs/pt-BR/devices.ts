@@ -253,7 +253,7 @@ export const deviceMessages = {
   // #32/#34: the restore step (the backup search, then the devices you no longer use) and the
   // unused-device strip.
   restore: {
-    fetchUnlock: "Desbloqueie sua conta para pedir um backup ao seu amigo.",
+    fetchUnlock: "Desbloqueie sua conta para solicitar uma cópia do seu backup.",
     unlockToFetch: "Desbloquear e pedir",
     askPending: "Sua solicitação anterior ainda está em andamento. Tente novamente em instantes.",
     title: "Restaurando sua conta",

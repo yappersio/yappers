@@ -452,30 +452,34 @@ function RestoreOwnerBody({
   const fetchAction = status?.kind === "needs_unlock" && status.action.kind === "fetch" ? status.action : null;
   const showFetch = fetchAction !== null && (askOpen ||
     (!startedEmpty && phase !== "done" && dismissedFetch !== fetchAction.target));
-  const retryFetch = fetchAction !== null && !showFetch && !startedEmpty;
-  const retry = useRef(() => {});
-  retry.current = () => {
-    if (retryFetch && fetchAction !== null) {
-      void runUnlock(fetchAction);
+  const retryFetchTarget = fetchAction !== null && !showFetch && !startedEmpty ? fetchAction.target : null;
+  const retry = useRef<(target: string | null) => void>(() => {});
+  retry.current = (target) => {
+    if (target !== null) {
+      void runUnlock({ kind: "fetch", target });
       return;
     }
     void runRestoreAction(async () => {
       acceptActionStatus(await confirmRestoreBackup({ kind: "retry" }));
     });
   };
-  const searchFailure = retryFetch ? "fetch" : reviewNeedsRetry ? "changed"
+  const searchFailure = retryFetchTarget !== null ? "fetch" : reviewNeedsRetry ? "changed"
     : status?.kind === "changed" || status?.kind === "failed" ? status.kind : null;
   useEffect(() => {
     if (searchFailure === null) return;
     const text = messages.devices.restore;
+    let active = true;
     const cue = toast.show({
       tone: "warning", title: searchFailure === "fetch" ? text.fetchUnlock
         : searchFailure === "changed" ? text.targetChanged : text.searchFailed,
       duration: "persistent", dedupeKey: "restore-search-retry",
-      action: { label: messages.common.retry, onAction() { retry.current(); } },
+      action: { label: messages.common.retry, onAction() { if (active) retry.current(retryFetchTarget); } },
     });
-    return () => toast.dismiss(cue);
-  }, [searchFailure, messages]);
+    return () => {
+      active = false;
+      toast.dismiss(cue);
+    };
+  }, [searchFailure, retryFetchTarget, messages]);
 
   async function askFriend(target: AskTarget): Promise<AskResult> {
     if (!current() || working.current || friendRequests.has(accountId)) return { busy: true };
