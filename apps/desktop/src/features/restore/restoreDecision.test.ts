@@ -11,7 +11,7 @@ import { accountSessionStorage } from "../../shared/storage/scopedStorage";
 import { inboxStore, resolveInbox } from "../../app/notifications/inboxStore";
 import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
 import { toast } from "../../shared/ui/overlay/toast";
-import type { ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
+import type { ConfirmRequest, ConfirmResult } from "../../shared/ui/overlay/confirmQueue";
 
 const ownerTest = vi.hoisted(() => ({
   hooks: null as OwnerHooks | null,
@@ -164,7 +164,7 @@ beforeEach(() => {
   const saved = new Map<string, string>();
   vi.spyOn(accountSessionStorage, "getItem").mockImplementation((key) => saved.get(key) ?? null);
   vi.spyOn(accountSessionStorage, "setItem").mockImplementation((key, value) => { saved.set(key, value); });
-  vi.spyOn(toast, "show").mockReturnValue(1);
+  vi.spyOn(toast, "show").mockReturnValue("test-toast");
   vi.spyOn(toast, "dismiss").mockImplementation(() => {});
   vi.stubGlobal("window", { setInterval: () => 1, clearInterval: () => {}, location: { reload: vi.fn() } });
   inboxStore.setState({ accountId: account, ready: true });
@@ -253,6 +253,47 @@ it.each([false, true])("keeps exclusive ownership of a closed request until decl
   await askingB;
   expect(declined).toEqual(["A"]);
   expect(merged).toEqual(["B"]);
+});
+
+it("keeps B out of A's confirmation until the native merge has settled", async () => {
+  const closed = deferred<ConfirmResult<unknown>>();
+  const nativeMerge = deferred<unknown>();
+  const confirmations: ConfirmRequest<unknown>[] = [];
+  const merged: string[] = [];
+  const declined: string[] = [];
+  let nativeOffer = "";
+  ownerTest.confirm.mockImplementation((request: ConfirmRequest<unknown>) => {
+    confirmations.push(request);
+    return closed.promise;
+  });
+  call = (command, args) => {
+    if (command === "ask_friend_for_restore_backup") {
+      nativeOffer = args?.accountId === friend("b").accountId ? "A" : "B";
+      return Promise.resolve(offer(nativeOffer));
+    }
+    if (command === "merge_friend_backup") {
+      merged.push(nativeOffer);
+      return nativeMerge.promise;
+    }
+    if (command === "decline_friend_backup") declined.push(nativeOffer);
+    return normalCommand(command);
+  };
+  owner.render();
+  openRestoreAsk();
+  const a = owner.render()!.props.onAsk(friend("b"));
+  await vi.waitFor(() => expect(confirmations).toHaveLength(1));
+  expect((confirmations[0].details as ReactElement<{ review: { holderName: string } }>).props.review.holderName).toBe("A");
+  openRestoreAsk();
+  await expect(owner.render()!.props.onAsk(friend("c"))).resolves.toEqual({ busy: true });
+  void confirmations[0].action!(new AbortController().signal);
+  closed.resolve({ status: "cancelled" });
+  await expect(owner.render()!.props.onAsk(friend("c"))).resolves.toEqual({ busy: true });
+  nativeMerge.resolve({ contacts: 0, spaces: 0, settings: 0, preferences: null, settingsSkipped: [] });
+  await a;
+  await owner.render()!.props.onAsk(friend("c"));
+  expect((confirmations[1].details as ReactElement<{ review: { holderName: string } }>).props.review.holderName).toBe("B");
+  expect(merged).toEqual(["A"]);
+  expect(declined).toEqual(["B"]);
 });
 
 it("defers a foreground review without settling and reopens the same token", async () => {

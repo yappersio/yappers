@@ -155,7 +155,8 @@ describe("the restore step (#32/#34)", () => {
     expect(searchSummary(null)).toBeNull();
     expect(searchSummary({ kind: "searching", untilMs: 1, foreground: false })).toBe("searching");
     expect(searchSummary({ kind: "asking", holderName: null, phase: "found" })).toBe("restoring");
-    expect(searchSummary(unlock)).toBe("waiting");
+    expect(searchSummary(unlock)).toBe("searching");
+    expect(searchSummary({ kind: "needs_unlock", action: review.action })).toBe("waiting");
     expect(searchSummary({ kind: "ended", installed: true })).toBe("restored");
     expect(searchSummary({ kind: "ended", installed: false })).toBe("not_found");
     expect(searchSummary({ kind: "none" })).toBe("not_found");

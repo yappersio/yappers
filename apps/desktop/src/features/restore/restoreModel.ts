@@ -225,6 +225,7 @@ export function searchSummary(status: RestoreBackupSearch | null): SearchSummary
     case "asking":
       return "restoring";
     case "needs_unlock":
+      return status.action.kind === "fetch" ? "searching" : "waiting";
     case "confirm_install":
       return "waiting";
     case "installed":

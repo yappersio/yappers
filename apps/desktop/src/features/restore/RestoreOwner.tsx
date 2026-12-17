@@ -678,6 +678,7 @@ function RestoreOwnerBody({
   if (status?.kind === "needs_unlock" && (showFetch ||
     (pending !== null && (askOpen || (!startedEmpty && decision === null))))) {
     return <BackupStep status={status} busy={busy} dismissOnly onSkip={() => {
+      if (working.current || !current() || currentStatus.current !== status) return;
       if (pending !== null) remember(pending, "deferred");
       if (status.action.kind === "fetch") setDismissedFetch(status.action.target);
       dismissAsk();
@@ -703,7 +704,7 @@ function RestoreOwnerBody({
         const latest = await restoreBackupSearch();
         if (!current()) return;
         acceptActionStatus(latest);
-        if (restoreDecisionView(latest, false) !== null ||
+        if (latest.kind === "needs_unlock" || restoreDecisionView(latest, false) !== null ||
           !(restoreStepHolds(latest) || latest.kind === "asking")) return;
         // Leave only once Skip is saved. A failed save keeps this step.
         await skipRestoreBackupSearch();
