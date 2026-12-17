@@ -3202,8 +3202,24 @@ mod restore_offer_tests {
         data_dir
     }
 
-    #[tokio::test]
-    async fn bot_restore_offer_rejects_missing_and_stale_merge_ids() {
+    #[test]
+    fn bot_restore_offer_rejects_missing_and_stale_merge_ids() {
+        // Run the full debug dispatcher with the same stack size as a bot worker.
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(check_bot_merge_offer_arguments());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    async fn check_bot_merge_offer_arguments() {
         let directory = tempfile::tempdir().unwrap();
         let data_dir = protected_data_dir(&directory);
         let state = swarm_hooks::open(data_dir.clone(), None).await.unwrap();
