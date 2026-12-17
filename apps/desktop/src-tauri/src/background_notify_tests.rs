@@ -265,6 +265,21 @@ fn view<'a>(author: &'a str, text: &'a str, at: u64) -> ChannelNoticeView<'a> {
     }
 }
 
+#[test]
+fn notice_003_seen_before_display() {
+    let names = vec!["Ada".to_owned()];
+    // A sibling read the message created at second 9 before this device admitted it.
+    let seen = view("bob", "hi @Ada", 12_000);
+    let unread = view("carl", "unread", 13_000);
+    let mut blocked = view("eve", "@Ada blocked", 14_000);
+    blocked.blocked_author = true;
+
+    assert!(channel_subject(&[seen], "me", 10_000, &names).is_none());
+    let page = [blocked, unread, view("bob", "hi @Ada", 12_000)];
+    let (_, subject, mention) = channel_subject(&page, "me", 10_000, &names).unwrap();
+    assert_eq!((subject.text, mention), ("unread", false));
+}
+
 /// Code review P5 #9: the channel notice's subject, chosen over typed views: the first fresh
 /// message that mentions the reader, else the newest fresh one; own, blocked, unreadable and
 /// old messages never count.
