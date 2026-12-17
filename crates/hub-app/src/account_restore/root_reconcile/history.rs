@@ -25,6 +25,7 @@ pub(in crate::account_restore) async fn refresh_initialized_history(
     owner: u64,
     cancel: &CancellationToken,
 ) -> Result<(), AccountRestoreReason> {
+    app.account_restore.freshness_uncertain.store(true, Ordering::Release);
     let floor_identity = crate::run_store_work(|| {
         app.store()
             .account_backup_adoptions()
@@ -49,10 +50,6 @@ pub(in crate::account_restore) async fn refresh_initialized_history(
         Some(fence),
     )
     .await?;
-    let uncertainty = gathered.uncertainty();
-    app.account_restore
-        .freshness_uncertain
-        .store(uncertainty.is_some(), Ordering::Release);
     let resources = app
         .mailbox_resources
         .get(identity.account_id())
@@ -103,9 +100,9 @@ fn install(
     let candidates = resume_recovery_jobs(
         app,
         keys,
-        account,
         floor_identity,
         gathered.candidates,
+        std::slice::from_ref(&local_closure),
         fence,
     )?;
     let evidence = reconcile_evidence(
@@ -113,13 +110,9 @@ fn install(
         account,
         floor_identity,
         candidates,
-        std::slice::from_ref(&local_closure),
         &gathered.issues,
         Some(fence),
     )?;
-    app.account_restore
-        .freshness_uncertain
-        .store(evidence.uncertain, Ordering::Release);
     if evidence.candidates.is_empty() {
         return Err(AccountRestoreReason::MailboxUnavailable);
     }
@@ -245,5 +238,8 @@ fn install(
         app.rebuild_account_view(identity.account_id())
     })
     .map_err(|_| AccountRestoreReason::ActivationFailed)?;
+    if active(app, owner, cancel) {
+        app.account_restore.freshness_uncertain.store(evidence.uncertain, Ordering::Release);
+    }
     Ok(())
 }

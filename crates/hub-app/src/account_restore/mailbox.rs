@@ -128,7 +128,8 @@ struct PendingObservations {
             Option<SiblingLocatorRecoveryHead>,
         ),
     >,
-    jobs: HashSet<[u8; 16]>,
+    queued: HashSet<[u8; 16]>,
+    jobs: std::collections::VecDeque<([u8; 16], Vec<hub_core::ids::GovernanceOpId>)>,
 }
 
 type PendingStore = (
@@ -347,7 +348,7 @@ async fn gather_source(
             return if older {
                 Err(RecoverySourceIssue::Replayed(source))
             } else {
-                let _ = remember_opened_job(app, identity, candidate.job(), owner);
+                let _ = crate::run_store_work(|| remember_opened_job(app, identity, &candidate, owner));
                 Ok(candidate)
             };
         }
@@ -432,22 +433,38 @@ fn save_locator_heads(
 fn remember_opened_job(
     app: &crate::HubApp,
     identity: RestoreDecisionIdentity,
-    job: [u8; 16],
+    candidate: &RecoveryCandidate,
     owner: Option<RecoveryOwner<'_>>,
 ) -> Result<(), AccountRestoreReason> {
-    crate::run_store_work(|| {
-        recovery_write(owner, || {
-            pending_observations(app, identity, |observed| {
-                observed.jobs.insert(job);
-            });
-            let result = app.store().remember_opened_recovery_job(identity, job);
-            if result.is_ok() {
-                pending_observations(app, identity, |observed| {
-                    observed.jobs.remove(&job);
-                });
+    let job = candidate.job();
+    let ids = candidate.authority().operations().iter().map(|op| op.unsigned.governance_op_id).collect();
+    recovery_write(owner, || {
+        pending_observations(app, identity, |observed| {
+            if observed.queued.insert(job) {
+                observed.jobs.push_back((job, ids));
             }
-            result.map_err(|_| AccountRestoreReason::MailboxUnavailable)
-        })
+        });
+        Ok(())
+    })?;
+    flush_opened_jobs(app, identity, owner)
+}
+
+fn flush_opened_jobs(
+    app: &crate::HubApp,
+    identity: RestoreDecisionIdentity,
+    owner: Option<RecoveryOwner<'_>>,
+) -> Result<(), AccountRestoreReason> {
+    recovery_write(owner, || {
+        while let Some((job, ids)) = pending_observations(app, identity, |pending| pending.jobs.front().cloned()) {
+            app.store().remember_recovery_stream(identity, job, &ids)
+                .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+            pending_observations(app, identity, |pending| {
+                if pending.queued.remove(&job) {
+                    pending.jobs.pop_front();
+                }
+            });
+        }
+        Ok(())
     })
 }
 
@@ -484,49 +501,67 @@ fn stored_mailbox_history(
 fn reopen_jobs(
     app: &crate::HubApp,
     identity: RestoreDecisionIdentity,
-    mut candidates: Vec<RecoveryCandidate>,
+    candidates: Vec<RecoveryCandidate>,
+    independent: &[ValidatedGovernanceClosure],
     owner: Option<RecoveryOwner<'_>>,
     mut reopen: impl FnMut([u8; 16]) -> Result<RecoveryCandidate, AccountRestoreReason>,
 ) -> Result<Vec<RecoveryCandidate>, AccountRestoreReason> {
-    let durable = app
-        .store()
-        .opened_recovery_jobs(identity)
-        .map_err(|_| AccountRestoreReason::MailboxUnavailable)?
-        .into_iter()
-        .collect::<HashSet<_>>();
-    let mut jobs = durable.clone();
-    jobs.extend(pending_observations(app, identity, |observed| {
-        observed.jobs.clone()
-    }));
-    for candidate in &candidates {
-        jobs.remove(&candidate.job());
+    let unavailable = AccountRestoreReason::MailboxUnavailable;
+    let store = app.store();
+    // Save a verified friend's evidence even if another input cannot be
+    // reopened or the union is missing parents. Never promote its metadata.
+    let mut encoded = Vec::with_capacity(independent.len());
+    let mut supplied = Vec::new();
+    for history in independent {
+        encoded.push(store.encode_verified_recovery_witness(identity, history).map_err(|_| unavailable)?);
+        supplied.extend_from_slice(history.operation_ids());
     }
+    let awake = recovery_write(owner, || {
+        app.account_restore.freshness_uncertain.store(true, Ordering::Release);
+        store.remember_recovery_histories(identity, &encoded, &supplied).map_err(|_| unavailable)
+    })?;
+    let mut fresh = HashMap::new();
+    for candidate in candidates {
+        if let std::collections::hash_map::Entry::Vacant(entry) = fresh.entry(candidate.job()) {
+            remember_opened_job(app, identity, &candidate, owner)?;
+            entry.insert(candidate);
+        }
+    }
+    // A failed first marker write is retried before any later stream can
+    // take its place. The job has already passed the encrypted reader.
+    flush_opened_jobs(app, identity, owner)?;
+    if !awake && !recovery_write(owner, || {
+        store.remember_recovery_histories(identity, &[], &[]).map_err(|_| unavailable)
+    })? {
+        return Err(unavailable);
+    }
+    let jobs = store.opened_recovery_jobs(identity).map_err(|_| unavailable)?;
+    let mut ordered = Vec::with_capacity(jobs.len());
     for job in jobs {
-        let candidate = reopen(job)?;
+        let candidate = match fresh.remove(&job) {
+            Some(candidate) => candidate,
+            None => reopen(job)?,
+        };
         if candidate.job() != job {
-            return Err(AccountRestoreReason::MailboxUnavailable);
+            return Err(unavailable);
         }
-        candidates.push(candidate);
+        ordered.push(candidate);
     }
-    // Even direct callers must leave a recoverable reference before comparing closures.
-    for candidate in &candidates {
-        if !durable.contains(&candidate.job()) {
-            remember_opened_job(app, identity, candidate.job(), owner)?;
-        }
-    }
-    Ok(candidates)
+    if !fresh.is_empty() { return Err(unavailable); }
+    Ok(ordered)
 }
 
 /// Reopens exact interrupted jobs with the normal encrypted mailbox reader.
 pub(super) fn resume_recovery_jobs(
     app: &crate::HubApp,
     keys: &RestoreCredentials,
-    account: AccountId,
     identity: RestoreDecisionIdentity,
     candidates: Vec<RecoveryCandidate>,
+    independent: &[ValidatedGovernanceClosure],
     owner: RecoveryOwner<'_>,
 ) -> Result<Vec<RecoveryCandidate>, AccountRestoreReason> {
-    reopen_jobs(app, identity, candidates, Some(owner), |job| {
+    let account = keys.root.root().account_id();
+    reopen_jobs(app, identity, candidates, independent, Some(owner), |job| {
         let progress = app
             .store()
             .mailbox()
@@ -556,19 +591,19 @@ pub(super) fn reconcile_evidence(
     store: &hub_store::Store,
     account: AccountId,
     identity: RestoreDecisionIdentity,
-    mut candidates: Vec<RecoveryCandidate>,
-    independent: &[ValidatedGovernanceClosure],
+    candidates: Vec<RecoveryCandidate>,
     issues: &[RecoverySourceIssue],
     owner: Option<RecoveryOwner<'_>>,
 ) -> Result<RecoveryEvidence, AccountRestoreReason> {
     let unavailable = AccountRestoreReason::MailboxUnavailable;
     let (prior, expected) = load_recovery_witness(store, account, identity, None)?;
     let mailbox = stored_mailbox_history(store, account)?;
-    candidates.sort_by_key(|candidate| {
-        let head = candidate.recovery_head();
-        (head.store, head.revision, head.record_id, candidate.job())
-    });
-    candidates.dedup_by_key(|candidate| candidate.job());
+    let mut pending = Vec::new();
+    let mut hashes = Vec::new();
+    for (hash, operations) in store.pending_recovery_histories(identity).map_err(|_| unavailable)? {
+        pending.push(ValidatedGovernanceClosure::validate(account, operations).map_err(|_| unavailable)?);
+        hashes.push(hash);
+    }
     let mut opened = Vec::with_capacity(candidates.len());
     let mut blocked: HashSet<_> = issues
         .iter()
@@ -606,10 +641,14 @@ pub(super) fn reconcile_evidence(
     let inputs: Vec<_> = prior
         .iter()
         .chain(mailbox.iter())
-        .chain(independent)
+        .chain(&pending)
         .chain(opened.iter().map(|(_, history, _)| history))
         .collect();
-    let Some(closure) = merge_recovery_inputs(account, &inputs)? else {
+    let Some(closure) = merge_recovery_inputs(account, &inputs, |missing| {
+        recovery_write(owner, || {
+            store.wait_for_recovery_parents(identity, missing).map_err(|_| unavailable)
+        })
+    })? else {
         return Err(if friend_only_blocked {
             unavailable
         } else {
@@ -630,13 +669,14 @@ pub(super) fn reconcile_evidence(
     };
     recovery_write(owner, || {
         store
-            .retain_checked_recovery_witness(
+            .commit_recovery_union(
                 identity,
                 expected.as_deref(),
                 bytes
                     .as_deref()
                     .or(expected.as_deref())
                     .ok_or(unavailable)?,
+                &hashes,
             )
             .map_err(|_| unavailable)
     })?;
@@ -659,30 +699,15 @@ pub(super) fn reconcile_evidence(
             admissible.push((candidate, history));
         }
     }
-    // Equal-revision forks that are already known in this pass cannot raise an anchor.
-    for group in admissible.chunk_by(|(left, _), (right, _)| {
-        let left = left.recovery_head();
-        let right = right.recovery_head();
-        left.store == right.store && left.revision == right.revision
-    }) {
-        if let Some(((first, _), (last, _))) = group.first().zip(group.last())
-            && first.recovery_head().record_id != last.recovery_head().record_id
-        {
-            let source = first.recovery_head().store;
-            if !blocked.contains(&source) {
-                recovery_write(owner, || {
-                    for (candidate, _) in group {
-                        store
-                            .observe_verified_recovery_head(identity, candidate.recovery_head())
-                            .map_err(|_| unavailable)?;
-                    }
-                    Ok(())
-                })?;
-                settled.extend(group.iter().map(|(candidate, _)| candidate.job()));
-            }
-            blocked.insert(source);
-            uncertain = true;
-            friend_only_blocked = true;
+    // Keep first-observed order, including across restarts. Index forks
+    // before promoting either side, without reordering S12 then S11.
+    let mut revisions = HashMap::new();
+    let mut forks = HashSet::new();
+    for (candidate, _) in &admissible {
+        let head = candidate.recovery_head();
+        let revision = (head.store, head.revision);
+        if revisions.insert(revision, head.record_id).is_some_and(|id| id != head.record_id) {
+            forks.insert(revision);
         }
     }
     let mut chosen = BTreeMap::new();
@@ -692,59 +717,38 @@ pub(super) fn reconcile_evidence(
             continue;
         }
         let promote = || -> Result<Option<bool>, AccountRestoreReason> {
-            if store
-                .verified_recovery_head_is_older(identity, head)
-                .map_err(|_| unavailable)?
-            {
+            if store.verified_recovery_head_is_older(identity, head).map_err(|_| unavailable)? {
                 return Ok(None);
             }
-            if store
-                .verified_recovery_head_refuses(identity, head)
-                .map_err(|_| unavailable)?
-            {
+            let (old, expected) = load_recovery_witness(store, account, identity, Some(head.store))?;
+            let conflict = forks.contains(&(head.store, head.revision))
+                || store.verified_recovery_head_refuses(identity, head).map_err(|_| unavailable)?;
+            let incompatible = old.as_ref().is_some_and(|old| {
+                !crate::governance_checkpoint_writer::retains_recovery_history_in(old, &history, &closure)
+            });
+            if conflict || incompatible {
+                // Keep the store's signed branches as requirements on the
+                // successor. This revision contributes no control or backup.
+                let required = match old.as_ref() {
+                    Some(old) if incompatible => old.union(&history).map_err(|_| unavailable)?,
+                    _ => history,
+                };
+                let bytes = store.encode_verified_recovery_witness(identity, &required).map_err(|_| unavailable)?;
                 recovery_write(owner, || {
-                    store
-                        .observe_verified_recovery_head(identity, head)
+                    store.record_recovery_conflict(identity, head, expected.as_deref(), &bytes)
                         .map_err(|_| unavailable)
                 })?;
                 return Ok(Some(false));
             }
-            let (old, expected) =
-                load_recovery_witness(store, account, identity, Some(head.store))?;
-            if old.as_ref().is_some_and(|old| {
-                !crate::governance_checkpoint_writer::retains_recovery_history_in(
-                    old, &history, &closure,
-                )
-            }) {
-                return Ok(Some(false));
-            }
-            let bytes = if old
-                .as_ref()
-                .is_some_and(|old| old.operations() == history.operations())
-            {
+            let bytes = if old.as_ref().is_some_and(|old| old.operations() == history.operations()) {
                 None
             } else {
-                Some(
-                    store
-                        .encode_verified_recovery_witness(identity, &history)
-                        .map_err(|_| unavailable)?,
-                )
+                Some(store.encode_verified_recovery_witness(identity, &history).map_err(|_| unavailable)?)
             };
             recovery_write(owner, || {
-                let bytes = bytes
-                    .as_deref()
-                    .or(expected.as_deref())
-                    .ok_or(unavailable)?;
-                store
-                    .promote_checked_recovery_head(
-                        identity,
-                        head,
-                        expected.as_deref(),
-                        bytes,
-                        candidate.newest_backup(),
-                    )
-                    .map(Some)
-                    .map_err(|_| unavailable)
+                let bytes = bytes.as_deref().or(expected.as_deref()).ok_or(unavailable)?;
+                store.promote_checked_recovery_head(identity, head, expected.as_deref(),
+                    bytes, candidate.newest_backup()).map(Some).map_err(|_| unavailable)
             })
         };
         match promote() {
@@ -752,11 +756,15 @@ pub(super) fn reconcile_evidence(
                 settled.push(candidate.job());
                 chosen.insert(head.store, candidate);
             }
-            Ok(None) => {
+            Ok(accepted) => {
                 settled.push(candidate.job());
+                if accepted.is_some() {
+                    chosen.remove(&head.store);
+                }
                 uncertain = true;
+                friend_only_blocked = true;
             }
-            Ok(Some(false)) | Err(_) => {
+            Err(_) => {
                 tracing::warn!(store = ?head.store, "restore: recovery replacement remains unresolved");
                 blocked.insert(head.store);
                 uncertain = true;
@@ -785,7 +793,9 @@ pub(super) fn reconcile_evidence(
             .settle_opened_recovery_jobs(identity, &settled)
             .map_err(|_| unavailable)
     })?;
-    uncertain |= store.verified_locator_conflicts(identity).unwrap_or(true);
+    let unresolved = store.verified_locator_conflicts(identity).unwrap_or(true);
+    uncertain |= unresolved;
+    friend_only_blocked |= unresolved;
     Ok(RecoveryEvidence {
         closure,
         authority,
@@ -798,37 +808,48 @@ pub(super) fn reconcile_evidence(
 fn merge_recovery_inputs(
     account: AccountId,
     inputs: &[&ValidatedGovernanceClosure],
+    mut wait: impl FnMut(&[hub_core::ids::GovernanceOpId]) -> Result<(), AccountRestoreReason>,
 ) -> Result<Option<ValidatedGovernanceClosure>, AccountRestoreReason> {
-    let Some((first, rest)) = inputs.split_first() else {
+    let Some(largest) = inputs.iter().copied().max_by_key(|history| history.operations().len()) else {
         return Ok(None);
     };
-    let fast = rest.iter().try_fold((*first).clone(), |held, incoming| {
-        merge_recovery_evidence(Some(&held), incoming)
-    });
-    if let Ok(merged) = fast {
-        return Ok(Some(merged));
-    }
-    // A pruned branch can need parents supplied by a later independent input.
-    // Verify all exact operations together once when the ordered pairwise merge cannot close.
+    // Index exact envelopes once. Validating a growing prefix for each
+    // witness both repeats work and rejects parents supplied out of order.
     let mut indexed = HashMap::new();
     for operation in inputs.iter().flat_map(|closure| closure.operations()) {
         let id = operation.unsigned.governance_op_id;
-        if indexed
-            .insert(id, operation)
-            .is_some_and(|previous| previous != operation)
-        {
+        if indexed.insert(id, operation).is_some_and(|previous| previous != operation) {
             return Err(AccountRestoreReason::MailboxUnavailable);
         }
     }
-    let merged = ValidatedGovernanceClosure::validate(account, indexed.into_values().cloned())
-        .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
-    if inputs.iter().all(|witness| {
-        crate::governance_checkpoint_writer::retains_recovery_history_in(witness, &merged, &merged)
-    }) {
-        Ok(Some(merged))
+    let merged = if indexed.len() == largest.operations().len() {
+        Some(largest.clone())
     } else {
-        Err(AccountRestoreReason::MailboxUnavailable)
+        ValidatedGovernanceClosure::validate(account, indexed.values().copied().cloned()).ok()
+    };
+    if let Some(merged) = merged {
+        let reduction = merged.complete_governance().reduction();
+        let mut pending = reduction.governance_heads.clone();
+        let mut reached = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if reached.insert(id) && let Some(op) = indexed.get(&id) {
+                pending.extend(op.unsigned.id_body.parents.as_slice());
+            }
+        }
+        let mut priors = inputs.iter().map(|history| history.complete_governance().reduction());
+        if priors.clone().all(|prior| prior.governance_heads.iter().all(|id| reached.contains(id)))
+            && crate::governance_checkpoint_writer::retains_all_removals(&mut priors, reduction)
+        {
+            return Ok(Some(merged));
+        }
     }
+    let missing: HashSet<_> = indexed.values()
+        .flat_map(|op| op.unsigned.id_body.parents.as_slice()).copied()
+        .filter(|parent| !indexed.contains_key(parent)).collect();
+    if !missing.is_empty() {
+        wait(&missing.into_iter().collect::<Vec<_>>())?;
+    }
+    Err(AccountRestoreReason::MailboxUnavailable)
 }
 
 #[cfg(test)]
@@ -855,14 +876,13 @@ impl crate::HubApp {
             .restore_identity(account)
             .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
         let issues = failed_source.map(RecoverySourceIssue::FloorUnavailable);
-        let candidates = reopen_jobs(self, binding, candidates, None, reopen)?;
+        let candidates = reopen_jobs(self, binding, candidates, friends, None, reopen)?;
         let cancel = tokio_util::sync::CancellationToken::new();
         let selection = reconcile_evidence(
             self.store(),
             account,
             binding,
             candidates,
-            friends,
             issues.as_slice(),
             Some(RecoveryOwner {
                 app: self, generation: self.account_restore.owner.load(Ordering::Acquire), cancel: &cancel,
@@ -950,28 +970,6 @@ fn load_recovery_witness(
     Ok((closure, expected))
 }
 
-fn merge_recovery_evidence(
-    held: Option<&ValidatedGovernanceClosure>,
-    incoming: &ValidatedGovernanceClosure,
-) -> Result<ValidatedGovernanceClosure, AccountRestoreReason> {
-    let Some(held) = held else {
-        return Ok(incoming.clone());
-    };
-    if held.operations() == incoming.operations() {
-        return Ok(held.clone());
-    }
-    let merged = held
-        .union(incoming)
-        .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
-    if [held, incoming].into_iter().all(|witness| {
-        crate::governance_checkpoint_writer::retains_recovery_history(witness, &merged)
-    }) {
-        Ok(merged)
-    } else {
-        Err(AccountRestoreReason::MailboxUnavailable)
-    }
-}
-
 #[cfg(test)]
 #[test]
 #[allow(clippy::unwrap_used)]
@@ -1042,7 +1040,6 @@ async fn gather(
         account,
         identity,
         std::mem::take(&mut batch.candidates),
-        &[],
         &batch.issues,
         None,
     )?;

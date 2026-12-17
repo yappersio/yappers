@@ -478,18 +478,18 @@ pub(crate) fn retains_recovery_history_in(
 }
 
 fn retains_removals(prior: &GovernanceReduction, next: &GovernanceReduction) -> bool {
+    retains_all_removals(std::iter::once(prior), next)
+}
+
+pub(crate) fn retains_all_removals<'a>(
+    priors: impl Iterator<Item = &'a GovernanceReduction>,
+    next: &GovernanceReduction,
+) -> bool {
     let removals: HashSet<_> = next
         .removed_generations
         .iter()
         .flat_map(|(id, generations)| generations.iter().map(move |generation| (id, generation)))
         .collect();
-    if prior.removed_generations.iter().any(|(id, generations)| {
-        generations
-            .iter()
-            .any(|generation| !removals.contains(&(id, generation)))
-    }) {
-        return false;
-    }
     let mut freezes = HashMap::new();
     let mut restatements = HashMap::new();
     for device in &next.devices {
@@ -516,7 +516,9 @@ fn retains_removals(prior: &GovernanceReduction, next: &GovernanceReduction) -> 
             }
         }
     }
-    prior.devices.iter().all(|device| {
+    priors.into_iter().all(|prior| prior.removed_generations.iter().all(|(id, generations)| {
+        generations.iter().all(|generation| removals.contains(&(id, generation)))
+    }) && prior.devices.iter().all(|device| {
         device.generations.iter().all(|generation| {
             generation.freezes.iter().all(|freeze| {
                 freezes.get(&(
@@ -532,7 +534,7 @@ fn retains_removals(prior: &GovernanceReduction, next: &GovernanceReduction) -> 
                 )) == Some(&restatement)
             })
         })
-    })
+    }))
 }
 
 /// m2: which of the `fetched` closures refuses an authorization signed over `chosen`'s heads

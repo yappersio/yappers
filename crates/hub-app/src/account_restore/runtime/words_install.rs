@@ -23,31 +23,21 @@ pub(super) struct Sources {
     pub(super) mailbox: Option<GatheredMailboxRecovery>,
     /// Complete authenticated friend histories, bounded to eight.
     pub(super) histories: Vec<hub_net::friend_recovery::FetchedRecoveryClosure>,
+    /// Preserve the transport reason if no verified input can be recovered.
+    pub(super) error: Option<Reason>,
     /// Last finite mailbox read before the commit.
     pub(super) reread: Option<GatheredMailboxRecovery>,
     /// A locator lookup or final source enumeration was incomplete.
     pub(super) reread_incomplete: bool,
 }
-/// Selects only a nonempty set of complete sources; partial stages remain local.
+/// A replay or timeout can be the only network response after a crash.
+/// Decide availability after the final read and reopening saved streams.
 pub(super) fn gathered(
     mailbox: Option<GatheredMailboxRecovery>,
     histories: Vec<hub_net::friend_recovery::FetchedRecoveryClosure>,
     error: Option<Reason>,
-) -> Result<Sources, Reason> {
-    if mailbox
-        .as_ref()
-        .is_some_and(|source| !source.candidates.is_empty())
-        || !histories.is_empty()
-    {
-        Ok(Sources {
-            mailbox,
-            histories,
-            reread: None,
-            reread_incomplete: false,
-        })
-    } else {
-        Err(error.unwrap_or(Reason::HistoryNotFound))
-    }
+) -> Sources {
+    Sources { mailbox, histories, error, reread: None, reread_incomplete: false }
 }
 
 /// Exact owner/journal inputs for one synchronous root activation commit.
@@ -160,30 +150,27 @@ fn install(
             .into_iter()
             .map(RecoverySourceIssue::FloorUnavailable),
     );
-    let candidates =
-        resume_recovery_jobs(app, keys, account, input.floor_identity, candidates, owner)?;
-    app.account_restore
-        .freshness_uncertain
-        .store(uncertain || !issues.is_empty(), Ordering::Release);
+    let candidates = resume_recovery_jobs(app, keys, input.floor_identity, candidates, &independent, owner)?;
     if candidates.is_empty() && friends.is_empty() {
-        return Err(no_source_left(unsupported));
+        return Err(if input.sources.histories.is_empty() {
+            input.sources.error.unwrap_or(Reason::HistoryNotFound)
+        } else {
+            no_source_left(unsupported)
+        });
     }
     let evidence = reconcile_evidence(
         app.store(),
         account,
         input.floor_identity,
         candidates,
-        &independent,
         &issues,
         Some(owner),
     )?;
-    app.account_restore
-        .freshness_uncertain
-        .store(uncertain || evidence.uncertain, Ordering::Release);
     if evidence.candidates.is_empty() && (evidence.friend_only_blocked || friends.is_empty()) {
         return Err(Reason::MailboxUnavailable);
     }
     flush_record_anchors(owner, account, input.floor_identity)?;
+    let freshness = uncertain || evidence.uncertain;
     let complete = evidence.closure.complete_governance();
     let authority = evidence.authority;
     let exact_friend = friends.into_iter().find(|friend| {
@@ -306,6 +293,7 @@ fn install(
             unix_now_ms_saturating(),
         )
         .map_err(|_| Reason::ActivationFailed)?;
+    app.account_restore.freshness_uncertain.store(freshness, Ordering::Release);
     drop(guard);
     app.rebuild_current_account_authority(input.status.account_id)
         .map_err(|_| Reason::ActivationFailed)?;
@@ -374,7 +362,7 @@ mod tests {
             candidates: vec![],
             issues: vec![RecoverySourceIssue::Replayed(stale.store)],
         };
-        let mut sources = gathered(Some(batch()), vec![], Some(Reason::MailboxUnavailable)).unwrap();
+        let mut sources = gathered(Some(batch()), vec![], Some(Reason::MailboxUnavailable));
         sources.reread = Some(batch());
         let result = finish(app.clone(), keys, Commit {
             status, sources, owner, cancel, sender, floor_identity: id,

@@ -474,6 +474,30 @@ impl Store {
         })
     }
 
+    /// Record an excluded revision together with the signed evidence a
+    /// successor must retain. A strictly newer record can still resolve it.
+    pub fn record_recovery_conflict(
+        &self,
+        identity: RestoreDecisionIdentity,
+        head: SiblingLocatorRecoveryHead,
+        expected: Option<&[u8]>,
+        evidence: &[u8],
+    ) -> Result<(), AccountBackupAdoptionError> {
+        self.recovery_write(identity, |_, table| {
+            let floor = key(identity, head.store);
+            let pending = pending_key(identity, head.store);
+            let held = merge_floors(read_floor(table, &floor)?, read_floor(table, &pending)?);
+            if head.revision == 0 || held.is_some_and(|row| row.revision > head.revision) {
+                return Err(AccountBackupAdoptionError::Changed);
+            }
+            put_witness(table, &witness_key(identity, Some(head.store)), expected, evidence)?;
+            let conflict = Floor { revision: head.revision, record_id: None };
+            table.insert(floor.as_slice(), conflict.encode().as_slice())?;
+            table.remove(pending.as_slice())?;
+            Ok(())
+        })
+    }
+
     /// Identifies strict replays early, leaving equal-revision conflicts for the publisher check.
     pub fn verified_recovery_head_is_older(
         &self,
@@ -742,7 +766,6 @@ fn put_backup(
 
 /// Called by the restore journal's existing abandonment transaction for its exact binding.
 pub(crate) fn abandon_in_write(
-    tx: &redb::WriteTransaction,
     table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     identity: RestoreDecisionIdentity,
 ) -> Result<(), StoreError> {
@@ -783,13 +806,21 @@ pub(crate) fn abandon_in_write(
             }
         }
     }
+    // The mailbox abandonment in this same transaction already released
+    // this uninstalled account's staging rows, including their references.
     let opened = bound_key(OPENED_PREFIX, identity, &[]);
     for key in super::prefixed_keys(table, &opened)? {
-        if let Some(job) = key.strip_prefix(opened.as_slice()).and_then(|id| id.try_into().ok()) {
-            match release_job(tx, table, identity, job) {
-                Ok(()) | Err(StoreError::Corrupt(_)) => {}
-                Err(error) => return Err(error),
+        let Some(job) = key.strip_prefix(opened.as_slice()).and_then(|id| id.try_into().ok()) else {continue};
+        let Some(row) = table.get(key.as_slice())? else {continue};
+        let position = check_position(table, identity, &job, row.value());
+        drop(row);
+        match position {
+            Ok(position) => {
+                table.remove(position.as_slice())?;
+                table.remove(key.as_slice())?;
             }
+            Err(StoreError::Corrupt(_)) => {}
+            Err(error) => return Err(error),
         }
     }
     let sequence = bound_key(SEQUENCE_PREFIX, identity, &[]);
@@ -1365,9 +1396,12 @@ mod tests {
         let store = Store::open(Some(dir.path())).unwrap();
         assert_eq!(store.opened_recovery_jobs(identity).unwrap(), [[13; 16]]);
         store.abandon_account_restore().unwrap();
-        assert_eq!(store.mailbox().record_progress(identity.owner, [13;16]).unwrap().unwrap().row().ext.references, None);
+        assert!(store.mailbox().record_progress(identity.owner, [13;16]).unwrap().is_none());
         let read = store.database().begin_read().unwrap();
         let table = read.open_table(schema::RESTORE_BACKUP_SEARCH).unwrap();
+        for domain in [OPENED_PREFIX, ORDER_PREFIX, SEQUENCE_PREFIX] {
+            assert!(super::super::prefixed_keys(&table, &bound_key(domain, identity, &[])).unwrap().is_empty());
+        }
         assert!(
             table
                 .get(pending_key(identity, s13.store).as_slice())
