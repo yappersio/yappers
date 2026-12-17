@@ -192,18 +192,26 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   await wheelUntil(page, -1, async () => (await newest()).bottom > 650);
   const beforeSend = await newest();
   const composer = page.locator("textarea:visible").last();
-  await composer.fill("TEST outgoing after scrolling up");
+  const outgoing = "TEST outgoing after scrolling up";
+  await composer.fill(outgoing);
   await composer.press("Enter");
-  await waitNewest("TEST outgoing after scrolling up");
+  await waitNewest(outgoing);
   const sent = await newest();
-  record("own send follows", beforeSend.bottom > tolerance && atNewest(sent, "TEST outgoing after scrolling up"), beforeSend, sent);
+  record("own send follows", beforeSend.bottom > tolerance && atNewest(sent, outgoing), beforeSend, sent);
+  // The optimistic row can reach the bottom before its send reaches the backend.
+  // Deliver the peer's next message after the outgoing row is confirmed.
+  await page.locator(viewport).first().locator(`${row}:not([data-pending])`)
+    .filter({ hasText: outgoing }).waitFor({ state: "visible" });
+  await waitNewest(outgoing);
+  const beforeIncoming = await newest();
 
   const receive = (text) => page.evaluate(({ timeline, text }) =>
     window.__HUB_TIMELINE_TEST__.receive(timeline, text), { timeline, text });
   await receive("TEST incoming at bottom");
   await waitNewest("TEST incoming at bottom");
   const incoming = await newest();
-  record("incoming follows at bottom", atNewest(incoming, "TEST incoming at bottom"), sent, incoming);
+  record("incoming follows at bottom", atNewest(beforeIncoming, outgoing) &&
+    atNewest(incoming, "TEST incoming at bottom"), beforeIncoming, incoming);
 
   await wheelUntil(page, -1, async () => (await newest()).bottom > 650);
   await frames(page);
