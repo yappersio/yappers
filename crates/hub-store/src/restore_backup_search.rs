@@ -235,7 +235,7 @@ pub(crate) fn abandon_in_write(write: &redb::WriteTransaction) -> Result<(), Sto
     let mut table = write.open_table(schema::RESTORE_BACKUP_SEARCH)?;
     let binding = crate::account_backup_adoption::abandon_decision(write, &mut table)?;
     if let Some(identity) = binding {
-        verified_heads::abandon_in_write(&mut table, identity)?;
+        verified_heads::abandon_in_write(write, &mut table, identity)?;
     }
     let mut indexed = std::collections::HashSet::new();
     let members = b"restore-member/1/".as_slice();

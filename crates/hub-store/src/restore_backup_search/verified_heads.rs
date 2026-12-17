@@ -10,7 +10,11 @@ use crate::{AccountBackupAdoptionError, RestoreDecisionIdentity, Store, StoreErr
 const PREFIX: &[u8] = b"verified-recovery-head/1/";
 const WITNESS_PREFIX: &[u8] = b"verified-recovery-witness/1/";
 const PENDING_PREFIX: &[u8] = b"verified-recovery-promotion/1/";
-const OPENED_PREFIX: &[u8] = b"verified-recovery-job/1/";
+const OPENED_PREFIX: &[u8] = b"verified-recovery-job/2/";
+const SEQUENCE_PREFIX: &[u8] = b"verified-recovery-sequence/1/";
+const INPUT_PREFIX: &[u8] = b"verified-recovery-input/1/";
+const MISSING_PREFIX: &[u8] = b"verified-recovery-parent/1/";
+const ORDER_PREFIX: &[u8] = b"verified-recovery-order/1/";
 const BACKUP_PREFIX: &[u8] = b"verified-recovery-backup/1/";
 const ROW_BYTES: usize = 41;
 
@@ -158,6 +162,67 @@ fn bound_key(prefix: &[u8], identity: RestoreDecisionIdentity, suffix: &[u8]) ->
     [prefix, identity.anchor_key().as_slice(), suffix].concat()
 }
 
+// This index is an optimization only. A hit always retries the entire
+// verified union. Neither the marker nor its absence establishes authority.
+fn wake_for_parents(
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    identity: RestoreDecisionIdentity,
+    supplied: &[hub_core::ids::GovernanceOpId],
+) -> Result<bool, AccountBackupAdoptionError> {
+    let prefix = bound_key(MISSING_PREFIX, identity, &[]);
+    let waiting = table.range(prefix.as_slice()..)?.next().transpose()?
+        .is_some_and(|(key, _)| key.value().starts_with(&prefix));
+    if !waiting { return Ok(true); }
+    for id in supplied {
+        if table.get(bound_key(MISSING_PREFIX, identity, id.as_bytes()).as_slice())?.is_some() {
+            for key in super::prefixed_keys(table, &prefix)? {
+                if key.len() != prefix.len() + 32 || table.get(key.as_slice())?.is_none_or(|row| row.value() != [1]) {
+                    return Err(StoreError::Corrupt("recovery parent index").into());
+                }
+                table.remove(key.as_slice())?;
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn decode_position(row: &[u8]) -> Result<u64, StoreError> {
+    let n = u64::from_be_bytes(row.try_into().map_err(|_| StoreError::Corrupt("recovery job position"))?);
+    if n == 0 { return Err(StoreError::Corrupt("recovery job position")); }
+    Ok(n)
+}
+
+fn check_position(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    identity: RestoreDecisionIdentity,
+    job: &[u8; 16],
+    position: &[u8],
+) -> Result<Vec<u8>, StoreError> {
+    decode_position(position)?;
+    let key = bound_key(ORDER_PREFIX, identity, position);
+    if table.get(key.as_slice())?.is_none_or(|row| row.value() != job) {
+        return Err(StoreError::Corrupt("recovery job order"));
+    }
+    Ok(key)
+}
+
+fn release_job(
+    tx: &redb::WriteTransaction,
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    identity: RestoreDecisionIdentity,
+    job: [u8; 16],
+) -> Result<(), StoreError> {
+    let reverse = bound_key(OPENED_PREFIX, identity, &job);
+    let Some(row) = table.get(reverse.as_slice())? else { return Ok(()) };
+    let key = check_position(table, identity, &job, row.value())?;
+    drop(row);
+    crate::mailbox::restore::recovery_reference(tx, identity.owner, job, false)?;
+    table.remove(reverse.as_slice())?;
+    table.remove(key.as_slice())?;
+    Ok(())
+}
+
 impl Store {
     /// Interrupt a test immediately after persisting a checked promotion intent.
     #[cfg(feature = "test-support")]
@@ -187,6 +252,7 @@ impl Store {
         &self,
         identity: RestoreDecisionIdentity,
         edit: impl FnOnce(
+            &redb::WriteTransaction,
             &mut redb::Table<'_, &'static [u8], &'static [u8]>,
         ) -> Result<T, AccountBackupAdoptionError>,
     ) -> Result<T, AccountBackupAdoptionError> {
@@ -199,33 +265,53 @@ impl Store {
             {
                 return Err(AccountBackupAdoptionError::Changed);
             }
-            edit(&mut table)?
+            edit(&write, &mut table)?
         };
         write.commit()?;
         Ok(result)
     }
 
-    /// Remembers an exact opened staging job before reconciliation can fail or be cancelled.
+    /// Pin an exact, complete staged stream and remember its first observation
+    /// order in one commit. Re-reading the same job does not move it.
     pub fn remember_opened_recovery_job(
         &self,
         identity: RestoreDecisionIdentity,
         job: [u8; 16],
     ) -> Result<(), AccountBackupAdoptionError> {
-        self.recovery_write(identity, |table| {
-            let key = bound_key(OPENED_PREFIX, identity, &job);
-            let held = table.get(key.as_slice())?.map(|row| row.value() == b"\x01");
-            match held {
-                Some(false) => return Err(StoreError::Corrupt("verified recovery job").into()),
-                Some(true) => {}
-                None => {
-                    table.insert(key.as_slice(), b"\x01".as_slice())?;
-                }
+        self.remember_recovery_stream(identity, job, &[])
+    }
+
+    /// Pin the opened stream and wake a blocked union in the same write.
+    pub fn remember_recovery_stream(
+        &self,
+        identity: RestoreDecisionIdentity,
+        job: [u8; 16],
+        supplied: &[hub_core::ids::GovernanceOpId],
+    ) -> Result<(), AccountBackupAdoptionError> {
+        self.recovery_write(identity, |tx, table| {
+            wake_for_parents(table, identity, supplied)?;
+            let reverse = bound_key(OPENED_PREFIX, identity, &job);
+            if let Some(row) = table.get(reverse.as_slice())? {
+                check_position(table, identity, &job, row.value())?;
+                return Ok(());
             }
+            let counter = bound_key(SEQUENCE_PREFIX, identity, &[]);
+            let position = table.get(counter.as_slice())?
+                .map(|row| decode_position(row.value())).transpose()?.unwrap_or_default()
+                .checked_add(1).ok_or(StoreError::Corrupt("recovery job sequence"))?.to_be_bytes();
+            let key = bound_key(ORDER_PREFIX, identity, &position);
+            if table.get(key.as_slice())?.is_some() {
+                return Err(StoreError::Corrupt("duplicate recovery job position").into());
+            }
+            crate::mailbox::restore::recovery_reference(tx, identity.owner, job, true)?;
+            table.insert(counter.as_slice(), position.as_slice())?;
+            table.insert(reverse.as_slice(), position.as_slice())?;
+            table.insert(key.as_slice(), job.as_slice())?;
             Ok(())
         })
     }
 
-    /// Pending staging jobs in the exact restore attempt.
+    /// Pending staging jobs in first-observed order, independent of random job IDs.
     pub fn opened_recovery_jobs(
         &self,
         identity: RestoreDecisionIdentity,
@@ -233,42 +319,33 @@ impl Store {
         self.check_recovery_identity(identity)?;
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::RESTORE_BACKUP_SEARCH)?;
-        let prefix = bound_key(OPENED_PREFIX, identity, &[]);
+        let prefix = bound_key(ORDER_PREFIX, identity, &[]);
         let mut jobs = Vec::new();
         for row in table.range(prefix.as_slice()..)? {
             let (key, value) = row?;
-            let Some(job) = key.value().strip_prefix(prefix.as_slice()) else {
-                break;
-            };
-            if value.value() != b"\x01" {
-                return Err(StoreError::Corrupt("verified recovery job").into());
+            let Some(position) = key.value().strip_prefix(prefix.as_slice()) else { break };
+            decode_position(position)?;
+            let job: [u8; 16] = value.value().try_into()
+                .map_err(|_| StoreError::Corrupt("verified recovery job"))?;
+            if table.get(bound_key(OPENED_PREFIX, identity, &job).as_slice())?
+                .is_none_or(|row| row.value() != position) {
+                return Err(StoreError::Corrupt("verified recovery job position").into());
             }
-            jobs.push(
-                job.try_into()
-                    .map_err(|_| StoreError::Corrupt("verified recovery job key"))?,
-            );
+            jobs.push(job);
         }
         Ok(jobs)
     }
 
-    /// Retires exact jobs once their signed evidence and admission decision are durable.
+    /// Release the staging reference only when its evidence is durable.
     pub fn settle_opened_recovery_jobs(
         &self,
         identity: RestoreDecisionIdentity,
         jobs: &[[u8; 16]],
     ) -> Result<(), AccountBackupAdoptionError> {
-        if jobs.is_empty() {
-            return Ok(());
-        }
-        self.recovery_write(identity, |table| {
-            for job in jobs {
-                let key = bound_key(OPENED_PREFIX, identity, job);
-                if table
-                    .get(key.as_slice())?
-                    .is_some_and(|row| row.value() == b"\x01")
-                {
-                    table.remove(key.as_slice())?;
-                }
+        if jobs.is_empty() { return Ok(()); }
+        self.recovery_write(identity, |tx, table| {
+            for &job in jobs {
+                release_job(tx, table, identity, job)?;
             }
             Ok(())
         })
@@ -325,7 +402,7 @@ impl Store {
         if head.revision == 0 {
             return Err(StoreError::Corrupt("verified recovery revision").into());
         }
-        self.recovery_write(identity, |table| {
+        self.recovery_write(identity, |_, table| {
             if let Some(expected) = expected
                 && table
                     .get(witness_key(identity, Some(head.store)).as_slice())?
@@ -357,7 +434,7 @@ impl Store {
         if head.revision == 0 {
             return Err(StoreError::Corrupt("verified recovery revision").into());
         }
-        self.recovery_write(identity, |table| {
+        self.recovery_write(identity, |_, table| {
             let key = key(identity, head.store);
             let pending = pending_key(identity, head.store);
             let held = read_floor(table, &key)?;
@@ -502,15 +579,85 @@ impl Store {
         Ok(encode_witness(history)?)
     }
 
-    /// Saves the merged witness only if its previous bytes are still current.
-    pub fn retain_checked_recovery_witness(
+    /// Save independently validated histories before a union is attempted.
+    /// A pending branch is consumed only by a successful witness CAS.
+    pub fn remember_recovery_histories(
+        &self,
+        identity: RestoreDecisionIdentity,
+        histories: &[Vec<u8>],
+        supplied: &[hub_core::ids::GovernanceOpId],
+    ) -> Result<bool, AccountBackupAdoptionError> {
+        let entries: Vec<_> = histories.iter().map(|bytes| {
+            (bound_key(INPUT_PREFIX, identity, blake3::hash(bytes).as_bytes()), bytes)
+        }).collect();
+        self.recovery_write(identity, |_, table| {
+            for (key, bytes) in entries {
+                let same = table.get(key.as_slice())?.map(|row| row.value() == bytes.as_slice());
+                match same {
+                    Some(false) => return Err(StoreError::Corrupt("recovery history digest").into()),
+                    Some(true) => {}
+                    None => { table.insert(key.as_slice(), bytes.as_slice())?; }
+                }
+            }
+            wake_for_parents(table, identity, supplied)
+        })
+    }
+
+    /// Read the unmerged independent inputs with their exact content keys.
+    pub fn pending_recovery_histories(
+        &self,
+        identity: RestoreDecisionIdentity,
+    ) -> Result<Vec<([u8; 32], Operations)>, AccountBackupAdoptionError> {
+        self.check_recovery_identity(identity)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::RESTORE_BACKUP_SEARCH)?;
+        let prefix = bound_key(INPUT_PREFIX, identity, &[]);
+        let mut inputs = Vec::new();
+        for entry in table.range(prefix.as_slice()..)? {
+            let (key, value) = entry?;
+            let Some(digest) = key.value().strip_prefix(prefix.as_slice()) else { break };
+            let hash = *blake3::hash(value.value()).as_bytes();
+            if digest != hash {
+                return Err(StoreError::Corrupt("pending recovery history").into());
+            }
+            inputs.push((hash, decode_witness(value.value())?));
+        }
+        Ok(inputs)
+    }
+
+    /// A pruned union needs one of these absent parents before reopening
+    /// encrypted streams can help. Point lookups keep unrelated retries cheap.
+    pub fn wait_for_recovery_parents(
+        &self,
+        identity: RestoreDecisionIdentity,
+        missing: &[hub_core::ids::GovernanceOpId],
+    ) -> Result<(), AccountBackupAdoptionError> {
+        self.recovery_write(identity, |_, table| {
+            for id in missing {
+                table.insert(bound_key(MISSING_PREFIX, identity, id.as_bytes()).as_slice(), &[1u8][..])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Commit the merged authority and retire just the exact inputs it covers.
+    pub fn commit_recovery_union(
         &self,
         identity: RestoreDecisionIdentity,
         expected: Option<&[u8]>,
         bytes: &[u8],
+        inputs: &[[u8; 32]],
     ) -> Result<(), AccountBackupAdoptionError> {
-        self.recovery_write(identity, |table| {
-            put_witness(table, &witness_key(identity, None), expected, bytes)
+        self.recovery_write(identity, |_, table| {
+            put_witness(table, &witness_key(identity, None), expected, bytes)?;
+            for hash in inputs {
+                let key = bound_key(INPUT_PREFIX, identity, hash);
+                if table.get(key.as_slice())?.is_none_or(|row| blake3::hash(row.value()).as_bytes() != hash) {
+                    return Err(AccountBackupAdoptionError::Changed);
+                }
+                table.remove(key.as_slice())?;
+            }
+            Ok(())
         })
     }
 
@@ -595,6 +742,7 @@ fn put_backup(
 
 /// Called by the restore journal's existing abandonment transaction for its exact binding.
 pub(crate) fn abandon_in_write(
+    tx: &redb::WriteTransaction,
     table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     identity: RestoreDecisionIdentity,
 ) -> Result<(), StoreError> {
@@ -621,15 +769,32 @@ pub(crate) fn abandon_in_write(
             table.remove(key.as_slice())?;
         }
     }
+    for domain in [INPUT_PREFIX, MISSING_PREFIX] {
+        let prefix = bound_key(domain, identity, &[]);
+        for key in super::prefixed_keys(table, &prefix)? {
+            if key.len() == prefix.len() + 32 && table.get(key.as_slice())?.is_some_and(|row| {
+                if domain == INPUT_PREFIX {
+                    key.ends_with(blake3::hash(row.value()).as_bytes()) && decode_witness(row.value()).is_ok()
+                } else {
+                    row.value() == [1]
+                }
+            }) {
+                table.remove(key.as_slice())?;
+            }
+        }
+    }
     let opened = bound_key(OPENED_PREFIX, identity, &[]);
     for key in super::prefixed_keys(table, &opened)? {
-        if key.len() == opened.len() + 16
-            && table
-                .get(key.as_slice())?
-                .is_some_and(|row| row.value() == b"\x01")
-        {
-            table.remove(key.as_slice())?;
+        if let Some(job) = key.strip_prefix(opened.as_slice()).and_then(|id| id.try_into().ok()) {
+            match release_job(tx, table, identity, job) {
+                Ok(()) | Err(StoreError::Corrupt(_)) => {}
+                Err(error) => return Err(error),
+            }
         }
+    }
+    let sequence = bound_key(SEQUENCE_PREFIX, identity, &[]);
+    if table.get(sequence.as_slice())?.is_some_and(|row| decode_position(row.value()).is_ok()) {
+        table.remove(sequence.as_slice())?;
     }
     let backup = bound_key(BACKUP_PREFIX, identity, &[]);
     if table
@@ -910,7 +1075,7 @@ mod tests {
             .encode_verified_recovery_witness(identity, &prior)
             .unwrap();
         store
-            .retain_checked_recovery_witness(identity, None, &prior_bytes)
+            .commit_recovery_union(identity, None, &prior_bytes, &[])
             .unwrap();
         let (_, stale) = store
             .verified_recovery_witness_snapshot(identity, None)
@@ -939,10 +1104,10 @@ mod tests {
             .encode_verified_recovery_witness(identity, &updated)
             .unwrap();
         store
-            .retain_checked_recovery_witness(identity, stale.as_deref(), &updated_bytes)
+            .commit_recovery_union(identity, stale.as_deref(), &updated_bytes, &[])
             .unwrap();
         assert!(matches!(
-            store.retain_checked_recovery_witness(identity, stale.as_deref(), &prior_bytes),
+            store.commit_recovery_union(identity, stale.as_deref(), &prior_bytes, &[]),
             Err(AccountBackupAdoptionError::Changed)
         ));
         assert_eq!(
@@ -1027,6 +1192,30 @@ mod tests {
         assert!(store.account_backup_adoptions().pending(owner.account()).unwrap().is_none());
     }
 
+    fn stage_complete_job(store: &Store, id: RestoreDecisionIdentity) {
+        use hub_core::{codec::CanonicalBytes, mailbox::records::{RecordKind, RecordHead}, wire::Ed25519Signature};
+        let source = StoreId::from_bytes([1; 16]);
+        let slot = hub_crypto::mailbox::MailboxSigningKey::from_seed([60;32].into());
+        let page = [9;100];
+        let head = CanonicalBytes::from_value(&RecordHead {
+            kind: RecordKind::RECOVERY,
+            revision: 13,
+            record_id: [13; 32],
+            page_count: 1,
+            total_bytes: 100,
+            digest: hub_crypto::mailbox::record_digest([page.as_slice()].into_iter()).unwrap(),
+            plaintext_hash: [5; 32],
+            publisher_slot: hub_crypto::mailbox::slot_id(slot.public_key(),source).unwrap(),
+            expected_current: None,
+            signature: Ed25519Signature::from_bytes([0; 64]),
+            ext: Default::default(),
+        }).unwrap();
+        let repo = store.mailbox();
+        repo.begin_record_download(id.owner, id.owner, source, [13; 16], head, true, 1).unwrap();
+        repo.stage_record_page(id.owner, [13; 16], 0, &page, 1).unwrap();
+        repo.complete_record_download(id.owner, [13; 16]).unwrap();
+    }
+
     #[test]
     fn verified_heads_process_stop_reopens_pending_evidence() {
         const CHILD_DIR: &str = "J9_VERIFIED_HEADS_CHILD_DIR";
@@ -1069,6 +1258,7 @@ mod tests {
                     .promote_checked_recovery_head(identity, s12, None, &bytes, Some(backup))
                     .unwrap()
             );
+            stage_complete_job(&store, identity);
             store
                 .remember_opened_recovery_job(identity, [13; 16])
                 .unwrap();
@@ -1160,6 +1350,7 @@ mod tests {
                 .promote_checked_recovery_head(identity, s12, None, &witness, None)
                 .unwrap()
         );
+        stage_complete_job(&store, identity);
         store
             .remember_opened_recovery_job(identity, [13; 16])
             .unwrap();
@@ -1173,6 +1364,8 @@ mod tests {
         drop(store);
         let store = Store::open(Some(dir.path())).unwrap();
         assert_eq!(store.opened_recovery_jobs(identity).unwrap(), [[13; 16]]);
+        store.abandon_account_restore().unwrap();
+        assert_eq!(store.mailbox().record_progress(identity.owner, [13;16]).unwrap().unwrap().row().ext.references, None);
         let read = store.database().begin_read().unwrap();
         let table = read.open_table(schema::RESTORE_BACKUP_SEARCH).unwrap();
         assert!(
