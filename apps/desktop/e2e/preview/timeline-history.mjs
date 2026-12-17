@@ -74,7 +74,7 @@ async function traceWheel(page) {
         descriptor.set.call(this, top);
       },
     });
-    window.addEventListener("wheel", input);
+    window.addEventListener("wheel", input, { passive: true });
     element.addEventListener("scroll", scroll);
     return () => {
       window.removeEventListener("wheel", input);
