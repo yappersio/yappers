@@ -25,9 +25,9 @@ use std::{
 };
 use tokio::{task::JoinSet, time::Instant};
 
-/// The most a mention may wake one member in one Space.
+/// The quiet period after an accepted mention frame for a phone.
 const MENTION_COALESCE: Duration = Duration::from_secs(30);
-/// The most ALL-level activity may wake one member in one Space.
+/// The quiet period after an accepted ALL-level frame for a phone.
 const ALL_COALESCE: Duration = Duration::from_secs(5 * 60);
 /// A message older than this never wakes anyone; the phone syncs it anyway.
 const MAX_MESSAGE_AGE_MS: u64 = 10 * 60 * 1_000;
@@ -54,36 +54,61 @@ const MAX_ROUTE_BACKOFF: usize = 4_096;
 type Message = (RoomId, RoomChannelId, RoomOperationId);
 type RouteKey = (StoreId, [u8; 32], Vec<u8>);
 type WakeDevice = (AccountId, DeviceId);
-type Cooldowns = Arc<Mutex<HashMap<(RoomId, WakeDevice), Coalesce>>>;
+type Cooldowns = Arc<Mutex<DeviceCooldowns>>;
 
-#[derive(Clone, Copy, Debug, Default)]
-struct Coalesce {
-    mention_until: Option<Instant>,
-    all_until: Option<Instant>,
+#[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct CooldownKey {
+    room: RoomId,
+    device: WakeDevice,
+    mention: bool,
 }
 
-impl Coalesce {
-    fn deadline(&mut self, class: SpaceWakeTargetClass) -> &mut Option<Instant> {
-        match class {
-            SpaceWakeTargetClass::Mention => &mut self.mention_until,
-            SpaceWakeTargetClass::All => &mut self.all_until,
+impl CooldownKey {
+    fn new(room: RoomId, target: WakeTarget) -> Self {
+        Self {
+            room,
+            device: target.device,
+            mention: target.class == SpaceWakeTargetClass::Mention,
+        }
+    }
+}
+
+#[derive(Default)]
+struct DeviceCooldowns {
+    by_target: HashMap<CooldownKey, Instant>,
+    by_deadline: BTreeSet<(Instant, CooldownKey)>,
+}
+
+impl DeviceCooldowns {
+    fn prune(&mut self, now: Instant) {
+        while self
+            .by_deadline
+            .first()
+            .is_some_and(|(until, _)| *until <= now)
+        {
+            if let Some((_, key)) = self.by_deadline.pop_first() {
+                self.by_target.remove(&key);
+            }
         }
     }
 
-    fn blocks(self, class: SpaceWakeTargetClass, now: Instant) -> bool {
-        match class {
-            SpaceWakeTargetClass::Mention => self.mention_until,
-            SpaceWakeTargetClass::All => self.all_until,
-        }
-        .is_some_and(|until| until > now)
+    fn blocks(&self, room: RoomId, target: WakeTarget, now: Instant) -> bool {
+        self.by_target
+            .get(&CooldownKey::new(room, target))
+            .is_some_and(|until| *until > now)
     }
 
-    fn accept(&mut self, class: SpaceWakeTargetClass, now: Instant) {
-        let quiet = match class {
+    fn accept(&mut self, room: RoomId, target: WakeTarget, now: Instant) {
+        let key = CooldownKey::new(room, target);
+        let quiet = match target.class {
             SpaceWakeTargetClass::Mention => MENTION_COALESCE,
             SpaceWakeTargetClass::All => ALL_COALESCE,
         };
-        *self.deadline(class) = Some(now + quiet);
+        let until = now + quiet;
+        if let Some(previous) = self.by_target.insert(key, until) {
+            self.by_deadline.remove(&(previous, key));
+        }
+        self.by_deadline.insert((until, key));
     }
 }
 
@@ -136,10 +161,7 @@ impl SpaceWaker {
         self.coalesce
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|_, held| {
-                held.mention_until.is_some_and(|at| at > now)
-                    || held.all_until.is_some_and(|at| at > now)
-            });
+            .prune(now);
         let Some((_, local_account)) = app.scoped_rooms().space_wake_local() else {
             app.sibling_wake.set_space_wake_wanted(false);
             return;
@@ -647,11 +669,9 @@ async fn send_route(
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
                     for (_, target) in submitted.drain(..) {
-                        covered.insert(target.device);
-                        coalesce
-                            .entry((scope.room, target.device))
-                            .or_default()
-                            .accept(target.class, now);
+                        if covered.insert(target.device) {
+                            coalesce.accept(scope.room, target, now);
+                        }
                     }
                 }
             }
@@ -676,9 +696,7 @@ async fn send_route(
                                 .copied()
                                 .filter(|target| {
                                     !covered.contains(&target.device)
-                                        && !coalesce
-                                            .get(&(scope.room, target.device))
-                                            .is_some_and(|held| held.blocks(target.class, now))
+                                        && !coalesce.blocks(scope.room, *target, now)
                                 })
                                 .map(|target| (routed.entry, target)),
                         );
@@ -966,7 +984,7 @@ mod tests {
         let (_dir, mut waker) = test_waker(delivery);
         let account = AccountId::from_bytes([2; 32]);
         let mut round = round(
-            (1..=9)
+            (1_u8..=9)
                 .map(|phone| {
                     let endpoint = if phone == 9 { 9 } else { phone.div_ceil(2) };
                     row(account, phone, vec![wake_store(endpoint, phone)])
@@ -986,7 +1004,7 @@ mod tests {
         assert!(round.next_due().is_some_and(|due| due <= Instant::now()));
         assert!(records.lock().unwrap().is_empty());
         assert!(waker.backoff.due(&route_key(9)).is_none());
-        assert!(waker.coalesce.lock().unwrap().is_empty());
+        assert!(waker.coalesce.lock().unwrap().by_target.is_empty());
 
         let report = dispatch(&mut waker, &mut round).await;
         assert_eq!(report.started, 1);
@@ -997,14 +1015,14 @@ mod tests {
             assert_eq!(records[0].endpoint, [9; 32]);
             assert_eq!(records[0].entries, vec![wake_entry(9)]);
         }
-        assert!(
-            waker
-                .coalesce
-                .lock()
-                .unwrap()
-                .get(&(room(), (account, DeviceId::from_bytes([9; 32]))))
-                .is_some_and(|held| held.blocks(SpaceWakeTargetClass::Mention, Instant::now()))
-        );
+        assert!(waker.coalesce.lock().unwrap().blocks(
+            room(),
+            WakeTarget {
+                device: (account, DeviceId::from_bytes([9; 32])),
+                class: SpaceWakeTargetClass::Mention,
+            },
+            Instant::now()
+        ));
         assert!(round.next_due().is_some_and(|due| due > Instant::now()));
     }
 
@@ -1103,10 +1121,20 @@ mod tests {
     #[test]
     fn a_mention_and_all_use_their_own_windows() {
         let now = Instant::now();
-        let mut held = Coalesce::default();
-        held.accept(SpaceWakeTargetClass::Mention, now);
-        assert!(held.blocks(SpaceWakeTargetClass::Mention, now));
-        assert!(!held.blocks(SpaceWakeTargetClass::All, now));
+        let mut held = DeviceCooldowns::default();
+        let mut target = WakeTarget {
+            device: (
+                AccountId::from_bytes([1; 32]),
+                DeviceId::from_bytes([1; 32]),
+            ),
+            class: SpaceWakeTargetClass::Mention,
+        };
+        held.accept(room(), target, now);
+        assert!(held.blocks(room(), target, now));
+        target.class = SpaceWakeTargetClass::All;
+        assert!(!held.blocks(room(), target, now));
+        held.prune(now + MENTION_COALESCE);
+        assert!(held.by_target.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1121,7 +1149,7 @@ mod tests {
         assert_eq!(report.completed, 1);
         assert_eq!(records.lock().unwrap().len(), 1);
         assert!(waker.backoff.due(&route_key(1)).is_none());
-        assert!(waker.coalesce.lock().unwrap().is_empty());
+        assert!(waker.coalesce.lock().unwrap().by_target.is_empty());
         assert!(round.next_due().is_none());
     }
 
@@ -1152,9 +1180,9 @@ mod tests {
             (1..=4).map(|endpoint| ([endpoint; 32], Duration::from_secs(5))),
         );
         let (_dir, mut waker) = test_waker(delivery);
-        let rows = |live_count| {
+        let rows = |live_count: u8| {
             let account = AccountId::from_bytes([5; 32]);
-            (1..=8)
+            (1_u8..=8)
                 .map(|phone| row(account, phone, vec![wake_store(phone.div_ceil(2), phone)]))
                 .chain(
                     (9..9 + live_count)

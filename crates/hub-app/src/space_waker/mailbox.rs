@@ -127,17 +127,17 @@ impl SpaceWakeDelivery {
         if Instant::now() >= deadline {
             return DeliveryResult::TimedOut;
         }
-        let Some(mut entries) = next_frame(None) else {
-            return DeliveryResult::Completed;
-        };
         match self {
             #[cfg(test)]
             Self::Recording(records) => {
-                record_frames(route, entries, records, FrameReply::Accepted, next_frame);
+                record_frames(route, records, FrameReply::Accepted, next_frame);
                 DeliveryResult::Completed
             }
             #[cfg(test)]
             Self::Delayed { delays, records } => {
+                if next_frame(None).is_none() {
+                    return DeliveryResult::Completed;
+                }
                 let delay = delays
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -150,7 +150,7 @@ impl SpaceWakeDelivery {
                 {
                     return DeliveryResult::TimedOut;
                 }
-                record_frames(route, entries, records, FrameReply::Accepted, next_frame);
+                record_frames(route, records, FrameReply::Accepted, next_frame);
                 DeliveryResult::Completed
             }
             #[cfg(test)]
@@ -161,10 +161,13 @@ impl SpaceWakeDelivery {
                     .get(&route.endpoint)
                     .copied()
                     .unwrap_or(FrameReply::Accepted);
-                record_frames(route, entries, records, reply, next_frame);
+                record_frames(route, records, reply, next_frame);
                 DeliveryResult::Completed
             }
             Self::Mailbox { endpoint, client } => {
+                if next_frame(None).is_none() {
+                    return DeliveryResult::Completed;
+                }
                 let Some(destination) = destination(route) else {
                     return DeliveryResult::Failed;
                 };
@@ -177,6 +180,10 @@ impl SpaceWakeDelivery {
                     Ok(Ok(session)) => session,
                     Ok(Err(_)) => return DeliveryResult::Failed,
                     Err(_) => return timeout_result(deadline),
+                };
+                // A parallel route may have covered targets during the dial.
+                let Some(mut entries) = next_frame(None) else {
+                    return DeliveryResult::Completed;
                 };
                 loop {
                     if Instant::now() >= deadline {
@@ -242,15 +249,29 @@ fn frame_reply(state: PushState) -> FrameReply {
     }
 }
 
+/// The member-signed route as a dial destination; an unusable relay hint
+/// still leaves the signed endpoint.
+fn destination(route: &SpaceWakeMailboxRoute) -> Option<IrohEndpointAddr> {
+    let endpoint = iroh::EndpointId::from_bytes(&route.endpoint).ok()?;
+    let mut destination = IrohEndpointAddr::new(endpoint);
+    if !route.relay_hint.is_empty()
+        && let Ok(text) = std::str::from_utf8(route.relay_hint.as_slice())
+        && let Ok(relay) = text.parse::<iroh::RelayUrl>()
+    {
+        destination = destination.with_relay_url(relay);
+    }
+    Some(destination)
+}
+
 #[cfg(test)]
 fn record_frames(
     route: &SpaceWakeMailboxRoute,
-    mut entries: Vec<WakeEntry>,
     records: &Records,
     reply: FrameReply,
     mut next_frame: impl FnMut(Option<FrameReply>) -> Option<Vec<WakeEntry>>,
 ) {
-    loop {
+    let mut previous = None;
+    while let Some(entries) = next_frame(previous) {
         records
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -259,9 +280,23 @@ fn record_frames(
                 endpoint: route.endpoint,
                 entries,
             });
-        let Some(next) = next_frame(Some(reply)) else {
-            break;
-        };
-        entries = next;
+        previous = Some(reply);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waker_003_only_accepted_replies_count_as_accepted_attempts() {
+        for state in [
+            PushState::RATE_LIMITED,
+            PushState::UNSUPPORTED,
+            PushState::from_code(9).unwrap(),
+        ] {
+            assert_eq!(frame_reply(state), FrameReply::Denied);
+        }
+        assert_eq!(frame_reply(PushState::ACCEPTED), FrameReply::Accepted);
     }
 }
