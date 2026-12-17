@@ -246,10 +246,11 @@ export function installPreviewBackend({ scenario, previewId, delayMs, liveClock,
       return args.target.kind === "directMessage"
         ? directMessages.invoke(command, args) : scoped.invoke(command, args);
     }
-    if (timelineProbe !== null) await timelineProbe.beforeRead(command, args);
+    const timelineDirection = timelineProbe === null ? null : await timelineProbe.beforeRead(command, args);
     const result = await (directMessages.handles(command)
       ? directMessages.invoke(command, args)
       : mockInvoke(command, args));
+    timelineProbe?.completedRead(timelineDirection);
     if ((command === 'send_direct_message' || command === 'scoped_send_message' || command === 'dm_send_attachments' || command === 'scoped_send_attachments') && args.requestId) {
       pendingSends.committed(args.requestId);
     }

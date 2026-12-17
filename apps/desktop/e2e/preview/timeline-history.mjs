@@ -28,6 +28,7 @@ async function sample(page, watched = null) {
       last: last?.dataset.key ?? null,
       newestText: last?.textContent ?? "",
       count: Number(element.parentElement.dataset.messageCount),
+      windowed: element.parentElement.hasAttribute("data-windowed"),
     };
   }, { row, watched });
 }
@@ -124,7 +125,7 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     if (!pass) problems.push(`Timeline: ${name}`);
   };
   const waitNewest = (text) => settle(page, async () => atNewest(await newest(), text));
-  const scrollUp = (steps) => wheelUntil(page, -1, async () => (await status()).reads >= steps);
+  const scrollUp = (pages) => wheelUntil(page, -1, async () => (await status()).completed >= pages);
   const jumpToNewest = async (name, text, keyboard = false) => {
     const before = await newest();
     const activated = (await jump.count()) > 0;
@@ -151,22 +152,60 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   const initial = await newest();
   record("initial newest", atNewest(initial, seedNewest), initial, initial);
 
-  await probe(() => window.__HUB_TIMELINE_TEST__.holdOlder());
-  await wheelUntil(page, -1, async () => (await status()).pending);
-  await frames(page);
-  const before = await newest();
-  const pending = await status();
-  await probe(() => window.__HUB_TIMELINE_TEST__.releaseOlder());
-  await settle(page, async () => (await newest()).count > before.count);
-  await frames(page, 10);
-  const after = await sample(page, before.first);
-  const delta = after.top - before.top;
-  const prepended = after.anchorTop === null || before.anchorTop === null ? null : after.anchorTop - before.anchorTop;
-  record("prepend keeps anchor", pending.pending && after.count > before.count && before.first !== null &&
-    after.first === before.first && prepended > 0 && Math.abs(delta - prepended) <= tolerance,
-  before, after, { prepended, scrollDelta: delta });
+  const resize = await page.locator(viewport).first().evaluate((element) => new Promise((resolve) => {
+    const height = element.clientHeight;
+    const observer = new ResizeObserver(() => {
+      if (element.clientHeight === height) return;
+      observer.disconnect();
+      resolve({ gap: element.scrollHeight - element.clientHeight - element.scrollTop, height: element.clientHeight });
+    });
+    observer.observe(element);
+    element.style.blockSize = `${height - 48}px`;
+  }));
+  const resized = await newest();
+  record("resize keeps newest visible before paint", Math.abs(resize.gap) <= tolerance &&
+    atNewest(resized, seedNewest), initial, resized, resize);
+  await page.locator(viewport).first().evaluate((element) => element.style.removeProperty("block-size"));
+  await waitNewest(seedNewest);
 
-  await scrollUp(3);
+  // Measure every page through the windowing threshold and one page beyond it.
+  // Wheel events bracket the release and keep moving the viewport as the reply commits.
+  for (let windowedBefore = false; !windowedBefore;) {
+    await probe(() => window.__HUB_TIMELINE_TEST__.holdOlder());
+    const requested = await wheelUntil(page, -1, async () => (await status()).pending);
+    await frames(page);
+    const before = await newest();
+    windowedBefore = before.windowed;
+    const pending = await status();
+    if (!requested) throw new Error("Timeline did not request its next older page");
+    const wheelDelta = -96;
+    await page.mouse.wheel(0, -32);
+    await frames(page, 2);
+    await probe(() => window.__HUB_TIMELINE_TEST__.releaseOlder());
+    await page.mouse.wheel(0, -32);
+    await frames(page, 2);
+    await page.mouse.wheel(0, -32);
+    const loaded = await settle(page, async () => (await status()).completed > pending.completed &&
+      (await newest()).count > before.count);
+    await frames(page, 10);
+    const after = await sample(page, before.first);
+    const counts = await status();
+    const prepended = after.anchorTop === null || before.anchorTop === null ? null : after.anchorTop - before.anchorTop;
+    record(before.windowed ? "wheel during windowed prepend" : after.windowed ? "wheel during windowing transition" : "wheel during prepend",
+      loaded && counts.completed === pending.completed + 1 && counts.reads === pending.reads &&
+      before.first !== null && before.offset !== null && after.offset !== null && prepended > 0 &&
+      Math.abs(after.offset - before.offset + wheelDelta) <= tolerance,
+    before, after, { prepended, wheelDelta, completed: counts.completed });
+    if (!loaded) throw new Error("Timeline did not finish applying the older page");
+  }
+
+  await page.locator(viewport).first().evaluate((element) => {
+    const items = [...element.querySelectorAll('[data-scope="timeline"][data-part="item"]')];
+    if (items.some((item) => item.hasAttribute("data-first") !== (item.dataset.index === "0") ||
+        item.hasAttribute("data-newest") !== (Number(item.dataset.index) + 1 === Number(item.getAttribute("aria-setsize"))))) {
+      throw new Error("Timeline skin markers follow the mounted range instead of the logical edges");
+    }
+  });
   await frames(page, 10);
   const downFrom = await newest();
   const finishTrace = await traceWheel(page);
@@ -175,10 +214,20 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   record("wheel reaches newest", down && downFrom.bottom > tolerance, downFrom, await newest(),
     { olderReads: (await status()).reads, ...(down ? {} : { trace }) });
 
-  const reads = (await status()).reads;
-  await scrollUp(reads + 2);
+  const completed = (await status()).completed;
+  if (!await scrollUp(completed + 1)) throw new Error("Timeline did not apply another older page");
   await frames(page, 10);
-  await jumpToNewest("jump after several pages", seedNewest);
+  await probe(() => window.__HUB_TIMELINE_TEST__.holdOlder());
+  if (!await wheelUntil(page, -1, async () => (await status()).pending)) throw new Error("No pending older page at the jump");
+  const pendingJump = await status();
+  await jumpToNewest("jump while an older page is pending", seedNewest);
+  const beforeLateOlder = await newest();
+  await probe(() => window.__HUB_TIMELINE_TEST__.releaseOlder());
+  const lateOlder = await settle(page, async () => (await status()).completed === pendingJump.completed + 1);
+  await frames(page, 10);
+  const afterLateOlder = await newest();
+  record("late older page leaves newest attached", lateOlder &&
+    afterLateOlder.count === beforeLateOlder.count && atNewest(afterLateOlder, seedNewest), beforeLateOlder, afterLateOlder);
   const newestAfterJump = await newest();
 
   // The data window has evicted its newest page once its separate newer band appears.
@@ -190,7 +239,45 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   const detached = await newest();
   record("newest page evicted", eviction, newestAfterJump, detached,
     { olderReads: (await status()).reads, ...(eviction ? {} : { trace: evictionTrace }) });
+  if (!eviction) throw new Error("Timeline did not detach from newest");
+
+  await probe(() => window.__HUB_TIMELINE_TEST__.holdNewer());
+  const beforeManual = await newest();
+  const newerBefore = (await status()).newerCompleted;
+  const newerRequested = await wheelUntil(page, 1, async () => (await status()).newerPending, 400);
+  if (!newerRequested) throw new Error("Downward wheel did not request newer history");
+  // Let the delayed read outlast the old reader-intent timer.
+  await page.waitForTimeout(1_700);
+  await probe(() => window.__HUB_TIMELINE_TEST__.releaseNewer());
+  const newerLoaded = await settle(page, async () => (await status()).newerCompleted > newerBefore);
+  const returned = await wheelUntil(page, 1, async () =>
+    (await newerBand.count()) === 0 && atNewest(await newest(), seedNewest), 400);
+  record("manual return after eviction", newerLoaded && returned, beforeManual, await newest(),
+    { newerPages: (await status()).newerCompleted - newerBefore });
+
+  if (!await wheelUntil(page, -1, async () => (await newerBand.count()) > 0, 550)) {
+    throw new Error("Timeline did not detach a second time for the keyboard jump");
+  }
   await jumpToNewest("keyboard jump after eviction", seedNewest, true);
+
+  // Tab from the first visible row into the older mounted row, then back.
+  const beforeTab = await newest();
+  await page.locator(viewport).first().evaluate((element, { row, key }) => {
+    [...element.querySelectorAll(row)].find((candidate) => candidate.dataset.key === key)?.focus({ preventScroll: true });
+  }, { row, key: beforeTab.first });
+  const focusedInView = () => page.locator(viewport).first().evaluate((element) => {
+    const active = document.activeElement;
+    if (!element.contains(active)) return false;
+    const viewportBox = element.getBoundingClientRect();
+    const bounds = active.getBoundingClientRect();
+    return bounds.bottom > viewportBox.top && bounds.top < viewportBox.bottom;
+  });
+  await page.keyboard.press("Shift+Tab");
+  await frames(page);
+  const previousInView = await focusedInView();
+  await page.keyboard.press("Tab");
+  await frames(page);
+  record("Tab and Shift+Tab keep focus in view", previousInView && await focusedInView(), beforeTab, await newest());
 
   await wheelUntil(page, -1, async () => (await newest()).bottom > 650);
   const beforeSend = await newest();

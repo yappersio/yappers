@@ -47,24 +47,45 @@ export function seedTimelineHistory(world) {
 export function timelineHistoryProbe(direct, scoped) {
   let cursor = null;
   let reads = 0;
-  let release = null;
-  let held = false;
+  let completed = 0;
+  let newerCompleted = 0;
+  let releaseOlder = null;
+  let releaseNewer = null;
+  let holdOlder = false;
+  let holdNewer = false;
   return {
-    status: () => ({ cursor, reads, pending: release !== null }),
-    holdOlder() { held = true; },
+    status: () => ({ cursor, reads, completed, newerCompleted, pending: releaseOlder !== null, newerPending: releaseNewer !== null }),
+    holdOlder() { holdOlder = true; },
+    holdNewer() { holdNewer = true; },
     releaseOlder() {
-      held = false;
-      release?.();
-      release = null;
+      holdOlder = false;
+      releaseOlder?.();
+      releaseOlder = null;
+    },
+    releaseNewer() {
+      holdNewer = false;
+      releaseNewer?.();
+      releaseNewer = null;
     },
     async beforeRead(command, args) {
       const older = command === "get_conversation_page" && args.peerAccountId === HISTORY_PEER
         ? args.beforeSeq
         : command === "scoped_channel_messages" && args.channelId === HISTORY_CHANNEL ? args.before : null;
-      if (older == null) return;
+      if (older == null) {
+        const around = command === "get_conversation_page_around" && args.peerAccountId === HISTORY_PEER ||
+          command === "scoped_channel_messages_around" && args.channelId === HISTORY_CHANNEL;
+        if (!around) return null;
+        if (holdNewer) await new Promise((resolve) => { releaseNewer = resolve; });
+        return "newer";
+      }
       cursor = older;
       reads += 1;
-      if (held) await new Promise((resolve) => { release = resolve; });
+      if (holdOlder) await new Promise((resolve) => { releaseOlder = resolve; });
+      return "older";
+    },
+    completedRead(direction) {
+      if (direction === "older") completed += 1;
+      if (direction === "newer") newerCompleted += 1;
     },
     receive(kind, text) {
       if (kind === "dm") direct.receiveTimelineMessage(HISTORY_PEER, text);
