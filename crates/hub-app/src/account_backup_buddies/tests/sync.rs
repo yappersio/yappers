@@ -388,3 +388,174 @@ async fn a_pushed_label_only_declaration_refreshes_the_receivers_device_cache() 
     bounded(second_server.shutdown()).await;
     bounded(first_server.shutdown()).await;
 }
+
+/// #81: an interrupted push that commits on the responder before its connection drops must still
+/// refresh the receiver's device cache, so a later zero-change retry does not leave the old name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_interrupted_pushed_declaration_refreshes_the_receivers_device_cache() {
+    use crate::sync::{AccountDocumentDescriptor, DocumentActor, DocumentLimits};
+    use hub_core::{
+        device_sync::{DeviceSyncBody, DeviceSyncRecord, SyncBudget},
+        message::MessageType,
+    };
+    use hub_net::{
+        HubBiStream, HubDialer, HubProtocol, ProtocolLimits, read_frame, write_wire_body,
+    };
+
+    async fn write_sync_record(stream: &mut HubBiStream, record: &DeviceSyncRecord) {
+        let carrier = DeviceSyncBody::from_record(record).expect("wrap scripted sync record");
+        write_wire_body(
+            stream.send_mut(),
+            &carrier,
+            ProtocolLimits::for_protocol(HubProtocol::DeviceSync).frame_write_timeout,
+        )
+        .await
+        .expect("write scripted sync record");
+    }
+
+    async fn read_sync_record(
+        stream: &mut HubBiStream,
+    ) -> Result<DeviceSyncRecord, Box<dyn std::error::Error>> {
+        let frame = read_frame(
+            stream.recv_mut(),
+            &[MessageType::DeviceSync],
+            ProtocolLimits::for_protocol(HubProtocol::DeviceSync).frame_read_timeout,
+        )
+        .await?;
+        let carrier: DeviceSyncBody = frame.decode()?;
+        Ok(carrier.decode_record()?)
+    }
+
+    let (first, _first_dir) = account();
+    let (second, _second_dir) = fresh_sibling(&first);
+    let first_server = bounded(BuddyServer::start(first.clone())).await;
+    let second_server = bounded(BuddyServer::start(second.clone())).await;
+    let now = hub_core::time::unix_now_ms_saturating();
+    let second_device = second_server.node.signing_device();
+    let key = (
+        second_server.node.identity().device_id(),
+        second_server.node.identity().device_generation(),
+    );
+    let active = crate::DeviceAuthorityStatus::Active;
+    assert_eq!(
+        first.own_device_seen(key, active, now).unwrap().name,
+        None,
+        "the receiver has not learned the shifted declaration yet"
+    );
+    second.set_local_device_label("Work phone", "android");
+    assert!(
+        second
+            .account_checkpoints()
+            .declare_device(second_device, now)
+            .unwrap()
+            .is_some()
+    );
+    let mut invalidations = first.subscribe_state_invalidations();
+    let account_id = first_server.account();
+    let descriptor = AccountDocumentDescriptor::account_core(account_id).unwrap();
+    let budget = SyncBudget::profile_maximum();
+    let context = second
+        .authorize_sync_peer(
+            account_id,
+            first_server.node.identity().device_id(),
+            first_server.node.identity().device_generation(),
+            first_server.node.identity().iroh_endpoint_id(),
+        )
+        .unwrap();
+    let local_open = second
+        .build_document_sync_open(&descriptor, second_device, budget)
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::DeviceSync)
+        .connect(
+            second_server.node.endpoint(),
+            first_server.node.endpoint().addr(),
+        )
+        .await
+        .unwrap();
+    let mut stream = connection.open_bi().await.unwrap();
+    write_sync_record(
+        &mut stream,
+        &DeviceSyncRecord::from_sync_open(&local_open).unwrap(),
+    )
+    .await;
+    let remote_open = timeout(
+        std::time::Duration::from_secs(10),
+        read_sync_record(&mut stream),
+    )
+    .await
+    .expect("responder open timeout")
+    .expect("responder open")
+    .decode_sync_open()
+    .unwrap();
+    let mut session = second
+        .open_document_sync_session(
+            context,
+            &remote_open,
+            descriptor.clone(),
+            DocumentActor::new(second_device.device_id(), second_device.generation()).unwrap(),
+            DocumentLimits::production(),
+            budget,
+        )
+        .unwrap();
+    let message = session
+        .next_message()
+        .unwrap()
+        .expect("the pushed declaration has a change to send");
+    write_sync_record(
+        &mut stream,
+        &DeviceSyncRecord::from_automerge_message(&message).unwrap(),
+    )
+    .await;
+    // The responder only answers after its receive turn committed the declaration.
+    timeout(
+        std::time::Duration::from_secs(10),
+        read_sync_record(&mut stream),
+    )
+    .await
+    .expect("responder answer timeout")
+    .expect("responder answer");
+    // Drop the connection before the closing handshake.
+    drop(stream);
+    connection.close(0u8.into(), b"dropped after commit");
+    drop(session);
+
+    let retry = sync_pass(
+        &second,
+        &second_server.node,
+        first_server.node.endpoint().addr(),
+        first_server.node.identity().device_id(),
+        first_server.node.identity().device_generation(),
+    )
+    .await;
+    assert!(
+        retry
+            .documents
+            .iter()
+            .all(|document| document.sync.applied_changes == 0),
+        "the retry after the interrupted push has no changes to apply"
+    );
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let seen = first.own_device_seen(key, active, now).unwrap();
+        if seen.name.as_deref() == Some("Work phone") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the interrupted push left the receiver showing the old name: {seen:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        std::iter::from_fn(|| invalidations.try_recv().ok()).any(|event| {
+            event.account_id == account_id
+                && event
+                    .scopes
+                    .as_slice()
+                    .contains(&crate::StateInvalidationScope::AccountProjection)
+        }),
+        "the receiver invalidates the projection after recovering the interrupted push"
+    );
+    bounded(second_server.shutdown()).await;
+    bounded(first_server.shutdown()).await;
+}
