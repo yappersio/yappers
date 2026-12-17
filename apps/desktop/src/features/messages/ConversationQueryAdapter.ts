@@ -191,9 +191,9 @@ export class ConversationQueryAdapter {
    * the newest end (a jump to an old message, `archive`) goes back to it first, or the message
    * would never show.
    */
-  refreshAfterSend(accountId: string, peerAccountId: string): Promise<boolean> {
+  refreshAfterSend(accountId: string, peerAccountId: string, followDetached = true): Promise<boolean> {
     const current = this.store.getState().entries[conversationKey(accountId, peerAccountId)];
-    return current?.window.mode === "archive"
+    return followDetached && current?.window.mode === "archive"
       ? this.returnToNewest(accountId, peerAccountId)
       : this.refreshNewest(accountId, peerAccountId);
   }

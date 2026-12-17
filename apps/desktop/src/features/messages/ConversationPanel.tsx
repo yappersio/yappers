@@ -272,9 +272,12 @@ export const ConversationPanel = memo(function ConversationPanel({
     },
     [accountId, contact.accountId, key],
   );
-  const { followToken, showNewest: returnToNewest } = useSendFollow(
+  const { followRequest, showNewest: returnToNewest } = useSendFollow(
     directSendQueue, directSendKey(accountId, contact.accountId),
   );
+  const subscribeToSendConfirmation = useCallback((listener: () => void) => onDirectSent((target) => {
+    if (target.accountId === accountId && target.peerAccountId === contact.accountId) listener();
+  }), [accountId, contact.accountId]);
   const retryHistory = () => {
     if (entry.window.mode === "archive") returnToNewest();
     else void conversationQueryAdapter.loadNewest(accountId, contact.accountId);
@@ -475,7 +478,8 @@ export const ConversationPanel = memo(function ConversationPanel({
           onLoadNewer={entry.window.mode === "archive" ? loadNewer : undefined}
           newerStatus={entry.newestStrategy === "newer" ? "loading" : entry.errorCode ? "error" : "idle"}
           onJumpToNewest={jumpToNewest}
-          followToken={followToken}
+          followRequest={followRequest}
+          subscribeToSendConfirmation={subscribeToSendConfirmation}
           highlightKey={highlightKey}
           onHighlightEnd={endHighlight}
         />

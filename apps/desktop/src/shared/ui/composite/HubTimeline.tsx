@@ -21,7 +21,7 @@ import { createContext, useContext, useCallback, useEffect, useLayoutEffect, use
 import { useDecor } from "../../theme/decorSlots";
 import { useAppearance } from "../../theme/useAppearance";
 import { announceMessage } from "../primitive/liveAnnouncer";
-import { TimelinePosition, type ReaderIntent } from "./timeline/TimelinePosition";
+import { TimelinePosition, type NewestAction, type ReaderIntent } from "./timeline/TimelinePosition";
 import { readingPosition, rememberPosition } from "./timeline/readingPosition";
 import {
   distanceFromBottom,
@@ -136,8 +136,9 @@ export interface HubTimelineProps<G> {
   onJumpToNewest?(): Promise<boolean>;
   /** The reader's top row (a message key) after they scrolled, or null while following the newest. */
   onReaderRow?(key: string | null): void;
-  /** Each change scrolls to the newest message and follows it (a send while older ones were shown). */
-  followToken?: number;
+  /** A local send or retry asks to show the newest messages. */
+  followRequest?: NewestAction;
+  subscribeToSendConfirmation?(listener: () => void): () => void;
 }
 
 /** Heights survive remounts (a channel left and opened again starts from its real heights). */
@@ -191,7 +192,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     newerCopy,
     onJumpToNewest,
     onReaderRow,
-    followToken = 0,
+    followRequest,
+    subscribeToSendConfirmation,
   } = props;
   const policy = useContext(HubTimelinePolicyContext);
   const announce = policy.announce ? requestedAnnounce : undefined;
@@ -441,7 +443,6 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     frontier: string | null;
     windowed: boolean;
     loading: boolean;
-    anchorSet: boolean;
     settling: boolean;
   } | null>(null);
   const newerRequest = useRef<{ frontier: string | null; loading: boolean } | null>(null);
@@ -469,6 +470,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   }, [position]);
   const readerReport = useRef(onReaderRow);
   readerReport.current = onReaderRow;
+  const requestNewest = useRef(onJumpToNewest);
+  requestNewest.current = onJumpToNewest;
   const reportedRow = useRef<string | null | undefined>(undefined);
   /** Tells the owner the reader's top row when it changed (null while following the newest). */
   const reportReader = useCallback(() => {
@@ -491,7 +494,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (!shouldLoadOlder(input) || (!olderIntent.current && metrics.scrollHeight > clientHeight)) return;
     olderIntent.current = false;
     const request = { frontier: history.current.oldest, windowed: history.current.windowed,
-      loading: false, anchorSet: false, settling: false };
+      loading: false, settling: false };
     olderRequest.current = request;
     const clear = () => {
       if (olderRequest.current === request) olderRequest.current = null;
@@ -534,7 +537,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const prepend = olderPage !== null && olderPage.frontier !== history.current.oldest;
     if (olderPage !== null && !prepend) olderPage.windowed = history.current.windowed;
     const windowingReset = prepend && olderPage.windowed !== history.current.windowed;
-    const keepPrependAnchor = row !== null && (prepend || olderPage?.anchorSet === true);
+    const keepPrependAnchor = row !== null && prepend;
     const offset = (element: HTMLElement) =>
       element.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
     let restoreGroup: HTMLElement | undefined;
@@ -585,7 +588,14 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const metrics = metricsOf(viewport);
     syncPill(position.stick, metrics);
     reportReader();
-    if (!wasPinned && position.atNewest) reachNewest.current?.();
+    if (!wasPinned && position.atNewest) {
+      if (result === "moved" && !cancelJump.current) {
+        olderIntent.current = false;
+        olderRequest.current = null;
+        void requestNewest.current?.().catch(() => undefined);
+      }
+      reachNewest.current?.();
+    }
     if (scrollEvent) {
       if (now - gestureAt.current <= READER_INTENT_MS) markScrolling();
       requestOlder(metrics);
@@ -641,7 +651,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     geometryObserver.current = observer;
     let touchY: number | undefined;
     const intent = (event: Event) => {
-      if (position.awaitingNewest) {
+      if (position.awaitingNewest ||
+          (position.followingWriter && event.type !== "pointerdown" && event.type !== "touchstart")) {
         position.release();
         pendingFocus.current = false;
       }
@@ -651,9 +662,11 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       held.current = null;
       // At an edge the gesture itself may be the only event.
       let direction: ReaderIntent = "either";
+      let wheelDelta = 0;
       if (event.type === "wheel") {
-        const delta = (event as WheelEvent).deltaY;
-        if (delta !== 0) direction = delta > 0 ? "down" : "up";
+        const wheel = event as WheelEvent;
+        if (wheel.deltaY !== 0) direction = wheel.deltaY > 0 ? "down" : "up";
+        if (wheel.deltaMode === 0) wheelDelta = wheel.deltaY;
       }
       if (event.type === "keydown") {
         const key = event as KeyboardEvent;
@@ -667,13 +680,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         }
         touchY = y;
       }
+      position.noteWheel(wheelDelta, viewport.scrollTop);
       readerInput.current = direction;
-      const olderPage = olderRequest.current;
-      if (direction === "up" && olderPage !== null && !olderPage.anchorSet &&
-          olderPage.frontier === history.current.oldest && !position.atNewest) {
-        captureAnchor(viewport, list);
-        olderPage.anchorSet = true;
-      }
       if (direction === "up" && !olderRequest.current) olderIntent.current = true;
       else if (direction !== "up") olderIntent.current = false;
       newerIntent.current = direction === "down";
@@ -703,7 +711,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       window.removeEventListener("keydown", navigation, true);
       endScrolling();
     };
-  }, [position, reconcile, captureAnchor, requestOlder, requestNewer, stopJump, endScrolling]);
+  }, [position, reconcile, requestOlder, requestNewer, stopJump, endScrolling]);
 
   // A reveal or the first windowed commit can reuse existing item nodes.
   useLayoutEffect(() => {
@@ -866,7 +874,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   // -------------------------------------------------------------------------
   // Jump pill. Keyboard focus moves to the newest message once its group is mounted.
 
-  const beginNewest = useCallback(() => {
+  const beginNewest = useCallback((kind: NewestAction["kind"] = "jump") => {
     const detached = newer.current.hasNewer;
     beginJump(detached);
     if (highlightKeyRef.current !== null) {
@@ -874,7 +882,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       setHighlight(null);
     }
     const request = {};
-    position.follow(detached ? request : null);
+    olderRequest.current = null;
+    position.follow(detached ? request : null, kind === "send");
     if (onJumpToNewest !== undefined) {
       void onJumpToNewest().then((attached) => {
         if (!position.finishNewest(request, attached)) return;
@@ -890,12 +899,15 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   }, [beginJump, onJumpToNewest, position, reconcile]);
 
   // A send or a return from the archive notice follows the newest messages.
-  const followSeen = useRef(followToken);
+  const followSeen = useRef(followRequest);
   useLayoutEffect(() => {
-    if (followSeen.current === followToken) return;
-    followSeen.current = followToken;
-    beginNewest();
-  }, [followToken, beginNewest]);
+    if (followSeen.current === followRequest) return;
+    followSeen.current = followRequest;
+    if (followRequest !== undefined) beginNewest(followRequest.kind);
+  }, [followRequest, beginNewest]);
+  useLayoutEffect(() => subscribeToSendConfirmation?.(() => {
+    if (position.followingWriter) beginNewest("send");
+  }), [beginNewest, position, subscribeToSendConfirmation]);
 
   // Includes virtual measurements even if the outer box kept its size.
   useLayoutEffect(() => {
@@ -1007,7 +1019,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
           if (tabNavigation.current) {
             tabNavigation.current = false;
             readerInput.current = "either";
-            if (position.awaitingNewest) {
+            if (position.awaitingNewest || position.followingWriter) {
               position.release();
               pendingFocus.current = false;
             }

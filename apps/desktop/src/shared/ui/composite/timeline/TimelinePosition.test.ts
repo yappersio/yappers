@@ -138,8 +138,9 @@ describe("one timeline position across layout and input", () => {
   it.each(["commit first", "scroll first"] as const)(
     "keeps a real wheel step to zero when windowing starts with the %s",
     (order) => {
-      const { box, move, anchor, layout } = scroller();
+      const { box, move, anchor, layout, position } = scroller();
       move(40);
+      position.noteWheel(-40, box.scrollTop);
       if (order === "scroll first") move(0);
       box.scrollHeight += 2000;
       anchor(order === "scroll first" ? 2000 : 2040);
@@ -212,6 +213,21 @@ describe("one timeline position across layout and input", () => {
     expect(position.awaitingNewest).toBe(false);
     move(800);
     expect(box.scrollTop).toBe(800);
+  });
+
+  it("lets the reader abandon send-follow after a failed newest read", () => {
+    const { box, move, position, layout } = scroller(INITIAL_STICK, true);
+    move(350);
+    const request = {};
+    position.follow(request, true);
+    position.finishNewest(request, false);
+    expect(position.followingWriter).toBe(true);
+    expect(position.awaitingNewest).toBe(false);
+    position.release();
+    position.windowChanged(false);
+    layout();
+    expect(position.atNewest).toBe(false);
+    expect(box.scrollTop).toBe(350);
   });
 
   it("lets a message jump land at zero and a newest jump supersede it", () => {

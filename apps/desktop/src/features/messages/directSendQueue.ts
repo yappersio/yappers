@@ -156,7 +156,8 @@ export function directSendDependencies(
 export const directSendQueue: SendQueue<DirectSendTarget> = createSendQueue({
   ...directSendDependencies(
     sendDirect,
-    (target) => void conversationQueryAdapter.refreshAfterSend(target.accountId, target.peerAccountId),
+    // A mounted timeline owns the writer's decision to leave a detached window.
+    (target) => void conversationQueryAdapter.refreshAfterSend(target.accountId, target.peerAccountId, false),
     directSendDurability,
   ),
   heldAtStart: true,

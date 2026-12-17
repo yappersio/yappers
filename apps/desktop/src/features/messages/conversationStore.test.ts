@@ -424,7 +424,7 @@ describe("conversation query adapter", () => {
       viewport.scrollTop = 350;
       position.reconcile(viewport, 20, "down", false, () => null);
       const request = {};
-      position.follow(request);
+      position.follow(request, true);
       const first = adapter.returnToNewest("account", "peer").then((handled) => {
         position.finishNewest(request, handled && store.getState().entries[key]?.window.mode === "tail");
       });
@@ -432,6 +432,7 @@ describe("conversation query adapter", () => {
         initial.reject({ code: "backend_unavailable" });
         await first;
         expect(position.awaitingNewest).toBe(false);
+        expect(position.followingWriter).toBe(true);
       }
       const afterSend = adapter.refreshAfterSend("account", "peer");
       expect(bridge.getPage).toHaveBeenCalledTimes(2);

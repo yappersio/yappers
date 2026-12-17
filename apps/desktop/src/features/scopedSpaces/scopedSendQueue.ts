@@ -63,6 +63,13 @@ export interface ScopedSendTarget {
 
 export type ScopedPendingSend = PendingSend<ScopedSendTarget>;
 
+const sentListeners = new Set<(target: ScopedSendTarget) => void>();
+
+export function onScopedSent(listener: (target: ScopedSendTarget) => void): () => void {
+  sentListeners.add(listener);
+  return () => { sentListeners.delete(listener); };
+}
+
 export function scopedSendKey(spaceId: string, channelId: string): string {
   return `${spaceId}:${channelId}`;
 }
@@ -101,7 +108,10 @@ export function scopedSendDependencies(
     keyOf: scopedTargetKey,
     send,
     confirmationIdOf: (result) => result.messageId,
-    onSent: (target) => refresh(target),
+    onSent: (target) => {
+      for (const listener of [...sentListeners]) listener(target);
+      refresh(target);
+    },
     errorCodeOf: commandErrorCode,
     // The Space is still applying a permission change: the send succeeds shortly.
     transient: (errorCode) => errorCode === "scoped_busy",

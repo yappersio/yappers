@@ -392,16 +392,18 @@ describe("FE-04: the rows one channel keeps stay bounded", () => {
         fail = reject;
       }));
       const request = {};
-      position.follow(request);
+      position.follow(request, true);
       const initial = messagesQuery.attachScopedChannelNewest(store, SPACE_ID, CHANNEL_ID)
         .then((attached) => position.finishNewest(request, attached));
       if (order === "initial fails before confirmation") {
         fail({ code: "scoped_internal" });
         await initial;
+        expect(position.awaitingNewest).toBe(false);
       }
       channel.append();
       const replacement = {};
-      position.follow(replacement);
+      expect(position.followingWriter).toBe(true);
+      position.follow(replacement, true);
       const confirmed = messagesQuery.attachScopedChannelNewest(store, SPACE_ID, CHANNEL_ID);
       if (order === "initial first") finish();
       expect(await confirmed).toBe(true);

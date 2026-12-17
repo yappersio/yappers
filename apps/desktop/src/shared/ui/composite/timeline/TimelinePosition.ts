@@ -5,6 +5,7 @@ import {
 import { restoredTop } from "./readingPosition";
 
 export type ReaderIntent = "up" | "down" | "either";
+export type NewestAction = { kind: "jump" | "send" };
 
 /**
  * The timeline owns the DOM offset. Measurements supply geometry, and a real
@@ -17,6 +18,8 @@ export class TimelinePosition {
   restoring = true;
   private bottom: number | null = null;
   private newestRequest: object | null = null;
+  private writerFollowing = false;
+  private wheelToTop = false;
 
   constructor(stick = INITIAL_STICK, private archived = false) {
     this.stick = archived ? stickRelease(stick) : stick;
@@ -24,6 +27,7 @@ export class TimelinePosition {
 
   get atNewest() { return this.stick.pinned && !this.archived; }
   get awaitingNewest() { return this.archived && this.newestRequest !== null; }
+  get followingWriter() { return this.archived && this.writerFollowing; }
 
   windowChanged(archived: boolean) {
     if (this.archived === archived) return;
@@ -39,22 +43,29 @@ export class TimelinePosition {
     return result.follow;
   }
 
-  follow(request: object | null = null) {
+  follow(request: object | null = null, writer = false) {
     this.newestRequest = request;
+    this.writerFollowing = writer;
     this.stick = stickToNewest(this.stick);
     this.bottom = null;
   }
 
   finishNewest(request: object, attached: boolean) {
     if (this.newestRequest !== request) return false;
-    if (!attached) this.release();
+    if (!attached && this.followingWriter) this.newestRequest = null;
+    else if (!attached) this.release();
     return true;
   }
 
   release() {
     this.newestRequest = null;
+    this.writerFollowing = false;
     this.stick = stickRelease(this.stick);
     this.restoring = false;
+  }
+
+  noteWheel(delta: number, top: number) {
+    this.wheelToTop = delta < 0 && top > 0 && top + delta <= 0.5;
   }
 
   /** ResizeObserver can correct the DOM before paint without publishing React state. */
@@ -104,7 +115,8 @@ export class TimelinePosition {
       : !reversed;
     // At the virtualization boundary WebKit can briefly clamp the old scroll box
     // during the commit, before reporting a native movement.
-    const prependClamp = windowingReset && top === 0 && previous > 0;
+    const prependClamp = windowingReset && top === 0 && previous > 0 && !this.wheelToTop;
+    if (top === 0) this.wheelToTop = false;
     const reader = !jumping && !this.awaitingNewest && !this.restoring && this.bottom !== null &&
       !prependClamp && moved && input;
     let target: number | null = null;

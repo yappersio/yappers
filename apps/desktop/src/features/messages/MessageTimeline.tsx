@@ -108,6 +108,7 @@ import {
   type OlderStatus,
   type TimelineGroupInfo,
 } from "../../shared/ui/composite/HubTimeline";
+import type { NewestAction } from "../../shared/ui/composite/timeline/TimelinePosition";
 import { TimelineStartDivider } from "../../shared/ui/composite/timeline/TimelineParts";
 import { HubMessageRow, type MessageRowContent } from "../../shared/ui/composite/HubMessageRow";
 import { HubContextMenuLayer, type ContextMenuPosition } from "../../shared/ui/primitive/HubMenu";
@@ -173,7 +174,8 @@ export interface MessageTimelineProps {
   newerStatus?: OlderStatus;
   onLoadNewer?(): void | Promise<boolean>;
   onJumpToNewest?(): Promise<boolean>;
-  followToken?: number;
+  followRequest?: NewestAction;
+  subscribeToSendConfirmation?(listener: () => void): () => void;
   /** The reader reached the newest message while the window was visible: mark through this incoming message. */
   onVisibleIncoming(archiveSeq: string): void;
   sendResponses: Record<string, PacketDeliveryResponse>;
@@ -262,7 +264,8 @@ export function MessageTimeline({
   newerStatus,
   onLoadNewer,
   onJumpToNewest,
-  followToken,
+  followRequest,
+  subscribeToSendConfirmation,
   onVisibleIncoming,
   sendResponses,
   activityItems,
@@ -532,7 +535,8 @@ export function MessageTimeline({
           retry: messages.scopedSpaces.retry,
         }}
         onJumpToNewest={onJumpToNewest}
-        followToken={followToken}
+        followRequest={followRequest}
+        subscribeToSendConfirmation={subscribeToSendConfirmation}
         onReachNewest={reachNewest}
         jumpLabel={text.jumpToNew}
         newDividerKey={groupKeyOf(groups, unreadKey)}

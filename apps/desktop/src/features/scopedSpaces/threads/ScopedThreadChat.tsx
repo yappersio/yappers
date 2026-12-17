@@ -103,7 +103,7 @@ export function ScopedThreadChat({
   // The thread's own sends the backend has not confirmed yet, until its page holds them.
   const scopeId = threadScopeId(channelId, anchor);
   const pendingRows = useScopedPendingRows(spaceId, scopeId);
-  const { followToken } = useSendFollow(scopedSendQueue, scopedSendKey(spaceId, scopeId));
+  const { followRequest } = useSendFollow(scopedSendQueue, scopedSendKey(spaceId, scopeId));
   const sendStatus = useScopedSendStatus();
   const sendAliases = useScopedSendAliases();
   const pageIds = useMemo(() => new Set(view.messages.map((message) => message.messageId)), [view.messages]);
@@ -222,7 +222,7 @@ export function ScopedThreadChat({
         canReact={canReact}
         messages={view.messages}
         pending={pending}
-        followToken={followToken}
+        followRequest={followRequest}
         rowKeys={sendAliases}
         hasOlder={view.hasOlder}
         olderStatus={view.olderStatus}
