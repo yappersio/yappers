@@ -514,21 +514,20 @@ impl HubApp {
                 .take(MAX_WAKE_MUTED_SPACES)
                 .collect(),
         )?;
-        let unresolved = !policy.unresolved.is_empty();
-        if self.publish_local_wake_policy(account, next, policy)?
-            && enabled
-            && (omitted_mute || omitted_all)
-        {
+        let unresolved_rooms = policy.unresolved.len();
+        let changed = self.publish_local_wake_policy(account, next, policy)?;
+        if changed && enabled && (omitted_mute || omitted_all) {
             tracing::warn!(
                 suppressed = omitted_mute,
                 "sibling wake interests pending because the current frame is full"
             );
         }
-        if unresolved {
-            Err("wake_interest_pending")
-        } else {
-            Ok(())
+        // The local policy was accepted. Pending channel expansion must not
+        // prevent iOS from applying the device's notification permission.
+        if changed && unresolved_rooms != 0 {
+            tracing::debug!(unresolved_rooms, "All Space channel expansion pending");
         }
+        Ok(())
     }
 
     /// Device-local notification policy, mirrored only into this account's signed core.
