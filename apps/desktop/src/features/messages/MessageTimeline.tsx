@@ -169,9 +169,9 @@ export interface MessageTimelineProps {
   readThroughCreatedAtMs?: number | null;
   olderStatus: OlderStatus;
   olderErrorCode: string | null;
-  onLoadOlder(): void;
+  onLoadOlder(): void | Promise<boolean>;
   newerStatus?: OlderStatus;
-  onLoadNewer?(): void;
+  onLoadNewer?(): void | Promise<boolean>;
   onJumpToNewest?(): Promise<boolean>;
   followToken?: number;
   /** The reader reached the newest message while the window was visible: mark through this incoming message. */

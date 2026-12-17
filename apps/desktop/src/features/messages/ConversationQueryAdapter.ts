@@ -61,6 +61,10 @@ export class ConversationQueryAdapter {
    * shows without waiting for an unrelated event.
    */
   private readonly trailing = new Map<string, Promise<boolean>>();
+  private readonly replacements = new Map<string, {
+    generation: number;
+    supersede(result: Promise<boolean>): void;
+  }>();
   /** The reader's top row (a delivery id) per conversation, null while it follows the newest. */
   private readonly readers = new Map<string, string | null>();
   /** One read of the reader's rows in flight per conversation, plus one trailing. */
@@ -431,8 +435,30 @@ export class ConversationQueryAdapter {
       if (current.newestStrategy === "around") this.store.getState().cancelNewest(key);
       return true;
     }
+    const previous = this.replacements.get(key);
     const generation = this.store.getState().beginNewest(key, "replace");
     if (generation === null) return false;
+    // Confirmation may need a fresh read while a return to newest is in flight.
+    // The caller waiting to follow newest now owns the winning read's outcome.
+    let supersede!: (result: Promise<boolean>) => void;
+    const replacement = new Promise<{ result: Promise<boolean> }>((resolve) => {
+      supersede = (result) => resolve({ result });
+    });
+    const request = { generation, supersede };
+    this.replacements.set(key, request);
+    const result = Promise.race([this.readReplacement(key, peerAccountId, generation), replacement])
+      .then((outcome) => typeof outcome === "boolean" ? outcome : outcome.result);
+    if (current.newestStrategy === "replace" && previous?.generation === current.newestGeneration) {
+      previous.supersede(result);
+    }
+    try {
+      return await result;
+    } finally {
+      if (this.replacements.get(key) === request) this.replacements.delete(key);
+    }
+  }
+
+  private async readReplacement(key: string, peerAccountId: string, generation: number): Promise<boolean> {
     try {
       const page = await this.bridge.getPage(peerAccountId, null);
       return this.store

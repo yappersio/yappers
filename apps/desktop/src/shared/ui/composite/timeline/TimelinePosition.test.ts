@@ -15,10 +15,10 @@ function scroller(stick: StickState = INITIAL_STICK, archived = false) {
     set scrollTop(value) { writes.push(value); top = value; },
   };
   let row: number | null = null;
-  function layout(reader: boolean | ReaderIntent = false, jumping = false, count = 20, displacement?: number, prepending = false) {
+  function layout(reader: boolean | ReaderIntent = false, jumping = false, count = 20, displacement?: number, windowingReset = false) {
     const intent = typeof reader === "boolean" ? reader ? "either" : null : reader;
     return position.reconcile(box, count, intent, jumping, () => row === null ? null : row - box.scrollTop,
-      () => displacement ?? null, prepending);
+      () => displacement ?? null, windowingReset);
   }
   function move(value: number, input = true) {
     top = value;
@@ -130,7 +130,7 @@ describe("one timeline position across layout and input", () => {
       anchor(order === "scroll first" ? 3000 : 3040);
       box.scrollTop = 0;
       // This list was already windowed when its older page arrived.
-      layout("up", false, 140, 3000, true);
+      layout("up", false, 140, 3000);
       expect(box.scrollTop).toBe(3000);
     },
   );

@@ -81,11 +81,6 @@
    its rows clipped by the containment's paint clip (2026-11-25, WebView2; #69 on WebKit, painted
    over the next group). Windowing (above 100 messages) bounds what is mounted. */
 
-.hub-scope-timeline.hub-part-spacer {
-  display: block;
-  overflow-anchor: none;
-}
-
 /* Arrival (5.2): the new group fades in with an 8 px rise; a group that grew animates its last
    row. Two names per kind, so the next arrival restarts the animation. */
 .hub-scope-timeline.hub-part-item[data-arrival="group-a"],

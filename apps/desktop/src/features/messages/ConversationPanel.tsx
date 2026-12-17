@@ -258,11 +258,11 @@ export const ConversationPanel = memo(function ConversationPanel({
     [],
   );
   const loadOlder = useCallback(
-    () => void conversationQueryAdapter.loadOlder(accountId, contact.accountId),
+    () => conversationQueryAdapter.loadOlder(accountId, contact.accountId),
     [accountId, contact.accountId],
   );
   const loadNewer = useCallback(
-    () => void conversationQueryAdapter.loadNewer(accountId, contact.accountId),
+    () => conversationQueryAdapter.loadNewer(accountId, contact.accountId),
     [accountId, contact.accountId],
   );
   const jumpToNewest = useCallback(

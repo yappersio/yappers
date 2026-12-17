@@ -88,7 +88,7 @@ export interface HubTimelineProps<G> {
   hasOlder: boolean;
   olderStatus: OlderStatus;
   /** Loads the next older page (automatically near the top, or from Retry). */
-  onLoadOlder(): void;
+  onLoadOlder(): void | Promise<boolean>;
   /** The reader reached the newest message (mark as read). */
   onReachNewest?(): void;
   /** The jump pill: "N new messages", or the plain jump to the newest for 0. */
@@ -129,7 +129,7 @@ export interface HubTimelineProps<G> {
   hasNewer?: boolean;
   newerStatus?: OlderStatus;
   /** Loads the next newer page (near the bottom while the reader scrolls there, or from Retry). */
-  onLoadNewer?(): void;
+  onLoadNewer?(): void | Promise<boolean>;
   /** The newer band's copy. */
   newerCopy?: { loading: string; failed: string; retry: string };
   /** Cancel outstanding history jumps and reload the newest page when detached. */
@@ -335,11 +335,12 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
 
   // Every key's group, once per data change: renders and scrolls look keys up without walking.
   const keyIndex = useMemo(() => groupIndex(groups, groupKey, messageKeys), [groups, groupKey, messageKeys]);
-  const history = useRef({ keyIndex, tail: null as string | null, oldest: null as string | null, newest: null as string | null });
+  const history = useRef({ keyIndex, windowed, tail: null as string | null, oldest: null as string | null, newest: null as string | null });
   const firstGroup = groups[0];
   const lastGroup = groups.at(-1);
   history.current = {
     keyIndex,
+    windowed,
     tail: lastGroup === undefined ? null : groupKey(lastGroup),
     oldest: firstGroup === undefined ? null : messageKeys?.(firstGroup)[0] ?? groupKey(firstGroup),
     newest: lastGroup === undefined ? null : messageKeys?.(lastGroup).at(-1) ?? groupKey(lastGroup),
@@ -436,7 +437,13 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   // prepend near the bottom must not start paging in the opposite direction.
   const olderIntent = useRef(false);
   const newerIntent = useRef(false);
-  const olderRequest = useRef<{ frontier: string | null; loading: boolean; anchorSet: boolean; settling: boolean } | null>(null);
+  const olderRequest = useRef<{
+    frontier: string | null;
+    windowed: boolean;
+    loading: boolean;
+    anchorSet: boolean;
+    settling: boolean;
+  } | null>(null);
   const newerRequest = useRef<{ frontier: string | null; loading: boolean } | null>(null);
   const requestNewer = useCallback((metrics: ScrollMetrics) => {
     const { hasNewer: more, newerStatus: status } = newer.current;
@@ -451,8 +458,14 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       downwardIntent: newerIntent.current,
     };
     if (!shouldLoadNewer(input)) return;
-    newerRequest.current = { frontier: history.current.newest, loading: false };
-    loadNewer.current();
+    const request = { frontier: history.current.newest, loading: false };
+    newerRequest.current = request;
+    const clear = () => {
+      if (newerRequest.current !== request) return;
+      newerRequest.current = null;
+      newerIntent.current = false;
+    };
+    void loadNewer.current()?.then((accepted) => { if (!accepted) clear(); }, clear);
   }, [position]);
   const readerReport = useRef(onReaderRow);
   readerReport.current = onReaderRow;
@@ -477,8 +490,13 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const input = { hasOlder: more, status, scrollTop, clientHeight };
     if (!shouldLoadOlder(input) || (!olderIntent.current && metrics.scrollHeight > clientHeight)) return;
     olderIntent.current = false;
-    olderRequest.current = { frontier: history.current.oldest, loading: false, anchorSet: false, settling: false };
-    loadOlder.current();
+    const request = { frontier: history.current.oldest, windowed: history.current.windowed,
+      loading: false, anchorSet: false, settling: false };
+    olderRequest.current = request;
+    const clear = () => {
+      if (olderRequest.current === request) olderRequest.current = null;
+    };
+    void loadOlder.current()?.then((accepted) => { if (!accepted) clear(); }, clear);
   }, [position]);
 
   const clearAnchor = useCallback(() => {
@@ -514,6 +532,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const row = anchor.current && findRow(list, anchor.current.row);
     const olderPage = olderRequest.current;
     const prepend = olderPage !== null && olderPage.frontier !== history.current.oldest;
+    if (olderPage !== null && !prepend) olderPage.windowed = history.current.windowed;
+    const windowingReset = prepend && olderPage.windowed !== history.current.windowed;
     const keepPrependAnchor = row !== null && (prepend || olderPage?.anchorSet === true);
     const offset = (element: HTMLElement) =>
       element.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
@@ -539,7 +559,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         return row && anchorOffset.current !== null ? offset(row) - anchorOffset.current : null;
       },
       () => row && anchorContentTop.current !== null ? rawTop + offset(row) - anchorContentTop.current : null,
-      prepend,
+      windowingReset,
     );
     if (result === "hidden") return;
     if (result === "moved" && !cancelJump.current) {
@@ -588,8 +608,10 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     });
   }, [position, reconcile]);
 
-  // The content observer covers media, fonts and embeds. The viewport observer
-  // covers the composer and resizing the window. Both feed the same correction.
+  // Watch content, viewport, and the last virtual group. The last group's
+  // overflow can grow before the engine updates the fixed-height list.
+  const geometryObserver = useRef<ResizeObserver | null>(null);
+  const observedLastGroup = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     const content = contentRef.current;
@@ -616,6 +638,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     });
     observer.observe(viewport);
     observer.observe(content);
+    geometryObserver.current = observer;
     let touchY: number | undefined;
     const intent = (event: Event) => {
       if (position.awaitingNewest) {
@@ -673,6 +696,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       position.restoring = true;
       stopJump();
       observer.disconnect();
+      geometryObserver.current = null;
+      observedLastGroup.current = null;
       if (measureFrame !== null) cancelAnimationFrame(measureFrame);
       for (const kind of inputs) viewport.removeEventListener(kind, intent, true);
       window.removeEventListener("keydown", navigation, true);
@@ -875,6 +900,15 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   // Includes virtual measurements even if the outer box kept its size.
   useLayoutEffect(() => {
     reconcile();
+    const observer = geometryObserver.current;
+    const lastGroupElement = windowed && !hasNewer && history.current.tail !== null
+      ? elements.current.get(history.current.tail) ?? null
+      : null;
+    if (observer !== null && observedLastGroup.current !== lastGroupElement) {
+      if (observedLastGroup.current !== null) observer.unobserve(observedLastGroup.current);
+      observedLastGroup.current = lastGroupElement;
+      if (lastGroupElement !== null) observer.observe(lastGroupElement);
+    }
     if (attachOnRestore.current) {
       attachOnRestore.current = false;
       beginNewest();
@@ -891,8 +925,15 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         requestAnimationFrame(() => {
           if (olderRequest.current !== olderPage) return;
           reconcile();
-          olderRequest.current = null;
           const viewport = viewportRef.current;
+          const list = listRef.current;
+          if (viewport !== null && list !== null && viewport.clientHeight > 0 && !position.restoring &&
+              !position.atNewest && !position.awaitingNewest) {
+            captureAnchor(viewport, list);
+            remember();
+            reportReader();
+          }
+          olderRequest.current = null;
           if (!viewport) return;
           const metrics = metricsOf(viewport);
           requestOlder(metrics);
