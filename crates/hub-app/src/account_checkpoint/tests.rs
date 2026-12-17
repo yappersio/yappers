@@ -2603,6 +2603,49 @@ fn declarations_carry_labels_refresh_daily_and_age_a_silent_sibling() {
     assert!(!app.own_device_inactive(fixture.account_id, own, at(60)));
 }
 
+/// A sibling's newer declaration reaches the label cache on refresh without a restart, so
+/// the Devices page names a newly paired device as soon as its declaration is synced.
+#[test]
+fn a_synced_sibling_declaration_is_known_without_a_restart() {
+    let fixture = Fixture::new("own-device-refresh");
+    let mut sibling = fixture.authorize_sibling();
+    let key = (sibling.key.device_id(), sibling.key.generation());
+    let declaration = fixture.sibling_operation(
+        &mut sibling,
+        1,
+        AccountOperationKind::DEVICE_FEATURES,
+        encode_canonical_body(&DeviceFeatures {
+            version: WireVersion::new(),
+            features: 0,
+            ext: hub_core::domain::DeviceFeaturesExt {
+                label: Some(hub_core::domain::DeviceLabel {
+                    name: BoundedString::new("PHONE".to_owned()).unwrap(),
+                    platform: BoundedString::new("android".to_owned()).unwrap(),
+                }),
+                ..Default::default()
+            },
+        })
+        .unwrap(),
+    );
+    fixture.deliver(1, std::slice::from_ref(&declaration));
+    assert_eq!(
+        fixture
+            .app()
+            .own_device_seen(key, crate::DeviceAuthorityStatus::Active, NOW)
+            .unwrap()
+            .name,
+        None,
+        "the declaration is in the store but not yet in the label cache"
+    );
+    fixture.app().refresh_own_devices(fixture.account_id);
+    let seen = fixture
+        .app()
+        .own_device_seen(key, crate::DeviceAuthorityStatus::Active, NOW)
+        .unwrap();
+    assert_eq!(seen.name.as_deref(), Some("PHONE"));
+    assert_eq!(seen.platform.as_deref(), Some("android"));
+}
+
 fn test_origin_catalog(account: AccountId) -> DocumentCatalog {
     DocumentCatalog::new(
         account,

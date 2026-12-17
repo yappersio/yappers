@@ -334,17 +334,17 @@ impl AccountSyncUseCases {
             retries += 1;
             tokio::time::sleep(delay).await;
         };
-        // A restored account can learn labels even on the deferred or
-        // unchanged-catalog path, which skips checkpoint maintenance.
-        if node.identity().kind() == hub_store::LocalIdentityKind::Restored
-            && (retries > 0
-                || report.manifest_refreshed
-                || report.documents.iter().any(|document| {
-                    Some(document.document_id) == report.account_core_document_id
-                        && document.sync.applied_changes > 0
-                }))
-        {
-            self.app.refresh_restored_devices(report.account_id);
+        // A sibling's newest device declaration can arrive on any sync path, including the
+        // deferred or unchanged-catalog path that skips checkpoint maintenance. Refresh the
+        // label cache before the Devices page re-reads the governance-backed device list.
+        let core_applied_changes = report
+            .documents
+            .iter()
+            .filter(|document| Some(document.document_id) == report.account_core_document_id)
+            .map(|document| document.sync.applied_changes)
+            .fold(0_u32, u32::saturating_add);
+        if own_devices_need_refresh(retries, report.manifest_refreshed, core_applied_changes) {
+            self.app.refresh_own_devices(report.account_id);
         }
         if node.identity().kind() == hub_store::LocalIdentityKind::Restored {
             crate::run_store_work(|| self.app.note_restored_sibling_sync(&report));
@@ -2342,6 +2342,15 @@ fn pass_changed(
         || !documents.is_empty()
 }
 
+/// Whether a sync pass may have brought a sibling's newer device declaration.
+fn own_devices_need_refresh(
+    retries: u32,
+    manifest_refreshed: bool,
+    account_core_applied_changes: u32,
+) -> bool {
+    retries > 0 || manifest_refreshed || account_core_applied_changes > 0
+}
+
 #[cfg(test)]
 mod sibling_delta_tests {
     use super::*;
@@ -2822,6 +2831,19 @@ mod manifest_fallback_tests {
                 hub_store::PeerGovernanceRefreshStoreError::QuotaExceeded,
             )
         ));
+    }
+}
+
+#[cfg(test)]
+mod own_device_refresh_tests {
+    use super::*;
+
+    #[test]
+    fn a_synced_account_core_change_refreshes_own_device_labels_for_any_device() {
+        assert!(own_devices_need_refresh(0, false, 1));
+        assert!(own_devices_need_refresh(1, false, 0));
+        assert!(own_devices_need_refresh(0, true, 0));
+        assert!(!own_devices_need_refresh(0, false, 0));
     }
 }
 

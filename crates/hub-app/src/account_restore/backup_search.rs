@@ -1255,7 +1255,7 @@ impl HubApp {
             preferences: adoption.preferences,
         });
         *search.next() = NextAction::default();
-        self.refresh_restored_devices(key.owner);
+        self.refresh_own_devices(key.owner);
         self.note_restored_history(std::collections::BTreeMap::new());
         self.account_restore.clear_credentials();
         self.set_search_status(Some(installed_status(installed)));
