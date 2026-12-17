@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
+import type { DeviceSnapshot } from "../../bridge/backend";
 import { getConnectedPeers } from "../../bridge/connectedPeersBridge";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { currentSessions, useCurrentSession, type CurrentSession } from "../../state/session/currentSession";
 import { connectedBindingKey } from "./connectedPeersModel";
 import { createConnectedPeersQuery, type ConnectedPeersQueryState } from "./connectedPeersQuery";
+import { deviceConnectionView, type DeviceConnectionView } from "./deviceConnectionModel";
 
 /** The live reading's pace in a focused window, and while the window is visible but unfocused. */
 const POLL_MS = 5_000;
@@ -71,4 +73,15 @@ export function useDeviceConnections(accountId: string): ConnectedPeersQueryStat
   useEffect(() => entry?.hold(), [entry]);
   return useSyncExternalStore(entry?.query.subscribe ?? (() => () => undefined),
     entry?.query.getSnapshot ?? (() => empty), entry?.query.getSnapshot ?? (() => empty));
+}
+
+/** One identity-checked connection reading for both the connection cue and last-seen time. */
+export function useDeviceConnectionView(accountId: string, device: DeviceSnapshot | null): DeviceConnectionView {
+  const session = useCurrentSession();
+  const reading = useDeviceConnections(accountId);
+  if (device === null || session === null || session.accountId !== accountId) {
+    return { state: "unknown", lastSeenMs: null };
+  }
+  return deviceConnectionView(device, session,
+    reading.status === "ready" ? reading.snapshot : null, Date.now());
 }

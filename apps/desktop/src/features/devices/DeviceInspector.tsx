@@ -19,6 +19,8 @@ import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { DeviceRemovalCue } from "./DeviceRemovalCue";
 import { RenameDeviceDialog } from "./RenameDeviceDialog";
+import { deviceConnectionLastSeenMs } from "./deviceConnectionModel";
+import { useDeviceConnectionView } from "./deviceConnectionStore";
 import { DeviceStateCue } from "./DeviceStateCue";
 import { DeviceCleanupPicker } from "./DeviceCleanupPicker";
 import { deviceRevokeRequest, type DeviceCleanupChoice } from "./deviceRevoke";
@@ -68,6 +70,8 @@ export function DeviceInspector({
   const [retryingRemoval, setRetryingRemoval] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const device = findProjectedDevice(projection, target);
+  const connection = useDeviceConnectionView(projection.accountId, device);
+  const lastSeenMs = device === null ? null : deviceConnectionLastSeenMs(device, connection);
   const name =
     device === null ? text.inspectorTitle : deviceDisplayName(device, projection.devices, text);
 
@@ -173,7 +177,7 @@ export function DeviceInspector({
                 <DeviceStateCue status={device.status} />
                 {device.removal != null
                   ? <DeviceRemovalCue removal={device.removal} />
-                  : <DeviceConnectionCue accountId={projection.accountId} device={device} />}
+                  : <DeviceConnectionCue accountId={projection.accountId} device={device} connection={connection} />}
                 {device.removal === "failed" && projection.isAdmin && (
                   <HubButton
                     type="button"
@@ -218,10 +222,10 @@ export function DeviceInspector({
                 <dd>{formatDateTime(device.addedAtMs, localeTag)}</dd>
               </div>
             )}
-            {!device.isLocal && device.lastActiveAtMs !== null && (
+            {!device.isLocal && lastSeenMs !== null && (
               <div>
                 <dt data-type="section-label">{text.lastSeenLabel}</dt>
-                <dd>{formatDateTime(device.lastActiveAtMs, localeTag)}</dd>
+                <dd>{formatDateTime(lastSeenMs, localeTag)}</dd>
               </div>
             )}
 
