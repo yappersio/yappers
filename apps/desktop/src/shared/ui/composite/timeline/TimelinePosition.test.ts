@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { INITIAL_STICK, type ScrollMetrics, type StickState } from "../stickToBottom";
-import { TimelinePosition } from "./TimelinePosition";
+import { TimelinePosition, type ReaderIntent } from "./TimelinePosition";
 
 // A real scroll box clamps when content shrinks, and dispatches a separate
 // scroll event after writes. Keep the measured row in content coordinates.
@@ -15,8 +15,9 @@ function scroller(stick: StickState = INITIAL_STICK, archived = false) {
     set scrollTop(value) { writes.push(value); top = value; },
   };
   let row: number | null = null;
-  function layout(reader = false, jumping = false, count = 20) {
-    return position.reconcile(box, count, reader, jumping, () => row === null ? null : row - box.scrollTop);
+  function layout(reader: boolean | ReaderIntent = false, jumping = false, count = 20) {
+    const intent = typeof reader === "boolean" ? reader ? "either" : null : reader;
+    return position.reconcile(box, count, intent, jumping, () => row === null ? null : row - box.scrollTop);
   }
   function move(value: number, input = true) {
     top = value;
@@ -168,6 +169,20 @@ describe("one timeline position across layout and input", () => {
     move(1750);
     expect(box.scrollTop).toBe(1750);
     expect(position.atNewest).toBe(false);
+  });
+
+  it("preserves the anchor when the browser moves opposite to the wheel gesture", () => {
+    const { box, layout, move, anchor } = scroller();
+    move(500);
+    box.scrollTop = 1000;
+    expect(layout("down")).toBe("moved");
+    anchor(1000);
+    box.scrollTop = 650;
+    expect(layout("down")).toBe("layout");
+    expect(box.scrollTop).toBe(1000);
+    box.scrollTop = 850;
+    expect(layout("up")).toBe("moved");
+    expect(box.scrollTop).toBe(850);
   });
 
   it("retains the reading offset across hidden, empty and clamped commits", () => {

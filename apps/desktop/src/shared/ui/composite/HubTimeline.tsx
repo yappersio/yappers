@@ -21,7 +21,7 @@ import { createContext, useContext, useCallback, useEffect, useLayoutEffect, use
 import { useDecor } from "../../theme/decorSlots";
 import { useAppearance } from "../../theme/useAppearance";
 import { announceMessage } from "../primitive/liveAnnouncer";
-import { TimelinePosition } from "./timeline/TimelinePosition";
+import { TimelinePosition, type ReaderIntent } from "./timeline/TimelinePosition";
 import { readingPosition, rememberPosition } from "./timeline/readingPosition";
 import {
   distanceFromBottom,
@@ -396,7 +396,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   newer.current = { hasNewer, newerStatus };
   const loadNewer = useRef(onLoadNewer);
   loadNewer.current = onLoadNewer;
-  const readerInput = useRef(false);
+  const readerInput = useRef<ReaderIntent | null>(null);
   /** A jump to a message's scrolling and re-centring frames, cancelled by the reader's own input. */
   const cancelJump = useRef<(() => void) | null>(null);
   const stopJump = useCallback(() => {
@@ -571,24 +571,30 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     let touchY: number | undefined;
     const intent = (event: Event) => {
       const now = performance.now();
-      readerInput.current = true;
       gestureAt.current = event.type === "pointerdown" ? Number.NEGATIVE_INFINITY : now;
       stopJump();
       held.current = null;
       // At an edge the gesture itself may be the only event.
-      let down = false;
-      if (event.type === "wheel") down = (event as WheelEvent).deltaY > 0;
+      let direction: ReaderIntent = "either";
+      if (event.type === "wheel") {
+        const delta = (event as WheelEvent).deltaY;
+        if (delta !== 0) direction = delta > 0 ? "down" : "up";
+      }
       if (event.type === "keydown") {
         const key = event as KeyboardEvent;
-        down = ["End", "PageDown", "ArrowDown"].includes(key.key) || (key.key === " " && !key.shiftKey);
+        const down = ["End", "PageDown", "ArrowDown"].includes(key.key) || (key.key === " " && !key.shiftKey);
+        direction = down ? "down" : "up";
       }
       if (event.type === "touchstart" || event.type === "touchmove") {
         const y = (event as TouchEvent).touches[0]?.clientY;
-        down = event.type === "touchmove" && y !== undefined && touchY !== undefined && y < touchY;
+        if (event.type === "touchmove" && y !== undefined && touchY !== undefined && y !== touchY) {
+          direction = y < touchY ? "down" : "up";
+        }
         touchY = y;
       }
-      downAt.current = down ? now : Number.NEGATIVE_INFINITY;
-      if (down) requestNewer(metricsOf(viewport));
+      readerInput.current = direction;
+      downAt.current = direction === "down" ? now : Number.NEGATIVE_INFINITY;
+      if (direction === "down") requestNewer(metricsOf(viewport));
     };
     const navigation = (event: KeyboardEvent) => {
       if (isNavigationKey(event) && viewport.contains(document.activeElement)) intent(event);
@@ -596,7 +602,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const inputs = ["wheel", "pointerdown", "touchstart", "touchmove"];
     for (const kind of inputs) viewport.addEventListener(kind, intent, { capture: true, passive: true });
     window.addEventListener("keydown", navigation, true);
-    readerInput.current = false;
+    readerInput.current = null;
     downAt.current = Number.NEGATIVE_INFINITY;
     measure();
     if (position.atNewest && !position.restoring) reachNewest.current?.();
@@ -646,7 +652,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (growth.fromOthers === 0 && !growth.own) return;
     if (growth.own) {
       stopJump();
-      readerInput.current = false;
+      readerInput.current = null;
       clearAnchor();
     }
     const follow = position.append(growth);
@@ -704,7 +710,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   // An explicit destination supersedes a saved position and all pending scroll corrections.
   const beginJump = useCallback(() => {
     stopJump();
-    readerInput.current = false;
+    readerInput.current = null;
     downAt.current = Number.NEGATIVE_INFINITY;
     clearAnchor();
   }, [stopJump, clearAnchor]);

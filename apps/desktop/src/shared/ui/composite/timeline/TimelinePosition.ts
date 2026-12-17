@@ -4,6 +4,8 @@ import {
 } from "../stickToBottom";
 import { restoredTop } from "./readingPosition";
 
+export type ReaderIntent = "up" | "down" | "either";
+
 /**
  * The timeline owns the DOM offset. Measurements supply geometry, and a real
  * reader movement or explicit destination changes which point we follow.
@@ -50,7 +52,7 @@ export class TimelinePosition {
   reconcile(
     viewport: ScrollMetrics,
     count: number,
-    readerIntent: boolean,
+    readerIntent: ReaderIntent | null,
     jumping: boolean,
     drift: () => number | null,
   ): "hidden" | "moved" | "layout" {
@@ -69,10 +71,14 @@ export class TimelinePosition {
     // native scroll event. Let it win in either order. A clamp is not input.
     const moved = Math.abs(top - Math.min(previous, end)) >= 0.5;
     const changed = end !== this.bottom;
+    const movedUp = top < Math.min(previous, end);
+    const reversed = moved && (readerIntent === "down" && movedUp || readerIntent === "up" && !movedUp);
     // An explicit destination can still get scroll events left over from the
     // previous gesture. Only fresh reader input can move a pinned timeline away.
     // Once unpinned, allow momentum to keep moving through an unchanged box.
-    const input = readerIntent || (!this.stick.pinned && (top > previous || (top > 0 && !changed)));
+    const input = readerIntent === null
+      ? !this.stick.pinned && (top > previous || (top > 0 && !changed))
+      : !reversed;
     const reader = !jumping && !this.restoring && this.bottom !== null && moved && input;
     let target: number | null = null;
     if (reader) {
@@ -95,7 +101,7 @@ export class TimelinePosition {
       } else {
         const delta = drift();
         if (delta !== null) target = top + delta;
-        else if (top === 0 && previous > 0) target = previous;
+        else if (reversed || (top === 0 && previous > 0)) target = previous;
       }
     }
     this.restoring = false;
