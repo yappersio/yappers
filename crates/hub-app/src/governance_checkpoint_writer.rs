@@ -482,7 +482,7 @@ fn retains_removals(prior: &GovernanceReduction, next: &GovernanceReduction) -> 
 }
 
 pub(crate) fn retains_all_removals<'a>(
-    priors: impl Iterator<Item = &'a GovernanceReduction>,
+    mut priors: impl Iterator<Item = &'a GovernanceReduction>,
     next: &GovernanceReduction,
 ) -> bool {
     let removals: HashSet<_> = next
@@ -516,7 +516,7 @@ pub(crate) fn retains_all_removals<'a>(
             }
         }
     }
-    priors.into_iter().all(|prior| prior.removed_generations.iter().all(|(id, generations)| {
+    priors.all(|prior| prior.removed_generations.iter().all(|(id, generations)| {
         generations.iter().all(|generation| removals.contains(&(id, generation)))
     }) && prior.devices.iter().all(|device| {
         device.generations.iter().all(|generation| {

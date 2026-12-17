@@ -166,7 +166,7 @@ fn install(
         &issues,
         Some(owner),
     )?;
-    if evidence.candidates.is_empty() && (evidence.friend_only_blocked || friends.is_empty()) {
+    if evidence.candidates.is_empty() && !evidence.friends_can_authorize(&independent) {
         return Err(Reason::MailboxUnavailable);
     }
     flush_record_anchors(owner, account, input.floor_identity)?;
@@ -362,6 +362,11 @@ mod tests {
             candidates: vec![],
             issues: vec![RecoverySourceIssue::Replayed(stale.store)],
         };
+        let version = hub_core::account_backup::AccountBackupVersion {
+            counter: 23, author_device_id: fixture.local.device.device_id(),
+        };
+        app.account_restore.backup_anchor.fail_next_raise();
+        assert!(app.account_restore.backup_anchor.raise(app.store(), account, version).is_err());
         let mut sources = gathered(Some(batch()), vec![], Some(Reason::MailboxUnavailable));
         sources.reread = Some(batch());
         let result = finish(app.clone(), keys, Commit {
@@ -370,6 +375,10 @@ mod tests {
         assert!(result.is_ok(), "{:?}", result.err());
         assert!(app.store().local_identity().unwrap().is_some());
         assert!(app.store().opened_recovery_jobs(id).unwrap().is_empty());
+        drop(result);
+        drop(app);
+        let app = open();
+        assert_eq!(app.store().account_backup_adoptions().restore_anchor(id).unwrap(), Some(version));
     }
 
 

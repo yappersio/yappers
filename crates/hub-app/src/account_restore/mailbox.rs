@@ -482,6 +482,19 @@ pub(super) struct RecoveryEvidence {
     pub(super) friend_only_blocked: bool,
 }
 
+impl RecoveryEvidence {
+    /// A cached union can require removals, but cannot supply the only
+    /// authority for signing a new head while all its sources are excluded.
+    pub(super) fn friends_can_authorize(&self, friends: &[ValidatedGovernanceClosure]) -> bool {
+        if self.friend_only_blocked || friends.is_empty() {
+            return false;
+        }
+        let current: HashSet<_> = friends.iter().flat_map(|friend| friend.operation_ids()).collect();
+        self.closure.complete_governance().reduction().governance_heads.iter()
+            .all(|head| current.contains(head))
+    }
+}
+
 // The locally installed mailbox witness participates before publisher admission.
 fn stored_mailbox_history(
     store: &hub_store::Store,
@@ -723,12 +736,17 @@ pub(super) fn reconcile_evidence(
             let (old, expected) = load_recovery_witness(store, account, identity, Some(head.store))?;
             let conflict = forks.contains(&(head.store, head.revision))
                 || store.verified_recovery_head_refuses(identity, head).map_err(|_| unavailable)?;
+            let reduction = history.complete_governance().reduction();
+            // A bridge can make the operations reduce together even when
+            // the pruned checkpoint itself bypassed a friend's removal.
+            let lost_removal = reduction.base_checkpoint.is_some()
+                && !crate::governance_checkpoint_writer::retains_all_removals(
+                    std::iter::once(closure.complete_governance().reduction()), reduction);
             let incompatible = old.as_ref().is_some_and(|old| {
                 !crate::governance_checkpoint_writer::retains_recovery_history_in(old, &history, &closure)
             });
-            if conflict || incompatible {
-                // Keep the store's signed branches as requirements on the
-                // successor. This revision contributes no control or backup.
+            if conflict {
+                // Both branches remain requirements on any successor.
                 let required = match old.as_ref() {
                     Some(old) if incompatible => old.union(&history).map_err(|_| unavailable)?,
                     _ => history,
@@ -738,6 +756,11 @@ pub(super) fn reconcile_evidence(
                     store.record_recovery_conflict(identity, head, expected.as_deref(), &bytes)
                         .map_err(|_| unavailable)
                 })?;
+                return Ok(Some(false));
+            }
+            if incompatible || lost_removal {
+                // This branch is already part of the attempt witness. An
+                // unproven replacement cannot advance the store's floor.
                 return Ok(Some(false));
             }
             let bytes = if old.as_ref().is_some_and(|old| old.operations() == history.operations()) {
@@ -836,9 +859,9 @@ fn merge_recovery_inputs(
                 pending.extend(op.unsigned.id_body.parents.as_slice());
             }
         }
-        let mut priors = inputs.iter().map(|history| history.complete_governance().reduction());
+        let priors = inputs.iter().map(|history| history.complete_governance().reduction());
         if priors.clone().all(|prior| prior.governance_heads.iter().all(|id| reached.contains(id)))
-            && crate::governance_checkpoint_writer::retains_all_removals(&mut priors, reduction)
+            && crate::governance_checkpoint_writer::retains_all_removals(priors, reduction)
         {
             return Ok(Some(merged));
         }
@@ -888,7 +911,7 @@ impl crate::HubApp {
                 app: self, generation: self.account_restore.owner.load(Ordering::Acquire), cancel: &cancel,
             }),
         )?;
-        if selection.candidates.is_empty() && selection.friend_only_blocked && !friends.is_empty() {
+        if selection.candidates.is_empty() && !friends.is_empty() && !selection.friends_can_authorize(friends) {
             return Err(AccountRestoreReason::MailboxUnavailable);
         }
         Ok((
