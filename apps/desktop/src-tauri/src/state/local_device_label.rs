@@ -47,15 +47,16 @@ pub(crate) struct LocalDeviceLabelOverrides {
 impl LocalDeviceLabelOverrides {
     pub(crate) fn open(data_dir: &Path) -> Self {
         let path = data_dir.join(OVERRIDES_FILE);
-        let (stored, unreadable) = match read_sealed_settings_file::<StoredDeviceLabelOverrides>(&path) {
-            Ok(stored) => (stored.unwrap_or_default(), false),
-            Err(error) => {
-                eprintln!(
-                    "Hub desktop device label overrides unreadable; the signed device name is kept: {error}"
-                );
-                (StoredDeviceLabelOverrides::default(), true)
-            }
-        };
+        let (stored, unreadable) =
+            match read_sealed_settings_file::<StoredDeviceLabelOverrides>(&path) {
+                Ok(stored) => (stored.unwrap_or_default(), false),
+                Err(error) => {
+                    eprintln!(
+                        "Hub desktop device label overrides unreadable; the signed device name is kept: {error}"
+                    );
+                    (StoredDeviceLabelOverrides::default(), true)
+                }
+            };
         Self {
             path,
             state: Mutex::new(LocalDeviceLabelState { stored, unreadable }),

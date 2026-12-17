@@ -609,9 +609,9 @@ async fn run_runtime(
                             {
                                 let app = app.upgrade();
                                 let subject = (completion.key.1, completion.key.2);
-                                let warned = app
-                                    .as_ref()
-                                    .is_some_and(|app| app.own_device_warned(subject, observed_at_ms));
+                                let warned = app.as_ref().is_some_and(|app| {
+                                    app.own_device_warned(subject, observed_at_ms)
+                                });
                                 let recorded = observation_actor.sync_succeeded(
                                     completion.key.0,
                                     completion.key.1,

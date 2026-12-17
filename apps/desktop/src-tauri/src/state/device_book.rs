@@ -722,9 +722,15 @@ mod tests {
 
     #[test]
     fn a_missing_host_name_falls_back_to_a_nonempty_platform_name() {
-        assert_eq!(device_name_or_platform(Some("  CANER-PC ".to_owned()), "windows"), "CANER-PC");
+        assert_eq!(
+            device_name_or_platform(Some("  CANER-PC ".to_owned()), "windows"),
+            "CANER-PC"
+        );
         assert_eq!(device_name_or_platform(None, "android"), "android");
-        assert_eq!(device_name_or_platform(Some(" \t\r\n".to_owned()), "linux"), "linux");
+        assert_eq!(
+            device_name_or_platform(Some(" \t\r\n".to_owned()), "linux"),
+            "linux"
+        );
         assert_eq!(device_name_or_platform(None, "  "), "Device");
     }
 

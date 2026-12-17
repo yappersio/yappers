@@ -478,7 +478,7 @@ async fn an_interrupted_pushed_declaration_refreshes_the_receivers_device_cache(
         &DeviceSyncRecord::from_sync_open(&local_open).unwrap(),
     )
     .await;
-    let remote_open = timeout(
+    let remote_open = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         read_sync_record(&mut stream),
     )
@@ -507,7 +507,7 @@ async fn an_interrupted_pushed_declaration_refreshes_the_receivers_device_cache(
     )
     .await;
     // The responder only answers after its receive turn committed the declaration.
-    timeout(
+    tokio::time::timeout(
         std::time::Duration::from_secs(10),
         read_sync_record(&mut stream),
     )

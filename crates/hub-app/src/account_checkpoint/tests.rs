@@ -2682,7 +2682,8 @@ fn a_reset_without_a_host_name_does_not_restore_the_cleared_signed_label() {
     );
     let app = fixture.app();
     app.init_local_device_label("", "android");
-    app.account_checkpoints()
+    let _ = app
+        .account_checkpoints()
         .declare_device(device, NOW + 2)
         .unwrap();
     assert_eq!(shown(&fixture).as_deref(), Some("android"));
