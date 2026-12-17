@@ -185,10 +185,15 @@ fn floor_003_later_revision_keeps_the_earlier_backup_version() {
 impl crate::HubApp {
     // Transfer a real encrypted record to a words-only profile without its sender's identity.
     pub(crate) fn stage_words_record(&self, f: &Fixture, revision: u8) -> [u8; 16] {
-        let account = f.local.account();
         let job = stage_signed(f, Record {
             source: 0, revision: revision.into(), marker: revision, backup: 0,
         }, f.local.authority.operations());
+        self.copy_staged_job(f, job);
+        job
+    }
+
+    fn copy_staged_job(&self, f: &Fixture, job: [u8; 16]) {
+        let account = f.local.account();
         let (progress, pages) = f.store.mailbox().staged_record_pages(account, job).unwrap();
         let repo = self.store().mailbox();
         repo.begin_record_download(account, account, progress.row().store, job,
@@ -197,7 +202,6 @@ impl crate::HubApp {
             repo.stage_record_page(account, job, i as u32, page, 1000).unwrap();
         }
         repo.complete_record_download(account, job).unwrap();
-        job
     }
 }
 
@@ -238,7 +242,14 @@ fn floor_003_record_order_is_preserved_without_a_locator() {
 
 #[test]
 fn floor_003_conflicts_survive_offline_signing_and_yield_to_a_descendant() {
-    for locator in [true, false] {
+    conflict_retry(true);
+}
+#[test]
+fn floor_003_offline_fork_cannot_be_signed_by_an_ancestor() {
+    conflict_retry(false);
+}
+
+fn conflict_retry(locator: bool) {
         let f = Fixture::new();
         let account = f.local.account();
         let mut history = f.local.authority.operations().to_vec();
@@ -281,7 +292,6 @@ fn floor_003_conflicts_survive_offline_signing_and_yield_to_a_descendant() {
         assert!(!app.store().verified_locator_conflicts(id).unwrap());
         assert!(app.store().opened_recovery_jobs(id).unwrap().is_empty());
         assert_eq!(app.store().account_backup_adoptions().restore_anchor(id).unwrap().unwrap().counter, 8);
-    }
 }
 
 #[test]
@@ -971,6 +981,13 @@ fn pruned_reread(friend_only: bool, compatible: bool) {
             },
             &checkpoint,
         );
+        let words_dir = tempfile::tempdir().unwrap();
+        if friend_only {
+            let app = crate::HubApp::open(Some(words_dir.path())).unwrap();
+            app.import_account(&f.local.mnemonic.expose_words(), crate::InitialVaultProtector::Password(
+                &hub_crypto::VaultPassword::new("J9 offline removal"))).unwrap();
+            app.copy_staged_job(&f, newest);
+        }
         let Fixture {
             directory,
             store,
@@ -978,6 +995,7 @@ fn pruned_reread(friend_only: bool, compatible: bool) {
             ..
         } = f;
         drop(store);
+        let directory = if friend_only { words_dir } else { directory };
         let open = || crate::HubApp::open(Some(directory.path())).unwrap();
         let read = |app: &crate::HubApp, job| {
             read_recovery_staged(app.store(), account, job, &local.mnemonic, |_| {
