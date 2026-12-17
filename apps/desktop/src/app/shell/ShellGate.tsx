@@ -31,7 +31,6 @@ import {
   deriveOnboardingStage,
   isUninitializedOnboardingStage,
   startsOnboardingJourney,
-  type OnboardingStage,
 } from "../../features/onboarding/model/deriveStage";
 import { useI18n } from "../../i18n/I18nProvider";
 import { ConfirmHost } from "../../shared/ui/overlay/ConfirmHost";
@@ -107,7 +106,12 @@ export function ShellGate({
       clearPairingDeviceName();
       return;
     }
-    if (stage.kind !== "profile_required" && stage.kind !== "product") return;
+    if (
+      stage.kind !== "profile_required" &&
+      stage.kind !== "product" &&
+      stage.kind !== "backup_resume" &&
+      stage.kind !== "backup_reveal"
+    ) return;
     if (applyingDeviceName.current) return;
     pairingActive.current = false;
     applyingDeviceName.current = true;
@@ -176,7 +180,7 @@ export function ShellGate({
   );
 }
 
-function isPairingStage(stage: OnboardingStage): boolean {
+function isPairingStage(stage: ReturnType<typeof deriveOnboardingStage>): boolean {
   return isUninitializedOnboardingStage(stage) && stage.kind !== "entry" && stage.kind !== "import";
 }
 
