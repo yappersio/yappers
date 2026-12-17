@@ -7,7 +7,7 @@
 use super::{
     mailbox::{DeliveryResult, FrameReply, FrameSource, SpaceWakeDelivery, WakeEntry},
     registrations::{
-        RoomRegistrationIndex, RouteEntries, RouteKey, RoutedEntry, WakeDevice, route_key,
+        DeliveryIndex, Interest, RoomRegistrationIndex, RouteEntries, RouteKey, RoutedEntry, WakeDevice, route_key,
     },
 };
 use crate::{
@@ -82,6 +82,7 @@ impl CooldownKey {
 struct DeviceCooldowns {
     by_target: HashMap<CooldownKey, Instant>,
     by_deadline: BTreeSet<(Instant, CooldownKey)>,
+    changes: Vec<(CooldownKey, bool)>,
 }
 
 impl DeviceCooldowns {
@@ -93,6 +94,7 @@ impl DeviceCooldowns {
         {
             if let Some((_, key)) = self.by_deadline.pop_first() {
                 self.by_target.remove(&key);
+                self.changes.push((key, true));
             }
         }
     }
@@ -114,6 +116,66 @@ impl DeviceCooldowns {
             self.by_deadline.remove(&(previous, key));
         }
         self.by_deadline.insert((until, key));
+        self.changes.push((key, false));
+    }
+}
+
+/// Changes use the same keys that parked a post. A materialized route
+/// watches its phones even when its cursor is stopped on an earlier page.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Watch {
+    Device(WakeDevice),
+    Parked(RouteKey, Interest),
+}
+
+#[derive(Default)]
+struct RegistrationsWaiting {
+    by_room: HashMap<RoomId, HashMap<Watch, HashSet<Message>>>,
+}
+
+impl RegistrationsWaiting {
+    fn subscribe(&mut self, message: Message, round: &mut WakeRound) {
+        let watchers = self.by_room.entry(message.0).or_default();
+        for key in round.new_watches.drain(..) {
+            if round.watches.insert(key.clone()) {
+                watchers.entry(key).or_default().insert(message);
+            }
+        }
+    }
+
+    fn finish(&mut self, message: Message, round: WakeRound) {
+        let Entry::Occupied(mut room) = self.by_room.entry(message.0) else { return };
+        for watch in round.watches {
+            if let Entry::Occupied(mut entry) = room.get_mut().entry(watch) {
+                entry.get_mut().remove(&message);
+                if entry.get().is_empty() {
+                    entry.remove();
+                }
+            }
+        }
+        if room.get().is_empty() {
+            room.remove();
+        }
+    }
+
+    fn affected(&self, room: RoomId, index: &DeliveryIndex, device: WakeDevice) -> HashSet<Message> {
+        let mut affected = HashSet::new();
+        if let Some(watchers) = self.by_room.get(&room) {
+            let mut collect = |watch| {
+                if let Some(messages) = watchers.get(&watch) {
+                    affected.extend(messages);
+                }
+            };
+            collect(Watch::Device(device));
+            if let Some(old) = index.row(device) {
+                for store in old.registration.stores.as_slice() {
+                    for &interest in index.interests(device) {
+                        collect(Watch::Parked(route_key(&store.mailbox), interest));
+                    }
+                }
+            }
+        }
+        affected
     }
 }
 
@@ -130,12 +192,13 @@ pub(crate) struct SpaceWaker {
     delivery: SpaceWakeDelivery,
     /// Messages waiting for their shared sibling-wake delay.
     pending: BTreeMap<(Instant, Message), PendingWake>,
-    queued: HashSet<Message>,
+    queued: HashMap<Message, Instant>,
+    waiting: RegistrationsWaiting,
     /// A separate quiet period for each phone and wake class.
     coalesce: Cooldowns,
     /// Each room's registration index, loaded once and dropped on a
     /// registration change.
-    rooms: BTreeMap<RoomId, RoomRegistrationIndex>,
+    rooms: BTreeMap<RoomId, DeliveryIndex>,
     /// Routes that failed or asked for quiet, with when they may try again.
     backoff: RouteBackoffs,
     fanouts: FanoutCache,
@@ -158,7 +221,8 @@ impl SpaceWaker {
             device,
             delivery,
             pending: BTreeMap::new(),
-            queued: HashSet::new(),
+            queued: HashMap::new(),
+            waiting: RegistrationsWaiting::default(),
             coalesce: Cooldowns::default(),
             rooms: BTreeMap::new(),
             backoff: RouteBackoffs::default(),
@@ -172,15 +236,54 @@ impl SpaceWaker {
         }
     }
 
+    fn refresh_cooldowns(&mut self) {
+        let changes = {
+            let mut held = self.coalesce.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut held.changes)
+        };
+        for (key, enabled) in changes {
+            if let Some(index) = self.rooms.get_mut(&key.room) {
+                index.selectable(key.device, key.mention, enabled);
+            }
+        }
+    }
+
+    fn registration_changed(&mut self, row: SpaceWakeWakerRegistration, now: Instant) {
+        let room = row.room;
+        let device = (row.account, row.device);
+        let Some(index) = self.rooms.get_mut(&room) else { return };
+        let reroute = index.row(device).is_none_or(|old| old.registration.stores != row.registration.stores);
+        if reroute {
+            for message in self.waiting.affected(room, index, device) {
+                let Some(due) = self.queued.get_mut(&message) else { continue };
+                let Some(mut pending) = self.pending.remove(&(*due, message)) else { continue };
+                if let Some(round) = &mut pending.round {
+                    round.changed.insert(device);
+                    *due = now;
+                }
+                self.pending.insert((*due, message), pending);
+            }
+        }
+        let roles = self.app.scoped_rooms().space_wake_account_roles(room, row.account);
+        index.set(row, roles);
+        let held = self.coalesce.lock().unwrap_or_else(PoisonError::into_inner);
+        for mention in [false, true] {
+            if held.by_target.contains_key(&CooldownKey { room, device, mention }) {
+                index.selectable(device, mention, false);
+            }
+        }
+    }
+
     /// One bounded pass at `now_ms`.
     pub(crate) async fn pass(&mut self, now_ms: u64) {
-        let app = &self.app;
-        let device = &self.device;
+        let app = Arc::clone(&self.app);
+        let device = Arc::clone(&self.device);
         let now = Instant::now();
         self.coalesce
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .prune(now);
+        self.refresh_cooldowns();
         self.fanouts.prune();
         let local = app.scoped_rooms().space_wake_local().map(|(_, account)| account);
         #[cfg(test)]
@@ -194,24 +297,16 @@ impl SpaceWaker {
         }
         for change in app.sibling_wake.take_space_wake_registration_changes() {
             let room_id = change.room();
-            let Some(index) = self.rooms.get_mut(&room_id) else {
-                // The store already holds this row; a later load reads it.
-                continue;
-            };
             match change {
                 crate::sibling_wake::SpaceWakeRegistrationChange::Set(row) => {
-                    index.set(*row, |account| {
-                        app.scoped_rooms()
-                            .space_wake_account_roles(room_id, account)
-                    });
+                    self.registration_changed(*row, now);
                 }
                 crate::sibling_wake::SpaceWakeRegistrationChange::Clear {
                     account, device, ..
                 } => {
-                    index.clear(account, device, |account| {
-                        app.scoped_rooms()
-                            .space_wake_account_roles(room_id, account)
-                    });
+                    if let Some(index) = self.rooms.get_mut(&room_id) {
+                        index.clear((account, device));
+                    }
                 }
             }
         }
@@ -262,7 +357,8 @@ impl SpaceWaker {
             .set_space_wake_wanted(!active_rooms.is_empty());
 
         for (message, (taken, created_at_ms)) in app.sibling_wake.take_space_admitted() {
-            if self.queued.insert(message) {
+            if let Entry::Vacant(entry) = self.queued.entry(message) {
+                entry.insert(taken + SIBLING_WAKE_DELAY);
                 self.pending.insert(
                     (taken + SIBLING_WAKE_DELAY, message),
                     PendingWake {
@@ -300,8 +396,15 @@ impl SpaceWaker {
                 .map(|due| due.min(expires).max(now + Duration::from_millis(1)))
             };
             if let Some(due) = next_due {
+                if let Some(round) = &mut pending.round {
+                    self.waiting.subscribe(message, round);
+                }
+                self.queued.insert(message, due);
                 self.pending.insert((due, message), pending);
             } else {
+                if let Some(round) = pending.round {
+                    self.waiting.finish(message, round);
+                }
                 self.queued.remove(&message);
             }
         }
@@ -352,32 +455,68 @@ impl SpaceWaker {
             return Some(now + PASS_INTERVAL);
         }
 
-        if pending.is_none() {
+        let first = pending.is_none();
+        let round = pending.get_or_insert_with(WakeRound::default);
+        if first || !round.changed.is_empty() || round.parked.first_key_value().is_some_and(|((due, _), _)| *due <= now) {
             let Some(index) = room_index(&app, &mut self.rooms, room_id, now_ms) else {
+                if first { *pending = None; }
                 return Some(now + PASS_INTERVAL);
             };
-            // A room whose routes are all quiet needs only the pending
-            // message and its original expiry. Recheck on the existing
-            // ticker so a registration refresh can make a new route due.
-            if self.backoff.all_deferred(index, now) {
-                return Some(now + PASS_INTERVAL);
+            let mut selected = HashMap::new();
+            let mut ready = HashSet::new();
+            if first {
+                let mut requests: HashMap<RouteKey, Vec<Interest>> = HashMap::new();
+                let interests = facts.member_refs.iter().copied().chain(facts.reply_author)
+                    .map(Interest::Member)
+                    .chain(facts.role_refs.iter().copied().map(Interest::Role))
+                    .chain([Interest::All, Interest::Channel(channel_id)]);
+                for interest in interests {
+                    for key in index.routes(interest) {
+                        requests.entry(key.clone()).or_default().push(interest);
+                    }
+                }
+                for (key, interests) in requests {
+                    if let Some(due) = self.backoff.due(&key).filter(|due| *due > now) {
+                        round.new_watches.extend(interests.iter().map(|&interest| Watch::Parked(key.clone(), interest)));
+                        round.parked.insert((due, key), interests);
+                    } else {
+                        index.select(&key, &interests, &mut selected);
+                        ready.insert(key);
+                    }
+                }
             }
-            let targets = scoped.space_wake_targets(room_id, channel_id, &facts, index, now_ms);
-            let coalesce = self.coalesce.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut round = group_routes(
-                index,
-                targets
-                    .into_iter()
-                    .map(|target| (target.account, target.class, target.devices)),
-                |target| !coalesce.blocks(room_id, target, now),
-                |key| self.backoff.due(key).is_some_and(|due| due > now),
-            );
-            for route in &mut round.ready {
-                self.fanouts.share(route);
+            while round.parked.first_key_value().is_some_and(|((due, _), _)| *due <= now) {
+                let Some(((_, key), interests)) = round.parked.pop_first() else { break };
+                if let Some(due) = self.backoff.due(&key).filter(|due| *due > now) {
+                    round.parked.insert((due, key), interests);
+                    continue;
+                }
+                index.select(&key, &interests, &mut selected);
+                ready.insert(key);
             }
-            *pending = Some(round);
+            for device in round.changed.drain() {
+                if let Some(row) = index.row(device) {
+                    ready.extend(row.registration.stores.as_slice().iter().map(|store| route_key(&store.mailbox)));
+                    selected.entry(device).or_insert_with(|| row.clone());
+                }
+            }
+            if !selected.is_empty() {
+                let index = scoped.space_wake_registration_index(room_id, selected.into_values().collect());
+                let targets = scoped.space_wake_targets(room_id, channel_id, &facts, &index, now_ms);
+                let coalesce = self.coalesce.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut added = group_routes(
+                    &index,
+                    targets.into_iter().map(|target| (target.account, target.class, target.devices)),
+                    |target| !coalesce.blocks(room_id, target, now),
+                    |key| !ready.contains(key),
+                );
+                for route in &mut added.ready {
+                    round.new_watches.extend(route.entries.iter().flat_map(|entry| entry.devices.iter().copied().map(Watch::Device)));
+                    self.fanouts.share(route);
+                }
+                round.ready.append(&mut added.ready);
+            }
         }
-        let round = pending.as_mut()?;
         let device = Arc::clone(&self.device);
         #[cfg(test)]
         let registration_read_fault = Arc::clone(&self.registration_read_fault);
@@ -502,6 +641,7 @@ impl SpaceWaker {
             check
         };
         self.deliver_round(room_id, round, expires, validate).await;
+        self.refresh_cooldowns();
         round.next_due()
     }
 
@@ -715,7 +855,7 @@ impl DeliveryRoute {
 
 struct RouteGroup {
     route: DeliveryRoute,
-    by_entry: Option<HashMap<WakeEntry, usize>>,
+    by_entry: HashMap<WakeEntry, usize>,
 }
 
 impl RouteGroup {
@@ -729,19 +869,12 @@ impl RouteGroup {
                 next: 0,
                 following: VecDeque::new(),
             },
-            by_entry: Some(HashMap::new()),
+            by_entry: HashMap::new(),
         }
     }
 
-    fn share_membership(&mut self, entries: Arc<RouteEntries>) {
-        self.route.entries = entries;
-        self.by_entry = None;
-    }
-
     fn add(&mut self, entry: WakeEntry, device: WakeDevice) {
-        let Some(by_entry) = &mut self.by_entry else {
-            return;
-        };
+        let by_entry = &mut self.by_entry;
         let entries = Arc::make_mut(&mut self.route.entries);
         let position = *by_entry.entry(entry).or_insert_with(|| {
             let position = entries.len();
@@ -759,6 +892,7 @@ impl RouteGroup {
 
 #[derive(Default)]
 struct RoundPhones {
+    settled: HashMap<RouteKey, HashSet<WakeEntry>>,
     covered: HashSet<WakeDevice>,
     in_flight: HashMap<WakeDevice, watch::Receiver<()>>,
 }
@@ -768,12 +902,16 @@ struct RoundPhones {
 struct FrameClaim {
     phones: Arc<Mutex<RoundPhones>>,
     targets: Vec<WakeTarget>,
+    entries: Vec<WakeEntry>,
     _settled: watch::Sender<()>,
 }
 
 impl FrameClaim {
-    fn accept(&self, room: RoomId, cooldowns: &Cooldowns, now: Instant) {
+    fn settle(&mut self, key: &RouteKey, reply: FrameReply, room: RoomId, cooldowns: &Cooldowns) {
         let mut phones = self.phones.lock().unwrap_or_else(PoisonError::into_inner);
+        phones.settled.entry(key.clone()).or_default().extend(self.entries.drain(..));
+        if reply == FrameReply::Denied { return; }
+        let now = Instant::now();
         let mut cooldowns = cooldowns.lock().unwrap_or_else(PoisonError::into_inner);
         for &target in &self.targets {
             phones.covered.insert(target.device);
@@ -795,6 +933,10 @@ impl Drop for FrameClaim {
 /// front and the deferred queue is ordered by the next eligible attempt.
 #[derive(Default)]
 struct WakeRound {
+    parked: BTreeMap<(Instant, RouteKey), Vec<Interest>>,
+    watches: HashSet<Watch>,
+    new_watches: Vec<Watch>,
+    changed: HashSet<WakeDevice>,
     ready: VecDeque<DeliveryRoute>,
     deferred: BTreeMap<(Instant, usize), DeliveryRoute>,
     deferred_keys: HashMap<RouteKey, BTreeSet<(Instant, usize)>>,
@@ -808,7 +950,8 @@ struct WakeRound {
 impl WakeRound {
     fn next_due(&self) -> Option<Instant> {
         if self.ready.is_empty() {
-            self.deferred.first_key_value().map(|((due, _), _)| *due)
+            self.deferred.keys().next().map(|(due, _)| *due).into_iter()
+                .chain(self.parked.keys().next().map(|(due, _)| *due)).min()
         } else {
             Some(Instant::now())
         }
@@ -870,7 +1013,7 @@ fn group_routes(
     index: &RoomRegistrationIndex,
     targets: impl IntoIterator<Item = (AccountId, SpaceWakeTargetClass, BTreeSet<DeviceId>)>,
     eligible: impl Fn(WakeTarget) -> bool,
-    is_blocked: impl Fn(&RouteKey) -> bool,
+    skip_route: impl Fn(&RouteKey) -> bool,
 ) -> WakeRound {
     let mut routes: Vec<RouteGroup> = Vec::new();
     let mut by_key = HashMap::new();
@@ -901,15 +1044,10 @@ fn group_routes(
                 }
                 let mailbox = &store.mailbox;
                 let key = route_key(mailbox);
+                if skip_route(&key) { continue; }
                 let route_index = *by_key.entry(key).or_insert_with(|| {
                     let position = routes.len();
-                    let mut group = RouteGroup::new(mailbox.clone());
-                    if is_blocked(&group.route.key)
-                        && let Some(entries) = index.route_members(&group.route.key)
-                    {
-                        group.share_membership(entries);
-                    }
-                    routes.push(group);
+                    routes.push(RouteGroup::new(mailbox.clone()));
                     position
                 });
                 if let Some(group) = routes.get_mut(route_index) {
@@ -972,12 +1110,13 @@ struct RoundDispatch<F> {
 }
 
 impl<F> RoundDispatch<F> {
-    fn claim(&self, entries: &mut FrameTargets) -> Result<Option<FrameClaim>, watch::Receiver<()>> {
+    fn claim(&self, key: &RouteKey, entries: &mut FrameTargets) -> Result<Option<FrameClaim>, watch::Receiver<()>> {
         let mut phones = self.phones.lock().unwrap_or_else(PoisonError::into_inner);
         let coalesce = self.coalesce.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
-        entries.retain(|&(_, target)| {
-            !phones.covered.contains(&target.device) && !coalesce.blocks(self.room, target, now)
+        let settled = phones.settled.get(key);
+        entries.retain(|&(entry, target)| {
+            !settled.is_some_and(|seen| seen.contains(&entry)) && !phones.covered.contains(&target.device) && !coalesce.blocks(self.room, target, now)
         });
         if entries.is_empty() {
             return Ok(None);
@@ -1002,6 +1141,7 @@ impl<F> RoundDispatch<F> {
         Ok(Some(FrameClaim {
             phones: Arc::clone(&self.phones),
             targets,
+            entries: entries.iter().map(|(entry, _)| *entry).collect(),
             _settled: settled,
         }))
     }
@@ -1046,8 +1186,10 @@ where
                     .phones
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
+                let settled = phones.settled.get(&self.route.key);
                 let entries = entries
                     .iter()
+                    .filter(|routed| !settled.is_some_and(|seen| seen.contains(&routed.entry)))
                     .flat_map(|routed| {
                         routed
                             .devices
@@ -1104,10 +1246,8 @@ where
         if let Some(reply) = reply {
             self.route.next = self.end;
             self.changes.retry.append(&mut self.page_retry);
-            if let Some(claim) = self.claim.take()
-                && reply == FrameReply::Accepted
-            {
-                claim.accept(self.scope.room, &self.scope.coalesce, Instant::now());
+            if let Some(mut claim) = self.claim.take() {
+                claim.settle(&self.route.key, reply, self.scope.room, &self.scope.coalesce);
             }
         }
 
@@ -1120,7 +1260,7 @@ where
             } else {
                 self.next_page()?
             };
-            match self.scope.claim(&mut page.entries) {
+            match self.scope.claim(&self.route.key, &mut page.entries) {
                 Ok(claim) => {
                     if let Some(claim) = claim {
                         // Until this frame settles, its cursor already retains the uncertain rows.
@@ -1206,14 +1346,6 @@ struct RouteBackoffs {
 }
 
 impl RouteBackoffs {
-    fn all_deferred(&self, registrations: &RoomRegistrationIndex, now: Instant) -> bool {
-        registrations.route_count() != 0
-            && registrations.route_count() <= self.by_route.len()
-            && registrations
-                .routes()
-                .all(|key| self.due(key).is_some_and(|due| due > now))
-    }
-
     fn due(&self, key: &RouteKey) -> Option<Instant> {
         self.by_route.get(key).map(|held| held.until)
     }
@@ -1266,10 +1398,10 @@ fn route_backoff(failures: u32, retry_after: Option<Duration>) -> Duration {
 /// per-message walk.
 fn room_index<'a>(
     app: &std::sync::Arc<crate::HubApp>,
-    rooms: &'a mut BTreeMap<RoomId, RoomRegistrationIndex>,
+    rooms: &'a mut BTreeMap<RoomId, DeliveryIndex>,
     room_id: RoomId,
     now_ms: u64,
-) -> Option<&'a RoomRegistrationIndex> {
+) -> Option<&'a DeliveryIndex> {
     // A role or member change since the index was built invalidates it even
     // between two passes: a role assigned after it must receive its mention.
     for room in app.sibling_wake.take_space_wake_registration_rooms() {
@@ -1277,7 +1409,7 @@ fn room_index<'a>(
     }
     if let std::collections::btree_map::Entry::Vacant(entry) = rooms.entry(room_id) {
         let rows = app.store().space_wake_registrations(room_id).ok()?;
-        let mut live = Vec::with_capacity(rows.len());
+        let mut index = DeliveryIndex::default();
         for row in rows {
             if row.registration.not_after_ms <= now_ms
                 || !app
@@ -1292,11 +1424,9 @@ fn room_index<'a>(
                 );
                 continue;
             }
-            live.push(row);
+            let roles = app.scoped_rooms().space_wake_account_roles(room_id, row.account);
+            index.set(row, roles);
         }
-        let index = app
-            .scoped_rooms()
-            .space_wake_registration_index(room_id, live);
         entry.insert(index);
     }
     rooms.get(&room_id)
@@ -2057,7 +2187,8 @@ mod tests {
             .flat_map(|round| round.deferred.values())
             .map(|route| Arc::as_ptr(&route.entries))
             .collect();
-        assert_eq!(payloads.len(), 1);
+        assert!(payloads.is_empty());
+        assert!(waiting.iter().all(|round| round.parked.len() == 1));
         let records = records.lock().unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].endpoint, [2; 32]);
