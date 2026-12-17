@@ -7,7 +7,8 @@
 use super::{
     mailbox::{DeliveryResult, FrameReply, FrameSource, SpaceWakeDelivery, WakeEntry},
     registrations::{
-        DeliveryIndex, Interest, RoomRegistrationIndex, RouteEntries, RouteKey, RoutedEntry, WakeDevice, route_key,
+        DeliveryIndex, Interest, RoomRegistrationIndex, RouteEntries, RouteKey, RoutedEntry,
+        WakeDevice, route_key,
     },
 };
 use crate::{
@@ -144,7 +145,9 @@ impl RegistrationsWaiting {
     }
 
     fn finish(&mut self, message: Message, round: WakeRound) {
-        let Entry::Occupied(mut room) = self.by_room.entry(message.0) else { return };
+        let Entry::Occupied(mut room) = self.by_room.entry(message.0) else {
+            return;
+        };
         for watch in round.watches {
             if let Entry::Occupied(mut entry) = room.get_mut().entry(watch) {
                 entry.get_mut().remove(&message);
@@ -158,7 +161,12 @@ impl RegistrationsWaiting {
         }
     }
 
-    fn affected(&self, room: RoomId, index: &DeliveryIndex, device: WakeDevice) -> HashSet<Message> {
+    fn affected(
+        &self,
+        room: RoomId,
+        index: &DeliveryIndex,
+        device: WakeDevice,
+    ) -> HashSet<Message> {
         let mut affected = HashSet::new();
         if let Some(watchers) = self.by_room.get(&room) {
             let mut collect = |watch| {
@@ -207,6 +215,8 @@ pub(crate) struct SpaceWaker {
     #[cfg(test)]
     registration_reads: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
+    peak_expansion: (usize, usize),
+    #[cfg(test)]
     test_presence: Option<AccountId>,
 }
 
@@ -232,6 +242,8 @@ impl SpaceWaker {
             #[cfg(test)]
             registration_reads: Arc::default(),
             #[cfg(test)]
+            peak_expansion: (0, 0),
+            #[cfg(test)]
             test_presence: None,
         }
     }
@@ -251,12 +263,20 @@ impl SpaceWaker {
     fn registration_changed(&mut self, row: SpaceWakeWakerRegistration, now: Instant) {
         let room = row.room;
         let device = (row.account, row.device);
-        let Some(index) = self.rooms.get_mut(&room) else { return };
-        let reroute = index.row(device).is_none_or(|old| old.registration.stores != row.registration.stores);
+        let Some(index) = self.rooms.get_mut(&room) else {
+            return;
+        };
+        let reroute = index
+            .row(device)
+            .is_none_or(|old| old.registration.stores != row.registration.stores);
         if reroute {
             for message in self.waiting.affected(room, index, device) {
-                let Some(due) = self.queued.get_mut(&message) else { continue };
-                let Some(mut pending) = self.pending.remove(&(*due, message)) else { continue };
+                let Some(due) = self.queued.get_mut(&message) else {
+                    continue;
+                };
+                let Some(mut pending) = self.pending.remove(&(*due, message)) else {
+                    continue;
+                };
                 if let Some(round) = &mut pending.round {
                     round.changed.insert(device);
                     *due = now;
@@ -264,11 +284,18 @@ impl SpaceWaker {
                 self.pending.insert((*due, message), pending);
             }
         }
-        let roles = self.app.scoped_rooms().space_wake_account_roles(room, row.account);
+        let roles = self
+            .app
+            .scoped_rooms()
+            .space_wake_account_roles(room, row.account);
         index.set(row, roles);
         let held = self.coalesce.lock().unwrap_or_else(PoisonError::into_inner);
         for mention in [false, true] {
-            if held.by_target.contains_key(&CooldownKey { room, device, mention }) {
+            if held.by_target.contains_key(&CooldownKey {
+                room,
+                device,
+                mention,
+            }) {
                 index.selectable(device, mention, false);
             }
         }
@@ -285,7 +312,10 @@ impl SpaceWaker {
             .prune(now);
         self.refresh_cooldowns();
         self.fanouts.prune();
-        let local = app.scoped_rooms().space_wake_local().map(|(_, account)| account);
+        let local = app
+            .scoped_rooms()
+            .space_wake_local()
+            .map(|(_, account)| account);
         #[cfg(test)]
         let local = local.or(self.test_presence);
         let Some(local_account) = local else {
@@ -342,9 +372,9 @@ impl SpaceWaker {
                 self.rooms.remove(room_id);
                 continue;
             }
-            let active = app
-                .scoped_rooms()
-                .space_wake_active_waker(*room_id, device.device_id(), now_ms);
+            let active =
+                app.scoped_rooms()
+                    .space_wake_active_waker(*room_id, device.device_id(), now_ms);
             #[cfg(test)]
             let active = active || self.test_presence == Some(local_account);
             if !active {
@@ -457,16 +487,28 @@ impl SpaceWaker {
 
         let first = pending.is_none();
         let round = pending.get_or_insert_with(WakeRound::default);
-        if first || !round.changed.is_empty() || round.parked.first_key_value().is_some_and(|((due, _), _)| *due <= now) {
+        if first
+            || !round.changed.is_empty()
+            || round
+                .parked
+                .first_key_value()
+                .is_some_and(|((due, _), _)| *due <= now)
+        {
             let Some(index) = room_index(&app, &mut self.rooms, room_id, now_ms) else {
-                if first { *pending = None; }
+                if first {
+                    *pending = None;
+                }
                 return Some(now + PASS_INTERVAL);
             };
             let mut selected = HashMap::new();
             let mut ready = HashSet::new();
             if first {
                 let mut requests: HashMap<RouteKey, Vec<Interest>> = HashMap::new();
-                let interests = facts.member_refs.iter().copied().chain(facts.reply_author)
+                let interests = facts
+                    .member_refs
+                    .iter()
+                    .copied()
+                    .chain(facts.reply_author)
                     .map(Interest::Member)
                     .chain(facts.role_refs.iter().copied().map(Interest::Role))
                     .chain([Interest::All, Interest::Channel(channel_id)]);
@@ -477,7 +519,11 @@ impl SpaceWaker {
                 }
                 for (key, interests) in requests {
                     if let Some(due) = self.backoff.due(&key).filter(|due| *due > now) {
-                        round.new_watches.extend(interests.iter().map(|&interest| Watch::Parked(key.clone(), interest)));
+                        round.new_watches.extend(
+                            interests
+                                .iter()
+                                .map(|&interest| Watch::Parked(key.clone(), interest)),
+                        );
                         round.parked.insert((due, key), interests);
                     } else {
                         index.select(&key, &interests, &mut selected);
@@ -485,8 +531,14 @@ impl SpaceWaker {
                     }
                 }
             }
-            while round.parked.first_key_value().is_some_and(|((due, _), _)| *due <= now) {
-                let Some(((_, key), interests)) = round.parked.pop_first() else { break };
+            while round
+                .parked
+                .first_key_value()
+                .is_some_and(|((due, _), _)| *due <= now)
+            {
+                let Some(((_, key), interests)) = round.parked.pop_first() else {
+                    break;
+                };
                 if let Some(due) = self.backoff.due(&key).filter(|due| *due > now) {
                     round.parked.insert((due, key), interests);
                     continue;
@@ -496,25 +548,46 @@ impl SpaceWaker {
             }
             for device in round.changed.drain() {
                 if let Some(row) = index.row(device) {
-                    ready.extend(row.registration.stores.as_slice().iter().map(|store| route_key(&store.mailbox)));
+                    ready.extend(
+                        row.registration
+                            .stores
+                            .as_slice()
+                            .iter()
+                            .map(|store| route_key(&store.mailbox)),
+                    );
                     selected.entry(device).or_insert_with(|| row.clone());
                 }
             }
             if !selected.is_empty() {
-                let index = scoped.space_wake_registration_index(room_id, selected.into_values().collect());
-                let targets = scoped.space_wake_targets(room_id, channel_id, &facts, &index, now_ms);
+                let index =
+                    scoped.space_wake_registration_index(room_id, selected.into_values().collect());
+                let targets =
+                    scoped.space_wake_targets(room_id, channel_id, &facts, &index, now_ms);
                 let coalesce = self.coalesce.lock().unwrap_or_else(PoisonError::into_inner);
                 let mut added = group_routes(
                     &index,
-                    targets.into_iter().map(|target| (target.account, target.class, target.devices)),
+                    targets
+                        .into_iter()
+                        .map(|target| (target.account, target.class, target.devices)),
                     |target| !coalesce.blocks(room_id, target, now),
                     |key| !ready.contains(key),
                 );
                 for route in &mut added.ready {
-                    round.new_watches.extend(route.entries.iter().flat_map(|entry| entry.devices.iter().copied().map(Watch::Device)));
+                    round.new_watches.extend(
+                        route
+                            .entries
+                            .iter()
+                            .flat_map(|entry| entry.devices.iter().copied().map(Watch::Device)),
+                    );
                     self.fanouts.share(route);
                 }
                 round.ready.append(&mut added.ready);
+                #[cfg(test)]
+                {
+                    self.peak_expansion.0 = self.peak_expansion.0.max(round.ready.len());
+                    let entries = round.ready.iter().map(|route| route.entries.len()).sum();
+                    self.peak_expansion.1 = self.peak_expansion.1.max(entries);
+                }
             }
         }
         let device = Arc::clone(&self.device);
@@ -909,8 +982,14 @@ struct FrameClaim {
 impl FrameClaim {
     fn settle(&mut self, key: &RouteKey, reply: FrameReply, room: RoomId, cooldowns: &Cooldowns) {
         let mut phones = self.phones.lock().unwrap_or_else(PoisonError::into_inner);
-        phones.settled.entry(key.clone()).or_default().extend(self.entries.drain(..));
-        if reply == FrameReply::Denied { return; }
+        phones
+            .settled
+            .entry(key.clone())
+            .or_default()
+            .extend(self.entries.drain(..));
+        if reply == FrameReply::Denied {
+            return;
+        }
         let now = Instant::now();
         let mut cooldowns = cooldowns.lock().unwrap_or_else(PoisonError::into_inner);
         for &target in &self.targets {
@@ -950,8 +1029,13 @@ struct WakeRound {
 impl WakeRound {
     fn next_due(&self) -> Option<Instant> {
         if self.ready.is_empty() {
-            self.deferred.keys().next().map(|(due, _)| *due).into_iter()
-                .chain(self.parked.keys().next().map(|(due, _)| *due)).min()
+            self.deferred
+                .keys()
+                .next()
+                .map(|(due, _)| *due)
+                .into_iter()
+                .chain(self.parked.keys().next().map(|(due, _)| *due))
+                .min()
         } else {
             Some(Instant::now())
         }
@@ -1044,7 +1128,9 @@ fn group_routes(
                 }
                 let mailbox = &store.mailbox;
                 let key = route_key(mailbox);
-                if skip_route(&key) { continue; }
+                if skip_route(&key) {
+                    continue;
+                }
                 let route_index = *by_key.entry(key).or_insert_with(|| {
                     let position = routes.len();
                     routes.push(RouteGroup::new(mailbox.clone()));
@@ -1110,13 +1196,19 @@ struct RoundDispatch<F> {
 }
 
 impl<F> RoundDispatch<F> {
-    fn claim(&self, key: &RouteKey, entries: &mut FrameTargets) -> Result<Option<FrameClaim>, watch::Receiver<()>> {
+    fn claim(
+        &self,
+        key: &RouteKey,
+        entries: &mut FrameTargets,
+    ) -> Result<Option<FrameClaim>, watch::Receiver<()>> {
         let mut phones = self.phones.lock().unwrap_or_else(PoisonError::into_inner);
         let coalesce = self.coalesce.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         let settled = phones.settled.get(key);
         entries.retain(|&(entry, target)| {
-            !settled.is_some_and(|seen| seen.contains(&entry)) && !phones.covered.contains(&target.device) && !coalesce.blocks(self.room, target, now)
+            !settled.is_some_and(|seen| seen.contains(&entry))
+                && !phones.covered.contains(&target.device)
+                && !coalesce.blocks(self.room, target, now)
         });
         if entries.is_empty() {
             return Ok(None);
@@ -1247,7 +1339,12 @@ where
             self.route.next = self.end;
             self.changes.retry.append(&mut self.page_retry);
             if let Some(mut claim) = self.claim.take() {
-                claim.settle(&self.route.key, reply, self.scope.room, &self.scope.coalesce);
+                claim.settle(
+                    &self.route.key,
+                    reply,
+                    self.scope.room,
+                    &self.scope.coalesce,
+                );
             }
         }
 
@@ -1424,7 +1521,9 @@ fn room_index<'a>(
                 );
                 continue;
             }
-            let roles = app.scoped_rooms().space_wake_account_roles(room_id, row.account);
+            let roles = app
+                .scoped_rooms()
+                .space_wake_account_roles(room_id, row.account);
             index.set(row, roles);
         }
         entry.insert(index);
@@ -1772,29 +1871,62 @@ mod tests {
         fn activate(&self, waker: &mut SpaceWaker) {
             // Stand in for the local presence session only. Admission, consent,
             // registration changes, scheduling and submission run through pass.
-            waker.test_presence = Some(waker.app.store().local_identity().unwrap().unwrap().account_id());
-            waker.app.scoped_rooms().set_waker_spaces(BTreeSet::from([self.scopes.0]));
+            waker.test_presence = Some(
+                waker
+                    .app
+                    .store()
+                    .local_identity()
+                    .unwrap()
+                    .unwrap()
+                    .account_id(),
+            );
+            waker
+                .app
+                .scoped_rooms()
+                .set_waker_spaces(BTreeSet::from([self.scopes.0]));
         }
 
         fn install(&self, waker: &SpaceWaker, mut row: SpaceWakeWakerRegistration) {
             row.room = self.scopes.0;
             row.registration.room = self.scopes.0;
-            assert_eq!(waker.app.store().set_space_wake_registration(
-                row.room, row.account, row.device, &row.registration,
-            ).unwrap(), row.registration.revision);
+            assert_eq!(
+                waker
+                    .app
+                    .store()
+                    .set_space_wake_registration(
+                        row.room,
+                        row.account,
+                        row.device,
+                        &row.registration,
+                    )
+                    .unwrap(),
+                row.registration.revision
+            );
             waker.app.sibling_wake.space_wake_registration_changed(
-                crate::sibling_wake::SpaceWakeRegistrationChange::Set(Box::new(row))
+                crate::sibling_wake::SpaceWakeRegistrationChange::Set(Box::new(row)),
             );
         }
 
         fn mention(&self, waker: &SpaceWaker, account: AccountId, at: u64) -> Message {
             use hub_core::channel_message_payload::{TextRef, TextRefTarget};
             let (room, channel) = self.scopes;
-            let sent = waker.app.scoped_rooms().send_text_with_refs(
-                &waker.device, room, channel, "@member hello",
-                &[TextRef { start: 0, end: 7, target: TextRefTarget::Member(account) }],
-                at, None,
-            ).unwrap();
+            let sent = waker
+                .app
+                .scoped_rooms()
+                .send_text_with_refs(
+                    &waker.device,
+                    room,
+                    channel,
+                    "@member hello",
+                    &[TextRef {
+                        start: 0,
+                        end: 7,
+                        target: TextRefTarget::Member(account),
+                    }],
+                    at,
+                    None,
+                )
+                .unwrap();
             (room, channel, sent.operation_id)
         }
     }
@@ -1815,8 +1947,13 @@ mod tests {
 
     async fn moved_during_backoff(count: usize, near_expiry: bool) {
         let (delivery, records, dials) = if near_expiry {
-            SpaceWakeDelivery::scripted(None, [(Duration::ZERO,
-                Err(DeliveryResult::RetryAfter(Duration::from_secs(90))))])
+            SpaceWakeDelivery::scripted(
+                None,
+                [(
+                    Duration::ZERO,
+                    Err(DeliveryResult::RetryAfter(Duration::from_secs(90))),
+                )],
+            )
         } else {
             SpaceWakeDelivery::scripted(Some([1; 32]), [])
         };
@@ -1833,8 +1970,22 @@ mod tests {
         waker.pass(now_ms).await;
         records.lock().unwrap().clear();
         assert!(waker.backoff.due(&route_key(1)).unwrap() > Instant::now());
-        let last = waker.pending.values().next().unwrap().round.as_ref().unwrap()
-            .deferred.values().next().unwrap().entries.last().unwrap().clone();
+        let last = waker
+            .pending
+            .values()
+            .next()
+            .unwrap()
+            .round
+            .as_ref()
+            .unwrap()
+            .deferred
+            .values()
+            .next()
+            .unwrap()
+            .entries
+            .last()
+            .unwrap()
+            .clone();
         let mut moved = row(space.member, 1, vec![wake_store(2, 42)]);
         moved.device = last.devices[0].1;
         moved.registration.level = SpaceWakeLevel::ALL;
@@ -1843,7 +1994,11 @@ mod tests {
         tokio::time::advance(Duration::from_secs(1)).await;
         waker.pass(now_ms + 1_000).await;
         let sent = records.lock().unwrap().clone();
-        assert_eq!(sent.len(), 1, "replacement must run before the old route is due");
+        assert_eq!(
+            sent.len(),
+            1,
+            "replacement must run before the old route is due"
+        );
         assert_eq!(sent[0].endpoint, [2; 32]);
         assert_eq!(sent[0].entries, vec![wake_entry(42)]);
         if !near_expiry {
@@ -1855,6 +2010,8 @@ mod tests {
         tokio::time::advance(MAX_MESSAGE_AGE).await;
         waker.pass(now_ms + 631_000).await;
         assert!(waker.pending.is_empty());
+        assert!(waker.waiting.by_room.is_empty());
+        assert_eq!(records.lock().unwrap().len(), 1);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1868,6 +2025,55 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn p3_takeover_parked_work_survives_a_registration_index_rebuild() {
+        let (delivery, records, dials) = SpaceWakeDelivery::scripted(None, []);
+        let (_dir, mut waker) = test_waker(delivery);
+        let space = TestSpace::create(&waker);
+        space.activate(&mut waker);
+        space.install(&waker, all_phone(space.member, 1, 1));
+        waker.backoff.record(route_key(1), DeliveryResult::RetryAfter(MAX_MESSAGE_AGE), Instant::now());
+        let message = space.post(&waker, 1_100);
+        waker.app.sibling_wake.space_wake_admitted(message, 1_100);
+        tokio::time::advance(SIBLING_WAKE_DELAY).await;
+        waker.pass(11_100).await;
+        assert_eq!(waker.pending.len(), 1);
+        let mut moved = all_phone(space.member, 1, 2);
+        moved.registration.revision = 2;
+        space.install(&waker, moved);
+        // Overflow of the notification queue leaves only a room invalidation.
+        waker.app.sibling_wake.take_space_wake_registration_changes();
+        waker.app.sibling_wake.space_wake_registration_rebuild(space.scopes.0);
+        waker.pass(11_101).await;
+        assert_eq!(*dials.lock().unwrap(), vec![[2; 32]]);
+        assert_eq!(records.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn p3_takeover_expired_parked_posts_release_their_subscriptions() {
+        let (delivery, records) = SpaceWakeDelivery::recording();
+        let (_dir, mut waker) = test_waker(delivery);
+        let space = TestSpace::create(&waker);
+        space.activate(&mut waker);
+        waker.backoff.record(route_key(1), DeliveryResult::RetryAfter(MAX_MESSAGE_AGE), Instant::now());
+        for id in 1..=8 {
+            space.install(&waker, all_phone(space.member, id, 1));
+            let at = 1_100 + id as u64;
+            let message = space.post(&waker, at);
+            waker.app.sibling_wake.space_wake_admitted(message, at);
+            tokio::time::advance(SIBLING_WAKE_DELAY).await;
+            waker.pass(501_100 + id as u64 * 10_000).await;
+        }
+        assert_eq!(waker.pending.len(), 8);
+        tokio::time::advance(Duration::from_secs(110)).await;
+        waker.pass(691_100).await;
+        assert!(waker.pending.is_empty());
+        assert!(waker.waiting.by_room.is_empty());
+        assert!(waker.queued.is_empty());
+        assert!(records.lock().unwrap().is_empty());
+    }
+
+
+    #[tokio::test(start_paused = true)]
     async fn p3_takeover_removing_a_fallback_does_not_replay_a_denial() {
         let (delivery, records) = SpaceWakeDelivery::replies([([2; 32], Ok(FrameReply::Denied))]);
         let (_dir, mut waker) = test_waker(delivery);
@@ -1878,7 +2084,9 @@ mod tests {
         space.install(&waker, registration.clone());
         let message = space.post(&waker, 1_100);
         waker.app.sibling_wake.space_wake_admitted(message, 1_100);
-        waker.backoff.record(route_key(1), DeliveryResult::Failed, Instant::now());
+        waker
+            .backoff
+            .record(route_key(1), DeliveryResult::Failed, Instant::now());
         tokio::time::advance(SIBLING_WAKE_DELAY).await;
         waker.pass(11_100).await;
         assert_eq!(records.lock().unwrap().len(), 1);
@@ -1889,7 +2097,11 @@ mod tests {
         waker.pass(11_101).await;
         tokio::time::advance(ROUTE_BACKOFF_MIN).await;
         waker.pass(41_100).await;
-        assert_eq!(records.lock().unwrap().len(), 1, "denied grant and slot replayed");
+        assert_eq!(
+            records.lock().unwrap().len(),
+            1,
+            "denied grant and slot replayed"
+        );
         assert!(waker.coalesce.lock().unwrap().by_target.is_empty());
         let fresh = space.post(&waker, 41_200);
         waker.app.sibling_wake.space_wake_admitted(fresh, 41_200);
@@ -1899,20 +2111,24 @@ mod tests {
         assert_eq!(waker.coalesce.lock().unwrap().by_target.len(), 1);
     }
 
-
     fn retained(waker: &SpaceWaker) -> (usize, usize) {
         let mut buffers = HashSet::new();
+        let mut lookups = 0;
         let mut entries = 0;
         for round in waker.pending.values().filter_map(|p| p.round.as_ref()) {
+            lookups += round.parked.len();
+            entries += round.parked.values().map(Vec::len).sum::<usize>();
             for route in round.ready.iter().chain(round.deferred.values()) {
-                for batch in std::iter::once(&route.entries).chain(route.following.iter().map(|c| &c.entries)) {
+                for batch in std::iter::once(&route.entries)
+                    .chain(route.following.iter().map(|c| &c.entries))
+                {
                     if buffers.insert(Arc::as_ptr(batch)) {
                         entries += batch.iter().map(|e| e.devices.len()).sum::<usize>();
                     }
                 }
             }
         }
-        (buffers.len(), entries)
+        (buffers.len() + lookups, entries)
     }
 
     async fn blocked_cost(n: usize, sparse: bool) -> (usize, usize, usize, usize, usize) {
@@ -1926,7 +2142,9 @@ mod tests {
         let other = TestSpace::add_member(&waker, space.scopes, 1_100);
         if sparse {
             for id in 1..=n {
-                let account = if id == 1 { other } else {
+                let account = if id == 1 {
+                    other
+                } else {
                     TestSpace::add_member(&waker, space.scopes, 1_100 + id as u64 * 50)
                 };
                 accounts.push(account);
@@ -1936,7 +2154,11 @@ mod tests {
             }
         }
         let start = Instant::now();
-        waker.backoff.record(route_key(1), DeliveryResult::RetryAfter(ROUTE_BACKOFF_MAX), start);
+        waker.backoff.record(
+            route_key(1),
+            DeliveryResult::RetryAfter(ROUTE_BACKOFF_MAX),
+            start,
+        );
         let mut peak = (0, 0);
         for id in 1..=n {
             let at = 2_000 + elapsed_ms(start, Instant::now());
@@ -1957,7 +2179,11 @@ mod tests {
         tokio::time::advance(ROUTE_BACKOFF_MAX).await;
         waker.pass(2_000 + elapsed_ms(start, Instant::now())).await;
         assert!(waker.pending.is_empty());
-        let reads = waker.registration_reads.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(waker.waiting.by_room.is_empty());
+        assert_eq!(waker.peak_expansion, (1, if sparse { 1 } else { n }));
+        let reads = waker
+            .registration_reads
+            .load(std::sync::atomic::Ordering::Relaxed);
         let visits = waker.rooms[&space.scopes.0].examined();
         let mut sent = HashSet::new();
         let mut bytes = 0;
@@ -1966,13 +2192,24 @@ mod tests {
             for entry in &record.entries {
                 assert!(sent.insert(*entry));
             }
-            bytes += hub_core::codec::encode_canonical_body(&hub_core::mailbox::requests::SpaceWake {
-                entries: BoundedVec::new(record.entries.clone()).unwrap(),
-                ext: Default::default(),
-            }).unwrap().len();
+            bytes +=
+                hub_core::codec::encode_canonical_body(&hub_core::mailbox::requests::SpaceWake {
+                    entries: BoundedVec::new(record.entries.clone()).unwrap(),
+                    ext: Default::default(),
+                })
+                .unwrap()
+                .len();
         }
         assert_eq!(sent.len(), n);
-        eprintln!("sparse={sparse} n={n} reads={reads} visits={visits} peak_buffers={} peak_entries={} bytes={bytes}", peak.0, peak.1);
+        eprintln!(
+            "sparse={sparse} n={n} reads={reads} visits={visits} peak_buffers={} peak_entries={} peak_expansion={:?} bytes={bytes}",
+            peak.0, peak.1, waker.peak_expansion
+        );
+        // Wait beyond both the cooldown and the message life. Neither an
+        // admission notification nor a registration update can revive the batch.
+        tokio::time::advance(MAX_MESSAGE_AGE).await;
+        waker.pass(2_000 + elapsed_ms(start, Instant::now())).await;
+        assert!(waker.coalesce.lock().unwrap().by_target.is_empty());
         (reads, visits, peak.0, peak.1, bytes)
     }
 
@@ -1980,7 +2217,10 @@ mod tests {
     async fn p3_takeover_single_mentions_read_only_the_selected_phone() {
         let small = blocked_cost(4, true).await;
         let large = blocked_cost(8, true).await;
-        assert!(small.0 <= 8 && large.0 <= 16, "reads: {small:?} -> {large:?}");
+        assert!(
+            small.0 <= 8 && large.0 <= 16,
+            "reads: {small:?} -> {large:?}"
+        );
         assert!(large.1 <= 2 * small.1 && large.4 <= 2 * small.4);
         assert!(large.2 <= 8 && large.3 <= 8);
     }
@@ -1989,11 +2229,13 @@ mod tests {
     async fn p3_takeover_interleaved_registrations_do_not_pin_old_memberships() {
         let small = blocked_cost(8, false).await;
         let large = blocked_cost(16, false).await;
-        assert!(small.3 <= 8 && large.3 <= 16, "retained: {small:?} -> {large:?}");
+        assert!(
+            small.3 <= 8 && large.3 <= 16,
+            "retained: {small:?} -> {large:?}"
+        );
         assert!(large.0 <= 2 * small.0 && large.1 <= 2 * small.1);
         assert!(large.2 <= 16 && large.4 <= 2 * small.4);
     }
-
 
     #[tokio::test(start_paused = true)]
     async fn p3_review_clear_during_dial_skips_only_the_cleared_phone() {

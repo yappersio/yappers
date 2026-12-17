@@ -74,7 +74,9 @@ impl DeliveryIndex {
             }
         }
         #[cfg(test)]
-        { self.indexed += 1; }
+        {
+            self.indexed += 1;
+        }
         self.rows.insert(device, Registration { row, interests });
         self.selectable(device, true, true);
         self.selectable(device, false, true);
@@ -89,7 +91,9 @@ impl DeliveryIndex {
     /// Cooldown changes affect just the accepted phone and class. Removing it
     /// from the lookup avoids revisiting every covered phone on each queued post.
     pub(super) fn selectable(&mut self, device: WakeDevice, mention: bool, enabled: bool) {
-        let Some(registration) = self.rows.get(&device) else { return };
+        let Some(registration) = self.rows.get(&device) else {
+            return;
+        };
         for store in registration.row.registration.stores.as_slice() {
             let key = route_key(&store.mailbox);
             for &interest in &registration.interests {
@@ -97,7 +101,12 @@ impl DeliveryIndex {
                     continue;
                 }
                 if enabled {
-                    self.by_interest.entry(interest).or_default().entry(key.clone()).or_default().insert(device);
+                    self.by_interest
+                        .entry(interest)
+                        .or_default()
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(device);
                 } else if let Entry::Occupied(mut routes) = self.by_interest.entry(interest) {
                     if let Entry::Occupied(mut members) = routes.get_mut().entry(key.clone()) {
                         members.get_mut().remove(&device);
@@ -122,7 +131,10 @@ impl DeliveryIndex {
     }
 
     pub(super) fn routes(&self, interest: Interest) -> impl Iterator<Item = &RouteKey> {
-        self.by_interest.get(&interest).into_iter().flat_map(HashMap::keys)
+        self.by_interest
+            .get(&interest)
+            .into_iter()
+            .flat_map(HashMap::keys)
     }
 
     pub(super) fn select(
@@ -132,7 +144,11 @@ impl DeliveryIndex {
         selected: &mut HashMap<WakeDevice, SpaceWakeWakerRegistration>,
     ) {
         for interest in interests {
-            let Some(devices) = self.by_interest.get(interest).and_then(|routes| routes.get(route)) else {
+            let Some(devices) = self
+                .by_interest
+                .get(interest)
+                .and_then(|routes| routes.get(route))
+            else {
                 continue;
             };
             #[cfg(test)]
@@ -283,7 +299,6 @@ impl RoomRegistrationIndex {
     pub(crate) fn examined(&self) -> usize {
         self.examined.get()
     }
-
 }
 
 #[cfg(test)]
@@ -380,7 +395,10 @@ mod tests {
         let mut index = DeliveryIndex::default();
         let interest = Interest::Member(account(0));
         for step in 0..N {
-            index.set(row(account(step), SpaceWakeLevel::MENTIONS), BTreeSet::new());
+            index.set(
+                row(account(step), SpaceWakeLevel::MENTIONS),
+                BTreeSet::new(),
+            );
             let mut selected = HashMap::new();
             for route in index.routes(interest) {
                 index.select(route, &[interest], &mut selected);
