@@ -23,6 +23,11 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use super::projection::SpaceWakeMessageFacts;
 
+#[cfg(test)]
+std::thread_local! {
+    static FAIL_WAKE_GOVERNANCE: std::cell::Cell<Option<RoomId>> = const { std::cell::Cell::new(None) };
+}
+
 /// What one waker answered a member's sealed registration (#170).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SpaceWakeAck {
@@ -361,9 +366,41 @@ impl ScopedRoomUseCases {
         self.app.scoped_room_runtime.space_presence().local_device()
     }
 
-    /// The sender requires current membership for every wake target.
-    pub(crate) fn space_wake_membership(&self, room_id: RoomId, account: AccountId) -> bool {
-        governance::state(&self.app, room_id).is_ok_and(|state| state.is_member(account))
+    #[cfg(test)]
+    pub(crate) fn fail_next_wake_governance_read(&self, room_id: RoomId) {
+        FAIL_WAKE_GOVERNANCE.set(Some(room_id));
+    }
+
+    fn wake_governance(
+        &self,
+        room_id: RoomId,
+    ) -> Result<Arc<GovernanceState>, super::ScopedRoomError> {
+        #[cfg(test)]
+        if FAIL_WAKE_GOVERNANCE.get() == Some(room_id) {
+            FAIL_WAKE_GOVERNANCE.set(None);
+            return Err(super::ScopedRoomError::ActionAdmissionUnavailable);
+        }
+        governance::state(&self.app, room_id)
+    }
+
+    /// The waker checks a whole registration load against one governance
+    /// snapshot. A failed read or missing genesis defers the load.
+    pub(crate) fn space_wake_membership_lookup(
+        &self,
+        room_id: RoomId,
+    ) -> Option<impl Fn(AccountId) -> Option<bool>> {
+        let state = self.wake_governance(room_id).ok()?;
+        state.genesis_operation_id()?;
+        Some(move |account| known_membership(&state, account))
+    }
+
+    /// Only a verified departure permits membership-based cleanup.
+    pub(crate) fn space_wake_membership(
+        &self,
+        room_id: RoomId,
+        account: AccountId,
+    ) -> Option<bool> {
+        self.space_wake_membership_lookup(room_id)?(account)
     }
 
     /// Member-side cleanup needs proof of prior standing before clearing.
