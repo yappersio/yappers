@@ -53,6 +53,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { chromium, webkit } from "playwright-core";
+import { auditTimelineHistory } from "./timeline-history.mjs";
 
 import { launchBundledChromium } from "../visual/compare.mjs";
 import { buildContactSheet } from "./contact-sheet.mjs";
@@ -891,7 +892,9 @@ async function capture(browser, group, options, defects, notes) {
       .catch((error) => errors.push(`Scenario readiness: ${error.message}`));
     const scenarioSteps = SCENARIO_CATALOGUE[first.scenario]?.steps ?? [];
     for (const step of scenarioSteps) {
-      if (step.kind === "click" || step.kind === "scroll") {
+      if (step.kind === "timeline-history") {
+        errors.push(...await auditTimelineHistory(page, step.timeline, first.name));
+      } else if (step.kind === "click" || step.kind === "scroll") {
         const name = await page.evaluate(key => window.__HUB_PREVIEW__.t(key), step.nameKey);
         const target = page.getByRole(step.role, { name, exact: true }).first();
         if (step.kind === "scroll") await target.scrollIntoViewIfNeeded(); else await target.click();

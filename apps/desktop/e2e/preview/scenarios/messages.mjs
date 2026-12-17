@@ -29,6 +29,10 @@ const inboxMenu = [
 ];
 
 export const MESSAGES_SCENARIOS = [
+  { id: "timeline-history-dm", world: "default", route: aiko,
+    steps: [{ kind: "timeline-history", timeline: "dm" }] },
+  { id: "timeline-history-space", world: "default", route: tokyoGeneral,
+    steps: [{ kind: "timeline-history", timeline: "space" }] },
   {
     id: "message-invite-load-preview",
     world: "message-body",

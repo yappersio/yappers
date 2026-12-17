@@ -28,7 +28,7 @@ import { dmCallBackend } from "./dm-call-backend.mjs";
 import { mailboxHandlers } from "./mailbox-backend.mjs";
 import { relayHandlers } from "./relay-backend.mjs";
 import { saveFileHandlers } from "./save-file-backend.mjs";
-import { createScopedContext } from "./scoped-context.mjs";
+import { createScopedContext, scope } from "./scoped-context.mjs";
 import { governanceHandlers } from "./scoped-governance.mjs";
 import { linkPreviewHandlers } from "./scoped-link-preview.mjs";
 import { messageHandlers } from "./scoped-messages.mjs";
@@ -43,6 +43,7 @@ import { voiceBackend } from "./scoped-voice.mjs";
 import { shortCodeHandlers } from "./short-code-backend.mjs";
 import { soundboardHandlers } from "./scoped-soundboard.mjs";
 import { pushSettingsHandlers } from "./push-settings.mjs";
+import { messageRecord } from "./scoped-state.mjs";
 
 /**
  * `world` is `buildPreviewWorld(scenario)`; `host` is described on
@@ -87,6 +88,11 @@ export function createScopedBackend(world, host) {
   };
 
   return {
+    receiveTimelineMessage(spaceId, channelId, text) {
+      const channel = context.space(spaceId).channels.find((candidate) => candidate.channelId === channelId);
+      channel.messages.push(messageRecord("tokyo", "general", world.localKey, channel.messages.length, ["aiko", 0, text]));
+      context.invalidate(scope.channel(spaceId, channelId));
+    },
     handles(command) {
       return Object.hasOwn(commands, command);
     },

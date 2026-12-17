@@ -7,6 +7,7 @@
 // same times; and the ticker that moves the voice speaking set on.
 
 import { installTauriMock } from "../product-shell-mock.mjs";
+import { seedTimelineHistory, timelineHistoryProbe } from "./timeline-history-backend.mjs";
 import { createAppLockBackend, readLockParams } from "./app-lock-backend.mjs";
 import { createChatLockBackend } from "./chat-lock-backend.mjs";
 import { stagePastedPiece } from "./composer-attachments.mjs";
@@ -70,6 +71,7 @@ export function installPreviewBackend({ scenario, previewId, delayMs, liveClock,
     voiceIdle,
     salvage: salvageWorld,
   });
+  if (previewId === "timeline-history-dm" || previewId === "timeline-history-space") seedTimelineHistory(world);
   if (typeof previewId === "string" && previewId.startsWith("history-share")) {
     // The restore hint is a restored device's one-line offer; every share scenario is one.
     world.snapshot.account.restoredAtMs = BASE_TIME_MS - 2 * 3_600_000;
@@ -156,6 +158,8 @@ export function installPreviewBackend({ scenario, previewId, delayMs, liveClock,
   // it from here instead, the same way it reads a scoped message's delivery
   // from the scoped backend's events).
   const directMessages = createDirectMessageBackend(world, host, window.__HUB_TEST__);
+  const timelineProbe = world.timelineHistory ? timelineHistoryProbe(directMessages, scoped) : null;
+  if (timelineProbe !== null) window.__HUB_TIMELINE_TEST__ = timelineProbe;
   const historyShare = createDmHistoryShareBackend(previewId);
   const pairing = createPairingBackend();
   const pendingSends = createPendingSendsBackend();
@@ -242,6 +246,7 @@ export function installPreviewBackend({ scenario, previewId, delayMs, liveClock,
       return args.target.kind === "directMessage"
         ? directMessages.invoke(command, args) : scoped.invoke(command, args);
     }
+    if (timelineProbe !== null) await timelineProbe.beforeRead(command, args);
     const result = await (directMessages.handles(command)
       ? directMessages.invoke(command, args)
       : mockInvoke(command, args));
