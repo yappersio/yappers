@@ -811,7 +811,9 @@ export function DevicesStep({ accountId, devices: reviewed, onDone }: { accountI
   const chosenDevices = restoreRemovalTargets(currentReviewed, liveDevices, choices);
   const chosen = new Set(chosenDevices.map((device) => device.deviceId));
   const [busy, setBusy] = useState(false);
-  const named = devices.map((device) => ({ ...device, isLocal: false }));
+  // #76/#84: names are numbered from the account's whole roster (including hidden removed
+  // devices) exactly as the ledger, connection list and inspector number them.
+  const namingRoster = liveDevices ?? devices.map((device) => ({ ...device, isLocal: false }));
   const now = Date.now();
   const seen = (atMs: number | null) => {
     if (atMs === null) return text.notSeen;
@@ -898,7 +900,7 @@ export function DevicesStep({ accountId, devices: reviewed, onDone }: { accountI
       </>}>
       <ul data-scope="restore-devices" data-part="list" className="hub-has-scope hub-scope-restore-devices hub-has-part hub-part-list">
         {devices.map((device) => {
-          const name = deviceDisplayName({ ...device, isLocal: false }, named, messages.devices);
+          const name = deviceDisplayName({ ...device, isLocal: false }, namingRoster, messages.devices);
           const platform = device.platform === null ? null : (text.platform[device.platform] ?? device.platform);
           const removal = removalOf(device);
           return (

@@ -165,6 +165,13 @@ function checkboxes(tree: AnyElement[]): AnyElement[] {
   return tree.filter((element) => typeof element.props.onCheckedChange === "function");
 }
 
+function textOf(node: unknown): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  if (!isValidElement(node)) return "";
+  return textOf((node as AnyElement).props.children);
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => { resolve = done; });
@@ -248,6 +255,29 @@ it("preserves a deliberate removal through the fresh post-password check (#84)",
     undefined,
   );
   expect(toast.show).not.toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: "restore-remove-skipped" }));
+});
+
+it("numbers unnamed restore devices from the full account roster, including a hidden removed device (#76/#84)", async () => {
+  const removed = snapshot("a".repeat(32), { status: "revoked", name: null });
+  const second = snapshot("b".repeat(32), { name: null });
+  const third = snapshot("c".repeat(32), { name: null });
+  testState.liveDevices = [
+    snapshot("0".repeat(32), { isLocal: true, name: "This phone", unused: false }),
+    removed,
+    second,
+    third,
+  ];
+  hooks = new DeviceHooks({
+    accountId: ACCOUNT,
+    devices: [
+      review(second.deviceId, { name: null, unused: true }),
+      review(third.deviceId, { name: null, unused: true }),
+    ],
+    onDone: vi.fn(),
+  });
+  const labels = checkboxes(elementsOf(hooks.render())).map((box) => textOf(box.props.label));
+  expect(labels[0]).toContain("Another device 2 · Linux");
+  expect(labels[1]).toContain("Another device 3 · Linux");
 });
 
 it("keeps explicit failed-removal retries separate from the recheck (#84)", async () => {
