@@ -267,6 +267,28 @@ fn view<'a>(author: &'a str, text: &'a str, at: u64) -> ChannelNoticeView<'a> {
 
 #[test]
 fn notice_003_seen_before_display() {
+    use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomOperationId};
+    use hub_store::{RoomScopedReadMarkerPosition, Store};
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let (reader, room, channel) = (
+        AccountId::from_bytes([1; 32]),
+        RoomId::from_bytes([2; 32]),
+        RoomChannelId::from_bytes([3; 32]),
+    );
+    let seen_at = RoomScopedReadMarkerPosition::new(9_000, RoomOperationId::from_bytes([2; 32]));
+    let evidence = store.room_scoped_read_hint_evidence(reader).unwrap();
+    let adopted = store
+        .adopt_room_scoped_read_markers_if_evidence_current(
+            reader, room, &[(channel, seen_at)], evidence,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(adopted[0].moved);
+    let marker = store.room_scoped_read_marker(reader, room, channel).unwrap();
+    assert_eq!(marker, Some(seen_at));
+
     let names = vec!["Ada".to_owned()];
     // A sibling read the message created at second 9 before this device admitted it.
     let seen = view("bob", "hi @Ada", 12_000);
