@@ -1109,7 +1109,7 @@ async fn a_fresh_joiner_sees_who_is_in_voice_within_seconds() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn a_new_member_can_join_voice_while_channel_admission_catches_up() {
+async fn a_new_member_can_join_voice_across_channel_creation_and_grant() {
     let owner = TestAccount::create("TEST-voice-owner").await;
     let joiner = TestAccount::create("TEST-voice-member").await;
     let (room_id, _) = space_with_members(&owner, &[], 1_000);
@@ -1138,6 +1138,18 @@ async fn a_new_member_can_join_voice_while_channel_admission_catches_up() {
         authoring::channel_scope(room_id, voice),
     )
     .unwrap();
+    let (creation, grants): (Vec<_>, Vec<_>) = channel_ops
+        .into_iter()
+        .partition(|operation| operation.unsigned.id_body.author_seq == 1);
+    assert_eq!(creation.len(), 1);
+    joiner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, creation, Vec::new())
+        .unwrap();
+    let state = governance::state(&joiner.app, room_id).unwrap();
+    assert_eq!(state.channel_type(voice), Some(RoomChannelType::VOICE));
+    assert!(state.voice_standing(joiner.account_id(), voice).is_none());
 
     let app = Arc::clone(&joiner.app);
     let device = Arc::clone(&joiner.device);
@@ -1147,16 +1159,18 @@ async fn a_new_member_can_join_voice_while_channel_admission_catches_up() {
         app.scoped_rooms().join_voice(&device, room_id, voice)
     });
     started.await.unwrap();
-    // The same worker can admit the channel only after the join starts.
+    // The same worker can admit the grants only after the join starts.
     let app = Arc::clone(&joiner.app);
     tokio::spawn(async move {
         app.scoped_rooms()
-            .import_operations(room_id, channel_ops, Vec::new())
+            .import_operations(room_id, grants, Vec::new())
             .unwrap();
     })
     .await
     .unwrap();
-    join.await
+    tokio::time::timeout(Duration::from_secs(1), join)
+        .await
+        .unwrap()
         .unwrap()
         .expect("join as soon as channel standing commits");
     assert_eq!(in_voice(&joiner, room_id, voice), [joiner.account_id()]);

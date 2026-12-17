@@ -34,6 +34,13 @@ thread_local! {
     /// Whole-account evidence loads -- every relationship document, reservation and peer
     /// governance -- this thread ran, for the per-action cost measurements.
     static FULL_EVIDENCE_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_CORE_WRITES: std::cell::Cell<Option<(AccountId, usize)>> = const { std::cell::Cell::new(None) };
+    static TEST_DIRTY_PEER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn record_dirty_peer_visits_for_test(visits: usize) {
+    TEST_DIRTY_PEER_VISITS.set(TEST_DIRTY_PEER_VISITS.get() + visits);
 }
 /// How many whole-account evidence loads this thread ran since the last call.
 #[cfg(any(test, feature = "test-support"))]
@@ -1493,7 +1500,7 @@ impl<'store> AccountViewRepository<'store> {
     ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
         let read = self.store.database().begin_read()?;
         note_evidence_load();
-        load_evidence_in_read_inner(
+        let evidence = load_evidence_in_read_inner(
             &read,
             account_id,
             None,
@@ -1501,7 +1508,43 @@ impl<'store> AccountViewRepository<'store> {
             false,
             EvidenceScope::Account,
             self.clock_ms(),
-        )
+        )?;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            drop(read);
+            self.commit_test_core_write(account_id);
+        }
+        Ok(evidence)
+    }
+
+    /// Injects account-core writes after the following evidence snapshots are read.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_core_writes_after_read_for_test(&self, account: AccountId, writes: usize) {
+        TEST_CORE_WRITES.set((writes > 0).then_some((account, writes)));
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn commit_test_core_write(&self, account: AccountId) {
+        if let Some((target, remaining)) = TEST_CORE_WRITES.get()
+            && account == target
+        {
+            self.set_core_writes_after_read_for_test(account, remaining - 1);
+            touch_account_evidence_for_test(self.store, account);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn mark_peers_dirty_for_test(&self, account: AccountId, peers: &[AccountId]) {
+        let write = self.store.database().begin_write().unwrap();
+        for peer in peers {
+            crate::account_evidence::touch_peer_in_write(&write, account, *peer).unwrap();
+        }
+        write.commit().unwrap();
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn take_dirty_peer_visits_for_test(&self) -> usize {
+        TEST_DIRTY_PEER_VISITS.replace(0)
     }
 
     /// P-2: one peer's view evidence -- its reservation, relationship document, governance pair

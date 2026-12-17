@@ -173,6 +173,8 @@ pub(crate) fn dirty_peers(
             decode_dirty_value(value.value())?,
         ));
     }
+    #[cfg(any(test, feature = "test-support"))]
+    super::record_dirty_peer_visits_for_test(marks.len());
     Ok(marks)
 }
 

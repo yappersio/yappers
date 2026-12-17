@@ -192,7 +192,7 @@ mod tests {
     use std::sync::Arc;
 
     use hub_core::{
-        friend::FriendDisplayName, room_scoped_control::RoomScopedJoinPolicy,
+        friend::FriendDisplayName, ids::AccountId, room_scoped_control::RoomScopedJoinPolicy,
         sender_authority::ArtifactAuthorityPageSequence,
     };
     use hub_crypto::{AccountMnemonic, OsEntropy};
@@ -200,8 +200,7 @@ mod tests {
 
     use crate::{FriendRequestIngress, friend_test_hooks, friend_test_support as friends};
 
-    #[test]
-    fn create_space_survives_a_committed_unrelated_account_action() {
+    fn account_with_staged_relationship() -> friends::account::Account {
         let words = AccountMnemonic::generate(&mut OsEntropy).unwrap();
         let local = friends::account::Account::new(&words.expose_words(), 31);
         let words = AccountMnemonic::generate(&mut OsEntropy).unwrap();
@@ -275,18 +274,51 @@ mod tests {
                 .publication_in_flight(local.id)
                 .unwrap()
         );
+        local
+    }
+
+    #[test]
+    fn create_space_survives_a_committed_unrelated_account_action() {
+        let local = account_with_staged_relationship();
         let rooms = local.app.scoped_rooms();
         let created = rooms
             .create_space_with_policy(
                 &local.device,
                 "TEST Space",
                 RoomScopedJoinPolicy::APPROVAL,
-                now + 3,
+                hub_core::time::unix_now_ms_saturating(),
             )
             .expect("Space genesis is independent of relationship publication");
         assert_eq!(
             rooms.join_policy(created.room_id).unwrap(),
             RoomScopedJoinPolicy::APPROVAL
         );
+    }
+
+    #[test]
+    fn warm_space_admission_visits_no_dirty_peers() {
+        let local = account_with_staged_relationship();
+        let created = local
+            .app
+            .scoped_rooms()
+            .create_space(
+                &local.device,
+                "TEST warm Space",
+                hub_core::time::unix_now_ms_saturating(),
+            )
+            .unwrap();
+        let views = local.app.store().account_views();
+        let visits = [32_u8, 64].map(|n| {
+            let peers: Vec<_> = (1..=n)
+                .map(|peer| AccountId::from_bytes([peer; 32]))
+                .collect();
+            views.mark_peers_dirty_for_test(local.id, &peers);
+            views.take_dirty_peer_visits_for_test();
+            for _ in 0..n {
+                local.app.check_space_action(created.room_id).unwrap();
+            }
+            views.take_dirty_peer_visits_for_test()
+        });
+        assert_eq!(visits, [0, 0], "dirty-peer visits for N and 2N checks");
     }
 }

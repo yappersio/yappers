@@ -3891,33 +3891,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_space_survives_an_unrelated_account_publication() {
+    async fn create_space_survives_unrelated_writes_during_each_core_read() {
         let (_directory, state) = ready_state().await;
-        let gate = super::super::NetworkOperationTestGate::default();
-        state.device_unlock_gates.lock().await.before_network = Some(gate.clone());
-
-        let create = state.scoped_create_space_with_default_channels(
-            "Concurrent Space".to_owned(),
-            "approval".to_owned(),
-        );
-        let unrelated_write = async {
-            gate.wait_until_entered().await;
-            let store = state.app.store();
-            let local = store.local_identity().unwrap().unwrap().account_id();
-            let peer = hub_core::ids::AccountId::from_bytes([77; 32]);
-            // Model a staged relationship write invalidating the account view
-            // while its publication still owns the pair's gate.
-            hub_store::reserve_relationship_peers_for_test(store, local, &[peer]);
-            hub_store::hold_relationship_publication_gate_for_test(store, local, peer);
-            hub_store::touch_account_evidence_for_test(store, local);
-            gate.release();
-        };
-        let (created, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            tokio::join!(create, unrelated_write)
-        })
-        .await
-        .expect("Space creation completes with a relationship publication in flight");
-        let created = created.expect("unrelated account evidence does not block Space genesis");
+        let store = state.app.store();
+        let local = store.local_identity().unwrap().unwrap().account_id();
+        let views = store.account_views();
+        hub_store::touch_account_evidence_for_test(store, local);
+        views.set_core_writes_after_read_for_test(local, 3);
+        let created = state
+            .scoped_create_space_with_default_channels(
+                "Concurrent Space".to_owned(),
+                "approval".to_owned(),
+            )
+            .await;
+        views.set_core_writes_after_read_for_test(local, 0);
+        let created = created.expect("concurrent core writes must allow Space genesis");
+        let spaces = state.scoped_list_spaces().await.unwrap();
+        assert_eq!(spaces.spaces.len(), 1);
+        assert_eq!(spaces.spaces[0].space_id, created.space_id);
         assert!(created.default_channels_error.is_none());
         assert_eq!(
             listed_channels(&state, &created.space_id).await,
