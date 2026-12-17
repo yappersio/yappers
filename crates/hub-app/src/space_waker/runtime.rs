@@ -863,13 +863,6 @@ struct FrameCheck {
     replacements: Vec<Replacement>,
 }
 
-impl FrameCheck {
-    fn extend(&mut self, check: Self) {
-        self.retry.extend(check.retry);
-        self.replacements.extend(check.replacements);
-    }
-}
-
 struct RoundDispatch<F> {
     room: RoomId,
     coalesce: Cooldowns,
@@ -919,6 +912,7 @@ struct RouteFrames<'a, F> {
     deadline: Instant,
     end: usize,
     claim: Option<FrameClaim>,
+    page_retry: FrameTargets,
     changes: FrameCheck,
 }
 
@@ -929,6 +923,7 @@ where
     async fn next(&mut self, reply: Option<FrameReply>) -> Option<Vec<WakeEntry>> {
         if let Some(reply) = reply {
             self.route.next = self.end;
+            self.changes.retry.append(&mut self.page_retry);
             if let Some(claim) = self.claim.take()
                 && reply == FrameReply::Accepted
             {
@@ -973,8 +968,10 @@ where
             };
             match self.scope.claim(&mut candidates) {
                 Ok(claim) => {
-                    self.changes.extend(check);
+                    self.changes.replacements.extend(check.replacements);
                     if let Some(claim) = claim {
+                        // Until this frame settles, its cursor already retains the uncertain rows.
+                        self.page_retry = check.retry;
                         self.claim = Some(claim);
                         let distinct: HashSet<_> =
                             candidates.into_iter().map(|(entry, _)| entry).collect();
@@ -982,6 +979,7 @@ where
                         frame.sort_unstable();
                         return Some(frame);
                     }
+                    self.changes.retry.extend(check.retry);
                     self.route.next = self.end;
                 }
                 Err(mut settled) => {
@@ -1020,6 +1018,7 @@ async fn send_route(
         scope: &scope,
         deadline,
         claim: None,
+        page_retry: Vec::new(),
         changes: FrameCheck::default(),
     };
     let result = delivery.deliver(&mailbox, deadline, &mut frames).await;
