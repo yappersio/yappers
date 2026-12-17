@@ -91,13 +91,32 @@ pub(super) fn record_stored_registration(
     upsert_registration(&mut next.registrations, record);
 }
 
-impl PushNetwork {
+pub(crate) trait MemberSessions {
+    async fn dial(&self, room: RoomId, account: AccountId, device: DeviceId);
+    async fn send(&self, room: RoomId, endpoint: IrohEndpointId, revision: u32, sealed: hub_core::space_wake::SealedSpaceWakeRegistration) -> Option<crate::scoped_room::SpaceWakeAck>;
+}
+
+impl MemberSessions for ScopedRoomSessionClient {
+    async fn dial(&self, room: RoomId, account: AccountId, device: DeviceId) {
+        self.ensure_session_with_device(room, account, device).await;
+    }
+    async fn send(&self, room: RoomId, endpoint: IrohEndpointId, revision: u32, sealed: hub_core::space_wake::SealedSpaceWakeRegistration) -> Option<crate::scoped_room::SpaceWakeAck> {
+        self.send_space_wake(room, endpoint, revision, sealed).await
+    }
+}
+
+pub(crate) struct WakeMember<'a> {
+    pub(crate) app: &'a std::sync::Arc<HubApp>,
+    pub(crate) account_id: AccountId,
+}
+
+impl WakeMember<'_> {
     /// Plans and applies one Space's member-side registration at `now_ms`.
     /// Called by the host's push task; the plan is pure and the wire effects
     /// are exactly the grant decisions and sealed registrations it names.
     pub(crate) async fn reconcile_space_wake(
         &self,
-        sessions: &ScopedRoomSessionClient,
+        sessions: &impl MemberSessions,
         room_id: RoomId,
         now_ms: u64,
     ) -> Result<bool, SpaceWakeRunError> {
@@ -243,7 +262,7 @@ impl PushNetwork {
             if active {
                 current_after_dial = current()
                     && wake_target_after_dial(
-                        sessions.ensure_session_with_device(room_id, *waker_account, *waker_device),
+                        sessions.dial(room_id, *waker_account, *waker_device),
                         current,
                     )
                     .await;
@@ -252,7 +271,7 @@ impl PushNetwork {
                 // Former members use the sessions they still hold.
                 let _ = tokio::time::timeout(
                     DIAL_WAIT,
-                    sessions.ensure_session_with_device(room_id, *waker_account, *waker_device),
+                    sessions.dial(room_id, *waker_account, *waker_device),
                 )
                 .await;
             }
@@ -436,7 +455,7 @@ impl PushNetwork {
     )]
     async fn send_registration(
         &self,
-        sessions: &ScopedRoomSessionClient,
+        sessions: &impl MemberSessions,
         room_id: RoomId,
         endpoint: hub_core::ids::IrohEndpointId,
         waker_account: AccountId,
@@ -462,7 +481,7 @@ impl PushNetwork {
             )?;
             let ack = tokio::time::timeout(
                 DIAL_WAIT,
-                sessions.send_space_wake(room_id, endpoint, registration.revision, sealed),
+                sessions.send(room_id, endpoint, registration.revision, sealed),
             )
             .await
             .ok()
@@ -655,7 +674,7 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
             let network = network.clone();
             let sessions = sessions.clone();
             async move {
-                network
+                WakeMember { app: &network.app, account_id: network.account_id }
                     .reconcile_space_wake(&sessions, room, super::super::transport::wall_ms())
                     .await
             }
@@ -821,6 +840,11 @@ mod tests {
             () = tokio::task::yield_now() => {}
         }
         app.sibling_wake.space_wake_changed.notify_one();
+        tokio::select! {
+            _ = &mut wait => panic!("an incoming message woke the member sweep"),
+            () = tokio::task::yield_now() => {}
+        }
+        app.sibling_wake.member_policy_changed.notify_one();
         tokio::time::timeout(std::time::Duration::from_secs(1), &mut wait)
             .await
             .expect("a Space-wake change wakes the member runtime");

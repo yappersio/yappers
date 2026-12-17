@@ -1416,3 +1416,186 @@ async fn registration_003_review_exact_waker_loses_authority_when_admin_is_remov
         .unwrap();
     assert!(!rooms.space_wake_current_waker(room, waker, 1_211));
 }
+
+struct MemberTest {
+    phone: TestAccount,
+    peer: TestAccount,
+    room: RoomId,
+    now: u64,
+}
+
+impl MemberTest {
+    fn new() -> Self {
+        let phone = TestAccount::create("member test phone");
+        phone.install_mailbox("member test phone");
+        let peer = TestAccount::create("member test peer");
+        let (room, _) = room_with_members(&phone, &[&peer], 1_000);
+        phone.app.scoped_rooms().appoint_admin(phone.device(), room, peer.account_id(), 1_200).unwrap();
+        import_space(&phone, &peer, room);
+        peer.app.scoped_rooms().set_waker_spaces(BTreeSet::from([room]));
+        let now = hub_core::time::unix_now_ms_saturating();
+        let (device, _) = phone.unlocked.duplicate_vault_session().unwrap().into_parts();
+        let presence = phone.app.scoped_room_runtime.space_presence();
+        presence.register(&phone.app, room, phone.account_id(), &Arc::new(device)).unwrap();
+        let signed = peer.device().sign_presence_state(PresenceStateUnsigned {
+            version: WireVersion::new(), room_id: room, account_id: peer.account_id(), device_id: peer.device_id(),
+            device_generation: peer.device().generation(), incarnation: PresenceIncarnation::from_bytes([4;16]),
+            sequence: 1, flags: PresenceFlags::NONE, created_at_ms: now,
+            ext: PresenceStateExt {waker: Some(()), ..Default::default()},
+        }).unwrap();
+        presence.admit_validated(room, vec![signed], now);
+        phone.app.store().ensure_space_wake_route(phone.account_id(), [7;8]).unwrap();
+        Self { phone, peer, room, now }
+    }
+
+    fn member(&self) -> crate::push_registration::WakeMember<'_> {
+        crate::push_registration::WakeMember { app: &self.phone.app, account_id: self.phone.account_id() }
+    }
+
+    fn policy(&self) {
+        self.phone.app.set_sibling_wake_interests(self.phone.account_id(), true, vec![], vec![]).unwrap();
+    }
+
+    fn saved(&self) -> hub_store::SpaceWakeMemberRecord {
+        self.phone.app.store().space_wake_member(self.phone.account_id(), self.room).unwrap().unwrap()
+    }
+
+    fn save(&self, saved: &hub_store::SpaceWakeMemberRecord) {
+        self.phone.app.store().set_space_wake_member(self.phone.account_id(), self.room, saved).unwrap();
+    }
+
+    fn check_grants(&self, saved: &hub_store::SpaceWakeMemberRecord, active: bool) {
+        use hub_core::{codec::decode_canonical_body, mailbox::grants::{GrantKind, GrantState, WakeGrant}};
+        let account = self.phone.account_id();
+        let (routes, _) = self.phone.app.scoped_rooms().space_wake_mailboxes(account, self.phone.device()).unwrap();
+        assert!(!saved.wakers.is_empty());
+        for row in &saved.wakers {
+            let route = routes.iter().find(|route| route.allocation == row.allocation).unwrap();
+            let update = self.phone.app.store().mailbox().own_grant_decision(account, route.store, GrantKind::WAKE, row.grant_id).unwrap().unwrap().decode().unwrap();
+            let grant: WakeGrant = decode_canonical_body(update.payload.as_slice()).unwrap();
+            assert_eq!(grant.state == GrantState::ACTIVE, active, "ledger must agree with the validated standing");
+        }
+    }
+}
+
+#[derive(Default)]
+struct TestSessions<'a> {
+    recipient: Option<&'a MemberTest>,
+    sent: std::cell::RefCell<Vec<hub_core::ids::IrohEndpointId>>,
+    pause: Option<tokio::sync::Notify>,
+}
+
+impl crate::push_registration::MemberSessions for TestSessions<'_> {
+    async fn dial(&self, _: RoomId, _: AccountId, _: DeviceId) {
+        if let Some(pause) = &self.pause {
+            pause.notified().await;
+        }
+    }
+
+    async fn send(&self, room: RoomId, endpoint: hub_core::ids::IrohEndpointId, revision: u32, sealed: hub_core::space_wake::SealedSpaceWakeRegistration) -> Option<super::SpaceWakeAck> {
+        self.sent.borrow_mut().push(endpoint);
+        let Some(f) = self.recipient else {return Some(super::SpaceWakeAck::Refused)};
+        let answer = f.peer.app.scoped_rooms().answer_space_wake_register(
+            f.peer.device(), room, f.phone.account_id(), (f.phone.device_id(), f.phone.device().generation()), revision, &sealed, f.now,
+        );
+        if answer.state == hub_core::space_wake::SpaceWakeRegisteredState::STORED {
+            Some(super::SpaceWakeAck::Stored {revision: answer.current})
+        } else {
+            Some(super::SpaceWakeAck::Refused)
+        }
+    }
+}
+
+impl MemberTest {
+    async fn register(&self) -> hub_store::SpaceWakeMemberRecord {
+        self.policy();
+        let sessions = TestSessions {recipient: Some(self), ..Default::default()};
+        assert!(!self.member().reconcile_space_wake(&sessions, self.room, self.now).await.unwrap());
+        assert_eq!(sessions.sent.borrow().len(), 1);
+        let saved = self.saved();
+        self.check_grants(&saved, true);
+        saved
+    }
+}
+
+#[tokio::test]
+async fn registration_003_space_wake_expiry_during_dial_preserves_acked_grants() {
+    let f = MemberTest::new();
+    let saved = f.register().await;
+    let sessions = TestSessions {pause: Some(Default::default()), ..Default::default()};
+    let member = f.member();
+    // Request a new policy now, then let the presence lease expire during the dial.
+    f.phone.app.set_sibling_wake_interests(f.phone.account_id(), true, vec![hub_core::sibling_wake::WakeChannel {
+        room: f.room, channel: RoomChannelId::from_bytes([8;32]), all: true,
+    }], vec![]).unwrap();
+    let pass = member.reconcile_space_wake(&sessions, f.room, f.now + 1);
+    tokio::pin!(pass);
+    tokio::select! {
+        biased;
+        result = &mut pass => panic!("dial should be pending: {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    super::space_presence::tick(&f.phone.app, f.room, f.now + 86_400_000);
+    sessions.pause.as_ref().unwrap().notify_one();
+    assert!(pass.await.unwrap());
+    assert!(sessions.sent.borrow().is_empty());
+    f.check_grants(&saved, true);
+    assert_eq!(f.saved().registrations, saved.registrations);
+}
+
+#[tokio::test]
+async fn registration_003_space_wake_unknown_second_authority_keeps_returning_phone_covered() {
+    let f = MemberTest::new();
+    let mut saved = f.register().await;
+    for row in &mut saved.wakers {
+        row.last_seen_ms = f.now - 8 * 86_400_000;
+    }
+    let prior = saved.clone();
+    saved.registrations.push(hub_store::SpaceWakeRegistrationRecord {
+        endpoint: [99;32], account: AccountId::from_bytes([99;32]), device: [99;32], ..saved.registrations[0]
+    });
+    for mut row in prior.wakers.clone() {
+        row.endpoint = [99;32];
+        row.grant_id = GrantId::from_bytes([99;16]);
+        saved.wakers.push(row);
+    }
+    f.save(&saved);
+    let sessions = TestSessions::default();
+    let _ = f.member().reconcile_space_wake(&sessions, f.room, f.now + 1).await;
+    assert!(sessions.sent.borrow().is_empty(), "a live waker must not receive a clear");
+    f.check_grants(&prior, true);
+    assert_eq!(f.saved().registrations, saved.registrations);
+}
+
+#[tokio::test]
+async fn registration_003_space_wake_demotion_without_a_new_packet_revokes() {
+    let f = MemberTest::new();
+    let saved = f.register().await;
+    f.phone.app.sibling_wake.take_member_waker_rooms();
+    f.phone.app.scoped_rooms().remove_admin(f.phone.device(), f.room, f.peer.account_id(), 1_300).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if f.phone.app.sibling_wake.take_member_waker_rooms().contains(&f.room) { break; }
+            f.phone.app.sibling_wake.member_waker_changed.notified().await;
+        }
+    }).await.expect("demotion schedules the member pass");
+    assert!(f.phone.app.scoped_room_runtime.space_presence().next_waker(f.room, None, f.now, false).is_none());
+    let sessions = TestSessions::default();
+    f.member().reconcile_space_wake(&sessions, f.room, f.now + 1).await.unwrap();
+    f.check_grants(&saved, false);
+    assert!(!sessions.sent.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn registration_003_space_wake_old_leave_does_not_cover_an_admitted_join() {
+    let owner = TestAccount::create("new join owner");
+    let member = TestAccount::create("new join member");
+    let (room, _) = room_with_members(&owner, &[&member], 1_000);
+    let rooms = member.app.scoped_rooms();
+    let current = governance::state(&member.app, room).unwrap().membership(member.account_id()).unwrap();
+    let previous = RoomOperationId::from_bytes([88;32]);
+    assert_ne!(current, previous);
+    rooms.record_space_left(member.device(), room, previous, 1_200).unwrap();
+    assert!(rooms.space_directory().unwrap().is_departed(room));
+    assert_eq!(rooms.space_wake_member_membership(room, member.account_id()), None);
+}

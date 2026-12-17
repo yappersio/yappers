@@ -2248,7 +2248,7 @@ impl ScopedSpacePresence {
     /// drawing a fresh incarnation when it has none or another key -- never
     /// while this device is offline -- and starts the Space's task when it
     /// runs none yet.
-    fn register(
+    pub(super) fn register(
         &self,
         app: &Arc<HubApp>,
         room_id: RoomId,
@@ -4418,7 +4418,7 @@ pub(super) fn waker_changed(app: &Arc<HubApp>, room_id: RoomId, waker: bool) {
     // running when it refreshes this hint. Neither needs a member sweep.
 }
 
-fn tick(app: &Arc<HubApp>, room_id: RoomId, now_ms: u64) {
+pub(super) fn tick(app: &Arc<HubApp>, room_id: RoomId, now_ms: u64) {
     #[cfg(any(test, feature = "swarm-hooks"))]
     let _timer = super::metrics::Timer::start(super::metrics::Phase::Presence);
     let runtime = &app.scoped_room_runtime;

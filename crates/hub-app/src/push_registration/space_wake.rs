@@ -665,6 +665,8 @@ fn upsert_registration(
 }
 
 mod runtime;
+#[cfg(test)]
+pub(crate) use runtime::{MemberSessions, WakeMember};
 pub use runtime::{SpaceWakeMemberRuntime, SpaceWakeRunError};
 
 #[cfg(test)]

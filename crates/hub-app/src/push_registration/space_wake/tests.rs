@@ -327,6 +327,8 @@ fn registration_003_review_lost_acks_survive_reopen() {
             .space_wake_member(account, room())
             .unwrap()
             .unwrap();
+        assert_eq!(reloaded.registrations.iter().find(|row| row.endpoint == endpoint).unwrap().issued_at_ms, NOW,
+            "v1 readers must see the actual issue time of the last ACK");
         let retry = plan(&reloaded, &input(&routes, &online, &changed, NOW + 2));
         let (_, retried) = registrations(&retry)
             .into_iter()
@@ -451,7 +453,7 @@ fn a_policy_change_marks_a_retained_offline_registration_due() {
         .expect("the offline waker's row is retained");
     assert_eq!(
         retained.issued_at_ms,
-        NOW | REGISTRATION_DUE,
+        NOW,
         "the retained row must be due for the new policy"
     );
 }
@@ -859,4 +861,40 @@ fn registration_003_review_returned_waker_is_immediately_due() {
             .actions
             .is_empty()
     );
+}
+
+#[test]
+fn registration_003_space_wake_two_refused_clears_leave_capacity_after_reopen() {
+    let routes = [mailbox(1, 21), mailbox(2, 22)];
+    let before = [waker(2, true), waker(3, true)];
+    let policy = settings(true);
+    let saved = plan(&state(), &input(&routes, &before, &policy, NOW)).state;
+    let lost = before.map(|w| w.endpoint);
+    let mut cleanup = input(&routes, &[], &policy, NOW + 1);
+    cleanup.lost_standing = &lost;
+    let mut waiting = plan(&saved, &cleanup).state;
+    assert!(waiting.wakers.iter().all(|row| !row.active));
+    for endpoint in lost {
+        runtime::rearm_unacknowledged(&saved, &mut waiting, endpoint.into_bytes());
+    }
+    let directory = tempfile::tempdir().unwrap();
+    {
+        let app = crate::HubApp::open(Some(directory.path())).unwrap();
+        app.store().set_space_wake_member(account(1), room(), &waiting).unwrap();
+    }
+    let app = crate::HubApp::open(Some(directory.path())).unwrap();
+    let held = app.store().space_wake_member(account(1), room()).unwrap().unwrap();
+    let replacement = waker(4, true);
+    let online = [replacement];
+    let mut ready = input(&routes, &online, &policy, NOW + 5_000);
+    ready.lost_standing = &lost;
+    let next = plan(&held, &ready);
+    let (_, sent) = registrations(&next).into_iter().find(|(target, reg)| *target == replacement.endpoint && !reg.is_clear()).expect("revoked grants must free active capacity");
+    let mut committing = next.state;
+    for endpoint in lost {
+        runtime::rearm_unacknowledged(&held, &mut committing, endpoint.into_bytes());
+    }
+    record_stored_registration(&mut committing, replacement.endpoint, replacement.account, replacement.device, replacement.encryption_key, &sent, sent.revision);
+    app.store().set_space_wake_member(account(1), room(), &committing).unwrap();
+    assert!(committing.wakers.iter().any(|row| row.active && row.endpoint == replacement.endpoint.into_bytes()));
 }
