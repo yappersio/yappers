@@ -15,7 +15,7 @@ import type { ConfirmRequest, ConfirmResult } from "../../shared/ui/overlay/conf
 
 const ownerTest = vi.hoisted(() => ({
   hooks: null as OwnerHooks | null,
-  account: "a".repeat(64),
+  account: null as string | null,
   invalidate: () => {},
   confirm: vi.fn(),
 }));
@@ -37,10 +37,10 @@ vi.mock("zustand", async (original) => ({
 }));
 vi.mock("../../state/canonical/canonicalStore", async (original) => {
   const store = await original<typeof import("../../state/canonical/canonicalStore")>();
-  const getState = () => ({ loadState: { kind: "ready", snapshot: { account: {
+  const getState = () => ownerTest.account === null ? store.canonicalStore.getState() : ({ loadState: { kind: "ready", snapshot: { account: {
     state: "ready", accountId: ownerTest.account, devices: { items: [] }, contacts: [],
   } } } });
-  return { ...store, canonicalStore: { getState }, useCanonicalStore: (select: (state: ReturnType<typeof getState>) => unknown) => select(getState()) };
+  return { ...store, canonicalStore: { ...store.canonicalStore, getState }, useCanonicalStore: (select: (state: ReturnType<typeof getState>) => unknown) => select(getState()) };
 });
 vi.mock("../../bridge/stateEvents", async (original) => ({
   ...await original<typeof import("../../bridge/stateEvents")>(),
@@ -72,7 +72,7 @@ class OwnerHooks {
   private slots: unknown[] = [];
   private effects: (() => void)[] = [];
   private cleanup = new Map<number, () => void>();
-  private owner = (RestoreOwner({ accountId: ownerTest.account }).props as { children: [OwnerElement] }).children[0];
+  private owner = (RestoreOwner({ accountId: ownerTest.account! }).props as { children: [OwnerElement] }).children[0];
 
   state(initial: unknown) {
     const index = this.index++;
