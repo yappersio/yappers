@@ -3196,6 +3196,11 @@ mod restore_offer_tests {
     async fn bot_restore_offer_rejects_missing_and_stale_merge_ids() {
         let directory = tempfile::tempdir().unwrap();
         let data_dir = directory.path().join("data");
+        hub_store::data_key::unlock_or_create_with_password(
+            &data_dir,
+            &VaultPassword::new("disposable swarm command fixture"),
+        )
+        .unwrap();
         let state = swarm_hooks::open(data_dir.clone(), None).await.unwrap();
         let voice =
             swarm_hooks::SyntheticVoice::install(&state, directory.path().join("voice.jsonl"));
