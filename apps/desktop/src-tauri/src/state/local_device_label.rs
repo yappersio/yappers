@@ -135,15 +135,15 @@ mod tests {
         );
         drop(overrides);
         let reopened = LocalDeviceLabelOverrides::open(directory.path());
-        assert_eq!(
-            reopened.name("phone", 1).as_deref(),
-            Some("Work phone")
-        );
+        assert_eq!(reopened.name("phone", 1).as_deref(), Some("Work phone"));
         reopened.remember("phone", 1, "Travel phone");
         assert_eq!(reopened.name("phone", 1).as_deref(), Some("Travel phone"));
         reopened.forget("phone", 1);
         assert_eq!(reopened.name("phone", 1), None);
         drop(reopened);
-        assert_eq!(LocalDeviceLabelOverrides::open(directory.path()).name("phone", 1), None);
+        assert_eq!(
+            LocalDeviceLabelOverrides::open(directory.path()).name("phone", 1),
+            None
+        );
     }
 }
