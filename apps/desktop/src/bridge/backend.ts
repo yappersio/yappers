@@ -932,6 +932,7 @@ export type RestoreAskOutcome =
  * has not set.
  */
 export interface BackupMergeReview {
+  offerId: string;
   holderName: string | null;
   createdAtMs: number | null;
   /** One entry per friend it brings back; null where no name is known. */
@@ -1216,12 +1217,14 @@ export async function askFriendForRestoreBackup(
   rootPassword?: string,
 ): Promise<{ outcome: RestoreAskOutcome; status: RestoreBackupSearch; review: BackupMergeReview | null }> {
   const result = record(await invoke<unknown>("ask_friend_for_restore_backup", { ...target, rootPassword }), "Restore ask");
-  exactKeys(result, ["outcome", "status", "review"], "Restore ask");
+  exactKeys(result, ["outcome", "status", "review", "offerId"], "Restore ask");
   assertClosedValue(result.outcome, ["installed", "needs_confirm", "review", "no_copy", "unreachable",
     "needs_unlock", "invalid_code"] as const, "Restore outcome");
   const status = parseRestoreStatus(result.status);
+  let mergeReview: BackupMergeReview | null = null;
   if (result.review !== null) {
     if (result.outcome !== "review") throw new BridgeValidationError("Unexpected merge review");
+    assertScopedId(result.offerId, "Backup offer");
     const review = record(result.review, "Merge review");
     exactKeys(review, ["holderName", "createdAtMs", "friends", "spaces", "settings", "documents"], "Merge review");
     assertOptionalString(review.holderName, "Holder name");
@@ -1231,20 +1234,23 @@ export async function askFriendForRestoreBackup(
     }
     assertSafeCount(review.settings, "Merge settings");
     checkDocuments(review.documents);
-  } else if (result.outcome === "review") {
-    throw new BridgeValidationError("Missing merge review");
+    mergeReview = { ...(result.review as Omit<BackupMergeReview, "offerId">), offerId: result.offerId };
+  } else if (result.outcome === "review" || result.offerId !== null) {
+    throw new BridgeValidationError("Invalid merge offer");
   }
-  return { outcome: result.outcome, status, review: result.review as BackupMergeReview | null };
+  return { outcome: result.outcome, status, review: mergeReview };
 }
 
 /** Merges the copy the person reviewed: only what this device lacks joins. */
-export function mergeFriendBackup(): Promise<BackupMergeResult> {
-  return invoke<BackupMergeResult>("merge_friend_backup");
+export function mergeFriendBackup(offerId: string): Promise<BackupMergeResult> {
+  assertScopedId(offerId, "Backup offer");
+  return invoke<BackupMergeResult>("merge_friend_backup", { offerId });
 }
 
 /** Drops the copy the person reviewed. */
-export function declineFriendBackup(): Promise<void> {
-  return invoke<void>("decline_friend_backup");
+export function declineFriendBackup(offerId: string): Promise<void> {
+  assertScopedId(offerId, "Backup offer");
+  return invoke<void>("decline_friend_backup", { offerId });
 }
 
 /** #59: whether this account was restored from its recovery words on this device. */

@@ -9,6 +9,7 @@ const enterPairingCode = { kind: "click", role: "button", nameKey: "devices.pair
 const fillPairingCode = { kind: "fill", selector: '[data-scope="dialog"] textarea', value: "hubpair:7f3k9qrtxmqp" };
 // The dialog opens on "paste the new device's code" beside "Show a code instead" (UX LOW).
 const showCode = { kind: "click", role: "button", nameKey: "devices.showCodeInstead" };
+const restoreDeviceReviewToast = '[data-scope="toast"][data-part="action"]';
 
 export const DEVICES_ACTIVITY_SCENARIOS = [
   // UX LOW: the approver's dialog opens on "paste the new device's code" (short or long)
@@ -121,8 +122,10 @@ export const DEVICES_ACTIVITY_SCENARIOS = [
     route: "/devices",
     params: { restore: "installed", deviceRemoval: "failed", unusedDevices: "1" },
     steps: [
-      { kind: "click", role: "button", nameKey: "devices.restore.continue" },
-      { kind: "wait-for", selector: '[data-scope="restore-devices"]' },
+      { kind: "click", role: "button", nameKey: "settings.accountBackupFinishImport" },
+      { kind: "wait-for", selector: restoreDeviceReviewToast },
+      { kind: "click-target", selector: restoreDeviceReviewToast },
+      { kind: "wait-for", selector: '[data-scope="restore-devices"][data-removal="failed"]' },
     ],
   },
   { id: "devices-only-this", world: "empty", route: "/devices" },

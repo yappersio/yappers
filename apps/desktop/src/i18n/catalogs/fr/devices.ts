@@ -256,6 +256,9 @@ export const deviceMessages = {
   // #32/#34: the restore step (the backup search, then the devices you no longer use) and the
   // unused-device strip.
   restore: {
+    fetchUnlock: "Déverrouille ton compte pour demander une copie de ta sauvegarde.",
+    unlockToFetch: "Déverrouiller et demander",
+    askPending: "Ta demande précédente est encore en cours. Réessaie dans un instant.",
     title: "Restauration de ton compte",
     connectingDevice: (name: string) => `Connexion à ton appareil ${name}…`,
     searching: "Recherche de ta sauvegarde",
@@ -295,6 +298,9 @@ export const deviceMessages = {
     },
     removeIncomplete: "Certains appareils n'ont pas été retirés. Réessaie depuis Appareils.",
     confirmTitle: "Ta sauvegarde a été trouvée",
+    settingsOverwrite: "Terminer la restauration peut remplacer les réglages de cet appareil par ceux de la sauvegarde.",
+    targetChanged: "Cette sauvegarde n’est plus disponible pour la restauration.",
+    searchFailed: "La recherche de la sauvegarde n’a pas pu aboutir.",
     confirmBody: (holder: string | null) =>
       `${holder ?? "Un ami de confiance"} garde une copie de ta sauvegarde. La restaurer ?`,
     confirmMade: "Créée",

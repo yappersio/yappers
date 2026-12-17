@@ -104,7 +104,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupHeldTotal: (friends: number, size: string) =>
     `${friends} arkadaşın yedeğini saklıyorsun (${size}).`,
   accountBackupWaitingUnlock: "Hesap anahtarın kilitli. “Şimdi yedekle” seçeneğine dokun ve istenirse uygulama parolanı gir.",
-  accountBackupFinishPrompt: "Yedek dosyan içe aktarılmaya hazır.",
+  accountBackupFinishPrompt: "Bir yedeğin içe aktarılması tamamlanmayı bekliyor.",
   accountBackupNoFriends: "Yedekleşmek için önce arkadaş ekle.",
   accountBackupBuddyVerified: (ago: string) => `Seni koruyor, doğrulandı: ${ago}`,
   accountBackupBuddyVerifiedNow: "Seni koruyor, az önce doğrulandı",
