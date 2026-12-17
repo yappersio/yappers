@@ -1429,7 +1429,7 @@ mod tests {
                 .request_join(&member.device, &ticket, at + 10)
                 .unwrap();
             let acceptance = member_rooms
-                .accept_join(&member.device, &ticket, request, at + 20)
+                .sign_target_invite_acceptance(&member.device, &ticket, request, at + 20)
                 .unwrap();
             let membership_operation_id = acceptance.unsigned.operation_id;
             let report = owner_rooms
