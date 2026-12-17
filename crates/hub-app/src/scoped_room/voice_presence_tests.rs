@@ -1331,6 +1331,41 @@ async fn voice_waits_for_the_roster_after_a_confirmed_invite() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn voice_wait_refuses_missing_access_when_the_opening_settles() {
+    let SplitVoiceAdmission {
+        joiner,
+        room_id,
+        voice,
+        ..
+    } = split_voice_admission().await;
+    let rooms = joiner.app.scoped_rooms();
+    let standing = rooms.await_voice_join_standing(room_id, voice);
+    tokio::pin!(standing);
+    tokio::select! {
+        biased;
+        result = &mut standing => panic!("the channel catalog has not settled: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+
+    assert!(joiner.app.scoped_room_runtime.note_room_exchanged(room_id));
+    joiner
+        .app
+        .publish_state_invalidation(
+            joiner.account_id(),
+            [crate::StateInvalidationScope::SpaceChannels { room_id }],
+        )
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_millis(100), standing)
+        .await
+        .expect("the completed opening wakes the waiting join");
+    assert!(matches!(
+        result,
+        Err(ScopedRoomError::NoVoiceStanding { .. })
+    ));
+    assert!(in_voice(&joiner, room_id, voice).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn voice_wait_timeout_and_removal_leave_no_participation() {
     let SplitVoiceAdmission {
         owner,

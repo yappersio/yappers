@@ -1632,8 +1632,8 @@ impl ScopedRoomUseCases {
         Ok(())
     }
 
-    /// Waits for a recent join's channel authority before entering the call slot.
-    /// The caller still commits through `join_voice`, which checks standing again.
+    /// Waits for a recent join's local roster and channel authority before
+    /// entering the call slot. `join_voice` checks standing again before signing.
     pub async fn await_voice_join_standing(
         &self,
         room_id: RoomId,
@@ -1650,32 +1650,50 @@ impl ScopedRoomUseCases {
         let runtime = &self.app.scoped_room_runtime;
         let read = || {
             crate::run_store_work(|| -> Result<VoiceJoinReadiness, ScopedRoomError> {
-                let state = governance::committed_state(&self.app, room_id)?;
+                let recently_joined = runtime.joining_issuer(room_id).is_some();
+                // Take the opening flag before reading governance so a completed
+                // exchange cannot settle an older snapshot of the channel.
+                let opening_settled = recently_joined && runtime.room_exchanged(room_id);
+                let state = match governance::committed_state(&self.app, room_id) {
+                    Ok(state) => state,
+                    Err(ScopedRoomError::SpaceNotFound { .. }) if recently_joined => {
+                        return Ok(AwaitingAuthority);
+                    }
+                    Err(error) => return Err(error),
+                };
                 if state.voice_standing(account_id, channel_id).is_some() {
                     return Ok(Ready);
                 }
-                if runtime.joining_issuer(room_id).is_none()
-                    || !state.is_member(account_id)
+                if !recently_joined
                     || state.is_archived()
+                    || state.is_banned(account_id)
                     || state.is_channel_archived(channel_id)
+                    || !matches!(
+                        state.channel_type(channel_id),
+                        None | Some(RoomChannelType::VOICE | RoomChannelType::APP)
+                    )
+                {
+                    return Ok(Denied);
+                }
+                if !state.is_member(account_id) {
+                    // The issuer can confirm a first join before sync delivers
+                    // the acceptance back to the local roster.
+                    return Ok(if state.founded_here(account_id) {
+                        Denied
+                    } else {
+                        AwaitingAuthority
+                    });
+                }
+                // Opening exchanges settle the peer's channel catalog and heads.
+                // A committed epoch may precede a grant in that channel history.
+                if opening_settled
                     || !state.permission_of(account_id).is_some_and(|permissions| {
                         permissions.contains(RoomPermissions::JOIN_VOICE)
                     })
                 {
                     return Ok(Denied);
                 }
-                // The creator signs the first epoch after the founding grants
-                // on the channel chain. A prefix can establish the channel
-                // before admitting those grants.
-                Ok(match state.channel_type(channel_id) {
-                    None => AwaitingAuthority,
-                    Some(RoomChannelType::VOICE | RoomChannelType::APP)
-                        if state.channel_key_epoch(channel_id).is_none() =>
-                    {
-                        AwaitingAuthority
-                    }
-                    _ => Denied,
-                })
+                Ok(AwaitingAuthority)
             })
         };
         match read()? {
@@ -1683,21 +1701,34 @@ impl ScopedRoomUseCases {
             Denied => return Err(refusal()),
             AwaitingAuthority => {}
         }
-        // Subscribe before the second read to catch a commit racing the first.
+        // Subscribe before the second read to catch a commit or completed
+        // opening racing the first.
         let mut live = runtime.subscribe_live(room_id);
+        let mut invalidations = self.app.subscribe_state_invalidations();
+        let catalog = StateInvalidationScope::SpaceChannels { room_id };
         let wait = async {
             let mut standing = read()?;
             while standing == AwaitingAuthority {
-                match live.recv().await {
-                    Ok(admission)
-                        if !admission.operations.iter().any(|admitted| {
+                let changed = tokio::select! {
+                    event = live.recv() => match event {
+                        Ok(admission) => admission.operations.iter().any(|admitted| {
                             let scope = &admitted.operation.unsigned.id_body.scope;
                             scope.kind == RoomScopeKind::SPACE_GOVERNANCE
                                 || (scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
                                     && scope.channel_id == Some(channel_id))
-                        }) => {}
-                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => standing = read()?,
-                    Err(broadcast::error::RecvError::Closed) => return Ok(Denied),
+                        }),
+                        Err(broadcast::error::RecvError::Lagged(_)) => true,
+                        Err(broadcast::error::RecvError::Closed) => return Ok(Denied),
+                    },
+                    event = invalidations.recv() => match event {
+                        Ok(change) => change.account_id == account_id
+                            && change.scopes.as_slice().contains(&catalog),
+                        Err(broadcast::error::RecvError::Lagged(_)) => true,
+                        Err(broadcast::error::RecvError::Closed) => return Ok(Denied),
+                    },
+                };
+                if changed {
+                    standing = read()?;
                 }
             }
             Ok(standing)
