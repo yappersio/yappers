@@ -1599,3 +1599,47 @@ async fn registration_003_space_wake_old_leave_does_not_cover_an_admitted_join()
     assert!(rooms.space_directory().unwrap().is_departed(room));
     assert_eq!(rooms.space_wake_member_membership(room, member.account_id()), None);
 }
+
+#[tokio::test]
+async fn registration_003_space_wake_missing_preferences_only_clears_proven_loss() {
+    use crate::push_registration::{SpaceWakeInput, SpaceWakeSettings, plan};
+    use hub_core::ids::IrohEndpointId;
+    use hub_store::mailbox::control::SpaceWakeGrantRequest;
+    let f = MemberTest::new();
+    let app = &f.phone.app;
+    let rooms = app.scoped_rooms();
+    let account = f.phone.account_id();
+    let device = f.phone.device_id();
+    let (routes, secret) = rooms.space_wake_mailboxes(account, f.phone.device()).unwrap();
+    let current = rooms.space_wake_wakers(f.room, device, f.now).unwrap()[0];
+    // A second, formerly admitted device no longer appears in the same manifest.
+    let removed = crate::push_registration::SpaceWakeWaker {
+        endpoint: IrohEndpointId::from_bytes([72;32]), device: DeviceId::from_bytes([72;32]), ..current
+    };
+    let then = f.now - 8 * 86_400_000;
+    let saved = plan(&hub_store::SpaceWakeMemberRecord {route: [7;8], ..Default::default()}, &SpaceWakeInput {
+        room: f.room, membership: true, mailboxes: &routes, wakers: &[current,removed],
+        settings: SpaceWakeSettings {enabled: true, level: SpaceWakeLevel::MENTIONS, channels: vec![]},
+        lost_standing: &[], observed_absences: &[], now_ms: then,
+        grant_id: &|store, allocation, waker| secret.space_wake_grant_id(store, allocation, f.room, waker, device).ok(),
+    }).state;
+    for row in &saved.wakers {
+        let route = routes.iter().find(|route| route.allocation == row.allocation).unwrap();
+        app.store().mailbox().prepare_space_wake_grant(f.phone.device(), account, &SpaceWakeGrantRequest {
+            store: route.store, room: f.room, waker: IrohEndpointId::from_bytes(row.endpoint), member_device: device,
+            active:true, wakes_per_hour:30, not_after_ms: row.not_after_ms, renew_before_ms: then, revision:1,
+        }).unwrap();
+    }
+    f.save(&saved);
+    assert!(rooms.space_wake_settings(account, f.room).is_none());
+    let sessions = TestSessions::default();
+    f.member().reconcile_space_wake(&sessions, f.room, f.now).await.unwrap();
+    let mut sent = sessions.sent.into_inner();
+    sent.dedup();
+    assert_eq!(sent, vec![removed.endpoint]);
+    for (endpoint, active) in [(current.endpoint,true),(removed.endpoint,false)] {
+        let mut subset = f.saved();
+        subset.wakers.retain(|row| row.endpoint == endpoint.into_bytes());
+        f.check_grants(&subset, active);
+    }
+}
