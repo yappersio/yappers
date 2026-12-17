@@ -135,6 +135,20 @@ describe("one timeline position across layout and input", () => {
     },
   );
 
+  it.each(["commit first", "scroll first"] as const)(
+    "keeps a real wheel step to zero when windowing starts with the %s",
+    (order) => {
+      const { box, move, anchor, layout } = scroller();
+      move(40);
+      if (order === "scroll first") move(0);
+      box.scrollHeight += 2000;
+      anchor(order === "scroll first" ? 2000 : 2040);
+      box.scrollTop = 0;
+      layout("up", false, 150, 2000, true);
+      expect(box.scrollTop).toBe(2000);
+    },
+  );
+
   it("counts incoming messages while away, clears at the real bottom and follows subsequent arrivals", () => {
     const { move, box, layout, position } = scroller();
     move(720);

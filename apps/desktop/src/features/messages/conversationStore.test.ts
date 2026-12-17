@@ -406,7 +406,7 @@ describe("conversation query adapter", () => {
     ).not.toBeNull();
   });
 
-  it.each(["initial first", "confirmation first"] as const)(
+  it.each(["initial first", "confirmation first", "initial fails before confirmation"] as const)(
     "follows a confirmed send from evicted history when the %s response arrives",
     async (order) => {
       const initial = deferred<ConversationPageResponse>();
@@ -428,6 +428,11 @@ describe("conversation query adapter", () => {
       const first = adapter.returnToNewest("account", "peer").then((handled) => {
         position.finishNewest(request, handled && store.getState().entries[key]?.window.mode === "tail");
       });
+      if (order === "initial fails before confirmation") {
+        initial.reject({ code: "backend_unavailable" });
+        await first;
+        expect(position.awaitingNewest).toBe(false);
+      }
       const afterSend = adapter.refreshAfterSend("account", "peer");
       expect(bridge.getPage).toHaveBeenCalledTimes(2);
 

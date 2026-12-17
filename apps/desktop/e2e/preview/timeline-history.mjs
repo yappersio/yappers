@@ -1,4 +1,4 @@
-import { HISTORY_DM_QUOTE, HISTORY_SIZE } from "./timeline-history-backend.mjs";
+import { HISTORY_CHANNEL, HISTORY_DM_QUOTE, HISTORY_SIZE, HISTORY_SPACE } from "./timeline-history-backend.mjs";
 
 const viewport = '[data-scope="timeline"][data-part="viewport"]:visible';
 const row = '[data-scope="message-row"][data-part="row"]';
@@ -139,6 +139,31 @@ async function settle(page, condition) {
     if (await condition()) return true;
   }
   return false;
+}
+
+async function growBetweenRows(page, first, original, whenPageCommits = false) {
+  return page.locator(viewport).first().evaluate((element, { row, first, original, whenPageCommits }) => {
+    const grow = () => {
+      const rows = [...element.querySelectorAll(row)];
+      const start = rows.findIndex((candidate) => candidate.dataset.key === first);
+      const end = rows.findIndex((candidate) => candidate.dataset.key === original);
+      if (start < 0 || end - start < 2) return null;
+      const between = rows[start + 1];
+      between.style.paddingBlockEnd = `${parseFloat(getComputedStyle(between).paddingBlockEnd) + 120}px`;
+      return between.dataset.key;
+    };
+    if (!whenPageCommits) return grow();
+    const root = element.parentElement;
+    window.__TL_RESIZE_DURING_PREPEND__ = new Promise((resolve) => {
+      const observer = new MutationObserver(() => {
+        observer.disconnect();
+        clearTimeout(deadline);
+        resolve(grow());
+      });
+      const deadline = setTimeout(() => { observer.disconnect(); resolve(null); }, 3000);
+      observer.observe(root, { attributeFilter: ["data-message-count"] });
+    });
+  }, { row, first, original, whenPageCommits });
 }
 
 async function growLastGroup(page) {
@@ -289,11 +314,35 @@ export async function auditTimelineHistory(page, timeline, caseName) {
       await page.mouse.wheel(0, -40);
       await frames(page, 2);
     }
+    const beforePendingResize = await newest();
+    const grewWhilePending = await growBetweenRows(page, beforePendingResize.first, before.first);
+    await frames(page, 12);
+    const pendingResize = await sample(page, beforePendingResize.first);
+    record("resize below the reader while paging is pending", grewWhilePending !== null &&
+      pendingResize.first === beforePendingResize.first && Math.abs(pendingResize.top - beforePendingResize.top) <= tolerance &&
+      Math.abs(pendingResize.offset - beforePendingResize.offset) <= tolerance, beforePendingResize, pendingResize);
+    if (grewWhilePending !== null) {
+      await page.locator(`${row}[data-key="${grewWhilePending}"]`).evaluate((element) =>
+        element.style.removeProperty("padding-block-end"));
+      await frames(page, 6);
+    }
+    const beforeMeasuringResize = await newest();
+    await growBetweenRows(page, beforeMeasuringResize.first, before.first, true);
     await probe(() => window.__HUB_TIMELINE_TEST__.releaseOlder());
     if (!await settle(page, async () => (await newest()).count > before.count)) {
       throw new Error("The late-resize prepend did not finish");
     }
     await frames(page, 12);
+    const grewWhileMeasuring = await probe(() => window.__TL_RESIZE_DURING_PREPEND__);
+    const measuringResize = await sample(page, beforeMeasuringResize.first);
+    record("resize below the reader during prepend measurement", grewWhileMeasuring !== null &&
+      measuringResize.first === beforeMeasuringResize.first &&
+      Math.abs(measuringResize.offset - beforeMeasuringResize.offset) <= tolerance, beforeMeasuringResize, measuringResize);
+    if (grewWhileMeasuring !== null) {
+      await page.locator(`${row}[data-key="${grewWhileMeasuring}"]`).evaluate((element) =>
+        element.style.removeProperty("padding-block-end"));
+      await frames(page, 6);
+    }
     const reading = await newest();
     const changed = await page.locator(viewport).first().evaluate((element, { row, first, original }) => {
       const rows = [...element.querySelectorAll(row)];
@@ -352,6 +401,25 @@ export async function auditTimelineHistory(page, timeline, caseName) {
 
   // The data window has evicted its newest page once its separate newer band appears.
   const newerBand = page.locator('[data-scope="timeline"][data-part="older"][data-edge="newer"]');
+  const retentionLimit = timeline === "dm" ? 160 : 600;
+  if (!await wheelUntil(page, -1, async () => (await newest()).count >= retentionLimit, 550)) {
+    throw new Error("Timeline did not reach its retained history limit");
+  }
+  await probe(() => window.__HUB_TIMELINE_TEST__.holdOlder());
+  if (!await wheelUntil(page, -1, async () => (await status()).pending)) throw new Error("No held eviction page");
+  const beforeReversal = await newest();
+  const manualBottom = await wheelUntil(page, 1, async () => atNewest(await newest(), seedNewest), 550);
+  const readsAtBottom = (await status()).newerCompleted;
+  const beforeEvictionReply = (await status()).completed;
+  await probe(() => window.__HUB_TIMELINE_TEST__.releaseOlder());
+  const replied = await settle(page, async () => (await status()).completed === beforeEvictionReply + 1);
+  await frames(page, 12);
+  const afterReversal = await newest();
+  record("manual return cancels the pending eviction page", manualBottom && replied &&
+    atNewest(afterReversal, seedNewest) && (await newerBand.count()) === 0 &&
+    (await status()).newerCompleted === readsAtBottom, beforeReversal, afterReversal);
+  // Reset the original run if the regression displaced it.
+  if (!atNewest(afterReversal, seedNewest)) await jumpToNewest("recover after reversal", seedNewest);
   const finishEvictionTrace = await traceWheel(page);
   const eviction = await wheelUntil(page, -1, async () => (await newerBand.count()) > 0, 550);
   const evictionTrace = await finishEvictionTrace();
@@ -361,6 +429,24 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     { olderReads: (await status()).reads, ...(eviction ? {} : { trace: evictionTrace }) });
   if (!eviction) throw new Error("Timeline did not detach from newest");
   record("detached rows keep logical edge styling", await checkLogicalEdges(page, true), detached, detached);
+
+  if (timeline === "space") {
+    await probe(() => window.__HUB_TIMELINE_TEST__.holdTail());
+    await jump.click();
+    if (!await settle(page, async () => (await status()).tailPending)) throw new Error("The Space jump was not held");
+    const readsBeforeDecline = (await status()).reads;
+    await wheelUntil(page, -1, async () => (await newest()).top === 0);
+    const declined = (await status()).reads === readsBeforeDecline;
+    await probe(() => window.__HUB_TIMELINE_TEST__.failTail());
+    await frames(page, 10);
+    const beforeRetry = await newest();
+    await page.mouse.wheel(0, -32);
+    await settle(page, async () => (await status()).reads > readsBeforeDecline);
+    await frames(page, 12);
+    const reads = (await status()).reads - readsBeforeDecline;
+    record("Space paging resumes on the first gesture after a declined read", declined && reads === 1,
+      beforeRetry, await newest(), { reads });
+  }
 
   await probe(() => window.__HUB_TIMELINE_TEST__.holdNewer());
   const beforeManual = await newest();
@@ -380,19 +466,31 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     throw new Error("Timeline did not detach a second time for the keyboard jump");
   }
   let keyboardNewest = seedNewest;
-  if (timeline === "dm") {
+  {
     const archivedSend = "TEST confirmed send from evicted history";
     const archivedBefore = await newest();
     const composer = page.locator("textarea:visible").last();
+    await probe(() => {
+      window.__HUB_TIMELINE_TEST__.holdSend();
+      window.__HUB_TIMELINE_TEST__.holdTail();
+    });
     await composer.fill(archivedSend);
     await composer.press("Enter");
+    if (!await settle(page, async () => {
+      const pending = await status();
+      return pending.tailPending && pending.sendPending;
+    })) throw new Error("The send and its initial newest read were not held");
+    await probe(() => window.__HUB_TIMELINE_TEST__.failTail());
+    await frames(page, 10);
+    await probe(() => window.__HUB_TIMELINE_TEST__.releaseSend());
     const archivedRow = page.locator(viewport).first().locator(`${row}:not([data-pending])`)
       .filter({ hasText: archivedSend });
-    await archivedRow.waitFor({ state: "visible" });
     await waitNewest(archivedSend);
     const archivedAfter = await newest();
-    record("confirmed send from eviction reaches newest", atNewest(archivedAfter, archivedSend) &&
+    const confirmed = (await archivedRow.count()) > 0 && atNewest(archivedAfter, archivedSend);
+    record("confirmed send reaches newest after the initial read fails", confirmed &&
       (await newerBand.count()) === 0, archivedBefore, archivedAfter);
+    if (!confirmed) await jumpToNewest("recover after the failed send-follow", archivedSend);
     if (!await wheelUntil(page, -1, async () => (await newerBand.count()) > 0, 550)) {
       throw new Error("Timeline did not detach after the archived send");
     }

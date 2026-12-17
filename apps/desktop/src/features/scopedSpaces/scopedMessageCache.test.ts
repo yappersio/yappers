@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { attachmentPresentation, loadInlineAttachment } from "../../shared/ui/viewer/inlineAttachmentPreview";
 import { automaticPhotoAllowed } from "../../shared/files/autoDownloadPolicy";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
+import { TimelinePosition } from "../../shared/ui/composite/timeline/TimelinePosition";
 import {
   scopedChannelMessages,
   scopedChannelMessagesAround,
@@ -343,6 +344,76 @@ describe("FE-01: rows on older loaded pages see later edits and deletions", () =
 });
 
 describe("FE-04: the rows one channel keeps stay bounded", () => {
+  it("refuses both page directions during reattachment and accepts one read on the next gesture after failure", async () => {
+    const store = createScopedSpaceQueryStore();
+    fakeChannel(2000);
+    await loadPages(store, 1);
+    await jumpToScopedMessage({
+      store, spaceId: SPACE_ID, channelId: CHANNEL_ID, target: { createOperationId: id(203) },
+      isCurrent: () => true,
+    });
+    const older = vi.mocked(scopedChannelMessages);
+    const newer = vi.mocked(scopedChannelMessagesAround);
+    let fail!: (error: unknown) => void;
+    older.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    const jump = messagesQuery.attachScopedChannelNewest(store, SPACE_ID, CHANNEL_ID);
+    const before = older.mock.calls.length;
+    const beforeNewer = newer.mock.calls.length;
+    expect(await messagesQuery.loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID)).toBe(false);
+    expect(await messagesQuery.loadNewerScopedChannelMessages(store, SPACE_ID, CHANNEL_ID)).toBe(false);
+    expect(older).toHaveBeenCalledTimes(before);
+    expect(newer).toHaveBeenCalledTimes(beforeNewer);
+    fail({ code: "scoped_internal" });
+    expect(await jump).toBe(false);
+    expect(await messagesQuery.loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID)).toBe(true);
+    expect(older).toHaveBeenCalledTimes(before + 1);
+  });
+
+  it.each(["initial first", "confirmation first", "initial fails before confirmation"] as const)(
+    "follows a confirmed Space send from detached history when the %s response arrives",
+    async (order) => {
+      const store = createScopedSpaceQueryStore();
+      const channel = fakeChannel(2000);
+      await loadPages(store, 1);
+      await jumpToScopedMessage({
+        store, spaceId: SPACE_ID, channelId: CHANNEL_ID, target: { createOperationId: id(203) },
+        isCurrent: () => true,
+      });
+      const viewport = { scrollTop: 0, scrollHeight: 1800, clientHeight: 600 };
+      const position = new TimelinePosition(undefined, true);
+      position.reconcile(viewport, 20, null, false, () => null);
+      viewport.scrollTop = 350;
+      position.reconcile(viewport, 20, "down", false, () => null);
+      let finish!: () => void;
+      let fail!: (error: unknown) => void;
+      const oldPage = channel.page(null, PAGE);
+      vi.mocked(scopedChannelMessages).mockReturnValueOnce(new Promise((resolve, reject) => {
+        finish = () => resolve(oldPage);
+        fail = reject;
+      }));
+      const request = {};
+      position.follow(request);
+      const initial = messagesQuery.attachScopedChannelNewest(store, SPACE_ID, CHANNEL_ID)
+        .then((attached) => position.finishNewest(request, attached));
+      if (order === "initial fails before confirmation") {
+        fail({ code: "scoped_internal" });
+        await initial;
+      }
+      channel.append();
+      const replacement = {};
+      position.follow(replacement);
+      const confirmed = messagesQuery.attachScopedChannelNewest(store, SPACE_ID, CHANNEL_ID);
+      if (order === "initial first") finish();
+      expect(await confirmed).toBe(true);
+      position.windowChanged(entryOf(store).hasNewer === true);
+      if (order === "confirmation first") finish();
+      await initial;
+      position.reconcile(viewport, 20, null, false, () => null);
+      expect(entryOf(store).messages[0].messageId).toBe(id(2001));
+      expect(viewport.scrollTop).toBe(1200);
+    },
+  );
+
   it("a channel open through 900 arrivals keeps a bounded window", async () => {
     const store = createScopedSpaceQueryStore();
     const channel = fakeChannel(100);

@@ -56,11 +56,26 @@ export function timelineHistoryProbe(direct, scoped) {
   let holdOlder = false;
   let holdNewer = false;
   let heldQuoteId = null;
+  let holdTail = false;
+  let holdSend = false;
+  let failTail = null;
+  let releaseSend = null;
   return {
     status: () => ({ cursor, reads, completed, newerCompleted, pending: releaseOlder !== null,
-      newerPending: releaseNewer !== null, quotePending: failQuote !== null }),
+      newerPending: releaseNewer !== null, quotePending: failQuote !== null,
+      tailPending: failTail !== null, sendPending: releaseSend !== null }),
     holdOlder() { holdOlder = true; },
     holdNewer() { holdNewer = true; },
+    holdTail() { holdTail = true; },
+    holdSend() { holdSend = true; },
+    failTail() {
+      failTail?.({ code: "backend_unavailable" });
+      failTail = null;
+    },
+    releaseSend() {
+      releaseSend?.();
+      releaseSend = null;
+    },
     holdQuote() {
       heldQuoteId = direct.redirectTimelineReply(HISTORY_PEER, HISTORY_DM_QUOTE, 100);
     },
@@ -80,6 +95,16 @@ export function timelineHistoryProbe(direct, scoped) {
       releaseNewer = null;
     },
     async beforeRead(command, args) {
+      if (holdSend && (command === "send_direct_message" || command === "scoped_send_message")) {
+        holdSend = false;
+        await new Promise((resolve) => { releaseSend = resolve; });
+      }
+      const newest = command === "get_conversation_page" && args.peerAccountId === HISTORY_PEER && args.beforeSeq == null ||
+        command === "scoped_channel_messages" && args.channelId === HISTORY_CHANNEL && args.before == null;
+      if (holdTail && newest) {
+        holdTail = false;
+        await new Promise((_, reject) => { failTail = reject; });
+      }
       if (heldQuoteId !== null && command === "get_conversation_page_around" &&
           args.peerAccountId === HISTORY_PEER && args.deliveryId === heldQuoteId) {
         await new Promise((_, reject) => { failQuote = reject; });
