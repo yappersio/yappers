@@ -76,7 +76,7 @@ impl TestAccount {
         self.identity.account_id()
     }
 
-    fn install_mailbox(&self, password: &str) {
+    fn install_mailbox(&self, password: &str) -> hub_crypto::AccountMnemonic {
         let root = self
             .app
             .store()
@@ -98,6 +98,7 @@ impl TestAccount {
             self.device(),
             authority.operations(),
         );
+        mnemonic
     }
 }
 
@@ -456,7 +457,7 @@ async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_ph
 
     let owner = TestAccount::create("wake sender");
     let phone = TestAccount::create("sleeping phone");
-    phone.install_mailbox("sleeping phone");
+    let mnemonic = phone.install_mailbox("sleeping phone");
     let (room, channel) = room_with_members(&owner, &[&phone], 1_000);
     owner
         .app
@@ -576,17 +577,31 @@ async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_ph
         .device()
         .derive_mailbox_slot(route.store, route.allocation)
         .unwrap();
-    let mut context = RequestContext {
+    let context = RequestContext {
         exporter: [10; 32],
         request_id: [11; 16],
         remote_endpoint: [12; 32],
     };
+    // Enroll another push-capable slot in the same allocation. A broad
+    // wake or a wake sent only to that slot must fail this test.
+    let desktop = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+    let desktop_signer = desktop.derive_mailbox_slot(route.store, route.allocation).unwrap();
+    let desktop_slot = hub_crypto::mailbox::slot_id(desktop_signer.public_key(), route.store).unwrap();
+    let mut roster = mail.store_control(account, route.store).unwrap().unwrap().roster.decode().unwrap();
+    let mut slots = roster.slots.as_slice().to_vec();
+    slots.push(hub_core::codec::CanonicalBytes::from_value(&hub_core::mailbox::provisioning::RosterSlot {
+        slot: desktop_slot,
+        slot_key: desktop_signer.public_key().into_bytes(),
+        pending: false,
+        activation_rule: None,
+        ext: Default::default(),
+    }).unwrap());
+    slots.sort_by_key(|slot| slot.decode().unwrap().slot);
+    roster.slots = BoundedVec::new(slots).unwrap();
+    roster.revision += 1;
+    let signed = mnemonic.derive_mailbox_root(route.store).unwrap().recovery_signing().sign_root_slot_roster(service, roster).unwrap();
     let mut allocate = ControlMutation {
-        roster: mail
-            .store_control(account, route.store)
-            .unwrap()
-            .unwrap()
-            .roster,
+        roster: hub_core::codec::CanonicalBytes::from_value(&signed).unwrap(),
         actor_slot: route.slot,
         activation: None,
         signature: Ed25519Signature::from_bytes([0; 64]),
@@ -608,39 +623,35 @@ async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_ph
             .state,
         ControlState::APPLIED
     );
-    context.request_id = [13; 16];
-    let mut auth = Auth {
-        role: AuthRole::SLOT,
-        allocation: route.allocation,
-        slot: route.slot,
-        activation: None,
-        signature: Ed25519Signature::from_bytes([0; 64]),
-        ext: Default::default(),
+    let register = |slot, key: &hub_crypto::mailbox::MailboxSigningKey, tag| {
+        let context = RequestContext {
+            request_id: [tag; 16],
+            remote_endpoint: [tag;32],
+            exporter: [tag;32],
+        };
+        let mut auth = Auth {
+            role: AuthRole::SLOT, allocation: route.allocation, slot,
+            activation: None, signature: Ed25519Signature::from_bytes([0;64]), ext: Default::default(),
+        };
+        auth.signature = key.sign_command(&context.exporter, &context.request_id,
+            FrameKind::AUTH.code(), &auth.unsigned_bytes().unwrap()).unwrap();
+        let (actor, _) = store.authenticate(&context, &auth, clock(1_200)).unwrap();
+        let provider = SealedPushRegistration {
+            version: WireVersion::new(),
+            gateway_key_id: PushGatewayKeyId([tag; 8]), hpke_enc: [tag; 32],
+            ciphertext: BoundedBytes::new(vec![tag; SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES]).unwrap(),
+            ext: Default::default(),
+        };
+        let push = PushSet {
+            decision_version: 1,
+            registration: Some(BoundedBytes::new(encode_canonical_body(&provider).unwrap()).unwrap()),
+            ext: Default::default(),
+        };
+        assert_eq!(store.push_set(clock(1_200), &actor, &context, &push).unwrap().into_outcome().state, PushState::ACCEPTED);
+        (actor, provider, context)
     };
-    auth.signature = signer
-        .sign_command(
-            &context.exporter,
-            &context.request_id,
-            FrameKind::AUTH.code(),
-            &auth.unsigned_bytes().unwrap(),
-        )
-        .unwrap();
-    let (actor, _) = store.authenticate(&context, &auth, clock(1_200)).unwrap();
-    let provider = SealedPushRegistration {
-        version: WireVersion::new(),
-        gateway_key_id: PushGatewayKeyId([4; 8]),
-        hpke_enc: [5; 32],
-        ciphertext: BoundedBytes::new(vec![6; SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES]).unwrap(),
-        ext: Default::default(),
-    };
-    let push = PushSet {
-        decision_version: 1,
-        registration: Some(BoundedBytes::new(encode_canonical_body(&provider).unwrap()).unwrap()),
-        ext: Default::default(),
-    };
-    let _ = store
-        .push_set(clock(1_200), &actor, &context, &push)
-        .unwrap();
+    let _desktop = register(desktop_slot, &desktop_signer, 14);
+    let (actor, provider, mut context) = register(route.slot, &signer, 13);
     let batch = GrantBatch {
         grants: BoundedVec::new(vec![prepared.update]).unwrap(),
         ext: Default::default(),
@@ -1832,6 +1843,7 @@ async fn registration_003_space_wake_unknown_second_authority_keeps_returning_ph
     for row in &mut saved.wakers {
         row.last_seen_ms = f.now - 8 * 86_400_000;
     }
+    saved.registrations[0].issued_at_ms = f.now - 8 * 86_400_000;
     let prior = saved.clone();
     saved
         .registrations
@@ -1847,17 +1859,13 @@ async fn registration_003_space_wake_unknown_second_authority_keeps_returning_ph
         saved.wakers.push(row);
     }
     f.save(&saved);
-    let sessions = TestSessions::default();
-    let _ = f
-        .member()
-        .reconcile_space_wake(&sessions, f.room, f.now + 1)
-        .await;
-    assert!(
-        sessions.sent.borrow().is_empty(),
-        "a live waker must not receive a clear"
-    );
+    let sessions = TestSessions {recipient: Some(&f), ..Default::default()};
+    f.member().reconcile_space_wake(&sessions, f.room, f.now + 1).await.unwrap();
+    assert_eq!(sessions.sent.into_inner(), vec![hub_core::ids::IrohEndpointId::from_bytes(prior.registrations[0].endpoint)]);
     f.check_grants(&prior, true);
-    assert_eq!(f.saved().registrations, saved.registrations);
+    let next = f.saved();
+    assert!(next.registrations[0].revision > prior.registrations[0].revision);
+    assert_eq!(next.registrations[1], saved.registrations[1]);
 }
 
 #[tokio::test]
@@ -1913,15 +1921,16 @@ async fn registration_003_space_wake_old_leave_does_not_cover_an_admitted_join()
     let member = TestAccount::create("new join member");
     let (room, _) = room_with_members(&owner, &[&member], 1_000);
     let rooms = member.app.scoped_rooms();
-    let current = governance::state(&member.app, room)
-        .unwrap()
-        .membership(member.account_id())
-        .unwrap();
-    let previous = RoomOperationId::from_bytes([88; 32]);
-    assert_ne!(current, previous);
-    rooms
-        .record_space_left(member.device(), room, previous, 1_200)
-        .unwrap();
+    let incarnation = || governance::state(&member.app, room).unwrap().membership(member.account_id()).unwrap();
+    let previous = incarnation();
+    rooms.record_space_left(member.device(), room, previous, 1_200).unwrap();
+    rooms.leave_space(member.device(), room, 1_250).unwrap();
+    import_space(&member, &owner, room);
+    let ticket = owner.app.scoped_rooms().invite(owner.device(), room, member.account_id(), 1_300).unwrap();
+    import_space(&owner, &member, room);
+    let request = rooms.request_join(member.device(), &ticket, 1_310).unwrap();
+    rooms.accept_join(member.device(), &ticket, request, 1_320).unwrap();
+    assert_ne!(incarnation(), previous);
     assert!(rooms.space_directory().unwrap().is_departed(room));
     assert_eq!(
         rooms.space_wake_member_membership(room, member.account_id()),
@@ -1929,12 +1938,10 @@ async fn registration_003_space_wake_old_leave_does_not_cover_an_admitted_join()
     );
 }
 
-#[tokio::test]
-async fn registration_003_space_wake_missing_preferences_only_clears_proven_loss() {
+fn seed_saved_wakers(f: &MemberTest, both_removed: bool) -> [crate::push_registration::SpaceWakeWaker; 2] {
     use crate::push_registration::{SpaceWakeInput, SpaceWakeSettings, plan};
     use hub_core::ids::IrohEndpointId;
     use hub_store::mailbox::control::SpaceWakeGrantRequest;
-    let f = MemberTest::new();
     let app = &f.phone.app;
     let rooms = app.scoped_rooms();
     let account = f.phone.account_id();
@@ -1949,6 +1956,11 @@ async fn registration_003_space_wake_missing_preferences_only_clears_proven_loss
         device: DeviceId::from_bytes([72; 32]),
         ..current
     };
+    let current = if both_removed {
+        crate::push_registration::SpaceWakeWaker {
+            endpoint: IrohEndpointId::from_bytes([73;32]), device: DeviceId::from_bytes([73;32]), ..current
+        }
+    } else { current };
     let then = f.now - 8 * 86_400_000;
     let saved = plan(
         &hub_store::SpaceWakeMemberRecord {
@@ -2001,7 +2013,14 @@ async fn registration_003_space_wake_missing_preferences_only_clears_proven_loss
             .unwrap();
     }
     f.save(&saved);
-    assert!(rooms.space_wake_settings(account, f.room).is_none());
+    [current, removed]
+}
+
+#[tokio::test]
+async fn registration_003_space_wake_missing_preferences_only_clears_proven_loss() {
+    let f = MemberTest::new();
+    let [current, removed] = seed_saved_wakers(&f, false);
+    assert!(f.phone.app.scoped_rooms().space_wake_settings(f.phone.account_id(), f.room).is_none());
     let sessions = TestSessions::default();
     f.member()
         .reconcile_space_wake(&sessions, f.room, f.now)
@@ -2017,4 +2036,26 @@ async fn registration_003_space_wake_missing_preferences_only_clears_proven_loss
             .retain(|row| row.endpoint == endpoint.into_bytes());
         f.check_grants(&subset, active);
     }
+}
+
+#[tokio::test]
+async fn registration_003_space_wake_replacement_is_stored_despite_two_refusals() {
+    let f = MemberTest::new();
+    let old = seed_saved_wakers(&f, true);
+    let prior = f.saved();
+    let refusals = TestSessions::default();
+    assert!(f.member().reconcile_space_wake(&refusals, f.room, f.now).await.unwrap());
+    f.check_grants(&prior, false);
+    assert_eq!(f.saved().registrations.len(), 2);
+    f.policy();
+    let sessions = TestSessions { recipient: Some(&f), ..Default::default() };
+    f.member().reconcile_space_wake(&sessions, f.room, f.now + 5_000).await.unwrap();
+    let stored = f.peer.app.store().space_wake_registration(f.room, f.phone.account_id(), f.phone.device_id()).unwrap().expect("replacement was registered");
+    assert!(stored.issued_at_ms - f.now < 60_000);
+    assert!(stored.revision > prior.revision);
+    let mut next = f.saved();
+    next.wakers.retain(|row| row.active);
+    assert!(next.wakers.iter().all(|row| old.iter().all(|peer| peer.endpoint.into_bytes() != row.endpoint)));
+    f.check_grants(&next, true);
+    f.check_grants(&prior, false);
 }
