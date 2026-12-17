@@ -890,14 +890,10 @@ impl Effects {
         {
             tracing::debug!(?error, "scoped space presence: pruning last seen failed");
         }
-        for (room_id, accounts) in self.wakers_changed {
-            if governance::state(app, room_id).is_ok_and(|state| {
-                accounts
-                    .into_iter()
-                    .any(|account| state.is_member(account) && state.may_mirror(account))
-            }) {
-                app.sibling_wake.member_waker_changed(room_id);
-            }
+        // Admission already checked the hint. A withdrawal or expiry must
+        // still reach the member after the account loses mirror permission.
+        for room_id in self.wakers_changed.into_keys() {
+            app.sibling_wake.member_waker_changed(room_id);
         }
         if self.publish.is_empty() && self.holders.is_empty() {
             return;
@@ -2089,16 +2085,32 @@ impl ScopedSpacePresence {
             .is_some_and(|room| !room.held.is_empty())
     }
 
-    pub(super) fn observed_wake_device(
-        &self,
-        room: RoomId,
-        account: AccountId,
-        device: DeviceId,
+    pub(super) fn observed_wake_absence(
+        &self, room: RoomId, account: AccountId, device: DeviceId, now_ms: u64,
     ) -> bool {
         self.state().rooms.get(&room).is_some_and(|book| {
-            book.held.contains_key(&(account, device))
-                || book.floors.contains_key(&(account, device))
+            let key = (account,device);
+            match book.held.get(&key) {
+                Some(held) => !held.waker(now_ms),
+                None => book.floors.contains_key(&key),
+            }
         })
+    }
+
+    // A governance change does not require a new signed presence packet.
+    // Invalidate both the ordered lookup and the point check used after dials.
+    fn revoke_ineligible_wakers(&self, room: RoomId, state: &GovernanceState) -> bool {
+        let mut book = self.state();
+        let Some(room) = book.rooms.get_mut(&room) else { return false };
+        let before = room.waker_order.len();
+        room.waker_order.retain(|&(_, device, account)| {
+            if state.may_mirror(account) { return true; }
+            if let Some(held) = room.held.get_mut(&(account,device)) {
+                held.waker_since_ms = None;
+            }
+            false
+        });
+        before != room.waker_order.len()
     }
 
     pub(super) fn current_remote_waker(
@@ -4346,11 +4358,16 @@ async fn run_room(
                     .any(|admitted| voice_presence::changes_standing(&admitted.operation))
                 {
                     drop_lost(&app, room_id);
+                    // A saved waker may be offline and absent from the book.
+                    if operations.iter().any(|admitted| admitted.operation.unsigned.id_body.operation_kind == hub_core::room_operation::RoomOperationKind::GOVERNANCE) {
+                        app.sibling_wake.member_waker_changed(room_id);
+                    }
                 }
             }
             // What the task missed may have removed anyone.
             RoomStep::Admission(Err(broadcast::error::RecvError::Lagged(_))) => {
                 drop_lost(&app, room_id);
+                app.sibling_wake.member_waker_changed(room_id);
             }
             RoomStep::Admission(Err(broadcast::error::RecvError::Closed)) => {
                 app.scoped_room_runtime
@@ -4540,6 +4557,9 @@ fn drop_lost(app: &Arc<HubApp>, room_id: RoomId) {
                 typing::drop_rooms(app, Some(room_id));
                 member_profiles::clear(app, room_id);
                 return;
+            }
+            if presence.revoke_ineligible_wakers(room_id, &state) {
+                app.sibling_wake.member_waker_changed(room_id);
             }
             member_profiles::drop_lost(app, room_id, &state);
             let lost: BTreeSet<AccountId> = presence

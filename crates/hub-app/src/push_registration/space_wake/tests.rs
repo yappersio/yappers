@@ -124,21 +124,9 @@ fn a_plan_never_exceeds_the_store_caps() {
             all: index != 70,
         })
         .collect();
-    let cleanup = plan(&state, &input(&mailboxes, &wakers, &settings, NOW));
-    assert!(cleanup.replacement_pending);
-    assert!(grants(&cleanup).iter().all(|(_, _, active, _, _)| !active));
-    let (retired, clear) = registrations(&cleanup).pop().unwrap();
-    assert!(clear.is_clear());
-    let mut retry = cleanup.state.clone();
-    super::runtime::rearm_unacknowledged(&state, &mut retry, retired.into_bytes());
-    let pending = plan(&retry, &input(&mailboxes, &wakers, &settings, NOW + 1));
-    assert!(pending.replacement_pending);
-    assert!(registrations(&pending)[0].1.revision > clear.revision);
-    assert!(!grants(&pending).iter().any(|(_, _, active, _, _)| *active));
-    let plan = plan(
-        &cleanup.state,
-        &input(&mailboxes, &wakers, &settings, NOW + 2),
-    );
+    let plan = plan(&state, &input(&mailboxes, &wakers, &settings, NOW));
+    assert!(grants(&plan).iter().any(|(_, _, active, _, _)| !active));
+    assert!(registrations(&plan).iter().any(|(_, reg)| reg.is_clear()));
     assert!(
         plan.state.wakers.len() <= 4,
         "the store accepts four waker rows"
@@ -166,7 +154,7 @@ fn a_plan_never_exceeds_the_store_caps() {
     let (_, sent) = registrations(&plan).pop().unwrap();
     let mut lost_replacement = plan.state;
     super::runtime::rearm_unacknowledged(
-        &cleanup.state,
+        &state,
         &mut lost_replacement,
         wakers[0].endpoint.into_bytes(),
     );
@@ -174,7 +162,7 @@ fn a_plan_never_exceeds_the_store_caps() {
         &lost_replacement,
         &input(&mailboxes, &wakers, &settings, NOW + 3),
     );
-    assert!(registrations(&next)[0].1.revision > sent.revision);
+    assert!(registrations(&next).iter().any(|(_, reg)| !reg.is_clear() && reg.revision > sent.revision));
 }
 
 /// The test's stand-in for the secret-keyed id: deterministic and device-blind.
@@ -454,8 +442,12 @@ fn a_policy_change_marks_a_retained_offline_registration_due() {
     assert_eq!(
         retained.issued_at_ms,
         NOW,
-        "the retained row must be due for the new policy"
+        "retain the original issue time"
     );
+    let mut returned = waker(5,true);
+    returned.available_since_ms = NOW + 1;
+    let after = super::plan(&plan.state, &input(&mailboxes, &[returned, wakers[0]], &settings(true), NOW + 2));
+    assert!(registrations(&after).iter().any(|(target, reg)| *target == returned.endpoint && reg.level == SpaceWakeLevel::ALL));
 }
 
 #[test]

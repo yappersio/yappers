@@ -12,7 +12,7 @@ use hub_crypto::OsEntropy;
 use hub_store::mailbox::MailboxError;
 use hub_store::mailbox::control::SpaceWakeGrantRequest;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     time::Duration,
 };
 use tokio::time::{Instant, Interval, MissedTickBehavior};
@@ -138,16 +138,16 @@ impl WakeMember<'_> {
             .unwrap_or_default();
         let mut lost_standing = Vec::new();
         let mut observed_absences = Vec::new();
-        let mut standing_unknown = false;
+        let mut unknown = Vec::new();
         for registration in &state.registrations {
             let endpoint = IrohEndpointId::from_bytes(registration.endpoint);
             match rooms.space_wake_saved_waker_permitted(room_id, registration) {
                 Some(false) => lost_standing.push(endpoint),
-                Some(true) if rooms.space_wake_observed_device(room_id, registration) => {
+                Some(true) if rooms.space_wake_observed_absence(room_id, registration, now_ms) => {
                     observed_absences.push(endpoint);
                 }
                 Some(true) => {}
-                None => standing_unknown = true,
+                None => unknown.push(endpoint),
             }
         }
         let policy_known = selected_policy.is_some();
@@ -177,18 +177,27 @@ impl WakeMember<'_> {
             .space_wake_mailboxes(account, &device)
             .filter(|(mailboxes, _)| !mailboxes.is_empty())
             .ok_or(SpaceWakeRunError::NotReady)?;
-        let wakers = if policy_known
-            && membership
-            && settings.enabled
-            && settings.mutes_fit()
-            && !standing_unknown
-        {
-            rooms
-                .space_wake_wakers(room_id, device.device_id(), now_ms)
-                .unwrap_or_default()
+        let (mut wakers, candidates_complete) = if policy_known && membership && settings.enabled && settings.mutes_fit() {
+            rooms.space_wake_candidates(room_id, device.device_id(), now_ms).unwrap_or_default()
         } else {
-            Vec::new()
+            (Vec::new(), false)
         };
+        // A failed lookup for B must not prevent a verified refresh of A.
+        // Until the inputs are complete, reserve saved active grants and
+        // perform only cleanup supported by a positive loss of standing.
+        wakers.retain(|waker| !unknown.contains(&waker.endpoint));
+        let mut protected = Vec::new();
+        if !policy_known || !candidates_complete || !unknown.is_empty() {
+            observed_absences.clear();
+            for row in &state.registrations {
+                let endpoint = IrohEndpointId::from_bytes(row.endpoint);
+                if !lost_standing.contains(&endpoint)
+                    && (!policy_known || state.wakers.iter().any(|grant| grant.endpoint == row.endpoint && grant.active))
+                {
+                    protected.push(endpoint);
+                }
+            }
+        }
         if state.route == [0; 8] {
             state.route = route;
         }
@@ -197,7 +206,7 @@ impl WakeMember<'_> {
                 .space_wake_grant_id(store, allocation, room_id, endpoint, device.device_id())
                 .ok()
         };
-        let plan = super::plan(
+        let plan = super::plan_with_protection(
             &state,
             &SpaceWakeInput {
                 room: room_id,
@@ -210,6 +219,7 @@ impl WakeMember<'_> {
                 grant_id: &grant_id,
                 now_ms,
             },
+            &protected,
         );
         if plan.policy_pending {
             tracing::debug!(
@@ -267,7 +277,8 @@ impl WakeMember<'_> {
                 .store()
                 .set_space_wake_member(account, room_id, &next)?;
         }
-        let mut retry = plan.replacement_pending;
+        let mut retry = false;
+        let mut confirmed = true;
         for action in &plan.actions {
             let SpaceWakeAction::Register {
                 endpoint,
@@ -288,6 +299,7 @@ impl WakeMember<'_> {
                 })
             };
             let mut current_after_dial = true;
+            let mut changed = Vec::new();
             if active {
                 current_after_dial = current()
                     && wake_target_after_dial(
@@ -318,7 +330,7 @@ impl WakeMember<'_> {
                     }) else {
                         continue;
                     };
-                    apply(
+                    if apply(
                         &PlannedGrant {
                             store: mailbox.store,
                             allocation: mailbox.allocation,
@@ -328,7 +340,9 @@ impl WakeMember<'_> {
                             revision: row.revision,
                         },
                         &mut next,
-                    )?;
+                    )? {
+                        changed.push(mailbox.allocation);
+                    }
                 }
                 if let Some(expiry) = next
                     .wakers
@@ -358,9 +372,29 @@ impl WakeMember<'_> {
                 Ok(false)
             };
             if active && !current() {
-                // The policy, signer or recipient changed while we were waiting.
-                // Retire the exact grants tracked for this attempted recipient.
+                // An expired presence lease or failed read stops a send. It
+                // says nothing about the authority of an earlier grant.
+                let revoked = rooms.space_wake_member_membership(room_id,account) == Some(false)
+                    || rooms.space_wake_settings(account,room_id).is_some_and(|policy| !policy.enabled || !policy.mutes_fit())
+                    || next.registrations.iter().find(|row| row.endpoint == endpoint.into_bytes())
+                        .is_some_and(|row| rooms.space_wake_saved_waker_permitted(room_id,row) == Some(false));
                 for mailbox in &mailboxes {
+                    let prior = state.wakers.iter().find(|row| row.endpoint == endpoint.into_bytes()
+                        && row.allocation == mailbox.allocation);
+                    let prepared = changed.contains(&mailbox.allocation);
+                    if !revoked && !prepared {
+                        // The dial lapsed before a write. Do not persist the
+                        // planner's speculative extension of a grant lifetime.
+                        if let Some(prior) = prior {
+                            upsert_waker(&mut next.wakers, prior.clone());
+                        } else {
+                            next.wakers.retain(|row| row.endpoint != endpoint.into_bytes() || row.allocation != mailbox.allocation);
+                        }
+                        continue;
+                    }
+                    if !revoked && prior.is_some_and(|grant| grant.active) {
+                        continue;
+                    }
                     let Some(row) = next.wakers.iter().find(|row| {
                         row.active
                             && row.endpoint == endpoint.into_bytes()
@@ -381,11 +415,18 @@ impl WakeMember<'_> {
                     )?;
                 }
                 retry = true;
+                confirmed = false;
             }
             self.app
                 .store()
                 .set_space_wake_member(account, room_id, &next)?;
-            retry |= !answer?;
+            let stored = answer?;
+            retry |= !stored;
+            confirmed &= !active || stored;
+        }
+        if confirmed && next.level != plan.state.level {
+            next.level = plan.state.level;
+            self.app.store().set_space_wake_member(account, room_id, &next)?;
         }
         if !membership
             && next.level == 0
@@ -432,7 +473,7 @@ impl WakeMember<'_> {
         now_ms: u64,
         request: &PlannedGrant,
         next: &mut SpaceWakeMemberRecord,
-    ) -> Result<(), SpaceWakeRunError> {
+    ) -> Result<bool, SpaceWakeRunError> {
         let prepared = self.app.store().mailbox().prepare_space_wake_grant(
             device,
             account,
@@ -467,12 +508,13 @@ impl WakeMember<'_> {
                 row.not_after_ms = grant.not_after_ms;
             }
         }
-        if prepared.is_some_and(|grant| grant.changed) {
+        let changed = prepared.is_some_and(|grant| grant.changed);
+        if changed {
             self.app.signal_mailbox_work(account);
             self.app
                 .wake_mailbox_receive(account, crate::MailboxPollTrigger::ConfigurationChanged);
         }
-        Ok(())
+        Ok(changed)
     }
 
     /// Sends one registration and awaits the waker's ack, retrying once
@@ -584,22 +626,18 @@ pub(super) fn rearm_unacknowledged(
     next: &mut SpaceWakeMemberRecord,
     endpoint: [u8; 32],
 ) {
-    if let Some(row) = previous
-        .registrations
-        .iter()
-        .find(|row| row.endpoint == endpoint)
-    {
-        // The saved policy can be newer than the waker's ACKed row. Make
-        // that row due on the next pass using the saved revision high-water.
-        let mut row = *row;
-        mark_registration_due(&mut row);
-        upsert_registration(&mut next.registrations, row);
-    } else if let Some(row) = next
-        .registrations
-        .iter_mut()
-        .find(|row| row.endpoint == endpoint)
-    {
-        mark_registration_due(row);
+    let held = previous.registrations.iter().find(|row| row.endpoint == endpoint);
+    if let Some(row) = next.registrations.iter_mut().find(|row| row.endpoint == endpoint) {
+        // The policy has not been confirmed yet. Use v1's existing unset
+        // level and revision high-water, preserving the last ACK verbatim.
+        next.level = 0;
+        if let Some(held) = held {
+            *row = *held;
+        }
+    } else if let Some(held) = held && next.registrations.len() < SPACE_WAKE_MAX_REGISTRATIONS {
+        // Revocation is durable before this save. Keep an unanswered clear
+        // for another attempt only while an active registration needs no slot.
+        next.registrations.push(*held);
     }
 }
 
@@ -642,7 +680,6 @@ async fn wait_for_member_input(
     has_pending: bool,
 ) -> MemberInput {
     tokio::select! {
-        _ = app.sibling_wake.space_wake_changed.notified() => MemberInput::Sweep,
         _ = app.sibling_wake.member_policy_changed.notified() => MemberInput::Sweep,
         _ = app.sibling_wake.member_waker_changed.notified() => MemberInput::Wakers,
         changed = membership.changed(), if *membership_open => {
@@ -678,93 +715,131 @@ where Fut: std::future::Future<Output=Result<bool,SpaceWakeRunError>> + Send + '
         MEMBER_RETRY_INTERVAL,
     );
     retry.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut pending = BTreeMap::<RoomId, (Instant, u8)>::new();
-    let mut deadlines = BTreeSet::<(Instant, RoomId)>::new();
+    let mut queue = MemberQueue::default();
+    let mut jobs = tokio::task::JoinSet::new();
+    let mut running = std::collections::HashMap::new();
     loop {
-        let input = wait_for_member_input(
-            app,
-            &mut membership,
-            &mut membership_open,
-            &mut ticker,
-            &mut retry,
-            !deadlines.is_empty(),
-        )
-        .await;
-        let mut rooms = app.sibling_wake.take_member_waker_rooms();
-        if matches!(input, MemberInput::Retry) {
-            let now = Instant::now();
-            while let Some(&(at, room)) = deadlines.first() {
-                if at > now {
-                    break;
-                }
-                deadlines.pop_first();
-                rooms.insert(room);
-            }
+        while jobs.len() < 4 {
+            let Some(room) = queue.pop() else { break };
+            let pass = reconcile(room);
+            let task = jobs.spawn(pass);
+            running.insert(task.id(), room);
         }
-        if matches!(input, MemberInput::Sweep) {
-            if let Ok(directory) = app.scoped_rooms().space_directory() {
-                rooms.extend(directory.entries().iter().map(|entry| entry.room_id));
-            }
-            if let Ok(saved) = app
-                .store()
-                .space_wake_member_rooms(account_id)
-            {
-                rooms.extend(saved);
-            }
-        }
-        let results = run_room_batch(rooms, &mut reconcile).await;
-        for (room_id, result) in results {
-            let attempt = pending.remove(&room_id).map_or(0, |(at, attempt)| {
-                deadlines.remove(&(at, room_id));
-                attempt
-            });
-            let transient = match result {
-                Ok(retry) => retry,
-                Err(error) => {
-                    tracing::debug!(?room_id, ?error, "space wake member pass did not finish");
-                    matches!(
-                        error,
-                        SpaceWakeRunError::Grants | SpaceWakeRunError::Crypto(_)
-                    )
+        let input = tokio::select! {
+            Some(completed) = jobs.join_next_with_id(), if !jobs.is_empty() => {
+                let (id, result) = match completed {
+                    Ok(outcome) => outcome,
+                    Err(error) => (error.id(), Err(SpaceWakeRunError::Grants)),
+                };
+                if let Some(room) = running.remove(&id) {
+                    queue.complete(room, result);
                 }
-            };
-            if transient && attempt < 3 {
-                let at = Instant::now() + MEMBER_RETRY_INTERVAL * (1 << attempt);
-                pending.insert(room_id, (at, attempt + 1));
-                deadlines.insert((at, room_id));
+                continue;
+            }
+            input = wait_for_member_input(
+                app, &mut membership, &mut membership_open, &mut ticker, &mut retry,
+                queue.retries.iter().any(|queue| !queue.is_empty()),
+            ) => input,
+        };
+        match input {
+            MemberInput::Retry => queue.due(Instant::now()),
+            MemberInput::Wakers => {
+                for room in app.sibling_wake.take_member_waker_rooms() {
+                    queue.signal(room);
+                }
+            }
+            MemberInput::Sweep => {
+                if let Ok(directory) = app.scoped_rooms().space_directory() {
+                    for entry in directory.entries() {
+                        queue.schedule(entry.room_id);
+                    }
+                }
+                if let Ok(saved) = app.store().space_wake_member_rooms(account_id) {
+                    for room in saved {
+                        queue.schedule(room);
+                    }
+                }
             }
         }
     }
 }
 
-async fn run_room_batch<T, Fut>(
-    rooms: BTreeSet<RoomId>,
-    mut run: impl FnMut(RoomId) -> Fut,
-) -> Vec<(RoomId, T)>
-where
-    T: Send + 'static,
-    Fut: std::future::Future<Output = T> + Send + 'static,
-{
-    const ROOM_CONCURRENCY: usize = 4;
-    let mut rooms = rooms.into_iter();
-    let mut jobs = tokio::task::JoinSet::new();
-    let mut start = |jobs: &mut tokio::task::JoinSet<_>, room| {
-        let pass = run(room);
-        jobs.spawn(async move { (room, pass.await) });
-    };
-    for room in rooms.by_ref().take(ROOM_CONCURRENCY) {
-        start(&mut jobs, room);
-    }
-    let mut completed = Vec::new();
-    while let Some(result) = jobs.join_next().await {
-        if let Ok(result) = result {
-            completed.push(result);
-        }
-        if let Some(room) = rooms.next() {
-            start(&mut jobs, room);
+// Only changed rooms and due retries jump the safety sweep. Each room has
+// one running pass and at most one follow-up, including while a dial waits.
+#[derive(Default)]
+struct MemberQueue {
+    sweep: VecDeque<RoomId>,
+    scheduled: HashSet<RoomId>,
+    ready: VecDeque<RoomId>,
+    signaled: HashSet<RoomId>,
+    running: HashSet<RoomId>,
+    // Each backoff has a fixed delay, so completions append in deadline order.
+    retries: [VecDeque<(Instant, RoomId)>; 3],
+    pending: HashMap<RoomId, (Instant, usize)>,
+}
+
+impl MemberQueue {
+    fn schedule(&mut self, room: RoomId) {
+        if self.running.contains(&room) {
+            self.signaled.insert(room);
+        } else if !self.signaled.contains(&room) && self.scheduled.insert(room) {
+            self.sweep.push_back(room);
         }
     }
-    completed
+
+    fn signal(&mut self, room: RoomId) {
+        if self.signaled.insert(room) && !self.running.contains(&room) {
+            self.ready.push_back(room);
+        }
+    }
+
+    fn pop(&mut self) -> Option<RoomId> {
+        let room = if let Some(room) = self.ready.pop_front() {
+            self.signaled.remove(&room);
+            self.scheduled.remove(&room);
+            room
+        } else {
+            loop {
+                let room = self.sweep.pop_front()?;
+                if self.scheduled.remove(&room) { break room; }
+            }
+        };
+        self.running.insert(room);
+        Some(room)
+    }
+
+    fn due(&mut self, now: Instant) {
+        for retry in &mut self.retries {
+            while retry.front().is_some_and(|(at, _)| *at <= now) {
+                if let Some((at, room)) = retry.pop_front()
+                    && self.pending.get(&room).is_some_and(|(due, _)| *due == at)
+                    && !self.running.contains(&room) && self.signaled.insert(room)
+                {
+                    self.ready.push_back(room);
+                }
+            }
+        }
+    }
+
+    fn complete(&mut self, room: RoomId, result: Result<bool, SpaceWakeRunError>) {
+        self.running.remove(&room);
+        if self.signaled.contains(&room) {
+            self.ready.push_back(room);
+        }
+        let attempt = self.pending.remove(&room).map_or(0, |(_, count)| count);
+        let transient = match result {
+            Ok(retry) => retry,
+            Err(error) => {
+                tracing::debug!(?room, ?error, "space wake member pass did not finish");
+                matches!(error, SpaceWakeRunError::Grants | SpaceWakeRunError::Crypto(_))
+            }
+        };
+        if transient && let Some(retry) = self.retries.get_mut(attempt) {
+            let at = Instant::now() + MEMBER_RETRY_INTERVAL * (1 << attempt);
+            self.pending.insert(room, (at, attempt + 1));
+            retry.push_back((at, room));
+        }
+    }
 }
 
 /// The ledger decisions this plan asks the store to compose, grouped by the
@@ -815,6 +890,7 @@ fn grant_requests(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     /// S7: a huge `current` moves the retry only [`MAX_STALE_REVISION_JUMP`]
     /// above what was sent, never to the registry's ceiling.
@@ -1013,30 +1089,19 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(60));
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn registration_003_review_ready_room_completes_behind_three_slow_dials() {
-        let rooms: BTreeSet<_> = (1u8..=4)
-            .map(|byte| RoomId::from_bytes([byte; 32]))
-            .collect();
-        let ready = RoomId::from_bytes([4; 32]);
-        let (done, mut completion) = tokio::sync::mpsc::unbounded_channel();
-        let pass = run_room_batch(rooms, |room| {
-            let done = done.clone();
-            async move {
-                if room != ready {
-                    tokio::time::sleep(Duration::from_secs(20)).await;
-                }
-                done.send(room).unwrap();
-            }
-        });
-        tokio::pin!(pass);
-        let begin = Instant::now();
-        tokio::select! {
-            result = completion.recv() => assert_eq!(result, Some(ready)),
-            _ = &mut pass => panic!("the ready room should finish while slow dials remain"),
-        }
-        assert!(begin.elapsed() < Duration::from_secs(20));
-        assert_eq!(pass.await.len(), 4);
+    #[test]
+    fn registration_003_room_changes_during_a_dial_have_one_follow_up() {
+        let room = RoomId::from_bytes([4;32]);
+        let mut queue = MemberQueue::default();
+        queue.schedule(room);
+        assert_eq!(queue.pop(),Some(room));
+        queue.signal(room);
+        queue.schedule(room);
+        queue.signal(room);
+        assert_eq!(queue.pop(),None);
+        queue.complete(room, Ok(false));
+        assert_eq!(queue.pop(),Some(room));
+        assert_eq!(queue.pop(),None);
     }
 
     #[tokio::test(start_paused = true)]

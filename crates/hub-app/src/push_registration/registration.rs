@@ -89,7 +89,9 @@ pub(super) fn outcome(result: Result<PushState, FetchError>) -> Result<(), PushA
 
 pub(super) fn ensure_member_route(app: &crate::HubApp, account: hub_core::ids::AccountId, candidate: [u8;8]) -> Result<[u8;8], PushAttemptError> {
     let route = app.store().ensure_space_wake_route(account, candidate).map_err(|_| PushAttemptError::Retry)?;
-    app.sibling_wake.space_wake_changed.notify_one();
+    // The waker consumes incoming messages on a different Notify. A member
+    // waiting for its first route must retain this permit even between passes.
+    app.sibling_wake.member_policy_changed.notify_one();
     Ok(route)
 }
 

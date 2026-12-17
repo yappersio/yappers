@@ -81,7 +81,7 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> bool {
         self.space_wake_standing_wakers(room_id, now_ms, None)
-            .is_some_and(|wakers| wakers.first().is_some_and(|waker| waker.device == device))
+            .is_some_and(|(wakers, _)| wakers.first().is_some_and(|waker| waker.device == device))
     }
 
     /// #170: whether `account` still holds the standing a waker needs: a
@@ -388,10 +388,15 @@ impl ScopedRoomUseCases {
         {
             return None;
         }
+        let state = state?;
         if directory.is_departed(room_id) {
+            // A new join can commit before directory upkeep publishes it.
+            // A sibling's LEFT must cover this exact incarnation.
+            if state.membership(account).is_some_and(|id| !directory.has_left(room_id, id)) {
+                return None;
+            }
             return Some(false);
         }
-        let state = state?;
         if let Some(incarnation) = state.membership(account) {
             return if directory.has_left(room_id, incarnation) {
                 None
@@ -463,12 +468,19 @@ impl ScopedRoomUseCases {
 
     /// The online devices that announced a waker hint and whose account may
     /// wake, in the one shared waker order.
+    #[cfg(test)]
     pub(crate) fn space_wake_wakers(
+        &self, room: RoomId, local: DeviceId, now_ms: u64,
+    ) -> Option<Vec<SpaceWakeWaker>> {
+        self.space_wake_candidates(room, local, now_ms).map(|(candidates,_)| candidates)
+    }
+
+    pub(crate) fn space_wake_candidates(
         &self,
         room_id: RoomId,
         local_device: DeviceId,
         now_ms: u64,
-    ) -> Option<Vec<SpaceWakeWaker>> {
+    ) -> Option<(Vec<SpaceWakeWaker>, bool)> {
         if !self
             .app
             .scoped_room_runtime
@@ -480,18 +492,20 @@ impl ScopedRoomUseCases {
         self.space_wake_standing_wakers(room_id, now_ms, Some(local_device))
     }
 
-    pub(crate) fn space_wake_observed_device(
+    pub(crate) fn space_wake_observed_absence(
         &self,
         room: RoomId,
         registration: &SpaceWakeRegistrationRecord,
+        now_ms: u64,
     ) -> bool {
         self.app
             .scoped_room_runtime
             .space_presence()
-            .observed_wake_device(
+            .observed_wake_absence(
                 room,
                 registration.account,
                 DeviceId::from_bytes(registration.device),
+                now_ms,
             )
     }
 
@@ -557,11 +571,12 @@ impl ScopedRoomUseCases {
         room: RoomId,
         now_ms: u64,
         exclude_local: Option<DeviceId>,
-    ) -> Option<Vec<SpaceWakeWaker>> {
+    ) -> Option<(Vec<SpaceWakeWaker>, bool)> {
         let state = governance::state(&self.app, room).ok()?;
         let presence = self.app.scoped_room_runtime.space_presence();
         let mut after = None;
         let mut wakers: Vec<SpaceWakeWaker> = Vec::new();
+        let mut complete = true;
         let limit = if exclude_local.is_some() { 2 } else { 1 };
         while wakers.len() < limit {
             let Some(candidate) = presence.next_waker(room, after, now_ms, exclude_local.is_none())
@@ -574,9 +589,9 @@ impl ScopedRoomUseCases {
                 continue;
             }
             let Ok(authority) = self.resolve_authority(room, account) else {
-                if exclude_local.is_some() {
-                    return None;
-                }
+                // An unavailable manifest neither disqualifies this peer
+                // nor hides other independently verified candidates.
+                complete = false;
                 continue;
             };
             let Some(entry) = authority
@@ -607,6 +622,6 @@ impl ScopedRoomUseCases {
                 mirror: !non_mirror,
             });
         }
-        Some(wakers)
+        Some((wakers, complete))
     }
 }
