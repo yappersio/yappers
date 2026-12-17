@@ -3518,14 +3518,15 @@ mod tests {
         }
     }
 
-    /// Mirrors the established `state/*` test-harness convention (see e.g.
-    /// `state/device_unlock_lock_tests.rs`'s own `ready_state`): a fresh
-    /// account, no network. The returned directory owns the vault/store
-    /// files and must outlive `state`.
+    /// A fresh password-protected test account with a temporary vault and store.
+    /// The returned directory must outlive `state`.
     async fn ready_state() -> (tempfile::TempDir, DesktopState) {
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();
-        state.create_account().await.unwrap();
+        state
+            .create_account_with_password(Some("TEST-scoped-spaces".to_owned()))
+            .await
+            .unwrap();
         (directory, state)
     }
 
@@ -3891,12 +3892,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_space_survives_an_unrelated_account_publication() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = DesktopState::open(Some(directory.path())).unwrap();
-        state
-            .create_account_with_password(Some("TEST-space-publication".to_owned()))
-            .await
-            .unwrap();
+        let (_directory, state) = ready_state().await;
         let gate = super::super::NetworkOperationTestGate::default();
         state.device_unlock_gates.lock().await.before_network = Some(gate.clone());
 
