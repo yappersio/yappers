@@ -236,18 +236,32 @@ impl SpaceWaker {
         let targets = app
             .scoped_rooms()
             .space_wake_targets(room_id, channel_id, &facts, index, now_ms);
-        if targets.is_empty() {
+        self.wake_targets(
+            room_id,
+            targets.into_iter().map(|target| (target.account, target.class, target.devices)),
+            now,
+        )
+        .await
+    }
+
+    async fn wake_targets(
+        &mut self,
+        room_id: RoomId,
+        targets: impl IntoIterator<Item = (AccountId, SpaceWakeTargetClass, BTreeSet<hub_core::ids::DeviceId>)>,
+        now: Instant,
+    ) -> bool {
+        let Some(index) = self.rooms.get(&room_id) else {
             return false;
-        }
+        };
         let mut by_route = WakesByRoute::new();
         let mut woke = false;
         // The routes each woken account's devices reach, so its quiet window starts only once
         // one of them is actually tried (push review: a backed-off route used to start it).
         let mut account_routes: Vec<(AccountId, SpaceWakeTargetClass, BTreeSet<RouteKey>)> =
             Vec::new();
-        for target in targets {
-            let coalesce = self.coalesce.entry((room_id, target.account)).or_default();
-            let blocked = match target.class {
+        for (account, class, devices) in targets {
+            let coalesce = self.coalesce.entry((room_id, account)).or_default();
+            let blocked = match class {
                 SpaceWakeTargetClass::Mention => coalesce.mention_until.is_some_and(|at| now < at),
                 SpaceWakeTargetClass::All => coalesce.all_until.is_some_and(|at| now < at),
             };
@@ -257,16 +271,16 @@ impl SpaceWaker {
             // #69: only the devices the target names, never every row of the account.
             let mut keys = BTreeSet::new();
             for row in index
-                .rows_for(target.account)
+                .rows_for(account)
                 .iter()
-                .filter(|row| target.devices.contains(&row.device))
+                .filter(|row| devices.contains(&row.device))
             {
                 keys.extend(add_registration(&mut by_route, row));
             }
             if keys.is_empty() {
                 continue;
             }
-            account_routes.push((target.account, target.class, keys));
+            account_routes.push((account, class, keys));
             woke = true;
         }
         if !woke {
@@ -744,6 +758,83 @@ mod tests {
             );
         }
         assert!(backoff.len() <= MAX_ROUTE_BACKOFF);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waker_003_deadline_leaves_unstarted_phone_due() {
+        use hub_core::{
+            bounded::BoundedVec,
+            ids::DeviceId,
+            space_wake::{SpaceWakeLevel, SpaceWakeRegistration, SpaceWakeStore},
+            wire::WireVersion,
+        };
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = Arc::new(crate::HubApp::open(Some(dir.path())).unwrap());
+        let password = hub_crypto::VaultPassword::new("TEST P3 waker");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+        let (device, _) = unlocked.duplicate_vault_session().unwrap().into_parts();
+        let (delivery, records) = SpaceWakeDelivery::delayed(
+            (1..=4).map(|endpoint| ([endpoint; 32], Duration::from_secs(5))),
+        );
+        let mut waker = SpaceWaker::new(app, Arc::new(device), delivery);
+        let room = RoomId::from_bytes([1; 32]);
+        let account = AccountId::from_bytes([2; 32]);
+        let rows: Vec<_> = (1..=9)
+            .map(|phone| {
+                let endpoint = if phone == 9 { 9 } else { (phone + 1) / 2 };
+                let (_, mailbox, _) = wake_route(endpoint, 0);
+                SpaceWakeWakerRegistration {
+                    room,
+                    account,
+                    device: DeviceId::from_bytes([phone; 32]),
+                    registration: SpaceWakeRegistration {
+                        version: WireVersion::new(),
+                        room,
+                        stores: BoundedVec::new(vec![SpaceWakeStore {
+                            mailbox,
+                            grant_id: GrantId::from_bytes([phone; 16]),
+                            slot: SlotId::from_bytes([phone; 16]),
+                        }])
+                        .unwrap(),
+                        level: SpaceWakeLevel::MENTIONS,
+                        channels: BoundedVec::new(Vec::new()).unwrap(),
+                        revision: 1,
+                        issued_at_ms: 1_000,
+                        not_after_ms: 1_000_000,
+                        ext: Default::default(),
+                    },
+                }
+            })
+            .collect();
+        let targets = vec![(
+            account,
+            SpaceWakeTargetClass::Mention,
+            rows.iter().map(|row| row.device).collect(),
+        )];
+        waker.rooms.insert(
+            room,
+            RoomRegistrationIndex::build(rows, |_| BTreeSet::new()),
+        );
+
+        assert!(
+            waker.wake_targets(room, targets.clone(), Instant::now()).await,
+            "a phone whose route never started must remain due"
+        );
+        assert!(records.lock().unwrap().is_empty());
+        assert!(!waker.backoff.contains_key(&route_key(9)));
+
+        waker.wake_targets(room, targets, Instant::now()).await;
+        let records = records.lock().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].endpoint, [9; 32]);
+        assert_eq!(
+            records[0].entries,
+            vec![(GrantId::from_bytes([9; 16]), SlotId::from_bytes([9; 16]))],
+        );
     }
 
     fn wake_route(
