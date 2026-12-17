@@ -219,15 +219,25 @@ fn slots() -> std::sync::MutexGuard<'static, Vec<(String, Arc<StatusSlot>)>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The most live mobile Yapp views one phone keeps: two on every mobile host.
+const MOBILE_LIVE_LIMIT: usize = 2;
+
+/// The maximum live views for a platform build, by its platform flags.
+fn live_view_limit(android: bool, ios: bool, desktop: bool) -> Option<usize> {
+    if android || ios {
+        Some(MOBILE_LIVE_LIMIT)
+    } else if desktop {
+        Some(1)
+    } else {
+        None
+    }
+}
+
 fn reserve_slot(instance: &str) -> Result<Arc<StatusSlot>, CommandError> {
     let mut live = slots();
-    // Android has four isolated service processes. Never evict a running app.
-    let full = if cfg!(target_os = "android") {
-        live.len() >= 4
-    } else {
-        cfg!(desktop) && !live.is_empty()
-    };
-    if full && cfg!(target_os = "android") {
+    let limit = live_view_limit(cfg!(target_os = "android"), cfg!(target_os = "ios"), cfg!(desktop));
+    let full = limit.is_some_and(|limit| live.len() >= limit);
+    if full && (cfg!(target_os = "android") || cfg!(target_os = "ios")) {
         return Err(CommandError::from_code("webxdc_session_limit"));
     }
     if full || live.iter().any(|(id, _)| id == instance) {
@@ -2442,6 +2452,14 @@ next: milk"
         ] {
             assert!(!is_xdc_url(refused), "{refused} must be refused");
         }
+    }
+
+    #[test]
+    fn the_platform_live_view_limit_covers_mobile_and_desktop() {
+        assert_eq!(live_view_limit(true, false, false), Some(2));
+        assert_eq!(live_view_limit(false, true, false), Some(2));
+        assert_eq!(live_view_limit(false, false, true), Some(1));
+        assert_eq!(live_view_limit(false, false, false), None);
     }
 
     #[test]

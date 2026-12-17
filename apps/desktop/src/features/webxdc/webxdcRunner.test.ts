@@ -6,7 +6,7 @@ import { webxdcClose, webxdcOpen } from "../../bridge/webxdcBridge";
 import { dmTransferKey, dmTransfers } from "../messages/dmAttachmentStore";
 import { cancelScopedAttachmentFetch, downloadScopedAttachment } from "../scopedSpaces/scopedAttachmentReceiveActions";
 import { openRunner } from "./webxdcRunner";
-import { activateWebxdcAccount, dismissBubble, minimizeYapp, requestWebxdcOpen, resumeYapp, retryWebxdcOpen, webxdcStore, type WebxdcRunner } from "./webxdcStore";
+import { activateWebxdcAccount, dismissBubble, liveYappSessions, MAX_LIVE_MOBILE_YAPPS, minimizeYapp, requestWebxdcOpen, resumeYapp, retryWebxdcOpen, startWebxdcRunner, webxdcStore, type WebxdcRunner } from "./webxdcStore";
 
 vi.mock("../../bridge/downloadsBridge", () => ({ attachmentDownloadProgress: vi.fn() }));
 vi.mock("../../bridge/scopedMessagesBridge", () => ({ scopedChannelMessagesAround: vi.fn() }));
@@ -187,6 +187,45 @@ it.each(["Android", "iPhone"])("keeps each %s session alive until its own bubble
   minimizeYapp();
   activateWebxdcAccount(null);
   expect(webxdcStore.getState().minimized).toEqual([]);
+});
+
+it.each(["Android", "iPhone"])("caps %s live runners at two, reclaims the least recently used bubble and reopens it through the open path", async (userAgent) => {
+  vi.stubGlobal("navigator", { userAgent });
+  const first = { ...runner, phase: "open" as const, instance: { ...runner.instance, instance: "1".repeat(32) } };
+  const second = { ...direct, phase: "open" as const, instance: { ...direct.instance, instance: "2".repeat(32) } };
+  const third = { ...direct, phase: "open" as const, instance: { ...direct.instance, instance: "3".repeat(32) } };
+  webxdcStore.setState({ runner: first, minimized: [] });
+  minimizeYapp();
+  webxdcStore.setState({ runner: second });
+  minimizeYapp();
+  expect(webxdcStore.getState().minimized).toEqual([first, second]);
+  expect(MAX_LIVE_MOBILE_YAPPS).toBe(2);
+
+  startWebxdcRunner(third);
+  let state = webxdcStore.getState();
+  expect(state.runner?.instance.instance).toBe(third.instance.instance);
+  expect(state.minimized.find((item) => item.instance.instance === first.instance.instance)?.suspended).toBe(true);
+  expect(state.minimized.find((item) => item.instance.instance === second.instance.instance)?.suspended).toBeUndefined();
+  expect(liveYappSessions(state.runner, state.minimized).map((item) => item.instance.instance))
+    .toEqual([second.instance.instance, third.instance.instance]);
+
+  webxdcStore.setState({ runner: { ...state.runner!, phase: "open" } });
+  resumeYapp(first.instance.instance);
+  state = webxdcStore.getState();
+  expect(state.runner).toMatchObject({
+    instance: { instance: first.instance.instance },
+    phase: "opening",
+    errorCode: null,
+    attempt: 0,
+  });
+  expect(state.runner?.suspended).toBeUndefined();
+  expect(state.minimized.find((item) => item.instance.instance === second.instance.instance)?.suspended).toBe(true);
+  expect(liveYappSessions(state.runner, state.minimized).map((item) => item.instance.instance))
+    .toEqual([third.instance.instance, first.instance.instance]);
+
+  webxdcStore.setState({ runner: reopened });
+  await start({ ...reopened, bundle: { ...reopened.bundle, state: "available" } } as WebxdcRunner);
+  expect(webxdcOpen).toHaveBeenCalledWith(first.instance.instance, rect, "Me", app.bundleHash, "Me");
 });
 
 it("keeps the one-view replacement policy on desktop", async () => {

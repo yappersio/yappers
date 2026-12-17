@@ -424,6 +424,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName, minimized = fa
   useEffect(() => {
     setLive(false);
     setRefused(null);
+    if (minimized) return undefined;
     let stopped = false;
     let unlisten: (() => void) | null = null;
     void listenWebxdcRealtime((change) => {
@@ -438,7 +439,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName, minimized = fa
       stopped = true;
       unlisten?.();
     };
-  }, [instance.instance]);
+  }, [instance.instance, minimized]);
 
   // HUNT-apps-2: an update the host refused to author (past the app's pace, a conflict) is told
   // to the user, once per refusal, never silently dropped.

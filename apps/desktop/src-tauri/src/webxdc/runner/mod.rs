@@ -494,6 +494,11 @@ impl RunnerSlot {
             CommandError::from_code("webxdc_not_open")
         })?;
         self.record_visibility(visible, native);
+        // A hidden view (minimized to a bubble, covered by a layer or locked) leaves its
+        // realtime channel at once; showing it again does not keep any stale live work.
+        if !visible {
+            self.leave_realtime();
+        }
         Ok(self.status())
     }
 
