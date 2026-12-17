@@ -6,10 +6,16 @@
 //!   (`account_checkpoint`). The declaration's signed `created_at_ms` is when that device last
 //!   ran; account sync and the encrypted backup carry it to every device of the account and to
 //!   nobody else (account-core operations go only to the account's own devices). A live account
-//!   sync with a sibling (RAM, `device_connection_observations`) counts too. A time ahead of
-//!   this clock counts as at most [`ALLOWED_CLOCK_SKEW_MS`] ahead.
-//! - **Unused** ([`UNUSED_AFTER_MS`]): not seen for 14 days, or, on a device restored from the
-//!   recovery words, not seen since that restore. The UI's strip and the restore step read it.
+//!   sync with a sibling (RAM, `device_connection_observations`) counts too, but every live
+//!   observation is process-local and lost on restart: after a launch only the signed
+//!   declarations remain until the next live sync. A time ahead of this clock counts as at most
+//!   [`ALLOWED_CLOCK_SKEW_MS`] ahead.
+//! - **Restore time.** A device restored from the recovery words keeps the backup search
+//!   window's `opened_ms` in the store as its restore time (`restored_at_ms`). The window opens
+//!   once for that restore; opening, skipping, backgrounding or closing it never resets
+//!   `opened_ms`, and a later launch leaves the existing window as it is.
+//! - **Unused** ([`UNUSED_AFTER_MS`]): not seen for 14 days. The UI's strip and the restore step
+//!   read it.
 //! - **Inactive** ([`INACTIVE_AFTER_MS`]): not seen for 30 days. Computed, never stored and
 //!   never a governance change: this device stops retrying account sync with it and stops
 //!   dialing it directly; its first verified contact makes it active again and the normal sync
