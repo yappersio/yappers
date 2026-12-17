@@ -190,7 +190,7 @@ fn union_preview(preview: &mut AccountBackupMergePreview, other: AccountBackupMe
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use hub_core::{
@@ -212,18 +212,11 @@ mod tests {
         }
     }
 
-    /// M19: a merge that fails after a partial write must keep the reviewed copy, so the person
-    /// can retry it instead of getting "nothing is pending".
-    #[tokio::test]
-    async fn a_failed_merge_keeps_the_reviewed_copy_for_a_retry() {
-        let directory = tempfile::tempdir().unwrap();
-        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-        app.create_account(crate::InitialVaultProtector::WindowsUser)
-            .unwrap();
-        *app.merge_offer() = Some(MergeOffer {
-            blobs: vec![vec![0xff; 8]],
+    fn offer(holder: &str, blob: u8) -> MergeOffer {
+        MergeOffer {
+            blobs: vec![vec![blob; 8]],
             review: BackupMergeReview {
-                holder_name: Some("Friend".to_owned()),
+                holder_name: Some(holder.to_owned()),
                 preview: AccountBackupMergePreview {
                     created_at_ms: None,
                     friends: Vec::new(),
@@ -231,7 +224,55 @@ mod tests {
                     preferences: preferences(),
                 },
             },
-        });
+        }
+    }
+
+    fn publish_after_reload(app: &HubApp) {
+        // The original page's request is still running when the reloaded page gets B.
+        *app.merge_offer() = Some(offer("B", 2));
+        assert_eq!(
+            app.backup_merge_review().unwrap().holder_name.as_deref(),
+            Some("B")
+        );
+        // A's response lands on the same native runtime after B's preview was displayed.
+        *app.merge_offer() = Some(offer("A", 1));
+    }
+
+    #[tokio::test]
+    async fn merge_003_stale_page_confirmation_leaves_replacement_offer() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        publish_after_reload(&app);
+        let stale = app.merge_reviewed_backup().await;
+        assert!(
+            matches!(stale, Err(AccountBackupImportError::Changed)),
+            "expected stale confirmation before opening the account, received {stale:?}"
+        );
+        assert_eq!(app.merge_offer().as_ref().unwrap().blobs, vec![vec![1; 8]]);
+    }
+
+    #[test]
+    fn merge_003_stale_page_decline_leaves_replacement_offer() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        publish_after_reload(&app);
+        app.decline_backup_merge();
+        assert_eq!(
+            app.backup_merge_review().and_then(|review| review.holder_name),
+            Some("A".to_owned())
+        );
+    }
+
+    /// M19: a merge that fails after a partial write must keep the reviewed copy, so the person
+    /// can retry it instead of getting "nothing is pending".
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_failed_merge_keeps_the_reviewed_copy_for_a_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        app.create_account(crate::InitialVaultProtector::WindowsUser)
+            .unwrap();
+        *app.merge_offer() = Some(offer("Friend", 0xff));
         assert!(app.merge_reviewed_backup().await.is_err());
         assert!(
             app.backup_merge_review().is_some(),
