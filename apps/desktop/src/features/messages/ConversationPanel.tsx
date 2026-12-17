@@ -266,8 +266,11 @@ export const ConversationPanel = memo(function ConversationPanel({
     [accountId, contact.accountId],
   );
   const jumpToNewest = useCallback(
-    () => conversationQueryAdapter.returnToNewest(accountId, contact.accountId),
-    [accountId, contact.accountId],
+    async () => {
+      const handled = await conversationQueryAdapter.returnToNewest(accountId, contact.accountId);
+      return handled && conversationStore.getState().entries[key]?.window.mode === "tail";
+    },
+    [accountId, contact.accountId, key],
   );
   const { followToken, showNewest: returnToNewest } = useSendFollow(
     directSendQueue, directSendKey(accountId, contact.accountId),

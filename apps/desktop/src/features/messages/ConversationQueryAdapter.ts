@@ -439,10 +439,9 @@ export class ConversationQueryAdapter {
         .getState()
         .applyNewest(key, generation, page, "replace");
     } catch (error) {
-      this.store
+      return this.store
         .getState()
         .failNewest(key, generation, commandErrorCode(error));
-      return false;
     }
   }
 

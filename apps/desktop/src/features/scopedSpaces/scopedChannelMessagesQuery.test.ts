@@ -55,13 +55,14 @@ describe("loadScopedChannelMessages", () => {
   it("review regression supersedes an in-flight older read while newest is attached", async () => {
     const store = createScopedSpaceQueryStore();
     const tail = { messages: [message("1", 2)], nextCursor: "ab" };
-    const pending = Promise.withResolvers<typeof tail>();
+    let finishOlder!: (response: typeof tail) => void;
+    const pending = new Promise<typeof tail>((resolve) => { finishOlder = resolve; });
     const read = vi.mocked(scopedChannelMessages);
-    read.mockResolvedValueOnce(tail).mockReturnValueOnce(pending.promise);
+    read.mockResolvedValueOnce(tail).mockReturnValueOnce(pending);
     await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
     const older = loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
     await attachScopedChannelNewest(store, SPACE_ID, CHANNEL_ID);
-    pending.resolve({ messages: [message("2", 1)], nextCursor: "ac" });
+    finishOlder({ messages: [message("2", 1)], nextCursor: "ac" });
     await older;
     expect(store.getState().entries[KEY]).toMatchObject({ status: "ready", messages: tail.messages, nextCursor: "ab" });
     expect(read).toHaveBeenCalledTimes(2);

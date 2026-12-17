@@ -6,16 +6,17 @@ import { createConversationStore, conversationKey } from "./conversationStore";
 const page: ConversationPageResponse = { revision: 1, messages: [], nextBeforeSeq: null, readThroughSeq: null, readThroughCreatedAtMs: null };
 describe("shared direct conversation leases", () => {
   it("review regression supersedes an in-flight older read while newest is attached", async () => {
-    const pending = Promise.withResolvers<ConversationPageResponse>();
+    let finishOlder!: (response: ConversationPageResponse) => void;
+    const pending = new Promise<ConversationPageResponse>((resolve) => { finishOlder = resolve; });
     const getPage = vi.fn<ConversationBridge["getPage"]>()
       .mockResolvedValueOnce({ ...page, nextBeforeSeq: "10" })
-      .mockReturnValueOnce(pending.promise);
+      .mockReturnValueOnce(pending);
     const store = createConversationStore();
     const adapter = new ConversationQueryAdapter(store, { getPage, markRead: vi.fn() });
     await adapter.open("account", "peer");
     const older = adapter.loadOlder("account", "peer");
     await adapter.returnToNewest("account", "peer");
-    pending.resolve(page);
+    finishOlder(page);
     expect(await older).toBe(false);
     expect(store.getState().entries[conversationKey("account", "peer")]).toMatchObject({
       nextBeforeSeq: "10", older: { status: "idle" },
