@@ -9,9 +9,12 @@
 )]
 use super::*;
 use crate::account_restore::mailbox::{
-    GatheredMailboxRecovery, raise_record_anchors, reconcile_evidence,
+    GatheredMailboxRecovery, RecoveryOwner, RecoverySourceIssue, flush_record_anchors,
+    reconcile_evidence, remember_locator_heads, resume_recovery_jobs,
 };
-use crate::mailbox::restore::{SelectedRestoreHistory, prepare_recovery_with_authority};
+use crate::mailbox::restore::{
+    SelectedRestoreHistory, prepare_recovery_with_authority, recovery_control_or_friend,
+};
 use hub_viewbase::ValidatedGovernanceClosure;
 
 /// Every complete source reached before the finite gathering deadline.
@@ -24,8 +27,6 @@ pub(super) struct Sources {
     pub(super) reread: Option<GatheredMailboxRecovery>,
     /// A locator lookup or final source enumeration was incomplete.
     pub(super) reread_incomplete: bool,
-    /// An opened locator head still needs a durable write.
-    pub(super) locator_write_failed: bool,
 }
 /// Selects only a nonempty set of complete sources; partial stages remain local.
 pub(super) fn gathered(
@@ -43,7 +44,6 @@ pub(super) fn gathered(
             histories,
             reread: None,
             reread_incomplete: false,
-            locator_write_failed: false,
         })
     } else {
         Err(error.unwrap_or(Reason::HistoryNotFound))
@@ -107,24 +107,12 @@ fn install(
         return Err(Reason::ActivationFailed);
     }
     let account = input.status.account_id;
-    if input.sources.locator_write_failed {
-        app.account_restore
-            .freshness_uncertain
-            .store(true, Ordering::Release);
-        return Err(Reason::MailboxUnavailable);
-    }
+    let owner = RecoveryOwner {
+        app,
+        generation: input.owner,
+        cancel: &input.cancel,
+    };
     let mut independent = Vec::new();
-    if let Some(local) = app
-        .store()
-        .mailbox()
-        .load_control_authority(account, account)
-        .map_err(|_| Reason::MailboxUnavailable)?
-    {
-        independent.push(
-            ValidatedGovernanceClosure::validate(account, local.operations().iter().cloned())
-                .map_err(|_| Reason::InvalidHistory)?,
-        );
-    }
     let mut friends = Vec::new();
     let mut unsupported = false;
     for friend in &input.sources.histories {
@@ -167,6 +155,13 @@ fn install(
         candidates.extend(batch.candidates);
         issues.extend(batch.issues);
     }
+    issues.extend(
+        remember_locator_heads(app, input.floor_identity, &[], Some(owner))
+            .into_iter()
+            .map(RecoverySourceIssue::FloorUnavailable),
+    );
+    let candidates =
+        resume_recovery_jobs(app, keys, account, input.floor_identity, candidates, owner)?;
     app.account_restore
         .freshness_uncertain
         .store(uncertain || !issues.is_empty(), Ordering::Release);
@@ -180,6 +175,7 @@ fn install(
         candidates,
         &independent,
         &issues,
+        Some(owner),
     )?;
     app.account_restore
         .freshness_uncertain
@@ -187,21 +183,18 @@ fn install(
     if evidence.candidates.is_empty() && (evidence.friend_only_blocked || friends.is_empty()) {
         return Err(Reason::MailboxUnavailable);
     }
-    if !raise_record_anchors(app, account, input.floor_identity, &evidence.candidates) {
-        app.account_restore
-            .backup_anchor
-            .ensure(app.store(), account)
-            .map_err(|_| Reason::MailboxUnavailable)?;
-    }
+    flush_record_anchors(owner, account, input.floor_identity)?;
     let complete = evidence.closure.complete_governance();
     let authority = evidence.authority;
-    let history = match friends.into_iter().find(|friend| {
+    let exact_friend = friends.into_iter().find(|friend| {
         friend.governance() == authority.operations()
             && authority
                 .clone()
                 .with_manifest(friend.snapshot().manifest.clone())
                 .is_ok()
-    }) {
+    });
+    let friend_fallback = exact_friend.is_some() && !evidence.friend_only_blocked;
+    let history = match exact_friend {
         Some(friend) => friend,
         None => app
             .store()
@@ -215,19 +208,27 @@ fn install(
     let control = if evidence.candidates.is_empty() {
         None
     } else {
-        let catalog = app
-            .mailbox_catalog()
-            .map_err(|_| Reason::MailboxUnavailable)?;
-        Some(
-            prepare_recovery_with_authority(
-                app.store(),
-                account,
-                evidence.candidates,
-                authority,
-                |store| catalog.pin(store).map(|pin| pin.service_key()),
+        match app.mailbox_catalog() {
+            Ok(catalog) => recovery_control_or_friend(
+                prepare_recovery_with_authority(
+                    app.store(),
+                    account,
+                    evidence.candidates,
+                    authority,
+                    |store| catalog.pin(store).map(|pin| pin.service_key()),
+                ),
+                friend_fallback,
             )
-            .map_err(|_| Reason::InvalidHistory)?,
-        )
+            .map_err(|error| {
+                if error.control_pending() {
+                    Reason::MailboxUnavailable
+                } else {
+                    Reason::InvalidHistory
+                }
+            })?,
+            Err(_) if friend_fallback => None,
+            Err(_) => return Err(Reason::MailboxUnavailable),
+        }
     };
     let selected = SelectedRestoreHistory { history, control };
     // Rank 35, path 1: the Spaces only the records this selection installs carry.

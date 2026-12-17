@@ -34,7 +34,7 @@ fn stage_signed(f: &Fixture, record: Record, history: &[GovernanceEnvelope]) -> 
         contacts: BoundedVec::new(Vec::new()).unwrap(),
         ext: Default::default(),
     };
-    metadata.ext.newest_backup = Some(AccountBackupVersion {
+    metadata.ext.newest_backup = (record.backup != 0).then_some(AccountBackupVersion {
         counter: record.backup,
         author_device_id: f.local.device.device_id(),
     });
@@ -132,6 +132,56 @@ fn stage_signed(f: &Fixture, record: Record, history: &[GovernanceEnvelope]) -> 
     job
 }
 
+#[test]
+fn floor_003_later_revision_keeps_the_earlier_backup_version() {
+    for later in [8, 0] {
+        let f = Fixture::new();
+        let account = f.local.account();
+        let stage = |revision, marker, backup| {
+            stage_signed(
+                &f,
+                Record {
+                    source: 0,
+                    revision,
+                    marker,
+                    backup,
+                },
+                f.local.authority.operations(),
+            )
+        };
+        let first = stage(12, 12, 100);
+        let newest = stage(13, 13, later);
+        let Fixture {
+            directory,
+            store,
+            local,
+            ..
+        } = f;
+        drop(store);
+        let app = crate::HubApp::open(Some(directory.path())).unwrap();
+        let read = |job| {
+            read_recovery_staged(app.store(), account, job, &local.mnemonic, |_| {
+                Some(owner_service().public_key())
+            })
+            .unwrap()
+        };
+        let (picked, _, _) = app
+            .verify_recovery_fixture(account, vec![read(first), read(newest)], &[], None, |job| {
+                Ok(read(job))
+            })
+            .unwrap();
+        assert_eq!(picked, [read(newest).recovery_head()]);
+        drop(app);
+        let app = crate::HubApp::open(Some(directory.path())).unwrap();
+        let journal = app.store().account_backup_adoptions();
+        let binding = journal.restore_identity(account).unwrap();
+        assert_eq!(
+            journal.restore_anchor(binding).unwrap().unwrap().counter,
+            100
+        );
+    }
+}
+
 fn revoke(f: &Fixture, device: hub_core::ids::DeviceId) -> GovernanceEnvelope {
     f.local
         .root
@@ -160,6 +210,12 @@ async fn floor_003_signed_reread_keeps_s12_and_retries_refuse_the_divergent_s13(
     s12.push(removal);
     let mut divergent = genesis;
     let mut parents = f.local.authority.governance_heads().to_vec();
+    let first_height = divergent
+        .iter()
+        .map(|op| op.unsigned.id_body.logical_height)
+        .max()
+        .unwrap()
+        + 1;
     for marker in 3..=5u8 {
         let extra = hub_crypto::DeviceKeyBundle::generate(
             1,
@@ -173,7 +229,7 @@ async fn floor_003_signed_reread_keeps_s12_and_retries_refuse_the_divergent_s13(
                 &extra,
                 hub_core::ids::IrohEndpointId::from_bytes([marker; 32]),
                 GovernanceRefs::new(parents).unwrap(),
-                u64::from(marker),
+                first_height + u64::from(marker - 3),
             )
             .unwrap();
         parents = vec![operation.unsigned.governance_op_id];
@@ -258,6 +314,7 @@ async fn floor_003_signed_reread_keeps_s12_and_retries_refuse_the_divergent_s13(
             vec![read(&app, first), read(&app, old), read(&app, other)],
             &[],
             None,
+            |job| Ok(read(&app, job)),
         )
         .unwrap();
     assert!(candidates.contains(&floor));
@@ -275,6 +332,7 @@ async fn floor_003_signed_reread_keeps_s12_and_retries_refuse_the_divergent_s13(
             vec![read(&app, first), read(&app, other)],
             &[],
             Some(floor.store),
+            |job| Ok(read(&app, job)),
         )
         .unwrap();
     assert_eq!(candidates, [read(&app, other).recovery_head()]);
@@ -286,6 +344,7 @@ async fn floor_003_signed_reread_keeps_s12_and_retries_refuse_the_divergent_s13(
             vec![read(&app, first), read(&app, replacement)],
             &[],
             None,
+            |job| Ok(read(&app, job)),
         )
         .unwrap();
     assert!(candidates.is_empty());
@@ -294,7 +353,9 @@ async fn floor_003_signed_reread_keeps_s12_and_retries_refuse_the_divergent_s13(
     for _ in 0..2 {
         let app = open();
         let (candidates, approved, uncertain) = app
-            .verify_recovery_fixture(account, vec![read(&app, replacement)], &[], None)
+            .verify_recovery_fixture(account, vec![read(&app, replacement)], &[], None, |job| {
+                Ok(read(&app, job))
+            })
             .unwrap();
         assert!(candidates.is_empty());
         assert!(approved.contains(&removal_id));
@@ -316,6 +377,7 @@ async fn floor_003_signed_reread_keeps_s12_and_retries_refuse_the_divergent_s13(
             vec![read(&app, first), read(&app, fork), read(&app, other)],
             &[],
             None,
+            |job| Ok(read(&app, job)),
         )
         .unwrap();
     assert_eq!(candidates, [read(&app, other).recovery_head()]);
@@ -376,11 +438,17 @@ fn floor_003_revoked_publisher_cannot_raise_either_floor_in_both_arrival_orders(
         };
         let head = opened().recovery_head();
         if friend_first {
-            app.verify_recovery_fixture(account, Vec::new(), std::slice::from_ref(&friend), None)
-                .unwrap();
+            app.verify_recovery_fixture(
+                account,
+                Vec::new(),
+                std::slice::from_ref(&friend),
+                None,
+                |_| Ok(opened()),
+            )
+            .unwrap();
         }
         let (candidates, _, uncertain) = app
-            .verify_recovery_fixture(account, vec![opened()], &[friend], None)
+            .verify_recovery_fixture(account, vec![opened()], &[friend], None, |_| Ok(opened()))
             .unwrap();
         assert!(candidates.is_empty());
         assert!(uncertain);
@@ -484,4 +552,295 @@ fn an_old_recovery_record_a_mailbox_serves_is_refused() {
             .verified_recovery_head_refuses(binding, newer)
             .unwrap()
     );
+}
+
+#[test]
+fn floor_003_initialized_mailbox_only_removal_excludes_the_publisher() {
+    let f = Fixture::new();
+    let account = f.local.account();
+    stage(&f, [55; 16], false, false);
+    let removal = revoke(&f, f.local.device.device_id());
+    let removal_id = removal.unsigned.governance_op_id;
+    let closure = f
+        .local
+        .authority
+        .operations()
+        .iter()
+        .cloned()
+        .chain([removal])
+        .collect();
+    let repo = f.store.mailbox();
+    let prepared = repo
+        .prepare_control_authority(
+            account,
+            ValidatedMailboxAuthority::validate(account, closure).unwrap(),
+        )
+        .unwrap();
+    repo.install_control_authority(prepared).unwrap();
+    assert!(
+        !f.store
+            .governance()
+            .load_page(account, None, 16)
+            .unwrap()
+            .operations
+            .iter()
+            .any(|op| op.unsigned.governance_op_id == removal_id)
+    );
+    let Fixture {
+        directory,
+        store,
+        local,
+        ..
+    } = f;
+    drop(store);
+    let app = crate::HubApp::open(Some(directory.path())).unwrap();
+    let binding = app
+        .store()
+        .account_backup_adoptions()
+        .restore_identity(account)
+        .unwrap();
+    let read = |job| {
+        read_recovery_staged(app.store(), account, job, &local.mnemonic, |_| {
+            Some(owner_service().public_key())
+        })
+        .unwrap()
+    };
+    let candidate = read([55; 16]);
+    let source = candidate.recovery_head().store;
+    let (picked, signed, _) = app
+        .verify_recovery_fixture(account, vec![candidate], &[], None, |job| Ok(read(job)))
+        .unwrap();
+    assert!(picked.is_empty());
+    assert!(signed.contains(&removal_id));
+    drop(app);
+    let store = hub_store::Store::open(Some(directory.path())).unwrap();
+    assert!(
+        store
+            .verified_recovery_witness(binding, Some(source))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .recovery_backup_observation(binding)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .account_backup_adoptions()
+            .restore_anchor(binding)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn floor_003_exact_friend_can_restore_with_an_unavailable_secondary_pin() {
+    let f = Fixture::new();
+    let account = f.local.account();
+    stage(&f, [55; 16], false, false);
+    let source = Fixture::stores()[0];
+    let pin = |store| (store == source).then(|| owner_service().public_key());
+    let candidate =
+        read_recovery_staged(&f.store, account, [55; 16], &f.local.mnemonic, pin).unwrap();
+    let authority = candidate.authority().clone();
+    let friend = f
+        .store
+        .prepare_mailbox_account_restore_history(
+            &authority,
+            f.local.endpoint.endpoint_id(),
+            [23; 32],
+        )
+        .unwrap();
+    let exact_history = friend.governance() == authority.operations();
+    assert!(exact_history);
+    let prepared =
+        prepare_recovery_with_authority(&f.store, account, vec![candidate], authority, pin);
+    assert!(prepared.as_ref().is_err_and(RestoreError::control_pending));
+    assert!(
+        recovery_control_or_friend(prepared, exact_history)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        f.store
+            .mailbox()
+            .current_control_image(account)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn floor_003_pruned_reread_remembers_opened_jobs_and_waits_for_ancestry() {
+    for compatible in [false, true] {
+        let f = Fixture::new();
+        let account = f.local.account();
+        let removal = revoke(&f, f.sibling.device_id());
+        let removal_id = removal.unsigned.governance_op_id;
+        let mut s12 = f.local.authority.operations().to_vec();
+        s12.push(removal);
+        let mut bridge = if compatible {
+            s12.clone()
+        } else {
+            f.local.authority.operations().to_vec()
+        };
+        let complete = hub_viewbase::validate_complete_governance(account, &bridge).unwrap();
+        let extra = hub_crypto::DeviceKeyBundle::generate(
+            1,
+            &mut hub_store::mailbox::test_support::Entropy(99),
+        )
+        .unwrap();
+        let height = bridge
+            .iter()
+            .map(|op| op.unsigned.id_body.logical_height)
+            .max()
+            .unwrap()
+            + 1;
+        bridge.push(
+            f.local
+                .root
+                .authorize_device(
+                    &extra,
+                    hub_core::ids::IrohEndpointId::from_bytes([99; 32]),
+                    GovernanceRefs::new(complete.reduction().governance_heads.clone()).unwrap(),
+                    height,
+                )
+                .unwrap(),
+        );
+        let complete = hub_viewbase::validate_complete_governance(account, &bridge).unwrap();
+        let checkpoint =
+            hub_viewbase::sign_governance_checkpoint(&f.local.root, &complete).unwrap();
+        let first = stage_signed(
+            &f,
+            Record {
+                source: 0,
+                revision: 12,
+                marker: 12,
+                backup: 12,
+            },
+            &s12,
+        );
+        let newest = stage_signed(
+            &f,
+            Record {
+                source: 0,
+                revision: 13,
+                marker: 13,
+                backup: 13,
+            },
+            &checkpoint,
+        );
+        let Fixture {
+            directory,
+            store,
+            local,
+            ..
+        } = f;
+        drop(store);
+        let open = || crate::HubApp::open(Some(directory.path())).unwrap();
+        let read = |app: &crate::HubApp, job| {
+            read_recovery_staged(app.store(), account, job, &local.mnemonic, |_| {
+                Some(owner_service().public_key())
+            })
+            .unwrap()
+        };
+        let app = open();
+        let binding = app
+            .store()
+            .account_backup_adoptions()
+            .restore_identity(account)
+            .unwrap();
+        assert!(
+            app.store()
+                .observe_verified_recovery_head(binding, read(&app, first).recovery_head())
+                .unwrap()
+        );
+        assert!(
+            app.verify_recovery_fixture(
+                account,
+                vec![read(&app, first), read(&app, newest)],
+                &[],
+                None,
+                |job| Ok(read(&app, job)),
+            )
+            .is_err()
+        );
+        assert_eq!(app.store().opened_recovery_jobs(binding).unwrap().len(), 2);
+        drop(app);
+        for _ in 0..2 {
+            let app = open();
+            assert!(
+                app.verify_recovery_fixture(
+                    account,
+                    vec![read(&app, newest)],
+                    &[],
+                    None,
+                    |job| Ok(read(&app, job)),
+                )
+                .is_err()
+            );
+            assert!(
+                app.store()
+                    .account_backup_adoptions()
+                    .restore_anchor(binding)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let app = open();
+        let bridge = ValidatedGovernanceClosure::validate(account, bridge).unwrap();
+        let result = app.verify_recovery_fixture(
+            account,
+            vec![read(&app, newest)],
+            &[bridge],
+            None,
+            |job| Ok(read(&app, job)),
+        );
+        if !compatible {
+            if let Ok((picked, approved, _)) = result {
+                assert!(picked.is_empty());
+                assert!(approved.contains(&removal_id));
+            }
+            continue;
+        }
+        let (picked, approved, _) = result.unwrap();
+        assert_eq!(picked, [read(&app, newest).recovery_head()]);
+        assert!(approved.contains(&removal_id));
+        let chosen = app
+            .store()
+            .verified_recovery_witness(binding, None)
+            .unwrap()
+            .unwrap();
+        let verified = hub_viewbase::validate_complete_governance(account, &chosen).unwrap();
+        let heads = verified.reduction().governance_heads.clone();
+        let height = chosen
+            .iter()
+            .map(|op| op.unsigned.id_body.logical_height)
+            .max()
+            .unwrap()
+            + 1;
+        let restored = hub_crypto::DeviceKeyBundle::generate(
+            1,
+            &mut hub_store::mailbox::test_support::Entropy(97),
+        )
+        .unwrap();
+        let signed = local
+            .root
+            .authorize_device(
+                &restored,
+                hub_core::ids::IrohEndpointId::from_bytes([97; 32]),
+                GovernanceRefs::new(heads.clone()).unwrap(),
+                height,
+            )
+            .unwrap();
+        let holder_dir = tempfile::tempdir().unwrap();
+        let holder = hub_store::Store::open(Some(holder_dir.path())).unwrap();
+        holder
+            .governance()
+            .merge_closure(&checkpoint, &heads)
+            .unwrap();
+        holder.governance().append(&signed, &heads).unwrap();
+    }
 }

@@ -82,6 +82,18 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
             .restore_identity(status.account_id)
     })
     .map_err(|_| Reason::MailboxUnavailable)?;
+    let evidence_owner = crate::account_restore::mailbox::RecoveryOwner {
+        app,
+        generation: owner,
+        cancel,
+    };
+    crate::run_store_work(|| {
+        crate::account_restore::mailbox::flush_record_anchors(
+            evidence_owner,
+            status.account_id,
+            floor_identity,
+        )
+    })?;
     // RT-2 (fix 5): whatever the network says, this account's later grants and locators are
     // of a new seal epoch no grant issued before the restore opens.
     crate::account_restore::friends::continue_after_words_restore(app, None);
@@ -172,6 +184,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                             registry.as_ref(),
                             &locator_keys,
                             floor_identity,
+                            Some(evidence_owner),
                         )
                         .await
                     }
@@ -196,6 +209,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                 &stores?,
                 floor_identity,
                 deadline,
+                Some(evidence_owner),
             )
             .await
         };
@@ -307,9 +321,10 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                     // RT-12: the grant it answers under may name a newer backup than it holds.
                     if let Some(version) = current_candidate.newest_backup()
                         && let Err(error) = crate::run_store_work(|| {
-                            app.account_restore.backup_anchor.raise(
-                                app.store(), status.account_id, version,
-                            )
+                            crate::account_restore::mailbox::recovery_write(Some(evidence_owner), || {
+                                app.account_restore.backup_anchor.raise(app.store(), status.account_id, version)
+                                    .map_err(|_| Reason::MailboxUnavailable)
+                            })
                         })
                     {
                         tracing::warn!(?error, "restore: could not save the friend backup anchor");
@@ -446,15 +461,6 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
             Ok(mut sources) => {
                 if let Some(locator) = locator_result.get() {
                     sources.reread_incomplete |= locator.incomplete;
-                    if !crate::account_restore::mailbox::remember_locator_heads(
-                        app.store(),
-                        floor_identity,
-                        &locator.pending,
-                    )
-                    .is_empty()
-                    {
-                        sources.locator_write_failed = true;
-                    }
                 }
                 let deadline = tokio::time::Instant::now() + MAILBOX_REREAD;
                 let stores = match &sources.mailbox {
@@ -474,6 +480,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                         &stores,
                         floor_identity,
                         deadline,
+                        Some(evidence_owner),
                     )
                     .await
                     {

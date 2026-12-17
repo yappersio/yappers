@@ -87,6 +87,33 @@ pub enum RestoreError {
     #[error("recovery source set is incomplete or exceeds its bound")]
     Sources,
 }
+
+impl RestoreError {
+    /// A control route can still become usable after fetching pins or retrying local storage.
+    pub(crate) fn control_pending(&self) -> bool {
+        matches!(
+            self,
+            Self::Record(AuthorityError::Repository(
+                hub_store::mailbox::MailboxError::PendingAuthority
+                    | hub_store::mailbox::MailboxError::NotFound
+                    | hub_store::mailbox::MailboxError::StateChanged
+                    | hub_store::mailbox::MailboxError::Store(_)
+            ))
+        )
+    }
+}
+
+/// An exact independent history can activate while its optional control remains pending.
+pub(crate) fn recovery_control_or_friend(
+    prepared: Result<PreparedRecovery, RestoreError>,
+    independent_history: bool,
+) -> Result<Option<PreparedRecovery>, RestoreError> {
+    match prepared {
+        Ok(control) => Ok(Some(control)),
+        Err(error) if independent_history && error.control_pending() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
 /// The Space directory `start`'s metadata carries, when it carries a readable one.
 fn record_spaces(
     start: &RecoveryStart,

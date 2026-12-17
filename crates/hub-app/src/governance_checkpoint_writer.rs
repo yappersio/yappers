@@ -428,6 +428,55 @@ pub(crate) fn retains_recovery_history(
     })
 }
 
+/// Proves a pruned replacement against parents from the complete gathered closure.
+pub(crate) fn retains_recovery_history_in(
+    prior: &ValidatedGovernanceClosure,
+    next: &ValidatedGovernanceClosure,
+    gathered: &ValidatedGovernanceClosure,
+) -> bool {
+    if retains_recovery_history(prior, next) {
+        return true;
+    }
+    if !retains_removals(
+        prior.complete_governance().reduction(),
+        next.complete_governance().reduction(),
+    ) {
+        return false;
+    }
+    let index: HashMap<_, _> = gathered
+        .operations()
+        .iter()
+        .map(|op| (op.unsigned.governance_op_id, op))
+        .collect();
+    if !prior
+        .operations()
+        .iter()
+        .chain(next.operations())
+        .all(|op| index.get(&op.unsigned.governance_op_id) == Some(&op))
+    {
+        return false;
+    }
+    let mut pending = next
+        .complete_governance()
+        .reduction()
+        .governance_heads
+        .clone();
+    let mut ancestors = HashSet::new();
+    while let Some(id) = pending.pop() {
+        if ancestors.insert(id)
+            && let Some(operation) = index.get(&id)
+        {
+            pending.extend(operation.unsigned.id_body.parents.as_slice());
+        }
+    }
+    prior
+        .complete_governance()
+        .reduction()
+        .governance_heads
+        .iter()
+        .all(|head| ancestors.contains(head))
+}
+
 fn retains_removals(prior: &GovernanceReduction, next: &GovernanceReduction) -> bool {
     let removals: HashSet<_> = next
         .removed_generations

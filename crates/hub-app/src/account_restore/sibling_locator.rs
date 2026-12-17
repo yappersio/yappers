@@ -381,8 +381,6 @@ async fn run(
 /// Locator failures are distinct from ordinary absence.
 #[derive(Default)]
 pub(super) struct LocatorRead {
-    /// Each authenticated head whose immediate write failed.
-    pub(super) pending: Vec<SiblingLocatorRecoveryHead>,
     /// At least one epoch lookup did not complete successfully.
     pub(super) incomplete: bool,
 }
@@ -393,6 +391,7 @@ pub(super) async fn restore_verified<R: ShortCodeRegistry + ?Sized>(
     registry: &R,
     keys: &SiblingLocatorKeys,
     identity: hub_store::RestoreDecisionIdentity,
+    owner: Option<super::mailbox::RecoveryOwner<'_>>,
 ) -> LocatorRead {
     let (route, pending, incomplete) = read_epochs(
         registry,
@@ -400,10 +399,12 @@ pub(super) async fn restore_verified<R: ShortCodeRegistry + ?Sized>(
         hub_core::time::unix_now_ms_saturating(),
         |locator| {
             super::mailbox::remember_locator_heads(
-                app.store(),
+                app,
                 identity,
                 locator.recovery.as_slice(),
+                owner,
             )
+            .is_empty()
         },
     )
     .await;
@@ -411,8 +412,7 @@ pub(super) async fn restore_verified<R: ShortCodeRegistry + ?Sized>(
         remember_route(app, route);
     }
     LocatorRead {
-        pending: pending.into_iter().flatten().collect(),
-        incomplete,
+        incomplete: incomplete || pending.into_iter().any(|saved| !saved),
     }
 }
 
@@ -552,9 +552,9 @@ pub(crate) mod floor_tests {
             .unwrap()
             .sibling_locator_keys();
         let registry = test_locator(&keys, local, head);
-        let read = restore_verified(app, &registry, &keys, identity).await;
+        let read = restore_verified(app, &registry, &keys, identity, None).await;
         assert!(read.incomplete);
-        assert!(read.pending.is_empty());
+        assert!(super::super::mailbox::remember_locator_heads(app, identity, &[], None).is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -588,7 +588,7 @@ pub(crate) mod floor_tests {
         assert!(
             tokio::time::timeout(
                 Duration::from_secs(1),
-                restore_verified(&app, &registry, &keys, binding)
+                restore_verified(&app, &registry, &keys, binding, None)
             )
             .await
             .is_err()

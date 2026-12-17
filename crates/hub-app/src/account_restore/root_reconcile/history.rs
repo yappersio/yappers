@@ -8,7 +8,9 @@
     clippy::indexing_slicing
 )]
 use super::*;
-use crate::account_restore::mailbox::{raise_record_anchors, reconcile_evidence};
+use crate::account_restore::mailbox::{
+    RecoveryOwner, flush_record_anchors, reconcile_evidence, resume_recovery_jobs,
+};
 use crate::mailbox::restore::prepare_recovery_with_authority;
 use hub_core::governance::GovernanceRefs;
 use hub_viewbase::ValidatedGovernanceClosure;
@@ -23,13 +25,19 @@ pub(in crate::account_restore) async fn refresh_initialized_history(
     owner: u64,
     cancel: &CancellationToken,
 ) -> Result<(), AccountRestoreReason> {
-    let stores = crate::account_restore::mailbox::source_ids(app, identity.account_id()).await?;
     let floor_identity = crate::run_store_work(|| {
         app.store()
             .account_backup_adoptions()
             .restore_identity(identity.account_id())
     })
     .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+    let fence = RecoveryOwner {
+        app,
+        generation: owner,
+        cancel,
+    };
+    crate::run_store_work(|| flush_record_anchors(fence, identity.account_id(), floor_identity))?;
+    let stores = crate::account_restore::mailbox::source_ids(app, identity.account_id()).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let gathered = crate::account_restore::mailbox::gather_with_floors(
         app,
@@ -38,15 +46,13 @@ pub(in crate::account_restore) async fn refresh_initialized_history(
         &stores,
         floor_identity,
         deadline,
+        Some(fence),
     )
     .await?;
     let uncertainty = gathered.uncertainty();
     app.account_restore
         .freshness_uncertain
         .store(uncertainty.is_some(), Ordering::Release);
-    if gathered.candidates.is_empty() {
-        return Err(uncertainty.unwrap_or(AccountRestoreReason::HistoryNotFound));
-    }
     let resources = app
         .mailbox_resources
         .get(identity.account_id())
@@ -84,18 +90,32 @@ fn install(
         return Err(AccountRestoreReason::ActivationFailed);
     }
     let account = identity.account_id();
+    let fence = RecoveryOwner {
+        app,
+        generation: owner,
+        cancel,
+    };
     let local = crate::pairing_authorization::load_current_governance(app.store(), account)
         .map_err(|_| AccountRestoreReason::InvalidHistory)?;
     let local_closure =
         ValidatedGovernanceClosure::validate(account, local.operations().iter().cloned())
             .map_err(|_| AccountRestoreReason::InvalidHistory)?;
+    let candidates = resume_recovery_jobs(
+        app,
+        keys,
+        account,
+        floor_identity,
+        gathered.candidates,
+        fence,
+    )?;
     let evidence = reconcile_evidence(
         app.store(),
         account,
         floor_identity,
-        gathered.candidates,
+        candidates,
         std::slice::from_ref(&local_closure),
         &gathered.issues,
+        Some(fence),
     )?;
     app.account_restore
         .freshness_uncertain
@@ -103,12 +123,7 @@ fn install(
     if evidence.candidates.is_empty() {
         return Err(AccountRestoreReason::MailboxUnavailable);
     }
-    if !raise_record_anchors(app, account, floor_identity, &evidence.candidates) {
-        app.account_restore
-            .backup_anchor
-            .ensure(app.store(), account)
-            .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
-    }
+    flush_record_anchors(fence, account, floor_identity)?;
     let authority = evidence.authority;
     let proof = app
         .store()
@@ -128,7 +143,13 @@ fn install(
         authority,
         |store| catalog.pin(store).map(|pin| pin.service_key()),
     )
-    .map_err(|_| AccountRestoreReason::InvalidHistory)?;
+    .map_err(|error| {
+        if error.control_pending() {
+            AccountRestoreReason::MailboxUnavailable
+        } else {
+            AccountRestoreReason::InvalidHistory
+        }
+    })?;
     let complete = evidence.closure.complete_governance();
     if local_closure.operations() != evidence.closure.operations() {
         let union_authority = complete
