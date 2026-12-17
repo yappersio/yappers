@@ -5,6 +5,24 @@ import { createConversationStore, conversationKey } from "./conversationStore";
 
 const page: ConversationPageResponse = { revision: 1, messages: [], nextBeforeSeq: null, readThroughSeq: null, readThroughCreatedAtMs: null };
 describe("shared direct conversation leases", () => {
+  it("review regression supersedes an in-flight older read while newest is attached", async () => {
+    const pending = Promise.withResolvers<ConversationPageResponse>();
+    const getPage = vi.fn<ConversationBridge["getPage"]>()
+      .mockResolvedValueOnce({ ...page, nextBeforeSeq: "10" })
+      .mockReturnValueOnce(pending.promise);
+    const store = createConversationStore();
+    const adapter = new ConversationQueryAdapter(store, { getPage, markRead: vi.fn() });
+    await adapter.open("account", "peer");
+    const older = adapter.loadOlder("account", "peer");
+    await adapter.returnToNewest("account", "peer");
+    pending.resolve(page);
+    expect(await older).toBe(false);
+    expect(store.getState().entries[conversationKey("account", "peer")]).toMatchObject({
+      nextBeforeSeq: "10", older: { status: "idle" },
+    });
+    expect(getPage).toHaveBeenCalledTimes(2);
+  });
+
   it("one reader closing does not suspend another reader", async () => {
     const store = createConversationStore();
     const bridge = { getPage: vi.fn<ConversationBridge["getPage"]>().mockResolvedValue(page), markRead: vi.fn<ConversationBridge["markRead"]>() };

@@ -99,6 +99,16 @@ describe("one timeline position across layout and input", () => {
     expect(position.atNewest).toBe(false);
   });
 
+  it("review regression preserves a 40 px wheel step across a 3000 px prepend", () => {
+    const { box, move, anchor, layout } = scroller();
+    move(570);
+    box.scrollHeight += 3000;
+    anchor(3570);
+    box.scrollTop = 530;
+    expect(layout("up")).toBe("moved");
+    expect(box.scrollTop).toBe(3530);
+  });
+
   it("counts incoming messages while away, clears at the real bottom and follows subsequent arrivals", () => {
     const { move, box, layout, position } = scroller();
     move(720);
