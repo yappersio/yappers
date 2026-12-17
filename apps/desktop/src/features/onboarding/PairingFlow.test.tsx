@@ -12,6 +12,8 @@ function render(pairing: JoinerPairingSnapshot, pending = false): string {
         pairing={pairing}
         pending={pending}
         error={null}
+        deviceName="CANER-PC"
+        onDeviceNameChange={() => {}}
         onCancel={() => {}}
         onRetry={() => {}}
         onResume={() => {}}

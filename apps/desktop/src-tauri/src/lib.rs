@@ -855,6 +855,8 @@ pub fn run() {
             commands::start_device_pairing,
             commands::resume_device_pairing,
             commands::cancel_device_pairing,
+            commands::local_device_default_name,
+            commands::rename_local_device,
             commands::approve_pairing,
             commands::answer_pairing_words,
             commands::cancel_pairing_approval,

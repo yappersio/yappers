@@ -118,6 +118,47 @@ impl DeviceRevokeResponse {
 }
 
 impl DesktopState {
+    /// The machine's default device name (its host name), used to prefill "Name this device".
+    pub fn default_local_device_name(&self) -> String {
+        super::device_book::local_label().0.unwrap_or_default()
+    }
+
+    /// Renames this device and publishes the declaration at once; blank keeps the machine's
+    /// default. Returns the refreshed snapshot the app shows after the rename.
+    pub async fn rename_local_device(&self, name: String) -> Result<AppSnapshot, DesktopStateError> {
+        let (default_name, platform) = super::device_book::local_label();
+        let trimmed = name.trim();
+        let chosen = if trimmed.is_empty() {
+            default_name.unwrap_or_default()
+        } else {
+            trimmed.to_owned()
+        };
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.write().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::DeviceUnlock);
+        }
+        let result = self.app.rename_local_device(
+            device.signing_device(),
+            &chosen,
+            platform,
+            super::now_ms(),
+        );
+        device.lock();
+        result.map_err(|_| DesktopStateError::StateUnavailable)?;
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let account = *self
+            .account
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        self.snapshot_for(account, revision)
+    }
+}
+
+impl DesktopState {
     pub async fn enable_device_admin(
         &self,
         words: String,

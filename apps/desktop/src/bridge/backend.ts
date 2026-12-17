@@ -798,6 +798,16 @@ export function startDevicePairingFromCode(pairingCode: string): Promise<AppSnap
     .then(parseAppSnapshot);
 }
 
+/** The machine's default device name (its host name), prefilling "Name this device". */
+export function localDeviceDefaultName(): Promise<string> {
+  return invoke<string>("local_device_default_name");
+}
+
+/** Renames this device; the signed device declaration reaches the account's other devices. */
+export function renameLocalDevice(name: string): Promise<AppSnapshot> {
+  return invoke<unknown>("rename_local_device", { name }).then(parseAppSnapshot);
+}
+
 export function showPairingCode(rootPassword?: string): Promise<AppSnapshot> {
   return invoke<unknown>("show_pairing_code", { rootPassword }).then(parseAppSnapshot);
 }

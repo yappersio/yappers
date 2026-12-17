@@ -197,13 +197,15 @@ pub fn ready_account_snapshot(
                 device.is_local,
                 now_ms,
             );
-            if !device.is_local
-                && let Some(seen) = app.own_device_seen(
-                    (device.device_id, device.device_generation),
-                    device.status,
-                    now_ms,
-                )
-            {
+            if device.is_local {
+                if let Some(name) = app.local_device_label_name() {
+                    details.name = Some(name);
+                }
+            } else if let Some(seen) = app.own_device_seen(
+                (device.device_id, device.device_generation),
+                device.status,
+                now_ms,
+            ) {
                 details.name = seen.name;
                 details.platform = seen.platform;
                 details.last_active_at_ms = seen.last_seen_ms;

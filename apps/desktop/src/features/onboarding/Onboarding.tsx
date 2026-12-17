@@ -30,7 +30,13 @@ import { classifyScannedQr } from "../../mobile/qrScanModel";
 import { ImportFlow } from "./import/ImportFlow";
 import type { UninitializedOnboardingStage } from "./model/deriveStage";
 import { OnboardingCard, setOnboardingPath } from "./OnboardingCard";
+import { PairingDeviceNameField } from "./PairingDeviceNameField";
 import { PairingFlow } from "./PairingFlow";
+import {
+  loadDefaultPairingDeviceName,
+  pairingDeviceNameValue,
+  setPairingDeviceNameDraft,
+} from "./pairingDeviceName";
 
 interface OnboardingProps {
   stage: UninitializedOnboardingStage;
@@ -58,6 +64,7 @@ export function Onboarding({
   const [error, setError] = useState<string | null>(null);
   const [reverse, setReverse] = useState<"scan" | "manual" | null>(null);
   const [otherCode, setOtherCode] = useState("");
+  const [deviceName, setDeviceName] = useState(() => pairingDeviceNameValue());
   const createTitleId = useId();
   const existingTitleId = useId();
   const mounted = useRef(true);
@@ -74,6 +81,23 @@ export function Onboarding({
   useEffect(() => {
     setError(null);
   }, [stage.kind]);
+
+  useEffect(() => {
+    let live = true;
+    void loadDefaultPairingDeviceName()
+      .then((name) => {
+        if (live) setDeviceName((current) => (current === "" ? name : current));
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  function changeDeviceName(value: string) {
+    setDeviceName(value);
+    setPairingDeviceNameDraft(value);
+  }
 
   useEffect(() => {
     mounted.current = true;
@@ -198,6 +222,7 @@ export function Onboarding({
         }
         feedbackLines={3}
       >
+        <PairingDeviceNameField value={deviceName} onChange={changeDeviceName} />
         <MobileQrScanButton
           autoStart
           primary
@@ -249,6 +274,8 @@ export function Onboarding({
         pairing={stage.pairing}
         pending={pending !== null}
         error={error}
+        deviceName={deviceName}
+        onDeviceNameChange={changeDeviceName}
         onCancel={() => void onSession(cancelDevicePairing, onReturnToEntry)}
         onRetry={() => void startPairing()}
         onResume={() => void onSession(resumeDevicePairing)}

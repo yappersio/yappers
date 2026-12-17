@@ -13,8 +13,13 @@ import {
 } from "react";
 import { RouterProvider } from "react-router/dom";
 
-import { retryStartupOpen, type AppSnapshot } from "../../bridge/backend";
+import { commandErrorCode, retryStartupOpen, type AppSnapshot } from "../../bridge/backend";
 import { FinalizationStatus } from "../../features/onboarding/FinalizationStatus";
+import {
+  applyChosenPairingDeviceName,
+  clearPairingDeviceName,
+} from "../../features/onboarding/pairingDeviceName";
+import { toast } from "../../shared/ui/overlay/toast";
 import { HandoffCompleteContext } from "./HandoffCompleteContext";
 import { PreProductFrame } from "../../features/onboarding/PreProductFrame";
 import { HandoffHost, shouldSkipOnboardingHandoff } from "../../features/onboarding/visual/HandoffHost";
@@ -26,6 +31,7 @@ import {
   deriveOnboardingStage,
   isUninitializedOnboardingStage,
   startsOnboardingJourney,
+  type OnboardingStage,
 } from "../../features/onboarding/model/deriveStage";
 import { useI18n } from "../../i18n/I18nProvider";
 import { ConfirmHost } from "../../shared/ui/overlay/ConfirmHost";
@@ -87,6 +93,40 @@ export function ShellGate({
     }
   }, [stage, state.kind]);
 
+  const pairingActive = useRef(false);
+  const applyingDeviceName = useRef(false);
+  useEffect(() => {
+    if (state.kind !== "ready") return;
+    if (isPairingStage(stage)) {
+      pairingActive.current = true;
+      return;
+    }
+    if (!pairingActive.current) return;
+    if (stage.kind === "entry" || stage.kind === "import") {
+      pairingActive.current = false;
+      clearPairingDeviceName();
+      return;
+    }
+    if (stage.kind !== "profile_required" && stage.kind !== "product") return;
+    if (applyingDeviceName.current) return;
+    pairingActive.current = false;
+    applyingDeviceName.current = true;
+    void applyChosenPairingDeviceName()
+      .then((snapshot) => {
+        if (snapshot !== null) onSnapshot(snapshot);
+      })
+      .catch((error: unknown) => {
+        toast.show({
+          tone: "danger",
+          title: messages.onboarding.error(commandErrorCode(error)),
+          dedupeKey: "device-name",
+        });
+      })
+      .finally(() => {
+        applyingDeviceName.current = false;
+      });
+  }, [messages, onSnapshot, stage, state]);
+
   if (
     state.kind === "ready" &&
     (isUninitializedOnboardingStage(stage) ||
@@ -134,6 +174,10 @@ export function ShellGate({
       />
     </GateFrame>
   );
+}
+
+function isPairingStage(stage: OnboardingStage): boolean {
+  return isUninitializedOnboardingStage(stage) && stage.kind !== "entry" && stage.kind !== "import";
 }
 
 function ProductRouterGate({

@@ -2447,8 +2447,10 @@ impl DesktopState {
                 )
             }),
         );
-        if let (Some(name), platform) = device_book::local_label() {
-            app.set_local_device_label(&name, platform);
+        if let Some(label) = app.declared_own_device_label() {
+            app.init_local_device_label(label.name.as_str(), label.platform.as_str());
+        } else if let (Some(name), platform) = device_book::local_label() {
+            app.init_local_device_label(&name, platform);
         }
         let app_lock = DesktopAppLock::open(&app);
         let screen_share = Arc::new(DesktopScreenShare::open(app.store().data_dir()));

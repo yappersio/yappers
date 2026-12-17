@@ -2014,6 +2014,32 @@ pub async fn remove_devices(
     }
 }
 
+/// The machine's default device name, prefilling "Name this device" while pairing.
+#[tauri::command]
+pub async fn local_device_default_name(state: Active) -> Result<String, CommandError> {
+    Ok(state.default_local_device_name())
+}
+
+/// #81: renames this device and declares the chosen label to the account's other devices.
+#[tauri::command]
+pub async fn rename_local_device(
+    name: String,
+    app: AppHandle,
+    state: Active,
+) -> Result<AppSnapshot, CommandError> {
+    let result = state.rename_local_device(name).await;
+    match result {
+        Ok(snapshot) => {
+            emit_revision(&app, &state, snapshot.revision());
+            Ok(snapshot)
+        }
+        Err(error) => {
+            emit_failed(&app, &state);
+            Err(error.into())
+        }
+    }
+}
+
 /// #34: the restore step's device list.
 #[tauri::command]
 pub async fn restore_device_review(

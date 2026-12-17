@@ -22,9 +22,10 @@ use std::{
 use hub_core::{
     bounded::BoundedString,
     domain::{DEVICE_LABEL_NAME_BYTES, DEVICE_LABEL_PLATFORM_BYTES, DeviceLabel},
-    ids::{AccountId, DeviceId},
+    ids::{AccountId, DeviceId, OperationId},
     limits::ALLOWED_CLOCK_SKEW_MS,
 };
+use hub_crypto::DeviceKeyBundle;
 use hub_viewbase::DeviceFeatureProjection;
 
 /// The newest record (by source sequence) of each device the manifest lists as active, `skip`
@@ -61,11 +62,19 @@ pub const INACTIVE_AFTER_MS: u64 = 30 * DAY_MS;
 /// A device declares itself again once its newest declaration is this old.
 pub(crate) const DECLARATION_REFRESH_MS: u64 = DAY_MS;
 
+/// This process's local device label and whether a person chose it (a rename) rather than the
+/// machine's host name being filled in at startup.
+#[derive(Default)]
+struct LocalLabel {
+    value: Option<DeviceLabel>,
+    edited: bool,
+}
+
 /// The newest declaration of each device of the local account, as the last prepared account
 /// view held it, and this device's own label.
 #[derive(Default)]
 pub(crate) struct OwnDevicesState {
-    label: Mutex<Option<DeviceLabel>>,
+    label: Mutex<LocalLabel>,
     #[expect(
         clippy::type_complexity,
         reason = "One account-owned declaration book indexes exact device generations."
@@ -165,17 +174,27 @@ fn unseen_for(last_seen: Option<u64>, now_ms: u64, limit: u64) -> bool {
 }
 
 impl HubApp {
-    /// This device's name and platform, which its declarations carry to its siblings. Bounded to
-    /// the label's limits; blank parts leave the label out.
-    pub fn set_local_device_label(&self, name: &str, platform: &str) {
-        let label = bounded::<DEVICE_LABEL_NAME_BYTES>(name)
+    fn write_local_device_label(&self, name: &str, platform: &str, edited: bool) {
+        let value = bounded::<DEVICE_LABEL_NAME_BYTES>(name)
             .zip(bounded::<DEVICE_LABEL_PLATFORM_BYTES>(platform))
             .map(|(name, platform)| DeviceLabel { name, platform });
         *self
             .own_devices
             .label
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = label;
+            .unwrap_or_else(PoisonError::into_inner) = LocalLabel { value, edited };
+    }
+
+    /// This device's name and platform, which its declarations carry to its siblings. Bounded to
+    /// the label's limits; blank parts leave the label out.
+    pub fn set_local_device_label(&self, name: &str, platform: &str) {
+        self.write_local_device_label(name, platform, true);
+    }
+
+    /// The machine's default label at startup: it does not mark the person as having renamed this
+    /// device, so a declaration already carrying a chosen name is kept.
+    pub(crate) fn init_local_device_label(&self, name: &str, platform: &str) {
+        self.write_local_device_label(name, platform, false);
     }
 
     pub(crate) fn local_device_label(&self) -> Option<DeviceLabel> {
@@ -183,7 +202,90 @@ impl HubApp {
             .label
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .value
             .clone()
+    }
+
+    /// The name this device currently shows for itself: the chosen label or the default.
+    pub fn local_device_label_name(&self) -> Option<String> {
+        self.local_device_label()
+            .map(|label| label.name.as_str().to_owned())
+    }
+
+    pub(crate) fn local_device_label_edited(&self) -> bool {
+        self.own_devices
+            .label
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .edited
+    }
+
+    /// Keeps the label a signed declaration already carries when this process has not renamed
+    /// the device; a device restarted with a chosen name keeps it.
+    pub(crate) fn adopt_declared_local_device_label(&self, label: Option<DeviceLabel>) {
+        let mut current = self
+            .own_devices
+            .label
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !current.edited {
+            current.value = label;
+        }
+    }
+
+    /// The label this device's newest signed declaration carries, if the account view can be
+    /// prepared: used at startup so a name chosen at pairing or by a rename survives a restart.
+    pub fn declared_own_device_label(&self) -> Option<DeviceLabel> {
+        let identity = self.store().local_identity().ok()??;
+        let prepared = self
+            .prepare_rebuilt_account_view(identity.account_id())
+            .ok()?;
+        prepared
+            .base
+            .device_features()
+            .get(&(identity.device_id(), identity.device_generation()))
+            .and_then(|declared| declared.label.clone())
+    }
+
+    /// Renames this device and publishes the declaration at once so the account's other devices
+    /// learn the new label. A failure leaves the previous local label in place.
+    pub fn rename_local_device(
+        &self,
+        device: &DeviceKeyBundle,
+        name: &str,
+        platform: &str,
+        now_ms: u64,
+    ) -> Result<Option<OperationId>, crate::AccountCheckpointError> {
+        let previous = self
+            .own_devices
+            .label
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let previous_value = previous.value.clone();
+        let previous_edited = previous.edited;
+        drop(previous);
+        self.set_local_device_label(name, platform);
+        match self.account_checkpoints().declare_device(device, now_ms) {
+            Ok(operation) => {
+                if operation.is_some()
+                    && let Ok(Some(identity)) = self.store().local_identity()
+                {
+                    self.notify_account_state_changed(identity.account_id());
+                }
+                Ok(operation)
+            }
+            Err(error) => {
+                *self
+                    .own_devices
+                    .label
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = LocalLabel {
+                    value: previous_value,
+                    edited: previous_edited,
+                };
+                Err(error)
+            }
+        }
     }
 
     pub(crate) fn observe_own_device_declarations(
