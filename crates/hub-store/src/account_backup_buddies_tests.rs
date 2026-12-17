@@ -248,16 +248,28 @@ fn hold_003_a_missed_export_advances_only_the_matching_branch() {
     let buddies = store.backup_buddies();
     let hold = |file: &[u8]| buddies.hold(local.account_id(), owner(), file, 10);
     let [a1, b1, a2, a3] = branch_copies();
-    // A holder that already has two versions from this device should
-    // prefer the exact base even when the older one is in Other.
-    for (chained, other) in [(&a1, &b1), (&a2, &a1)] {
+    // A gap can advance the matching device in either slot. If both slots
+    // match, prefer the exact base over the older copy.
+    for (chained, other, target) in [
+        (&a1, &b1, HeldSlot::Chained),
+        (&b1, &a1, HeldSlot::Other),
+        (&a2, &a1, HeldSlot::Chained),
+    ] {
         hold(chained).unwrap();
         hold(other).unwrap();
         let before = buddies.held_files(owner()).unwrap();
         assert_eq!(hold(&a3).unwrap(), HoldOutcome::Installed);
         let after = buddies.held_files(owner()).unwrap();
-        assert_eq!(after.chained.unwrap().1, a3);
-        assert_eq!(after.other, before.other);
+        match target {
+            HeldSlot::Chained => {
+                assert_eq!(after.chained.unwrap().1, a3);
+                assert_eq!(after.other, before.other);
+            }
+            HeldSlot::Other => {
+                assert_eq!(after.other.unwrap().1, a3);
+                assert_eq!(after.chained, before.chained);
+            }
+        }
         assert!(buddies.drop_held(owner()).unwrap());
     }
 }
