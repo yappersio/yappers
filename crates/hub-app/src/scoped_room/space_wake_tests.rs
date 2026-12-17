@@ -75,6 +75,16 @@ impl TestAccount {
     fn account_id(&self) -> AccountId {
         self.identity.account_id()
     }
+
+    fn install_mailbox(&self, password: &str) {
+        let root = self.app.store().vault().unlock_root_password(
+            hub_store::VaultKey::new(self.account_id(), hub_crypto::VaultRecordKind::Root),
+            &VaultPassword::new(password), 1,
+        ).unwrap();
+        let mnemonic = hub_crypto::AccountMnemonic::import(&root.backup_words()).unwrap();
+        let authority = self.app.current_manifest_authority(self.account_id()).unwrap();
+        crate::friend_test_support::install_local(&self.app, &mnemonic, self.device(), authority.operations());
+    }
 }
 
 fn import_scope(from: &TestAccount, to: &TestAccount, room_id: RoomId, scope: RoomScopeIdBody) {
@@ -407,6 +417,112 @@ async fn registration_003_signed_online_desktop_keeps_the_sleeping_phone_eligibl
         delivered[0].entries,
         vec![(GrantId::from_bytes([8; 16]), SlotId::from_bytes([7; 16]))]
     );
+}
+
+#[tokio::test]
+async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_phone() {
+    use crate::push_registration::{SpaceWakeAction, SpaceWakeInput, SpaceWakeSettings, SpaceWakeWaker, plan};
+    use hub_core::{
+        codec::encode_canonical_body,
+        mailbox::{
+            ops::FrameKind,
+            replies::{ControlState, PushState},
+            requests::{Auth, AuthRole, ControlMutation, GrantBatch, PushSet, SpaceWake},
+        },
+        push::{PushGatewayKeyId, PushWakeClass, SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES, SealedPushRegistration},
+        space_wake::SpaceWakeRegisteredState,
+    };
+    use hub_mailbox_store::{ClockSample, RequestContext, Store, StoreConfig};
+    use hub_store::mailbox::{control::SpaceWakeGrantRequest, test_support::owner_service};
+
+    let owner = TestAccount::create("wake sender");
+    let phone = TestAccount::create("sleeping phone");
+    phone.install_mailbox("sleeping phone");
+    let (room, channel) = room_with_members(&owner, &[&phone], 1_000);
+    owner.app.scoped_rooms().set_waker_spaces(BTreeSet::from([room]));
+    let account = phone.account_id();
+    let (routes, secret) = phone.app.scoped_rooms().space_wake_mailboxes(account, phone.device()).unwrap();
+    let route = &routes[0];
+    let authority = owner.app.current_manifest_authority(owner.account_id()).unwrap();
+    let endpoint = authority.manifest().id_body.active_devices.as_slice()[0].iroh_endpoint_id;
+    let target = SpaceWakeWaker {
+        endpoint, account: owner.account_id(), device: owner.device_id(),
+        generation: owner.device().generation(), available_since_ms: 1_200,
+        encryption_key: owner.device().encryption_key().public_key(), mirror: true,
+    };
+    let planned = plan(&hub_store::SpaceWakeMemberRecord {route: [7; 8], ..Default::default()}, &SpaceWakeInput {
+        room, membership: true, mailboxes: &routes[..1], wakers: &[target],
+        settings: SpaceWakeSettings {enabled: true, level: SpaceWakeLevel::MENTIONS, channels: Vec::new()},
+        lost_standing: &[], observed_absences: &[], now_ms: 1_200,
+        grant_id: &|store, allocation, waker| secret.space_wake_grant_id(store, allocation, room, waker, phone.device_id()).ok(),
+    });
+    let registration = planned.actions.iter().find_map(|action| match action {
+        SpaceWakeAction::Register {registration, ..} => Some(registration),
+        _ => None,
+    }).unwrap();
+    let mail = phone.app.store().mailbox();
+    let prepared = mail.prepare_space_wake_grant(phone.device(), account, &SpaceWakeGrantRequest {
+        store: route.store, room, waker: endpoint, member_device: phone.device_id(), active: true,
+        wakes_per_hour: 30, not_after_ms: registration.not_after_ms, renew_before_ms: 1_200, revision: 1,
+    }).unwrap();
+    let sealed = hub_crypto::space_wake::seal_space_wake_registration(
+        target.encryption_key, room, phone.device_id(), target.device, registration, phone.device(), &mut hub_crypto::OsEntropy,
+    ).unwrap();
+    let answer = owner.app.scoped_rooms().answer_space_wake_register(
+        owner.device(), room, account, (phone.device_id(), phone.device().generation()), registration.revision, &sealed, 1_200,
+    );
+    assert_eq!(answer.state, SpaceWakeRegisteredState::STORED);
+
+    let directory = tempfile::tempdir().unwrap();
+    let service = owner_service().public_key();
+    let mut config = StoreConfig::reference(route.store, service, service);
+    config.cache_bytes = 8 * 1024 * 1024;
+    config.capacity_probe = Some(Arc::new(|_| Ok(64 * 1024 * 1024 * 1024)));
+    let clock = |ms| ClockSample {wall_ms: ms, monotonic_ms: ms};
+    let store = Store::open(directory.path().join("messages.redb"), directory.path().join("admission.redb"), config, clock(1_200), [9; 16]).unwrap();
+    let signer = phone.device().derive_mailbox_slot(route.store, route.allocation).unwrap();
+    let mut context = RequestContext {exporter: [10; 32], request_id: [11; 16], remote_endpoint: [12; 32]};
+    let mut allocate = ControlMutation {
+        roster: mail.store_control(account, route.store).unwrap().unwrap().roster,
+        actor_slot: route.slot, activation: None, signature: Ed25519Signature::from_bytes([0;64]), ext: Default::default(),
+    };
+    allocate.signature = signer.sign_command(&context.exporter, &context.request_id, FrameKind::ALLOCATE.code(), &allocate.unsigned_bytes().unwrap()).unwrap();
+    assert_eq!(store.allocate(&context, &allocate, clock(1_200)).unwrap().into_outcome().state, ControlState::APPLIED);
+    context.request_id = [13;16];
+    let mut auth = Auth {
+        role: AuthRole::SLOT, allocation: route.allocation, slot: route.slot, activation: None,
+        signature: Ed25519Signature::from_bytes([0;64]), ext: Default::default(),
+    };
+    auth.signature = signer.sign_command(&context.exporter, &context.request_id, FrameKind::AUTH.code(), &auth.unsigned_bytes().unwrap()).unwrap();
+    let (actor, _) = store.authenticate(&context, &auth, clock(1_200)).unwrap();
+    let provider = SealedPushRegistration {
+        version: WireVersion::new(), gateway_key_id: PushGatewayKeyId([4;8]), hpke_enc: [5;32],
+        ciphertext: BoundedBytes::new(vec![6; SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES]).unwrap(), ext: Default::default(),
+    };
+    let push = PushSet {
+        decision_version: 1, registration: Some(BoundedBytes::new(encode_canonical_body(&provider).unwrap()).unwrap()), ext: Default::default(),
+    };
+    let _ = store.push_set(clock(1_200), &actor, &context, &push).unwrap();
+    let batch = GrantBatch {grants: BoundedVec::new(vec![prepared.update]).unwrap(), ext: Default::default()};
+    let result = store.grant_batch(&actor, &context, &batch, clock(1_200)).unwrap().into_outcome();
+    assert_eq!(result.results.as_slice()[0].decode().unwrap().state, hub_core::mailbox::inbox::GrantResultState::APPLIED);
+
+    let (delivery, records) = SpaceWakeDelivery::recording();
+    let (device, _) = owner.unlocked.duplicate_vault_session().unwrap().into_parts();
+    let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
+    let mention = send(&owner, room, channel, "@asleep hi", Some(account), 1_300);
+    waker.wake_message((room, channel, mention), 1_301, 11_301, tokio::time::Instant::now()).await;
+    let delivered = records.lock().unwrap();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].store, route.store);
+    assert_eq!(delivered[0].entries.len(), 1);
+    context.remote_endpoint = endpoint.into_bytes();
+    let request = SpaceWake {entries: BoundedVec::new(delivered[0].entries.clone()).unwrap(), ext: Default::default()};
+    assert_eq!(store.space_wake(clock(11_301), &context, &request).unwrap().into_outcome().state, PushState::ACCEPTED);
+    let wakes = store.take_wakes(clock(14_301)).unwrap().into_outcome();
+    assert_eq!(wakes.len(), 1, "ACCEPTED must actually dirty the sleeping phone");
+    assert_eq!(wakes[0].wake().registration, provider);
+    assert_eq!(wakes[0].wake().class, PushWakeClass::MESSAGE);
 }
 
 /// Push review (multi-device): eligibility was decided per account and then every registered
