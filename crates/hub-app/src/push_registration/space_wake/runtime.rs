@@ -319,9 +319,16 @@ impl WakeMember<'_> {
                 .store()
                 .set_space_wake_member(account, room_id, &next)?;
         }
-        let mut retry = false;
+        let mut retry = !unknown.is_empty() && membership && settings.enabled;
         let mut confirmed = true;
-        for action in &plan.actions {
+        // Replacements should not wait on a displaced peer's dial or its
+        // refusal. All corresponding revocations were already committed.
+        let registrations = |clear| {
+            plan.actions.iter().filter(move |action| {
+                matches!(action, SpaceWakeAction::Register { registration, .. } if registration.is_clear() == clear)
+            })
+        };
+        for action in registrations(false).chain(registrations(true)) {
             let SpaceWakeAction::Register {
                 endpoint,
                 account: waker_account,
@@ -413,7 +420,7 @@ impl WakeMember<'_> {
             } else {
                 Ok(false)
             };
-            if active && !current() {
+            if active && (!current_after_dial || !current()) {
                 // An expired presence lease or failed read stops a send. It
                 // says nothing about the authority of an earlier grant.
                 let revoked = rooms.space_wake_member_membership(room_id, account) == Some(false)

@@ -533,25 +533,34 @@ fn normalized_settings(settings: &SpaceWakeSettings) -> (SpaceWakeSettings, bool
     if !settings.enabled {
         return (SpaceWakeSettings::disabled(), false);
     }
-    let mut channels = settings.channels.clone();
-    channels.sort_by_key(|choice| (choice.channel, choice.all));
-    channels.dedup_by_key(|choice| choice.channel);
-    let muted = channels.iter().filter(|choice| !choice.all).count();
-    if muted > SPACE_WAKE_CHANNELS {
-        // Even mentions-only admits wakes on an omitted mute. Clear this
-        // subscription until its policy fits while keeping the source intact.
-        return (SpaceWakeSettings::disabled(), true);
-    }
-    let policy_pending = channels.len() > SPACE_WAKE_CHANNELS;
-    let mut all_left = SPACE_WAKE_CHANNELS - muted;
-    channels.retain(|choice| {
-        if !choice.all {
-            return true;
+    // Only the wire-sized selection needs ordering. Keep all mutes first,
+    // then the lowest channel IDs among the remaining All overrides.
+    let mut muted = BTreeSet::new();
+    for choice in settings.channels.iter().filter(|choice| !choice.all) {
+        muted.insert(choice.channel);
+        if muted.len() > SPACE_WAKE_CHANNELS {
+            // Even mentions-only admits wakes on an omitted mute.
+            return (SpaceWakeSettings::disabled(), true);
         }
-        let fits = all_left > 0;
-        all_left = all_left.saturating_sub(1);
-        fits
-    });
+    }
+    let mut all = BTreeSet::new();
+    let mut policy_pending = false;
+    for choice in settings.channels.iter().filter(|choice| choice.all) {
+        if !muted.contains(&choice.channel) {
+            all.insert(choice.channel);
+            if all.len() + muted.len() > SPACE_WAKE_CHANNELS {
+                all.pop_last();
+                policy_pending = true;
+            }
+        }
+    }
+    let channels = muted
+        .union(&all)
+        .map(|&channel| SpaceWakeChannelChoice {
+            channel,
+            all: all.contains(&channel),
+        })
+        .collect();
     (
         SpaceWakeSettings {
             enabled: settings.enabled,
