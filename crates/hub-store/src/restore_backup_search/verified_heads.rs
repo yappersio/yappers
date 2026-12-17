@@ -159,6 +159,16 @@ fn bound_key(prefix: &[u8], identity: RestoreDecisionIdentity, suffix: &[u8]) ->
 }
 
 impl Store {
+    /// Interrupt a test immediately after persisting a checked promotion intent.
+    #[cfg(feature = "test-support")]
+    pub fn interrupt_recovery_promotion_for_test(
+        &self,
+        identity: RestoreDecisionIdentity,
+        head: SiblingLocatorRecoveryHead,
+    ) -> Result<(), AccountBackupAdoptionError> {
+        self.stage_recovery_promotion(identity, head, None)
+    }
+
     fn check_recovery_identity(
         &self,
         identity: RestoreDecisionIdentity,
@@ -941,14 +951,33 @@ mod tests {
     }
 
     #[test]
-    fn verified_heads_backup_maximum_reopens_before_the_anchor_raise() {
+    fn verified_heads_promotion_fences_a_live_review_and_admission_after_reopen() {
+        use crate::account_backup_test_vectors::{BASE, hex_blob};
+        use crate::{BackupDecisionIntent, BackupDecisionMode, BackupSettingsDisposition,
+            RestoreAttemptSource, RestoreBackupSearchWindow};
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
-        let owner = TestAccount::new(43);
+        let mut owner = TestAccount::new(43);
+        owner.mnemonic = hub_crypto::AccountMnemonic::import(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        ).unwrap();
+        owner.root = owner.mnemonic.derive_root_signing_key().unwrap();
+        let authorization = owner.root.authorize_device(&owner.device, owner.endpoint.endpoint_id(),
+            hub_core::governance::GovernanceRefs::new(vec![]).unwrap(), 0).unwrap();
         let identity = stage_pending(&store, &owner, 24);
+        store.write_restore_backup_search_window(RestoreBackupSearchWindow {
+            opened_ms: 1, until_ms: 100, skipped: false, started_empty: false,
+        }).unwrap();
+        let blob = hex_blob(BASE);
+        let review = |store: &Store| store.account_backup_adoptions().review_decision(
+            owner.account(), &blob, &[], BackupDecisionMode::Restore {
+                source: RestoreAttemptSource::Friend, defer: false,
+            }, BackupDecisionIntent::Current, BackupSettingsDisposition::KeepLocal
+        ).unwrap();
+        let before = review(&store);
         let history = hub_viewbase::ValidatedGovernanceClosure::validate(
             owner.account(),
-            owner.authority.operations().iter().cloned(),
+            [authorization],
         )
         .unwrap();
         let bytes = store
@@ -968,6 +997,7 @@ mod tests {
                 .promote_checked_recovery_head(identity, head, None, &bytes, Some(high))
                 .unwrap()
         );
+        assert!(store.account_backup_adoptions().begin_reviewed(&before, &blob, &[], 2).is_err());
         head.revision = 13;
         head.record_id = [13; 32];
         assert!(
@@ -987,13 +1017,10 @@ mod tests {
             store.recovery_backup_observation(identity).unwrap(),
             Some(high)
         );
-        assert!(
-            store
-                .account_backup_adoptions()
-                .restore_anchor(identity)
-                .unwrap()
-                .is_none()
-        );
+        let after = review(&store);
+        assert_eq!(after.newest_known(), Some(high));
+        assert!(store.account_backup_adoptions().begin_reviewed(&after, &blob, &[], 2).is_err());
+        assert!(store.account_backup_adoptions().pending(owner.account()).unwrap().is_none());
     }
 
     #[test]
@@ -1090,13 +1117,7 @@ mod tests {
                 store.recovery_backup_observation(identity).unwrap(),
                 Some(backup)
             );
-            assert!(
-                store
-                    .account_backup_adoptions()
-                    .restore_anchor(identity)
-                    .unwrap()
-                    .is_none()
-            );
+            assert_eq!(store.account_backup_adoptions().restore_anchor(identity).unwrap(), Some(backup));
         }
     }
 
