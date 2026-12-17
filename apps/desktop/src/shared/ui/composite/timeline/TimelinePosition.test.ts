@@ -15,9 +15,10 @@ function scroller(stick: StickState = INITIAL_STICK, archived = false) {
     set scrollTop(value) { writes.push(value); top = value; },
   };
   let row: number | null = null;
-  function layout(reader: boolean | ReaderIntent = false, jumping = false, count = 20) {
+  function layout(reader: boolean | ReaderIntent = false, jumping = false, count = 20, displacement?: number) {
     const intent = typeof reader === "boolean" ? reader ? "either" : null : reader;
-    return position.reconcile(box, count, intent, jumping, () => row === null ? null : row - box.scrollTop);
+    return position.reconcile(box, count, intent, jumping, () => row === null ? null : row - box.scrollTop,
+      () => displacement ?? null);
   }
   function move(value: number, input = true) {
     top = value;
@@ -70,7 +71,7 @@ describe("one timeline position across layout and input", () => {
     expect(box.scrollTop).toBe(2400);
   });
 
-  it("does not forget a reader when replacement spacers briefly fit the viewport", () => {
+  it("does not forget a reader when a replacement window briefly fits the viewport", () => {
     const { box, move, layout, position } = scroller();
     move(530);
     box.scrollHeight = box.clientHeight;
@@ -105,7 +106,7 @@ describe("one timeline position across layout and input", () => {
     box.scrollHeight += 3000;
     anchor(3570);
     box.scrollTop = 530;
-    expect(layout("up")).toBe("moved");
+    expect(layout("up", false, 40, 3000)).toBe("moved");
     expect(box.scrollTop).toBe(3530);
   });
 
@@ -144,7 +145,7 @@ describe("one timeline position across layout and input", () => {
     move(2000);
     expect(position.atNewest).toBe(false);
     move(600);
-    position.follow();
+    position.follow({});
     box.scrollHeight += 330;
     layout();
     expect(position.awaitingNewest).toBe(true);
@@ -154,6 +155,21 @@ describe("one timeline position across layout and input", () => {
     layout();
     expect(position.atNewest).toBe(true);
     expect(box.scrollTop).toBe(400);
+  });
+
+  it("keeps a pending newest request through residual scrolling and releases it on failure", () => {
+    const { position, box, move, layout } = scroller(INITIAL_STICK, true);
+    move(600);
+    const request = {};
+    position.follow(request);
+    box.scrollTop = 700;
+    expect(layout()).toBe("layout");
+    expect(position.awaitingNewest).toBe(true);
+    expect(position.finishNewest({}, false)).toBe(false);
+    expect(position.finishNewest(request, false)).toBe(true);
+    expect(position.awaitingNewest).toBe(false);
+    move(800);
+    expect(box.scrollTop).toBe(800);
   });
 
   it("lets a message jump land at zero and a newest jump supersede it", () => {

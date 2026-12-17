@@ -26,6 +26,8 @@ export interface TimelineGroupInfo {
 interface TimelineItemProps<G> {
   itemKey: string;
   index: number;
+  first: boolean;
+  newest: boolean;
   top?: number;
   setSize: number | undefined;
   group: G;
@@ -46,6 +48,8 @@ interface TimelineItemProps<G> {
 export const TimelineItem = memo(function TimelineItem<G>({
   itemKey,
   index,
+  first,
+  newest,
   top,
   setSize,
   group,
@@ -68,6 +72,8 @@ export const TimelineItem = memo(function TimelineItem<G>({
       data-part="item"
       data-key={itemKey}
       data-index={index}
+      data-first={first || undefined}
+      data-newest={newest || undefined}
       data-arrival={arriving ?? undefined}
       style={top === undefined ? undefined : { position: "absolute", insetInline: 0, insetBlockStart: top }}
       onAnimationEnd={

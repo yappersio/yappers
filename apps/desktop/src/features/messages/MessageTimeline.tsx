@@ -172,7 +172,7 @@ export interface MessageTimelineProps {
   onLoadOlder(): void;
   newerStatus?: OlderStatus;
   onLoadNewer?(): void;
-  onJumpToNewest?(): void;
+  onJumpToNewest?(): Promise<boolean>;
   followToken?: number;
   /** The reader reached the newest message while the window was visible: mark through this incoming message. */
   onVisibleIncoming(archiveSeq: string): void;

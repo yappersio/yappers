@@ -97,6 +97,7 @@ interface ConversationState {
   applyRevalidation(key: string, generation: number, page: ConversationAroundResponse): boolean;
   failNewest(key: string, generation: number, code: string): boolean;
   cancelNewest(key: string): void;
+  cancelOlder(key: string): void;
   beginOlder(key: string, cursor: string): number | null;
   applyOlder(
     key: string,
@@ -433,6 +434,17 @@ export function createConversationStore(budget = { rows: CONVERSATION_ROW_BUDGET
               newestGeneration: nextOperationId(),
               newestStrategy: null,
             },
+          },
+        };
+      }),
+    cancelOlder: (key) =>
+      set((state) => {
+        const current = state.entries[key];
+        if (current === undefined || current.older.status !== "loading") return state;
+        return {
+          entries: {
+            ...state.entries,
+            [key]: { ...current, olderGeneration: nextOperationId(), older: { status: "idle" } },
           },
         };
       }),

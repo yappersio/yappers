@@ -108,27 +108,27 @@ export function measuredHeight(size: number | undefined, viewportHeight: number)
   return size;
 }
 
-/** A reader's wheel, touch, pointer or navigation key this recently counts as their own scrolling. */
+/** A recent gesture keeps hover hit-testing disabled while the list is moving. */
 export const READER_INTENT_MS = 1_500;
 
 /**
  * Newer pages (below the last group of a window that stops short of the newest message) load
- * within one viewport of the bottom, and only while the reader is scrolling there themselves:
- * a trim or a jump that moves the view never pages down. An error waits for Retry.
+ * within one viewport of the bottom while the reader's downward paging intent remains.
+ * A trim or a jump alone never pages down. An error waits for Retry.
  */
 export function shouldLoadNewer(input: {
   hasNewer: boolean;
   status: OlderStatus;
   distanceFromBottom: number;
   clientHeight: number;
-  sinceIntentMs: number;
+  downwardIntent: boolean;
 }): boolean {
   return (
     input.hasNewer &&
     input.clientHeight > 0 &&
     input.status === "idle" &&
     input.distanceFromBottom <= input.clientHeight &&
-    input.sinceIntentMs <= READER_INTENT_MS
+    input.downwardIntent
   );
 }
 

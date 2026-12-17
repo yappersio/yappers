@@ -266,11 +266,11 @@ export const ConversationPanel = memo(function ConversationPanel({
     [accountId, contact.accountId],
   );
   const jumpToNewest = useCallback(
-    () => void conversationQueryAdapter.returnToNewest(accountId, contact.accountId),
+    () => conversationQueryAdapter.returnToNewest(accountId, contact.accountId),
     [accountId, contact.accountId],
   );
   const { followToken, showNewest: returnToNewest } = useSendFollow(
-    directSendQueue, directSendKey(accountId, contact.accountId), jumpToNewest,
+    directSendQueue, directSendKey(accountId, contact.accountId),
   );
   const retryHistory = () => {
     if (entry.window.mode === "archive") returnToNewest();

@@ -2519,7 +2519,7 @@
 
     /* The state in words on the newest message only (#mLast); a narrow row drops it. */
     @media (min-width: 521px) {
-      .hub-scope-timeline.hub-part-item:last-child
+      .hub-scope-timeline.hub-part-item[data-newest]
         .hub-scope-message-row.hub-part-row:last-child
         .hub-scope-message-row.hub-part-tick
         .hub-scope-space-message.hub-part-tick-label {

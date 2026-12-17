@@ -427,8 +427,9 @@ export class ConversationQueryAdapter {
     if (current === undefined || current.clear.status === "pending") return false;
     if (current.window.mode !== "archive") {
       // A quote read can still be pending while the live page is on screen.
+      this.store.getState().cancelOlder(key);
       if (current.newestStrategy === "around") this.store.getState().cancelNewest(key);
-      return false;
+      return true;
     }
     const generation = this.store.getState().beginNewest(key, "replace");
     if (generation === null) return false;
@@ -438,9 +439,10 @@ export class ConversationQueryAdapter {
         .getState()
         .applyNewest(key, generation, page, "replace");
     } catch (error) {
-      return this.store
+      this.store
         .getState()
         .failNewest(key, generation, commandErrorCode(error));
+      return false;
     }
   }
 

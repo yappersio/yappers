@@ -16,13 +16,14 @@ export class TimelinePosition {
   stick: StickState;
   restoring = true;
   private bottom: number | null = null;
+  private newestRequest: object | null = null;
 
   constructor(stick = INITIAL_STICK, private archived = false) {
     this.stick = archived ? stickRelease(stick) : stick;
   }
 
   get atNewest() { return this.stick.pinned && !this.archived; }
-  get awaitingNewest() { return this.stick.pinned && this.archived; }
+  get awaitingNewest() { return this.archived && this.newestRequest !== null; }
 
   windowChanged(archived: boolean) {
     if (this.archived === archived) return;
@@ -38,14 +39,35 @@ export class TimelinePosition {
     return result.follow;
   }
 
-  follow() {
+  follow(request: object | null = null) {
+    this.newestRequest = request;
     this.stick = stickToNewest(this.stick);
     this.bottom = null;
   }
 
+  finishNewest(request: object, attached: boolean) {
+    if (this.newestRequest !== request) return false;
+    this.newestRequest = null;
+    if (!attached && this.archived) this.release();
+    return true;
+  }
+
   release() {
+    this.newestRequest = null;
     this.stick = stickRelease(this.stick);
     this.restoring = false;
+  }
+
+  /** ResizeObserver can correct the DOM before paint without publishing React state. */
+  resizePinned(viewport: ScrollMetrics, intent: ReaderIntent | null) {
+    if (this.atNewest && viewport.clientHeight > 0 && viewport.scrollHeight > 0) {
+      if ((intent === "up" || intent === "either") &&
+          viewport.scrollTop < Math.min(this.stick.lastTop, bottomTop(viewport)) - 0.5) return;
+      const target = stickOnResize(this.stick, viewport);
+      if (target !== null) viewport.scrollTop = target;
+      this.bottom = bottomTop(viewport);
+      this.stick = { ...this.stick, lastTop: viewport.scrollTop };
+    }
   }
 
   /** Run after commits, on resize and on scroll. Only write for a changed destination. */
@@ -55,6 +77,7 @@ export class TimelinePosition {
     readerIntent: ReaderIntent | null,
     jumping: boolean,
     drift: () => number | null,
+    contentDisplacement: () => number | null = () => null,
   ): "hidden" | "moved" | "layout" {
     if (!count || !viewport.clientHeight || !viewport.scrollHeight) {
       this.restoring = true;
@@ -79,9 +102,12 @@ export class TimelinePosition {
     const input = readerIntent === null
       ? !this.stick.pinned && (top > previous || (top > 0 && !changed))
       : !reversed;
-    const reader = !jumping && !this.restoring && this.bottom !== null && moved && input;
+    const reader = !jumping && !this.awaitingNewest && !this.restoring && this.bottom !== null && moved && input;
     let target: number | null = null;
     if (reader) {
+      const displacement = contentDisplacement() ?? 0;
+      const correctedTop = Math.min(end, Math.max(0, top + displacement));
+      if (displacement !== 0) target = correctedTop;
       // Mounting the last groups can replace the estimated end just as the
       // reader gets there. Complete that downward movement to the measured end.
       if (this.archived) this.stick = stickRelease(this.stick);
@@ -89,7 +115,10 @@ export class TimelinePosition {
           Math.abs(this.bottom - top) <= PIN_THRESHOLD_PX) {
         this.stick = stickToNewest(this.stick);
         target = end;
-      } else this.stick = stickOnScroll(this.stick, viewport);
+      } else {
+        this.stick = stickOnScroll({ ...this.stick, lastTop: previous + displacement },
+          { scrollTop: correctedTop, scrollHeight: viewport.scrollHeight, clientHeight: viewport.clientHeight });
+      }
     } else if (!jumping && !this.awaitingNewest) {
       if (this.restoring) {
         target = restoredTop(viewport, count, this.stick, this.atNewest ? null : drift());

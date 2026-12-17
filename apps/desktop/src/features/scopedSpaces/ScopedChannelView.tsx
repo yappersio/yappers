@@ -302,7 +302,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
     setOlderStatus("loading");
     void loadOlderScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId).then(() => {
       const latest = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
-      setOlderStatus(latest?.status === "error" ? "error" : "idle");
+      setOlderStatus(latest?.kind === "messages" && latest.status === "error" && latest.paging === "older" ? "error" : "idle");
     });
   }, [channelId, spaceId]);
   const [newerStatus, setNewerStatus] = useState<OlderStatus>("idle");
@@ -310,16 +310,20 @@ export const ScopedChannelView = memo(function ScopedChannelView({
     setNewerStatus("loading");
     void loadNewerScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId).then(() => {
       const latest = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
-      setNewerStatus(latest?.status === "error" ? "error" : "idle");
+      setNewerStatus(latest?.kind === "messages" && latest.status === "error" && latest.paging === "newer" ? "error" : "idle");
     });
   }, [channelId, spaceId]);
   // The jump pill while the window stops short of the newest message (the timeline follows).
   const jumpToNewest = useCallback(
-    () => void attachScopedChannelNewest(scopedSpaceQueryStore, spaceId, channelId),
+    () => {
+      setOlderStatus("idle");
+      setNewerStatus("idle");
+      return attachScopedChannelNewest(scopedSpaceQueryStore, spaceId, channelId);
+    },
     [channelId, spaceId],
   );
   // A send or an explicit retry while older messages are shown follows the newest.
-  const { followToken, showNewest } = useSendFollow(scopedSendQueue, scopedSendKey(spaceId, channelId), jumpToNewest);
+  const { followToken, showNewest } = useSendFollow(scopedSendQueue, scopedSendKey(spaceId, channelId));
   const retry = useCallback(() => {
     const latest = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
     if (latest?.kind === "messages" && latest.hasNewer === true) showNewest();

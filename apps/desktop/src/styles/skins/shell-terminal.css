@@ -168,11 +168,11 @@
   .hub-scope-timeline.hub-part-date-divider::before,
   .hub-scope-timeline.hub-part-date-divider::after { display: none; }
   .hub-scope-timeline.hub-part-item { position: relative; }
-  .hub-scope-timeline.hub-part-item:first-child .hub-part-date-divider {
+  .hub-scope-timeline.hub-part-item[data-first] .hub-part-date-divider {
     margin-block-start: var(--hub-space-4); }
   .hub-scope-message-group.hub-part-group {
     --hub-message-pad-inline: var(--hub-space-8); padding-block-start: var(--hub-space-7); }
-  .hub-scope-timeline.hub-part-item:first-child .hub-scope-message-group.hub-part-group {
+  .hub-scope-timeline.hub-part-item[data-first] .hub-scope-message-group.hub-part-group {
     padding-block-start: var(--hub-space-4); }
   .hub-scope-message-markup.hub-part-code-block {
     border: 0; border-inline-start: var(--hub-line-width) solid var(--hub-line-default);

@@ -86,7 +86,7 @@ export interface ScopedChannelTimelineProps {
   newerStatus?: OlderStatus;
   onLoadNewer?(): void;
   /** The jump pill while `hasNewer`: show the newest messages again. */
-  onJumpToNewest?(): void;
+  onJumpToNewest?(): Promise<boolean>;
   /** The reader's top row, or null while the timeline follows the newest message. */
   onReaderRow?(messageId: string | null): void;
   /** Each change scrolls to the newest message (a send while older messages were shown). */

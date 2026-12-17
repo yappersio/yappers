@@ -133,7 +133,7 @@ export interface HubTimelineProps<G> {
   /** The newer band's copy. */
   newerCopy?: { loading: string; failed: string; retry: string };
   /** Cancel outstanding history jumps and reload the newest page when detached. */
-  onJumpToNewest?(): void;
+  onJumpToNewest?(): Promise<boolean>;
   /** The reader's top row (a message key) after they scrolled, or null while following the newest. */
   onReaderRow?(key: string | null): void;
   /** Each change scrolls to the newest message and follows it (a send while older ones were shown). */
@@ -206,6 +206,9 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const [position] = useState(() => new TimelinePosition(saved?.stick, hasNewer));
   const anchor = useRef<ReaderAnchor | null>(saved?.anchor ?? null);
   const anchorOffset = useRef<number | null>(saved?.offset ?? null);
+  const anchorContentTop = useRef<number | null>(null);
+  const restorePending = useRef(saved !== undefined);
+  const attachOnRestore = useRef(false);
   const elements = useRef(new Map<string, HTMLLIElement>());
   const [pill, setPill] = useState({ visible: false, count: 0 });
   const pillState = useRef(pill);
@@ -215,6 +218,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   /** A keyboard jump to the newest message focuses its last row once that group is mounted. */
   const pendingFocus = useRef(false);
+  const tabNavigation = useRef(false);
   /** A row the reader toggled, and its offset from the viewport's top then (`holdPosition`). */
   const held = useRef<{ element: HTMLElement; offset: number } | null>(null);
   const groupCount = useRef(groups.length);
@@ -331,6 +335,15 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
 
   // Every key's group, once per data change: renders and scrolls look keys up without walking.
   const keyIndex = useMemo(() => groupIndex(groups, groupKey, messageKeys), [groups, groupKey, messageKeys]);
+  const history = useRef({ keyIndex, tail: null as string | null, oldest: null as string | null, newest: null as string | null });
+  const firstGroup = groups[0];
+  const lastGroup = groups.at(-1);
+  history.current = {
+    keyIndex,
+    tail: lastGroup === undefined ? null : groupKey(lastGroup),
+    oldest: firstGroup === undefined ? null : messageKeys?.(firstGroup)[0] ?? groupKey(firstGroup),
+    newest: lastGroup === undefined ? null : messageKeys?.(lastGroup).at(-1) ?? groupKey(lastGroup),
+  };
   const highlightIndex = useMemo(
     () => (highlight === null ? -1 : keyIndex.ofGroup(highlight.groupKey)),
     [keyIndex, highlight],
@@ -421,22 +434,24 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   }, [endScrolling]);
   // Only downward motion requests history below us. A click or an older
   // prepend near the bottom must not start paging in the opposite direction.
-  const downAt = useRef(Number.NEGATIVE_INFINITY);
-  const newerRequested = useRef(false);
+  const olderIntent = useRef(false);
+  const newerIntent = useRef(false);
+  const olderRequest = useRef<{ frontier: string | null; loading: boolean } | null>(null);
+  const newerRequest = useRef<{ frontier: string | null; loading: boolean } | null>(null);
   const requestNewer = useCallback((metrics: ScrollMetrics) => {
     const { hasNewer: more, newerStatus: status } = newer.current;
     // The newest messages are on their way back: no page in between.
-    if (newerRequested.current || loadNewer.current === undefined || position.awaitingNewest ||
+    if (newerRequest.current || olderRequest.current || loadNewer.current === undefined || position.awaitingNewest ||
         older.current.olderStatus === "loading") return;
     const input = {
       hasNewer: more,
       status,
       distanceFromBottom: distanceFromBottom(metrics),
       clientHeight: metrics.clientHeight,
-      sinceIntentMs: performance.now() - downAt.current,
+      downwardIntent: newerIntent.current,
     };
     if (!shouldLoadNewer(input)) return;
-    newerRequested.current = true;
+    newerRequest.current = { frontier: history.current.newest, loading: false };
     loadNewer.current();
   }, [position]);
   const readerReport = useRef(onReaderRow);
@@ -451,25 +466,25 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     readerReport.current?.(row);
   }, [position]);
 
-  // One request per page: cleared when the groups or the status change.
-  const olderRequested = useRef(false);
   const requestOlder = useCallback((metrics: ScrollMetrics) => {
     const { hasOlder: more, olderStatus: status } = older.current;
-    if (position.awaitingNewest || olderRequested.current || !metrics.clientHeight ||
+    if (position.awaitingNewest || olderRequest.current || newerRequest.current || !metrics.clientHeight ||
         newer.current.newerStatus === "loading") return;
-    if (newer.current.hasNewer && performance.now() - downAt.current <= READER_INTENT_MS &&
+    if (newer.current.hasNewer && newerIntent.current &&
         distanceFromBottom(metrics) <= metrics.clientHeight) return;
     if (position.restoring && position.stick.lastTop > 0 && metrics.scrollHeight > metrics.clientHeight) return;
     const { scrollTop, clientHeight } = metrics;
     const input = { hasOlder: more, status, scrollTop, clientHeight };
-    if (!shouldLoadOlder(input)) return;
-    olderRequested.current = true;
+    if (!shouldLoadOlder(input) || (!olderIntent.current && metrics.scrollHeight > clientHeight)) return;
+    olderIntent.current = false;
+    olderRequest.current = { frontier: history.current.oldest, loading: false };
     loadOlder.current();
   }, [position]);
 
   const clearAnchor = useCallback(() => {
     anchor.current = null;
     anchorOffset.current = null;
+    anchorContentTop.current = null;
     held.current = null;
   }, []);
 
@@ -482,31 +497,57 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const now = performance.now();
     const wasPinned = position.atNewest;
     const previous = position.stick.lastTop;
+    const rawTop = viewport.scrollTop;
     const hold = held.current;
     const row = anchor.current && findRow(list, anchor.current.row);
     const offset = (element: HTMLElement) =>
       element.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+    let restoreGroup: HTMLElement | undefined;
+    if (restorePending.current && groupCount.current > 0 && viewport.clientHeight > 0) {
+      restorePending.current = false;
+      const retainedGroup = anchor.current !== null && saved !== undefined && saved.tail?.key === history.current.tail &&
+        saved.hasNewer === newer.current.hasNewer && history.current.keyIndex.ofGroup(anchor.current.group) >= 0;
+      if (!row && retainedGroup && anchor.current !== null) restoreGroup = elements.current.get(anchor.current.group);
+      if (!row && restoreGroup === undefined) {
+        clearAnchor();
+        if (newer.current.hasNewer) {
+          attachOnRestore.current = true;
+          position.release();
+        } else position.follow();
+      }
+    }
     const result = position.reconcile(
       viewport, groupCount.current, readerInput.current, cancelJump.current !== null,
       () => {
+        if (restoreGroup !== undefined) return offset(restoreGroup);
         if (hold?.element.isConnected) return offset(hold.element) - hold.offset;
         return row && anchorOffset.current !== null ? offset(row) - anchorOffset.current : null;
       },
+      () => row && anchorContentTop.current !== null ? rawTop + offset(row) - anchorContentTop.current : null,
     );
     if (result === "hidden") return;
     if (result === "moved" && !cancelJump.current) {
-      downAt.current = position.stick.lastTop > previous ? now : Number.NEGATIVE_INFINITY;
+      if (rawTop > previous) {
+        newerIntent.current = true;
+        olderIntent.current = false;
+      } else if (rawTop < previous) {
+        newerIntent.current = false;
+        if (!olderRequest.current) olderIntent.current = true;
+      }
     }
-    // Layout reconciles the stored offset. Re-sampling it here would turn
-    // fractional rounding and intermediate spacer layouts into reader movement.
-    if (position.stick.pinned) clearAnchor();
-    else if (result === "moved" || !row || hold?.element.isConnected) {
+    // Keep the saved row through layout changes. Capture a new row after the
+    // combined layout correction and reader movement.
+    if (position.atNewest) clearAnchor();
+    else if (!position.awaitingNewest && (result === "moved" || !row || hold?.element.isConnected)) {
       const found = firstVisibleRow(viewport, list);
       if (found && found.offset < viewport.clientHeight) {
         const { row, group, index } = found.anchor;
         anchor.current = { row, group, fromEnd: groupCount.current - 1 - index };
         anchorOffset.current = found.offset;
+        anchorContentTop.current = viewport.scrollTop + found.offset;
       } else clearAnchor();
+    } else if (row && !position.awaitingNewest) {
+      anchorContentTop.current = viewport.scrollTop + offset(row);
     }
     remember();
     const metrics = metricsOf(viewport);
@@ -518,7 +559,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       requestOlder(metrics);
       requestNewer(metrics);
     }
-  }, [position, clearAnchor, remember, syncPill, reportReader, markScrolling, requestOlder, requestNewer]);
+  }, [position, saved, clearAnchor, remember, syncPill, reportReader, markScrolling, requestOlder, requestNewer]);
 
   // A collapsed run can keep its control in place up to the real end of
   // the list. Never manufacture scrollable space below the final message.
@@ -554,6 +595,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     };
     let measureFrame: number | null = null;
     const observer = new ResizeObserver(() => {
+      position.resizePinned(viewport, readerInput.current);
       if (measureFrame !== null) return;
       measureFrame = requestAnimationFrame(() => {
         measureFrame = null;
@@ -564,6 +606,10 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     observer.observe(content);
     let touchY: number | undefined;
     const intent = (event: Event) => {
+      if (position.awaitingNewest) {
+        position.release();
+        pendingFocus.current = false;
+      }
       const now = performance.now();
       gestureAt.current = event.type === "pointerdown" ? Number.NEGATIVE_INFINITY : now;
       stopJump();
@@ -587,17 +633,22 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         touchY = y;
       }
       readerInput.current = direction;
-      downAt.current = direction === "down" ? now : Number.NEGATIVE_INFINITY;
-      if (direction === "down") requestNewer(metricsOf(viewport));
+      if (direction === "up" && !olderRequest.current) olderIntent.current = true;
+      else if (direction !== "up") olderIntent.current = false;
+      newerIntent.current = direction === "down";
+      if (direction === "up") requestOlder(metricsOf(viewport));
+      if (newerIntent.current) requestNewer(metricsOf(viewport));
     };
     const navigation = (event: KeyboardEvent) => {
+      tabNavigation.current = event.key === "Tab";
       if (isNavigationKey(event) && viewport.contains(document.activeElement)) intent(event);
     };
     const inputs = ["wheel", "pointerdown", "touchstart", "touchmove"];
     for (const kind of inputs) viewport.addEventListener(kind, intent, { capture: true, passive: true });
     window.addEventListener("keydown", navigation, true);
     readerInput.current = null;
-    downAt.current = Number.NEGATIVE_INFINITY;
+    newerIntent.current = false;
+    olderIntent.current = false;
     measure();
     if (position.atNewest && !position.restoring) reachNewest.current?.();
     return () => {
@@ -665,20 +716,6 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     }
   }, [groups, tailAccessors, arrival, announcedGroup, growth, hasNewer, position, stopJump, clearAnchor]);
 
-  // A page that did not fill the viewport asks for the next one.
-  useEffect(() => {
-    olderRequested.current = false;
-    const viewport = viewportRef.current;
-    if (viewport !== null && viewport.clientHeight > 0) requestOlder(metricsOf(viewport));
-  }, [groups, hasOlder, olderStatus, requestOlder]);
-
-  // Newer pages: a reader still scrolling down at the bottom gets the next one when one lands.
-  useEffect(() => {
-    newerRequested.current = false;
-    const viewport = viewportRef.current;
-    if (viewport !== null && viewport.clientHeight > 0) requestNewer(metricsOf(viewport));
-  }, [groups, hasNewer, olderStatus, newerStatus, requestNewer]);
-
   // -------------------------------------------------------------------------
   // Jump to a message and its highlight. A key that is not loaded yet clears the
   // current highlight (and so its timer); the jump runs when its page lands.
@@ -702,11 +739,13 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const highlightEnd = useRef(onHighlightEnd);
   highlightEnd.current = onHighlightEnd;
   // An explicit destination supersedes a saved position and all pending scroll corrections.
-  const beginJump = useCallback(() => {
+  const beginJump = useCallback((keepAnchor = false) => {
     stopJump();
     readerInput.current = null;
-    downAt.current = Number.NEGATIVE_INFINITY;
-    clearAnchor();
+    tabNavigation.current = false;
+    newerIntent.current = false;
+    olderIntent.current = false;
+    if (!keepAnchor) clearAnchor();
   }, [stopJump, clearAnchor]);
   const jumpedTo = useRef<string | null>(null);
   // Scrolls once the highlighted group is mounted (it stays mounted while highlighted).
@@ -785,14 +824,27 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   // Jump pill. Keyboard focus moves to the newest message once its group is mounted.
 
   const beginNewest = useCallback(() => {
-    beginJump();
+    const detached = newer.current.hasNewer;
+    beginJump(detached);
     if (highlightKeyRef.current !== null) {
       highlightEnd.current?.(highlightKeyRef.current);
       setHighlight(null);
     }
-    position.follow();
+    const request = {};
+    position.follow(detached ? request : null);
+    if (onJumpToNewest !== undefined) {
+      void onJumpToNewest().then((attached) => {
+        if (!position.finishNewest(request, attached)) return;
+        if (!attached) pendingFocus.current = false;
+        reconcile();
+      }, () => {
+        if (!position.finishNewest(request, false)) return;
+        pendingFocus.current = false;
+        reconcile();
+      });
+    } else if (detached) position.finishNewest(request, false);
     reconcile();
-  }, [beginJump, position, reconcile]);
+  }, [beginJump, onJumpToNewest, position, reconcile]);
 
   // A send or a return from the archive notice follows the newest messages.
   const followSeen = useRef(followToken);
@@ -803,12 +855,39 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   }, [followToken, beginNewest]);
 
   // Includes virtual measurements even if the outer box kept its size.
-  useLayoutEffect(() => { reconcile(); });
+  useLayoutEffect(() => {
+    reconcile();
+    if (attachOnRestore.current) {
+      attachOnRestore.current = false;
+      beginNewest();
+      return;
+    }
+    const olderPage = olderRequest.current;
+    if (olderPage !== null) {
+      if (olderStatus === "loading") olderPage.loading = true;
+      else if (olderPage.loading || olderStatus === "error" || olderPage.frontier !== history.current.oldest || !hasOlder) {
+        olderRequest.current = null;
+      }
+    }
+    const newerPage = newerRequest.current;
+    if (newerPage !== null) {
+      if (newerStatus === "loading") newerPage.loading = true;
+      else if (newerPage.loading || newerStatus === "error" || newerPage.frontier !== history.current.newest || !hasNewer) {
+        newerRequest.current = null;
+        if (newerPage.frontier === history.current.newest || newerStatus === "error" || !hasNewer) newerIntent.current = false;
+      }
+    }
+    const viewport = viewportRef.current;
+    if (viewport !== null) {
+      const metrics = metricsOf(viewport);
+      requestOlder(metrics);
+      requestNewer(metrics);
+    }
+  });
   const pillRef = useRef<HTMLButtonElement>(null);
   function jumpToNewest() {
     pendingFocus.current = pillRef.current !== null && document.activeElement === pillRef.current;
     beginNewest();
-    onJumpToNewest?.();
     if (!hasNewer) reachNewest.current?.();
   }
   useLayoutEffect(() => {
@@ -836,6 +915,14 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
           if (event.target === event.currentTarget) reconcile(true);
         }}
         onFocus={(event) => {
+          if (tabNavigation.current) {
+            tabNavigation.current = false;
+            readerInput.current = "either";
+            if (position.awaitingNewest) {
+              position.release();
+              pendingFocus.current = false;
+            }
+          }
           const item = (event.target as HTMLElement).closest<HTMLLIElement>("[data-scope='timeline'][data-part='item']");
           setFocusedKey(item?.dataset.key ?? null);
         }} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-viewport"
@@ -871,6 +958,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
                   key={key}
                   itemKey={key}
                   index={index}
+                  first={index === 0}
+                  newest={index === groups.length - 1 && !hasNewer}
                   top={windowed ? (virtualizer.measurementsCache[index]?.start ?? listOrigin) - listOrigin : undefined}
                   setSize={setSize}
                   group={group}

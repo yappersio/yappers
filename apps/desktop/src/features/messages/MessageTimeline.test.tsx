@@ -82,7 +82,7 @@ function render(
           olderStatus="idle"
           olderErrorCode={null}
           onLoadNewer={onLoadNewer}
-          onJumpToNewest={() => {}}
+          onJumpToNewest={async () => true}
           onLoadOlder={() => {}}
           onVisibleIncoming={() => {}}
           sendResponses={sendResponses}

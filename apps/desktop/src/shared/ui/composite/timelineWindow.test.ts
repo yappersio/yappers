@@ -86,14 +86,14 @@ describe("measuredHeight", () => {
 });
 
 describe("newer paging", () => {
-  const end = { hasNewer: true, status: "idle" as const, distanceFromBottom: 0, clientHeight: 600, sinceIntentMs: 0 };
+  const end = { hasNewer: true, status: "idle" as const, distanceFromBottom: 0, clientHeight: 600, downwardIntent: true };
   it("loads on a downward gesture at the loaded edge even if no scroll event can fire", () => {
     expect(shouldLoadNewer(end)).toBe(true);
     expect(shouldLoadNewer({ ...end, distanceFromBottom: 601 })).toBe(false);
     expect(shouldLoadNewer({ ...end, status: "loading" })).toBe(false);
     expect(shouldLoadNewer({ ...end, status: "error" })).toBe(false);
     expect(shouldLoadNewer({ ...end, hasNewer: false })).toBe(false);
-    expect(shouldLoadNewer({ ...end, sinceIntentMs: Infinity })).toBe(false);
+    expect(shouldLoadNewer({ ...end, downwardIntent: false })).toBe(false);
     expect(shouldLoadNewer({ ...end, clientHeight: 0 })).toBe(false);
   });
 });
