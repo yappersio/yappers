@@ -1,40 +1,11 @@
-import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
-import { inboxStore, resolveInbox } from "../../app/notifications/inboxStore";
-// #32/#34: what a restore from the recovery words shows once the account is ready.
-//
-// 1. The backup step: while the backend's search holds the person (`restoreStepHolds`), a full page
-//    says "Looking for your backup with trusted friends", then that it was found and installs, asks
-//    for an unlock when the root does not open alone, or says the friends and Spaces are back.
-//    "Continue without backup" lets the person go on at any time; the search keeps looking.
-// 2. The device review: once the restore is through, a gentle notice "Remove unused devices"
-//    with Review, never a dialog in the restore's way (Mac QA 2026-12-04). Review opens the
-//    account's other devices with their platform and when they were last seen, the unused ones
-//    pre-selected; "Remove selected" (asks first, one root signature) or "Keep all". A restore
-//    that reloads to apply its settings leaves it to the unused-devices strip.
-// 3. Later, a copy is reviewed with its date and contents. Decisions belong to the exact copy.
-// 4. #59 "Get your backup from a trusted friend" (`AskFriendDialog`): on a device restored from the
-//    recovery words it opens by itself once, over the restore step or at the first start after it,
-//    until the person dismisses or finishes it; the restore step and Settings open it again.
-// 5. Owner request 2026-11-06: Settings opens the same ask on every device. Outside a restore the
-//    friend's copy installs nothing: the person sees what it would add (friends, Spaces, settings)
-//    and confirms, and the merge only fills in what this device lacks. A copy that adds nothing
-//    says so and is dropped.
-// 6. RT-12: a found copy older than a backup the restore learned of never installs by itself; the
-//    confirmation in 3 shows, during the backup step too, and says a newer backup exists.
-// 7. RT-2: "These people answered as your friends": the holders that proved themselves to the
-//    restore, each unchecked. "Send friend requests" re-links the checked ones and skips the rest;
-//    "Not now" decides nothing, and the list shows again at the next start.
-//
-// The search's state is read at start and on account invalidations (every change of the search
-// publishes one), and every 2 s while the step shows a running search. Reads never overlap.
-//
-// #65: the backend keeps an installed copy's status for the whole run, so a reload (the one that
-// applies the installed settings, for one) used to walk the person through the installed step and
-// the device step again. The copy decision and device review are kept in account session storage.
+// Owns the recovery backup search, the exact copy decision, and the optional device review.
+// A friend asked from Settings outside recovery still uses the fill-only merge review.
 
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 
+import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
+import { inboxStore, resolveInbox } from "../../app/notifications/inboxStore";
 import {
   askFriendForRestoreBackup, confirmRestoreBackup, decideRestoreAnsweredFriends, declineFriendBackup, mergeFriendBackup, noteRestoreAttempt, removeDevices,
   restoreAnsweredFriends, restoreBackupAvailable, restoreBackupSearch, restoreDeviceReview, skipRestoreBackupSearch, type BackupMergeResult,
@@ -55,6 +26,7 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { refreshBackupBuddies } from "../backup/backupBuddyStore";
 import { DeviceRemovalCue } from "../devices/DeviceRemovalCue";
 import { deviceDisplayName } from "../devices/deviceModel";
 import { completeBackupMerge, completeRestoreBackupInstall, unsetPreferenceDocuments, type ImportedHistory } from "../settings/accountStateExport";
@@ -183,6 +155,7 @@ function RestoreOwnerBody({
     const holds = restoreStepHolds(next, key !== null && disposition(key) !== null);
     if (phaseRef.current === "idle" && !startedEmptyRef.current && holds) setRestorePhase("backup");
     if (phaseRef.current === "backup" && !holds && next.kind !== "asking") {
+      closeAsk();
       if (next.kind === "changed" || next.kind === "failed") setRestorePhase("done");
       else void toDevices();
     }
@@ -250,8 +223,9 @@ function RestoreOwnerBody({
   const inboxKey = pendingIdentity !== null && decision === null ? `backup-found:${pendingIdentity}` : null;
   const inboxReady = useStore(inboxStore, (state) => state.accountId === accountId && state.ready);
   const holder = status?.kind === "confirm_install" ? status.holderName ?? "" : "";
+  const settledStatus = status?.kind === "none" || status?.kind === "ended" || status?.kind === "installed";
   useEffect(() => {
-    if (status === null || !inboxReady) return;
+    if (!inboxReady || (pendingIdentity === null && !settledStatus)) return;
     const reconcile = () => {
       const inbox = inboxStore.getState();
       if (!current() || inbox.accountId !== accountId) return;
@@ -270,7 +244,7 @@ function RestoreOwnerBody({
       source: { type: "status", key: inboxKey, route: "/settings/privacy?tab=security" }, ext: {},
     });
     return stop;
-  }, [accountId, inboxKey, inboxReady, holder, status !== null]);
+  }, [accountId, inboxKey, inboxReady, holder, pendingIdentity, settledStatus]);
 
   // What the installed copy could not bring back yet: settings that did not apply, and signed
   // records that wait for a friend or device to sync them. Before a reload, it waits in
@@ -378,8 +352,12 @@ function RestoreOwnerBody({
   }
 
   function remember(key: RestoreCopyKey, result: "deferred" | "finished") {
-    decisions.current.set(restoreCopyIdentity(key), result);
+    const identity = restoreCopyIdentity(key);
+    decisions.current.set(identity, result);
     rememberRestoreDisposition(key, result);
+    if (inboxStore.getState().accountId === accountId) {
+      resolveInbox({ resolvedStatuses: new Set([`backup-found:${identity}`]) });
+    }
   }
 
   async function finishInstall(installed: Extract<RestoreBackupSearch, { kind: "installed" }>, secret?: string) {
@@ -408,6 +386,7 @@ function RestoreOwnerBody({
     remember(key, "finished");
     setPartial(null);
     closeAsk();
+    void refreshBackupBuddies().catch(() => undefined);
     acceptActionStatus({ ...result.delivery, key: null, ciphertextHash: null, preferences: null, history: null });
     announceRestoreOmissions(result.delivery, result.reload);
     toast.show({ tone: "positive", title: messages.devices.restore.installedDetail(installed.contacts,
@@ -459,6 +438,7 @@ function RestoreOwnerBody({
   async function askFriend(target: AskTarget): Promise<AskResult> {
     const revision = actionRevision.current;
     const currentAsk = () => current() && revision === actionRevision.current;
+    if (!currentAsk() || working.current) return { errorCode: "account_import_selection_changed" };
     setAsking(true);
     try {
       const password = await rootPasswordForAction();

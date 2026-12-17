@@ -67,8 +67,12 @@ it("file_003 keeps the skipped file until its exact replacement is confirmed", a
 });
 
 it("file_003 discards only after a separate acknowledgment and ignores a superseded import", async () => {
-  vi.mocked(invoke).mockReset().mockResolvedValueOnce(imported);
-  await expect(resumeAccountBackupImport(account, "", undefined, () => false)).resolves.toEqual({ kind: "cancelled" });
+  let current = true;
+  vi.mocked(invoke).mockReset().mockImplementationOnce(async () => {
+    current = false;
+    return imported;
+  });
+  await expect(resumeAccountBackupImport(account, "", undefined, () => current)).resolves.toEqual({ kind: "cancelled" });
   expect(invoke).toHaveBeenCalledTimes(1);
   const partial = { ...imported, history: { ...imported.history, incomplete: true } };
   vi.mocked(invoke).mockResolvedValueOnce(partial);

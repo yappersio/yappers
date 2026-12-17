@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { expect, it, vi } from "vitest";
 
 import type { RestoreBackupSearch, RestoreCopyKey } from "../../bridge/backend";
-import { completeRestoreBackupInstall } from "../settings/accountStateExport";
+import { completeRestoreBackupInstall, resumeAccountBackupImport } from "../settings/accountStateExport";
 import { rememberRestoreDisposition, restoreDecisionView, restoreDisposition, restoreReadGuard, restoreStepHolds } from "./restoreModel";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -23,7 +23,7 @@ function installed(key: RestoreCopyKey): Extract<RestoreBackupSearch, { kind: "i
     spaces: 0, recordsLeft: 0, ciphertextHash: null, preferences: null, settingsSkipped: [], history: null };
 }
 
-it("reviews a backup in the active step and keeps its exact dismissal across a remount", () => {
+it("defers one review across a remount, then retries an exact finish for a copy with the same counter", async () => {
   const saved = new Map<string, string>();
   const session = () => ({
     getItem: (key: string) => saved.get(key) ?? null,
@@ -37,13 +37,12 @@ it("reviews a backup in the active step and keeps its exact dismissal across a r
   expect(restoreDecisionView(review(copyA), restoreDisposition(copyA, remounted) !== null)).toBeNull();
   expect(restoreDecisionView(review(copyB), restoreDisposition(copyB, remounted) !== null)).toBe("review");
   expect(restoreDecisionView(installed(copyB), restoreDisposition(copyB, remounted) !== null)).toBe("finish");
-});
 
-it("applies the exact read-only install and retries a rejected finish", async () => {
   const delivery = { ...installed(copyB), ciphertextHash: copyB.ciphertextHash };
   vi.mocked(invoke).mockReset().mockResolvedValueOnce(delivery).mockRejectedValueOnce({ code: "account_import_selection_changed" })
     .mockResolvedValueOnce(delivery).mockResolvedValueOnce(null);
   await expect(completeRestoreBackupInstall(account, installed(copyB))).rejects.toMatchObject({ code: "account_import_selection_changed" });
+  expect(restoreDisposition(copyB, remounted)).toBeNull();
   await expect(completeRestoreBackupInstall(account, installed(copyB))).resolves.toMatchObject({ kind: "finished", reload: false });
   expect(invoke).toHaveBeenNthCalledWith(1, "confirm_restore_backup", { action: { kind: "apply", key: copyB }, rootPassword: undefined });
   expect(invoke).toHaveBeenLastCalledWith("finish_account_backup_import", { accountId: account, ciphertextHash: copyB.ciphertextHash });
@@ -55,6 +54,7 @@ it("joins concurrent attempts for one copy and keeps partial history pending", a
   const first = completeRestoreBackupInstall(account, installed(copyB));
   expect(completeRestoreBackupInstall(account, installed(copyB))).toBe(first);
   await expect(completeRestoreBackupInstall(account, installed(copyA))).rejects.toMatchObject({ code: "account_import_selection_changed" });
+  await expect(resumeAccountBackupImport(account, "")).resolves.toMatchObject({ kind: "failed" });
   await expect(first).resolves.toEqual({ kind: "incomplete", history });
   expect(invoke).toHaveBeenCalledTimes(1);
 });

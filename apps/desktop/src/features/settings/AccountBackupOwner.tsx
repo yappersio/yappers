@@ -9,22 +9,20 @@
 import { useEffect } from "react";
 import { useStore } from "zustand";
 
-import { listenForInvalidations } from "../../bridge/stateEvents";
-
 import { productRouter } from "../../app/router/router";
 import { buildSettingsRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { notificationLevelsStore } from "../../app/notifications/notificationLevels";
 import { notificationPreferencesStore } from "../../app/notifications/notificationPreferences";
 import { uiSoundPreferencesStore } from "../../app/sounds/uiSoundPreferences";
 import { useI18n } from "../../i18n/I18nProvider";
-import { toast, type ToastId } from "../../shared/ui/overlay/toast";
+import { toast } from "../../shared/ui/overlay/toast";
 import { appearanceStore } from "../../state/appearance/appearanceStore";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { lockPreferencesStore } from "../lock/lockPreferences";
 import { linkPolicyStore } from "../messageBody/linkPolicyStore";
 import { restoreAskStore } from "../restore/restoreAskStore";
-import { restoreDisposition, restoreReadGuard, searchOpen } from "../restore/restoreModel";
-import { loadAccountBackupStatus, persistBackupPreferences } from "./accountStateExport";
+import { restoreDisposition, searchOpen } from "../restore/restoreModel";
+import { persistBackupPreferences } from "./accountStateExport";
 
 const PERSIST_DEBOUNCE_MS = 5_000;
 const PERSIST_INTERVAL_MS = 60 * 60 * 1000;
@@ -45,6 +43,8 @@ export function AccountBackupOwner() {
     }
     return searchOpen(state.status);
   });
+  const importPending = useStore(backupBuddyStore, (state) =>
+    state.accountId === accountId && state.status?.importPending === true);
   const isCurrentAccount = () => {
     const { loadState } = canonicalStore.getState();
     return loadState.kind === "ready" && loadState.snapshot.account.state === "ready" &&
@@ -76,72 +76,25 @@ export function AccountBackupOwner() {
   }, [accountId, preference]);
 
   useEffect(() => {
-    if (accountId === null || ownsImport) return;
-    let current = true;
-    const reads = restoreReadGuard(() => current && isCurrentAccount());
-    let shown: ToastId | null = null;
-    const take = () => {
-      if (shown !== null) toast.dismiss(shown);
-      shown = null;
-    };
-    const look = async () => {
-      const latest = reads.read();
-      const status = await loadAccountBackupStatus();
-      if (!latest()) return;
-      if (!status.importPending) {
-        take();
-        return;
-      }
-      if (shown !== null) return;
-      shown = toast.show({
-        tone: "info",
-        title: text.accountBackupFinishPrompt,
-        duration: "persistent",
-        dedupeKey: "account-backup-finish-import",
-        action: {
-          label: text.accountBackupFinishImport,
-          onAction() {
-            if (current && isCurrentAccount()) {
-              void productRouter.navigate(buildSettingsRoute("privacy"), { state: productLocationState(accountId) });
-            }
-          },
+    if (accountId === null || ownsImport || !importPending) return;
+    const cue = toast.show({
+      tone: "info",
+      title: text.accountBackupFinishPrompt,
+      duration: "persistent",
+      dedupeKey: "account-backup-finish-import",
+      action: {
+        label: text.accountBackupFinishImport,
+        onAction() {
+          const backup = backupBuddyStore.getState();
+          if (isCurrentAccount() && backup.accountId === accountId && backup.status?.importPending === true) {
+            void productRouter.navigate(buildSettingsRoute("privacy"), { state: productLocationState(accountId) });
+          }
         },
-      });
-    };
-    // One look at a time; a change during one is looked at after it.
-    let running: Promise<void> | null = null;
-    let again = false;
-    const check = () => {
-      if (running !== null) {
-        again = true;
-        return;
-      }
-      running = look().catch(() => {}).finally(() => {
-        running = null;
-        if (again && current) {
-          again = false;
-          check();
-        }
-      });
-    };
-    check();
-    let unlisten: (() => void) | null = null;
-    void listenForInvalidations((event) => {
-      if (event.accountId !== null && event.accountId !== accountId) return;
-      if (event.full || event.scopes.some((scope) => scope.kind === "account")) {
-        reads.supersede();
-        check();
-      }
-    }).then((stop) => {
-      if (!current) { stop(); return; }
-      unlisten = stop;
-    }, () => undefined);
-    return () => {
-      current = false;
-      unlisten?.();
-      take();
-    };
-  }, [accountId, ownsImport, text]);
+      },
+    });
+    return () => toast.dismiss(cue);
+  }, [accountId, importPending, ownsImport, text]);
 
   return null;
 }
+import { backupBuddyStore } from "../backup/backupBuddyStore";
