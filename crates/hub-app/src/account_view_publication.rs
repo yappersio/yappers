@@ -999,7 +999,15 @@ pub(crate) fn prepare_account_reduction_for_reading(
         }
         None => None,
     };
-    Ok(peer_reduction::prepare_account_part(account_id, evidence, authority)?.base)
+    reduce_account_core_for_reading(evidence, authority)
+}
+
+/// Reduces the account-only evidence from a snapshot the caller already read.
+pub(crate) fn reduce_account_core_for_reading(
+    evidence: UntrustedAccountViewEvidence,
+    authority: Option<&crate::CurrentManifestAuthority>,
+) -> Result<hub_viewbase::AccountReduction, AccountViewPublicationError> {
+    Ok(peer_reduction::prepare_account_part(evidence.account_id(), evidence, authority)?.base)
 }
 
 pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(

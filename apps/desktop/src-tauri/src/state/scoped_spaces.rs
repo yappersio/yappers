@@ -3904,8 +3904,9 @@ mod tests {
                 "approval".to_owned(),
             )
             .await;
-        views.set_core_writes_after_read_for_test(local, 0);
+        let remaining_writes = views.take_remaining_core_writes_for_test();
         let created = created.expect("concurrent core writes must allow Space genesis");
+        assert_eq!(remaining_writes, 2, "genesis uses a single core snapshot");
         let spaces = state.scoped_list_spaces().await.unwrap();
         assert_eq!(spaces.spaces.len(), 1);
         assert_eq!(spaces.spaces[0].space_id, created.space_id);

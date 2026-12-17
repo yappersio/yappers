@@ -64,6 +64,7 @@ use hub_core::{
     relationship_publication::{RelationshipPublication, RelationshipPublicationState},
     relationship_store::RelationshipPeerHold,
     sender_authority::ArtifactSubject,
+    view::SpaceDirectoryViews,
     wire::{ContactState, SyncDocumentDescriptorKind},
 };
 use hub_viewbase::{
@@ -294,6 +295,12 @@ pub struct AccountViewRefreshOutcome {
     pub header: Option<AccountViewHeader>,
     pub peers: Vec<(AccountId, Option<AccountViewPeerRow>)>,
     pub rows_published: usize,
+}
+
+/// The account-only data Space admission needs at a particular core revision.
+pub enum SpaceAdmissionDirectorySource {
+    Header(SpaceDirectoryViews),
+    Evidence(Box<UntrustedAccountViewEvidence>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1499,6 +1506,35 @@ impl<'store> AccountViewRepository<'store> {
         account_id: AccountId,
     ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
         let read = self.store.database().begin_read()?;
+        self.load_account_core_snapshot(read, account_id)
+    }
+
+    /// Reads the account core revision and the directory (or its fold input)
+    /// from one snapshot. An already observed revision needs only a point read.
+    pub fn space_admission_directory_source(
+        &self,
+        account_id: AccountId,
+        seen: Option<u64>,
+    ) -> Result<Option<(u64, SpaceAdmissionDirectorySource)>, AccountViewEvidenceStoreError> {
+        let read = self.store.database().begin_read()?;
+        let generation = rows::state_or_empty(&read, account_id)?.account_touch;
+        if seen.is_some_and(|seen| seen >= generation) {
+            return Ok(None);
+        }
+        let source = match rows::read_header(&read, account_id)? {
+            Some(header) => SpaceAdmissionDirectorySource::Header(header.space_directory),
+            None => SpaceAdmissionDirectorySource::Evidence(Box::new(
+                self.load_account_core_snapshot(read, account_id)?,
+            )),
+        };
+        Ok(Some((generation, source)))
+    }
+
+    fn load_account_core_snapshot(
+        &self,
+        read: redb::ReadTransaction,
+        account_id: AccountId,
+    ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
         note_evidence_load();
         let evidence = load_evidence_in_read_inner(
             &read,
@@ -1509,11 +1545,9 @@ impl<'store> AccountViewRepository<'store> {
             EvidenceScope::Account,
             self.clock_ms(),
         )?;
+        drop(read);
         #[cfg(any(test, feature = "test-support"))]
-        {
-            drop(read);
-            self.commit_test_core_write(account_id);
-        }
+        self.commit_test_core_write(account_id);
         Ok(evidence)
     }
 
@@ -1521,6 +1555,13 @@ impl<'store> AccountViewRepository<'store> {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_core_writes_after_read_for_test(&self, account: AccountId, writes: usize) {
         TEST_CORE_WRITES.set((writes > 0).then_some((account, writes)));
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn take_remaining_core_writes_for_test(&self) -> usize {
+        TEST_CORE_WRITES
+            .replace(None)
+            .map_or(0, |(_, remaining)| remaining)
     }
 
     #[cfg(any(test, feature = "test-support"))]

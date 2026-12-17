@@ -1,7 +1,7 @@
 //! Committed local membership plus directory-only discovery, never uncommitted signing.
 use super::{ScopedRoomError, governance};
 use crate::{
-    HubApp, account_view_publication::prepare_account_reduction_for_reading,
+    HubApp, account_view_publication::reduce_account_core_for_reading,
     action_limits::ActionReservation,
 };
 use hub_core::{
@@ -9,6 +9,7 @@ use hub_core::{
     view::SpaceDirectoryView,
 };
 use hub_room::GovernanceState;
+use hub_store::SpaceAdmissionDirectorySource;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::PoisonError,
@@ -74,49 +75,26 @@ impl HubApp {
         account: AccountId,
         seen: Option<u64>,
     ) -> Result<Option<(u64, DirectoryMemberships)>, ScopedRoomError> {
-        let store = self.store();
-        let repository = store.account_views();
-        let changed = |generation| seen.is_none_or(|seen| generation > seen);
-        let unavailable = |_| ScopedRoomError::ActionAdmissionUnavailable;
-        if let Some(view) = repository.current_view(account).map_err(unavailable)? {
-            let generation = view.state().account_touch;
-            return Ok(changed(generation)
-                .then(|| (generation, directory(view.space_directory().as_slice()))));
-        }
-        for _ in 0..3 {
-            let (generation, header) = {
-                let snapshot = repository.refresh_state(account).map_err(unavailable)?;
-                (snapshot.state.account_touch, snapshot.header)
-            };
-            if !changed(generation) {
+        crate::run_store_work(|| {
+            let Some((generation, source)) = self
+                .store()
+                .account_views()
+                .space_admission_directory_source(account, seen)
+                .map_err(|_| ScopedRoomError::ActionAdmissionUnavailable)?
+            else {
                 return Ok(None);
-            }
-            if let Some(header) = header {
-                return Ok(Some((
-                    generation,
-                    directory(header.space_directory.as_slice()),
-                )));
-            }
-            let authority = self.cached_current_authority(account).ok().flatten();
-            let core = crate::run_store_work(|| {
-                prepare_account_reduction_for_reading(store, account, authority.as_deref())
-            })
-            .map_err(|_| ScopedRoomError::ActionAdmissionUnavailable)?;
-            // Pair the fold with the core revision. Only a concurrent core
-            // write can require another read.
-            let current_generation = repository
-                .refresh_state(account)
-                .map_err(unavailable)?
-                .state
-                .account_touch;
-            if current_generation == generation {
-                return Ok(Some((
-                    generation,
-                    directory(core.space_directory().entries()),
-                )));
-            }
-        }
-        Err(ScopedRoomError::ActionAdmissionUnavailable)
+            };
+            let memberships = match source {
+                SpaceAdmissionDirectorySource::Header(entries) => directory(entries.as_slice()),
+                SpaceAdmissionDirectorySource::Evidence(evidence) => {
+                    let authority = self.cached_current_authority(account).ok().flatten();
+                    let core = reduce_account_core_for_reading(*evidence, authority.as_deref())
+                        .map_err(|_| ScopedRoomError::ActionAdmissionUnavailable)?;
+                    directory(core.space_directory().entries())
+                }
+            };
+            Ok(Some((generation, memberships)))
+        })
     }
 
     pub(crate) fn refresh_space_action_occupancy(&self) -> Result<AccountId, ScopedRoomError> {
