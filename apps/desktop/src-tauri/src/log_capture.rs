@@ -129,7 +129,7 @@ fn line_timestamp(line: &str) -> Option<&str> {
 pub(crate) fn time_range(text: &str) -> Option<(&str, &str)> {
     let mut stamps = text.lines().filter_map(line_timestamp);
     let first = stamps.next()?;
-    let last = stamps.last().unwrap_or(first);
+    let last = stamps.next_back().unwrap_or(first);
     Some((first, last))
 }
 
@@ -333,6 +333,8 @@ impl RotatingLogs {
             self.file = None;
             return Err(error);
         }
+        // Only Android and tests append the crash file below.
+        #[cfg_attr(not(any(target_os = "android", test)), allow(unused_mut))]
         let mut logs = read_log_folder(&self.folder, &self.sealer, self.limit)?;
         #[cfg(any(target_os = "android", test))]
         {
