@@ -215,6 +215,47 @@ fn registrations(plan: &SpaceWakePlan) -> Vec<(IrohEndpointId, SpaceWakeRegistra
 }
 
 #[test]
+fn registration_003_saved_policy_survives_unknown() {
+    let mailboxes = [mailbox(1, 21)];
+    let online = [waker(2, true)];
+    let original = settings(true);
+    let first = plan(&state(), &input(&mailboxes, &online, &original, NOW));
+    let (endpoint, registration) = registrations(&first).pop().unwrap();
+    let mut saved = first.state;
+    record_stored_registration(
+        &mut saved,
+        endpoint,
+        online[0].account,
+        online[0].device,
+        online[0].encryption_key,
+        &registration,
+        registration.revision,
+    );
+
+    let mut changed = original;
+    changed.channels[0].all = false;
+    for (routes, wakers) in [(&[][..], &online[..]), (&mailboxes[..], &[][..])] {
+        let pending = plan(&saved, &input(routes, wakers, &changed, NOW + 1));
+        assert!(pending.actions.is_empty());
+        assert_eq!(pending.state, saved, "startup must retain the ACKed policy");
+    }
+
+    let recovered = plan(&saved, &input(&mailboxes, &online, &changed, NOW + 30_000));
+    let (_, registration) = registrations(&recovered).pop().unwrap();
+    assert!(!registration.is_clear());
+    assert!(registration.revision > saved.revision);
+
+    for (enabled, membership) in [(false, true), (true, false)] {
+        let mut off = input(&mailboxes, &[], &changed, NOW + 31_000);
+        off.settings.enabled = enabled;
+        off.membership = membership;
+        let cleared = plan(&saved, &off);
+        assert!(grants(&cleared).iter().all(|grant| !grant.2));
+        assert!(registrations(&cleared)[0].1.is_clear());
+    }
+}
+
+#[test]
 fn a_stored_clear_leaves_no_registration_row() {
     let endpoint = IrohEndpointId::from_bytes([1; 32]);
     let mut state = SpaceWakeMemberRecord {
