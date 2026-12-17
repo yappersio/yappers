@@ -1072,6 +1072,51 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn waker_003_partial_route_retries_from_the_unanswered_frame() {
+        let endpoint = 1;
+        let (delivery, records) = SpaceWakeDelivery::replies([
+            ([endpoint; 32], Ok(FrameReply::Accepted)),
+            ([endpoint; 32], Err(DeliveryResult::Failed)),
+        ]);
+        let (_dir, mut waker) = test_waker(delivery);
+        let mut route = wake_route(endpoint, 0);
+        let account = AccountId::from_bytes([2; 32]);
+        for id in 0..=MAX_SPACE_WAKE_TARGETS {
+            let mut bytes = [1; 16];
+            bytes[..8].copy_from_slice(&(id as u64).to_be_bytes());
+            let mut phone = [1; 32];
+            phone[..16].copy_from_slice(&bytes);
+            route.entries.push(RoutedEntry {
+                entry: (GrantId::from_bytes(bytes), SlotId::from_bytes(bytes)),
+                targets: vec![WakeTarget {
+                    device: (account, DeviceId::from_bytes(phone)),
+                    class: SpaceWakeTargetClass::Mention,
+                }],
+            });
+        }
+        let mut round = WakeRound {
+            ready: VecDeque::from([route]),
+            ..WakeRound::default()
+        };
+
+        let first = dispatch(&mut waker, &mut round).await;
+        assert_eq!(first.failed, 1);
+        let retry = &round.deferred.first_key_value().unwrap().1;
+        assert_eq!(retry.next, MAX_SPACE_WAKE_TARGETS);
+        assert_eq!(round.covered.lock().unwrap().len(), MAX_SPACE_WAKE_TARGETS);
+
+        tokio::time::advance(ROUTE_BACKOFF_MIN).await;
+        let second = dispatch(&mut waker, &mut round).await;
+        assert_eq!(second.completed, 1);
+        assert!(round.next_due().is_none());
+        let records = records.lock().unwrap();
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].entries.len(), MAX_SPACE_WAKE_TARGETS);
+        assert_eq!(records[1].entries.len(), 1);
+        assert_eq!(records[1].entries, records[2].entries);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn one_member_with_two_phones_gets_both_slots_in_one_frame() {
         let (delivery, records) = SpaceWakeDelivery::recording();
         let (_dir, mut waker) = test_waker(delivery);
@@ -1139,7 +1184,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_denied_delivery_leaves_the_route_ready() {
-        let (delivery, records) = SpaceWakeDelivery::replies([([1; 32], FrameReply::Denied)]);
+        let (delivery, records) = SpaceWakeDelivery::replies([([1; 32], Ok(FrameReply::Denied))]);
         let (_dir, mut waker) = test_waker(delivery);
         let mut round = WakeRound {
             ready: VecDeque::from([wake_route(1, 1)]),

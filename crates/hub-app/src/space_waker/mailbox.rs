@@ -18,7 +18,7 @@ use hub_net::{IrohEndpoint, IrohEndpointAddr, MailboxClient};
 use std::time::Duration;
 #[cfg(test)]
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
 };
 use tokio::time::{Instant, timeout_at};
@@ -34,7 +34,7 @@ pub(crate) enum FrameReply {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum DeliveryResult {
+pub(crate) enum DeliveryResult {
     Completed,
     Failed,
     RetryAfter(Duration),
@@ -51,6 +51,8 @@ pub(crate) struct SpaceWakeDeliveryRecord {
 
 #[cfg(test)]
 type Records = Arc<Mutex<Vec<SpaceWakeDeliveryRecord>>>;
+#[cfg(test)]
+type Script = Arc<Mutex<BTreeMap<[u8; 32], VecDeque<Result<FrameReply, DeliveryResult>>>>>;
 
 #[derive(Clone)]
 pub(crate) enum SpaceWakeDelivery {
@@ -66,10 +68,7 @@ pub(crate) enum SpaceWakeDelivery {
         records: Records,
     },
     #[cfg(test)]
-    Replies {
-        replies: Arc<Mutex<BTreeMap<[u8; 32], FrameReply>>>,
-        records: Records,
-    },
+    Replies { replies: Script, records: Records },
 }
 
 impl SpaceWakeDelivery {
@@ -103,13 +102,16 @@ impl SpaceWakeDelivery {
 
     #[cfg(test)]
     pub(super) fn replies(
-        replies: impl IntoIterator<Item = ([u8; 32], FrameReply)>,
+        replies: impl IntoIterator<Item = ([u8; 32], Result<FrameReply, DeliveryResult>)>,
     ) -> (Self, Records) {
         let records = Records::default();
-        let replies = Arc::new(Mutex::new(replies.into_iter().collect()));
+        let mut script: BTreeMap<_, VecDeque<_>> = BTreeMap::new();
+        for (endpoint, reply) in replies {
+            script.entry(endpoint).or_default().push_back(reply);
+        }
         (
             Self::Replies {
-                replies,
+                replies: Arc::new(Mutex::new(script)),
                 records: Arc::clone(&records),
             },
             records,
@@ -130,8 +132,7 @@ impl SpaceWakeDelivery {
         match self {
             #[cfg(test)]
             Self::Recording(records) => {
-                record_frames(route, records, FrameReply::Accepted, next_frame);
-                DeliveryResult::Completed
+                record_frames(route, records, next_frame, || Ok(FrameReply::Accepted))
             }
             #[cfg(test)]
             Self::Delayed { delays, records } => {
@@ -150,20 +151,17 @@ impl SpaceWakeDelivery {
                 {
                     return DeliveryResult::TimedOut;
                 }
-                record_frames(route, records, FrameReply::Accepted, next_frame);
-                DeliveryResult::Completed
+                record_frames(route, records, next_frame, || Ok(FrameReply::Accepted))
             }
             #[cfg(test)]
-            Self::Replies { replies, records } => {
-                let reply = replies
+            Self::Replies { replies, records } => record_frames(route, records, next_frame, || {
+                replies
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(&route.endpoint)
-                    .copied()
-                    .unwrap_or(FrameReply::Accepted);
-                record_frames(route, records, reply, next_frame);
-                DeliveryResult::Completed
-            }
+                    .get_mut(&route.endpoint)
+                    .and_then(VecDeque::pop_front)
+                    .unwrap_or(Ok(FrameReply::Accepted))
+            }),
             Self::Mailbox { endpoint, client } => {
                 if next_frame(None).is_none() {
                     return DeliveryResult::Completed;
@@ -267,9 +265,9 @@ fn destination(route: &SpaceWakeMailboxRoute) -> Option<IrohEndpointAddr> {
 fn record_frames(
     route: &SpaceWakeMailboxRoute,
     records: &Records,
-    reply: FrameReply,
     mut next_frame: impl FnMut(Option<FrameReply>) -> Option<Vec<WakeEntry>>,
-) {
+    mut reply: impl FnMut() -> Result<FrameReply, DeliveryResult>,
+) -> DeliveryResult {
     let mut previous = None;
     while let Some(entries) = next_frame(previous) {
         records
@@ -280,8 +278,12 @@ fn record_frames(
                 endpoint: route.endpoint,
                 entries,
             });
-        previous = Some(reply);
+        match reply() {
+            Ok(reply) => previous = Some(reply),
+            Err(result) => return result,
+        }
     }
+    DeliveryResult::Completed
 }
 
 #[cfg(test)]
