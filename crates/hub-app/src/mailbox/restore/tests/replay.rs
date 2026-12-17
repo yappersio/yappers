@@ -467,6 +467,11 @@ fn revoke(f: &Fixture, device: hub_core::ids::DeviceId) -> GovernanceEnvelope {
 
 #[tokio::test(start_paused = true)]
 async fn floor_003_signed_reread_keeps_s12_and_retries_refuse_the_divergent_s13() {
+    signed_reread(true).await;
+    signed_reread(false).await;
+}
+
+async fn signed_reread(with_locator: bool) {
     let f = Fixture::new();
     let account = f.local.account();
     let removal = revoke(&f, f.sibling.device_id());
@@ -570,10 +575,12 @@ async fn floor_003_signed_reread_keeps_s12_and_retries_refuse_the_divergent_s13(
     let journal = app.store().account_backup_adoptions();
     let binding = journal.restore_identity(account).unwrap();
     let floor = read(&app, first).recovery_head();
-    crate::account_restore::sibling_locator::floor_tests::seed_fixture_floor(
-        &app, &local, binding, floor,
-    )
-    .await;
+    if with_locator {
+        crate::account_restore::sibling_locator::floor_tests::seed_fixture_floor(
+            &app, &local, binding, floor,
+        )
+        .await;
+    }
     let (candidates, approved, uncertain) = app
         .verify_recovery_fixture(
             account,
@@ -998,6 +1005,46 @@ fn floor_003_pruned_reread_remembers_opened_jobs_and_waits_for_ancestry() {
 fn floor_003_only_the_offline_friend_had_the_removal() {
     pruned_reread(true, false);
     pruned_reread(true, true);
+}
+
+#[test]
+fn floor_003_unavailable_floor_does_not_reopen_the_same_backlog_for_a_second_store() {
+    let f = Fixture::new();
+    let account = f.local.account();
+    let stage = |source, marker| stage_signed(&f, Record {
+        source, revision: u64::from(marker), marker, backup: u64::from(100 - marker),
+    }, f.local.authority.operations());
+    let healthy = stage(1, 90);
+    let waiting: Vec<_> = (1..=8).map(|marker| stage(0, marker)).collect();
+    let Fixture {directory, store, local, ..} = f;
+    drop(store);
+    let read = |app: &crate::HubApp, job| read_recovery_staged(app.store(), account, job, &local.mnemonic, |_| {
+        Some(owner_service().public_key())
+    }).unwrap();
+    let mut reopened = 0;
+    for &job in &waiting {
+        let app = crate::HubApp::open(Some(directory.path())).unwrap();
+        let pending = read(&app, job);
+        let source = pending.recovery_head().store;
+        let (chosen, _, uncertain) = app.verify_recovery_fixture(account, vec![pending, read(&app, healthy)], &[], Some(source), |job| {
+            reopened += 1;
+            Ok(read(&app, job))
+        }).unwrap();
+        assert!(uncertain);
+        assert_eq!(chosen, [read(&app, healthy).recovery_head()]);
+    }
+    assert_eq!(reopened, 0);
+    let app = crate::HubApp::open(Some(directory.path())).unwrap();
+    let (chosen, _, _) = app.verify_recovery_fixture(account, vec![], &[], None, |job| {
+        reopened += 1;
+        Ok(read(&app, job))
+    }).unwrap();
+    assert_eq!(chosen, [read(&app, waiting[7]).recovery_head()]);
+    assert_eq!(reopened, waiting.len());
+    let journal = app.store().account_backup_adoptions();
+    let id = journal.restore_identity(account).unwrap();
+    assert_eq!(journal.restore_anchor(id).unwrap().unwrap().counter, 99);
+    assert!(app.store().opened_recovery_jobs(id).unwrap().is_empty());
 }
 
 #[test]
