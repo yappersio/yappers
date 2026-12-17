@@ -1664,12 +1664,13 @@ impl ScopedRoomUseCases {
                 if state.voice_standing(account_id, channel_id).is_some() {
                     return Ok(Ready);
                 }
+                let channel_type = state.channel_type(channel_id);
                 if !recently_joined
                     || state.is_archived()
                     || state.is_banned(account_id)
                     || state.is_channel_archived(channel_id)
                     || !matches!(
-                        state.channel_type(channel_id),
+                        channel_type,
                         None | Some(RoomChannelType::VOICE | RoomChannelType::APP)
                     )
                 {
@@ -1686,7 +1687,7 @@ impl ScopedRoomUseCases {
                 }
                 // Opening exchanges settle the peer's channel catalog and heads.
                 // A committed epoch may precede a grant in that channel history.
-                if opening_settled
+                if (opening_settled && channel_type.is_some())
                     || !state.permission_of(account_id).is_some_and(|permissions| {
                         permissions.contains(RoomPermissions::JOIN_VOICE)
                     })

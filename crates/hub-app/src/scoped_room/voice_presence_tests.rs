@@ -1363,6 +1363,15 @@ async fn voice_wait_refuses_missing_access_when_the_opening_settles() {
         Err(ScopedRoomError::NoVoiceStanding { .. })
     ));
     assert!(in_voice(&joiner, room_id, voice).is_empty());
+
+    let unknown = RoomChannelId::from_bytes([42; 32]);
+    let standing = rooms.await_voice_join_standing(room_id, unknown);
+    tokio::pin!(standing);
+    tokio::select! {
+        biased;
+        result = &mut standing => panic!("an unknown channel can still arrive: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
 }
 
 #[tokio::test(start_paused = true)]
