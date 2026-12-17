@@ -1099,4 +1099,62 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn verified_heads_failed_first_promotion_write_keeps_the_opened_job() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let full = Arc::new(AtomicBool::new(false));
+        let store = Store::open_with_write_fault(dir.path(), Arc::clone(&full)).unwrap();
+        let test = TestAccount::new(45);
+        let identity = stage_pending(&store, &test, 26);
+        let history = hub_viewbase::ValidatedGovernanceClosure::validate(
+            test.account(),
+            test.authority.operations().iter().cloned(),
+        )
+        .unwrap();
+        let witness = store
+            .encode_verified_recovery_witness(identity, &history)
+            .unwrap();
+        let s12 = SiblingLocatorRecoveryHead {
+            store: StoreId::from_bytes([1; 16]),
+            revision: 12,
+            record_id: [12; 32],
+        };
+        let s13 = SiblingLocatorRecoveryHead {
+            revision: 13,
+            record_id: [13; 32],
+            ..s12
+        };
+        assert!(
+            store
+                .promote_checked_recovery_head(identity, s12, None, &witness, None)
+                .unwrap()
+        );
+        store
+            .remember_opened_recovery_job(identity, [13; 16])
+            .unwrap();
+        full.store(true, Ordering::Release);
+        assert!(
+            store
+                .promote_checked_recovery_head(identity, s13, Some(&witness), &witness, None)
+                .is_err()
+        );
+        full.store(false, Ordering::Release);
+        drop(store);
+        let store = Store::open(Some(dir.path())).unwrap();
+        assert_eq!(store.opened_recovery_jobs(identity).unwrap(), [[13; 16]]);
+        let read = store.database().begin_read().unwrap();
+        let table = read.open_table(schema::RESTORE_BACKUP_SEARCH).unwrap();
+        assert!(
+            table
+                .get(pending_key(identity, s13.store).as_slice())
+                .unwrap()
+                .is_none()
+        );
+    }
 }

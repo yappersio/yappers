@@ -673,6 +673,62 @@ fn floor_003_exact_friend_can_restore_with_an_unavailable_secondary_pin() {
 }
 
 #[test]
+fn floor_003_reopens_s13_when_only_the_lower_record_is_served_again() {
+    let f = Fixture::new();
+    let account = f.local.account();
+    let stage = |source, revision, marker| {
+        stage_signed(
+            &f,
+            Record {
+                source,
+                revision,
+                marker,
+                backup: 8,
+            },
+            f.local.authority.operations(),
+        )
+    };
+    let old = stage(0, 12, 12);
+    let newest = stage(0, 13, 13);
+    let independent = stage(1, 1, 21);
+    let binding = f
+        .store
+        .account_backup_adoptions()
+        .restore_identity(account)
+        .unwrap();
+    // The verified download completed before the first promotion write failed.
+    f.store
+        .remember_opened_recovery_job(binding, newest)
+        .unwrap();
+    let Fixture {
+        directory,
+        store,
+        local,
+        ..
+    } = f;
+    drop(store);
+    let app = crate::HubApp::open(Some(directory.path())).unwrap();
+    let read = |job| {
+        read_recovery_staged(app.store(), account, job, &local.mnemonic, |_| {
+            Some(owner_service().public_key())
+        })
+        .unwrap()
+    };
+    let (picked, _, _) = app
+        .verify_recovery_fixture(
+            account,
+            vec![read(old), read(independent)],
+            &[],
+            None,
+            |job| Ok(read(job)),
+        )
+        .unwrap();
+    assert!(!picked.contains(&read(old).recovery_head()));
+    assert!(picked.contains(&read(newest).recovery_head()));
+    assert!(picked.contains(&read(independent).recovery_head()));
+}
+
+#[test]
 fn floor_003_pruned_reread_remembers_opened_jobs_and_waits_for_ancestry() {
     for compatible in [false, true] {
         let f = Fixture::new();
