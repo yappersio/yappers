@@ -626,7 +626,16 @@ async fn fxar_seven_merges_beside_the_installed_nine_and_pending_ten() {
 
 #[tokio::test]
 async fn fxar_asking_for_an_older_deferred_friend_copy_only_merges_it() {
-    let (_dir, app, _, password) = tests::journaled_search();
+    merge_previously_deferred(false).await;
+}
+
+#[tokio::test]
+async fn fxar_an_interrupted_deferred_merge_cannot_resume_as_an_install() {
+    merge_previously_deferred(true).await;
+}
+
+async fn merge_previously_deferred(interrupt: bool) {
+    let (dir, mut app, _, password) = tests::journaled_search();
     let identity = app.store().local_identity().unwrap().unwrap();
     let session = root(&app, &password);
     let held = app.pending_account_backup_adoption().unwrap().unwrap();
@@ -656,8 +665,32 @@ async fn fxar_asking_for_an_older_deferred_friend_copy_only_merges_it() {
     };
     assert_eq!(key.version.counter, 7);
     keep(&app, &seven);
+    if interrupt {
+        app.account_restore
+            .search
+            .found()
+            .interrupt_merge_after_import = Some(false);
+    }
     let outcome = drive_requested(&app, identity, AccountId::from_bytes([43; 32]), &[key]).await;
-    assert_eq!(outcome, RestoreBackupAskOutcome::Installed);
+    if interrupt {
+        assert_ne!(outcome, RestoreBackupAskOutcome::Installed);
+        drop(app);
+        app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+        assert_eq!(
+            app.store()
+                .account_backup_adoptions()
+                .restore_branch(key)
+                .unwrap(),
+            Some(RestoreBranchState::Merging)
+        );
+        assert_eq!(
+            app.store().found_restore_copy(key.ciphertext_hash).unwrap(),
+            Some(seven)
+        );
+        assert!(!app.apply_search_candidate_for_test(&session).unwrap());
+    } else {
+        assert_eq!(outcome, RestoreBackupAskOutcome::Installed);
+    }
     assert_eq!(app.installed_restore().unwrap(), Some(done));
     assert_eq!(
         app.store()

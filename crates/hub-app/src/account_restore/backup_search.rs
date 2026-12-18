@@ -2140,9 +2140,27 @@ impl HubApp {
         done: InstalledRestoreBackup,
         keys: &[RestoreCopyKey],
     ) -> Result<SearchResult, ImportError> {
+        let journal = self.store().account_backup_adoptions();
+        let identity = journal
+            .restore_identity(done.key.owner)
+            .map_err(decision_error)?;
+        let selected = journal
+            .selected_decision(identity)
+            .map_err(decision_error)?;
         let mut left = 0usize;
         for &key in keys {
             let blob = self.live_restore_copy(key)?;
+            if let Some(review) = selected.as_ref().and_then(|row| row.review.as_ref())
+                && review.ciphertext_hash() == key.ciphertext_hash
+            {
+                journal
+                    .begin_requested_merge(done.key, &blob, review)
+                    .map_err(decision_error)?;
+                let mut next = self.account_restore.search.next();
+                if next.approval.as_ref().is_some_and(|saved| saved.key == key) {
+                    *next = NextAction::default();
+                }
+            }
             left = left.saturating_add(self.merge_branch(root, done, key, &blob)?);
             self.account_restore
                 .search
