@@ -324,13 +324,13 @@ impl BuddyServer {
         .await
     }
 
-    pub(super) async fn start_with_device_sync(
+    pub(super) async fn start_with_device_sync<H>(
         app: Arc<HubApp>,
-        build_device_sync: impl FnOnce(
-            Arc<HubApp>,
-            Arc<hub_crypto::DeviceKeyBundle>,
-        ) -> crate::sync::DeviceSyncHandler,
-    ) -> Self {
+        build_device_sync: impl FnOnce(Arc<HubApp>, Arc<hub_crypto::DeviceKeyBundle>) -> H,
+    ) -> Self
+    where
+        H: hub_net::HubProtocolHandler,
+    {
         let node = app
             .unlock_local_device_password(&VaultPassword::new(PASSWORD), now_ms())
             .unwrap()

@@ -620,34 +620,15 @@ async fn an_interrupted_pulled_declaration_refreshes_the_initiators_device_cache
         interrupted.is_err(),
         "the dropped connection returns its transport error"
     );
-
-    let retry = sync_pass(
-        &first,
-        &first_server.node,
-        second_server.node.endpoint().addr(),
-        second_server.node.identity().device_id(),
-        second_server.node.identity().device_generation(),
-    )
-    .await;
-    assert!(
-        retry
-            .documents
-            .iter()
-            .all(|document| document.sync.applied_changes == 0),
-        "the background retry after the interrupted pull has equal heads"
+    assert_eq!(
+        first
+            .own_device_seen(key, active, now)
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Work phone"),
+        "the initiator refreshes its device cache before any retry"
     );
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        let seen = first.own_device_seen(key, active, now).unwrap();
-        if seen.name.as_deref() == Some("Work phone") {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the interrupted pull left the initiator showing the old name: {seen:?}"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
     assert!(
         std::iter::from_fn(|| invalidations.try_recv().ok()).any(|event| {
             event.account_id == second_server.node.identity().account_id()
@@ -657,6 +638,33 @@ async fn an_interrupted_pulled_declaration_refreshes_the_initiators_device_cache
                     .contains(&crate::StateInvalidationScope::AccountProjection)
         }),
         "the initiator invalidates the projection after recovering the interrupted pull"
+    );
+
+    let progress = crate::account_sync::PassProgress::default();
+    let retry = bounded(first.account_sync().sync_peer_background(
+        &first_server.node,
+        second_server.node.endpoint().addr(),
+        second_server.node.identity().device_id(),
+        second_server.node.identity().device_generation(),
+        &mut OsEntropy,
+        &progress,
+    ))
+    .await
+    .unwrap();
+    assert!(
+        retry
+            .documents
+            .iter()
+            .all(|document| document.sync.applied_changes == 0),
+        "the background retry after the interrupted pull has equal heads"
+    );
+    assert_eq!(
+        first
+            .own_device_seen(key, active, now)
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Work phone"),
     );
     bounded(second_server.shutdown()).await;
     bounded(first_server.shutdown()).await;
