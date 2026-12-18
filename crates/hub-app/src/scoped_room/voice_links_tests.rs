@@ -1348,17 +1348,24 @@ async fn speaking_follows_voiced_frames_and_never_a_muted_device() {
         assert!(speakers(account).is_empty(), "somebody speaks in silence");
     }
 
-    // A's first frame after the quiet may be a lone comfort noise refresh;
-    // speech counts from the frame that continues it.
-    let tone_frame = || {
-        AudioCaptureFrame::new(tone(), presence_now_ms() * 1_000)
-            .expect("a well-formed capture frame")
+    // Use the capture sample clock, just like the desktop audio worker.
+    // Give the queued media work a turn at the instant of each capture.
+    // The first packet may be comfort noise, so judge the second frame.
+    let submit_tone = || {
+        let frame = AudioCaptureFrame::new(tone(), a_media.next_capture_timestamp_us())
+            .expect("a well-formed capture frame");
+        assert_eq!(a_media.submit_capture(frame), crate::MediaQueuePush::Queued);
     };
     let frame_interval = Duration::from_millis(u64::from(hub_audio::FRAME_DURATION_MS));
     let first_frame = Instant::now();
-    let _ = a_media.submit_capture(tone_frame());
+    submit_tone();
+    settle().await;
+    assert_eq!(Instant::now(), first_frame);
     tokio::time::sleep_until(first_frame + frame_interval).await;
-    let _ = a_media.submit_capture(tone_frame());
+    let second_frame = Instant::now();
+    submit_tone();
+    settle().await;
+    assert_eq!(Instant::now(), second_frame);
     let heard_everywhere = || {
         everyone
             .iter()
@@ -1366,13 +1373,14 @@ async fn speaking_follows_voiced_frames_and_never_a_muted_device() {
     };
     assert!(
         eventually(frame_interval, &sessions, heard_everywhere).await,
-        "A was not speaking everywhere within one frame interval of its second frame"
+        "A was not speaking everywhere within one frame interval of its second frame: {:?}",
+        [a_media.speaking(), b_media.speaking(), c_media.speaking()]
     );
 
     // A few frames more on the same cadence, then silence.
     for frame in 2..5_u32 {
         tokio::time::sleep_until(first_frame + frame_interval * frame).await;
-        let _ = a_media.submit_capture(tone_frame());
+        submit_tone();
     }
     let last_frame = first_frame + frame_interval * 4;
     tokio::time::sleep_until(last_frame + Duration::from_millis(250)).await;

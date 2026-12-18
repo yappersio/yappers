@@ -2586,11 +2586,20 @@ async fn an_expired_stale_operation_offered_again_is_rejected_at_once() {
     let owner_account = owner.account_id();
     let (room_id, stale) = stale_genesis_pending(&owner, &importer);
     let rooms = importer.app.scoped_rooms();
+    // Advancing the paused clock also wakes a trailing admission sweep.
+    // While that sweep has the room lock, stale_authority_round is a
+    // read-only poll. Keep the queue waiting so this round owns expiry.
+    let queues = importer.app.scoped_room_runtime.admission_queues();
+    queues.hold(true);
     for _ in 1..admission::SCOPED_STALE_AUTHORITY_ATTEMPTS {
-        rooms.stale_authority_round(room_id).unwrap();
+        assert_eq!(
+            rooms.stale_authority_round(room_id).unwrap(),
+            BTreeSet::from([owner_account])
+        );
     }
     tokio::time::advance(admission::SCOPED_STALE_AUTHORITY_WAIT).await;
     assert!(rooms.stale_authority_round(room_id).unwrap().is_empty());
+    queues.hold(false);
 
     let report = rooms
         .admit_batch(room_id, vec![stale.clone()], Vec::new())
