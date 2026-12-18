@@ -335,6 +335,61 @@ describe("Yapp card summaries after an update", () => {
     stop();
   });
 
+  it("keeps a summary stale when a second update arrives during an in-flight read (#70)", async () => {
+    const stopCard = mountDm();
+    const { fire, stop } = await startSync();
+    let releaseFirst!: (value: WebxdcInstance[]) => void;
+    const firstRead = new Promise<WebxdcInstance[]>((resolve) => { releaseFirst = resolve; });
+    vi.mocked(webxdcInstances)
+      .mockReturnValueOnce(firstRead)
+      .mockResolvedValue([{ ...dm, lastSerial: 5, summary: "5 of 5 done" }]);
+    fire();
+    await vi.advanceTimersByTimeAsync(WEBXDC_UPDATE_SYNC_DELAY_MS);
+    await flush();
+    expect(webxdcInstances).toHaveBeenCalledTimes(1);
+
+    fire();
+    releaseFirst([{ ...dm, lastSerial: 4, summary: "4 of 5 done" }]);
+    await flush();
+    expect(webxdcStore.getState().instances.get(PEER)?.[0]?.summary).toBe("4 of 5 done");
+    stopCard();
+    await vi.advanceTimersByTimeAsync(WEBXDC_UPDATE_SYNC_DELAY_MS);
+    await flush();
+    expect(webxdcInstances).toHaveBeenCalledTimes(1);
+
+    mountDm();
+    await flush();
+    expect(webxdcInstances).toHaveBeenCalledTimes(2);
+    expect(webxdcStore.getState().instances.get(PEER)?.[0]?.summary).toBe("5 of 5 done");
+    stop();
+  });
+
+  it("does not let an older read response replace a newer one (#70)", async () => {
+    const stopCard = mountDm();
+    const { fire, stop } = await startSync();
+    let releaseFirst!: (value: WebxdcInstance[]) => void;
+    let releaseSecond!: (value: WebxdcInstance[]) => void;
+    const firstRead = new Promise<WebxdcInstance[]>((resolve) => { releaseFirst = resolve; });
+    const secondRead = new Promise<WebxdcInstance[]>((resolve) => { releaseSecond = resolve; });
+    vi.mocked(webxdcInstances).mockReturnValueOnce(firstRead).mockReturnValueOnce(secondRead);
+    fire();
+    await vi.advanceTimersByTimeAsync(WEBXDC_UPDATE_SYNC_DELAY_MS);
+    await flush();
+    expect(webxdcInstances).toHaveBeenCalledTimes(1);
+
+    stopCard();
+    mountDm();
+    await flush();
+    expect(webxdcInstances).toHaveBeenCalledTimes(2);
+    releaseSecond([{ ...dm, lastSerial: 5, summary: "5 of 5 done" }]);
+    await flush();
+    expect(webxdcStore.getState().instances.get(PEER)?.[0]?.summary).toBe("5 of 5 done");
+    releaseFirst([{ ...dm, lastSerial: 4, summary: "4 of 5 done" }]);
+    await flush();
+    expect(webxdcStore.getState().instances.get(PEER)?.[0]?.summary).toBe("5 of 5 done");
+    stop();
+  });
+
   it("refreshes visible pinned DM and channel summaries without a mounted card (#70)", async () => {
     tracked.push(trackWebxdcPinned({ kind: "dm", peerAccountId: PEER, name: "Peer" }, null));
     tracked.push(trackWebxdcPinned({ kind: "channel", roomId: ROOM, channelId: CHANNEL, name: "Channel" }, OPERATION));
