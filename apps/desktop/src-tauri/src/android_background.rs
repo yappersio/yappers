@@ -26,7 +26,8 @@ use tauri::{
 use zeroize::Zeroizing;
 
 use crate::background_notify::{
-    AndroidNoticeChannel, AndroidNoticeQueue, BackgroundStay, ChannelRead, NoticeScope, Notice, WarmContent, WarmPost,
+    AndroidNoticeChannel, AndroidNoticeQueue, BackgroundStay, ChannelRead, Notice, NoticeScope,
+    PendingRetry, WarmContent, WarmPost,
 };
 use crate::command_error::CommandError;
 use crate::lock_settings_commands::BiometricPromptCopy;
@@ -125,6 +126,12 @@ pub(crate) fn start_notice_session(state: &Arc<DesktopState>) {
     }));
 }
 
+pub(crate) fn forget_displayed() {
+    if let Some(lane) = NOTICES.lock_unpoisoned().as_ref() {
+        lane.queue.forget_displayed();
+    }
+}
+
 pub(crate) fn forget_notice_session() {
     NOTICES.lock_unpoisoned().take();
 }
@@ -199,7 +206,7 @@ pub(crate) fn generation_for_work(
     let Some(mut generation) = notice_generation(state, stay) else {
         // An invalidation can arrive while a password prompt is open. Register
         // before the second check so the completing change cannot miss it.
-        stay.rejected(work, true);
+        stay.rejected(PendingRetry::Changed(work), true);
         if lane.queue.generation().is_some() {
             stay.retry_on_change();
         }
@@ -226,7 +233,9 @@ impl NoticePrivacyChange {
             // neither can withdraw the obligation to remove old previews.
             self.lane.submit(|lane| {
                 lane.queue.privacy_clear(|| {
-                    if deliver_notice("dismissConversation", json!({"tag":"warm:privacy-clear"})).is_none() {
+                    if deliver_notice("dismissConversation", json!({"tag":"warm:privacy-clear"}))
+                        .is_none()
+                    {
                         crate::push_commands::clear_delivered_notifications();
                     }
                 });
@@ -291,6 +300,7 @@ pub(crate) fn notify(account_id: &str, generation: NoticeGeneration, content: Wa
         };
         let shown = lane.deliver(account, post);
         if let Some((scope, retry)) = generation.work {
+            let scope = PendingRetry::Changed(scope);
             if shown {
                 generation.stay.confirmed(scope);
             } else {
@@ -305,7 +315,9 @@ pub(crate) fn notify(account_id: &str, generation: NoticeGeneration, content: Wa
 
 impl AndroidNoticeLane {
     fn deliver(&self, account: AccountId, post: WarmPost) -> bool {
-        let Some(state) = self.state(account) else { return false };
+        let Some(state) = self.state(account) else {
+            return false;
+        };
         if !post.preflight(|channel| channel_marker(&state, account, channel)) {
             return false;
         }
@@ -352,7 +364,17 @@ pub(crate) fn ring(
 /// Removes `account_id`'s notices of the conversation `tag` names: it was read here or on a
 /// sibling device (owner decision 2026-11-21).
 pub(crate) fn dismiss_conversation(account_id: &str, tag: &str) {
-    let Ok(account) = parse_account_id(account_id) else { return };
+    submit_read(account_id, tag, None);
+}
+
+pub(crate) fn retry_read(account: AccountId, channel: AndroidNoticeChannel, stay: &Arc<BackgroundStay>) {
+    submit_read(&encode_id(account.as_bytes()), &channel.tag(), Some(stay.clone()));
+}
+
+fn submit_read(account_id: &str, tag: &str, retry: Option<Arc<BackgroundStay>>) {
+    let Ok(account) = parse_account_id(account_id) else {
+        return;
+    };
     let args = json!({ "accountId": account_id, "tag": tag });
     let Some(lane) = NOTICES.lock_unpoisoned().clone() else {
         send("dismissConversation", args);
@@ -360,15 +382,39 @@ pub(crate) fn dismiss_conversation(account_id: &str, tag: &str) {
     };
     let channel = AndroidNoticeChannel::from_tag(tag);
     lane.submit(move |lane| {
+        let stay = crate::background_notify::background_stay();
+        if let Some(expected) = &retry
+            && !stay.as_ref().is_some_and(|current| Arc::ptr_eq(expected, current)) {
+            return;
+        }
         // Only a replacement needs a Ready account. Dismissals are already
         // scoped by the account and tag in Android's private receipts.
         if let Some(channel) = channel
             && let Some(state) = lane.state(account)
         {
-            let Some(through) = channel_marker(&state, account, channel) else { return };
-            match lane.queue.after_read(account, channel, through, crate::background_notify::background_stay().as_ref()) {
+            let Some(through) = channel_marker(&state, account, channel) else {
+                return;
+            };
+            match lane.queue.after_read(
+                account,
+                channel,
+                through,
+                stay.as_ref(),
+            ) {
                 ChannelRead::Keep => return,
-                ChannelRead::Replace(post) => { if lane.deliver(account, post) { return; } }
+                ChannelRead::Replace(post) => {
+                    let work = PendingRetry::Read(account, channel);
+                    let current = post.stay.clone();
+                    if lane.deliver(account, post) {
+                        current.confirmed(work);
+                    } else {
+                        // Remove stale text immediately, but retain the coverage
+                        // until a replacement, a complete read or a privacy clear.
+                        deliver_notice("dismissConversation", args);
+                        current.rejected(work, retry.is_some());
+                    }
+                    return;
+                }
                 ChannelRead::Dismiss => {}
             }
         }
@@ -418,7 +464,9 @@ pub extern "system" fn Java_io_yappers_app_AndroidNotificationEngine_nativeDispl
         |channel| channel_marker(&state, account, channel),
         |notice, tag| {
             let mut payload = crate::background_notify::warm_payload(notice, tag);
-            if post.replacement() { payload["replacement"] = Value::Bool(true); }
+            if post.replacement() {
+                payload["replacement"] = Value::Bool(true);
+            }
             let result = env.new_string(payload.to_string()).and_then(|payload| {
                 env.call_method(
                     &display,

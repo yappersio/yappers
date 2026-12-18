@@ -62,12 +62,18 @@ impl DelayedAndroid {
                 if shown {
                     let mut item = view("bob", "", 1);
                     item.position = position;
-                    worker.displayed.lock_unpoisoned().insert(channel, DisplayedChannel {
-                        generation,
-                        stay: std::sync::Weak::new(),
-                        messages: vec![PendingMessage::new(&item, false, false)],
-                        count: 1, chat_locked: false, app_locked: false, hidden: false,
-                    });
+                    worker.displayed.lock_unpoisoned().insert(
+                        channel,
+                        DisplayedChannel {
+                            generation,
+                            stay: std::sync::Weak::new(),
+                            messages: vec![PendingMessage::new(&item, false, false)],
+                            count: 1,
+                            chat_locked: false,
+                            app_locked: false,
+                            hidden: false,
+                        },
+                    );
                 }
             },
             |task| self.schedule(task),
@@ -81,8 +87,13 @@ impl DelayedAndroid {
             move || {
                 display.order.lock_unpoisoned().push("dismiss".into());
                 let marker = *display.marker.lock_unpoisoned();
-                let read = worker.displayed.lock_unpoisoned().get(&channel).is_none_or(|shown|
-                    marker.is_some_and(|through| shown.highest().position <= through));
+                let read = worker
+                    .displayed
+                    .lock_unpoisoned()
+                    .get(&channel)
+                    .is_none_or(|shown| {
+                        marker.is_some_and(|through| shown.highest().position <= through)
+                    });
                 if read {
                     display.receipts.lock_unpoisoned().remove(&channel.tag());
                     worker.dismissed(channel);
@@ -376,7 +387,10 @@ async fn notice_007_marker_advances_after_worker_before_ui_without_invalidation(
         channel: room.channel,
     };
     let stay = session.stay.lock_unpoisoned().clone();
-    assert!(matches!(queue.after_read(room.reader_id, key, Some(first), stay.as_ref()), ChannelRead::Keep));
+    assert!(matches!(
+        queue.after_read(room.reader_id, key, Some(first), stay.as_ref()),
+        ChannelRead::Keep
+    ));
     assert!(room.posts(&session).await.is_empty());
 }
 
@@ -565,15 +579,23 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
         for order in 0..3 {
             let mut room = NoticeRoom::open().await;
             let session = room.session(Level::All);
-            if hidden { room.lock_chat(true).await; }
-            let first = room.author(if order == 0 { "@Ada first" } else { "first" }, &[]).await;
+            if hidden {
+                room.lock_chat(true).await;
+            }
+            let first = room
+                .author(if order == 0 { "@Ada first" } else { "first" }, &[])
+                .await;
             let second = room.admit("second", &[]).await;
             let queue = Arc::new(AndroidNoticeQueue::default());
             let mut held = room.hold_post(&session).await.unwrap();
             if order == 2 {
-                let WarmContent::Channel(batch) = &mut held.content else { unreachable!() };
+                let WarmContent::Channel(batch) = &mut held.content else {
+                    unreachable!()
+                };
                 for msg in &mut batch.messages {
-                    if msg.position == first { Arc::get_mut(msg).unwrap().received_at_ms = u64::MAX; }
+                    if msg.position == first {
+                        Arc::get_mut(msg).unwrap().received_at_ms = u64::MAX;
+                    }
                 }
             }
             let visible = Arc::new(Mutex::new(None));
@@ -583,43 +605,74 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
             };
             assert!(held.display_in(&session, &queue, &room.reader, |_| Some(None), show));
             drop(held);
-            let key = AndroidNoticeChannel { room: room.room, channel: room.channel };
+            let key = AndroidNoticeChannel {
+                room: room.room,
+                channel: room.channel,
+            };
             let initial = visible.lock_unpoisoned().clone().unwrap();
             assert!(initial.body.contains("2 new messages"));
-            if !hidden { assert!(initial.body.ends_with(if order == 1 { "second" } else { "first" })); }
+            if !hidden {
+                assert!(
+                    initial
+                        .body
+                        .ends_with(if order == 1 { "second" } else { "first" })
+                );
+            }
             adopt_notice_read(&room.reader, room.reader_id, room.room, room.channel, first);
             let worker = Arc::clone(&queue);
             let session2 = Arc::clone(&session);
             let reader = Arc::clone(&room.reader);
             let os = Arc::clone(&visible);
             let account = room.reader_id;
-            queue.submit(move || {
-                let through = reader.app().store().room_scoped_read_marker(account, key.room, key.channel).unwrap();
-                let stay = session2.stay.lock_unpoisoned().clone();
-                match worker.after_read(account, key, through, stay.as_ref()) {
-                    ChannelRead::Keep => {}
-                    ChannelRead::Dismiss => {
-                        os.lock_unpoisoned().take();
-                        worker.dismissed(key);
+            queue.submit(
+                move || {
+                    let through = reader
+                        .app()
+                        .store()
+                        .room_scoped_read_marker(account, key.room, key.channel)
+                        .unwrap();
+                    let stay = session2.stay.lock_unpoisoned().clone();
+                    match worker.after_read(account, key, through, stay.as_ref()) {
+                        ChannelRead::Keep => {}
+                        ChannelRead::Dismiss => {
+                            os.lock_unpoisoned().take();
+                            worker.dismissed(key);
+                        }
+                        ChannelRead::Replace(post) => {
+                            assert!(post.replacement());
+                            assert!(post.preflight(|_| Some(through)));
+                            assert!(post.display_in(
+                                &session2,
+                                &worker,
+                                &reader,
+                                |_| Some(through),
+                                |n, _| {
+                                    *os.lock_unpoisoned() = Some(n.clone());
+                                    true
+                                }
+                            ));
+                        }
                     }
-                    ChannelRead::Replace(post) => {
-                        assert!(post.replacement());
-                        assert!(post.preflight(|_| Some(through)));
-                        assert!(post.display_in(&session2, &worker, &reader, |_| Some(through), |n,_| {
-                            *os.lock_unpoisoned() = Some(n.clone());
-                            true
-                        }));
-                    }
-                }
-            }, |task| task());
+                },
+                |task| task(),
+            );
             let actual = visible.lock_unpoisoned().clone();
-            if !actual.as_ref().is_some_and(|n| n.body == if hidden { "New message" } else { "second" } && n.target.is_none() == hidden) {
+            if !actual.as_ref().is_some_and(|n| {
+                n.body == if hidden { "New message" } else { "second" }
+                    && n.target.is_none() == hidden
+            }) {
                 failures.push((order, hidden, actual.map(|n| n.body)));
             }
             assert!(room.posts(&session).await.is_empty());
             let stay = session.stay.lock_unpoisoned().clone();
-            assert!(matches!(queue.after_read(account, key, Some(first), stay.as_ref()), ChannelRead::Keep));
-            assert!(matches!(queue.after_read(account, key, Some(second), stay.as_ref()), ChannelRead::Dismiss));
+            assert!(matches!(
+                queue.after_read(account, key, Some(first), stay.as_ref()),
+                ChannelRead::Keep
+            ));
+            assert!(matches!(
+                queue.after_read(account, key, Some(second), stay.as_ref()),
+                ChannelRead::Dismiss
+            ));
         }
     }
     assert!(failures.is_empty(), "{failures:?}");
@@ -634,14 +687,23 @@ async fn notice_008_dm_rejected_by_a_lock_is_retryable_without_a_second_message(
     let queue = AndroidNoticeQueue::default();
     let key = "dm:retry-008";
     let admitted = room.now;
-    let work = (room.reader_id, hub_app::StateInvalidationScope::Conversation { peer_account_id: room.author_id });
+    let work = (
+        room.reader_id,
+        hub_app::StateInvalidationScope::Conversation {
+            peer_account_id: room.author_id,
+        },
+    );
     let make_post = |generation| WarmPost {
-        stay: stay.clone(), generation,
+        stay: stay.clone(),
+        generation,
         content: WarmContent::Rendered {
             notice: direct_notice(&policy, "retry-008", "private", false),
             policy: policy.clone(),
             tell: Some(PendingTell {
-                key: key.into(), received: admitted, arrivals: vec![admitted], chat_locked: false,
+                key: key.into(),
+                received: admitted,
+                arrivals: vec![admitted],
+                chat_locked: false,
             }),
         },
     };
@@ -649,16 +711,37 @@ async fn notice_008_dm_rejected_by_a_lock_is_retryable_without_a_second_message(
     queue.begin_privacy_change();
     room.reader.app_lock().unwrap();
     queue.end_privacy_change();
-    assert!(!post.display_in(&session, &queue, &room.reader, |_| unreachable!(), |_,_| panic!("stale DM")));
-    stay.rejected(work, false);
-    assert!(admitted >= news_from(key, stay.since), "the unshown DM was marked told");
-    assert_eq!(stay.take_ready(), HashSet::from([work]));
+    assert!(!post.display_in(
+        &session,
+        &queue,
+        &room.reader,
+        |_| unreachable!(),
+        |_, _| panic!("stale DM")
+    ));
+    stay.rejected(PendingRetry::Changed(work), false);
+    assert!(
+        admitted >= news_from(key, stay.since),
+        "the unshown DM was marked told"
+    );
+    assert_eq!(stay.take_ready(), HashSet::from([PendingRetry::Changed(work)]));
     let retry = make_post(queue.generation().unwrap());
-    assert!(retry.display_in(&session, &queue, &room.reader, |_| unreachable!(), |notice,_| {
-        assert_eq!(notice, &locked_notice(&policy));
-        true
-    }));
-    assert!(!retry.display_in(&session, &queue, &room.reader, |_| unreachable!(), |_,_| panic!("duplicate DM")));
+    assert!(retry.display_in(
+        &session,
+        &queue,
+        &room.reader,
+        |_| unreachable!(),
+        |notice, _| {
+            assert_eq!(notice, &locked_notice(&policy));
+            true
+        }
+    ));
+    assert!(!retry.display_in(
+        &session,
+        &queue,
+        &room.reader,
+        |_| unreachable!(),
+        |_, _| panic!("duplicate DM")
+    ));
 }
 
 #[tokio::test]
@@ -666,30 +749,46 @@ async fn notice_008_rejected_space_reopens_after_privacy_change_without_a_new_me
     let mut room = NoticeRoom::open().await;
     let session = room.session(Level::All);
     let stay = session.stay.lock_unpoisoned().clone().unwrap();
-    let work = (room.reader_id, hub_app::StateInvalidationScope::SpaceChannel {
-        room_id: room.room, channel_id: room.channel
-    });
+    let work = (
+        room.reader_id,
+        hub_app::StateInvalidationScope::SpaceChannel {
+            room_id: room.room,
+            channel_id: room.channel,
+        },
+    );
     room.admit("private", &[]).await;
     let queue = AndroidNoticeQueue::default();
     let post = room.hold_post(&session).await.unwrap();
     queue.begin_privacy_change();
     room.lock_chat(true).await;
-    assert!(!post.display_in(&session, &queue, &room.reader, |_| Some(None), |_,_| panic!("stale preview")));
+    assert!(!post.display_in(
+        &session,
+        &queue,
+        &room.reader,
+        |_| Some(None),
+        |_, _| panic!("stale preview")
+    ));
     drop(post);
-    stay.rejected(work, true);
-    stay.rejected(work, true);
+    stay.rejected(PendingRetry::Changed(work), true);
+    stay.rejected(PendingRetry::Changed(work), true);
     assert!(stay.take_ready().is_empty());
     queue.end_privacy_change();
     stay.retry_on_change();
-    assert_eq!(stay.take_ready(), HashSet::from([work]));
+    assert_eq!(stay.take_ready(), HashSet::from([PendingRetry::Changed(work)]));
     assert!(stay.take_ready().is_empty());
     let mut retry = room.hold_post(&session).await.unwrap();
     retry.generation = queue.generation().unwrap();
-    assert!(retry.display_in(&session, &queue, &room.reader, |_| Some(None), |n,_| {
-        assert_eq!(n.body, "New message");
-        assert_eq!(n.target, None);
-        true
-    }));
+    assert!(retry.display_in(
+        &session,
+        &queue,
+        &room.reader,
+        |_| Some(None),
+        |n, _| {
+            assert_eq!(n.body, "New message");
+            assert_eq!(n.target, None);
+            true
+        }
+    ));
     drop(retry);
     assert!(room.posts(&session).await.is_empty());
 }
@@ -1861,9 +1960,7 @@ fn test_subject<'m, 'a>(
 ) -> Option<(u64, &'m ChannelNoticeView<'a>, bool, usize)> {
     let candidates: Vec<_> = messages
         .iter()
-        .filter(|m| {
-            m.eligible(test_author(account), since, marker)
-        })
+        .filter(|m| m.eligible(test_author(account), since, marker))
         .map(|m| (m, PendingMessage::new(m, m.mentions(names), true)))
         .collect();
     let pending: Vec<_> = candidates.iter().map(|(_, m)| m).collect();
