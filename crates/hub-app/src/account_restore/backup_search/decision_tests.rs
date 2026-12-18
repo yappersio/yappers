@@ -542,6 +542,32 @@ async fn search_003_legacy_anchor_migrates_once_and_an_older_review_keeps_settin
 }
 
 #[tokio::test]
+async fn fxa_after_skip_a_background_answer_cannot_relabel_or_replace_a_review() {
+    let (_dir, app, _, password) = tests::journaled_search();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let session = root(&app, &password);
+    let pending = app.pending_account_backup_adoption().unwrap().unwrap();
+    let body = session.open_account_backup(pending.blob()).unwrap();
+    let five = seal(&session, &body, 5, 15);
+    let eight = seal(&session, &body, 8, 18);
+    assert!(app.skip_restore_backup_search());
+    app.replace_app_password_open_root(Some(root(&app, &password)));
+    let alice = AccountId::from_bytes([42; 32]);
+    let bob = AccountId::from_bytes([43; 32]);
+    keep(&app, &five);
+    assert_eq!(drive(&app, identity, Some(alice)).await, SearchResult::Review);
+    let old = app.restore_backup_action().unwrap();
+    keep(&app, &eight);
+    assert_eq!(drive(&app, identity, Some(bob)).await, SearchResult::Review);
+    let Some(RestoreBackupSearchStatus::ConfirmInstall { holder_account, version, .. }) =
+        app.restore_backup_search_status() else { panic!("missing preview") };
+    assert_eq!(version, 5);
+    assert_ne!(holder_account, Some(bob));
+    assert_ne!(app.restore_backup_action(), Some(old), "the floor changed");
+    assert_eq!(app.pending_account_backup_adoption().unwrap().unwrap().blob(), five);
+}
+
+#[tokio::test]
 async fn search_003_skip_defers_across_restart_and_floor_change_invalidates_unlock() {
     let (dir, app, _, password) = tests::journaled_search();
     let identity = app.store().local_identity().unwrap().unwrap();
