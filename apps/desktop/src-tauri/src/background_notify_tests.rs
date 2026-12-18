@@ -681,13 +681,18 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
 #[tokio::test]
 async fn notice_008_post_display_reads_keep_linear_work_and_release_previews() {
     let room = NoticeRoom::open().await;
-    let key = AndroidNoticeChannel { room: room.room, channel: room.channel };
+    let key = AndroidNoticeChannel {
+        room: room.room,
+        channel: room.channel,
+    };
     let run = |n: u8| {
         let session = room.session(Level::All);
         let stay = session.stay.lock_unpoisoned().clone().unwrap();
         let queue = AndroidNoticeQueue::default();
         let reported = Arc::new(Mutex::new(ReportedChannel::default()));
-        stay.channels.lock_unpoisoned().insert((room.reader_id, key), reported.clone());
+        stay.channels
+            .lock_unpoisoned()
+            .insert((room.reader_id, key), reported.clone());
         DELIVERY_COST.with(|cost| cost.set(Some(DeliveryCost::default())));
         let mut read = None;
         for i in (1..=n).step_by(2) {
@@ -696,31 +701,47 @@ async fn notice_008_post_display_reads_keep_linear_work_and_release_previews() {
                 let mut item = view("bob", "fresh", u64::from(id));
                 item.position = android_position(id);
                 items.push(PendingMessage::new(&item, id == i, true));
-                reported.lock_unpoisoned().pending.insert(item.position.operation_id);
+                reported
+                    .lock_unpoisoned()
+                    .pending
+                    .insert(item.position.operation_id);
             }
             let post = WarmPost {
                 generation: 0,
                 stay: stay.clone(),
                 content: WarmContent::Channel(ChannelBatch {
                     account: encode_id(room.reader_id.as_bytes()),
-                    channel: key, messages: items, replacement: false, reported: reported.clone(),
-                    chat_locked: false, app_locked: false, hidden: false,
+                    channel: key,
+                    messages: items,
+                    replacement: false,
+                    reported: reported.clone(),
+                    chat_locked: false,
+                    app_locked: false,
+                    hidden: false,
                 }),
             };
             assert!(post.display_in(&session, &queue, &room.reader, |_| Some(read), |_, _| true));
             drop(post);
             read = Some(android_position(i));
-            let ChannelRead::Replace(update) = queue.after_read(room.reader_id, key, read, Some(&stay)) else {
+            let ChannelRead::Replace(update) =
+                queue.after_read(room.reader_id, key, read, Some(&stay))
+            else {
                 panic!("missing partial-read update")
             };
-            assert!(update.display_in(&session, &queue, &room.reader, |_| Some(read), |notice, tag| {
-                assert_eq!(notice.body, "fresh");
-                let mut payload = warm_payload(notice, tag);
-                payload["replacement"] = serde_json::Value::Bool(true);
-                let len = serde_json::to_vec(&payload).unwrap().len();
-                measure_delivery(|cost| cost.bytes += len);
-                true
-            }));
+            assert!(update.display_in(
+                &session,
+                &queue,
+                &room.reader,
+                |_| Some(read),
+                |notice, tag| {
+                    assert_eq!(notice.body, "fresh");
+                    let mut payload = warm_payload(notice, tag);
+                    payload["replacement"] = serde_json::Value::Bool(true);
+                    let len = serde_json::to_vec(&payload).unwrap().len();
+                    measure_delivery(|cost| cost.bytes += len);
+                    true
+                }
+            ));
             assert_eq!(reported.lock_unpoisoned().operations.len(), 1);
         }
         queue.forget_displayed();
