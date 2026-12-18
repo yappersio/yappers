@@ -11,6 +11,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 const call = vi.mocked(invoke);
 const name = "echo";
+const account = "a".repeat(64);
 const off = { include: [], exclude: [] };
 const grants = {
   read: { include: [{ kind: "space", space: "ab" }], exclude: [{ kind: "channel", space: "ab", channel: "cd" }] },
@@ -33,7 +34,7 @@ const status = (extra: Record<string, unknown> = {}) => ({
     file_folders: ["/home/a"],
     create_yapp_ask_first: true,
   },
-  account: "a".repeat(64),
+  account,
   ownerPolicy: {
     read: { include: [{ kind: "dm", account: "b" }], exclude: [] },
     reply: off, historyDays: 7, replyAskFirst: true, myYapps: false,
@@ -60,17 +61,17 @@ beforeEach(() => { call.mockReset(); });
 describe("local bot AI connection", () => {
   it("reads the status and refuses a malformed one", async () => {
     call.mockResolvedValueOnce(status());
-    const read = await localBotMcpStatus(name);
+    const read = await localBotMcpStatus(name, account);
     expect(read.settings.file_folders).toEqual(["/home/a"]);
     expect(read.approvals[0].targets).toEqual({ account: "b" });
     expect(read.settings.grants.read.exclude).toEqual([{ kind: "channel", space: "ab", channel: "cd" }]);
     expect(read.settings.grants.wake.exclude).toEqual([]);
     expect(read.ownerPolicy.read.include).toEqual([{ kind: "dm", account: "b" }]);
-    expect(call).toHaveBeenCalledWith("local_bot_mcp_status", { name });
+    expect(call).toHaveBeenCalledWith("local_bot_mcp_status", { name, account });
     call.mockResolvedValueOnce(status({ enabled: "yes" }));
-    await expect(localBotMcpStatus(name)).rejects.toBeInstanceOf(TypeError);
+    await expect(localBotMcpStatus(name, account)).rejects.toBeInstanceOf(TypeError);
     call.mockResolvedValueOnce(status({ listener: { state: "weird" } }));
-    await expect(localBotMcpStatus(name)).rejects.toBeInstanceOf(TypeError);
+    await expect(localBotMcpStatus(name, account)).rejects.toBeInstanceOf(TypeError);
   });
 
   it("refuses a grant with an unknown or malformed target", async () => {
@@ -78,11 +79,11 @@ describe("local bot AI connection", () => {
       settings: { ...status().settings, grants: { ...grants, read } },
     });
     call.mockResolvedValueOnce(withRead({ include: [{ kind: "everyone" }] }));
-    await expect(localBotMcpStatus(name)).rejects.toBeInstanceOf(TypeError);
+    await expect(localBotMcpStatus(name, account)).rejects.toBeInstanceOf(TypeError);
     call.mockResolvedValueOnce(withRead({ include: [{ kind: "channel", space: "ab" }] }));
-    await expect(localBotMcpStatus(name)).rejects.toBeInstanceOf(TypeError);
+    await expect(localBotMcpStatus(name, account)).rejects.toBeInstanceOf(TypeError);
     call.mockResolvedValueOnce(withRead({ exclude: "all_dms" }));
-    await expect(localBotMcpStatus(name)).rejects.toThrow();
+    await expect(localBotMcpStatus(name, account)).rejects.toThrow();
   });
 
   it("returns the key from enable and sends the switches as given", async () => {
@@ -110,9 +111,9 @@ describe("local bot AI connection", () => {
     await expect(localBotMcpDecide(name, "x1", false, labels)).rejects.toBeInstanceOf(TypeError);
     const entry = { timeMs: 1, what: "send_user_dm", result: "ok" };
     call.mockResolvedValueOnce({ entries: [{ ...entry, own_text: "TEST draft" }] });
-    expect(await localBotMcpAudit(name, 100)).toEqual([entry]);
+    expect(await localBotMcpAudit(name, 100, account)).toEqual([entry]);
     call.mockResolvedValueOnce({ lines: ["1 http tool=send_user_dm own_text=private"] });
-    await expect(localBotMcpAudit(name, 100)).rejects.toBeInstanceOf(TypeError);
+    await expect(localBotMcpAudit(name, 100, account)).rejects.toBeInstanceOf(TypeError);
     const partial = { stopped: ["echo"], failed: [{ bot: "other", code: "internal" }] };
     call.mockResolvedValueOnce(partial);
     expect(await aiStopEverywhere()).toEqual(partial);

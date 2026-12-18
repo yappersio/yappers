@@ -235,8 +235,8 @@ function parseKey(value: unknown): McpKey {
   };
 }
 
-export async function localBotMcpStatus(name: string): Promise<McpStatus> {
-  return parseStatus(await invoke("local_bot_mcp_status", { name }));
+export async function localBotMcpStatus(name: string, account: string | null): Promise<McpStatus> {
+  return parseStatus(await invoke("local_bot_mcp_status", { name, account }));
 }
 
 export async function localBotMcpEnable(name: string): Promise<McpKey> {
@@ -273,8 +273,8 @@ export async function localBotMcpDecide(
   return { approval_id: text(result.approval_id, "AI approval id"), state };
 }
 
-export async function localBotMcpAudit(name: string, lines: number): Promise<AuditEntry[]> {
-  const result = record(await invoke("local_bot_mcp_audit", { name, lines }), "AI activity");
+export async function localBotMcpAudit(name: string, lines: number, account: string | null): Promise<AuditEntry[]> {
+  const result = record(await invoke("local_bot_mcp_audit", { name, lines, account }), "AI activity");
   return array(result.entries, "AI activity").map((value) => {
     const row = record(value, "AI activity entry");
     return {

@@ -73,7 +73,7 @@ function AgentSettings({ name, account }: { name: string; account: string | null
 
   const load = useCallback(async () => {
     const [next, lines] = await Promise.all([
-      localBotMcpStatus(name), localBotMcpAudit(name, AUDIT_LINES),
+      localBotMcpStatus(name, account), localBotMcpAudit(name, AUDIT_LINES, account),
     ]);
     // A save started while this read ran has the newer answer.
     if (working.current || next.account !== account) return;
@@ -112,7 +112,7 @@ function AgentSettings({ name, account }: { name: string; account: string | null
   }
 
   async function refresh() {
-    setStatus(await localBotMcpStatus(name));
+    setStatus(await localBotMcpStatus(name, account));
   }
 
   async function decide(id: string, approve: boolean) {

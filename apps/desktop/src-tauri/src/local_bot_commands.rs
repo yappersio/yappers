@@ -452,11 +452,16 @@ fn key_answer(mcp: &LocalMcp, name: &str, token: String) -> Value {
 #[tauri::command]
 pub async fn local_bot_mcp_status<R: Runtime>(
     name: String,
+    account: Option<String>,
     app: AppHandle<R>,
     bots: tauri::State<'_, LocalBots>,
 ) -> BotResult<Value> {
     let (_, engine) = engine_of(&app, &bots, &name).await?;
-    Ok(mcp_status(bots.mcp(&app), &name, &engine))
+    let status = mcp_status(bots.mcp(&app), &name, &engine);
+    if status["account"].as_str() != account.as_deref() {
+        return Err(BotCommandError::new("invalid", "another account is open now"));
+    }
+    Ok(status)
 }
 
 /// "Connect an AI agent": turns MCP on with a new key, answered this once, shows the AI badge
@@ -635,11 +640,12 @@ pub async fn local_bot_mcp_decide<R: Runtime>(
 pub async fn local_bot_mcp_audit<R: Runtime>(
     name: String,
     lines: u16,
+    account: Option<String>,
     app: AppHandle<R>,
     bots: tauri::State<'_, LocalBots>,
 ) -> BotResult<Value> {
     let (_, engine) = engine_of(&app, &bots, &name).await?;
-    Ok(json!({ "entries": engine.activity(usize::from(lines.min(500))) }))
+    Ok(json!({ "entries": engine.activity_for(account.as_deref(), usize::from(lines.min(500))) }))
 }
 
 /// "Stop AI everywhere": every local bot's MCP goes off at once (keys void, waiting actions

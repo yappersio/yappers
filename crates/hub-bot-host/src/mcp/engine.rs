@@ -2281,14 +2281,18 @@ impl McpEngine {
 
     /// Only entries with recorded account provenance can be shown in the desktop renderer.
     pub fn activity(&self, count: usize) -> Vec<Activity> {
-        let Some(account) = self.active_account() else {
+        self.activity_for(self.active_account().as_deref(), count)
+    }
+
+    pub fn activity_for(&self, account: Option<&str>, count: usize) -> Vec<Activity> {
+        let Some(account) = account.filter(|account| self.active_account().as_deref() == Some(*account)) else {
             return Vec::new();
         };
         let entries = self.audit.tail(count);
-        if self.active_account().as_deref() != Some(account.as_str()) {
+        if self.active_account().as_deref() != Some(account) {
             return Vec::new();
         }
-        entries.iter().filter_map(|line| activity(line, &account)).collect()
+        entries.iter().filter_map(|line| activity(line, account)).collect()
     }
 
     /// Turns MCP on, with a new token answered once, and shows the AI badge. When the badge

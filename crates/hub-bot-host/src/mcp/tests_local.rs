@@ -364,6 +364,7 @@ async fn fxc_a_foreign_account_cannot_view_or_decide_a_reply() {
     *owner.account.lock().unwrap() = hexid("0b");
     assert!(engine.approvals().is_empty());
     assert!(engine.activity(50).is_empty());
+    assert!(engine.activity_for(Some(&owner_id()), 50).is_empty());
     assert!(engine.reply_preview(id).is_err());
     assert!(engine.decide(id, true).await.is_err());
     assert!(engine.decide(id, false).await.is_err());
