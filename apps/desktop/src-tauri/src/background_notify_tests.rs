@@ -905,17 +905,36 @@ async fn notice_006_reported_pages_do_not_resolve_roles_at_64_and_128() {
         let mut room = NoticeRoom::open().await;
         room.seed_notice_roles(size).await;
         let session = room.session(Level::Mentions);
+        let mut rules = room.rules(Level::Mentions);
+        rules.own_names.clear();
+        *session.policy.lock_unpoisoned() = Some(Arc::new(rules));
         room.admit("@Ada", &[]).await;
         NOTICE_ROLE_READS.with(|reads| reads.set(0));
         assert_eq!(room.posts(&session).await.len(), 1);
         let fresh = NOTICE_ROLE_READS.with(|reads| reads.replace(0));
         assert!(room.posts(&session).await.is_empty());
         let replay = NOTICE_ROLE_READS.with(|reads| reads.replace(0));
-        visits.push((size, fresh, replay));
+        let referenced = TextRef {
+            start: 0,
+            end: 4,
+            target: TextRefTarget::Member(room.author_id),
+        };
+        room.admit("@Ada and @Ada", &[referenced]).await;
+        assert_eq!(room.posts(&session).await.len(), 1);
+        let mixed = NOTICE_ROLE_READS.with(|reads| reads.replace(0));
+        assert!(room.posts(&session).await.is_empty());
+        let mixed_replay = NOTICE_ROLE_READS.with(|reads| reads.replace(0));
+        visits.push((size, fresh, replay, mixed, mixed_replay));
     }
-    eprintln!("Role rows by fixture size, first post, and replay: {visits:?}");
+    eprintln!(
+        "Role rows by fixture size, plain post, plain replay, mixed post, mixed replay: {visits:?}"
+    );
     assert!(
-        visits.iter().all(|&(_, _, replay)| replay == 0),
+        visits
+            .iter()
+            .all(|&(_, fresh, replay, _, mixed_replay)| fresh == 0
+                && replay == 0
+                && mixed_replay == 0),
         "{visits:?}"
     );
 }
@@ -1341,6 +1360,7 @@ fn view<'a>(author: &str, text: &'a str, at: u64) -> ChannelNoticeView<'a> {
         received_at_ms: at,
         newcomer: false,
         role_eligible: true,
+        plain_role_mention: false,
         mentions_reader: false,
     }
 }

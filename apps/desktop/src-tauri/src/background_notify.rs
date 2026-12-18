@@ -1354,6 +1354,7 @@ struct ChannelNoticeView<'a> {
     received_at_ms: u64,
     newcomer: bool,
     role_eligible: bool,
+    plain_role_mention: bool,
     /// An admitted mention or a reply to one of the reader's own messages.
     mentions_reader: bool,
 }
@@ -1394,6 +1395,9 @@ impl<'a> ChannelNoticeView<'a> {
             received_at_ms: message.received_at_ms.unwrap_or(message.created_at_ms),
             newcomer: message.newcomer,
             role_eligible: message.review.is_none(),
+            // With no reference spans, the governance projection already matched
+            // assigned names against precisely the unreferenced text.
+            plain_role_mention: message.references.is_empty() && message.role_mention,
             mentions_reader: reply_mentions_reader || member_mention,
         }
     }
@@ -1403,15 +1407,17 @@ impl<'a> ChannelNoticeView<'a> {
             return false;
         }
         if self.mentions_reader
-            || self.role_eligible && self.references.iter().any(|reference| {
+            || self.role_eligible && (self.plain_role_mention || self.references.iter().any(|reference| {
                 matches!(&reference.target, ScopedTextReferenceTarget::Role { role_id } if roles.ids.contains(role_id))
-            })
+            }))
         {
             return true;
         }
         self.any_unreferenced_text(|text| {
             mentions_any(text, own_names)
-                || (self.role_eligible && mentions_any(text, &roles.names))
+                || (self.role_eligible
+                    && !self.references.is_empty()
+                    && mentions_any(text, &roles.names))
         })
     }
 
@@ -1455,7 +1461,7 @@ impl NoticeRoles {
         let eligible = || {
             views
                 .iter()
-                .filter(|view| view.role_eligible && !view.newcomer)
+                .filter(|view| view.role_eligible && !view.newcomer && !view.references.is_empty())
         };
         let plain = eligible().any(|view| view.any_unreferenced_text(|text| text.contains('@')));
         if !plain
