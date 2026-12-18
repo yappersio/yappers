@@ -413,7 +413,7 @@ export async function loadOlderScopedChannelMessages(
   spaceId: string,
   channelId: string,
   limit: number = DEFAULT_SCOPED_MESSAGE_PAGE_LIMIT,
-): Promise<void> {
+): Promise<boolean> {
   const key = scopedChannelMessagesKey(spaceId, channelId);
   const current = messagesEntry(store, key);
   if (
@@ -423,7 +423,7 @@ export async function loadOlderScopedChannelMessages(
     current.status === "loading" ||
     current.status === "loadingMore"
   ) {
-    return;
+    return false;
   }
   const cursor = current.nextCursor;
   const generation = nextRequestGeneration();
@@ -437,12 +437,12 @@ export async function loadOlderScopedChannelMessages(
   const readAt = nextRequestGeneration();
   try {
     const response = await scopedChannelMessages(spaceId, channelId, cursor, limit);
-    if (!isLatestGeneration(store, key, generation)) return;
+    if (!isLatestGeneration(store, key, generation)) return false;
     const latest = messagesEntry(store, key) ?? current;
     // A newest load that replaced the whole list moved the cursor: this older page no longer joins it.
     if (latest.nextCursor !== cursor) {
       store.getState().replace(key, { ...latest, status: "ready", paging: undefined });
-      return;
+      return false;
     }
     const read: ScopedWindowRead = { ...response, reachesNewest: false, readAt };
     const merged = mergeScopedRead(scopedWindowOf(latest), read, "older");
@@ -455,18 +455,20 @@ export async function loadOlderScopedChannelMessages(
       requestGeneration: generation,
       errorCode: null,
     });
+    return true;
   } catch (error) {
-    if (!isLatestGeneration(store, key, generation)) return;
+    if (!isLatestGeneration(store, key, generation)) return false;
     // A newest-page refresh may have landed meanwhile. Keep its live messages and cursor;
     // only the older page this call tried to fetch is missing.
     const latest = messagesEntry(store, key);
-    if (latest === null) return;
+    if (latest === null) return false;
     store.getState().replace(key, {
       ...latest,
       status: "error",
       requestGeneration: generation,
       errorCode: commandErrorCode(error),
     });
+    return true;
   }
 }
 
@@ -480,7 +482,7 @@ export async function loadNewerScopedChannelMessages(
   store: ScopedSpaceQueryStore,
   spaceId: string,
   channelId: string,
-): Promise<void> {
+): Promise<boolean> {
   const key = scopedChannelMessagesKey(spaceId, channelId);
   const current = messagesEntry(store, key);
   // A window short of the newest message is "refreshing" only while the newest is on its way back.
@@ -491,12 +493,11 @@ export async function loadNewerScopedChannelMessages(
     current.status === "loadingMore" ||
     current.status === "refreshing"
   ) {
-    return;
+    return false;
   }
   const top = current.messages[0];
   if (top === undefined) {
-    await attachScopedChannelNewest(store, spaceId, channelId);
-    return;
+    return attachScopedChannelNewest(store, spaceId, channelId);
   }
   const generation = nextRequestGeneration();
   store.getState().replace(key, {
@@ -514,32 +515,33 @@ export async function loadNewerScopedChannelMessages(
       top.createOperationId,
       SCOPED_NEWER_READ_LIMIT,
     );
-    if (!isLatestGeneration(store, key, generation)) return;
+    if (!isLatestGeneration(store, key, generation)) return false;
     const latest = messagesEntry(store, key) ?? current;
     const window = scopedWindowOf(latest);
     const read: ScopedWindowRead = { ...response, reachesNewest: !response.hasNewer, readAt };
     const bounded = scopedReadConnects(window, read, "around")
       ? trimScopedWindow(mergeScopedRead(window, read, "around"), "oldest", pinsOf(store, key))
       : window;
+    const advanced = !bounded.hasNewer || bounded.messages[0]?.createOperationId !== top.createOperationId;
     store.getState().replace(key, {
       ...latest,
       ...scopedWindowFields(bounded),
-      status: "ready",
-      paging: undefined,
+      status: advanced ? "ready" : "error",
+      paging: advanced ? undefined : "newer",
       requestGeneration: generation,
-      errorCode: null,
+      errorCode: advanced ? null : "scoped_internal",
     });
+    return true;
   } catch (error) {
-    if (!isLatestGeneration(store, key, generation)) return;
+    if (!isLatestGeneration(store, key, generation)) return false;
     const latest = messagesEntry(store, key);
-    if (latest === null) return;
+    if (latest === null) return false;
     const errorCode = commandErrorCode(error);
     if (errorCode === "scoped_not_found") {
       store
         .getState()
         .replace(key, { ...latest, status: "ready", paging: undefined, errorCode: null });
-      await attachScopedChannelNewest(store, spaceId, channelId);
-      return;
+      return attachScopedChannelNewest(store, spaceId, channelId);
     }
     store.getState().replace(key, {
       ...latest,
@@ -547,6 +549,7 @@ export async function loadNewerScopedChannelMessages(
       requestGeneration: generation,
       errorCode,
     });
+    return true;
   }
 }
 
@@ -596,16 +599,27 @@ export async function attachScopedChannelNewest(
   spaceId: string,
   channelId: string,
   limit: number = DEFAULT_SCOPED_MESSAGE_PAGE_LIMIT,
-): Promise<void> {
+): Promise<boolean> {
   const key = scopedChannelMessagesKey(spaceId, channelId);
   const current = messagesEntry(store, key);
   if (current === null) {
     await loadScopedChannelMessages(store, spaceId, channelId, limit);
-    return;
+    const latest = messagesEntry(store, key);
+    return latest?.status === "ready" && latest.hasNewer !== true;
   }
   const generation = nextRequestGeneration();
   setReaderNote(store, key, { ...readerNote(store, key), newestRequest: generation });
-  if (current.hasNewer !== true) return;
+  if (current.hasNewer !== true) {
+    // A concurrent refresh can leave a page in flight even when the tail is attached.
+    // Retire its generation and paging state together.
+    store.getState().replace(key, {
+      ...current,
+      status: current.status === "loadingMore" ? "ready" : current.status,
+      paging: undefined,
+      requestGeneration: generation,
+    });
+    return true;
+  }
   store.getState().replace(key, {
     ...current,
     status: "refreshing",
@@ -616,7 +630,7 @@ export async function attachScopedChannelNewest(
   const readAt = nextRequestGeneration();
   try {
     const response = await scopedChannelMessages(spaceId, channelId, null, limit);
-    if (!isLatestGeneration(store, key, generation)) return;
+    if (!isLatestGeneration(store, key, generation)) return false;
     const latest = messagesEntry(store, key) ?? current;
     const read: ScopedWindowRead = { ...response, reachesNewest: true, readAt };
     const window = scopedWindowFromRead(read, latest.changedAt ?? 0);
@@ -630,13 +644,15 @@ export async function attachScopedChannelNewest(
     // A send or notice while detached only marked the old window stale.
     // Now that the tail is attached, let the usual coalesced refresh include it.
     if ((latest.changedAt ?? 0) > readAt) await loadScopedChannelMessages(store, spaceId, channelId, limit);
+    return true;
   } catch (error) {
-    if (!isLatestGeneration(store, key, generation)) return;
+    if (!isLatestGeneration(store, key, generation)) return false;
     const latest = messagesEntry(store, key);
-    if (latest === null) return;
+    if (latest === null) return false;
     store
       .getState()
       .replace(key, { ...latest, status: "error", errorCode: commandErrorCode(error) });
+    return false;
   }
 }
 

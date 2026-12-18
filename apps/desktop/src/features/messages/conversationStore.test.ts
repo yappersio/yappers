@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type {
+  ConversationAroundResponse,
   ConversationMessageSnapshot,
   ConversationPageResponse,
   PacketDeliveryResponse,
 } from "../../bridge/backend";
 import { createSendQueue, visiblePendingRows } from "../../state/sendQueue";
+import { TimelinePosition } from "../../shared/ui/composite/timeline/TimelinePosition";
 import {
   conversationKey,
   createConversationStore,
@@ -17,6 +19,59 @@ import {
 import { directSendDependencies } from "./directSendQueue";
 
 describe("conversation query adapter", () => {
+  it("review regression catches up with a DM arriving after the final newer page captured its response", async () => {
+    const bridge = bridgeMock();
+    const reply = deferred<ConversationAroundResponse>();
+    const getAround = vi.fn<NonNullable<ConversationBridge["getAround"]>>().mockReturnValueOnce(reply.promise);
+    const store = createConversationStore();
+    const key = conversationKey("account", "peer");
+    store.getState().activateAccount("account");
+    const archive = operation(store.getState().beginNewest(key, "around"));
+    expect(store.getState().applyAround(key, archive, { ...page(["2049", "2048"], "2048"), hasNewer: true })).toBe(true);
+    const adapter = new ConversationQueryAdapter(store, { ...bridge, getAround });
+    await adapter.open("account", "peer");
+
+    const snapshot = { ...page(["2050", "2049", "2048"], "2048"), revision: 2050, hasNewer: false };
+    bridge.getPage.mockResolvedValueOnce({ ...page(["2051", "2050", "2049"], "2049"), revision: 2051 });
+    const returning = adapter.loadNewer("account", "peer");
+    expect(getAround).toHaveBeenCalledExactlyOnceWith("peer", "delivery-2049");
+    await adapter.invalidateNewest("account", "peer", 2051);
+    expect(store.getState().entries[key]?.window.mode).toBe("archive");
+    expect(bridge.getPage).not.toHaveBeenCalled();
+    reply.resolve(snapshot);
+
+    expect(await returning).toBe(true);
+    expect(store.getState().entries[key]?.window.mode).toBe("tail");
+    await vi.waitFor(() => expect(store.getState().entries[key]?.messages[0]?.archiveSeq).toBe("2051"));
+    expect(bridge.getPage).toHaveBeenCalledExactlyOnceWith("peer", null);
+  });
+
+  it("review regression catches up with an incoming DM after a captured jump response", async () => {
+    const bridge = bridgeMock();
+    const store = createConversationStore();
+    const key = conversationKey("account", "peer");
+    seedArchive(store, key);
+    const adapter = new ConversationQueryAdapter(store, bridge);
+    await adapter.open("account", "peer");
+    const snapshot = { ...page(["2050"], "2050"), revision: 2050 };
+    const reply = deferred<ConversationPageResponse>();
+    bridge.getPage.mockReturnValueOnce(reply.promise).mockResolvedValueOnce({
+      ...page(["2051", "2050"], "2050"), revision: 2051,
+    });
+
+    const jump = adapter.returnToNewest("account", "peer");
+    expect(bridge.getPage).toHaveBeenCalledTimes(1);
+    await adapter.refreshForNotice("account", "peer");
+    await adapter.invalidateNewest("account", "peer", 2051);
+    expect(bridge.getPage).toHaveBeenCalledTimes(1);
+    reply.resolve(snapshot);
+
+    expect(await jump).toBe(true);
+    await vi.waitFor(() => expect(store.getState().entries[key]?.messages[0]?.archiveSeq).toBe("2051"));
+    expect(store.getState().entries[key]?.window.mode).toBe("tail");
+    expect(bridge.getPage).toHaveBeenCalledTimes(2);
+  });
+
   it("coalesces invalidations with one trailing read of the latest revision", async () => {
     const bridge = bridgeMock(), first = deferred<ConversationPageResponse>();
     bridge.getPage.mockReturnValueOnce(first.promise).mockResolvedValue(page(["20"], null));
@@ -394,6 +449,7 @@ describe("conversation query adapter", () => {
     expect(store.getState().entries[key]?.errorCode).toBe(
       "platform_vault_access_failed",
     );
+    expect(store.getState().entries[key]?.newestFailureStrategy).toBe("replace");
     expect(store.getState().entries[key]?.older.status).toBe("idle");
     expect(
       store
@@ -404,6 +460,58 @@ describe("conversation query adapter", () => {
         ),
     ).not.toBeNull();
   });
+
+  it.each(["initial first", "confirmation first", "initial fails before confirmation"] as const)(
+    "follows a confirmed send from evicted history when the %s response arrives",
+    async (order) => {
+      const initial = deferred<ConversationPageResponse>();
+      const confirmed = deferred<ConversationPageResponse>();
+      const bridge = bridgeMock();
+      bridge.getPage.mockReturnValueOnce(initial.promise).mockReturnValueOnce(confirmed.promise);
+      const store = createConversationStore();
+      const key = conversationKey("account", "peer");
+      seedArchive(store, key);
+      const adapter = new ConversationQueryAdapter(store, bridge);
+      const position = new TimelinePosition(undefined, true);
+      const viewport = { scrollTop: 350, scrollHeight: 1800, clientHeight: 600 };
+      const layout = () => position.reconcile(viewport, 20, null, false, () => null);
+      layout();
+      viewport.scrollTop = 350;
+      position.reconcile(viewport, 20, "down", false, () => null);
+      const request = {};
+      position.follow(request, true);
+      const first = adapter.returnToNewest("account", "peer").then((handled) => {
+        position.finishNewest(request, handled && store.getState().entries[key]?.window.mode === "tail");
+      });
+      if (order === "initial fails before confirmation") {
+        initial.reject({ code: "backend_unavailable" });
+        await first;
+        expect(position.awaitingNewest).toBe(false);
+        expect(position.followingWriter).toBe(true);
+      }
+      const afterSend = adapter.refreshAfterSend("account", "peer");
+      expect(bridge.getPage).toHaveBeenCalledTimes(2);
+
+      if (order === "initial first") {
+        initial.resolve(page(["100"], null));
+        // Let the obsolete reply run while the confirmed replacement is still held.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(position.awaitingNewest).toBe(true);
+        expect(viewport.scrollTop).toBe(350);
+      }
+      confirmed.resolve(page(["101", "100"], null));
+      expect(await afterSend).toBe(true);
+      position.windowChanged(store.getState().entries[key]?.window.mode === "archive");
+      layout();
+      if (order === "confirmation first") initial.resolve(page(["100"], null));
+      await first;
+      layout();
+
+      expect(store.getState().entries[key]?.messages[0]?.archiveSeq).toBe("101");
+      expect(position.atNewest).toBe(true);
+      expect(viewport.scrollTop).toBe(1200);
+    },
+  );
 
   it("blocks history operations across the clear barrier", async () => {
     const bridge = bridgeMock();

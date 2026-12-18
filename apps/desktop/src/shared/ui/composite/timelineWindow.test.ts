@@ -4,7 +4,6 @@ import {
   ESTIMATED_GROUP_HEIGHT_PX,
   HeightCache,
   WINDOW_THRESHOLD_MESSAGES,
-  allSlices,
   arrivalsToSettle,
   centredTop,
   createAnnouncer,
@@ -19,8 +18,6 @@ import {
   shouldLoadOlder,
   shouldLoadNewer,
   shouldWindow,
-  windowSlices,
-  type ItemBox,
   type ReaderAnchor,
 } from "./timelineWindow";
 
@@ -60,41 +57,6 @@ describe("mountedIndexes", () => {
   });
 });
 
-describe("windowSlices", () => {
-  const boxes: ItemBox[] = Array.from({ length: 10 }, (_, index) => ({ start: 50 + index * 100, end: 150 + index * 100 }));
-  const box = (index: number) => boxes[index];
-
-  it("puts spacers before, between and after the mounted groups", () => {
-    const slices = windowSlices([2, 3, 7], box, 50, 1_000);
-    expect(slices).toEqual([
-      { kind: "spacer", key: "before-2", height: 200 },
-      { kind: "item", index: 2 },
-      { kind: "item", index: 3 },
-      { kind: "spacer", key: "before-7", height: 300 },
-      { kind: "item", index: 7 },
-      { kind: "spacer", key: "end", height: 200 },
-    ]);
-  });
-
-  it("keeps the list's total height", () => {
-    const slices = windowSlices([4, 5], box, 50, 1_000);
-    const height = slices.reduce((sum, slice) => sum + (slice.kind === "spacer" ? slice.height : 100), 0);
-    expect(height).toBe(1_000);
-  });
-
-  it("is one spacer before the engine has a range", () => {
-    expect(windowSlices([], box, 50, 1_000)).toEqual([{ kind: "spacer", key: "end", height: 1_000 }]);
-  });
-
-  it("mounts everything unwindowed", () => {
-    expect(allSlices(3)).toEqual([
-      { kind: "item", index: 0 },
-      { kind: "item", index: 1 },
-      { kind: "item", index: 2 },
-    ]);
-  });
-});
-
 describe("shouldLoadOlder", () => {
   it("loads within one viewport of the top while idle", () => {
     expect(shouldLoadOlder({ hasOlder: true, status: "idle", scrollTop: 600, clientHeight: 600 })).toBe(true);
@@ -124,14 +86,14 @@ describe("measuredHeight", () => {
 });
 
 describe("newer paging", () => {
-  const end = { hasNewer: true, status: "idle" as const, distanceFromBottom: 0, clientHeight: 600, sinceIntentMs: 0 };
+  const end = { hasNewer: true, status: "idle" as const, distanceFromBottom: 0, clientHeight: 600, downwardIntent: true };
   it("loads on a downward gesture at the loaded edge even if no scroll event can fire", () => {
     expect(shouldLoadNewer(end)).toBe(true);
     expect(shouldLoadNewer({ ...end, distanceFromBottom: 601 })).toBe(false);
     expect(shouldLoadNewer({ ...end, status: "loading" })).toBe(false);
     expect(shouldLoadNewer({ ...end, status: "error" })).toBe(false);
     expect(shouldLoadNewer({ ...end, hasNewer: false })).toBe(false);
-    expect(shouldLoadNewer({ ...end, sinceIntentMs: Infinity })).toBe(false);
+    expect(shouldLoadNewer({ ...end, downwardIntent: false })).toBe(false);
     expect(shouldLoadNewer({ ...end, clientHeight: 0 })).toBe(false);
   });
 });

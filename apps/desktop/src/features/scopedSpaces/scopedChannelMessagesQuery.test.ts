@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { scopedChannelMessages, scopedMarkChannelRead } from "../../bridge/scopedMessagesBridge";
 
 import {
+  attachScopedChannelNewest,
   loadOlderScopedChannelMessages,
   loadScopedChannelMessages,
   markScopedChannelRead,
@@ -51,6 +52,22 @@ beforeEach(() => {
 });
 
 describe("loadScopedChannelMessages", () => {
+  it("review regression supersedes an in-flight older read while newest is attached", async () => {
+    const store = createScopedSpaceQueryStore();
+    const tail = { messages: [message("1", 2)], nextCursor: "ab" };
+    let finishOlder!: (response: typeof tail) => void;
+    const pending = new Promise<typeof tail>((resolve) => { finishOlder = resolve; });
+    const read = vi.mocked(scopedChannelMessages);
+    read.mockResolvedValueOnce(tail).mockReturnValueOnce(pending);
+    await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    const older = loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    await attachScopedChannelNewest(store, SPACE_ID, CHANNEL_ID);
+    finishOlder({ messages: [message("2", 1)], nextCursor: "ac" });
+    await older;
+    expect(store.getState().entries[KEY]).toMatchObject({ status: "ready", messages: tail.messages, nextCursor: "ab" });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it("loads the newest page with before: null and caches its cursor", async () => {
     const store = createScopedSpaceQueryStore();
     vi.mocked(scopedChannelMessages).mockResolvedValue({

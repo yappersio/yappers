@@ -258,20 +258,26 @@ export const ConversationPanel = memo(function ConversationPanel({
     [],
   );
   const loadOlder = useCallback(
-    () => void conversationQueryAdapter.loadOlder(accountId, contact.accountId),
+    () => conversationQueryAdapter.loadOlder(accountId, contact.accountId),
     [accountId, contact.accountId],
   );
   const loadNewer = useCallback(
-    () => void conversationQueryAdapter.loadNewer(accountId, contact.accountId),
+    () => conversationQueryAdapter.loadNewer(accountId, contact.accountId),
     [accountId, contact.accountId],
   );
   const jumpToNewest = useCallback(
-    () => void conversationQueryAdapter.returnToNewest(accountId, contact.accountId),
-    [accountId, contact.accountId],
+    async () => {
+      const handled = await conversationQueryAdapter.returnToNewest(accountId, contact.accountId);
+      return handled && conversationStore.getState().entries[key]?.window.mode === "tail";
+    },
+    [accountId, contact.accountId, key],
   );
-  const { followToken, showNewest: returnToNewest } = useSendFollow(
-    directSendQueue, directSendKey(accountId, contact.accountId), jumpToNewest,
+  const { followRequest, showNewest: returnToNewest } = useSendFollow(
+    directSendQueue, directSendKey(accountId, contact.accountId),
   );
+  const subscribeToSendConfirmation = useCallback((listener: () => void) => onDirectSent((target) => {
+    if (target.accountId === accountId && target.peerAccountId === contact.accountId) listener();
+  }), [accountId, contact.accountId]);
   const retryHistory = () => {
     if (entry.window.mode === "archive") returnToNewest();
     else void conversationQueryAdapter.loadNewest(accountId, contact.accountId);
@@ -470,9 +476,11 @@ export const ConversationPanel = memo(function ConversationPanel({
           calls={query.length > 0 ? [] : calls}
           placeholders={query.length > 0 ? [] : placeholders}
           onLoadNewer={entry.window.mode === "archive" ? loadNewer : undefined}
-          newerStatus={entry.newestStrategy === "newer" ? "loading" : entry.errorCode ? "error" : "idle"}
+          newerStatus={entry.newestStrategy === "newer" ? "loading" :
+            entry.newestFailureStrategy === "newer" && entry.errorCode !== null ? "error" : "idle"}
           onJumpToNewest={jumpToNewest}
-          followToken={followToken}
+          followRequest={followRequest}
+          subscribeToSendConfirmation={subscribeToSendConfirmation}
           highlightKey={highlightKey}
           onHighlightEnd={endHighlight}
         />

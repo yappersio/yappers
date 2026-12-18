@@ -1,6 +1,7 @@
 // Messages and desktop Workspaces preview catalogue. Fixture-only entry points.
 
 import { accountId, channelId, spaceId } from "../ids.mjs";
+import { HISTORY_PEER } from "../timeline-history-backend.mjs";
 
 const aiko = `/messages/classic/${accountId("aiko")}`;
 const elif = `/messages/classic/${accountId("elif")}`;
@@ -29,6 +30,10 @@ const inboxMenu = [
 ];
 
 export const MESSAGES_SCENARIOS = [
+  { id: "timeline-history-dm", world: "default", route: `/messages/classic/${HISTORY_PEER}`,
+    steps: [{ kind: "timeline-history", timeline: "dm" }] },
+  { id: "timeline-history-space", world: "default", route: tokyoGeneral,
+    steps: [{ kind: "timeline-history", timeline: "space" }] },
   {
     id: "message-invite-load-preview",
     world: "message-body",

@@ -49,6 +49,7 @@ import {
   retryScopedChannelCatchingUp,
 } from "./scopedChannelMessagesQuery";
 import {
+  onScopedSent,
   pendingScopedMessage,
   scopedSendKey,
   scopedSendQueue,
@@ -207,6 +208,10 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   const detached = data?.hasNewer === true;
   // Which way a page is loading, if one is.
   const paging = entry?.status === "loadingMore" ? (data?.paging === "newer" ? "newer" : "older") : null;
+  const olderStatus: OlderStatus = paging === "older" ? "loading"
+    : data?.status === "error" && data.paging === "older" ? "error" : "idle";
+  const newerStatus: OlderStatus = paging === "newer" ? "loading"
+    : data?.status === "error" && data.paging === "newer" ? "error" : "idle";
 
   // The sends the backend has not confirmed yet, until the page holds them.
   const pendingRows = useScopedPendingRows(spaceId, channelId);
@@ -230,7 +235,6 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   const listPhase = scopedListPhase(entry, pages.length);
   // A first message sent into an empty channel shows at once.
   const phase = listPhase === "empty" && pending.length > 0 ? "ready" : listPhase;
-  const [olderStatus, setOlderStatus] = useState<OlderStatus>("idle");
   const [editingId, setEditingId] = useState<string | null>(null);
   const lastMarked = useRef<string | null>(null);
   const atNewest = useRef(false);
@@ -298,28 +302,25 @@ export const ScopedChannelView = memo(function ScopedChannelView({
     return windowAttention.onAttended(markRead);
   }, [markRead, settled]);
 
-  const loadOlder = useCallback(() => {
-    setOlderStatus("loading");
-    void loadOlderScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId).then(() => {
-      const latest = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
-      setOlderStatus(latest?.status === "error" ? "error" : "idle");
-    });
-  }, [channelId, spaceId]);
-  const [newerStatus, setNewerStatus] = useState<OlderStatus>("idle");
-  const loadNewer = useCallback(() => {
-    setNewerStatus("loading");
-    void loadNewerScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId).then(() => {
-      const latest = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
-      setNewerStatus(latest?.status === "error" ? "error" : "idle");
-    });
-  }, [channelId, spaceId]);
+  const loadOlder = useCallback(
+    () => loadOlderScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId),
+    [channelId, spaceId],
+  );
+  const loadNewer = useCallback(
+    () => loadNewerScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId),
+    [channelId, spaceId],
+  );
   // The jump pill while the window stops short of the newest message (the timeline follows).
   const jumpToNewest = useCallback(
-    () => void attachScopedChannelNewest(scopedSpaceQueryStore, spaceId, channelId),
+    () => attachScopedChannelNewest(scopedSpaceQueryStore, spaceId, channelId),
     [channelId, spaceId],
   );
   // A send or an explicit retry while older messages are shown follows the newest.
-  const { followToken, showNewest } = useSendFollow(scopedSendQueue, scopedSendKey(spaceId, channelId), jumpToNewest);
+  const { followRequest, showNewest } = useSendFollow(scopedSendQueue, scopedSendKey(spaceId, channelId));
+  const subscribeToSendConfirmation = useCallback((listener: () => void) => onScopedSent((target) => {
+    if (scopedSpaceQueryStore.getState().accountId === accountId && target.spaceId === spaceId &&
+        target.channelId === channelId && target.thread === undefined) listener();
+  }), [accountId, channelId, spaceId]);
   const retry = useCallback(() => {
     const latest = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
     if (latest?.kind === "messages" && latest.hasNewer === true) showNewest();
@@ -471,14 +472,15 @@ export const ScopedChannelView = memo(function ScopedChannelView({
             pending={timelinePending}
             rowKeys={sendAliases}
             hasOlder={data?.nextCursor !== null && data?.nextCursor !== undefined}
-            olderStatus={paging === "older" ? "loading" : olderStatus}
+            olderStatus={olderStatus}
             onLoadOlder={loadOlder}
             hasNewer={detached}
-            newerStatus={paging === "newer" ? "loading" : newerStatus}
+            newerStatus={newerStatus}
             onLoadNewer={loadNewer}
             onJumpToNewest={jumpToNewest}
             onReaderRow={readerRow}
-            followToken={followToken}
+            followRequest={followRequest}
+            subscribeToSendConfirmation={subscribeToSendConfirmation}
             onReachNewest={markRead}
             head={historyStart}
             newDividerId={divider?.id ?? null}

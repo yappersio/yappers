@@ -455,6 +455,20 @@ export function createDirectMessageBackend(world, host, mock) {
   };
 
   return {
+    receiveTimelineMessage(peerAccountId, text) {
+      const { messages } = conversation(peerAccountId);
+      messages.push({
+        direction: "incoming", createdAtMs: Date.now(), text, seq: (messages.at(-1)?.seq ?? 0) + 1, replyTo: null,
+      });
+      publishActivity();
+    },
+    redirectTimelineReply(peerAccountId, seq, replyTo) {
+      const { messages } = conversation(peerAccountId);
+      const message = messages[seq - 1];
+      message.replyTo = replyTo;
+      publishActivity();
+      return deliveryIdFor(peerAccountId, messages[replyTo].seq);
+    },
     handles(command) {
       return Object.hasOwn(commands, command);
     },

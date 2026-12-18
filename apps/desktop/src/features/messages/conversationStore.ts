@@ -36,6 +36,7 @@ export interface ConversationEntry {
   readThroughCreatedAtMs: number | null;
   newestGeneration: number;
   newestStrategy: NewestStrategy | null;
+  newestFailureStrategy: NewestStrategy | null;
   newestInvalidationRevision: number;
   olderGeneration: number;
   readGeneration: number;
@@ -97,6 +98,7 @@ interface ConversationState {
   applyRevalidation(key: string, generation: number, page: ConversationAroundResponse): boolean;
   failNewest(key: string, generation: number, code: string): boolean;
   cancelNewest(key: string): void;
+  cancelOlder(key: string): void;
   beginOlder(key: string, cursor: string): number | null;
   applyOlder(
     key: string,
@@ -139,6 +141,7 @@ const emptyEntry = (): ConversationEntry => {
     readThroughCreatedAtMs: null,
     newestGeneration: 0,
     newestStrategy: null,
+    newestFailureStrategy: null,
     newestInvalidationRevision: -1,
     olderGeneration: 0,
     readGeneration: 0,
@@ -238,6 +241,7 @@ export function createConversationStore(budget = { rows: CONVERSATION_ROW_BUDGET
             errorCode: null,
             newestGeneration: generation,
             newestStrategy: strategy,
+            newestFailureStrategy: null,
             newestInvalidationRevision: Math.max(
               current.newestInvalidationRevision,
               invalidationRevision ?? -1,
@@ -413,6 +417,7 @@ export function createConversationStore(budget = { rows: CONVERSATION_ROW_BUDGET
             ...current,
             status: current.messages.length === 0 ? "error" : "ready",
             errorCode: code,
+            newestFailureStrategy: current.newestStrategy,
             newestStrategy: null,
           },
         },
@@ -433,6 +438,17 @@ export function createConversationStore(budget = { rows: CONVERSATION_ROW_BUDGET
               newestGeneration: nextOperationId(),
               newestStrategy: null,
             },
+          },
+        };
+      }),
+    cancelOlder: (key) =>
+      set((state) => {
+        const current = state.entries[key];
+        if (current === undefined || current.older.status !== "loading") return state;
+        return {
+          entries: {
+            ...state.entries,
+            [key]: { ...current, olderGeneration: nextOperationId(), older: { status: "idle" } },
           },
         };
       }),

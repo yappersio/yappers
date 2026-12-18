@@ -15,6 +15,7 @@ import { fnv1a32 } from "../../shared/ui/art/seed";
 import { HubMessageGroup } from "../../shared/ui/composite/HubMessageGroup";
 import { NotFriendMark, SameNameMemberMark } from "../../shared/ui/identity/AccountIdentity";
 import { HubTimeline, type OlderStatus, type TimelineGroupInfo } from "../../shared/ui/composite/HubTimeline";
+import type { NewestAction } from "../../shared/ui/composite/timeline/TimelinePosition";
 import { localDayKey } from "../../shared/ui/composite/messageGrouping";
 import { shareStructure } from "../../state/structuralShare";
 import { MentionEnvironmentProvider, ChannelMentionProvider } from "../messageBody/mentionEnvironment";
@@ -80,17 +81,18 @@ export interface ScopedChannelTimelineProps {
   rowKeys: ReadonlyMap<string, string>;
   hasOlder: boolean;
   olderStatus: OlderStatus;
-  onLoadOlder(): void;
+  onLoadOlder(): void | Promise<boolean>;
   /** The page list stops short of the newest message (audit FE-04): newer pages load below. */
   hasNewer?: boolean;
   newerStatus?: OlderStatus;
-  onLoadNewer?(): void;
+  onLoadNewer?(): void | Promise<boolean>;
   /** The jump pill while `hasNewer`: show the newest messages again. */
-  onJumpToNewest?(): void;
+  onJumpToNewest?(): Promise<boolean>;
   /** The reader's top row, or null while the timeline follows the newest message. */
   onReaderRow?(messageId: string | null): void;
   /** Each change scrolls to the newest message (a send while older messages were shown). */
-  followToken?: number;
+  followRequest?: NewestAction;
+  subscribeToSendConfirmation?(listener: () => void): () => void;
   onReachNewest(): void;
   /** The beginning of the channel (`ChannelStart` and its sentence), shown once the oldest page is loaded. */
   head: ReactNode;
@@ -145,7 +147,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   onLoadNewer,
   onJumpToNewest,
   onReaderRow,
-  followToken = 0,
+  followRequest,
+  subscribeToSendConfirmation,
   onReachNewest,
   head,
   newDividerId,
@@ -424,7 +427,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
         newerCopy={newerCopy}
         onJumpToNewest={onJumpToNewest}
         onReaderRow={onReaderRow}
-        followToken={followToken}
+        followRequest={followRequest}
+        subscribeToSendConfirmation={subscribeToSendConfirmation}
       />
       {authorMenu !== null && (
         <ScopedMemberContextMenu spaceId={spaceId} target={authorMenu} onClose={() => setAuthorMenu(null)} />

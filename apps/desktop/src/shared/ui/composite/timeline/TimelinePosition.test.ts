@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { INITIAL_STICK, type ScrollMetrics, type StickState } from "../stickToBottom";
-import { TimelinePosition } from "./TimelinePosition";
+import { TimelinePosition, type ReaderIntent } from "./TimelinePosition";
 
 // A real scroll box clamps when content shrinks, and dispatches a separate
 // scroll event after writes. Keep the measured row in content coordinates.
@@ -15,8 +15,10 @@ function scroller(stick: StickState = INITIAL_STICK, archived = false) {
     set scrollTop(value) { writes.push(value); top = value; },
   };
   let row: number | null = null;
-  function layout(reader = false, jumping = false, count = 20) {
-    return position.reconcile(box, count, reader, jumping, () => row === null ? null : row - box.scrollTop);
+  function layout(reader: boolean | ReaderIntent = false, jumping = false, count = 20, displacement?: number, windowingReset = false) {
+    const intent = typeof reader === "boolean" ? reader ? "either" : null : reader;
+    return position.reconcile(box, count, intent, jumping, () => row === null ? null : row - box.scrollTop,
+      () => displacement ?? null, windowingReset);
   }
   function move(value: number, input = true) {
     top = value;
@@ -69,7 +71,7 @@ describe("one timeline position across layout and input", () => {
     expect(box.scrollTop).toBe(2400);
   });
 
-  it("does not forget a reader when replacement spacers briefly fit the viewport", () => {
+  it("does not forget a reader when a replacement window briefly fits the viewport", () => {
     const { box, move, layout, position } = scroller();
     move(530);
     box.scrollHeight = box.clientHeight;
@@ -97,6 +99,56 @@ describe("one timeline position across layout and input", () => {
     expect(box.scrollTop).toBe(1560);
     expect(position.atNewest).toBe(false);
   });
+
+  it("review regression preserves a 40 px wheel step across a 3000 px prepend", () => {
+    const { box, move, anchor, layout } = scroller();
+    move(570);
+    box.scrollHeight += 3000;
+    anchor(3570);
+    box.scrollTop = 530;
+    expect(layout("up", false, 40, 3000)).toBe("moved");
+    expect(box.scrollTop).toBe(3530);
+  });
+
+  it("keeps the last reader offset through a zero clamp during the windowing commit", () => {
+    const { box, move, anchor, layout } = scroller();
+    move(530);
+    box.scrollHeight += 3000;
+    anchor(3530);
+    box.scrollTop = 0;
+    expect(layout("up", false, 120, 3000, true)).toBe("layout");
+    expect(box.scrollTop).toBe(3530);
+  });
+
+  it.each(["commit first", "scroll first"] as const)(
+    "preserves a real wheel step to zero during a windowed prepend with the %s",
+    (order) => {
+      const { box, move, anchor, layout } = scroller();
+      move(40);
+      if (order === "scroll first") move(0);
+      box.scrollHeight += 3000;
+      anchor(order === "scroll first" ? 3000 : 3040);
+      box.scrollTop = 0;
+      // This list was already windowed when its older page arrived.
+      layout("up", false, 140, 3000);
+      expect(box.scrollTop).toBe(3000);
+    },
+  );
+
+  it.each(["commit first", "scroll first"] as const)(
+    "keeps a real wheel step to zero when windowing starts with the %s",
+    (order) => {
+      const { box, move, anchor, layout, position } = scroller();
+      move(40);
+      position.noteWheel(-40, box.scrollTop);
+      if (order === "scroll first") move(0);
+      box.scrollHeight += 2000;
+      anchor(order === "scroll first" ? 2000 : 2040);
+      box.scrollTop = 0;
+      layout("up", false, 150, 2000, true);
+      expect(box.scrollTop).toBe(2000);
+    },
+  );
 
   it("counts incoming messages while away, clears at the real bottom and follows subsequent arrivals", () => {
     const { move, box, layout, position } = scroller();
@@ -133,16 +185,49 @@ describe("one timeline position across layout and input", () => {
     move(2000);
     expect(position.atNewest).toBe(false);
     move(600);
-    position.follow();
+    const request = {};
+    position.follow(request);
     box.scrollHeight += 330;
     layout();
     expect(position.awaitingNewest).toBe(true);
     expect(box.scrollTop).toBe(600);
+    expect(position.finishNewest(request, true)).toBe(true);
+    expect(position.awaitingNewest).toBe(true);
     position.windowChanged(false);
     box.scrollHeight = 1000;
     layout();
     expect(position.atNewest).toBe(true);
     expect(box.scrollTop).toBe(400);
+  });
+
+  it("keeps a pending newest request through residual scrolling and releases it on failure", () => {
+    const { position, box, move, layout } = scroller(INITIAL_STICK, true);
+    move(600);
+    const request = {};
+    position.follow(request);
+    box.scrollTop = 700;
+    expect(layout()).toBe("layout");
+    expect(position.awaitingNewest).toBe(true);
+    expect(position.finishNewest({}, false)).toBe(false);
+    expect(position.finishNewest(request, false)).toBe(true);
+    expect(position.awaitingNewest).toBe(false);
+    move(800);
+    expect(box.scrollTop).toBe(800);
+  });
+
+  it("lets the reader abandon send-follow after a failed newest read", () => {
+    const { box, move, position, layout } = scroller(INITIAL_STICK, true);
+    move(350);
+    const request = {};
+    position.follow(request, true);
+    position.finishNewest(request, false);
+    expect(position.followingWriter).toBe(true);
+    expect(position.awaitingNewest).toBe(false);
+    position.release();
+    position.windowChanged(false);
+    layout();
+    expect(position.atNewest).toBe(false);
+    expect(box.scrollTop).toBe(350);
   });
 
   it("lets a message jump land at zero and a newest jump supersede it", () => {
@@ -154,6 +239,34 @@ describe("one timeline position across layout and input", () => {
     position.follow();
     layout();
     expect(box.scrollTop).toBe(2000);
+  });
+
+  it("holds an explicit newest jump through an offset change from the previous scroll", () => {
+    const { position, box, layout, move } = scroller();
+    move(500);
+    position.follow();
+    layout();
+    box.scrollTop = 1200;
+    layout();
+    expect(box.scrollTop).toBe(2000);
+    expect(position.atNewest).toBe(true);
+    move(1750);
+    expect(box.scrollTop).toBe(1750);
+    expect(position.atNewest).toBe(false);
+  });
+
+  it("preserves the anchor when the browser moves opposite to the wheel gesture", () => {
+    const { box, layout, move, anchor } = scroller();
+    move(500);
+    box.scrollTop = 1000;
+    expect(layout("down")).toBe("moved");
+    anchor(1000);
+    box.scrollTop = 650;
+    expect(layout("down")).toBe("layout");
+    expect(box.scrollTop).toBe(1000);
+    box.scrollTop = 850;
+    expect(layout("up")).toBe("moved");
+    expect(box.scrollTop).toBe(850);
   });
 
   it("retains the reading offset across hidden, empty and clamped commits", () => {

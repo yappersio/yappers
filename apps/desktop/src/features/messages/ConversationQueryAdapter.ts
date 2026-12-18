@@ -61,6 +61,10 @@ export class ConversationQueryAdapter {
    * shows without waiting for an unrelated event.
    */
   private readonly trailing = new Map<string, Promise<boolean>>();
+  private readonly replacements = new Map<string, {
+    generation: number;
+    supersede(result: Promise<boolean>): void;
+  }>();
   /** The reader's top row (a delivery id) per conversation, null while it follows the newest. */
   private readonly readers = new Map<string, string | null>();
   /** One read of the reader's rows in flight per conversation, plus one trailing. */
@@ -187,9 +191,9 @@ export class ConversationQueryAdapter {
    * the newest end (a jump to an old message, `archive`) goes back to it first, or the message
    * would never show.
    */
-  refreshAfterSend(accountId: string, peerAccountId: string): Promise<boolean> {
+  refreshAfterSend(accountId: string, peerAccountId: string, followDetached = true): Promise<boolean> {
     const current = this.store.getState().entries[conversationKey(accountId, peerAccountId)];
-    return current?.window.mode === "archive"
+    return followDetached && current?.window.mode === "archive"
       ? this.returnToNewest(accountId, peerAccountId)
       : this.refreshNewest(accountId, peerAccountId);
   }
@@ -411,7 +415,9 @@ export class ConversationQueryAdapter {
     if (generation === null) return false;
     try {
       const page = await this.bridge.getAround(peerAccountId, edge.deliveryId);
-      return this.store.getState().applyAround(key, generation, page);
+      const applied = this.store.getState().applyAround(key, generation, page);
+      if (applied) this.refreshAfterTailAttachment(accountId, peerAccountId, generation);
+      return applied;
     } catch (error) {
       return this.store.getState().failNewest(key, generation, commandErrorCode(error));
     }
@@ -427,20 +433,66 @@ export class ConversationQueryAdapter {
     if (current === undefined || current.clear.status === "pending") return false;
     if (current.window.mode !== "archive") {
       // A quote read can still be pending while the live page is on screen.
+      this.store.getState().cancelOlder(key);
       if (current.newestStrategy === "around") this.store.getState().cancelNewest(key);
-      return false;
+      return true;
     }
+    const previous = this.replacements.get(key);
     const generation = this.store.getState().beginNewest(key, "replace");
     if (generation === null) return false;
+    // Confirmation may need a fresh read while a return to newest is in flight.
+    // The caller waiting to follow newest now owns the winning read's outcome.
+    let supersede!: (result: Promise<boolean>) => void;
+    const replacement = new Promise<{ result: Promise<boolean> }>((resolve) => {
+      supersede = (result) => resolve({ result });
+    });
+    const request = { generation, supersede };
+    this.replacements.set(key, request);
+    const result = Promise.race([this.readReplacement(key, accountId, peerAccountId, generation), replacement])
+      .then((outcome) => typeof outcome === "boolean" ? outcome : outcome.result);
+    if (current.newestStrategy === "replace" && previous?.generation === current.newestGeneration) {
+      previous.supersede(result);
+    }
+    try {
+      return await result;
+    } finally {
+      if (this.replacements.get(key) === request) this.replacements.delete(key);
+    }
+  }
+
+  private async readReplacement(
+    key: string,
+    accountId: string,
+    peerAccountId: string,
+    generation: number,
+  ): Promise<boolean> {
     try {
       const page = await this.bridge.getPage(peerAccountId, null);
-      return this.store
+      const applied = this.store
         .getState()
         .applyNewest(key, generation, page, "replace");
+      if (applied) this.refreshAfterTailAttachment(accountId, peerAccountId, generation);
+      return applied;
     } catch (error) {
       return this.store
         .getState()
         .failNewest(key, generation, commandErrorCode(error));
+    }
+  }
+
+  private refreshAfterTailAttachment(
+    accountId: string,
+    peerAccountId: string,
+    generation: number,
+  ): void {
+    // Invalidations in the archive defer newest reads until a winning request attaches the tail.
+    const latest = this.store.getState().entries[conversationKey(accountId, peerAccountId)];
+    if (
+      latest?.newestGeneration === generation &&
+      latest.window.mode === "tail" &&
+      (latest.window.changedAt ?? 0) > generation
+    ) {
+      void this.refreshNewest(accountId, peerAccountId);
     }
   }
 
