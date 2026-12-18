@@ -153,13 +153,15 @@ describe("the restore step (#32/#34)", () => {
     });
     expect(restoreRemovalTargets([flagged], [cachedCleared], new Map())).toEqual([]);
 
-    const clearedNull = reviewed({ lastSeenMs: null, unused: false, unseenSinceRestore: false });
-    const warningNull = device("laptop", { lastActiveAtMs: null, unused: false, unseenSinceRestore: true });
-    expect(liveReviewRows([clearedNull], [warningNull])[0]).toMatchObject({
+    const clearedNativeNull = reviewed({ lastSeenMs: null, unused: false, unseenSinceRestore: false });
+    const warningSnapshotNull = device("laptop", { lastActiveAtMs: null, unused: false, unseenSinceRestore: true });
+    expect(liveReviewRows([clearedNativeNull], [warningSnapshotNull])[0]).toMatchObject({
       lastSeenMs: null, unused: false, unseenSinceRestore: false,
     });
-    expect(restoreRemovalTargets([clearedNull], [warningNull], new Map())).toEqual([]);
-    expect(restoreRemovalTargets([warningNull], [clearedNull], new Map())).toEqual([]);
+    expect(restoreRemovalTargets([clearedNativeNull], [warningSnapshotNull], new Map())).toEqual([]);
+    const flaggedNativeNull = reviewed({ lastSeenMs: null, unused: false, unseenSinceRestore: true });
+    const clearedSnapshotNull = device("laptop", { lastActiveAtMs: null, unused: false, unseenSinceRestore: false });
+    expect(restoreRemovalTargets([flaggedNativeNull], [clearedSnapshotNull], new Map())).toEqual([]);
 
     // A fresh post-password review that cleared the flags never restores an automatic target,
     // even with a stale cached warning or a later cached warning timestamp.
