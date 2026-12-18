@@ -743,20 +743,24 @@ async fn defer_ten_with_older_offer(displaced: bool) {
     };
     assert_eq!(shown, key);
     let status = app.restore_backup_search_status();
-    assert!(
-        matches!(status, Some(RestoreBackupSearchStatus::ConfirmInstall {
-        version: 10, holder_account: Some(id), review_token: Some(current), ..
-    }) if id == carol && current == token)
+    let Some(RestoreBackupSearchStatus::ConfirmInstall {
+        version,
+        holder_account,
+        review_token,
+        ..
+    }) = &status
+    else {
+        panic!("missing direct preview");
+    };
+    assert_eq!(
+        (*version, *holder_account, *review_token),
+        (10, Some(carol), Some(token))
     );
     let older = older.unwrap_or_else(|| keep(&app, &seal(&session, &body, 5, 5)));
     app.defer_restore_review(key, token).await.unwrap();
-    assert_eq!(
-        app.pending_account_backup_adoption()
-            .unwrap()
-            .unwrap()
-            .backup_version,
-        key.version
-    );
+    let pending = app.pending_account_backup_adoption().unwrap().unwrap();
+    assert_eq!(pending.backup_version, key.version);
+    assert_eq!(pending.blob(), ten);
     assert!(app.restore_backup_review_current(token));
     assert_eq!(app.restore_backup_search_status(), status);
     assert!(
@@ -779,10 +783,15 @@ async fn defer_ten_with_older_offer(displaced: bool) {
     drop(app);
     let reopened = Arc::new(HubApp::open(Some(dir.path())).unwrap());
     assert_eq!(drive(&reopened, identity, None).await, SearchResult::Review);
-    assert!(
-        matches!(reopened.restore_backup_action(), Some(RestoreBackupAction::Review { key: pending, token: fresh })
-        if pending == key && reopened.restore_backup_review_current(fresh))
-    );
+    let Some(RestoreBackupAction::Review {
+        key: pending,
+        token: fresh,
+    }) = reopened.restore_backup_action()
+    else {
+        panic!("missing review after reopen");
+    };
+    assert_eq!(pending, key);
+    assert!(reopened.restore_backup_review_current(fresh));
 }
 
 #[tokio::test]

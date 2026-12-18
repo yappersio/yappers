@@ -924,28 +924,6 @@ impl HubApp {
         self.note_restore_attempt(None, true);
     }
 
-    /// Declining a switched review first returns to the displaced offer.
-    /// A search without another live offer can end as before.
-    pub fn decline_restore_backup(&self) -> bool {
-        if let Some(RestoreBackupAction::Review { key, token }) = self.restore_backup_action() {
-            match self.return_to_retained_offer(key, token) {
-                Ok(true) => {
-                    self.account_restore.search.resume.notify_one();
-                    return true;
-                }
-                Ok(false) => {}
-                Err(_) => return false,
-            }
-        }
-        let status = self
-            .installed_restore()
-            .ok()
-            .flatten()
-            .map(installed_status)
-            .unwrap_or(RestoreBackupSearchStatus::Ended { installed: false });
-        self.close_restore_backup_search(status)
-    }
-
     fn return_to_retained_offer(
         &self,
         key: RestoreCopyKey,
@@ -970,12 +948,25 @@ impl HubApp {
             return Ok(false);
         };
         let search = &self.account_restore.search;
-        let installed = self.installed_restore()?;
-        let mut displaced = previous.displaced_friend_offer();
-        while let Some(hash) = displaced
-            .take()
-            .or_else(|| search.found().alternatives.pop())
+        // All received versions are observed before they enter the queue.
+        // Deferring the newest one needs no reads of other encrypted files.
+        if self
+            .store()
+            .own_account_backup_versions()
+            .state(key.owner)?
+            .signed_floor
+            .is_none_or(|floor| floor.version <= key.version)
         {
+            return Ok(false);
+        }
+        let installed = self.installed_restore()?;
+        // Inspect the append-only queue without consuming skipped entries
+        // or holding its lock while opening files. Later arrivals get their own turn.
+        let count = search.found().alternatives.len();
+        let queued = (0..count)
+            .rev()
+            .filter_map(|index| search.found().alternatives.get(index).copied());
+        for hash in previous.displaced_friend_offer().into_iter().chain(queued) {
             if hash == key.ciphertext_hash
                 || search.is_unusable(&hash)
                 || search.found().declined.contains(&hash)
@@ -989,6 +980,7 @@ impl HubApp {
                 continue;
             };
             if other.ciphertext_hash != hash
+                || other.version <= key.version
                 || installed.is_some_and(|done| other.version.counter <= done.key.version.counter)
                 || self.store().has_isolated_restore_copy(hash, &blob)?
             {
@@ -3688,10 +3680,9 @@ mod tests {
         );
     }
 
-    /// The window opens once and is bounded. Skipping keeps the search open; the person's "no"
-    /// closes it, stops its task and keeps when the restore happened.
+    /// Skip keeps the search open until the deadline closes it.
     #[test]
-    fn the_search_window_skips_and_declines() {
+    fn the_search_window_stays_open_after_skip_until_the_deadline() {
         let directory = tempfile::tempdir().unwrap();
         let app = HubApp::open(Some(directory.path())).unwrap();
         assert_eq!(app.restore_backup_search_status(), None);
@@ -3709,7 +3700,9 @@ mod tests {
         assert!(read_window(&app).unwrap().skipped);
         assert!(open_window(&app, now).is_some(), "skipping keeps looking");
         assert!(!task.is_cancelled());
-        app.decline_restore_backup();
+        assert!(
+            app.close_restore_backup_search(RestoreBackupSearchStatus::Ended { installed: false })
+        );
         assert_eq!(
             app.restore_backup_search_status(),
             Some(RestoreBackupSearchStatus::Ended { installed: false })
