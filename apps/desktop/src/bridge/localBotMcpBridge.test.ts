@@ -81,7 +81,7 @@ describe("local bot AI connection", () => {
     expect(read.enabled).toBe(true);
     expect(read.approvals[0].approval_id).toBe("x1");
     call.mockResolvedValueOnce(status({ ownerPolicy: undefined }));
-    await expect(localBotMcpStatus(name, account)).rejects.toBeInstanceOf(TypeError);
+    await expect(localBotMcpStatus(name, account)).rejects.toThrow("AI personal access is invalid");
   });
 
   it("refuses a grant with an unknown or malformed target", async () => {

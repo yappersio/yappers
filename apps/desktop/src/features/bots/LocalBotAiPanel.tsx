@@ -90,9 +90,9 @@ function AgentSettings({ name, account }: { name: string; account: string | null
       // No personal edits until we have read the saved policy successfully.
       setStatus(null);
       setAudit([]);
-      throw failure;
+      setReadError(commandErrorMessage(locale, commandErrorCode(failure)));
     }
-  }, [account, name]);
+  }, [account, locale, name]);
 
   async function run(action: () => Promise<void>) {
     if (working.current) return;
@@ -111,16 +111,14 @@ function AgentSettings({ name, account }: { name: string; account: string | null
   }
 
   useEffect(() => {
-    const read = () => !working.current && void refresh().catch((failure) => {
-      setReadError(commandErrorMessage(locale, commandErrorCode(failure)));
-    });
+    const read = () => { if (!working.current) void refresh(); };
     read();
     const timer = window.setInterval(read, POLL_MS);
     return () => {
       window.clearInterval(timer);
       revision.current++;
     };
-  }, [refresh, locale]);
+  }, [refresh]);
 
   async function copy(value: string) {
     await writeClipboardText(value);

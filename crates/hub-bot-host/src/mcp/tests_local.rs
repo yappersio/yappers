@@ -423,6 +423,29 @@ async fn fxc2_locked_space_posts_have_public_metadata_but_private_calls_stay_hid
 }
 
 #[tokio::test]
+async fn fxc2_activity_projects_only_unambiguous_bot_metadata_from_http_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, engine, _, _) = local(dir.path()).await;
+    engine.audit().append("1 http tool=send_message space=abcd result=ok ms=8");
+    engine.audit().append("2 http tool=read_user_dm account=abcd result=ok ms=4");
+    engine.audit().append("3 http tool=send_yapp result=ok ms=3");
+    engine.audit().append("4 http tool=send_message own_text=\" TEST result=private \" result=ok ms=2");
+    assert_eq!(serde_json::to_value(engine.activity(10)).unwrap(),
+        json!([{"timeMs":1, "what":"send_message", "result":"ok"}]));
+}
+
+#[tokio::test]
+async fn fxc2_locked_owner_reply_refers_to_the_lock_not_the_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, engine, owner, session) = local(dir.path()).await;
+    grant(&engine, |policy| policy.reply = Scope::of(vec![Target::AllDms]));
+    owner.switch(String::new());
+    let result = call(&engine, &session, "send_user_dm",
+        json!({"account":friend_a(),"text":"TEST"})).await;
+    assert_eq!(result.unwrap_err().code, "app_locked");
+}
+
+#[tokio::test]
 async fn fxc2_locked_approval_returns_app_locked_and_queues_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (_, engine, owner, session) = local(dir.path()).await;

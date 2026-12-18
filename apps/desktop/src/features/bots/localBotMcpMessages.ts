@@ -3,7 +3,7 @@ import type { Locale } from "../../i18n/locale";
 // Local bot MCP strings live with the feature.
 export const localBotMcpMessages = {
   en: {
-    unreadable: "Your personal permissions couldn’t be read. Saving new personal permissions keeps the old file aside and starts with all personal access off.",
+    unreadable: "Your personal permissions couldn’t be read. New permissions start with all personal access off. The old file is kept separately when you save.",
     fresh: "Set new personal permissions",
     recipient: "Recipient",
     draft: "Agent’s draft",

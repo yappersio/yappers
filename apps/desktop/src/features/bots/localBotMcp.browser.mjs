@@ -166,6 +166,10 @@ try {
     await page.getByRole("button", {name:"Approve",exact:true}).waitFor();
     assert.equal(await page.getByText("Read my private messages",{exact:true}).count(), 0);
     await fresh.click();
+    assert.deepEqual(await page.evaluate(() => window.fxc.saves), []);
+    await page.getByRole("button", {name:"Cancel", exact:true}).click();
+    assert.deepEqual(await page.evaluate(() => window.fxc.saves), []);
+    await fresh.click();
     await page.getByRole("switch", {name:/My Yapps/}).click();
     await fresh.waitFor({state:"hidden"});
     const [update] = await page.evaluate(() => window.fxc.saves);
