@@ -395,7 +395,7 @@ impl Access {
         let token = new_token().map_err(|e| e.to_string())?;
         let hashed = hash(&token);
         self.change(|document| {
-            if document.enabled {
+            if document.enabled && !self.blocked.load(Ordering::Acquire) {
                 return Err(
                     "MCP is already on for this bot; use `bot mcp token rotate` for a new token"
                         .to_owned(),

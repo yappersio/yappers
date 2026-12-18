@@ -24,10 +24,10 @@ use hub_bot_host::mcp::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{HashMap, HashSet},
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, Ordering}},
+    sync::{Arc, Mutex, PoisonError, atomic::{AtomicU64, AtomicUsize, Ordering}},
 };
 
 /// The account open in the app, read at call time (it may change, or lock).
@@ -177,7 +177,16 @@ impl OwnerDms for DesktopOwnerDms {
     }
 }
 
-type Engines = Arc<Mutex<BTreeMap<String, Arc<McpEngine>>>>;
+type Engines = Arc<Mutex<HashMap<String, Arc<McpEngine>>>>;
+
+/// Prevent new enables during overlapping Stops, including on cancellation.
+pub(crate) struct StopGuard<'a>(&'a AtomicUsize);
+
+impl Drop for StopGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -188,8 +197,10 @@ pub struct LocalMcp {
     engines: Engines,
     listener: Listener,
     owner_dms: Arc<DesktopOwnerDms>,
-    stopped: AtomicBool,
-    pub management: tokio::sync::Mutex<()>,
+    generation: AtomicU64,
+    stopping: Arc<AtomicUsize>,
+    pub(crate) management: tokio::sync::Mutex<()>,
+    following: tokio::sync::Mutex<()>,
 }
 
 impl LocalMcp {
@@ -199,25 +210,32 @@ impl LocalMcp {
             engines: Arc::default(),
             listener: Listener::default(),
             owner_dms: Arc::new(DesktopOwnerDms::new(current)),
-            stopped: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            stopping: Arc::default(),
             management: tokio::sync::Mutex::new(()),
+            following: tokio::sync::Mutex::new(()),
         }
     }
 
     /// The engine of the open local bot `name` (made on first use, reaching the app's own
     /// account through [`DesktopOwnerDms`]); a reopened bot gets a new one.
     pub fn engine(&self, dir: &Path, name: &str, bot: &Arc<hub_bot_host::bot::Bot>) -> Arc<McpEngine> {
-        let mut engines = lock(&self.engines);
-        if let Some(engine) = engines.get(name)
+        if let Some(engine) = lock(&self.engines).get(name)
             && Arc::ptr_eq(engine.host(), bot.host())
         {
             return Arc::clone(engine);
         }
         let engine = McpEngine::for_bot(bot);
         engine.attach_owner_dms(self.owner_dms.clone());
-        if engine.access().enabled()
-            && (self.stopped.load(Ordering::Relaxed) || !marker(dir, name).is_file())
-        {
+        let marked = marker(dir, name).is_file();
+        let mut engines = lock(&self.engines);
+        if let Some(held) = engines.get(name) {
+            if Arc::ptr_eq(held.host(), bot.host()) {
+                return held.clone();
+            }
+            held.block();
+        }
+        if self.generation.load(Ordering::SeqCst) != 0 || !marked {
             engine.block();
         }
         engines.insert(name.to_owned(), Arc::clone(&engine));
@@ -231,32 +249,48 @@ impl LocalMcp {
         }
     }
 
-    pub fn block_all(&self) {
-        let engines = lock(&self.engines);
-        self.stopped.store(true, Ordering::Relaxed);
+    pub(crate) fn ticket(&self) -> Option<u64> {
+        let generation = self.generation.load(Ordering::SeqCst);
+        (self.stopping.load(Ordering::SeqCst) == 0).then_some(generation)
+    }
+
+    pub(crate) fn begin_stop(&self) -> StopGuard<'_> {
+        self.stopping.fetch_add(1, Ordering::SeqCst);
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        StopGuard(&self.stopping)
+    }
+
+    pub(crate) fn block_all(&self) -> HashMap<String, Arc<McpEngine>> {
+        let engines = lock(&self.engines).clone();
         for engine in engines.values() {
             engine.block();
         }
+        engines
     }
 
     /// Every engine with MCP on, by bot name.
     #[must_use]
     pub fn enabled(&self) -> Vec<(String, Arc<McpEngine>)> {
-        lock(&self.engines)
-            .iter()
+        let engines = lock(&self.engines).clone();
+        engines
+            .into_iter()
             .filter(|(_, engine)| engine.access().enabled())
-            .map(|(name, engine)| (name.clone(), Arc::clone(engine)))
             .collect()
     }
 
     /// Binds the listener while a bot has MCP on, on the remembered port when it is free
     /// (else on a new free one, remembered from then on); closes it when none has.
     pub async fn follow(&self, bots_dir: &Path) -> ListenerStatus {
-        let wanted = !self.enabled().is_empty();
+        let _following = self.following.lock().await;
+        let wanted = self.ticket().is_some() && !self.enabled().is_empty();
         let saved = read_port(bots_dir);
         let lookup = || -> Lookup {
             let engines = Arc::clone(&self.engines);
-            Arc::new(move |name: &str| lock(&engines).get(name).cloned())
+            let stopping = Arc::clone(&self.stopping);
+            Arc::new(move |name: &str| {
+                if stopping.load(Ordering::SeqCst) != 0 { return None; }
+                lock(&engines).get(name).cloned()
+            })
         };
         let address = |port| Some(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
         let mut bound = self
@@ -316,14 +350,10 @@ struct OwnerUpdate {
     policy: OwnerPolicy,
 }
 
-/// The most targets one scope's include and exclude lists hold together.
-const MAX_TARGETS: usize = 500;
-
 /// Whether every id a scope names is a plain lowercase hex id.
 fn plain_ids(scope: &Scope) -> bool {
     let hex = |id: &str| !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_hexdigit());
-    scope.include.len() + scope.exclude.len() <= MAX_TARGETS
-        && scope.include.iter().chain(&scope.exclude).all(|target| match target {
+    scope.include.iter().chain(&scope.exclude).all(|target| match target {
             Target::AllDms | Target::AllSpaces | Target::Owner => true,
             Target::Dm { account } | Target::Person { account } => hex(account),
             Target::Space { space } => hex(space),
@@ -354,8 +384,9 @@ pub fn save_switches(
     }
     if switches.grants.owner_read.any() || switches.grants.owner_reply.any()
         || !Perm::ALL.iter().all(|perm| plain_ids(switches.grants.get(*perm))) {
-        return Err(("invalid", "a scope names ids only, at most 500 of them"));
+        return Err(("invalid", "a scope names ids only"));
     }
+    let requested: HashSet<_> = switches.file_folders.into_iter().collect();
     access.update_settings(|settings: &mut Settings| {
         let mut grants = switches.grants;
         // Keep existing sealed grant data for pre-FXC records. Only the account-specific
@@ -367,19 +398,61 @@ pub fn save_switches(
         settings.history_days = switches.history_days;
         settings.all_channels = switches.all_channels;
         settings.approval_destructive = switches.approval_destructive;
-        settings.file_folders.retain(|folder| switches.file_folders.contains(folder));
+        settings.file_folders.retain(|folder| requested.contains(folder));
         settings.create_yapp_ask_first = switches.create_yapp_ask_first;
     }).map_err(|_| ("internal", "bot access settings could not be saved"))
 }
 
-/// Every local bot, by folder: "Stop AI everywhere" turns each one's AI off, also a bot whose
-/// engine never loaded in this run or that has no MCP marker (review finding 2).
-#[must_use]
-pub fn stop_targets(bots_dir: &Path) -> Vec<String> {
-    hub_bot_host::bot::list_roots(bots_dir)
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect()
+/// Discovery is best-effort, but incomplete discovery must never produce a success toast.
+#[derive(Default)]
+pub(crate) struct StopInventory {
+    pub names: Vec<String>,
+    pub incomplete: bool,
+}
+
+pub(crate) fn stop_targets(bots_dir: &Path) -> StopInventory {
+    let mut found = StopInventory::default();
+    let Ok(entries) = std::fs::read_dir(bots_dir) else {
+        found.incomplete = true;
+        return found;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            found.incomplete = true;
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !hub_bot_host::protocol::valid_name(&name) {
+            continue;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => {}
+            Ok(kind) if kind.is_file() => continue,
+            _ => {
+                found.incomplete = true;
+                continue;
+            }
+        }
+        let root = entry.path();
+        let mut known = false;
+        for path in [
+            root.join(hub_bot_host::bot::SETTINGS_FILE),
+            root.join(MARKER_FILE),
+            root.join(hub_bot_host::bot::ACCOUNT_DIR).join(hub_bot_host::mcp::access::DOCUMENT),
+        ] {
+            match path.try_exists() {
+                Ok(exists) => known |= exists,
+                Err(_) => {
+                    found.incomplete = true;
+                    known = true;
+                }
+            }
+        }
+        if known {
+            found.names.push(name);
+        }
+    }
+    found
 }
 
 fn read_port(bots_dir: &Path) -> Option<u16> {
@@ -476,7 +549,7 @@ mod tests {
 
         save_switches(&access, switches(page(json!({}))), Some(&b)).unwrap();
         assert_eq!(access.settings().history_days, None);
-        assert_eq!(access.local_status(Some(&b)).1, OwnerPolicy::default());
+        assert_eq!(access.local_status(Some(&b)).unwrap().1, OwnerPolicy::default());
         personal["ownerUpdate"]["policy"]["replyAskFirst"] = json!(false);
         personal["ownerUpdate"]["policy"]["historyDays"] = Value::Null;
         assert!(save_switches(&access, switches(personal.clone()), Some(&b)).is_err());
@@ -486,8 +559,8 @@ mod tests {
         personal["ownerUpdate"]["account"] = json!(b);
         save_switches(&access, switches(personal.clone()), Some(&b)).unwrap();
         assert_eq!(access.owner_policy(&a, &credential), Some(policy));
-        assert!(!access.local_status(Some(&b)).1.reply_ask_first);
-        assert_eq!(access.local_status(Some(&b)).1.history_days, None);
+        assert!(!access.local_status(Some(&b)).unwrap().1.reply_ask_first);
+        assert_eq!(access.local_status(Some(&b)).unwrap().1.history_days, None);
 
         access.rotate(1).unwrap();
         assert!(save_switches(&access, switches(personal), Some(&b)).is_err());
@@ -556,7 +629,9 @@ mod tests {
             std::fs::write(root.join(hub_bot_host::bot::SETTINGS_FILE), b"{}").unwrap();
         }
         mark(dir.path(), "claude", true).unwrap();
-        assert_eq!(stop_targets(dir.path()), vec!["claude".to_owned(), "quiet".to_owned()]);
+        let inventory = stop_targets(dir.path());
+        assert!(!inventory.incomplete);
+        assert_eq!(inventory.names.into_iter().collect::<HashSet<_>>(), HashSet::from(["claude".to_owned(), "quiet".to_owned()]));
     }
 
     #[test]

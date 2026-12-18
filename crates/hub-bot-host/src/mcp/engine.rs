@@ -952,6 +952,7 @@ pub struct McpEngine {
     turned_off: tokio::sync::watch::Sender<u64>,
     /// One receiver per HTTP manager, held until its last session has closed.
     http_drains: tokio::sync::watch::Sender<()>,
+    key_change: tokio::sync::Mutex<()>,
     /// The bot's DM conversations that changed since the engine started (from the account's
     /// own change events): peer -> the change number of its newest change.
     dm_changes: Mutex<(u64, BTreeMap<String, u64>)>,
@@ -1917,6 +1918,7 @@ impl McpEngine {
             owner_dms: Mutex::new(None),
             turned_off: tokio::sync::watch::channel(0).0,
             http_drains: tokio::sync::watch::channel(()).0,
+            key_change: tokio::sync::Mutex::new(()),
             dm_changes: Mutex::new((0, BTreeMap::new())),
             me: me.clone(),
         })
@@ -2342,6 +2344,12 @@ impl McpEngine {
         self.http_drains.closed().await;
     }
 
+    /// Keep a re-enable from admitting a new HTTP manager while the previous
+    /// key is draining. Stop everywhere bypasses this guard to block immediately.
+    pub async fn key_change(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.key_change.lock().await
+    }
+
     #[must_use]
     pub fn audit(&self) -> &LogRing {
         &self.audit
@@ -2366,18 +2374,35 @@ impl McpEngine {
     /// Turns MCP on, with a new token answered once, and shows the AI badge. When the badge
     /// cannot be set, MCP stays off.
     pub async fn enable(&self) -> Result<String, String> {
+        let token = self.issue_key()?;
+        self.show_enabled(&token).await?;
+        Ok(token)
+    }
+
+    /// Commit the key independently of the account's asynchronous badge update.
+    pub fn issue_key(&self) -> Result<String, String> {
         let token = self.access.enable(now_ms())?;
         lock(&self.idempotency).clear();
+        Ok(token)
+    }
+
+    pub async fn show_enabled(&self, token: &str) -> Result<(), String> {
         if let Err(refusal) = self.host.set_ai_badge(true).await {
-            let _ = self.disable().await;
+            if self.access.verify(token, now_ms()) {
+                let _ = self.disable().await;
+            }
             return Err(format!(
                 "the AI badge could not be shown, so MCP stays off: {}",
                 refusal.message
             ));
         }
+        if !self.access.verify(token, now_ms()) {
+            self.sync_badge().await;
+            return Err("MCP was stopped or the key changed".to_owned());
+        }
         self.audit.append(&format!("{} mcp enabled", now_ms()));
         let _ = self.audit.flush();
-        Ok(token)
+        Ok(())
     }
 
     /// Refuses calls and closes sessions before making any storage changes.
@@ -2426,6 +2451,9 @@ impl McpEngine {
             && let Err(refusal) = self.host.set_ai_badge(on).await
         {
             tracing::warn!(bot = %self.host.name(), error = %refusal.message, "the AI badge could not be synced");
+        }
+        if on && !self.access.enabled() && self.host.ai_badge() {
+            let _ = self.host.set_ai_badge(false).await;
         }
     }
 
