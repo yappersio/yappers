@@ -288,7 +288,11 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
         privacy, receipts.asSequence().mapNotNull { row ->
           val systemTag = row.optString("systemTag").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
           PushNoticePolicy.WarmTag(row.optString("accountId"), row.optString("tag"), row.optString("privacy"), systemTag)
-        })
+        }) { candidate ->
+          // A swipe can retire the notice without consuming its private tap receipt.
+          val native = activity.getSystemService(NotificationManager::class.java)
+          native?.activeNotifications?.any { it.id == MESSAGE_ID && it.tag == candidate } == true
+        }
     val id = if (call != null) RING_ID else MESSAGE_ID
     val receipt = JSONObject().put("token", token).put("tag", tags.conversation).put("accountId", accountId)
       .put("systemTag", tags.systemTag).put("privacy", privacy)
@@ -383,7 +387,12 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   }
   private fun readReceipts(): MutableList<JSONObject> = try {
     val array = JSONArray(storage.getString("receipts", "[]"))
-    (0 until minOf(array.length(), 128)).map { array.getJSONObject(it) }.filter { it.optLong("expires") > System.currentTimeMillis() }.toMutableList()
+    val now = System.currentTimeMillis()
+    (0 until minOf(array.length(), 128)).map { array.getJSONObject(it) }.filter { row ->
+      val valid = row.optLong("expires") > now
+      if (!valid) cancel(row)
+      valid
+    }.toMutableList()
   } catch (_: Exception) { mutableListOf() }
   private fun saveReceipts(rows: List<JSONObject>) { storage.edit().putString("receipts", JSONArray(rows).toString()).apply() }
   private fun clear() { readReceipts().forEach { cancel(it) }; saveReceipts(emptyList()); ColdPushNotifications.clearMessage(activity) }

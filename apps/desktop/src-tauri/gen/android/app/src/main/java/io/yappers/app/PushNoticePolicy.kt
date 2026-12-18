@@ -13,11 +13,13 @@ object PushNoticePolicy {
         fun matches(account: String, key: String) = accountId == account && conversation == key
     }
 
-    internal fun warmTag(accountId: String, warmTag: String?, targetTag: String?, token: String,
-                         privacy: String, previous: Sequence<WarmTag>): WarmTag {
+    internal fun warmTag(
+        accountId: String, warmTag: String?, targetTag: String?, token: String,
+        privacy: String, previous: Sequence<WarmTag>, active: (String) -> Boolean
+    ): WarmTag {
         val key = warmTag ?: targetTag ?: token
-        return previous.firstOrNull { it.matches(accountId, key) && it.privacy == privacy }
-            ?: WarmTag(accountId, key, privacy)
+        val old = previous.firstOrNull { it.matches(accountId, key) && it.privacy == privacy }
+        return old?.takeIf { active(it.systemTag) } ?: WarmTag(accountId, key, privacy)
     }
 
     /** Run the ordered native dismissal independently of how receipts are stored. */
