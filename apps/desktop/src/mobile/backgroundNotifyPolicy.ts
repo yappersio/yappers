@@ -11,7 +11,7 @@ import {
   channelMuteKey,
   notificationPreferencesStore,
 } from "../app/notifications/notificationPreferences";
-import { channelMuteUntilKey, spaceMuteKey } from "../app/notifications/muteUntil";
+import { channelMuteUntilKey, chatMuteKey, spaceMuteKey } from "../app/notifications/muteUntil";
 import { readReadyAccount } from "../app/notifications/readAccount";
 import { readChatPreferences } from "../features/groups/chatPreferences";
 import { groupDataSnapshot } from "../features/groups/groupData";
@@ -75,12 +75,15 @@ export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
     const channel = channelMuteKey(spaceId, channelId);
     return mutedChannelKeys.has(channel) && muteActive(channelMuteUntilKey(channel));
   });
-  const mutedSpaceIds = new Set(mutedSpaces);
+  // The webview's sweep timer can be paused for the whole suspension.
+  // Native needs both the underlying level and the absolute mute deadline.
+  const mutedUntil = { ...preferences.mutedUntil };
+  const permanentChats = readChatPreferences(accountId).muted;
+  for (const key of permanentChats) delete mutedUntil[chatMuteKey(key)];
   const unmutedPreferences = { ...preferences, mutedSpaces: [] };
   const notificationLevels = notificationLevelsStore.getState();
-  const notificationLevel = (room: string) => mutedSpaceIds.has(room)
-    ? "nothing"
-    : spaceNotificationLevel(unmutedPreferences, notificationLevels, room);
+  const notificationLevel = (room: string) =>
+    spaceNotificationLevel(unmutedPreferences, notificationLevels, room);
   const entries = scopedSpaceQueryStore.getState().entries;
   const memberNames = knownMemberNames(entries);
   const contacts: Record<string, string> = {};
@@ -114,8 +117,8 @@ export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
   return {
     accountId, enabled: preferences.desktop, showContent: preferences.showContent, doNotDisturb: preferences.doNotDisturb,
     eventsEnabled: inboxEventGates(inboxPreferencesStore.getState().preferences),
-    mutedSpaces: mutedSpaces.slice(0, MAX_ENTRIES), mutedChannels: mutedChannels.slice(0, MAX_ENTRIES),
-    mutedChats: [...new Set([...readChatPreferences(accountId).muted, ...activeTimedChatMutes(preferences, now)])].slice(0, MAX_ENTRIES), levels, ownNames: [...ownNames].slice(0, MAX_ENTRIES),
+    mutedSpaces, mutedChannels, mutedUntil,
+    mutedChats: [...new Set([...permanentChats, ...activeTimedChatMutes(preferences, now)])], levels, ownNames: [...ownNames].slice(0, MAX_ENTRIES),
     contacts, spaces, copy: wireCopy,
   };
 }

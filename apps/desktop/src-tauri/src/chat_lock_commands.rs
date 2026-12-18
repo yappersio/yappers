@@ -114,7 +114,7 @@ pub async fn chat_lock_set(
     state: Active,
 ) -> Result<ChatLockStatus, CommandError> {
     #[cfg(target_os = "android")]
-    let notice_change = crate::android_background::begin_chat_notice_change(&state);
+    let notice_change = crate::android_background::begin_notice_privacy_change(&state);
     let status = state
         .chat_lock_set(
             &chat,
@@ -138,6 +138,8 @@ pub async fn chat_lock_set(
     #[cfg(target_os = "android")]
     if let Some(change) = notice_change {
         change.finish(locked);
+    } else if locked {
+        crate::push_commands::clear_delivered_notifications();
     }
     arm_idle_close(&app, &state);
     emit(&app, &state, &status);
@@ -151,7 +153,7 @@ pub async fn chat_lock_set_code(
     state: Active,
 ) -> Result<ChatLockSession, CommandError> {
     #[cfg(target_os = "android")]
-    let notice_change = crate::android_background::begin_chat_notice_change(&state);
+    let notice_change = crate::android_background::begin_notice_privacy_change(&state);
     let session = state.chat_lock_set_code(code.as_deref()).await?;
     #[cfg(target_os = "android")]
     if let Some(change) = notice_change {
@@ -169,11 +171,13 @@ pub async fn chat_lock_set_entry_hidden(
     state: Active,
 ) -> Result<ChatLockSession, CommandError> {
     #[cfg(target_os = "android")]
-    let notice_change = crate::android_background::begin_chat_notice_change(&state);
+    let notice_change = crate::android_background::begin_notice_privacy_change(&state);
     let session = state.chat_lock_set_entry_hidden(hidden).await?;
     #[cfg(target_os = "android")]
     if let Some(change) = notice_change {
         change.finish(hidden);
+    } else if hidden {
+        crate::push_commands::clear_delivered_notifications();
     }
     arm_idle_close(&app, &state);
     emit(&app, &state, &session.status);
@@ -188,7 +192,7 @@ pub async fn chat_lock_reset_code(
     state: Active,
 ) -> Result<ChatLockStatus, CommandError> {
     #[cfg(target_os = "android")]
-    let notice_change = crate::android_background::begin_chat_notice_change(&state);
+    let notice_change = crate::android_background::begin_notice_privacy_change(&state);
     let status = state
         .chat_lock_reset_code(ChatLockGate {
             password,

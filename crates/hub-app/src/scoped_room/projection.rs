@@ -1014,7 +1014,7 @@ pub struct ScopedMessageView {
     /// text, fetches its attachments only when asked, and notifies nobody
     /// of its mentions.
     pub newcomer: bool,
-    /// A plaintext mention of a role currently assigned to the reader.
+    /// A typed reference or plain-text mention of a role currently assigned to the reader.
     pub role_mention: bool,
     /// #220: the message's `#channel`, `@person` and `@role` references as
     /// this reader shows them: byte ranges of `content`'s text, which already
@@ -1272,6 +1272,21 @@ pub(super) fn channel_sort_key(
         }),
         order_key: summary.order_key.clone(),
         channel_id: summary.channel_id,
+    }
+}
+
+impl ScopedTextReference {
+    /// Only text outside admitted references can mention another identity by
+    /// name. The projection supplies disjoint byte spans in display order.
+    pub fn any_plain_text(text: &str, references: &[Self], matches: impl Fn(&str) -> bool) -> bool {
+        let mut end = 0;
+        for reference in references {
+            if text.get(end..reference.start).is_some_and(&matches) {
+                return true;
+            }
+            end = end.max(reference.end);
+        }
+        text.get(end..).is_some_and(matches)
     }
 }
 

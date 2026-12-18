@@ -5,7 +5,7 @@
 //! Biometric calls wait for the user's answer on the blocking pool. The data
 //! key of a biometric unlock moves only between Rust and that native side, never the webview.
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak, atomic::{AtomicU64, Ordering}};
 
 use hub_app::HubApp;
 use hub_core::{ids::AccountId, sync::LockExt};
@@ -15,12 +15,12 @@ use serde_json::{Value, json};
 use tauri::{
     Manager, Runtime,
     plugin::{Builder, TauriPlugin},
-    tao::platform::android::prelude::{JNIEnv, JObject, jni::objects::JString},
+    tao::platform::android::prelude::{JNIEnv, JObject, jni::objects::{JString, JValue}},
 };
 use zeroize::Zeroizing;
 
 use crate::background_notify::{
-    AndroidNoticeChannel, AndroidNoticeQueue, AndroidWarmTarget, Notice,
+    AndroidNoticeChannel, AndroidNoticeQueue, BackgroundStay, WarmContent, WarmPost, Notice,
 };
 use crate::command_error::CommandError;
 use crate::lock_settings_commands::BiometricPromptCopy;
@@ -105,6 +105,7 @@ struct AndroidNoticeLane {
     session: u64,
     state: Weak<DesktopState>,
     queue: Arc<AndroidNoticeQueue>,
+    current: Mutex<Option<(u64, WarmPost)>>,
 }
 
 static NOTICES: Mutex<Option<Arc<AndroidNoticeLane>>> = Mutex::new(None);
@@ -114,6 +115,7 @@ pub(crate) fn start_notice_session(state: &Arc<DesktopState>) {
         session: state.event_session_id(),
         state: Arc::downgrade(state),
         queue: Arc::new(AndroidNoticeQueue::default()),
+        current: Mutex::new(None),
     }));
 }
 
@@ -160,33 +162,35 @@ fn channel_marker(
         .ok()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct NoticeGeneration {
+    stay: Arc<BackgroundStay>,
     session: u64,
     generation: u64,
 }
 
-pub(crate) fn notice_generation(state: &DesktopState) -> Option<NoticeGeneration> {
+pub(crate) fn notice_generation(state: &DesktopState, stay: &Arc<BackgroundStay>) -> Option<NoticeGeneration> {
     let lane = notice_lane(state.event_session_id())?;
     Some(NoticeGeneration {
+        stay: Arc::clone(stay),
         session: lane.session,
         generation: lane.queue.generation()?,
     })
 }
 
-pub(crate) struct ChatNoticeChange {
+pub(crate) struct NoticePrivacyChange {
     lane: Arc<AndroidNoticeLane>,
     account: AccountId,
 }
 
-pub(crate) fn begin_chat_notice_change(state: &DesktopState) -> Option<ChatNoticeChange> {
+pub(crate) fn begin_notice_privacy_change(state: &DesktopState) -> Option<NoticePrivacyChange> {
     let lane = notice_lane(state.event_session_id())?;
     let account = state.event_account_id()?;
     lane.queue.begin_privacy_change();
-    Some(ChatNoticeChange { lane, account })
+    Some(NoticePrivacyChange { lane, account })
 }
 
-impl ChatNoticeChange {
+impl NoticePrivacyChange {
     pub(crate) fn finish(self, clear: bool) {
         if clear {
             let account = self.account;
@@ -209,7 +213,7 @@ impl ChatNoticeChange {
     }
 }
 
-impl Drop for ChatNoticeChange {
+impl Drop for NoticePrivacyChange {
     fn drop(&mut self) {
         self.lane.queue.end_privacy_change();
     }
@@ -245,43 +249,29 @@ struct NoticeArgs<'a> {
     video_title_hidden: &'a str,
 }
 
-pub(crate) fn notify(
-    account_id: &str,
-    notice: &Notice,
-    generation: NoticeGeneration,
-    channel: Option<(AndroidNoticeChannel, RoomScopedReadMarkerPosition)>,
-) {
+pub(crate) fn notify(account_id: &str, generation: NoticeGeneration, content: WarmContent) {
     let (Ok(account), Some(lane)) = (
         parse_account_id(account_id),
         notice_lane(generation.session),
     ) else {
         return;
     };
-    let target = AndroidWarmTarget::new(notice, generation.session, generation.generation, channel);
-    let Ok(encoded_target) = serde_json::to_string(&target) else {
-        return;
-    };
-    let args = json!({
-        "accountId": account_id,
-        "title": notice.title,
-        "body": notice.body,
-        "target": encoded_target,
-    });
+    let post = WarmPost { generation: generation.generation, stay: generation.stay, content };
     lane.submit(move |lane| {
-        let Some(state) = lane.state(account) else {
-            return;
-        };
-        if !lane
-            .queue
-            .can_display(&target, |channel| channel_marker(&state, account, channel))
-        {
+        let Some(state) = lane.state(account) else { return };
+        if !post.preflight(|channel| channel_marker(&state, account, channel)) {
             return;
         }
-        let shown = deliver_notice("notify", args)
-            .is_some_and(|answer| answer.get("shown").and_then(Value::as_bool) == Some(true));
-        if shown && let Some((channel, position)) = channel {
-            lane.queue.displayed(channel, position);
-        }
+        // There is only one outstanding plugin invocation per account. A late
+        // callback must never consume the next invocation's message.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
+        *lane.current.lock_unpoisoned() = Some((ticket, post));
+        deliver_notice("notify", json!({
+            "accountId": encode_id(account.as_bytes()), "target": ticket.to_string()
+        }));
+        // A resumed/closed activity may never have requested the payload.
+        lane.current.lock_unpoisoned().take();
     });
 }
 
@@ -339,45 +329,46 @@ pub(crate) fn dismiss_conversation(account_id: &str, tag: &str) {
     });
 }
 
-/// Called on the Android UI thread just before an owned receipt or preview is displayed.
+/// Android calls once, on the UI thread. Receipt creation and notify() both
+/// happen inside the synchronous callback, after validation by Rust.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_yappers_app_AndroidNotificationEngine_nativeDisplayWarmNotice(
     mut env: JNIEnv<'_>,
     _: JObject<'_>,
     account_id: JString<'_>,
-    target: JString<'_>,
+    ticket: JString<'_>,
     display: JObject<'_>,
 ) -> tauri::tao::platform::android::prelude::jni::sys::jboolean {
     let Ok(account) = env.get_string(&account_id).map(String::from) else {
         return 0;
     };
-    let Ok(target) = env.get_string(&target).map(String::from) else {
+    let Ok(ticket) = env.get_string(&ticket).map(String::from) else {
         return 0;
     };
-    let (Ok(account), Ok(target)) = (
-        parse_account_id(&account),
-        serde_json::from_str::<AndroidWarmTarget>(&target),
-    ) else {
+    let (Ok(account), Ok(ticket)) = (parse_account_id(&account), ticket.parse::<u64>()) else {
         return 0;
     };
-    let Some(lane) = notice_lane(target.session) else {
+    let Some(lane) = NOTICES.lock_unpoisoned().clone() else { return 0 };
+    let Some(state) = lane.state(account) else { return 0 };
+    let Some((_, post)) = lane.current.lock_unpoisoned().take_if(|(id, _)| *id == ticket) else {
         return 0;
     };
-    let Some(state) = lane.state(account) else {
-        return 0;
-    };
-    u8::from(lane.queue.display_if_current(
-        &target,
+    u8::from(post.display(
+        &lane.queue,
+        &state,
         |channel| channel_marker(&state, account, channel),
-        || {
-            if env.call_method(&display, "run", "()V", &[]).is_ok() {
-                return true;
-            }
-            if env.exception_check().unwrap_or(false) {
-                let _ = env.exception_clear();
-            }
-            tracing::warn!("a native warm notice failed to display");
-            false
+        |notice, tag| {
+            let payload = crate::background_notify::warm_payload(notice, tag);
+            let result = env.new_string(payload.to_string()).and_then(|payload| {
+                env.call_method(&display, "test", "(Ljava/lang/Object;)Z", &[JValue::Object(&payload)])?.z()
+            });
+            result.unwrap_or_else(|_| {
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+                tracing::warn!("a native warm notice failed to display");
+                false
+            })
         },
     ))
 }

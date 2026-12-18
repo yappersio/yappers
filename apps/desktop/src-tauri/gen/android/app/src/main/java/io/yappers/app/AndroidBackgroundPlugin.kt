@@ -45,7 +45,7 @@ class AndroidBackgroundPlugin(private val activity: Activity) : Plugin(activity)
 
   @Command fun notify(invoke: Invoke) = activity.runOnUiThread {
     val args = invoke.parseArgs(BackgroundNoticeArgs::class.java)
-    shown(invoke, engine()?.showBackground(args.accountId, args.title, args.body, args.target) == true)
+    shown(invoke, engine()?.showBackground(args.accountId, args.target) == true)
   }
 
   /** FT-08: Rust's transfer set starts or stops the `dataSync` foreground service. */
@@ -64,7 +64,13 @@ class AndroidBackgroundPlugin(private val activity: Activity) : Plugin(activity)
   /** A read here or on a sibling device: the conversation's notices go (owner decision 2026-11-21). */
   @Command fun dismissConversation(invoke: Invoke) = activity.runOnUiThread {
     val args = invoke.getArgs()
-    engine()?.dismissConversation(args.optString("accountId"), args.optString("tag"))
+    val tag = args.optString("tag")
+    PushNoticePolicy.dismiss(tag, cancelAll = {
+      // This runs inside Rust's FIFO, including when the engine has been detached.
+      activity.getSystemService(android.app.NotificationManager::class.java).cancelAll()
+      engine()?.forgetWarmReceipts()
+      ColdPushNotifications.clear(activity)
+    }) { engine()?.dismissConversation(args.optString("accountId"), tag) }
     shown(invoke, false)
   }
 

@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::Ordering;
 use crate::state::{ChatLockGate, DesktopState, encode_id};
 use hub_core::{
     channel_message_payload::{TextRef, TextRefTarget},
@@ -44,30 +45,16 @@ impl DelayedAndroid {
         channel: AndroidNoticeChannel,
         position: RoomScopedReadMarkerPosition,
     ) {
-        let target = AndroidWarmTarget::new(
-            &notice,
-            1,
-            queue.generation().unwrap(),
-            Some((channel, position)),
-        );
-        let encoded = serde_json::to_string(&target).unwrap();
+        let generation = queue.generation().unwrap();
         let display = Arc::clone(self);
         let worker = Arc::clone(queue);
         queue.submit(
             move || {
                 display.order.lock_unpoisoned().push(notice.body.clone());
-                let target: AndroidWarmTarget = serde_json::from_str(&encoded).unwrap();
-                let shown = worker.display_if_current(
-                    &target,
-                    |_| Some(*display.marker.lock_unpoisoned()),
-                    || {
-                        display.receipts.lock_unpoisoned().insert(
-                            target.tag.clone().unwrap(),
-                            (notice.body, target.navigation.clone()),
-                        );
-                        true
-                    },
-                );
+                let shown = *display.marker.lock_unpoisoned() < Some(position) && worker.commit(generation, || {
+                    display.receipts.lock_unpoisoned().insert(channel.tag(), (notice.body, notice.target));
+                    true
+                });
                 if shown {
                     worker.displayed(channel, position);
                 }
@@ -195,7 +182,6 @@ fn notice_006_android_drops_a_preview_when_lock_changes_after_enqueue() {
     );
     queue.begin_privacy_change();
     assert!(queue.generation().is_none());
-    adapter.receipts.lock_unpoisoned().clear(); // The lock command finishes clearing.
     queue.end_privacy_change();
     adapter.release();
     assert!(adapter.receipts.lock_unpoisoned().is_empty());
@@ -243,41 +229,34 @@ fn notice_006_hidden_android_post_keeps_a_private_dismissal_key() {
 
 // Hold the real watcher output across both native dispatch points. A sibling
 // invalidation can run before the Android UI gets to the queued batch.
-struct HeldPost {
-    queue: AndroidNoticeQueue,
-    notice: Notice,
-    target: AndroidWarmTarget,
-}
-
 impl NoticeRoom {
-    async fn hold_post(&self, session: &BackgroundNoticeSession) -> Option<HeldPost> {
+    async fn hold_post(&self, session: &BackgroundNoticeSession) -> Option<WarmPost> {
         let mut held = None;
+        let stay = session.stay.lock_unpoisoned().clone().unwrap();
         channel_message(
-            session, &self.reader, self.reader_id, self.room, self.channel,
-            session.since.load(Ordering::Acquire),
-            |_, notice, position| {
-                let queue = AndroidNoticeQueue::default();
-                let channel = AndroidNoticeChannel { room: self.room, channel: self.channel };
-                let target = AndroidWarmTarget::new(notice, 1, queue.generation().unwrap(), Some((channel, position)));
-                held = Some(HeldPost { queue, target, notice: notice.clone() });
+            session, &self.reader, self.reader_id,
+            AndroidNoticeChannel { room: self.room, channel: self.channel }, &stay,
+            |batch| {
+                held = Some(WarmPost { generation: 0, stay: Arc::clone(&stay), content: WarmContent::Channel(batch) });
             },
         ).await;
         held
     }
 
     fn release_post(
-        &self, _session: &BackgroundNoticeSession, held: HeldPost, failed_read: Option<usize>,
+        &self, session: &BackgroundNoticeSession, held: WarmPost, failed_read: Option<usize>,
     ) -> Option<Notice> {
         let mut reads = 0;
-        let mut marker = |_: AndroidNoticeChannel| {
+        let mut marker = |channel: AndroidNoticeChannel| {
             reads += 1;
             if failed_read == Some(reads) { return None; }
-            self.reader.app().store().room_scoped_read_marker(self.reader_id, self.room, self.channel).ok()
+            self.reader.app().store().room_scoped_read_marker(self.reader_id, channel.room, channel.channel).ok()
         };
         let mut result = None;
-        if held.queue.can_display(&held.target, &mut marker) {
-            held.queue.display_if_current(&held.target, &mut marker, || {
-                result = Some(held.notice);
+        if held.preflight(&mut marker) {
+            held.display_in(session, &AndroidNoticeQueue::default(), &self.reader, &mut marker, |notice, tag| {
+                assert_eq!(tag, Some(AndroidNoticeChannel { room: self.room, channel: self.channel }.tag()));
+                result = Some(notice.clone());
                 true
             });
         }
@@ -345,17 +324,14 @@ async fn notice_007_pending_post_checks_stay_and_policy_even_when_paused_again()
     for (resume, mute) in [(false, false), (false, true), (true, false), (true, true)] {
         let session = room.session(Level::All);
         let held = room.hold_post(&session).await.unwrap();
-        let since = session.since.load(Ordering::Acquire);
-        if resume {
-            session.since.store(0, Ordering::Release);
-            session.channels.lock_unpoisoned().take();
-        }
+        let since = session.stay.lock_unpoisoned().as_ref().unwrap().since;
+        if resume { session.set_stay(None); }
         let mut rules = room.rules(Level::All);
         if mute {
-            rules.muted_channels.push(format!("{}/{}", encode_id(room.room.as_bytes()), encode_id(room.channel.as_bytes())));
+            rules.muted_channels.insert(format!("{}/{}", encode_id(room.room.as_bytes()), encode_id(room.channel.as_bytes())));
         }
         apply_background_notify_policy(&session, &room.reader, Some(rules), |_, _| Ok(())).unwrap();
-        if resume { session.since.store(since, Ordering::Release); }
+        if resume { session.set_stay(Some(since)); }
         results.push(room.release_post(&session, held, None).is_some());
     }
     assert_eq!(results, [true, false, false, false]);
@@ -374,6 +350,67 @@ async fn notice_007_timed_mutes_expire_without_webview_publication() {
     *session.policy.lock_unpoisoned() = Some(Arc::new(serde_json::from_value(value).unwrap()));
     room.admit("after expiry", &[]).await;
     assert_eq!(room.posts(&session).await.len(), 1);
+}
+
+#[test]
+fn notice_007_pending_batch_cost_at_n_and_2n() {
+    fn run(n: u8) -> DeliveryCost {
+        DELIVERY_COST.with(|cost| cost.set(Some(DeliveryCost::default())));
+        let channel = android_channel_fixture();
+        let reported = Arc::new(Mutex::new(ReportedChannel::default()));
+        let mut policy = policy();
+        policy.levels.insert(encode_id(channel.room.as_bytes()), Level::All);
+        // Multiple delayed pages, then ascending partial reads. No re-walk
+        // of previously confirmed history on the next display.
+        let mut pending = Vec::new();
+        for i in 1..=n {
+            let mut item = view("bob", "fresh", u64::from(i));
+            item.position = android_position(i);
+            let message = PendingMessage::new(&item, false, true);
+            reported.lock_unpoisoned().pending.insert(item.position.operation_id);
+            pending.push(ChannelBatch {
+                account: policy.account_id.clone(), channel, messages: vec![message],
+                reported: Arc::clone(&reported), chat_locked: false, app_locked: false, hidden: false,
+            });
+        }
+        for (i, batch) in pending.into_iter().enumerate() {
+            let read = (i > 0).then(|| android_position(u8::try_from(i).unwrap()));
+            assert!(batch.display(&policy, read, false, |notice, _| {
+                assert_eq!(notice.body, "fresh");
+                let bytes = serde_json::to_vec(&warm_payload(notice, Some(channel.tag()))).unwrap();
+                measure_delivery(|cost| cost.bytes += bytes.len());
+                true
+            }));
+        }
+        let tracked = reported.lock_unpoisoned();
+        assert!(tracked.pending.is_empty());
+        assert_eq!(tracked.operations.len(), 1);
+        DELIVERY_COST.with(|cost| cost.take().unwrap())
+    }
+    let a = run(64);
+    let b = run(128);
+    eprintln!("Warm batch work at 64 {a:?}, 128 {b:?}");
+    assert_eq!((a.peak, b.peak, a.live, b.live), (64, 128, 0, 0));
+    assert!(a.visits >= 64 && b.visits <= a.visits * 2 + 1);
+    assert!(a.bytes > 0 && b.bytes == a.bytes * 2);
+}
+
+#[tokio::test]
+async fn notice_007_unshown_callback_releases_reservation_without_confirming() {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::All);
+    room.admit("not shown", &[]).await;
+    let post = room.hold_post(&session).await.unwrap();
+    let queue = AndroidNoticeQueue::default();
+    let mut called = false;
+    assert!(!post.display_in(&session, &queue, &room.reader, |_| Some(None), |_, _| {
+        called = true;
+        false
+    }));
+    assert!(called);
+    drop(post);
+    assert_eq!(room.posts(&session).await.len(), 1);
+    assert!(room.posts(&session).await.is_empty());
 }
 
 struct NoticeRoom {
@@ -516,8 +553,7 @@ impl NoticeRoom {
     fn session(&self, level: Level) -> Arc<BackgroundNoticeSession> {
         Arc::new(BackgroundNoticeSession {
             policy: Mutex::new(Some(Arc::new(self.rules(level)))),
-            since: AtomicU64::new(self.now.saturating_sub(1_000)),
-            channels: Mutex::new(None),
+            stay: Mutex::new(Some(BackgroundStay::new(self.now.saturating_sub(1_000)))),
             before_dispatch: Mutex::new(None),
             after_lock_sample: Mutex::new(None),
             after_reconcile: Mutex::new(None),
@@ -527,21 +563,9 @@ impl NoticeRoom {
     }
 
     async fn posts(&self, session: &BackgroundNoticeSession) -> Vec<Notice> {
-        let mut posts = Vec::new();
-        channel_message(
-            session,
-            &self.reader,
-            self.reader_id,
-            self.room,
-            self.channel,
-            session.since.load(Ordering::Acquire),
-            |account, notice, _position| {
-                assert_eq!(account, encode_id(self.reader_id.as_bytes()));
-                posts.push(notice.clone());
-            },
-        )
-        .await;
-        posts
+        self.hold_post(session).await
+            .and_then(|held| self.release_post(session, held, None))
+            .into_iter().collect()
     }
 
     async fn lock_chat(&self, hidden: bool) {
@@ -872,7 +896,7 @@ async fn notice_004_policy_retry_keeps_eligible_page_and_latest_mute_wins() {
     assert_eq!(room.posts(&session).await.len(), 1);
     room.admit("muted while opening", &[]).await;
     let mut muted = room.rules(Level::All);
-    muted.muted_spaces = vec![encode_id(room.room.as_bytes())];
+    muted.muted_spaces = HashSet::from([encode_id(room.room.as_bytes())]);
     let ipc = Arc::clone(&session);
     let reader = Arc::clone(&room.reader);
     *session.before_dispatch.lock_unpoisoned() = Some(Box::new(move || {
@@ -1131,15 +1155,8 @@ async fn notice_005_typed_roles_use_assignment_and_plain_roles_skip_references()
 
 #[test]
 fn notice_005_held_message_does_not_notify_for_roles() {
-    let message = ChannelNoticeView {
-        role_eligible: false,
-        ..view("bob", "@Ada", 100)
-    };
-    let roles = NoticeRoles {
-        names: vec!["Ada".into()],
-        ..NoticeRoles::default()
-    };
-    assert!(!message.mentions(&[], &roles));
+    let held = ChannelNoticeView { role_eligible: false, role_mention: true, ..view("bob", "@Ada", 100) };
+    assert!(!held.mentions(&[]));
 }
 
 #[test]
@@ -1173,9 +1190,10 @@ fn notice_005_wake_mute_visits_scale_linearly() {
         rules.muted_channels = (0..size)
             .map(|index| format!("unrelated/c{index:03}"))
             .collect();
-        rules.muted_channels.push("group/quiet".into());
+        rules.muted_channels.insert("group/quiet".into());
         MUTE_SELECTOR_VISITS.with(|visits| visits.set(Some(0)));
-        let interests = wake_interests(&rules);
+        let mut interests = wake_interests(&rules);
+        interests.channels.sort();
         let examined = MUTE_SELECTOR_VISITS.with(|visits| visits.replace(None).unwrap());
         let mut expected = vec![
             ("group".into(), "all".into(), true),
@@ -1204,7 +1222,7 @@ async fn notice_004_native_publication_error_keeps_local_generation() {
     let mut rules = room.rules(Level::All);
     let mut attempts = 0;
     assert_eq!(channel_level(&rules, &space, &channel), Some(Level::All));
-    rules.muted_channels.push(format!("{space}/{channel}"));
+    rules.muted_channels.insert(format!("{space}/{channel}"));
     let error = apply_background_notify_policy(
         &session,
         &room.reader,
@@ -1304,9 +1322,10 @@ fn policy() -> Policy {
         .into_iter()
         .map(|kind| (kind.to_owned(), true))
         .collect(),
-        muted_spaces: vec![],
-        muted_channels: vec![],
-        muted_chats: vec![],
+        muted_spaces: HashSet::new(),
+        muted_channels: HashSet::new(),
+        muted_chats: HashSet::new(),
+        muted_until: HashMap::new(),
         levels: HashMap::from([("s1".to_owned(), Level::All)]),
         own_names: vec!["Caner".into()],
         contacts,
@@ -1361,10 +1380,10 @@ fn dnd_mutes_and_levels_decide_what_a_channel_can_say() {
     assert_eq!(channel_level(&rules, "g1", "t1"), Some(Level::All));
     assert!(level_admits(Level::Mentions, true));
     assert!(!level_admits(Level::Mentions, false));
-    rules.muted_channels = vec!["s1/c1".into()];
+    rules.muted_channels = HashSet::from(["s1/c1".into()]);
     assert_eq!(channel_level(&rules, "s1", "c1"), None);
     assert_eq!(channel_level(&rules, "s1", "c2"), Some(Level::All));
-    rules.muted_chats = vec!["group:g1".into()];
+    rules.muted_chats = HashSet::from(["group:g1".into()]);
     assert_eq!(channel_level(&rules, "g1", "t1"), None);
     rules.levels.insert("s3".into(), Level::Nothing);
     assert_eq!(channel_level(&rules, "s3", "c1"), None);
@@ -1388,7 +1407,7 @@ fn a_dm_notifies_only_from_an_unmuted_chat_with_notifications_on() {
         call_notice(&rules, "p2", false, false).title,
         "Incoming call"
     );
-    rules.muted_chats = vec!["dm:p1".into()];
+    rules.muted_chats = HashSet::from(["dm:p1".into()]);
     assert!(!direct_open(&rules, "p1"));
     rules.muted_chats.clear();
     rules.enabled = false;
@@ -1510,7 +1529,7 @@ fn view<'a>(author: &str, text: &'a str, at: u64) -> ChannelNoticeView<'a> {
         received_at_ms: at,
         newcomer: false,
         role_eligible: true,
-        plain_role_mention: false,
+        role_mention: false,
         mentions_reader: false,
     }
 }
@@ -1522,20 +1541,14 @@ fn test_subject<'m, 'a>(
     names: &[String],
     marker: Option<RoomScopedReadMarkerPosition>,
 ) -> Option<(u64, &'m ChannelNoticeView<'a>, bool, usize)> {
-    let mut candidates = channel_candidates(
-        messages
-            .iter()
-            .filter(|message| message.eligible(test_author(account), since)),
-        names,
-        &NoticeRoles::default(),
-    );
-    candidates.retain(|(message, _)| marker.is_none_or(|marker| message.position > marker));
-    let (subject, mention) = channel_subject(&candidates)?;
-    let newest = candidates
-        .iter()
-        .map(|(message, _)| message.received_at_ms)
-        .max()?;
-    Some((newest, subject, mention, candidates.len()))
+    let candidates: Vec<_> = messages.iter()
+        .filter(|m| m.eligible(test_author(account), since) && marker.is_none_or(|read| m.position > read))
+        .map(|m| (m, PendingMessage::new(m, m.mentions(names), true))).collect();
+    let pending: Vec<_> = candidates.iter().map(|(_, m)| m).collect();
+    let subject = channel_subject(&pending)?;
+    let newest = pending.iter().map(|m| m.received_at_ms).max()?;
+    let (view, _) = candidates.iter().find(|(_, m)| std::ptr::eq(m, subject))?;
+    Some((newest, *view, subject.mention, candidates.len()))
 }
 
 #[test]
@@ -1662,13 +1675,16 @@ fn wake_interests_hold_only_explicit_channel_choices_beside_muted_spaces() {
     rules
         .spaces
         .insert("g2".into(), space("Friends", true, "t2"));
-    rules.muted_spaces = vec!["s2".into()];
+    rules.muted_spaces = HashSet::from(["s2".into()]);
     rules.levels.insert("s3".into(), Level::Nothing);
-    rules.muted_chats = vec!["group:g1".into()];
-    rules.muted_channels = vec!["s1/c1".into(), "s2/c2".into()];
+    rules.muted_chats = HashSet::from(["group:g1".into()]);
+    rules.muted_channels = HashSet::from(["s1/c1".into(), "s2/c2".into()]);
     // A muted Space, a "Nothing" Space and a muted group add no per-channel entries.
+    let mut interests = wake_interests(&rules);
+    interests.muted.sort();
+    interests.channels.sort();
     assert_eq!(
-        wake_interests(&rules),
+        interests,
         WakeInterests {
             account_id: "me".into(),
             enabled: true,
@@ -1935,11 +1951,11 @@ fn a_paused_webview_shows_yapp_reminders_under_the_mutes_and_locks() {
     assert_eq!(target["yapp"], "i1");
     // Mutes: a muted DM, a muted channel and a muted Space each silence their reminder.
     let mut muted = policy();
-    muted.muted_chats = vec!["dm:p1".into()];
-    muted.muted_channels = vec!["s1/c1".into()];
+    muted.muted_chats = HashSet::from(["dm:p1".into()]);
+    muted.muted_channels = HashSet::from(["s1/c1".into()]);
     assert!(yapp_reminder_notices(&muted, &due, false, false, |_| false).is_empty());
     let mut space_muted = policy();
-    space_muted.muted_spaces = vec!["s1".into()];
+    space_muted.muted_spaces = HashSet::from(["s1".into()]);
     assert_eq!(
         yapp_reminder_notices(&space_muted, &due, false, false, |_| false).len(),
         1

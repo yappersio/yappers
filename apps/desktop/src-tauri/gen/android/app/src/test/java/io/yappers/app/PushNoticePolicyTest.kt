@@ -7,9 +7,9 @@ class PushNoticePolicyTest {
     @Test fun privacyClearRetractsPreviewsEvenAfterReceiptExpiry() {
         val visible = mutableSetOf("missing", "expired", "other")
         val readable = listOf("other")
-        PushNoticePolicy.dismiss("other", readable, { visible.remove(it) }, visible::clear)
+        PushNoticePolicy.dismiss("other", visible::clear) { visible.removeAll(readable) }
         assertEquals(setOf("missing", "expired"), visible)
-        PushNoticePolicy.dismiss("warm:privacy-clear", emptyList<String>(), { visible.remove(it) }, visible::clear)
+        PushNoticePolicy.dismiss("warm:privacy-clear", visible::clear) { visible.removeAll(readable) }
         assertTrue(visible.isEmpty())
     }
 

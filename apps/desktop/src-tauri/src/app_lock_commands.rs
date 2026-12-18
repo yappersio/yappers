@@ -118,12 +118,22 @@ pub async fn app_lock(
     app: AppHandle,
     state: Active,
 ) -> Result<AppLockStatusResponse, CommandError> {
-    let status = state.app_lock()?;
+    #[cfg(target_os = "android")]
+    let change = crate::android_background::begin_notice_privacy_change(&state);
+    let status = state.app_lock();
+    #[cfg(target_os = "android")]
+    if let Some(change) = change {
+        // The final status read can fail after the native flag has changed.
+        change.finish(state.notice_ui_locked());
+    } else if state.notice_ui_locked() {
+        crate::push_commands::clear_delivered_notifications();
+    }
+    let status = status?;
     // Delivered notices show message text and sender names outside this window: a lock must
     // retract them before the lock screen is the only thing the app shows.
     #[cfg(desktop)]
     crate::system_notification::retract_all(&app);
-    #[cfg(mobile)]
+    #[cfg(target_os = "ios")]
     crate::push_commands::clear_delivered_notifications();
     // #173 D5: the Locked chats session closes with the app lock.
     state.chat_lock_close();
