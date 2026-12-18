@@ -2,6 +2,7 @@ import { encodeBase64 } from "./base64";
 import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 import { invoke } from "@tauri-apps/api/core";
 
+import { invokeBinary } from "./binaryBridge";
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertBoolean, assertScopedId, exactKeys, record } from "./scopedValidation";
 
@@ -58,10 +59,9 @@ export type StickerSendInput =
  * without `preview` confirms it, a delete cancels it.
  */
 export function expressionsStoreSticker(bytes: Uint8Array, options?: { preview?: boolean }): Promise<StoredSticker> {
-  return invoke<unknown>("expressions_store_sticker", {
-    bytes: Array.from(bytes),
+  return invokeBinary<unknown>("expressions_store_sticker", {
     preview: options?.preview ?? false,
-  }).then((value) => {
+  }, bytes).then((value) => {
     const command = "expressions_store_sticker";
     const body = record(value, command);
     const { created, pending, ...sticker } = body;

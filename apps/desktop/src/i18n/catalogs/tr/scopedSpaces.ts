@@ -174,6 +174,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   searchResultsLabel: (channelName: string) =>
     `${channelName} kanalındaki arama sonuçları`,
   searchMore: "Daha fazla sonuç",
+  searchPrevious: "Daha yeni sonuçlar",
   searchLoadingMore: "Daha fazla sonuç yükleniyor…",
   searchQueryRejectionMessage: (
     reason: "empty" | "too_long" | "control_characters",

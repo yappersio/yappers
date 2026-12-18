@@ -30,6 +30,9 @@ use tauri::AppHandle;
 use crate::account_host::Active;
 use crate::command_error::CommandError;
 
+/// The largest compressed Yapp archive the host accepts.
+pub(crate) const MAX_BUNDLE_BYTES: usize = archive::MAX_ARCHIVE_BYTES;
+
 /// The navigation allowlist: only the app's own origin and the blank document
 /// the engine may start with.
 pub(crate) fn is_xdc_url(url: &str) -> bool {
@@ -896,7 +899,6 @@ pub(crate) struct WebxdcSendChannelInstanceRequest {
     pub(crate) room_id: String,
     pub(crate) channel_id: String,
     pub(crate) file_name: String,
-    pub(crate) bundle: Vec<u8>,
     /// The sender's setup values (ADR 0069), for a Yapp that declares setup fields.
     #[serde(default)]
     pub(crate) setup: Option<serde_json::Map<String, serde_json::Value>>,
@@ -907,10 +909,15 @@ pub(crate) struct WebxdcSendChannelInstanceRequest {
 /// setup fields has its values checked first and sent as the sender's first update.
 #[tauri::command]
 pub(crate) async fn webxdc_send_channel_instance(
+    request: tauri::ipc::Request<'_>,
     state: Active,
-    request: WebxdcSendChannelInstanceRequest,
 ) -> Result<crate::state::ScopedSendAttachmentsResponse, CommandError> {
-    let summary = archive::XdcArchive::summary(&request.bundle)
+    let (request, bundle) = crate::ipc_binary::parse_binary_request::<WebxdcSendChannelInstanceRequest>(
+        &request,
+        MAX_BUNDLE_BYTES,
+    )
+    .ok_or_else(|| CommandError::from_code("webxdc_invalid_bundle"))?;
+    let summary = archive::XdcArchive::summary(&bundle)
         .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
     let setup = checked_setup(&summary, request.setup.as_ref())?;
     let manifest_name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
@@ -919,7 +926,7 @@ pub(crate) async fn webxdc_send_channel_instance(
             &request.room_id,
             &request.channel_id,
             request.file_name,
-            request.bundle,
+            bundle,
             Some((manifest_name, summary.icon_hash, summary.bundle_hash)),
         )
         .await
@@ -939,7 +946,11 @@ pub(crate) async fn webxdc_send_channel_instance(
 /// The setup fields of a picked bundle (ADR 0069), for the picker's form. A declaration this
 /// host cannot read whole answers `webxdc_needs_newer_app`.
 #[tauri::command]
-pub(crate) fn webxdc_bundle_setup(bundle: Vec<u8>) -> Result<Vec<setup::SetupField>, CommandError> {
+pub(crate) fn webxdc_bundle_setup(
+    request: tauri::ipc::Request<'_>,
+) -> Result<Vec<setup::SetupField>, CommandError> {
+    let (_, bundle) = crate::ipc_binary::binary_payload(&request, MAX_BUNDLE_BYTES)
+        .ok_or_else(|| CommandError::from_code("webxdc_invalid_bundle"))?;
     archive::XdcArchive::summary(&bundle)
         .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?
         .setup
@@ -1100,7 +1111,6 @@ pub(crate) struct WebxdcSetChannelAppRequest {
     pub(crate) room_id: String,
     pub(crate) channel_id: String,
     pub(crate) file_name: String,
-    pub(crate) bundle: Vec<u8>,
     /// Start empty state (a new epoch) instead of keeping the room's.
     pub(crate) reset_state: bool,
     /// The sender's setup values (ADR 0069), for a Yapp that declares setup fields.
@@ -1113,10 +1123,15 @@ pub(crate) struct WebxdcSetChannelAppRequest {
 /// `install_app`; refused for a pin of the current epoch in a mode this build does not run.
 #[tauri::command]
 pub(crate) async fn webxdc_set_channel_app(
+    request: tauri::ipc::Request<'_>,
     state: Active,
-    request: WebxdcSetChannelAppRequest,
 ) -> Result<String, CommandError> {
-    let summary = archive::XdcArchive::summary(&request.bundle)
+    let (request, bundle) = crate::ipc_binary::parse_binary_request::<WebxdcSetChannelAppRequest>(
+        &request,
+        MAX_BUNDLE_BYTES,
+    )
+    .ok_or_else(|| CommandError::from_code("webxdc_invalid_bundle"))?;
+    let summary = archive::XdcArchive::summary(&bundle)
         .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
     let setup = checked_setup(&summary, request.setup.as_ref())?;
     let name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
@@ -1130,7 +1145,7 @@ pub(crate) async fn webxdc_set_channel_app(
             room_id: &request.room_id,
             channel_id: &request.channel_id,
             file_name: request.file_name.clone(),
-            bundle: request.bundle,
+            bundle,
             name,
             icon_hash: summary.icon_hash,
             reset_state: request.reset_state,
@@ -1155,7 +1170,6 @@ pub(crate) async fn webxdc_set_channel_app(
 pub(crate) struct WebxdcSendInstanceRequest {
     pub(crate) peer_account_id: String,
     pub(crate) file_name: String,
-    pub(crate) bundle: Vec<u8>,
     /// The sender's setup values (ADR 0069), for a Yapp that declares setup fields.
     #[serde(default)]
     pub(crate) setup: Option<serde_json::Map<String, serde_json::Value>>,
@@ -1173,10 +1187,15 @@ pub(crate) struct WebxdcSendInstanceResponse {
 /// verified by the same reader the runner uses before any file is staged.
 #[tauri::command]
 pub(crate) async fn webxdc_send_instance(
+    request: tauri::ipc::Request<'_>,
     state: Active,
-    request: WebxdcSendInstanceRequest,
 ) -> Result<WebxdcSendInstanceResponse, CommandError> {
-    let summary = archive::XdcArchive::summary(&request.bundle)
+    let (request, bundle) = crate::ipc_binary::parse_binary_request::<WebxdcSendInstanceRequest>(
+        &request,
+        MAX_BUNDLE_BYTES,
+    )
+    .ok_or_else(|| CommandError::from_code("webxdc_invalid_bundle"))?;
+    let summary = archive::XdcArchive::summary(&bundle)
         .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
     let setup = checked_setup(&summary, request.setup.as_ref())?;
     let manifest_name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
@@ -1184,7 +1203,7 @@ pub(crate) async fn webxdc_send_instance(
         .dm_send_app(
             request.peer_account_id,
             request.file_name,
-            request.bundle,
+            bundle,
             manifest_name,
             summary.icon_hash,
             summary.bundle_hash,

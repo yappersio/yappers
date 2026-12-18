@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { commandErrorCode } from "../../bridge/commandErrors";
 import {
+  MAX_BUNDLE_BYTES,
   myYappsAddCatalog,
   myYappsAddFile,
   myYappsBundle,
@@ -57,9 +58,9 @@ const PRIVACY_REQUIRED = "webxdc_catalog_privacy_required";
 const CATALOG_UNAVAILABLE = "webxdc_catalog_unavailable";
 
 /** A kept Yapp (official or My Yapps) as the picker hands it on. */
-export async function keptYappPick(key: string, id: string, name: string): Promise<YappPick> {
-  const bundle = await myYappsBundle(id);
-  return { key, name, fileName: bundle.fileName, bytes: bundle.bytes, catalog: null };
+export async function keptYappPick(key: string, id: string, name: string, fileName: string): Promise<YappPick> {
+  const bytes = await myYappsBundle(id);
+  return { key, name, fileName, bytes, catalog: null };
 }
 
 /** One verified catalog app: downloaded into My Yapps, then handed on with its signed source. */
@@ -70,12 +71,12 @@ export async function catalogYappPick(
 ): Promise<YappPick> {
   const kept = await myYappsAddCatalog(app.id);
   void refreshSavedYapps();
-  const bundle = await myYappsBundle(kept.id);
+  const bytes = await myYappsBundle(kept.id);
   return {
     key: `catalog:${app.id}`,
     name,
-    fileName: bundle.fileName,
-    bytes: bundle.bytes,
+    fileName: kept.fileName,
+    bytes,
     catalog: {
       appId: app.id,
       version: kept.version ?? app.version,
@@ -87,6 +88,8 @@ export async function catalogYappPick(
 
 /** A `.xdc` file from this device: read, kept in My Yapps, then handed on. */
 export async function fileYappPick(file: File): Promise<YappPick> {
+  // Refuse an oversized or empty pick before materializing its bytes.
+  if (file.size === 0 || file.size > MAX_BUNDLE_BYTES) throw { code: "webxdc_invalid_bundle" };
   const bytes = new Uint8Array(await file.arrayBuffer().catch(() => {
     throw { code: "webxdc_invalid_bundle" };
   }));
@@ -147,18 +150,18 @@ export function useYappPicker({ onPick, source }: {
     return formatBytes(value, localeTag, messages.common.units);
   }
 
-  async function pickKept(key: string, id: string, name: string) {
+  async function pickKept(key: string, id: string, name: string, fileName: string) {
     await run(async () => {
-      await onPick(await keptYappPick(key, id, name));
+      await onPick(await keptYappPick(key, id, name, fileName));
     });
   }
 
-  async function pickOfficial(id: string, name: string) {
-    await pickKept(`official:${id}`, id, name);
+  async function pickOfficial(yapp: { id: string; name: string; fileName: string }) {
+    await pickKept(`official:${yapp.id}`, yapp.id, yapp.name, yapp.fileName);
   }
 
   async function pickMine(yapp: MyYapp) {
-    await pickKept(`mine:${yapp.id}`, yapp.id, yapp.name);
+    await pickKept(`mine:${yapp.id}`, yapp.id, yapp.name, yapp.fileName);
   }
 
   async function update(yapp: MyYapp) {

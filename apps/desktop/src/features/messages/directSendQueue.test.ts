@@ -2,18 +2,31 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { uiSound } from "../../app/sounds/uiSounds";
 import { sendDirectMessage, type PacketDeliveryResponse } from "../../bridge/backend";
+import { attachmentSelectionVideoSource } from "../../bridge/attachmentThumbnailsBridge";
 import { dmSendAttachments } from "../../bridge/dmAttachmentsBridge";
+import { drawSenderPosterFromSource } from "../../shared/ui/viewer/videoPoster";
 import { createSendQueue } from "../../state/sendQueue";
 
 import type { DmSendFiles } from "./dmAttachmentModel";
 import { directSendDependencies, directSendKey, pendingDirectMessage, sendDirect } from "./directSendQueue";
+import { dmTray, dmTrayKey } from "./dmTrayStore";
 
 vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 vi.mock("../../bridge/backend", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../bridge/backend")>()),
   sendDirectMessage: vi.fn(),
 }));
-vi.mock("../../bridge/dmAttachmentsBridge", () => ({ dmSendAttachments: vi.fn() }));
+vi.mock("../../bridge/dmAttachmentsBridge", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../bridge/dmAttachmentsBridge")>()),
+  dmSendAttachments: vi.fn(),
+}));
+vi.mock("../../bridge/attachmentThumbnailsBridge", () => ({
+  attachmentSelectionVideoSource: vi.fn(),
+}));
+vi.mock("../../shared/ui/viewer/videoPoster", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../shared/ui/viewer/videoPoster")>()),
+  drawSenderPosterFromSource: vi.fn(),
+}));
 vi.mock("./ConversationQueryAdapter", () => ({
   conversationQueryAdapter: { refreshNewest: vi.fn() },
 }));
@@ -65,6 +78,9 @@ function freshQueue() {
 beforeEach(() => {
   vi.mocked(sendDirectMessage).mockReset();
   vi.mocked(dmSendAttachments).mockReset();
+  vi.mocked(attachmentSelectionVideoSource).mockReset();
+  vi.mocked(drawSenderPosterFromSource).mockReset();
+  dmTray.store.setState({ trays: {} });
 });
 
 describe("a DM with files in the send queue (test round 1, T29h)", () => {
@@ -154,6 +170,42 @@ describe("a DM with files in the send queue (test round 1, T29h)", () => {
     queue.discard(filesLocalId);
     await settle();
     expect(sendDirectMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends the posters only while the conversation's tray still holds a live selection", async () => {
+    vi.mocked(dmSendAttachments).mockResolvedValue(delivered("d8"));
+    vi.mocked(attachmentSelectionVideoSource).mockResolvedValue(new ArrayBuffer(8));
+    vi.mocked(drawSenderPosterFromSource).mockImplementation(async (read, _fileName, _mediaType, live = () => true) => {
+      const bytes = await read();
+      return live() && bytes.byteLength > 0 ? new Uint8Array([1]) : null;
+    });
+    const selection = {
+      selectionToken: "live-token",
+      generation: 3,
+      expiresAtMs: String(Date.now() + 60_000),
+      files: [{ fileName: "clip.mp4", sizeBytes: "2000" }],
+    };
+    dmTray.store.setState({
+      trays: { [dmTrayKey(TARGET)]: { selection, work: null, errorCode: null } },
+    });
+    const files: DmSendFiles = {
+      selection: { selectionToken: selection.selectionToken, generation: selection.generation },
+      files: [{ fileName: "clip.mp4", sizeBytes: 2_000 }],
+    };
+    await sendDirect({ ...TARGET, files }, "look");
+    expect(attachmentSelectionVideoSource).toHaveBeenCalledWith(
+      { kind: "directMessage", peerAccountId: PEER }, files.selection, 0,
+    );
+    expect(drawSenderPosterFromSource).toHaveBeenCalledTimes(1);
+    expect(dmSendAttachments).toHaveBeenLastCalledWith(
+      PEER, "look", files.selection, null, false, [{ fileIndex: 0, jpeg: "AQ==" }],
+    );
+
+    dmTray.store.setState({ trays: {} });
+    await sendDirect({ ...TARGET, files }, "");
+    expect(attachmentSelectionVideoSource).toHaveBeenCalledTimes(1);
+    expect(drawSenderPosterFromSource).toHaveBeenCalledTimes(1);
+    expect(dmSendAttachments).toHaveBeenLastCalledWith(PEER, null, files.selection, null, false, []);
   });
 
   it("queues a send while the network is down like a text: it fails with its code and waits for a retry", async () => {

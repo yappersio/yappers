@@ -20,7 +20,7 @@
 
 use std::sync::{
     Arc, Mutex, MutexGuard, PoisonError,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use hub_core::{ids::AccountId, webxdc::WebxdcInstanceId};
@@ -63,8 +63,24 @@ struct Live {
     app: Option<AppHandle>,
     /// The path the channel rides.
     carrier: RealtimeCarrier,
+    /// What the page joined for: kept through a pause so resume respects the lock.
+    chat_lock: hub_store::ChatLockTarget,
     /// Dropping it ends the send worker.
     outgoing: mpsc::Sender<Vec<u8>>,
+}
+
+/// A page's joined channel intent: enough to rejoin after a temporary hidden pause.
+#[derive(Clone)]
+struct Intent {
+    account: AccountId,
+    instance: WebxdcInstanceId,
+    instance_hex: String,
+    state: Arc<DesktopState>,
+    app: Option<AppHandle>,
+    chat_lock: hub_store::ChatLockTarget,
+    /// Whether the page already saw its `joined` promise settle (so a failed resume must keep
+    /// retrying rather than rejecting it).
+    page_joined: bool,
 }
 
 /// Where the view's channel stands.
@@ -72,16 +88,31 @@ struct Live {
 enum Channel {
     #[default]
     Idle,
-    /// A join runs; a leave meanwhile makes it leave as it lands.
-    Joining,
+    /// A join runs; a leave meanwhile makes it leave as it lands, and a pause makes the
+    /// landed session suspend while keeping the page's join intent.
+    Joining { intent: Box<Intent>, paused: bool },
     Live(Box<Live>),
+    /// The page joined, but a temporary hide tore the network session down. Showing the
+    /// page again rejoins for the same intent; an explicit leave clears it.
+    Paused(Box<Intent>),
 }
 
 /// The view's one realtime channel.
-#[derive(Default)]
 pub(crate) struct RealtimeLink {
     channel: Mutex<Channel>,
     next_generation: AtomicU64,
+    /// Whether the page is currently shown; joins requested while hidden wait for resume.
+    visible: AtomicBool,
+}
+
+impl Default for RealtimeLink {
+    fn default() -> Self {
+        Self {
+            channel: Mutex::new(Channel::default()),
+            next_generation: AtomicU64::new(0),
+            visible: AtomicBool::new(true),
+        }
+    }
 }
 
 /// Whether a receive pump belongs to the live channel that is still current.
@@ -123,104 +154,276 @@ impl RealtimeLink {
 
     /// Joins the instance's channel in a task of the account's runtime: a
     /// DM's live link, an app room's live session or a text channel's live
-    /// session. A view that is live or
-    /// joining already stays as it is. A refusal (busy, full) is told to the
-    /// chrome.
+    /// session. A view that is live, joining or paused already keeps its
+    /// intent; a join requested while hidden waits for resume. A refusal
+    /// (busy, full) is told to the chrome.
     pub(crate) fn join(
         self: &Arc<Self>,
         state: &Arc<DesktopState>,
         app: Option<&AppHandle>,
         account: AccountId,
         instance_hex: &str,
+        chat_lock: hub_store::ChatLockTarget,
     ) -> Result<(), RealtimeDrop> {
         let instance =
             hub_app::webxdc::decode_instance_hex(instance_hex).ok_or(RealtimeDrop::Invalid)?;
+        if !matches!(*self.lock(), Channel::Idle) {
+            return Ok(());
+        }
         let Some(app) = app.cloned() else {
             return Err(RealtimeDrop::Unavailable);
         };
         let Some(runtime) = account_host::current_runtime(&app) else {
             return Err(RealtimeDrop::Unavailable);
         };
-        {
-            let mut channel = self.lock();
-            if !matches!(*channel, Channel::Idle) {
-                return Ok(());
-            }
-            *channel = Channel::Joining;
+        let intent = Intent {
+            account,
+            instance,
+            instance_hex: instance_hex.to_owned(),
+            state: Arc::clone(state),
+            app: Some(app.clone()),
+            chat_lock,
+            page_joined: false,
+        };
+        let mut channel = self.lock();
+        let visible = self.visible.load(Ordering::Relaxed);
+        if !matches!(*channel, Channel::Idle) {
+            return Ok(());
         }
+        if !visible {
+            *channel = Channel::Paused(Box::new(intent));
+            return Ok(());
+        }
+        *channel = Channel::Joining {
+            intent: Box::new(intent.clone()),
+            paused: false,
+        };
+        drop(channel);
+        self.spawn_join(runtime, intent, app);
+        Ok(())
+    }
+
+    fn spawn_join(
+        self: &Arc<Self>,
+        runtime: Arc<crate::account_host::AccountRuntime>,
+        intent: Intent,
+        app: AppHandle,
+    ) {
         let link = Arc::clone(self);
-        let state = Arc::clone(state);
-        let instance_hex = instance_hex.to_owned();
         let spawner = Arc::clone(&runtime);
+        let account = intent.account;
+        let instance = intent.instance;
+        let instance_hex = intent.instance_hex.clone();
+        let chat_lock = intent.chat_lock;
+        let state = Arc::clone(&intent.state);
         runtime.spawn("webxdc-realtime-join", async move {
             let joined = state.webxdc_realtime_join(account, instance).await;
             // The guard never lives across an await: settle under it, answer after.
-            let answer = {
+            let settled = {
                 let mut channel = link.lock();
-                let still_wanted = matches!(*channel, Channel::Joining);
+                let still_wanted = matches!(
+                    &*channel,
+                    Channel::Joining { intent: current, .. }
+                        if current.account == account && current.instance == instance
+                );
                 match joined {
                     Ok(joined) if still_wanted => {
-                        let generation = link.next_generation.fetch_add(1, Ordering::Relaxed);
-                        let (outgoing, queued) = mpsc::channel::<Vec<u8>>(OUTGOING_FRAMES);
-                        spawner.spawn(
-                            "webxdc-realtime-send",
-                            send_worker(
-                                Arc::clone(&state),
+                        let paused = matches!(&*channel, Channel::Joining { paused: true, .. })
+                            || !link.visible.load(Ordering::Relaxed);
+                        if paused {
+                            state.webxdc_realtime_leave(account, instance, joined.carrier);
+                            *channel = Channel::Paused(Box::new(Intent {
                                 account,
                                 instance,
-                                joined.carrier,
-                                queued,
-                            ),
-                        );
-                        spawner.spawn(
-                            "webxdc-realtime-receive",
-                            receive_pump(
-                                Arc::clone(&link),
-                                app.clone(),
-                                instance_hex.clone(),
+                                instance_hex: instance_hex.clone(),
+                                state: Arc::clone(&state),
+                                app: Some(app.clone()),
+                                chat_lock,
+                                page_joined: true,
+                            }));
+                            JoinSettled::Paused
+                        } else {
+                            let generation = link.next_generation.fetch_add(1, Ordering::Relaxed);
+                            let (outgoing, queued) = mpsc::channel::<Vec<u8>>(OUTGOING_FRAMES);
+                            spawner.spawn(
+                                "webxdc-realtime-send",
+                                send_worker(
+                                    Arc::clone(&state),
+                                    account,
+                                    instance,
+                                    joined.carrier,
+                                    queued,
+                                ),
+                            );
+                            spawner.spawn(
+                                "webxdc-realtime-receive",
+                                receive_pump(
+                                    Arc::clone(&link),
+                                    app.clone(),
+                                    instance_hex.clone(),
+                                    generation,
+                                    joined.frames,
+                                ),
+                            );
+                            *channel = Channel::Live(Box::new(Live {
                                 generation,
-                                joined.frames,
-                            ),
-                        );
-                        *channel = Channel::Live(Box::new(Live {
-                            generation,
-                            account,
-                            instance,
-                            instance_hex: instance_hex.clone(),
-                            state: Arc::clone(&state),
-                            app: Some(app.clone()),
-                            carrier: joined.carrier,
-                            outgoing,
-                        }));
-                        Ok(())
+                                account,
+                                instance,
+                                instance_hex: instance_hex.clone(),
+                                state: Arc::clone(&state),
+                                app: Some(app.clone()),
+                                carrier: joined.carrier,
+                                chat_lock,
+                                outgoing,
+                            }));
+                            JoinSettled::Live
+                        }
                     }
                     Ok(joined) => {
-                        drop(channel);
                         state.webxdc_realtime_leave(account, instance, joined.carrier);
-                        return;
+                        JoinSettled::Dropped
                     }
-                    Err(refusal) => {
-                        if still_wanted {
-                            *channel = Channel::Idle;
-                        }
-                        Err(refusal)
-                    }
+                    Err(refusal) => settle_refused(
+                        &mut channel,
+                        account,
+                        instance,
+                        instance_hex.clone(),
+                        &state,
+                        Some(app.clone()),
+                        chat_lock,
+                        refusal,
+                    ),
                 }
             };
-            match answer {
-                Ok(()) => {
+            match settled {
+                JoinSettled::Live => {
                     announce(&app, &state, &instance_hex, true, None);
                     tell_view(&app, &instance_hex, None).await;
                 }
-                Err(refusal) => {
+                JoinSettled::Paused => {
+                    // The page's channel is joined from its point of view; its pending
+                    // promise settles, but the chrome does not show a suspended session.
+                    tell_view(&app, &instance_hex, None).await;
+                }
+                JoinSettled::Refused(refusal) => {
                     if matches!(refusal, RealtimeRefusal::Busy | RealtimeRefusal::Full) {
                         announce(&app, &state, &instance_hex, false, Some(refusal.reason()));
                     }
                     tell_view(&app, &instance_hex, Some(refusal.reason())).await;
                 }
+                JoinSettled::Retry(refusal) => {
+                    // The page already believes it is joined. Keep the paused intent so the
+                    // next show retries; only tell the chrome why it is temporarily not live.
+                    if matches!(refusal, RealtimeRefusal::Busy | RealtimeRefusal::Full) {
+                        announce(&app, &state, &instance_hex, false, Some(refusal.reason()));
+                    }
+                }
+                JoinSettled::Dropped => {}
             }
         });
-        Ok(())
+    }
+
+    /// Temporarily suspends the channel (menu, toast or minimize): the network session
+    /// leaves, but the page's join intent stays so showing the view can rejoin.
+    pub(crate) fn pause(&self) {
+        self.visible.store(false, Ordering::Relaxed);
+        let mut channel = self.lock();
+        if let Channel::Joining { paused, .. } = &mut *channel {
+            *paused = true;
+            return;
+        }
+        if !matches!(*channel, Channel::Live(_)) {
+            return;
+        }
+        let previous = std::mem::take(&mut *channel);
+        let Channel::Live(live) = previous else {
+            return;
+        };
+        live.state
+            .webxdc_realtime_leave(live.account, live.instance, live.carrier);
+        if let Some(app) = &live.app {
+            announce(app, &live.state, &live.instance_hex, false, None);
+        }
+        *channel = Channel::Paused(Box::new(Intent {
+            account: live.account,
+            instance: live.instance,
+            instance_hex: live.instance_hex,
+            state: live.state,
+            app: live.app,
+            chat_lock: live.chat_lock,
+            page_joined: true,
+        }));
+    }
+
+    /// Shows the view again: a paused channel rejoins for the same intent unless a lock
+    /// now covers it. A join already running stops being marked paused.
+    pub(crate) fn resume(self: &Arc<Self>) {
+        self.visible.store(true, Ordering::Relaxed);
+        let intent = {
+            let mut channel = self.lock();
+            match &mut *channel {
+                Channel::Joining { paused, .. } => {
+                    *paused = false;
+                    return;
+                }
+                Channel::Paused(intent) => (**intent).clone(),
+                _ => return,
+            }
+        };
+        // A lock that came up while suspended never silently reconnects on resume.
+        let Some(intent) = self.resume_intent(intent) else {
+            return;
+        };
+        let Some(app) = intent.app.clone() else {
+            self.abandon(&intent);
+            return;
+        };
+        let Some(runtime) = account_host::current_runtime(&app) else {
+            self.abandon(&intent);
+            return;
+        };
+        self.spawn_join(runtime, intent, app);
+    }
+
+    /// Checks the lock and moves the page's paused intent to `Joining`; `None` clears it
+    /// when a lock blocks the resume.
+    fn resume_intent(&self, intent: Intent) -> Option<Intent> {
+        if intent.state.chat_lock_blocks(intent.chat_lock) || intent.state.app_ui_locked() {
+            let mut channel = self.lock();
+            if matches!(
+                &*channel,
+                Channel::Paused(current)
+                    if current.account == intent.account && current.instance == intent.instance
+            ) {
+                *channel = Channel::Idle;
+            }
+            return None;
+        }
+        let mut channel = self.lock();
+        if !matches!(
+            &*channel,
+            Channel::Paused(current)
+                if current.account == intent.account && current.instance == intent.instance
+        ) {
+            return None;
+        }
+        *channel = Channel::Joining {
+            intent: Box::new(intent.clone()),
+            paused: false,
+        };
+        Some(intent)
+    }
+
+    /// A resume whose runtime vanished drops the intent instead of leaving it wedged.
+    fn abandon(&self, intent: &Intent) {
+        let mut channel = self.lock();
+        if matches!(
+            &*channel,
+            Channel::Joining { intent: current, .. }
+                if current.account == intent.account && current.instance == intent.instance
+        ) {
+            *channel = Channel::Idle;
+        }
     }
 
     /// Hands one frame to the send worker; dropped when the channel is not
@@ -239,7 +442,7 @@ impl RealtimeLink {
     }
 
     /// Leaves the channel: both workers end and the chrome is told; a join
-    /// still running leaves as it lands.
+    /// still running leaves as it lands; a paused channel forgets its intent.
     pub(crate) fn leave(&self) {
         let previous = std::mem::take(&mut *self.lock());
         let Channel::Live(live) = previous else {
@@ -270,6 +473,61 @@ impl RealtimeLink {
         {
             announce(app, &live.state, &live.instance_hex, false, None);
         }
+    }
+}
+
+/// How one finished join settled the link.
+enum JoinSettled {
+    Live,
+    Paused,
+    Refused(RealtimeRefusal),
+    /// A resumed join the page already believes succeeded was refused: keep the paused intent
+    /// so the next show retries instead of leaving page and native state out of step.
+    Retry(RealtimeRefusal),
+    Dropped,
+}
+
+/// Settles a refused join. A page that already received its joined answer stays paused for a
+/// later show unless a lock now covers it; an unanswered initial join becomes idle so its
+/// rejection lets the page leave cleanly.
+#[allow(clippy::too_many_arguments)]
+fn settle_refused(
+    channel: &mut Channel,
+    account: AccountId,
+    instance: WebxdcInstanceId,
+    instance_hex: String,
+    state: &Arc<DesktopState>,
+    app: Option<AppHandle>,
+    chat_lock: hub_store::ChatLockTarget,
+    refusal: RealtimeRefusal,
+) -> JoinSettled {
+    let still_wanted = matches!(
+        &*channel,
+        Channel::Joining { intent: current, .. }
+            if current.account == account && current.instance == instance
+    );
+    if !still_wanted {
+        return JoinSettled::Dropped;
+    }
+    let page_joined = matches!(
+        &*channel,
+        Channel::Joining { intent, .. } if intent.page_joined
+    );
+    let locked = state.chat_lock_blocks(chat_lock) || state.app_ui_locked();
+    if page_joined && !locked {
+        *channel = Channel::Paused(Box::new(Intent {
+            account,
+            instance,
+            instance_hex,
+            state: Arc::clone(state),
+            app,
+            chat_lock,
+            page_joined: true,
+        }));
+        JoinSettled::Retry(refusal)
+    } else {
+        *channel = Channel::Idle;
+        JoinSettled::Refused(refusal)
     }
 }
 
@@ -453,5 +711,227 @@ mod tests {
         assert!(!owns_generation(None, second));
         link.ended(first);
         assert!(!link.is_live());
+    }
+
+    fn test_live(
+        state: Arc<DesktopState>,
+        account: AccountId,
+        instance: WebxdcInstanceId,
+        chat_lock: hub_store::ChatLockTarget,
+    ) -> (Arc<RealtimeLink>, mpsc::Receiver<Vec<u8>>) {
+        let instance_hex = hub_app::webxdc::encode_instance_hex(&instance);
+        let (outgoing, frames) = mpsc::channel(OUTGOING_FRAMES);
+        let link = Arc::new(RealtimeLink::default());
+        *link.lock() = Channel::Live(Box::new(Live {
+            generation: 1,
+            account,
+            instance,
+            instance_hex,
+            state,
+            app: None,
+            carrier: RealtimeCarrier::Dm,
+            chat_lock,
+            outgoing,
+        }));
+        (link, frames)
+    }
+
+    /// A hidden view keeps the page's join intent, but drops the network session and
+    /// frames until the view resumes; explicit leave clears the intent for good.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pause_keeps_join_intent_until_resume_and_leave_clears_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(DesktopState::open(Some(directory.path())).unwrap());
+        let account = AccountId::from_bytes([3; 32]);
+        let instance = [7_u8; hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES];
+        let chat_lock = hub_store::ChatLockTarget::dm(AccountId::from_bytes([9; 32]));
+        let (link, mut frames) = test_live(Arc::clone(&state), account, instance, chat_lock);
+        assert!(link.is_live());
+        assert_eq!(link.send(vec![1]), Ok(()));
+        assert_eq!(frames.try_recv().unwrap(), vec![1]);
+
+        link.pause();
+        assert!(!link.is_live());
+        assert_eq!(link.send(vec![2]), Err(RealtimeDrop::NotJoined));
+        assert!(matches!(&*link.lock(), Channel::Paused(intent) if intent.account == account && intent.instance == instance));
+        // The old receive pump ending must not clear the suspended intent.
+        link.ended(1);
+        assert!(matches!(&*link.lock(), Channel::Paused(_)));
+
+        // Showing the page turns the paused intent back into a join.
+        let intent = match &*link.lock() {
+            Channel::Paused(intent) => (**intent).clone(),
+            _ => panic!("paused intent"),
+        };
+        assert!(link.resume_intent(intent).is_some());
+        assert!(matches!(&*link.lock(), Channel::Joining { paused: false, .. }));
+
+        // The resumed join installs a fresh live channel: outgoing and incoming frames flow
+        // again for the same intent.
+        let resumed = match &*link.lock() {
+            Channel::Joining { intent, .. } => (**intent).clone(),
+            _ => panic!("joining intent"),
+        };
+        let (outgoing, mut resumed_frames) = mpsc::channel(OUTGOING_FRAMES);
+        *link.lock() = Channel::Live(Box::new(Live {
+            generation: 2,
+            account: resumed.account,
+            instance: resumed.instance,
+            instance_hex: resumed.instance_hex,
+            state: resumed.state,
+            app: resumed.app,
+            carrier: RealtimeCarrier::Dm,
+            chat_lock: resumed.chat_lock,
+            outgoing,
+        }));
+        assert_eq!(link.send(vec![3]), Ok(()));
+        assert_eq!(resumed_frames.try_recv().unwrap(), vec![3]);
+        assert!(receive_script(b"peer").contains("__webxdcReceiveRealtime(\"cGVlcg==\")"));
+
+        link.leave();
+        assert!(matches!(&*link.lock(), Channel::Idle));
+    }
+
+    /// Pausing while a join is in flight keeps it paused; resuming before it lands lets
+    /// the join go live when it answers.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pause_while_joining_is_remembered_until_resume() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(DesktopState::open(Some(directory.path())).unwrap());
+        let account = AccountId::from_bytes([3; 32]);
+        let instance = [8_u8; hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES];
+        let link = Arc::new(RealtimeLink::default());
+        *link.lock() = Channel::Joining {
+            intent: Box::new(Intent {
+                account,
+                instance,
+                instance_hex: hub_app::webxdc::encode_instance_hex(&instance),
+                state,
+                app: None,
+                chat_lock: hub_store::ChatLockTarget::dm(AccountId::from_bytes([9; 32])),
+                page_joined: false,
+            }),
+            paused: false,
+        };
+        link.pause();
+        assert!(matches!(&*link.lock(), Channel::Joining { paused: true, .. }));
+        link.resume();
+        assert!(matches!(&*link.lock(), Channel::Joining { paused: false, .. }));
+        link.leave();
+        assert!(matches!(&*link.lock(), Channel::Idle));
+    }
+
+    /// A lock that covers the app while the view is hidden stops the resume from rejoining.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resume_respects_a_chat_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(DesktopState::open(Some(directory.path())).unwrap());
+        state.create_account().await.unwrap();
+        let locked = AccountId::from_bytes([9; 32]);
+        state.chat_lock_set_session_for_test(true);
+        state
+            .chat_lock_set(
+                &format!("dm:{}", crate::state::encode_id(&[9; 32])),
+                true,
+                crate::state::ChatLockGate {
+                    password: None,
+                    use_password: true,
+                    reason: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        state.chat_lock_set_session_for_test(false);
+        let chat_lock = hub_store::ChatLockTarget::dm(locked);
+        assert!(state.chat_lock_blocks(chat_lock));
+        let (link, _frames) = test_live(
+            Arc::clone(&state),
+            AccountId::from_bytes([3; 32]),
+            [7_u8; hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES],
+            chat_lock,
+        );
+        link.pause();
+        assert!(matches!(&*link.lock(), Channel::Paused(_)));
+        let mut visible = link.visible.load(Ordering::Relaxed);
+        assert!(!visible);
+        link.resume();
+        visible = link.visible.load(Ordering::Relaxed);
+        assert!(visible);
+        assert!(matches!(&*link.lock(), Channel::Idle));
+        link.leave();
+    }
+
+    /// A resumed channel refused by a busy/full session keeps its paused intent for the next
+    /// show because the page's join promise already resolved; explicit leave still clears it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refused_resume_keeps_paused_intent_for_the_next_show() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(DesktopState::open(Some(directory.path())).unwrap());
+        let account = AccountId::from_bytes([3; 32]);
+        let instance = [7_u8; hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES];
+        let chat_lock = hub_store::ChatLockTarget::dm(AccountId::from_bytes([9; 32]));
+        let instance_hex = hub_app::webxdc::encode_instance_hex(&instance);
+        let (link, _frames) = test_live(Arc::clone(&state), account, instance, chat_lock);
+        link.pause();
+
+        let intent = match &*link.lock() {
+            Channel::Paused(intent) => (**intent).clone(),
+            _ => panic!("paused intent"),
+        };
+        assert!(link.resume_intent(intent).is_some());
+        let outcome = {
+            let mut channel = link.lock();
+            settle_refused(
+                &mut channel,
+                account,
+                instance,
+                instance_hex.clone(),
+                &state,
+                None,
+                chat_lock,
+                RealtimeRefusal::Busy,
+            )
+        };
+        assert!(matches!(outcome, JoinSettled::Retry(RealtimeRefusal::Busy)));
+        assert!(matches!(&*link.lock(), Channel::Paused(intent) if intent.page_joined));
+
+        // The next show retries the join again.
+        let intent = match &*link.lock() {
+            Channel::Paused(intent) => (**intent).clone(),
+            _ => panic!("paused retry intent"),
+        };
+        assert!(link.resume_intent(intent).is_some());
+        assert!(matches!(&*link.lock(), Channel::Joining { paused: false, .. }));
+
+        // Explicit leave clears even a retrying paused intent.
+        link.leave();
+        assert!(matches!(&*link.lock(), Channel::Idle));
+        link.leave();
+
+        // An unanswered initial join is still rejected to the page and becomes idle.
+        let mut channel = Channel::Joining {
+            intent: Box::new(Intent {
+                account,
+                instance,
+                instance_hex,
+                state: Arc::clone(&state),
+                app: None,
+                chat_lock,
+                page_joined: false,
+            }),
+            paused: false,
+        };
+        let outcome = settle_refused(
+            &mut channel,
+            account,
+            instance,
+            hub_app::webxdc::encode_instance_hex(&instance),
+            &state,
+            None,
+            chat_lock,
+            RealtimeRefusal::Full,
+        );
+        assert!(matches!(outcome, JoinSettled::Refused(RealtimeRefusal::Full)));
+        assert!(matches!(channel, Channel::Idle));
     }
 }

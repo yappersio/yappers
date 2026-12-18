@@ -16,8 +16,11 @@ import {
   scopedSpaceBannerImage,
   type ScopedCoverSummary,
 } from "../../bridge/scopedCoverBridge";
+import { memoryScaledBudget } from "../../shared/browser/deviceMemory";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import {
   createImageLoader,
+  DEFAULT_IMAGE_LOADER_OPTIONS,
   type ImageLoader,
   type ImageLoaderOptions,
   type ImageSnapshot,
@@ -74,6 +77,9 @@ export function createCoverImageLoader(
   );
 }
 
+export const COVER_IMAGE_CACHE_MAX_ENTRIES = 64;
+export const COVER_IMAGE_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+
 export const coverImageLoader = createCoverImageLoader({
   fetchBanner: scopedFetchSpaceBanner,
   bannerImage: scopedSpaceBannerImage,
@@ -81,6 +87,10 @@ export const coverImageLoader = createCoverImageLoader({
   coverImage: scopedChannelCoverImage,
   createObjectUrl: (blob) => URL.createObjectURL(blob),
   revokeObjectUrl: (url) => URL.revokeObjectURL(url),
+}, {
+  ...DEFAULT_IMAGE_LOADER_OPTIONS,
+  maxEntries: COVER_IMAGE_CACHE_MAX_ENTRIES,
+  maxBytes: memoryScaledBudget(isMobileRuntime() ? COVER_IMAGE_CACHE_MAX_BYTES / 2 : COVER_IMAGE_CACHE_MAX_BYTES),
 });
 
 /** The loader entry of a Space banner (`channelId` null) or a channel cover. */

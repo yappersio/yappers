@@ -14,6 +14,7 @@ const OPTIONS: ImageLoaderOptions = {
   idleMs: 10_000,
   revokeGraceMs: 500,
   maxEntries: 3,
+  maxBytes: 1_000_000,
 };
 
 interface Pending {
@@ -271,6 +272,28 @@ describe("the image loader", () => {
     // Everything left is shown: the cap gives way rather than drop a shown entry.
     loader.retain("e", "1", "e");
     expect(loader.size()).toBe(4);
+  });
+
+  it("evicts unretained pictures over the approximate byte budget and revokes their URL", async () => {
+    const { loader, revoked, picture, settle } = rig({ ...OPTIONS, maxEntries: 10, maxBytes: 10 });
+    const six = (tag: string): LoadedImage => ({ bytes: new Uint8Array(6), mediaType: `image/${tag}` });
+    const releaseA = loader.retain("a", "1", "a");
+    loader.retain("b", "1", "b");
+    await settle(six("png"));
+    await settle(six("png"));
+    expect(loader.snapshot("a").status).toBe("ready");
+    expect(loader.snapshot("b").status).toBe("ready");
+    releaseA();
+    // The final release trims the over-budget cache immediately, without waiting for idle.
+    expect(loader.snapshot("a")).toEqual(IDLE_SNAPSHOT);
+    expect(revoked).toEqual(["blob:1"]);
+    loader.retain("c", "1", "c");
+    expect(loader.snapshot("a")).toEqual(IDLE_SNAPSHOT);
+    expect(revoked).toEqual(["blob:1"]);
+    expect(loader.snapshot("b").status).toBe("ready");
+    await settle(six("png"));
+    expect(loader.snapshot("b").status).toBe("ready");
+    expect(loader.snapshot("c").status).toBe("ready");
   });
 
   it("clears every entry and revokes every URL", async () => {

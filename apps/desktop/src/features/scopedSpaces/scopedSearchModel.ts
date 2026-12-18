@@ -57,7 +57,7 @@ export function validateScopedSearchQuery(raw: string): ScopedSearchQueryValidat
   return { ok: true, query: trimmed };
 }
 
-export type ScopedSearchStatus = "idle" | "loading" | "loadingMore" | "ready" | "error";
+export type ScopedSearchStatus = "idle" | "loading" | "loadingMore" | "loadingPrevious" | "ready" | "error";
 
 export type ScopedSearchPhase = "prompt" | "loading" | "error" | "empty" | "ready";
 

@@ -14,8 +14,11 @@ import { useShallow } from "zustand/react/shallow";
 
 import { scopedFetchSpaceAvatar, scopedSpaceAvatarImage } from "../../bridge/scopedAvatarBridge";
 import type { ScopedSpaceAvatarSummary } from "../../bridge/scopedSpacesBridge";
+import { memoryScaledBudget } from "../../shared/browser/deviceMemory";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import {
   createImageLoader,
+  DEFAULT_IMAGE_LOADER_OPTIONS,
   type ImageLoader,
   type ImageLoaderOptions,
   type ImageSnapshot,
@@ -60,11 +63,18 @@ export function createSpaceImageLoader(deps: SpaceImageDeps, options?: ImageLoad
   );
 }
 
+export const SPACE_IMAGE_CACHE_MAX_ENTRIES = 256;
+export const SPACE_IMAGE_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+
 export const spaceImageLoader = createSpaceImageLoader({
   fetchAvatar: scopedFetchSpaceAvatar,
   avatarImage: scopedSpaceAvatarImage,
   createObjectUrl: (blob) => URL.createObjectURL(blob),
   revokeObjectUrl: (url) => URL.revokeObjectURL(url),
+}, {
+  ...DEFAULT_IMAGE_LOADER_OPTIONS,
+  maxEntries: SPACE_IMAGE_CACHE_MAX_ENTRIES,
+  maxBytes: memoryScaledBudget(isMobileRuntime() ? SPACE_IMAGE_CACHE_MAX_BYTES / 2 : SPACE_IMAGE_CACHE_MAX_BYTES),
 });
 
 /** The loader's view of `spaceId`'s icon given its summary (`null`: the Space has none). */

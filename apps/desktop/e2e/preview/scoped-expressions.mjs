@@ -3,6 +3,7 @@
 // sticker's bytes are a generated PNG, the pack is one canned item, and the
 // rating changes in memory. Capture runs never call GIPHY.
 
+import { decodeBinaryArgs } from "./binary-args.mjs";
 import { hexId } from "./ids.mjs";
 import { previewPng } from "./preview-files.mjs";
 import { refuse } from "./scoped-context.mjs";
@@ -20,6 +21,7 @@ function stickerBytes() {
 export function expressionsHandlers(context) {
   let rating = "pg-13";
   let sent = 0;
+  let stickerStored = false;
 
   function appendSticker(spaceId, channelId, title, stickerId, packItem) {
     const space = context.space(spaceId);
@@ -64,13 +66,22 @@ export function expressionsHandlers(context) {
   }
 
   return {
-    expressions_store_sticker: (args) => ({
-      stickerId: PERSONAL_ID,
-      title: "",
-      width: 160,
-      height: 160,
-      encodedBytes: Array.isArray(args.bytes) ? args.bytes.length : 0,
-    }),
+    expressions_store_sticker: (args) => {
+      const decoded = decodeBinaryArgs(args);
+      const preview = decoded.preview === true;
+      const created = !stickerStored;
+      stickerStored = true;
+      return {
+        stickerId: PERSONAL_ID,
+        title: "",
+        width: 160,
+        height: 160,
+        encodedBytes: decoded.bytes?.length ?? 0,
+        created,
+        // A preview holds a received-only sticker pending; a confirmed save adopts it.
+        pending: preview,
+      };
+    },
     expressions_delete: () => null,
     // A pack file (the sticker pack maker's zip): the preview reads no zip, so any picked file
     // opens as this canned pack.

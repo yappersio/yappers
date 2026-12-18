@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  expressionsStoreSticker,
   scopedExpressionsList,
   scopedGiphyRating,
   scopedSendSticker,
@@ -63,5 +64,33 @@ describe("scoped expressions bridge", () => {
     await expect(scopedGiphyRating(SPACE_ID)).resolves.toBe("pg-13");
     vi.mocked(invoke).mockResolvedValue({ rating: "nc-17" });
     await expect(scopedGiphyRating(SPACE_ID)).rejects.toThrow();
+  });
+
+  it("parses preview and confirmed sticker saves with their created and pending flags", async () => {
+    const sticker = {
+      stickerId: STICKER_ID,
+      title: "",
+      width: 160,
+      height: 160,
+      encodedBytes: 4,
+    };
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({ ...sticker, created: true, pending: true })
+      .mockResolvedValueOnce({ ...sticker, created: false, pending: false });
+    await expect(expressionsStoreSticker(new Uint8Array([1, 2, 3, 4]), { preview: true }))
+      .resolves.toEqual({ ...sticker, created: true, pending: true });
+    await expect(expressionsStoreSticker(new Uint8Array([1, 2, 3, 4])))
+      .resolves.toEqual({ ...sticker, created: false, pending: false });
+    const bodies = vi.mocked(invoke).mock.calls.map((call) => call[1]) as Uint8Array[];
+    expect(vi.mocked(invoke).mock.calls.map((call) => call[0]))
+      .toEqual(["expressions_store_sticker", "expressions_store_sticker"]);
+    const meta = bodies.map((body) => {
+      const length = new DataView(body.buffer, body.byteOffset, body.byteLength).getUint32(0, false);
+      return JSON.parse(new TextDecoder().decode(body.subarray(4, 4 + length))) as { preview: boolean };
+    });
+    expect(meta).toEqual([{ preview: true }, { preview: false }]);
+
+    vi.mocked(invoke).mockResolvedValueOnce({ ...sticker, created: true });
+    await expect(expressionsStoreSticker(new Uint8Array([1]))).rejects.toThrow();
   });
 });

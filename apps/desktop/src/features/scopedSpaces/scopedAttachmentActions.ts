@@ -122,9 +122,16 @@ export async function sendScopedAttachmentsAction(
   references: readonly import("../../state/sendIntents").SpaceReference[] = [],
   allowUnstripped = false,
   thread: string | null = null,
+  live: () => boolean = () => true,
 ): Promise<ScopedSendAttachmentsResult> {
   try {
-    const videoPosters = await outgoingVideoPosters({ kind: "spaceChannel", spaceId, channelId }, selection, selection.files);
+    const videoPosters = await outgoingVideoPosters(
+      { kind: "spaceChannel", spaceId, channelId },
+      selection,
+      selection.files,
+      undefined,
+      live,
+    );
     await scopedSendAttachments(
       spaceId,
       channelId,

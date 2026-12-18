@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { webxdcIcon } from "../../bridge/webxdcBridge";
 import { WebxdcAppIcon } from "./WebxdcCard";
-import { loadYappIcon, resetYappIcons, yappIconKey, type YappIconSource } from "./yappIcon";
+import { loadYappIcon, resetYappIcons, YAPP_ICON_CACHE_MAX_ENTRIES, yappIconKey, type YappIconSource } from "./yappIcon";
 
 vi.mock("../../bridge/webxdcBridge", () => ({ webxdcIcon: vi.fn() }));
 
@@ -56,6 +56,24 @@ describe("the Yapp icon loader", () => {
     vi.mocked(webxdcIcon).mockResolvedValueOnce({ mime: "image/png", base64: "CCCC" });
     expect(await loadYappIcon(message)).toBe("data:image/png;base64,CCCC");
     expect(webxdcIcon).toHaveBeenCalledTimes(2);
+  });
+
+  it("bounds settled icons as an LRU and only shares in-flight calls", async () => {
+    vi.mocked(webxdcIcon).mockResolvedValue({ mime: "image/png", base64: "AAAA" });
+    const oldest: YappIconSource = { kind: "held", id: "0".repeat(64) };
+    const newest: YappIconSource = {
+      kind: "held",
+      id: YAPP_ICON_CACHE_MAX_ENTRIES.toString(16).padStart(64, "0"),
+    };
+    for (let index = 0; index <= YAPP_ICON_CACHE_MAX_ENTRIES; index += 1) {
+      await loadYappIcon({ kind: "held", id: index.toString(16).padStart(64, "0") });
+    }
+    const calls = vi.mocked(webxdcIcon).mock.calls.length;
+    expect(calls).toBe(YAPP_ICON_CACHE_MAX_ENTRIES + 1);
+    await loadYappIcon(oldest);
+    expect(webxdcIcon).toHaveBeenCalledTimes(calls + 1);
+    await loadYappIcon(newest);
+    expect(webxdcIcon).toHaveBeenCalledTimes(calls + 1);
   });
 });
 

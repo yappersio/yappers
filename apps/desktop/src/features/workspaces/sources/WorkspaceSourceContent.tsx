@@ -18,7 +18,7 @@ import { useScopedAuthorMembers } from "../../scopedSpaces/scopedAuthorMembers";
 import { fetchScopedSpaceRoles } from "../../scopedSpaces/scopedSpaceQueries";
 import { scopedChannelMessagesKey, scopedRolesKey } from "../../scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "../../scopedSpaces/scopedSpaceQueryStore";
-import { scopedSearchStore, searchScopedChannelMessages, useScopedSearchQuery } from "../../scopedSpaces/scopedSearchQuery";
+import { scopedSearchKey, scopedSearchStore, searchScopedChannelMessages, useScopedSearchQuery } from "../../scopedSpaces/scopedSearchQuery";
 import { jumpToScopedMessage, type ScopedJumpTarget } from "../../scopedSpaces/scopedSearchJump";
 import { scopedMemberNames } from "../../scopedSpaces/scopedTimelineAdapter";
 import { showOnScreen, leaveOnScreen } from "../../scopedSpaces/scopedOnScreen";
@@ -147,7 +147,12 @@ function ChannelContent({ source, accountId, contacts, focused, searchQuery = ""
   }, [accountId, spaceId, channelId, key, onSearchClose, setHighlight]);
   const query = searchQuery.trim();
   const search = useScopedSearchQuery(spaceId, channelId);
-  useEffect(() => { if (query && availability === "ready") void searchScopedChannelMessages(scopedSearchStore, spaceId, channelId, query); }, [spaceId, channelId, query, availability]);
+  useEffect(() => {
+    if (!query) return undefined;
+    const release = scopedSearchStore.getState().retain(scopedSearchKey(spaceId, channelId));
+    if (availability === "ready") void searchScopedChannelMessages(scopedSearchStore, spaceId, channelId, query);
+    return release;
+  }, [spaceId, channelId, query, availability]);
   useEffect(() => { onSearchCount?.(query ? search?.results.length ?? 0 : 0); }, [query, search?.results.length, onSearchCount]);
   const naming = useMemo(() => ({ localAccountId: accountId, localName, youLabel: messages.messages.authorYou, contacts, memberNames: scopedMemberNames(shownMembers ?? []) }), [accountId, localName, messages.messages.authorYou, contacts, shownMembers]);
   if (availability !== "ready" || channel === null) return <SourceUnavailable loading={availability === "loading"} />;

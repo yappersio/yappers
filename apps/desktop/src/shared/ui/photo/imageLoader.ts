@@ -55,6 +55,8 @@ export interface ImageLoaderOptions {
   revokeGraceMs: number;
   /** Entries kept; unretained ones beyond it are dropped at once. */
   maxEntries: number;
+  /** Approximate retained image bytes; unretained entries over it are dropped (oldest first). */
+  maxBytes: number;
 }
 
 export const DEFAULT_IMAGE_LOADER_OPTIONS: ImageLoaderOptions = {
@@ -63,7 +65,16 @@ export const DEFAULT_IMAGE_LOADER_OPTIONS: ImageLoaderOptions = {
   idleMs: 60_000,
   revokeGraceMs: 2_000,
   maxEntries: 512,
+  maxBytes: 32 * 1024 * 1024,
 };
+
+function loadedBytes(bytes: BlobPart): number {
+  if (typeof bytes === "string") return bytes.length * 2;
+  if (bytes instanceof ArrayBuffer) return bytes.byteLength;
+  if (ArrayBuffer.isView(bytes)) return bytes.byteLength;
+  if (typeof Blob !== "undefined" && bytes instanceof Blob) return bytes.size;
+  return 0;
+}
 
 export interface ImageLoader<Args> {
   /**
@@ -99,6 +110,8 @@ interface Entry<Args> {
   /** The entry waits in the queue for a free slot. */
   pending: boolean;
   snapshot: ImageSnapshot;
+  /** Approximate bytes retained by the current ready picture. */
+  bytes: number;
   retryTimer: unknown;
   idleTimer: unknown;
 }
@@ -115,6 +128,7 @@ export function createImageLoader<Args>(
   const listeners = new Map<string, Set<() => void>>();
   const waiting: Entry<Args>[] = [];
   let running = 0;
+  let totalBytes = 0;
 
   function notify(id: string): void {
     for (const listener of [...(listeners.get(id) ?? [])]) listener();
@@ -146,8 +160,16 @@ export function createImageLoader<Args>(
     if (entry.pending) waiting.splice(waiting.indexOf(entry), 1);
     entry.pending = false;
     if (entry.snapshot.url !== null) deps.revokeObjectUrl(entry.snapshot.url);
+    totalBytes -= entry.bytes;
+    entry.bytes = 0;
     entry.snapshot = IDLE_SNAPSHOT;
     notify(entry.id);
+  }
+
+  function touch(entry: Entry<Args>): void {
+    if (entries.get(entry.id) !== entry) return;
+    entries.delete(entry.id);
+    entries.set(entry.id, entry);
   }
 
   function pump(): void {
@@ -202,19 +224,26 @@ export function createImageLoader<Args>(
       }
     } else if (loaded === null) {
       revokeLater(entry.snapshot.url);
+      totalBytes -= entry.bytes;
+      entry.bytes = 0;
       publish(entry, "none", null);
     } else {
       const previous = entry.snapshot.url;
+      totalBytes -= entry.bytes;
+      entry.bytes = loadedBytes(loaded.bytes);
+      totalBytes += entry.bytes;
       publish(entry, "ready", deps.createObjectUrl(new Blob([loaded.bytes], { type: loaded.mediaType })));
       revokeLater(previous);
     }
+    evictIdle();
     pump();
   }
 
-  function evictIdle(): void {
-    for (const entry of [...entries.values()]) {
-      if (entries.size < options.maxEntries) return;
-      if (entry.refs === 0) drop(entry);
+  function evictIdle(extraEntries = 0, extraBytes = 0): void {
+    while (entries.size + extraEntries > options.maxEntries || totalBytes + extraBytes > options.maxBytes) {
+      const candidate = [...entries.values()].find((entry) => entry.refs === 0);
+      if (candidate === undefined) return;
+      drop(candidate);
     }
   }
 
@@ -222,7 +251,7 @@ export function createImageLoader<Args>(
     retain(id, version, args) {
       let entry = entries.get(id);
       if (entry === undefined) {
-        evictIdle();
+        evictIdle(1, 0);
         entry = {
           id,
           version,
@@ -233,6 +262,7 @@ export function createImageLoader<Args>(
           generation: 0,
           pending: false,
           snapshot: IDLE_SNAPSHOT,
+          bytes: 0,
           retryTimer: null,
           idleTimer: null,
         };
@@ -240,6 +270,7 @@ export function createImageLoader<Args>(
         entry.refs += 1;
         enqueue(entry);
       } else {
+        touch(entry);
         entry.refs += 1;
         if (entry.idleTimer !== null) {
           timers.clear(entry.idleTimer);
@@ -267,6 +298,9 @@ export function createImageLoader<Args>(
           held.idleTimer = null;
           if (held.refs === 0 && entries.get(held.id) === held) drop(held);
         }, options.idleMs);
+        // The last view let go: if the cache is over budget, trim now instead of waiting
+        // for the idle timeout or the next load.
+        evictIdle();
       };
     },
     snapshot: (id) => entries.get(id)?.snapshot ?? IDLE_SNAPSHOT,
@@ -284,6 +318,7 @@ export function createImageLoader<Args>(
     },
     clear() {
       for (const entry of [...entries.values()]) drop(entry);
+      totalBytes = 0;
     },
     invalidate(id) {
       const entry = entries.get(id);

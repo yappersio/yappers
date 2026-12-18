@@ -115,7 +115,7 @@ describe("saveStickerPack", () => {
     await expect(saveStickerPack(ZIP, "party")).resolves.toEqual({ destination: "party.zip" });
     expect(saveViaAndroidPicker).toHaveBeenCalledWith("party.zip", "application/zip", expect.any(Function));
     expect(invoke).toHaveBeenCalledWith("save_sticker_pack", {
-      bytes: [0x50, 0x4b, 0x03, 0x04],
+      data: "UEsDBA==",
       packId: "party",
     });
   });

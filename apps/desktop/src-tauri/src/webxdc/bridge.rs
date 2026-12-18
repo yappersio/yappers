@@ -46,7 +46,7 @@ const MAX_STORAGE_VALUE_BYTES: usize = 65_536;
 const MAX_DROPPED_LABEL_BYTES: usize = 64;
 /// The most sends one view queues while the one worker drains them, so a page
 /// that ignores its own pacing cannot grow host memory without bound.
-const MAX_QUEUED_SENDS: usize = 200;
+const MAX_QUEUED_SENDS: usize = 256;
 /// One `sendToChat` file may hold what a pasted attachment may hold.
 const MAX_CHAT_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_CHAT_TEXT_BYTES: usize = 16_000;
@@ -838,6 +838,7 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 scope.app.as_ref(),
                 scope.account,
                 &scope.instance,
+                scope.lock,
             ) {
                 lock_bridge(&scope.bridge).drop_message(dropped.label());
             }

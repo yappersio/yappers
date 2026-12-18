@@ -2,8 +2,7 @@
 // The host reads them from the bundle's `[[yappers.setup]]` (`webxdc/setup.rs`); this parser
 // rechecks every bound it promises, so a form is never built from a shape the host did not send.
 
-import { invoke } from "@tauri-apps/api/core";
-
+import { invokeBinary } from "./binaryBridge";
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertBoolean, exactKeys, record } from "./scopedValidation";
 
@@ -155,5 +154,5 @@ export function parseYappSetupFields(value: unknown): YappSetupField[] {
 
 /** The setup fields a picked bundle declares; empty for a Yapp that needs none. */
 export async function webxdcBundleSetup(bundle: Uint8Array): Promise<YappSetupField[]> {
-  return parseYappSetupFields(await invoke<unknown>("webxdc_bundle_setup", { bundle: Array.from(bundle) }));
+  return parseYappSetupFields(await invokeBinary<unknown>("webxdc_bundle_setup", {}, bundle));
 }

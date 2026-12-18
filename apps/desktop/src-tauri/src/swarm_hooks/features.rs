@@ -48,9 +48,7 @@ pub fn my_yapps_list(state: &DesktopState) -> Result<Value, String> {
 /// A kept Yapp's bundle bytes (`my_yapps_bundle`), as a chat's send reads them.
 pub fn my_yapps_bundle(state: &DesktopState, id: &str) -> Result<Vec<u8>, String> {
     let request = serde_json::from_value(json!({ "id": id })).map_err(|error| error.to_string())?;
-    let bundle = crate::my_yapps::bundle(state, request).map_err(code)?;
-    let bundle = serde_json::to_value(bundle).map_err(|error| error.to_string())?;
-    serde_json::from_value(bundle["bytes"].clone()).map_err(|error| error.to_string())
+    crate::my_yapps::bundle(state, request).map_err(code)
 }
 
 #[cfg(feature = "gui")]
