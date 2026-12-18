@@ -439,12 +439,12 @@ async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_ph
     check_mailbox_routes(None).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fxb_accepted_unregistered_phone_still_reaches_its_working_mailbox() {
     check_mailbox_routes(Some(false)).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fxb_partially_accepted_frame_still_reaches_the_other_mailbox() {
     check_mailbox_routes(Some(true)).await;
 }

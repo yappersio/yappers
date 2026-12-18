@@ -256,7 +256,10 @@ impl RoomRegistrationIndex {
             self.all_level.insert(account);
             for (channel, count) in mutes {
                 if count == all_devices {
-                    self.muted_overrides.entry(channel).or_default().insert(account);
+                    self.muted_overrides
+                        .entry(channel)
+                        .or_default()
+                        .insert(account);
                 }
             }
         }
