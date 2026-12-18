@@ -269,6 +269,20 @@ impl OwnerDms for FakeOwner {
         self.sent.lock().unwrap().push((peer, text, bot, bot_name));
         Box::pin(async move { Ok(json!({"delivery_id": hexid("de")})) })
     }
+
+    fn my_yapps(&self) -> BoxFuture<'_, Result<Value, AccountError>> {
+        Box::pin(async move {
+            Ok(json!({"yapps": [{"id": self.owner(), "name": "TEST library item"}]}))
+        })
+    }
+
+    fn my_yapp_bundle(&self, _id: String) -> BoxFuture<'_, Result<(String, Vec<u8>), AccountError>> {
+        Box::pin(async { Ok(("test.xdc".to_owned(), vec![1])) })
+    }
+
+    fn save_yapp(&self, _name: String, _bytes: Vec<u8>) -> BoxFuture<'_, Result<Value, AccountError>> {
+        Box::pin(async move { Ok(json!({"id": self.owner()})) })
+    }
 }
 
 async fn local(dir: &std::path::Path) -> (Arc<Fake>, Arc<McpEngine>, Arc<FakeOwner>) {
@@ -279,6 +293,79 @@ async fn local(dir: &std::path::Path) -> (Arc<Fake>, Arc<McpEngine>, Arc<FakeOwn
     });
     engine.attach_owner_dms(owner.clone());
     (fake, engine, owner)
+}
+
+#[tokio::test]
+async fn fxc_a_key_rotated_by_another_account_has_no_owner_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_fake, engine, owner) = local(dir.path()).await;
+    set(&engine, |settings| {
+        settings.owner_account = owner_id();
+        settings.grants.owner_read = Scope::of(vec![Target::AllDms]);
+    });
+    *owner.account.lock().unwrap() = hexid("0b");
+    let _token = engine.rotate().unwrap();
+    *owner.account.lock().unwrap() = owner_id();
+    assert!(call(&engine, &Session::new("test"), "read_user_dm", json!({"account": friend_a()}))
+        .await.is_err());
+}
+
+#[tokio::test]
+async fn fxc_a_foreign_account_cannot_view_or_decide_a_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_fake, engine, owner) = local(dir.path()).await;
+    set(&engine, |settings| {
+        settings.owner_account = owner_id();
+        settings.grants.owner_reply = Scope::of(vec![Target::AllDms]);
+    });
+    let held = call(&engine, &Session::new("test"), "send_user_dm",
+        json!({"account": friend_a(), "text": "TEST private draft"})).await.unwrap();
+    let id = held["approval_id"].as_str().unwrap();
+    *owner.account.lock().unwrap() = hexid("0b");
+    assert!(engine.approvals().is_empty());
+    assert!(engine.decide(id, true).await.is_err());
+    assert!(engine.decide(id, false).await.is_err());
+    assert!(!engine.audit().tail(50).join("\n").contains("TEST private draft"));
+    *owner.account.lock().unwrap() = owner_id();
+    assert_eq!(engine.decide(id, true).await.unwrap()["state"], "done");
+}
+
+#[tokio::test]
+async fn fxc_my_yapps_cannot_be_listed_read_or_saved_for_another_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, engine, owner) = local(dir.path()).await;
+    let session = Session::new("test");
+    set(&engine, |settings| {
+        settings.owner_account = owner_id();
+        settings.grants.yapps = Scope::of(vec![Target::AllSpaces]);
+        settings.grants.create_yapp = Scope::of(vec![Target::AllSpaces]);
+        settings.create_yapp_ask_first = false;
+    });
+    let foreign = hexid("0b");
+    *owner.account.lock().unwrap() = foreign.clone();
+    let listed = call(&engine, &session, "list_yapps", json!({})).await.unwrap();
+    assert!(!listed.to_string().contains("mine:"));
+    assert!(call(&engine, &session, "send_yapp", json!({"yapp": format!("mine:{foreign}"),
+        "space": space(), "channel": public()})).await.is_err());
+    assert!(call(&engine, &session, "create_yapp", json!({"name": "TEST", "files": app_files(),
+        "save": true})).await.is_err());
+    assert_eq!(fake.called(|c| matches!(c, AccountCall::SendYapp { .. })), 0);
+}
+
+#[tokio::test]
+async fn fxc_failed_revocation_still_blocks_access_and_signals_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_fake, engine, token) = setup(dir.path(), true).await;
+    let turned_off = engine.turned_off();
+    let record = dir.path().join(super::access::DOCUMENT);
+    std::fs::remove_file(&record).unwrap();
+    std::fs::create_dir(&record).unwrap();
+    assert!(engine.disable().await.is_err());
+    assert!(!engine.access().verify(&token, crate::events::now_ms()));
+    assert!(turned_off.has_changed().unwrap());
+    std::fs::remove_dir(&record).unwrap();
+    engine.disable().await.unwrap();
+    assert!(!super::access::Access::open(dir.path()).enabled());
 }
 
 #[tokio::test]

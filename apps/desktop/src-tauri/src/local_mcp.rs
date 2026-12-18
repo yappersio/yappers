@@ -444,6 +444,21 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
+    #[test]
+    fn fxc_foreign_settings_cannot_change_the_owner_reply_rule() {
+        let owner = "ab".repeat(32);
+        let mut current = Settings::local();
+        current.owner_account = owner.clone();
+        current.grants.owner_reply = Scope::of(vec![Target::AllDms]);
+        let foreign = switches(json!({"grants": {}, "wakeMentionsOnly": true,
+            "historyDays": null, "allChannels": false, "approvalDestructive": true,
+            "fileFolders": [], "ownerReplyAskFirst": false, "createYappAskFirst": false,
+            "ownerAccount": ""}));
+        let settings = apply_switches(&current, foreign, Some("cd".repeat(32))).unwrap();
+        assert_eq!(settings.owner_account, owner);
+        assert!(settings.owner_reply_ask_first);
+    }
+
     /// The page adds no folder and moves no grant to another account: a folder it names that
     /// was never picked is dropped, the owner's DM grants belong to the open account, and a
     /// scope names plain ids only.
