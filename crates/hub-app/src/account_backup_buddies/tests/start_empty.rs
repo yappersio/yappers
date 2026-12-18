@@ -389,8 +389,17 @@ async fn retry_secondary_space(include_primary: bool) {
             .unwrap()
             .is_none()
     );
-    assert_eq!(app.store().account_backup_adoptions().installed_restore(local).unwrap(), Some(installed));
-    assert!(app.installed_restore_backup().is_none(), "no second settings delivery");
+    assert_eq!(
+        app.store()
+            .account_backup_adoptions()
+            .installed_restore(local)
+            .unwrap(),
+        Some(installed)
+    );
+    assert!(
+        app.installed_restore_backup().is_none(),
+        "no second settings delivery"
+    );
     bounded(target.shutdown()).await;
     bounded(holder.shutdown()).await;
     bounded(source.shutdown()).await;

@@ -1459,14 +1459,12 @@ mod tests {
             .unwrap()
             .expect("the buddy path holds the exact file");
         assert_eq!(buddy_copy, pending.bytes());
-        assert_eq!(
-            alice
-                .app
-                .adopt_account_backup(Some(&root), &buddy_copy)
-                .expect("the buddy copy round-trips")
-                .blocks,
-            1
-        );
+        let (adoption, decision) = alice
+            .app
+            .adopt_settings_account_backup(&root, &buddy_copy)
+            .expect("the buddy copy round-trips");
+        assert_eq!(adoption.blocks, 1);
+        assert!(alice.app.finish_account_backup_reviewed(&decision).unwrap());
         let export_dir = tempfile::tempdir().unwrap();
         let destination = export_dir.path().join("blocked-and-ignored.yabk");
         pending.save(&alice.app, &destination).unwrap();

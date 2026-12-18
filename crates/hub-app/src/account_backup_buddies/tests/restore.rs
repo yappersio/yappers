@@ -1482,6 +1482,12 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
     ) {
         // The original author never receives the removal. A relationship event alone does
         // not move its account-core source sequence.
+        // Pairing the survivor changed the author's last known manifest. Refresh
+        // its route against that manifest, still without seeing the later removal.
+        author_server
+            .node
+            .prepare_local_hub_card(&author, now_ms())
+            .unwrap();
         if case == RemovedAuthorCopy::LatePeerAcceptance {
             befriend(&author, &author_server, &later, &later_server).await;
         } else {
