@@ -1,13 +1,15 @@
 //! Android's native side for what runs without the webview: the background notifications (#3),
 //! the lock-screen call screen (`LockedCallActivity.kt`, security review F1) and the biometric
 //! unlock of the app lock (`AndroidBiometricEngine.kt`), all through the `AndroidBackgroundPlugin`
-//! Kotlin plugin. Notifications are fire-and-forget on the blocking pool; a failure is logged and
-//! dropped. The biometric calls wait for the user's answer, also on the blocking pool. The data
+//! Kotlin plugin. Warm posts and dismissals use the open account's ordered delivery queue.
+//! Biometric calls wait for the user's answer on the blocking pool. The data
 //! key of a biometric unlock moves only between Rust and that native side, never the webview.
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use hub_app::HubApp;
+use hub_core::{ids::AccountId, sync::LockExt};
+use hub_store::RoomScopedReadMarkerPosition;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{
@@ -17,9 +19,12 @@ use tauri::{
 };
 use zeroize::Zeroizing;
 
-use crate::background_notify::{AndroidNoticeQueue, Notice, android_notice_target};
+use crate::background_notify::{
+    AndroidNoticeChannel, AndroidNoticeQueue, AndroidWarmTarget, Notice,
+};
 use crate::command_error::CommandError;
 use crate::lock_settings_commands::BiometricPromptCopy;
+use crate::state::{DesktopState, encode_id, parse_account_id};
 
 type Call = Box<dyn Fn(&'static str, Value) -> Result<Value, String> + Send + Sync>;
 /// Answers the native plugin, waiting for it: run on the blocking pool.
@@ -96,20 +101,128 @@ fn send(command: &'static str, args: impl Serialize) {
     });
 }
 
-static NOTICES: AndroidNoticeQueue = AndroidNoticeQueue;
+struct AndroidNoticeLane {
+    session: u64,
+    state: Weak<DesktopState>,
+    queue: Arc<AndroidNoticeQueue>,
+}
 
-fn send_notice(command: &'static str, args: impl Serialize) {
-    let Ok(args) = serde_json::to_value(args) else {
-        return;
-    };
-    NOTICES.submit(
-        move || {
-            if let Err(error) = call(command, args) {
-                tracing::warn!(%error, command, "a native background call failed");
-            }
-        },
-        crate::crash_capture::spawn_blocking_logged,
-    );
+static NOTICES: Mutex<Option<Arc<AndroidNoticeLane>>> = Mutex::new(None);
+
+pub(crate) fn start_notice_session(state: &Arc<DesktopState>) {
+    *NOTICES.lock_unpoisoned() = Some(Arc::new(AndroidNoticeLane {
+        session: state.event_session_id(),
+        state: Arc::downgrade(state),
+        queue: Arc::new(AndroidNoticeQueue::default()),
+    }));
+}
+
+pub(crate) fn forget_notice_session() {
+    NOTICES.lock_unpoisoned().take();
+}
+
+fn notice_lane(session: u64) -> Option<Arc<AndroidNoticeLane>> {
+    NOTICES
+        .lock_unpoisoned()
+        .as_ref()
+        .filter(|lane| lane.session == session)
+        .cloned()
+}
+
+impl AndroidNoticeLane {
+    fn state(&self, account: AccountId) -> Option<Arc<DesktopState>> {
+        notice_lane(self.session)?;
+        let state = self.state.upgrade()?;
+        state.background_notice_identity(account)?;
+        Some(state)
+    }
+
+    fn submit(self: &Arc<Self>, work: impl FnOnce(&Self) + Send + 'static) {
+        let lane = Arc::clone(self);
+        self.queue.submit(
+            move || work(&lane),
+            crate::crash_capture::spawn_blocking_logged,
+        );
+    }
+}
+
+fn channel_marker(
+    state: &DesktopState,
+    account: AccountId,
+    channel: AndroidNoticeChannel,
+) -> Option<Option<RoomScopedReadMarkerPosition>> {
+    // The channel page already admitted the message. Display needs only a point
+    // read of the current durable marker, never a page read or device unlock.
+    state
+        .app()
+        .store()
+        .room_scoped_read_marker(account, channel.room, channel.channel)
+        .ok()
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct NoticeGeneration {
+    session: u64,
+    generation: u64,
+}
+
+pub(crate) fn notice_generation(state: &DesktopState) -> Option<NoticeGeneration> {
+    let lane = notice_lane(state.event_session_id())?;
+    Some(NoticeGeneration {
+        session: lane.session,
+        generation: lane.queue.generation()?,
+    })
+}
+
+pub(crate) struct ChatNoticeChange {
+    lane: Arc<AndroidNoticeLane>,
+    account: AccountId,
+}
+
+pub(crate) fn begin_chat_notice_change(state: &DesktopState) -> Option<ChatNoticeChange> {
+    let lane = notice_lane(state.event_session_id())?;
+    let account = state.event_account_id()?;
+    lane.queue.begin_privacy_change();
+    Some(ChatNoticeChange { lane, account })
+}
+
+impl ChatNoticeChange {
+    pub(crate) fn finish(self, clear: bool) {
+        if clear {
+            let account = self.account;
+            // Enqueue the warm clear before releasing the generation fence, so a
+            // subsequent notice cannot be cleared by this earlier lock change.
+            self.lane.submit(move |lane| {
+                if lane.state(account).is_some()
+                    && deliver_notice(
+                        "dismissConversation",
+                        json!({
+                            "accountId": encode_id(account.as_bytes()), "tag": "warm:privacy-clear",
+                        }),
+                    )
+                    .is_some()
+                {
+                    lane.queue.cleared();
+                }
+            });
+        }
+    }
+}
+
+impl Drop for ChatNoticeChange {
+    fn drop(&mut self) {
+        self.lane.queue.end_privacy_change();
+    }
+}
+
+fn deliver_notice(command: &'static str, args: Value) -> Option<Value> {
+    match call(command, args) {
+        Ok(answer) => Some(answer),
+        Err(error) => {
+            tracing::warn!(%error, command, "a native background call failed");
+            None
+        }
+    }
 }
 
 async fn wait(command: &'static str, args: Value) -> Result<Value, String> {
@@ -132,20 +245,44 @@ struct NoticeArgs<'a> {
     video_title_hidden: &'a str,
 }
 
-pub(crate) fn notify(account_id: &str, notice: &Notice) {
-    send_notice(
-        "notify",
-        NoticeArgs {
-            account_id,
-            title: &notice.title,
-            body: &notice.body,
-            target: android_notice_target(notice),
-            call_id: None,
-            caller_name: None,
-            video: false,
-            video_title_hidden: "",
-        },
-    );
+pub(crate) fn notify(
+    account_id: &str,
+    notice: &Notice,
+    generation: NoticeGeneration,
+    channel: Option<(AndroidNoticeChannel, RoomScopedReadMarkerPosition)>,
+) {
+    let (Ok(account), Some(lane)) = (
+        parse_account_id(account_id),
+        notice_lane(generation.session),
+    ) else {
+        return;
+    };
+    let target = AndroidWarmTarget::new(notice, generation.session, generation.generation, channel);
+    let Ok(encoded_target) = serde_json::to_string(&target) else {
+        return;
+    };
+    let args = json!({
+        "accountId": account_id,
+        "title": notice.title,
+        "body": notice.body,
+        "target": encoded_target,
+    });
+    lane.submit(move |lane| {
+        let Some(state) = lane.state(account) else {
+            return;
+        };
+        if !lane
+            .queue
+            .can_display(&target, |channel| channel_marker(&state, account, channel))
+        {
+            return;
+        }
+        let shown = deliver_notice("notify", args)
+            .is_some_and(|answer| answer.get("shown").and_then(Value::as_bool) == Some(true));
+        if shown && let Some((channel, position)) = channel {
+            lane.queue.displayed(channel, position);
+        }
+    });
 }
 
 pub(crate) fn ring(
@@ -174,10 +311,75 @@ pub(crate) fn ring(
 /// Removes `account_id`'s notices of the conversation `tag` names: it was read here or on a
 /// sibling device (owner decision 2026-11-21).
 pub(crate) fn dismiss_conversation(account_id: &str, tag: &str) {
-    send_notice(
-        "dismissConversation",
-        json!({ "accountId": account_id, "tag": tag }),
-    );
+    let (Ok(account), Some(lane)) = (
+        parse_account_id(account_id),
+        NOTICES.lock_unpoisoned().clone(),
+    ) else {
+        return;
+    };
+    let channel = AndroidNoticeChannel::from_tag(tag);
+    let args = json!({ "accountId": account_id, "tag": tag });
+    lane.submit(move |lane| {
+        let Some(state) = lane.state(account) else {
+            return;
+        };
+        if let Some(channel) = channel {
+            let Some(through) = channel_marker(&state, account, channel) else {
+                return;
+            };
+            if !lane.queue.may_dismiss(channel, through) {
+                return;
+            }
+        }
+        if deliver_notice("dismissConversation", args).is_some()
+            && let Some(channel) = channel
+        {
+            lane.queue.dismissed(channel);
+        }
+    });
+}
+
+/// Called on the Android UI thread just before an owned receipt or preview is displayed.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_yappers_app_AndroidNotificationEngine_nativeDisplayWarmNotice(
+    mut env: JNIEnv<'_>,
+    _: JObject<'_>,
+    account_id: JString<'_>,
+    target: JString<'_>,
+    display: JObject<'_>,
+) -> tauri::tao::platform::android::prelude::jni::sys::jboolean {
+    let Ok(account) = env.get_string(&account_id).map(String::from) else {
+        return 0;
+    };
+    let Ok(target) = env.get_string(&target).map(String::from) else {
+        return 0;
+    };
+    let (Ok(account), Ok(target)) = (
+        parse_account_id(&account),
+        serde_json::from_str::<AndroidWarmTarget>(&target),
+    ) else {
+        return 0;
+    };
+    let Some(lane) = notice_lane(target.session) else {
+        return 0;
+    };
+    let Some(state) = lane.state(account) else {
+        return 0;
+    };
+    u8::from(lane.queue.display_if_current(
+        &target,
+        |channel| channel_marker(&state, account, channel),
+        || {
+            if env.call_method(&display, "run", "()V", &[]).is_ok() {
+                return true;
+            }
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            tracing::warn!("a native warm notice failed to display");
+            false
+        },
+    ))
 }
 
 pub(crate) fn cancel_ring(call_id: String) {

@@ -26,7 +26,7 @@ use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomOperationId};
 use hub_core::sync::LockExt;
 use hub_store::{ChatLockTarget, RoomScopedReadMarkerPosition};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -209,20 +209,214 @@ pub(crate) struct Notice {
 
 pub(crate) type AndroidNoticeTask = Box<dyn FnOnce() + Send>;
 
-pub(crate) struct AndroidNoticeQueue;
+#[derive(Default)]
+pub(crate) struct AndroidNoticeQueue {
+    /// Some while the account's single adapter worker is scheduled or running.
+    pending: Mutex<Option<VecDeque<AndroidNoticeTask>>>,
+    privacy: Mutex<AndroidNoticePrivacy>,
+    displayed: Mutex<HashMap<AndroidNoticeChannel, RoomScopedReadMarkerPosition>>,
+}
+
+#[derive(Default)]
+struct AndroidNoticePrivacy {
+    generation: u64,
+    changes: usize,
+}
 
 impl AndroidNoticeQueue {
     pub(crate) fn submit(
-        &self,
+        self: &Arc<Self>,
         work: impl FnOnce() + Send + 'static,
         schedule: impl FnOnce(AndroidNoticeTask),
     ) {
-        schedule(Box::new(work));
+        {
+            let mut pending = self.pending.lock_unpoisoned();
+            if let Some(pending) = pending.as_mut() {
+                pending.push_back(Box::new(work));
+                return;
+            }
+            *pending = Some(VecDeque::from([Box::new(work) as AndroidNoticeTask]));
+        }
+        let queue = Arc::clone(self);
+        schedule(Box::new(move || {
+            loop {
+                let next = {
+                    let mut pending = queue.pending.lock_unpoisoned();
+                    let next = pending.as_mut().and_then(VecDeque::pop_front);
+                    if next.is_none() {
+                        *pending = None;
+                    }
+                    next
+                };
+                let Some(next) = next else { return };
+                // The adapter answers after the Android UI action completes.
+                next();
+            }
+        }));
+    }
+
+    pub(crate) fn generation(&self) -> Option<u64> {
+        let privacy = self.privacy.lock_unpoisoned();
+        (privacy.changes == 0).then_some(privacy.generation)
+    }
+
+    pub(crate) fn begin_privacy_change(&self) {
+        let mut privacy = self.privacy.lock_unpoisoned();
+        privacy.generation = privacy.generation.wrapping_add(1);
+        privacy.changes += 1;
+    }
+
+    pub(crate) fn end_privacy_change(&self) {
+        self.privacy.lock_unpoisoned().changes -= 1;
+    }
+
+    pub(crate) fn can_display(
+        &self,
+        target: &AndroidWarmTarget,
+        marker: impl FnOnce(AndroidNoticeChannel) -> Option<Option<RoomScopedReadMarkerPosition>>,
+    ) -> bool {
+        self.generation() == Some(target.generation)
+            && target.channel().is_ok_and(|channel| {
+                channel.is_none_or(|(channel, position)| {
+                    marker(channel).is_some_and(|read| read < Some(position))
+                })
+            })
+            && self.generation() == Some(target.generation)
+    }
+
+    pub(crate) fn display_if_current(
+        &self,
+        target: &AndroidWarmTarget,
+        marker: impl FnOnce(AndroidNoticeChannel) -> Option<Option<RoomScopedReadMarkerPosition>>,
+        display: impl FnOnce() -> bool,
+    ) -> bool {
+        if !self.can_display(target, marker) {
+            return false;
+        }
+        // The UI commits the receipt and notification synchronously while this
+        // generation is valid. A chat-lock command enters the same gate before
+        // it changes the lock or the hidden setting.
+        let privacy = self.privacy.lock_unpoisoned();
+        privacy.changes == 0 && privacy.generation == target.generation && display()
+    }
+
+    pub(crate) fn displayed(
+        &self,
+        channel: AndroidNoticeChannel,
+        position: RoomScopedReadMarkerPosition,
+    ) {
+        self.displayed.lock_unpoisoned().insert(channel, position);
+    }
+
+    pub(crate) fn may_dismiss(
+        &self,
+        channel: AndroidNoticeChannel,
+        through: Option<RoomScopedReadMarkerPosition>,
+    ) -> bool {
+        self.displayed
+            .lock_unpoisoned()
+            .get(&channel)
+            .is_none_or(|position| Some(*position) <= through)
+    }
+
+    pub(crate) fn dismissed(&self, channel: AndroidNoticeChannel) {
+        self.displayed.lock_unpoisoned().remove(&channel);
+    }
+
+    pub(crate) fn cleared(&self) {
+        self.displayed.lock_unpoisoned().clear();
     }
 }
 
-pub(crate) fn android_notice_target(notice: &Notice) -> Option<&str> {
-    notice.target.as_deref()
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct AndroidNoticeChannel {
+    pub room: RoomId,
+    pub channel: RoomChannelId,
+}
+
+impl AndroidNoticeChannel {
+    fn tag(self) -> String {
+        use crate::state::encode_id;
+        format!(
+            "channel:{}/{}",
+            encode_id(self.room.as_bytes()),
+            encode_id(self.channel.as_bytes())
+        )
+    }
+
+    pub(crate) fn from_tag(tag: &str) -> Option<Self> {
+        let (room, channel) = tag.strip_prefix("channel:")?.split_once('/')?;
+        let room = data_encoding::HEXLOWER
+            .decode(room.as_bytes())
+            .ok()?
+            .try_into()
+            .ok()?;
+        let channel = data_encoding::HEXLOWER
+            .decode(channel.as_bytes())
+            .ok()?
+            .try_into()
+            .ok()?;
+        Some(Self {
+            room: RoomId::from_bytes(room),
+            channel: RoomChannelId::from_bytes(channel),
+        })
+    }
+}
+
+/// The existing Android plugin forwards this private envelope in its target argument.
+/// Only navigation, never the envelope, is saved in a tap receipt.
+#[derive(serde::Serialize, Deserialize)]
+pub(crate) struct AndroidWarmTarget {
+    pub session: u64,
+    pub generation: u64,
+    pub tag: Option<String>,
+    position: Option<String>,
+    pub navigation: Option<String>,
+}
+
+impl AndroidWarmTarget {
+    pub(crate) fn new(
+        notice: &Notice,
+        session: u64,
+        generation: u64,
+        channel: Option<(AndroidNoticeChannel, RoomScopedReadMarkerPosition)>,
+    ) -> Self {
+        let (tag, position) = channel.map_or((None, None), |(channel, position)| {
+            let mut key = [0; 40];
+            key[..8].copy_from_slice(&position.created_at_ms.to_be_bytes());
+            key[8..].copy_from_slice(position.operation_id.as_bytes());
+            (Some(channel.tag()), Some(crate::state::encode_id(&key)))
+        });
+        Self {
+            session,
+            generation,
+            tag,
+            position,
+            navigation: notice.target.clone(),
+        }
+    }
+
+    fn channel(&self) -> Result<Option<(AndroidNoticeChannel, RoomScopedReadMarkerPosition)>, ()> {
+        match (&self.tag, &self.position) {
+            (None, None) => Ok(None),
+            (Some(tag), Some(position)) => {
+                let channel = AndroidNoticeChannel::from_tag(tag).ok_or(())?;
+                let decoded = data_encoding::HEXLOWER
+                    .decode(position.as_bytes())
+                    .map_err(|_| ())?;
+                let key: [u8; 40] = decoded.try_into().map_err(|_| ())?;
+                let (time, operation) = key.split_at(8);
+                Ok(Some((
+                    channel,
+                    RoomScopedReadMarkerPosition::new(
+                        u64::from_be_bytes(time.try_into().map_err(|_| ())?),
+                        RoomOperationId::from_bytes(operation.try_into().map_err(|_| ())?),
+                    ),
+                )))
+            }
+            _ => Err(()),
+        }
+    }
 }
 
 type ReportedChannels = HashMap<(AccountId, RoomId, RoomChannelId), ReportedChannel>;
@@ -346,6 +540,8 @@ static TOLD_COUNTS: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
 /// Forgets the policy and every "told" mark: they belong to the account that
 /// just ended, and the next account installs its own policy.
 pub(crate) fn forget_process_state() {
+    #[cfg(target_os = "android")]
+    crate::android_background::forget_notice_session();
     let mut policy = SESSION.policy.lock_unpoisoned();
     let mut channels = SESSION.channels.lock_unpoisoned();
     *policy = None;
@@ -712,6 +908,9 @@ pub(crate) fn tell_yapp_reminders(
     state: &crate::state::DesktopState,
     due: &crate::yapp_notify::Due,
 ) {
+    let Some(generation) = crate::android_background::notice_generation(state) else {
+        return;
+    };
     let Some(account) = state.event_account_id() else {
         return;
     };
@@ -741,7 +940,7 @@ pub(crate) fn tell_yapp_reminders(
         state.chat_lock_entry_hidden(),
         chat_locked,
     ) {
-        crate::android_background::notify(&account, &notice);
+        crate::android_background::notify(&account, &notice, generation, None);
     }
 }
 
@@ -1251,13 +1450,12 @@ impl NoticeRoles {
         state: &crate::state::DesktopState,
         room: RoomId,
         account: AccountId,
-        since: u64,
-        views: &[ChannelNoticeView<'_>],
+        views: &[&ChannelNoticeView<'_>],
     ) -> Self {
         let eligible = || {
-            views.iter().filter(|view| {
-                view.role_eligible && !view.newcomer && view.eligible(account, since)
-            })
+            views
+                .iter()
+                .filter(|view| view.role_eligible && !view.newcomer)
         };
         let plain = eligible().any(|view| view.any_unreferenced_text(|text| text.contains('@')));
         if !plain
@@ -1297,15 +1495,11 @@ impl NoticeRoles {
 type ChannelCandidate<'m, 'a> = (&'m ChannelNoticeView<'a>, bool);
 
 fn channel_candidates<'m, 'a>(
-    messages: &'m [ChannelNoticeView<'a>],
-    account: AccountId,
-    since: u64,
+    messages: impl Iterator<Item = &'m ChannelNoticeView<'a>>,
     own_names: &[String],
     roles: &NoticeRoles,
 ) -> Vec<ChannelCandidate<'m, 'a>> {
     messages
-        .iter()
-        .filter(|message| message.eligible(account, since))
         .map(|message| (message, message.mentions(own_names, roles)))
         .collect()
 }
@@ -1337,7 +1531,7 @@ async fn channel_message(
     room_id: RoomId,
     channel_id: RoomChannelId,
     since: u64,
-    post: impl FnOnce(&str, &Notice) + Send,
+    post: impl FnOnce(&str, &Notice, RoomScopedReadMarkerPosition) + Send,
 ) {
     use crate::state::encode_id;
 
@@ -1379,9 +1573,6 @@ async fn channel_message(
                         .collect(),
                     None => views,
                 };
-                let roles = NoticeRoles::read(state, room_id, account_id, since, &views);
-                let mut candidates =
-                    channel_candidates(&views, account_id, since, &policy.own_names, &roles);
                 #[cfg(test)]
                 {
                     let pause = session.before_dispatch.lock_unpoisoned().take();
@@ -1396,10 +1587,6 @@ async fn channel_message(
                 else {
                     return Ok(());
                 };
-                if active.own_names != policy.own_names {
-                    candidates =
-                        channel_candidates(&views, account_id, since, &active.own_names, &roles);
-                }
                 let level = channel_level(active, &space, &channel);
                 let target = ChatLockTarget::room(room_id);
                 let was_chat_locked = state.chat_lock_is_locked(target);
@@ -1427,14 +1614,24 @@ async fn channel_message(
                     return Ok(());
                 };
                 let reported = channels.as_ref().and_then(|channels| channels.get(&key));
-                candidates.retain(|(message, mention)| {
-                    level_admits(level, *mention)
-                        && marker.is_none_or(|marker| message.position > marker)
-                        && reported.is_none_or(|reported| {
-                            message.position > reported.read_through
-                                && !reported.operations.contains(&message.position.operation_id)
-                        })
-                });
+                let fresh: Vec<_> = views
+                    .iter()
+                    .filter(|message| {
+                        message.eligible(account_id, since)
+                            && marker.is_none_or(|marker| message.position > marker)
+                            && reported.is_none_or(|reported| {
+                                message.position > reported.read_through
+                                    && !reported.operations.contains(&message.position.operation_id)
+                            })
+                    })
+                    .collect();
+                if fresh.is_empty() {
+                    return Ok(());
+                }
+                let roles = NoticeRoles::read(state, room_id, account_id, &fresh);
+                let mut candidates =
+                    channel_candidates(fresh.into_iter(), &active.own_names, &roles);
+                candidates.retain(|(_, mention)| level_admits(level, *mention));
                 let Some((subject, mention)) = channel_subject(&candidates) else {
                     return Ok(());
                 };
@@ -1478,7 +1675,7 @@ async fn channel_message(
                     )
                 };
                 tracing::info!(mention, count, "background notice: channel message posted");
-                post(&account, &notice);
+                post(&account, &notice, subject.position);
                 Ok(())
             },
         )
@@ -1504,9 +1701,10 @@ mod watcher {
     use tokio::sync::broadcast::error::RecvError;
 
     use super::{
-        ChannelMessage, SESSION, call_notice, channel_level, channel_message, chat_locked_notice,
-        count_told, direct_message_open, direct_notice, direct_open, direct_target, first_tell,
-        locked, news_from, policy, shown_caller, summarized, thread_level_admits, thread_notice,
+        AndroidNoticeChannel, ChannelMessage, SESSION, call_notice, channel_level, channel_message,
+        chat_locked_notice, count_told, direct_message_open, direct_notice, direct_open,
+        direct_target, first_tell, locked, news_from, policy, shown_caller, summarized,
+        thread_level_admits, thread_notice,
     };
     use crate::{
         android_background,
@@ -1516,6 +1714,7 @@ mod watcher {
     /// Follows the events of the module doc for as long as the state lives.
     pub(crate) fn spawn(runtime: &std::sync::Arc<crate::account_host::AccountRuntime>) {
         let state = std::sync::Arc::clone(runtime.state());
+        android_background::start_notice_session(&state);
         let mut invalidations = state.subscribe_state_invalidations();
         let mut calls = state.subscribe_dm_call();
         // The Lock setting the lock-screen call screen reads; Rust holds the truth.
@@ -1536,10 +1735,15 @@ mod watcher {
                                         direct(&state, &account, &peer, since).await;
                                     }
                                     StateInvalidationScope::SpaceChannel { room_id, channel_id } => {
-                                        channel_message(
-                                            &SESSION, &state, invalidation.account_id, *room_id, *channel_id,
-                                            since, android_background::notify,
-                                        ).await;
+                                        if let Some(generation) = android_background::notice_generation(&state) {
+                                            let key = AndroidNoticeChannel { room: *room_id, channel: *channel_id };
+                                            channel_message(
+                                                &SESSION, &state, invalidation.account_id, *room_id, *channel_id,
+                                                since, |account, notice, position| {
+                                                    android_background::notify(account, notice, generation, Some((key, position)));
+                                                },
+                                            ).await;
+                                        }
                                     }
                                     StateInvalidationScope::SpaceThreadActivity {
                                         room_id,
@@ -1595,6 +1799,9 @@ mod watcher {
     }
 
     async fn direct(state: &DesktopState, account: &str, peer: &str, since: u64) {
+        let Some(generation) = android_background::notice_generation(state) else {
+            return;
+        };
         // Never a text or an id in the log (m12).
         let Some(policy) = policy().filter(|policy| policy.account_id == account) else {
             tracing::info!("background notice: suppressed, no notification policy from the app");
@@ -1634,7 +1841,12 @@ mod watcher {
         } else {
             direct_notice(&policy, peer, text, app_locked)
         };
-        android_background::notify(account, &summarized(&policy, notice, count));
+        android_background::notify(
+            account,
+            &summarized(&policy, notice, count),
+            generation,
+            None,
+        );
     }
 
     /// docs/design/threads.md: a new message of a followed thread, or one
@@ -1650,6 +1862,9 @@ mod watcher {
         mention: bool,
         since: u64,
     ) {
+        let Some(generation) = android_background::notice_generation(state) else {
+            return;
+        };
         let Some(policy) = policy().filter(|policy| policy.account_id == account) else {
             return;
         };
@@ -1696,7 +1911,12 @@ mod watcher {
             thread_notice(&policy, space, channel, thread, &message, app_locked)
         };
         tracing::info!(mention, count, "background notice: thread message posted");
-        android_background::notify(account, &summarized(&policy, notice, count));
+        android_background::notify(
+            account,
+            &summarized(&policy, notice, count),
+            generation,
+            None,
+        );
     }
 
     /// Rings for an incoming DM call while in the background; whether it rang.

@@ -113,6 +113,8 @@ pub async fn chat_lock_set(
     app: AppHandle,
     state: Active,
 ) -> Result<ChatLockStatus, CommandError> {
+    #[cfg(target_os = "android")]
+    let notice_change = crate::android_background::begin_chat_notice_change(&state);
     let status = state
         .chat_lock_set(
             &chat,
@@ -130,8 +132,12 @@ pub async fn chat_lock_set(
         // guess a platform's per-conversation tag for a locked Space's channels.
         #[cfg(desktop)]
         crate::system_notification::retract_all(&app);
-        #[cfg(mobile)]
+        #[cfg(target_os = "ios")]
         crate::push_commands::clear_delivered_notifications();
+    }
+    #[cfg(target_os = "android")]
+    if let Some(change) = notice_change {
+        change.finish(locked);
     }
     arm_idle_close(&app, &state);
     emit(&app, &state, &status);
@@ -144,7 +150,13 @@ pub async fn chat_lock_set_code(
     app: AppHandle,
     state: Active,
 ) -> Result<ChatLockSession, CommandError> {
+    #[cfg(target_os = "android")]
+    let notice_change = crate::android_background::begin_chat_notice_change(&state);
     let session = state.chat_lock_set_code(code.as_deref()).await?;
+    #[cfg(target_os = "android")]
+    if let Some(change) = notice_change {
+        change.finish(false);
+    }
     arm_idle_close(&app, &state);
     emit(&app, &state, &session.status);
     Ok(session)
@@ -156,7 +168,13 @@ pub async fn chat_lock_set_entry_hidden(
     app: AppHandle,
     state: Active,
 ) -> Result<ChatLockSession, CommandError> {
+    #[cfg(target_os = "android")]
+    let notice_change = crate::android_background::begin_chat_notice_change(&state);
     let session = state.chat_lock_set_entry_hidden(hidden).await?;
+    #[cfg(target_os = "android")]
+    if let Some(change) = notice_change {
+        change.finish(hidden);
+    }
     arm_idle_close(&app, &state);
     emit(&app, &state, &session.status);
     Ok(session)
@@ -169,6 +187,8 @@ pub async fn chat_lock_reset_code(
     app: AppHandle,
     state: Active,
 ) -> Result<ChatLockStatus, CommandError> {
+    #[cfg(target_os = "android")]
+    let notice_change = crate::android_background::begin_chat_notice_change(&state);
     let status = state
         .chat_lock_reset_code(ChatLockGate {
             password,
@@ -176,6 +196,10 @@ pub async fn chat_lock_reset_code(
             reason: copy.reason().to_owned(),
         })
         .await?;
+    #[cfg(target_os = "android")]
+    if let Some(change) = notice_change {
+        change.finish(false);
+    }
     arm_idle_close(&app, &state);
     emit(&app, &state, &status);
     Ok(status)

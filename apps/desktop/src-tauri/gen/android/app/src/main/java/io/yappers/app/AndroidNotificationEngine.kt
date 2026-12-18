@@ -208,11 +208,21 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   /** Rust's notification while the webview is paused (#3). */
   fun showBackground(accountId: String, title: String, body: String, target: String?): Boolean {
     if (closed || activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return false
+    if (target.isNullOrEmpty() || target.length > 2048) return false
+    val envelope = try { JSONObject(target) } catch (_: Exception) { return false }
+    val tag = if (envelope.isNull("tag")) null else envelope.optString("tag")
+    if (tag != null && !tag.matches(Regex("channel:[0-9a-f]{64}/[0-9a-f]{64}"))) return false
+    val navigation = if (envelope.isNull("navigation")) "" else envelope.optString("navigation")
+    if (tag != null && navigation.isNotEmpty() && conversationTag(navigation) != tag) return false
     // The authenticated message observer, not fetched control-item counts, decides what is new.
     // Warm, locally decrypted notices follow the device's content and Lock settings.
     // ColdPushNotifications remains generic and never starts the core.
-    return post(accountId, title, body, target ?: "", false, null, false, "")
+    return post(accountId, title, body, navigation, false, null, false, "",
+      warm = WarmDelivery(target, tag))
   }
+
+  private data class WarmDelivery(val envelope: String, val tag: String?)
+  private external fun nativeDisplayWarmNotice(accountId: String, envelope: String, display: Runnable): Boolean
 
   /** An incoming call while the webview is paused: full screen where allowed, else heads-up. */
   fun ring(accountId: String, callId: String, title: String, body: String, target: String?,
@@ -223,11 +233,20 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   /** Removes `accountId`'s notices of the conversation `tag` names, as `conversationTag` posts them. */
   fun dismissConversation(accountId: String, tag: String) {
     if (accountId.isEmpty() || tag.isEmpty() || tag.startsWith("ring:")) return
+    val privacyClear = tag == "warm:privacy-clear"
+    if (privacyClear && queued?.optString("accountId") == accountId) {
+      queued = null
+      storage.edit().remove("queuedClick").apply()
+    }
     val receipts = readReceipts()
-    val read = receipts.filter { it.optString("tag") == tag && it.optString("accountId") == accountId }
+    val read = receipts.filter {
+      it.optString("accountId") == accountId && (privacyClear || it.optString("tag") == tag)
+    }
     if (read.isEmpty()) return
     read.forEach { cancel(it) }
-    receipts.removeAll { it.optString("tag") == tag && it.optString("accountId") == accountId }
+    receipts.removeAll {
+      it.optString("accountId") == accountId && (privacyClear || it.optString("tag") == tag)
+    }
     saveReceipts(receipts)
   }
   fun cancelRing(callId: String) { manager.cancel("ring:$callId", RING_ID); LockedCallActivity.endFor(callId) }
@@ -235,7 +254,8 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   private fun post(accountId: String, rawTitle: String, rawBody: String, targetText: String,
     quiet: Boolean, call: String?, video: Boolean, videoTitleHidden: String,
     caller: String? = null,
-    forceGeneric: Boolean = false): Boolean {
+    forceGeneric: Boolean = false,
+    warm: WarmDelivery? = null): Boolean {
     if (accountId != context.optString("accountId") || context.optString("accountId").isEmpty() || !context.optBoolean("enabled", false) ||
       context.optBoolean("doNotDisturb", false) || !status().optBoolean("enabled")) return false
     val locked = context.optBoolean("locked", true)
@@ -256,14 +276,10 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     val token = UUID.randomUUID().toString()
     // IDs remain in the private owned receipt while visible title/body are masked.
     val rawTarget = targetText.takeIf { validTarget(it) }
-    val tag = if (call != null) "ring:$call" else rawTarget?.let { conversationTag(it) } ?: token
+    val tag = if (call != null) "ring:$call" else warm?.tag ?: rawTarget?.let { conversationTag(it) } ?: token
     val id = if (call != null) RING_ID else MESSAGE_ID
     val receipt = JSONObject().put("token", token).put("tag", tag).put("accountId", context.getString("accountId"))
       .put("target", rawTarget ?: JSONObject.NULL).put("expires", System.currentTimeMillis() + 24 * 60 * 60 * 1000L)
-    val receipts = readReceipts().filter { it.optString("tag") != tag }.toMutableList()
-    receipts.add(receipt)
-    while (receipts.size > 128) { val old = receipts.removeAt(0); cancel(old) }
-    saveReceipts(receipts)
     // A ring opens only the narrow lock-screen call screen, never the app over the lock (F1).
     val tap = if (call != null) Intent(activity, LockedCallActivity::class.java).apply {
       data = Uri.parse("hub-notification://ring/$token")
@@ -293,7 +309,21 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     } else if (silent) builder.setSilent(true) else if (Build.VERSION.SDK_INT < 26) builder.setDefaults(Notification.DEFAULT_SOUND)
     val notice = builder.build()
     if (call != null) notice.flags = notice.flags or Notification.FLAG_INSISTENT
-    manager.notify(tag, id, notice)
+    val receipts = readReceipts().filter { it.optString("tag") != tag }.toMutableList()
+    // Rust may have invalidated the rendered preview while the UI command waited.
+    // Commit the tap receipt and display together under the current generation.
+    val display = Runnable {
+      receipts.add(receipt)
+      while (receipts.size > 128) { val old = receipts.removeAt(0); cancel(old) }
+      saveReceipts(receipts)
+      manager.notify(tag, id, notice)
+    }
+    if (warm == null) {
+      display.run()
+    } else if (!nativeDisplayWarmNotice(accountId, warm.envelope, display)) {
+      pending.cancel()
+      return false
+    }
     if (call == null) ColdPushNotifications.clearMessage(activity)
     return true
   }

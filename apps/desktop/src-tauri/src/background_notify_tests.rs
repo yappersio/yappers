@@ -16,8 +16,9 @@ use hub_core::{
 #[derive(Default)]
 struct DelayedAndroid {
     tasks: Mutex<Vec<AndroidNoticeTask>>,
-    visible: Mutex<Option<&'static str>>,
-    generation: AtomicU64,
+    receipts: Mutex<HashMap<String, (String, Option<String>)>>,
+    marker: Mutex<Option<RoomScopedReadMarkerPosition>>,
+    order: Mutex<Vec<String>>,
 }
 
 impl DelayedAndroid {
@@ -27,7 +28,7 @@ impl DelayedAndroid {
 
     fn release(&self) {
         loop {
-            // Independent blocking tasks are allowed to finish in reverse order.
+            // Independent workers would be allowed to finish in reverse order.
             let task = self.tasks.lock_unpoisoned().pop();
             match task {
                 Some(task) => task(),
@@ -35,86 +36,209 @@ impl DelayedAndroid {
             }
         }
     }
+
+    fn post(
+        self: &Arc<Self>,
+        queue: &Arc<AndroidNoticeQueue>,
+        notice: Notice,
+        channel: AndroidNoticeChannel,
+        position: RoomScopedReadMarkerPosition,
+    ) {
+        let target = AndroidWarmTarget::new(
+            &notice,
+            1,
+            queue.generation().unwrap(),
+            Some((channel, position)),
+        );
+        let encoded = serde_json::to_string(&target).unwrap();
+        let display = Arc::clone(self);
+        let worker = Arc::clone(queue);
+        queue.submit(
+            move || {
+                display.order.lock_unpoisoned().push(notice.body.clone());
+                let target: AndroidWarmTarget = serde_json::from_str(&encoded).unwrap();
+                let shown = worker.display_if_current(
+                    &target,
+                    |_| Some(*display.marker.lock_unpoisoned()),
+                    || {
+                        display.receipts.lock_unpoisoned().insert(
+                            target.tag.clone().unwrap(),
+                            (notice.body, target.navigation.clone()),
+                        );
+                        true
+                    },
+                );
+                if shown {
+                    worker.displayed(channel, position);
+                }
+            },
+            |task| self.schedule(task),
+        );
+    }
+
+    fn dismiss(self: &Arc<Self>, queue: &Arc<AndroidNoticeQueue>, channel: AndroidNoticeChannel) {
+        let display = Arc::clone(self);
+        let worker = Arc::clone(queue);
+        queue.submit(
+            move || {
+                display.order.lock_unpoisoned().push("dismiss".into());
+                if worker.may_dismiss(channel, *display.marker.lock_unpoisoned()) {
+                    display.receipts.lock_unpoisoned().remove(&channel.tag());
+                    worker.dismissed(channel);
+                }
+            },
+            |task| self.schedule(task),
+        );
+    }
+}
+
+fn android_channel_fixture() -> AndroidNoticeChannel {
+    AndroidNoticeChannel {
+        room: RoomId::from_bytes([7; 32]),
+        channel: RoomChannelId::from_bytes([8; 32]),
+    }
+}
+
+fn android_position(tag: u8) -> RoomScopedReadMarkerPosition {
+    RoomScopedReadMarkerPosition::new(10, RoomOperationId::from_bytes([tag; 32]))
+}
+
+fn android_notice(body: &str, target: Option<String>) -> Notice {
+    Notice {
+        title: "Sender".into(),
+        body: body.into(),
+        target,
+    }
 }
 
 #[test]
 fn notice_006_android_post_queued_before_dismissal_finishes_first() {
-    let queue = AndroidNoticeQueue;
+    let queue = Arc::new(AndroidNoticeQueue::default());
     let adapter = Arc::new(DelayedAndroid::default());
-    let display = Arc::clone(&adapter);
-    queue.submit(
-        move || *display.visible.lock_unpoisoned() = Some("read post"),
-        |task| adapter.schedule(task),
+    let channel = android_channel_fixture();
+    adapter.post(
+        &queue,
+        android_notice("read post", None),
+        channel,
+        android_position(1),
     );
-    let display = Arc::clone(&adapter);
-    queue.submit(
-        move || *display.visible.lock_unpoisoned() = None,
-        |task| adapter.schedule(task),
+    *adapter.marker.lock_unpoisoned() = Some(android_position(1));
+    adapter.dismiss(&queue, channel);
+    adapter.post(
+        &queue,
+        android_notice("next unread", None),
+        channel,
+        android_position(2),
     );
+    assert_eq!(adapter.tasks.lock_unpoisoned().len(), 1);
     adapter.release();
-    assert_eq!(*adapter.visible.lock_unpoisoned(), None);
+    assert_eq!(
+        adapter.order.lock_unpoisoned().as_slice(),
+        ["read post", "dismiss", "next unread"]
+    );
+    assert_eq!(
+        adapter.receipts.lock_unpoisoned()[&channel.tag()].0,
+        "next unread"
+    );
 }
 
 #[test]
 fn notice_006_android_dismissal_queued_before_the_next_unread_post_finishes_first() {
-    let queue = AndroidNoticeQueue;
+    let queue = Arc::new(AndroidNoticeQueue::default());
     let adapter = Arc::new(DelayedAndroid::default());
-    *adapter.visible.lock_unpoisoned() = Some("old post");
-    let display = Arc::clone(&adapter);
-    queue.submit(
-        move || *display.visible.lock_unpoisoned() = None,
-        |task| adapter.schedule(task),
-    );
-    let display = Arc::clone(&adapter);
-    queue.submit(
-        move || *display.visible.lock_unpoisoned() = Some("next unread"),
-        |task| adapter.schedule(task),
+    let channel = android_channel_fixture();
+    adapter.post(
+        &queue,
+        android_notice("old post", None),
+        channel,
+        android_position(1),
     );
     adapter.release();
-    assert_eq!(*adapter.visible.lock_unpoisoned(), Some("next unread"));
+    *adapter.marker.lock_unpoisoned() = Some(android_position(1));
+    adapter.dismiss(&queue, channel);
+    adapter.post(
+        &queue,
+        android_notice("next unread", None),
+        channel,
+        android_position(2),
+    );
+    // The old read can also be delivered after the next post was enqueued.
+    adapter.dismiss(&queue, channel);
+    assert_eq!(adapter.tasks.lock_unpoisoned().len(), 1);
+    adapter.release();
+    assert_eq!(
+        adapter.order.lock_unpoisoned().as_slice(),
+        ["old post", "dismiss", "next unread", "dismiss"]
+    );
+    assert_eq!(
+        adapter.receipts.lock_unpoisoned()[&channel.tag()].0,
+        "next unread"
+    );
 }
 
 #[test]
 fn notice_006_android_drops_a_preview_when_lock_changes_after_enqueue() {
-    let queue = AndroidNoticeQueue;
+    let queue = Arc::new(AndroidNoticeQueue::default());
     let adapter = Arc::new(DelayedAndroid::default());
-    let notice = Notice {
-        title: "private sender".into(),
-        body: "private text".into(),
-        target: Some("channel".into()),
-    };
-    let target = android_notice_target(&notice).map(str::to_owned);
-    let display = Arc::clone(&adapter);
-    queue.submit(
-        move || {
-            let generation = target
-                .as_deref()
-                .and_then(|target| serde_json::from_str::<serde_json::Value>(target).ok())
-                .and_then(|envelope| envelope["generation"].as_u64());
-            if generation
-                .is_none_or(|generation| generation == display.generation.load(Ordering::Acquire))
-            {
-                *display.visible.lock_unpoisoned() = Some("private text");
-            }
-        },
-        |task| adapter.schedule(task),
+    let channel = android_channel_fixture();
+    let navigation = serde_json::json!({
+        "kind": "channel",
+        "spaceId": encode_id(channel.room.as_bytes()),
+        "channelId": encode_id(channel.channel.as_bytes()),
+    })
+    .to_string();
+    adapter.post(
+        &queue,
+        android_notice("private text", Some(navigation)),
+        channel,
+        android_position(1),
     );
-    adapter.generation.fetch_add(1, Ordering::AcqRel);
-    *adapter.visible.lock_unpoisoned() = None; // The lock command finishes clearing.
+    queue.begin_privacy_change();
+    assert!(queue.generation().is_none());
+    adapter.receipts.lock_unpoisoned().clear(); // The lock command finishes clearing.
+    queue.end_privacy_change();
     adapter.release();
-    assert_eq!(*adapter.visible.lock_unpoisoned(), None);
+    assert!(adapter.receipts.lock_unpoisoned().is_empty());
+    adapter.post(
+        &queue,
+        android_notice("New message", None),
+        channel,
+        android_position(2),
+    );
+    adapter.release();
+    assert_eq!(
+        adapter.receipts.lock_unpoisoned()[&channel.tag()],
+        ("New message".into(), None)
+    );
 }
 
 #[test]
 fn notice_006_hidden_android_post_keeps_a_private_dismissal_key() {
-    let hidden = Notice {
-        title: "Yappers".into(),
-        body: "New message".into(),
-        target: None,
-    };
-    let first = android_notice_target(&hidden).expect("a hidden post needs a private channel key");
-    let second = android_notice_target(&hidden).expect("subsequent hidden posts need the same key");
-    assert_eq!(first, second);
+    let queue = Arc::new(AndroidNoticeQueue::default());
+    let adapter = Arc::new(DelayedAndroid::default());
+    let channel = android_channel_fixture();
+    adapter.post(
+        &queue,
+        android_notice("New message", None),
+        channel,
+        android_position(1),
+    );
+    adapter.release();
+    adapter.post(
+        &queue,
+        android_notice("2 new messages", None),
+        channel,
+        android_position(2),
+    );
+    adapter.release();
+    let receipts = adapter.receipts.lock_unpoisoned();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[&channel.tag()], ("2 new messages".into(), None));
+    drop(receipts);
+    *adapter.marker.lock_unpoisoned() = Some(android_position(2));
+    adapter.dismiss(&queue, channel);
+    adapter.release();
+    assert!(adapter.receipts.lock_unpoisoned().is_empty());
 }
 
 struct NoticeRoom {
@@ -276,7 +400,7 @@ impl NoticeRoom {
             self.room,
             self.channel,
             session.since.load(Ordering::Acquire),
-            |account, notice| {
+            |account, notice, _position| {
                 assert_eq!(account, encode_id(self.reader_id.as_bytes()));
                 posts.push(notice.clone());
             },
@@ -789,6 +913,7 @@ async fn notice_006_reported_pages_do_not_resolve_roles_at_64_and_128() {
         let replay = NOTICE_ROLE_READS.with(|reads| reads.replace(0));
         visits.push((size, fresh, replay));
     }
+    eprintln!("Role rows by fixture size, first post, and replay: {visits:?}");
     assert!(
         visits.iter().all(|&(_, _, replay)| replay == 0),
         "{visits:?}"
@@ -1228,9 +1353,9 @@ fn test_subject<'m, 'a>(
     marker: Option<RoomScopedReadMarkerPosition>,
 ) -> Option<(u64, &'m ChannelNoticeView<'a>, bool, usize)> {
     let mut candidates = channel_candidates(
-        messages,
-        test_author(account),
-        since,
+        messages
+            .iter()
+            .filter(|message| message.eligible(test_author(account), since)),
         names,
         &NoticeRoles::default(),
     );
