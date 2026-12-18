@@ -116,6 +116,17 @@ fn installed(
     Ok(value)
 }
 
+pub(super) fn at_or_below_install(
+    search: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    identity: RestoreDecisionIdentity,
+    version: AccountBackupVersion,
+) -> Result<bool, StoreError> {
+    Ok(
+        installed(search, identity)?
+            .is_some_and(|done| version.counter <= done.key.version.counter),
+    )
+}
+
 impl AccountBackupAdoptionRepository<'_> {
     /// A Settings selection belongs to its file importer, including while
     /// unbegun. Do not ask the restore-only decision loader to authorize it.

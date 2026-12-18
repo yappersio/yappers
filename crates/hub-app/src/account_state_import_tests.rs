@@ -535,12 +535,12 @@ fn concurrent_restore_offers_keep_the_newest_backup_whatever_order_they_commit_i
         (newer_kept, older_kept)
     });
     let held = held_restore_backup(restoring, offers.owner);
-    assert!(newer_kept);
+    assert!(newer_kept.unwrap().journaled());
     assert!(
         held.as_deref() == Some(offers.newer.as_slice()),
-        "the older copy committed last replaced the newer one (older kept: {older_kept})"
+        "the older copy committed last replaced the newer one (older kept: {older_kept:?})"
     );
-    assert!(!older_kept);
+    assert_eq!(older_kept, Some(hub_store::AccountBackupOffer::HeldNewer));
     let RestoreOffers {
         restoring,
         owner,

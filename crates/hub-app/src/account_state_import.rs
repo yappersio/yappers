@@ -374,16 +374,6 @@ impl HubApp {
         Ok(review)
     }
 
-    /// A hash alone cannot identify the floors and attempt shown in an older-file warning.
-    /// Callers capture a review before showing it and pass it to select_account_backup_reviewed.
-    pub fn confirm_older_account_backup_for_restore(
-        &self,
-        _blob: &[u8],
-        _expected_ciphertext_hash: [u8; 32],
-    ) -> Result<PendingAccountBackupAdoption, AccountBackupImportError> {
-        Err(AccountBackupImportError::Changed)
-    }
-
     fn check_settings_takeover(
         &self,
         held: &PendingAccountBackupAdoption,
@@ -591,6 +581,17 @@ impl HubApp {
         &self,
         blob: &[u8],
     ) -> Result<bool, AccountBackupImportError> {
+        Ok(self
+            .receive_restore_offer(blob)?
+            .is_some_and(|offer| offer.journaled()))
+    }
+
+    /// A retained second slot is live even when it did not win the journal.
+    /// A refused copy must never be eligible for selection from this answer.
+    pub(crate) fn receive_restore_offer(
+        &self,
+        blob: &[u8],
+    ) -> Result<Option<hub_store::AccountBackupOffer>, AccountBackupImportError> {
         self.offer_retrieved_backup_for_restore_with(blob, || {})
     }
 
@@ -600,7 +601,7 @@ impl HubApp {
         &self,
         blob: &[u8],
         before_commit: impl FnOnce(),
-    ) -> Result<bool, AccountBackupImportError> {
+    ) -> Result<Option<hub_store::AccountBackupOffer>, AccountBackupImportError> {
         let account = self.restoring_backup_owner(blob)?;
         // R-M1: a copy this run found it can never adopt is not journaled again.
         let ciphertext_hash = decode_account_backup(blob)
@@ -613,7 +614,7 @@ impl HubApp {
                 .store()
                 .has_isolated_restore_copy(ciphertext_hash, blob)?
         {
-            return Ok(false);
+            return Ok(None);
         }
         match self.observe_restore_backup_floor(account, blob) {
             Ok(()) => {}
@@ -622,7 +623,7 @@ impl HubApp {
                 // floor comparison. Preserve the sealed file off the live queue.
                 self.store()
                     .isolate_restore_conflict(ciphertext_hash, blob)?;
-                return Ok(false);
+                return Ok(None);
             }
             Err(error) => return Err(error),
         }
@@ -960,7 +961,7 @@ impl HubApp {
             if let Some(merge) = &returning
                 && merge.pairs_left_alone.contains(&peer)
             {
-                lanes_left += 1;
+                lanes_left += usize::from(!merge.excluded.contains(&peer));
                 continue;
             }
             match self.merge_backup_relationship(owner, relationship, openings) {
@@ -1123,9 +1124,16 @@ impl HubApp {
             .then_some(snapshot.preferences),
         };
         if adoption.is_complete() {
-            self.store()
-                .own_account_backup_versions()
-                .observe_adopted(owner, version)?;
+            // A policy exclusion is final, but does not establish ancestry
+            // for the branch whose evidence was intentionally left out.
+            if returning
+                .as_ref()
+                .is_none_or(|merge| merge.excluded.is_empty())
+            {
+                self.store()
+                    .own_account_backup_versions()
+                    .observe_adopted(owner, version)?;
+            }
         } else if !source_kept {
             self.store()
                 .keep_found_restore_copy(ciphertext_hash, blob)?;

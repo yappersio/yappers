@@ -50,6 +50,8 @@ pub(super) struct Returning {
     /// since the copy (this device holds the pair, and they neither are a friend here nor come
     /// back).
     pub(super) pairs_left_alone: HashSet<AccountId>,
+    /// Deliberate exclusions need no further evidence or retries.
+    pub(super) excluded: HashSet<AccountId>,
 }
 
 impl Returning {
@@ -140,7 +142,7 @@ impl Returning {
                 }
             })
             .collect::<HashSet<_>>();
-        let pairs_left_alone = snapshot
+        let pairs_left_alone: HashSet<_> = snapshot
             .relationships
             .as_slice()
             .iter()
@@ -151,6 +153,11 @@ impl Returning {
                         && !friends.contains(peer)
                         && !matches!(app.holds_relationship(owner, *peer), Ok(false)))
             })
+            .collect();
+        let excluded = pairs_left_alone
+            .iter()
+            .copied()
+            .filter(|peer| blocked.contains_key(peer) || newest_local_removal(*peer).is_some())
             .collect();
         let directory = crate::scoped_room::local_space_directory(app).ok();
         let listed: HashSet<_> = directory
@@ -176,6 +183,7 @@ impl Returning {
             repairs,
             spaces,
             pairs_left_alone,
+            excluded,
         })
     }
 

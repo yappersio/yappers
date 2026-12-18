@@ -651,8 +651,17 @@ fn cutoff_003_older_warning_expires_when_only_the_floor_changes() {
         target.select_account_backup_reviewed(&review, older.bytes(), &[]),
         Err(crate::AccountBackupImportError::Changed)
     ));
+    // Remembering only the held hash must never let a stale review through.
+    assert_eq!(
+        target
+            .pending_account_backup_adoption()
+            .unwrap()
+            .unwrap()
+            .ciphertext_hash,
+        selection.ciphertext_hash
+    );
     assert!(matches!(
-        target.confirm_older_account_backup_for_restore(older.bytes(), selection.ciphertext_hash),
+        target.stage_account_backup_for_restore(older.bytes()),
         Err(crate::AccountBackupImportError::Changed)
     ));
     let fresh = target

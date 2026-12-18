@@ -52,6 +52,20 @@ fn local_seal(
     }))
 }
 
+fn checked_local_seal(
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    identity: LocalIdentity,
+    state: OwnAccountBackupVersionState,
+) -> Result<Option<AccountBackupVersion>, OwnAccountBackupVersionError> {
+    match local_seal(table, identity, state) {
+        Err(OwnAccountBackupVersionError::Corrupt) => {
+            crate::restore_backup_search::isolate(table, &local_seal_key(identity))?;
+            Ok(None)
+        }
+        other => other,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OwnAccountBackupSignedFloor {
     pub version: AccountBackupVersion,
@@ -273,11 +287,32 @@ impl OwnAccountBackupVersionRepository<'_> {
         {
             return Ok(state.adopted_floor);
         }
-        local_seal(
+        match local_seal(
             &read.open_table(schema::RESTORE_BACKUP_SEARCH)?,
             identity,
             state,
-        )
+        ) {
+            Err(OwnAccountBackupVersionError::Corrupt) => {}
+            result => return result,
+        }
+        drop(read);
+        // Re-read both rows under the writer. A concurrent successful seal
+        // must never be archived on the strength of an older read.
+        let write = crate::durable_write(&self.store.database())?;
+        let state = read_state(
+            &write.open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)?,
+            identity.account_id(),
+        )?;
+        let predecessor = match state.adopted_floor {
+            Some(version) => Some(version),
+            None => checked_local_seal(
+                &mut write.open_table(schema::RESTORE_BACKUP_SEARCH)?,
+                identity,
+                state,
+            )?,
+        };
+        write.commit()?;
+        Ok(predecessor)
     }
 
     /// Commit the complete seal and its predecessor bookkeeping atomically.
@@ -441,7 +476,7 @@ impl OwnAccountBackupVersionRepository<'_> {
                     && state.adopted_floor.is_none()
                 {
                     let mut search = write.open_table(schema::RESTORE_BACKUP_SEARCH)?;
-                    let previous = local_seal(&search, identity, state)?;
+                    let previous = checked_local_seal(&mut search, identity, state)?;
                     if incoming.version.author_device_id != identity.device_id()
                         || unsigned.ext.author_device_generation
                             != Some(identity.device_generation())

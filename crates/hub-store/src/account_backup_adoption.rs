@@ -265,6 +265,26 @@ impl ReviewedBackupDecision {
         self.mode
     }
 
+    pub fn deferred_friend(&self) -> bool {
+        matches!(
+            self.mode,
+            BackupDecisionMode::Restore {
+                source: RestoreAttemptSource::Friend,
+                defer: true,
+            }
+        ) && self.history == history_digest(&[])
+    }
+
+    /// For a directly requested replacement the reviewed snapshot identifies
+    /// the previous deferred offer, whose encrypted file is still retained.
+    pub fn displaced_friend_offer(&self) -> Option<[u8; 32]> {
+        let held = self.context.held?;
+        (self.deferred_friend()
+            && self.context.decision_digest.is_some()
+            && held.hash != self.copy.hash)
+            .then_some(held.hash)
+    }
+
     pub fn intent(&self) -> BackupDecisionIntent {
         self.intent
     }
@@ -755,10 +775,16 @@ impl AccountBackupAdoptionRepository<'_> {
     /// and a begun import are never eligible for this transition.
     pub fn request_restore_offer(
         &self,
+        previous: &ReviewedBackupDecision,
         review: &ReviewedBackupDecision,
         blob: &[u8],
         now_ms: u64,
     ) -> Result<PendingAccountBackupAdoption, AccountBackupAdoptionError> {
+        if !previous.deferred_friend()
+            || review.context.decision_digest != Some(*blake3::hash(&previous.encode()?).as_bytes())
+        {
+            return Err(AccountBackupAdoptionError::Changed);
+        }
         self.commit_reviewed(review, blob, &[], now_ms, DecisionAction::RequestOffer)
     }
 
@@ -860,16 +886,14 @@ impl AccountBackupAdoptionRepository<'_> {
             let found = crate::restore_backup_search::found_copy_key(&copy.ciphertext_hash);
             if !friend
                 || held.begun
-                || (held.chosen && prior.is_none())
-                || prior.as_ref().is_some_and(|saved| {
-                    !matches!(
-                        saved.mode,
-                        BackupDecisionMode::Restore {
-                            source: RestoreAttemptSource::Friend,
-                            defer: true
-                        }
-                    ) || saved.history != history_digest(&[])
-                })
+                || !prior
+                    .as_ref()
+                    .is_some_and(ReviewedBackupDecision::deferred_friend)
+                || self::restore_progress::at_or_below_install(
+                    &search,
+                    context.identity,
+                    copy.backup_version,
+                )?
                 || !search
                     .get(found.as_slice())?
                     .is_some_and(|row| row.value() == blob)

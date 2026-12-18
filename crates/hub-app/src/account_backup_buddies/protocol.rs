@@ -1084,6 +1084,7 @@ pub(crate) async fn retrieve_backup_for_restore(
             .map(|identity| identity.device_id());
         let mut keys = Vec::with_capacity(copies.len());
         let mut journaled = false;
+        let mut refused = false;
         for (held, file) in copies {
             if own_device == Some(held.version.author_device_id) {
                 tracing::info!(
@@ -1094,9 +1095,14 @@ pub(crate) async fn retrieve_backup_for_restore(
             }
             // A successful receive is replayable, even if the journal already holds
             // a different copy. A failed save follows the ordinary fetch retry path.
-            let kept = app
-                .offer_retrieved_backup_for_restore(&file)
-                .map_err(|_| BackupExchangeError::State)?;
+            let Some(offer) = app
+                .receive_restore_offer(&file)
+                .map_err(|_| BackupExchangeError::State)?
+            else {
+                refused = true;
+                continue;
+            };
+            let kept = offer.journaled();
             tracing::info!(
                 version = held.version.counter,
                 bytes = file.len(),
@@ -1106,7 +1112,9 @@ pub(crate) async fn retrieve_backup_for_restore(
             keys.push(held);
             journaled |= kept;
         }
-        Ok(if keys.is_empty() {
+        Ok(if keys.is_empty() && refused {
+            RetrieveOutcome::NotHeld
+        } else if keys.is_empty() {
             RetrieveOutcome::OwnCopy
         } else {
             RetrieveOutcome::Copies { keys, journaled }
