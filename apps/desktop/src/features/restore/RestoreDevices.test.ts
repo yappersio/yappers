@@ -7,6 +7,7 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { DevicesStep } from "./RestoreOwner";
 
 const testState = vi.hoisted(() => ({
+  account: "a".repeat(64),
   hooks: null as DeviceHooks | null,
   liveDevices: [] as DeviceSnapshot[],
   passwordRequest: async (): Promise<string | null> => "",
@@ -36,7 +37,7 @@ vi.mock("../../state/canonical/canonicalStore", async (original) => {
   const store = await original<typeof import("../../state/canonical/canonicalStore")>();
   const getState = () => ({
     loadState: { kind: "ready", snapshot: { account: {
-      state: "ready", accountId: ACCOUNT, devices: { items: testState.liveDevices }, contacts: [],
+      state: "ready", accountId: testState.account, devices: { items: testState.liveDevices }, contacts: [],
     } } },
     acceptSnapshot: testState.acceptSnapshot,
   });
@@ -61,7 +62,7 @@ vi.mock("../../shared/ui/overlay/useConfirm", async (original) => ({
   useConfirm: () => testState.confirm,
 }));
 
-const ACCOUNT = "a".repeat(64);
+const ACCOUNT = testState.account;
 const text = enCatalog.devices.restore;
 
 function snapshot(id: string, extra: Partial<DeviceSnapshot> = {}): DeviceSnapshot {
