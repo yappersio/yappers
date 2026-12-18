@@ -322,7 +322,7 @@ fn authorized(engine: &McpEngine, token: &str) -> Session {
 }
 
 fn grant(engine: &McpEngine, change: impl FnOnce(&mut OwnerPolicy)) {
-    let (status, mut policy) = engine.access().local_status(Some(&owner_id()));
+    let (status, mut policy) = engine.access().local_status(Some(&owner_id())).unwrap();
     change(&mut policy);
     engine.access().set_owner_policy(&owner_id(), status.token_created_at_ms, policy).unwrap();
 }
@@ -576,7 +576,7 @@ async fn a_reply_for_the_owner_waits_when_asked_and_always_carries_the_mark() {
         policy.reply = Scope::of(vec![Target::Person { account: friend_a() }]);
         // "Ask me first" is the default.
     });
-    assert!(engine.access().local_status(Some(&owner_id())).1.reply_ask_first);
+    assert!(engine.access().local_status(Some(&owner_id())).unwrap().1.reply_ask_first);
     let listed = local_names(&engine, &session).await;
     assert!(listed.contains(&"send_user_dm") && listed.contains(&"approval_status"));
     let reply = json!({"account": friend_a(), "text": "on my way"});

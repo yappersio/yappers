@@ -164,6 +164,7 @@ struct BotService {
     service: HttpService,
     sessions: Arc<LocalSessionManager>,
     admission: Arc<tokio::sync::Mutex<()>>,
+    retired: tokio::sync::watch::Receiver<u64>,
 }
 
 #[derive(Clone)]
@@ -221,7 +222,8 @@ async fn handle(
         return unauthorized();
     };
     let credential = engine.is_local().then_some(credential);
-    let authorized = || credential.as_ref().is_none_or(|key| engine.access().is_current(key));
+    let authorized = || engine.access().enabled()
+        && credential.as_ref().is_none_or(|key| engine.access().is_current(key));
     // A local HTTP session belongs to the key that opened it.
     let key = Arc::as_ptr(&engine) as usize;
     let held = {
@@ -233,33 +235,32 @@ async fn handle(
             return unauthorized();
         }
         match services.get(&bot) {
-            Some(held) if held.engine == key && held.credential == credential => held.clone(),
+            Some(held) if held.engine == key && held.credential == credential
+                && matches!(held.retired.has_changed(), Ok(false)) => held.clone(),
             _ => {
                 let factory_engine = Arc::clone(&engine);
                 let mut manager = LocalSessionManager::default();
                 manager.session_config.keep_alive = Some(SESSION_IDLE);
                 let sessions = Arc::new(manager);
-                // Turning MCP off ends every open session of the bot at once (review finding 6):
-                // a client that held one starts over, with a key that works.
+                // Subscribe before rechecking access. Stop either observes this
+                // manager or prevents it from opening its first session.
+                let drained = engine.track_http_manager();
                 let mut turned_off = engine.turned_off();
-                let closing = Arc::downgrade(&sessions);
-                let closing_engine = Arc::downgrade(&engine);
-                let closing_key = credential.clone();
+                if !authorized() {
+                    return unauthorized();
+                }
+                let retired = turned_off.clone();
+                let admission = Arc::new(tokio::sync::Mutex::new(()));
+                let closing_gate = admission.clone();
+                let closing = sessions.clone();
                 tokio::spawn(async move {
-                    while turned_off.changed().await.is_ok() {
-                        let Some(sessions) = closing.upgrade() else {
-                            return;
-                        };
-                        if let (Some(engine), Some(key)) = (closing_engine.upgrade(), &closing_key)
-                            && engine.access().is_current(key)
-                        {
-                            continue;
-                        }
-                        let open: Vec<_> = sessions.sessions.write().await.drain().collect();
-                        for (_, handle) in open {
-                            let _ = handle.close().await;
-                        }
+                    let _ = turned_off.changed().await;
+                    let _guard = closing_gate.lock().await;
+                    let open: Vec<_> = closing.sessions.write().await.drain().collect();
+                    for (_, handle) in open {
+                        let _ = handle.close().await;
                     }
+                    drop(drained);
                 });
                 let factory_key = credential.clone();
                 let held = BotService {
@@ -281,7 +282,8 @@ async fn handle(
                         },
                     ),
                     sessions,
-                    admission: Arc::default(),
+                    admission,
+                    retired,
                 };
                 services.insert(bot.clone(), held.clone());
                 held
@@ -301,7 +303,8 @@ async fn handle(
             .into_response();
     }
     let _admission = held.admission.lock().await;
-    if !authorized() {
+    let mut retired = held.retired.clone();
+    if !authorized() || !matches!(retired.has_changed(), Ok(false)) {
         return unauthorized();
     }
     if held.sessions.sessions.read().await.len() >= MAX_SESSIONS {
@@ -315,11 +318,13 @@ async fn handle(
         )
             .into_response();
     }
-    held.service
-        .handle(request)
-        .await
-        .map(Body::new)
-        .into_response()
+    // A client can stop in the middle of the request body. Cancel its
+    // initialization before releasing admission to the drain task.
+    tokio::select! {
+        biased;
+        _ = retired.changed() => unauthorized(),
+        response = held.service.handle(request) => response.map(Body::new).into_response(),
+    }
 }
 
 /// Serves MCP over HTTP on `listener` until the task is dropped.

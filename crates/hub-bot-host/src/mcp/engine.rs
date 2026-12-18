@@ -26,7 +26,7 @@ use crate::protocol::Refusal;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex, PoisonError, Weak},
     time::{Duration, Instant},
 };
@@ -950,6 +950,8 @@ pub struct McpEngine {
     owner_dms: Mutex<Option<Arc<dyn OwnerDms>>>,
     /// Counts each time MCP is turned off: the HTTP layer closes the bot's sessions on it.
     turned_off: tokio::sync::watch::Sender<u64>,
+    /// One receiver per HTTP manager, held until its last session has closed.
+    http_drains: tokio::sync::watch::Sender<()>,
     /// The bot's DM conversations that changed since the engine started (from the account's
     /// own change events): peer -> the change number of its newest change.
     dm_changes: Mutex<(u64, BTreeMap<String, u64>)>,
@@ -1116,20 +1118,77 @@ fn private_granted(settings: &Settings, perm: Perm, space: &str, channel: &str) 
         || settings.grants.get(perm).names_channel(space, channel)
 }
 
-/// The accepted friends of a friend list (`state` absent counts as accepted), by account.
-fn friends_of(listed: &Value) -> BTreeMap<String, String> {
+/// The accepted friends in source order. Each account appears only once.
+fn friends_of(listed: &Value) -> Vec<(String, String)> {
+    let mut seen = HashSet::new();
     listed["friends"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|friend| friend["state"].is_null() || friend["state"] == "accepted")
         .filter_map(|friend| {
-            Some((
-                friend["account"].as_str()?.to_owned(),
+            let account = friend["account"].as_str()?;
+            seen.insert(account).then(|| (
+                account.to_owned(),
                 friend["name"].as_str().unwrap_or_default().to_owned(),
             ))
         })
         .collect()
+}
+
+/// The subset of scope targets that can match a DM, indexed once per listing.
+#[derive(Default)]
+struct DmTargets<'a> {
+    all: bool,
+    owners: bool,
+    peers: HashSet<&'a str>,
+}
+
+impl<'a> DmTargets<'a> {
+    fn new(targets: &'a [Target]) -> Self {
+        let mut index = Self::default();
+        for target in targets {
+            match target {
+                Target::AllDms => index.all = true,
+                Target::Owner => index.owners = true,
+                Target::Dm { account } | Target::Person { account } => {
+                    index.peers.insert(account);
+                }
+                Target::AllSpaces | Target::Space { .. } | Target::Channel { .. } | Target::Role { .. } => {}
+            }
+        }
+        index
+    }
+
+    fn matches(&self, account: &str, owner: bool) -> bool {
+        self.all || (owner && self.owners) || self.peers.contains(account)
+    }
+}
+
+fn dm_filter(scope: &super::scope::Scope) -> impl Fn(&str, bool) -> bool + '_ {
+    let include = DmTargets::new(&scope.include);
+    let exclude = DmTargets::new(&scope.exclude);
+    move |peer, owner| include.matches(peer, owner) && !exclude.matches(peer, owner)
+}
+
+/// The Space discovery part of Scope::reaches_space, shared by every row of a listing.
+fn space_filter(scope: &super::scope::Scope) -> impl Fn(&str) -> bool + '_ {
+    let mut all = false;
+    let mut include = HashSet::new();
+    for target in &scope.include {
+        match target {
+            Target::AllSpaces | Target::Owner | Target::Person { .. } => all = true,
+            Target::Space { space } | Target::Channel { space, .. } | Target::Role { space, .. } => {
+                include.insert(space.as_str());
+            }
+            Target::AllDms | Target::Dm { .. } => {}
+        }
+    }
+    let exclude: HashSet<_> = scope.exclude.iter().filter_map(|t| match t {
+        Target::Space { space } => Some(space.as_str()),
+        _ => None,
+    }).collect();
+    move |space| (all || include.contains(space)) && !exclude.contains(space)
 }
 
 /// The app's refusal of an owner DM call: its code only.
@@ -1857,6 +1916,7 @@ impl McpEngine {
             started_ms: now_ms(),
             owner_dms: Mutex::new(None),
             turned_off: tokio::sync::watch::channel(0).0,
+            http_drains: tokio::sync::watch::channel(()).0,
             dm_changes: Mutex::new((0, BTreeMap::new())),
             me: me.clone(),
         })
@@ -2274,6 +2334,14 @@ impl McpEngine {
         self.turned_off.subscribe()
     }
 
+    pub(super) fn track_http_manager(&self) -> tokio::sync::watch::Receiver<()> {
+        self.http_drains.subscribe()
+    }
+
+    pub async fn sessions_closed(&self) {
+        self.http_drains.closed().await;
+    }
+
     #[must_use]
     pub fn audit(&self) -> &LogRing {
         &self.audit
@@ -2331,6 +2399,7 @@ impl McpEngine {
     }
 
     pub async fn persist_disabled(&self) -> Result<(), String> {
+        self.sessions_closed().await;
         let persisted = self.access.persist_off().map_err(|error| error.to_string());
         let badge = if self.host.ai_badge() {
             self.host.set_ai_badge(false).await.map_err(|refusal| refusal.message)
@@ -2363,6 +2432,8 @@ impl McpEngine {
     /// The Spaces the bot is in, each with its consent checked now: only consented ones.
     async fn consented_spaces(&self) -> Vec<SpaceView> {
         let settings = self.access.settings();
+        let reach = [Perm::Read, Perm::Send, Perm::SendFile, Perm::Yapps, Perm::CreateYapp]
+            .map(|perm| space_filter(settings.grants.get(perm)));
         let Ok(listed) = self.host.call(crate::account::AccountCall::Spaces).await else {
             return Vec::new();
         };
@@ -2371,11 +2442,7 @@ impl McpEngine {
             let Some(view) = Self::view(row) else {
                 continue;
             };
-            // Waking alone reads nothing: it does not show a Space.
-            let reached = Perm::ALL
-                .iter()
-                .filter(|perm| **perm != Perm::Wake)
-                .any(|perm| settings.grants.get(*perm).reaches_space(&view.id));
+            let reached = reach.iter().any(|granted| granted(&view.id));
             if reached && self.host.ai_consent(&view.id).await == AiConsent::Allowed {
                 views.push(view);
             }
@@ -2540,9 +2607,11 @@ impl McpEngine {
         // Where a tool can act: a consented Space its permission reaches (and the bot's own
         // permission allows), or a DM its permission reaches.
         let in_space = |tool: &Tool| {
-            spaces.iter().any(|space| {
-                space.usable(tool) && settings.grants.get(tool.perm).reaches_space(&space.id)
-            })
+            if matches!(tool.perm, Perm::OwnerRead | Perm::OwnerReply | Perm::Wake) {
+                return false;
+            }
+            let granted = space_filter(settings.grants.get(tool.perm));
+            spaces.iter().any(|space| space.usable(tool) && granted(&space.id))
         };
         let in_dms = |tool: &Tool| {
             self.offered(&settings, tool.perm) && settings.grants.get(tool.perm).reaches_dms()
@@ -2751,19 +2820,25 @@ impl McpEngine {
         if key.chars().count() > 64 {
             return Err(Fail::invalid("idempotency_key is 1-64 characters"));
         }
-        let key = match &session.account {
-            Some(account) => format!("{account}:{key}"),
-            None => key,
-        };
         let mut stripped = args.clone();
         if let Some(map) = stripped.as_object_mut() {
             map.remove("idempotency_key");
         }
-        let hash = args_hash(&json!([tool.name, stripped]));
+        // A bot-wide send survives account changes. For a private result, bind the
+        // original account into the fingerprint, never into the lookup key. A
+        // conflicting replay then fails without running again or returning the id.
+        let fingerprint = |result: &Value| {
+            let personal = tool.name == "send_user_dm"
+                || (tool.name == "create_yapp" && args["save"] == true)
+                || (tool.name == "send_yapp" && optional(args, "yapp").is_some_and(|id| id.starts_with("mine:")))
+                || result.get("approval_id").is_some();
+            let owner = personal.then_some(session.account.as_deref()).flatten();
+            args_hash(&json!([tool.name, stripped, owner]))
+        };
         let now = now_ms();
         let earlier = lock(&self.idempotency).get(&key, now);
         if let Some((held, result)) = earlier {
-            if held != hash {
+            if held != fingerprint(&result) {
                 return Err(Fail::invalid(
                     "this idempotency_key was used with other arguments",
                 ));
@@ -2773,7 +2848,7 @@ impl McpEngine {
             return Ok(result);
         }
         let result = self.run(session, tool, args, false).await?;
-        lock(&self.idempotency).insert(&key, hash, now, &result);
+        lock(&self.idempotency).insert(&key, fingerprint(&result), now, &result);
         Ok(result)
     }
 
@@ -4005,13 +4080,15 @@ impl McpEngine {
             "send_file" => self.send_file(args, &settings).await,
             "list_dms" => {
                 let friends = self.bot_friends().await?;
+                let owners: HashSet<_> = self.owners_now().into_iter().collect();
+                let can_read = dm_filter(&settings.grants.read);
+                let can_send = dm_filter(&settings.grants.send);
                 let rows: Vec<Value> = friends
                     .iter()
                     .filter_map(|(account, name)| {
-                        let place = Place::Dm(account.clone());
-                        let actor = Actor::account(account);
-                        let read = self.allow(&settings, Perm::Read, &place, &actor);
-                        let send = self.allow(&settings, Perm::Send, &place, &actor);
+                        let owner = owners.contains(account);
+                        let read = can_read(account, owner);
+                        let send = can_send(account, owner);
                         (read || send).then(|| {
                             json!({"account": account, "name": session.untrusted(name),
                                 "can_read": read, "can_send": send})
@@ -4054,11 +4131,15 @@ impl McpEngine {
                     .ok_or_else(owner_refused)?;
                 let friends = friends_of(&owner_dms.friends(owner).await.map_err(app_refused)?);
                 let policy = self.owner_policy(session).ok_or_else(owner_refused)?;
+                let owners: HashSet<_> = self.owners_now().into_iter().collect();
+                let can_read = dm_filter(&policy.read);
+                let can_reply = dm_filter(&policy.reply);
                 let rows: Vec<Value> = friends
                     .iter()
                     .filter_map(|(account, name)| {
-                        let read = self.owner_access(&policy.read, account).is_ok();
-                        let reply = self.owner_access(&policy.reply, account).is_ok();
+                        let owner = owners.contains(account);
+                        let read = can_read(account, owner);
+                        let reply = can_reply(account, owner);
                         (read || reply).then(|| {
                             json!({"account": account, "name": session.untrusted(name),
                                 "can_read": read, "can_reply": reply})
@@ -4116,7 +4197,7 @@ impl McpEngine {
     }
 
     /// The bot's accepted friends, by account: their names.
-    async fn bot_friends(&self) -> Result<BTreeMap<String, String>, Fail> {
+    async fn bot_friends(&self) -> Result<Vec<(String, String)>, Fail> {
         let listed = self
             .host
             .call(crate::account::AccountCall::FriendList)
@@ -4134,7 +4215,7 @@ impl McpEngine {
                 "the bot's owner has not allowed this in this DM",
             ));
         }
-        if self.bot_friends().await?.contains_key(account) {
+        if self.bot_friends().await?.iter().any(|(peer, _)| peer == account) {
             Ok(())
         } else {
             Err(Fail::new("not_found", "no such friend of the bot"))
@@ -4172,7 +4253,7 @@ impl McpEngine {
     /// `account` is one of the owner's accepted friends.
     async fn owner_friend(owner_dms: &dyn OwnerDms, owner: &str, account: &str) -> Result<(), Fail> {
         let friends = friends_of(&owner_dms.friends(owner.to_owned()).await.map_err(app_refused)?);
-        if friends.contains_key(account) {
+        if friends.iter().any(|(peer, _)| peer == account) {
             Ok(())
         } else {
             Err(Fail::new("not_found", "no such friend of the owner"))
@@ -4897,7 +4978,11 @@ impl McpEngine {
         if changed.is_empty() {
             return Vec::new();
         }
-        let friends = self.bot_friends().await.unwrap_or_default();
+        let friends: HashSet<_> = self.bot_friends().await.unwrap_or_default()
+            .into_iter().map(|(account, _)| account).collect();
+        let owners: HashSet<_> = self.owners_now().into_iter().collect();
+        let read = dm_filter(&settings.grants.read);
+        let wake = dm_filter(&settings.grants.wake);
         let start = Self::window_start(settings);
         let mut out = Vec::new();
         for (account, number) in changed {
@@ -4910,11 +4995,10 @@ impl McpEngine {
                 cursor.peers.insert(account.clone(), (number, since));
                 since
             };
-            let place = Place::Dm(account.clone());
-            let actor = Actor::account(&account);
-            if !friends.contains_key(&account)
-                || !self.allow(settings, Perm::Read, &place, &actor)
-                || !self.allow(settings, Perm::Wake, &place, &actor)
+            let owner = owners.contains(&account);
+            if !friends.contains(&account)
+                || !read(&account, owner)
+                || !wake(&account, owner)
             {
                 continue;
             }
