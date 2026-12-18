@@ -142,6 +142,11 @@ pub struct HeadlessAccount {
     data_dir: PathBuf,
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    static HOLD_NETWORK_START: Arc<tokio::sync::Notify>;
+}
+
 impl HeadlessAccount {
     /// Opens the account in `data_dir`, creating it first when `create` is set and the folder
     /// has none. A folder with an account is never re-created; one without is refused unless
@@ -284,6 +289,11 @@ impl HeadlessAccount {
                 }
             }
         });
+        #[cfg(test)]
+        if let Ok(entered) = HOLD_NETWORK_START.try_with(Arc::clone) {
+            entered.notify_one();
+            std::future::pending::<()>().await;
+        }
         headless_runtime::network_start(&self.state).await;
     }
 
@@ -1889,6 +1899,53 @@ fn yapp_place(record: &hub_store::WebxdcInstance) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn aborting_a_bot_open_during_network_start_releases_its_store() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let root = hub_bot_host::bot::create_root(dir.path(), "reopen").unwrap();
+        let password = "temporary bot password";
+        let seed = HeadlessAccount::open(
+            root.join(hub_bot_host::bot::ACCOUNT_DIR),
+            Protector::Password(password),
+            true,
+        )
+        .await
+        .unwrap();
+        let id = seed.account_id().unwrap();
+        seed.shutdown().await;
+        drop(seed);
+
+        let open = || {
+            let path = dir.path().to_owned();
+            async move {
+                LoadedBot::open(
+                    &path,
+                    "reopen",
+                    Protector::Password(password),
+                    false,
+                    Default::default(),
+                    Default::default(),
+                )
+                .await
+            }
+        };
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let opening = tokio::spawn(HOLD_NETWORK_START.scope(entered.clone(), open()));
+        tokio::time::timeout(Duration::from_secs(30), entered.notified())
+            .await
+            .expect("the bot reached network start with its services running");
+        opening.abort();
+        assert!(opening.await.err().unwrap().is_cancelled());
+
+        let reopened = tokio::time::timeout(Duration::from_secs(30), open())
+            .await
+            .expect("the interrupted start must finish cleaning up")
+            .expect("the same bot must reopen without retrying");
+        assert_eq!(reopened.account.account_id(), Some(id));
+        reopened.close().await;
+    }
 
     #[tokio::test]
     async fn the_server_account_reopens_with_its_password_and_only_with_it() {
