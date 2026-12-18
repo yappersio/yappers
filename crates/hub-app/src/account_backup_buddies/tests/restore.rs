@@ -1445,7 +1445,13 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
         backup.clone()
     };
 
-    let (survivor, _survivor_dir) = fresh_sibling(&author);
+    // An offline author still uses its last consistent manifest, route and
+    // mailbox. Only the survivor learns the new roster in these two cases.
+    let offline = matches!(
+        case,
+        RemovedAuthorCopy::Offline | RemovedAuthorCopy::LatePeerAcceptance
+    );
+    let (survivor, _survivor_dir) = sibling_with_authority(&author, !offline);
     let adopted = survivor
         .adopt_account_backup(Some(&root(&survivor)), &held)
         .unwrap();
@@ -1476,18 +1482,9 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
         );
         assert!(failure.is_none(), "{failure:?}");
     }
-    if matches!(
-        case,
-        RemovedAuthorCopy::Offline | RemovedAuthorCopy::LatePeerAcceptance
-    ) {
+    if offline {
         // The original author never receives the removal. A relationship event alone does
         // not move its account-core source sequence.
-        // Pairing the survivor changed the author's last known manifest. Refresh
-        // its route against that manifest, still without seeing the later removal.
-        author_server
-            .node
-            .prepare_local_hub_card(&author, now_ms())
-            .unwrap();
         if case == RemovedAuthorCopy::LatePeerAcceptance {
             befriend(&author, &author_server, &later, &later_server).await;
         } else {
