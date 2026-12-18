@@ -1136,6 +1136,7 @@ struct ChannelNoticeView<'a> {
     /// When it was received here, else when it was written.
     received_at_ms: u64,
     newcomer: bool,
+    role_eligible: bool,
     /// An admitted mention or a reply to one of the reader's own messages.
     mentions_reader: bool,
 }
@@ -1175,6 +1176,7 @@ impl<'a> ChannelNoticeView<'a> {
             ),
             received_at_ms: message.received_at_ms.unwrap_or(message.created_at_ms),
             newcomer: message.newcomer,
+            role_eligible: message.review.is_none(),
             mentions_reader: reply_mentions_reader || member_mention,
         }
     }
@@ -1184,14 +1186,15 @@ impl<'a> ChannelNoticeView<'a> {
             return false;
         }
         if self.mentions_reader
-            || self.references.iter().any(|reference| {
+            || self.role_eligible && self.references.iter().any(|reference| {
                 matches!(&reference.target, ScopedTextReferenceTarget::Role { role_id } if roles.ids.contains(role_id))
             })
         {
             return true;
         }
         self.any_unreferenced_text(|text| {
-            mentions_any(text, own_names) || mentions_any(text, &roles.names)
+            mentions_any(text, own_names)
+                || (self.role_eligible && mentions_any(text, &roles.names))
         })
     }
 
@@ -1229,9 +1232,9 @@ impl NoticeRoles {
         views: &[ChannelNoticeView<'_>],
     ) -> Self {
         let eligible = || {
-            views
-                .iter()
-                .filter(|view| !view.newcomer && view.eligible(account, since))
+            views.iter().filter(|view| {
+                view.role_eligible && !view.newcomer && view.eligible(account, since)
+            })
         };
         let plain = eligible().any(|view| view.any_unreferenced_text(|text| text.contains('@')));
         if !plain

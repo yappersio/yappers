@@ -670,6 +670,19 @@ async fn notice_005_typed_roles_use_assignment_and_plain_roles_skip_references()
 }
 
 #[test]
+fn notice_005_held_message_does_not_notify_for_roles() {
+    let message = ChannelNoticeView {
+        role_eligible: false,
+        ..view("bob", "@Ada", 100)
+    };
+    let roles = NoticeRoles {
+        names: vec!["Ada".into()],
+        ..NoticeRoles::default()
+    };
+    assert!(!message.mentions(&[], &roles));
+}
+
+#[test]
 fn notice_005_wake_mute_visits_scale_linearly() {
     fn visits(size: usize) -> usize {
         let mut rules = policy();
@@ -1036,6 +1049,7 @@ fn view<'a>(author: &str, text: &'a str, at: u64) -> ChannelNoticeView<'a> {
         ),
         received_at_ms: at,
         newcomer: false,
+        role_eligible: true,
         mentions_reader: false,
     }
 }
