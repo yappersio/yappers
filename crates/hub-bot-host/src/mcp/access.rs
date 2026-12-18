@@ -587,6 +587,38 @@ mod tests {
     }
 
     #[test]
+    fn fxc_unreadable_grant_never_yields_an_editable_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let access = Access::open(dir.path());
+        let token = access.enable(1).unwrap();
+        let owner = "ab".repeat(32);
+        let key = access.authenticate(&token, 2).unwrap();
+        let mut policy = OwnerPolicy {
+            read: Scope::of(vec![Target::AllDms]), history_days: Some(30), reply_ask_first: false,
+            ..OwnerPolicy::default()
+        };
+        policy.read.exclude.push(Target::Dm { account: "cd".repeat(32) });
+        access.set_owner_policy(&owner, 1, policy.clone()).unwrap();
+        let path = dir.path().join(owner_document(&owner).unwrap());
+        let saved = dir.path().join("saved");
+        std::fs::rename(&path, &saved).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let access = Access::open(dir.path());
+        assert_eq!(access.owner_policy(&owner, &key), None);
+        let failed_read = access.local_status(Some(&owner));
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(saved, &path).unwrap();
+        assert_eq!(access.owner_policy(&owner, &key), Some(policy.clone()), "read again after failure");
+        let (_, mut draft) = failed_read;
+        draft.my_yapps = true;
+        access.set_owner_policy(&owner, 1, draft).unwrap();
+        policy.my_yapps = true;
+        for _ in 0..2 {
+            assert_eq!(Access::open(dir.path()).owner_policy(&owner, &key), Some(policy.clone()));
+        }
+    }
+
+    #[test]
     fn fxc_disabling_an_unreadable_access_record_keeps_its_bytes() {
         let dir = tempfile::tempdir().unwrap();
         hub_store::data_key::write_document(dir.path(), DOCUMENT, b"unreadable TEST record").unwrap();

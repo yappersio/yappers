@@ -494,6 +494,30 @@ mod tests {
     }
 
     #[test]
+    fn fxc_owner_can_exclude_the_501st_dm_and_retain_folders_in_order() {
+        use hub_bot_host::mcp::access::Access;
+        let dir = tempfile::tempdir().unwrap();
+        let access = Access::open(dir.path());
+        let owner = "ab".repeat(32);
+        let token = access.enable(1).unwrap();
+        for n in [512, 1024] {
+            let folders: Vec<_> = (0..n).map(|i| format!("/test/{i}")).collect();
+            access.update_settings(|s| s.file_folders = folders.clone()).unwrap();
+            let mut update = page(json!({}));
+            update["fileFolders"] = json!(folders.iter().rev().step_by(2).collect::<Vec<_>>());
+            save_switches(&access, switches(update.clone()), None).unwrap();
+            assert_eq!(access.settings().file_folders, folders.into_iter().skip(1).step_by(2).collect::<Vec<_>>());
+            let mut policy = OwnerPolicy { read: Scope::of(vec![Target::AllDms]), ..OwnerPolicy::default() };
+            policy.read.exclude = (0..n).map(|i| Target::Dm { account: format!("{i:064x}") }).collect();
+            update["ownerUpdate"] = json!({"account":owner,"tokenCreatedAtMs":1,"policy":policy});
+            save_switches(&access, switches(update), Some(&owner)).unwrap();
+            let saved = Access::open(dir.path()).owner_policy(&owner, &access.authenticate(&token, 2).unwrap()).unwrap();
+            assert_eq!(saved.read.exclude[500], policy.read.exclude[500]);
+            assert_eq!(saved, policy);
+        }
+    }
+
+    #[test]
     fn the_page_only_removes_folders_and_accepts_typed_scopes() {
         use hub_bot_host::mcp::access::Access;
         let dir = tempfile::tempdir().unwrap();

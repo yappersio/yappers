@@ -574,6 +574,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fxc_stop_drains_live_and_initializing_sessions_before_persistence() {
+        use std::time::Duration;
+        use tokio::time::timeout;
+        let dir = tempfile::tempdir().unwrap();
+        let (_, engine, token) = setup(dir.path(), true).await;
+        engine.attach_owner_dms(super::super::tests_local::FakeOwner::new());
+        let held = engine.clone();
+        let state = HttpState {
+            lookup: Arc::new(move |_| Some(held.clone())),
+            loopback: true,
+            services: Arc::default(),
+        };
+        let app = axum::Router::new().route("/bots/{bot}/mcp", any(handle)).with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let auth = format!("Bearer {token}");
+        let (code, session) = exchange(address, INITIALIZE, &[("Authorization", &auth)]).await;
+        assert_eq!(code, 200);
+        assert!(session.is_some());
+        let service = state.services.lock().unwrap()["helper"].clone();
+        let mut pending = tokio::net::TcpStream::connect(address).await.unwrap();
+        let headers = format!(
+            "POST /bots/helper/mcp HTTP/1.1\r\nHost: {address}\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            INITIALIZE.len()
+        );
+        pending.write_all(headers.as_bytes()).await.unwrap();
+        timeout(Duration::from_secs(3), async {
+            while service.admission.try_lock().is_ok() { tokio::task::yield_now().await; }
+        }).await.unwrap();
+        let live = service.sessions.sessions.read().await;
+        assert!(!live.is_empty());
+        let disabling = engine.disable();
+        tokio::pin!(disabling);
+        assert!(timeout(Duration::from_millis(50), &mut disabling).await.is_err(),
+            "persistence must wait for the session manager");
+        assert!(!engine.access().verify(&token, crate::events::now_ms()));
+        assert!(super::super::access::Access::open(dir.path()).enabled());
+        drop(live);
+        timeout(Duration::from_secs(3), disabling).await.expect("a stalled body cannot hold Stop").unwrap();
+        let _ = pending.write_all(INITIALIZE.as_bytes()).await;
+        let mut response = Vec::new();
+        timeout(Duration::from_secs(3), pending.read_to_end(&mut response)).await.unwrap().ok();
+        assert!(!response.starts_with(b"HTTP/1.1 200"));
+        assert!(service.sessions.sessions.read().await.is_empty());
+        assert!(!super::super::access::Access::open(dir.path()).enabled());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn fxc_rotating_a_local_key_rejects_the_old_http_session() {
         let dir = tempfile::tempdir().unwrap();
         let (_fake, engine, token) = setup(dir.path(), true).await;

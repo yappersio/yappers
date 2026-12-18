@@ -224,11 +224,14 @@ async fn send_file_takes_a_path_only_inside_a_granted_folder() {
 pub(super) struct FakeOwner {
     account: Mutex<String>,
     sent: Mutex<Vec<(String, String, String, String)>>,
+    friend_count: usize,
+    lookups: std::sync::atomic::AtomicUsize,
 }
 
 impl FakeOwner {
     pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self { account: Mutex::new(owner_id()), sent: Mutex::new(Vec::new()) })
+        Arc::new(Self { account: Mutex::new(owner_id()), sent: Mutex::new(Vec::new()),
+            friend_count: 0, lookups: Default::default() })
     }
 
     pub(super) fn switch(&self, account: String) {
@@ -248,11 +251,17 @@ fn friend_b() -> String {
 
 impl OwnerDms for FakeOwner {
     fn owner(&self) -> Option<String> {
-        Some(self.account.lock().unwrap().clone())
+        self.lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(self.account.lock().unwrap().clone()).filter(|account| !account.is_empty())
     }
     fn friends(&self, owner: String) -> BoxFuture<'_, Result<Value, AccountError>> {
         Box::pin(async move {
             assert_eq!(self.owner().as_deref(), Some(owner.as_str()));
+            if self.friend_count > 0 {
+                let friends: Vec<_> = (0..self.friend_count)
+                    .map(|i| json!({"account":format!("{i:064x}"),"name":"TEST"})).collect();
+                return Ok(json!({"friends":friends}));
+            }
             Ok(json!({"friends": [
                 {"account": friend_a(), "name": "Sam"},
                 {"account": friend_b(), "name": "Deniz"},
@@ -413,19 +422,96 @@ async fn fxc_my_yapps_cannot_be_listed_read_or_saved_for_another_account() {
 }
 
 #[tokio::test]
-async fn fxc_failed_revocation_still_blocks_access_and_signals_sessions() {
+async fn fxc_retry_preserves_and_then_replaces_the_enabled_record() {
     let dir = tempfile::tempdir().unwrap();
     let (_fake, engine, token) = setup(dir.path(), true).await;
-    let turned_off = engine.turned_off();
+    engine.attach_owner_dms(FakeOwner::new());
     let record = dir.path().join(super::access::DOCUMENT);
-    std::fs::remove_file(&record).unwrap();
+    let saved = dir.path().join("saved");
+    std::fs::rename(&record, &saved).unwrap();
     std::fs::create_dir(&record).unwrap();
     assert!(engine.disable().await.is_err());
     assert!(!engine.access().verify(&token, crate::events::now_ms()));
-    assert!(turned_off.has_changed().unwrap());
     std::fs::remove_dir(&record).unwrap();
+    std::fs::rename(&saved, &record).unwrap();
+    assert!(super::access::Access::open(dir.path()).verify(&token, crate::events::now_ms()));
     engine.disable().await.unwrap();
-    assert!(!super::access::Access::open(dir.path()).enabled());
+    let bytes = hub_store::data_key::read_document(dir.path(), super::access::DOCUMENT).unwrap();
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(doc["enabled"], false);
+    assert_eq!(doc["token_sha256"], "");
+    let reopened = super::access::Access::open(dir.path());
+    assert!(!reopened.enabled());
+    assert!(!reopened.verify(&token, crate::events::now_ms()));
+}
+
+#[tokio::test]
+async fn fxc_space_retries_survive_a_switch_and_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, engine, owner, session) = local(dir.path()).await;
+    let send = json!({"space":space(), "channel":public(), "text":"hi", "idempotency_key":"retry"});
+    let first = call(&engine, &session, "send_message", send.clone()).await.unwrap();
+    for account in [hexid("0b"), String::new(), owner_id()] {
+        owner.switch(account);
+        assert_eq!(call(&engine, &session, "send_message", send.clone()).await.unwrap(), first);
+    }
+    assert_eq!(fake.called(|c| matches!(c, AccountCall::Send { .. })), 1);
+}
+
+#[tokio::test]
+async fn fxc_private_retry_is_not_a_second_owners_send_or_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, engine, owner, session) = local(dir.path()).await;
+    let policy = OwnerPolicy { reply: Scope::of(vec![Target::AllDms]), ..OwnerPolicy::default() };
+    for account in [owner_id(), hexid("0b")] {
+        engine.access().set_owner_policy(&account, engine.access().status().token_created_at_ms, policy.clone()).unwrap();
+    }
+    let reply = json!({"account":friend_a(), "text":"TEST private", "idempotency_key":"reply"});
+    let held = call(&engine, &session, "send_user_dm", reply.clone()).await.unwrap();
+    owner.switch(hexid("0b"));
+    assert!(call(&engine, &session, "send_user_dm", reply.clone()).await.is_err());
+    assert!(engine.approvals().is_empty());
+    owner.switch(owner_id());
+    assert_eq!(call(&engine, &session, "send_user_dm", reply).await.unwrap()["approval_id"], held["approval_id"]);
+}
+
+#[tokio::test]
+async fn fxc_reopened_personal_person_never_reaches_a_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, engine, _, _) = local(dir.path()).await;
+    let mut legacy = Settings::local();
+    legacy.owner_account = owner_id();
+    legacy.grants.owner_read = Scope::of(vec![Target::Person { account: friend_a() }]);
+    engine.access().set_settings(legacy.clone()).unwrap();
+    let reopened = McpEngine::new(engine.host().clone(), Arc::new(Vec::new), Arc::new(Vec::new));
+    reopened.attach_owner_dms(FakeOwner::new());
+    let session = authorized(&reopened, &reopened.rotate().unwrap());
+    assert_eq!(super::access::Access::open(dir.path()).settings(), legacy);
+    let list = call(&reopened, &session, "list_spaces", json!({})).await.unwrap();
+    assert_eq!(list["spaces"], json!([]));
+}
+
+#[tokio::test]
+async fn fxc_personal_listing_resolves_owners_once_at_n_and_twice_n() {
+    for n in [512, 1024] {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, engine, token) = setup(dir.path(), true).await;
+        let mut owner = FakeOwner::new();
+        Arc::get_mut(&mut owner).unwrap().friend_count = n;
+        engine.attach_owner_dms(owner.clone());
+        grant(&engine, |policy| {
+            policy.read = Scope::of(vec![Target::AllDms]);
+            policy.read.exclude = (0..n).step_by(2).map(|i| Target::Person { account: format!("{i:064x}") }).collect();
+            policy.reply = Scope::of(vec![Target::Dm { account: format!("{:064x}", 500) }]);
+        });
+        let listed = call(&engine, &authorized(&engine, &token), "list_user_dms", json!({})).await.unwrap();
+        let rows = listed["friends"].as_array().unwrap();
+        assert_eq!(rows.len(), n / 2 + 1);
+        let excluded = rows.iter().find(|row| row["account"] == format!("{:064x}", 500)).unwrap();
+        assert_eq!(excluded["can_read"], false);
+        assert_eq!(excluded["can_reply"], true);
+        assert!(owner.lookups.load(std::sync::atomic::Ordering::Relaxed) <= 8, "owner resolved per friend");
+    }
 }
 
 #[tokio::test]
