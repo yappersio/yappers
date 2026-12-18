@@ -117,7 +117,7 @@ impl HubApp {
     }
 
     /// Supplies a verified backup fixture to swarm command tests without dialing a holder.
-    #[cfg(feature = "swarm-hooks")]
+    #[cfg(any(test, feature = "swarm-hooks"))]
     pub fn stage_swarm_merge_offer(
         &self,
         root: &RootVaultSession,
