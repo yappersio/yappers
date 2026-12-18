@@ -421,7 +421,11 @@ pub fn save_switches(
             return Err(("invalid", "invalid personal access settings"));
         }
         let saved = if update.replace_unreadable {
-            access.replace_unreadable_owner_policy(&update.account, update.token_created_at_ms, update.policy)
+            access.replace_unreadable_owner_policy(
+                &update.account,
+                update.token_created_at_ms,
+                update.policy,
+            )
         } else {
             access.set_owner_policy(&update.account, update.token_created_at_ms, update.policy)
         };
@@ -476,7 +480,8 @@ pub(crate) fn remove_owner_grants(bots_dir: &Path, account: &str) -> std::io::Re
     for entry in std::fs::read_dir(bots_dir)? {
         let entry = entry?;
         if !hub_bot_host::protocol::valid_name(&entry.file_name().to_string_lossy())
-            || !directory(&entry.path())? {
+            || !directory(&entry.path())?
+        {
             continue;
         }
         let dir = entry.path().join(hub_bot_host::bot::ACCOUNT_DIR);
@@ -489,8 +494,11 @@ pub(crate) fn remove_owner_grants(bots_dir: &Path, account: &str) -> std::io::Re
 
 #[cfg(any(feature = "gui", test))]
 pub(crate) fn has_ai_files(root: &Path) -> std::io::Result<bool> {
-    Ok(root.join(MARKER_FILE).try_exists()? || root.join(hub_bot_host::bot::ACCOUNT_DIR)
-        .join(hub_bot_host::mcp::access::DOCUMENT).try_exists()?)
+    Ok(root.join(MARKER_FILE).try_exists()?
+        || root
+            .join(hub_bot_host::bot::ACCOUNT_DIR)
+            .join(hub_bot_host::mcp::access::DOCUMENT)
+            .try_exists()?)
 }
 
 /// Discovery is best-effort, but incomplete discovery must never produce a success toast.
@@ -644,8 +652,23 @@ mod tests {
         personal["ownerUpdate"]["account"] = json!(b);
         save_switches(&access, switches(personal.clone()), Some(&b)).unwrap();
         assert_eq!(access.owner_policy(&a, &credential), Some(policy));
-        assert!(!access.local_status(Some(&b)).unwrap().1.unwrap().reply_ask_first);
-        assert_eq!(access.local_status(Some(&b)).unwrap().1.unwrap().history_days, None);
+        assert!(
+            !access
+                .local_status(Some(&b))
+                .unwrap()
+                .1
+                .unwrap()
+                .reply_ask_first
+        );
+        assert_eq!(
+            access
+                .local_status(Some(&b))
+                .unwrap()
+                .1
+                .unwrap()
+                .history_days,
+            None
+        );
 
         access.rotate(1).unwrap();
         assert!(save_switches(&access, switches(personal), Some(&b)).is_err());
@@ -732,7 +755,10 @@ mod tests {
             std::fs::write(root.join(hub_bot_host::bot::SETTINGS_FILE), b"{}").unwrap();
         }
         mark(dir.path(), "claude", true).unwrap();
-        let quiet = dir.path().join("quiet").join(hub_bot_host::bot::ACCOUNT_DIR);
+        let quiet = dir
+            .path()
+            .join("quiet")
+            .join(hub_bot_host::bot::ACCOUNT_DIR);
         std::fs::create_dir_all(&quiet).unwrap();
         std::fs::write(quiet.join(hub_bot_host::mcp::access::DOCUMENT), b"TEST").unwrap();
         let inventory = stop_targets(dir.path());

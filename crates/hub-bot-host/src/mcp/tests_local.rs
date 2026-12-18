@@ -378,14 +378,23 @@ async fn fxc2_stop_cancels_tools_list_during_a_spaces_read() {
     use std::time::Duration;
     let dir = tempfile::tempdir().unwrap();
     let (fake, engine, _, session) = local(dir.path()).await;
-    fake.stall_spaces.store(true, std::sync::atomic::Ordering::Relaxed);
+    fake.stall_spaces
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     let list = engine.list_tools_for(&session);
     tokio::pin!(list);
-    assert!(tokio::time::timeout(Duration::from_millis(20), &mut list).await.is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut list)
+            .await
+            .is_err()
+    );
     assert_eq!(fake.called(|c| matches!(c, AccountCall::Spaces)), 1);
     engine.block();
-    assert!(tokio::time::timeout(Duration::from_secs(1), list).await
-        .expect("tools/list kept its SDK handler alive").is_empty());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), list)
+            .await
+            .expect("tools/list kept its SDK handler alive")
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -394,7 +403,8 @@ async fn fxc2_a_stuck_http_handler_cannot_prevent_durable_revocation() {
     let (_, engine, _, _) = local(dir.path()).await;
     let held = engine.track_http_manager();
     let result = tokio::time::timeout(std::time::Duration::from_secs(5), engine.disable())
-        .await.expect("Stop must time out and persist anyway");
+        .await
+        .expect("Stop must time out and persist anyway");
     assert!(result.is_err());
     assert!(!super::access::Access::open(dir.path()).enabled());
     drop(held);
@@ -408,8 +418,20 @@ async fn fxc2_locked_space_posts_have_public_metadata_but_private_calls_stay_hid
     owner.switch(String::new());
     let send = json!({"space":space(), "channel":public(), "text":"TEST secret"});
     call(&engine, &session, "send_message", send).await.unwrap();
-    let _ = call(&engine, &session, "read_user_dm", json!({"account":friend_a()})).await;
-    let _ = call(&engine, &session, "create_yapp", json!({"save":true,"name":"TEST","files":app_files()})).await;
+    let _ = call(
+        &engine,
+        &session,
+        "read_user_dm",
+        json!({"account":friend_a()}),
+    )
+    .await;
+    let _ = call(
+        &engine,
+        &session,
+        "create_yapp",
+        json!({"save":true,"name":"TEST","files":app_files()}),
+    )
+    .await;
     let _ = call(&engine, &session, "send_yapp", json!({"yapp":"mine:TEST"})).await;
     for account in [owner_id(), hexid("0b")] {
         owner.switch(account);
@@ -426,22 +448,39 @@ async fn fxc2_locked_space_posts_have_public_metadata_but_private_calls_stay_hid
 async fn fxc2_activity_projects_only_unambiguous_bot_metadata_from_http_lines() {
     let dir = tempfile::tempdir().unwrap();
     let (_, engine, _, _) = local(dir.path()).await;
-    engine.audit().append("1 http tool=send_message space=abcd result=ok ms=8");
-    engine.audit().append("2 http tool=read_user_dm account=abcd result=ok ms=4");
-    engine.audit().append("3 http tool=send_yapp result=ok ms=3");
-    engine.audit().append("4 http tool=send_message own_text=\" TEST result=private \" result=ok ms=2");
-    assert_eq!(serde_json::to_value(engine.activity(10)).unwrap(),
-        json!([{"timeMs":1, "what":"send_message", "result":"ok"}]));
+    engine
+        .audit()
+        .append("1 http tool=send_message space=abcd result=ok ms=8");
+    engine
+        .audit()
+        .append("2 http tool=read_user_dm account=abcd result=ok ms=4");
+    engine
+        .audit()
+        .append("3 http tool=send_yapp result=ok ms=3");
+    engine
+        .audit()
+        .append("4 http tool=send_message own_text=\" TEST result=private \" result=ok ms=2");
+    assert_eq!(
+        serde_json::to_value(engine.activity(10)).unwrap(),
+        json!([{"timeMs":1, "what":"send_message", "result":"ok"}])
+    );
 }
 
 #[tokio::test]
 async fn fxc2_locked_owner_reply_refers_to_the_lock_not_the_grant() {
     let dir = tempfile::tempdir().unwrap();
     let (_, engine, owner, session) = local(dir.path()).await;
-    grant(&engine, |policy| policy.reply = Scope::of(vec![Target::AllDms]));
+    grant(&engine, |policy| {
+        policy.reply = Scope::of(vec![Target::AllDms])
+    });
     owner.switch(String::new());
-    let result = call(&engine, &session, "send_user_dm",
-        json!({"account":friend_a(),"text":"TEST"})).await;
+    let result = call(
+        &engine,
+        &session,
+        "send_user_dm",
+        json!({"account":friend_a(),"text":"TEST"}),
+    )
+    .await;
     assert_eq!(result.unwrap_err().code, "app_locked");
 }
 
@@ -449,14 +488,21 @@ async fn fxc2_locked_owner_reply_refers_to_the_lock_not_the_grant() {
 async fn fxc2_locked_approval_returns_app_locked_and_queues_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (_, engine, owner, session) = local(dir.path()).await;
-    set(&engine, |s| s.grants.create_yapp = Scope::of(vec![Target::AllSpaces]));
+    set(&engine, |s| {
+        s.grants.create_yapp = Scope::of(vec![Target::AllSpaces])
+    });
     owner.switch(String::new());
     let args = json!({"space":space(),"channel":public(),"name":"TEST","files":app_files()});
-    let refusal = call(&engine, &session, "create_yapp", args.clone()).await.unwrap_err();
+    let refusal = call(&engine, &session, "create_yapp", args.clone())
+        .await
+        .unwrap_err();
     assert_eq!(refusal.code, "app_locked");
     owner.switch(owner_id());
     assert!(engine.approvals().is_empty());
-    assert_eq!(call(&engine, &session, "create_yapp", args).await.unwrap()["status"], "pending_approval");
+    assert_eq!(
+        call(&engine, &session, "create_yapp", args).await.unwrap()["status"],
+        "pending_approval"
+    );
 }
 
 #[tokio::test]

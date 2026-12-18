@@ -889,7 +889,8 @@ fn bot_activity(tool: &Tool, args: Option<&Value>) -> bool {
     match tool.name {
         "approval_status" | "list_yapps" => false,
         "create_yapp" => args.is_some_and(|args| args["save"] != true),
-        "send_yapp" => args.and_then(|args| optional(args, "yapp"))
+        "send_yapp" => args
+            .and_then(|args| optional(args, "yapp"))
             .is_some_and(|id| !id.starts_with("mine:")),
         _ => !matches!(tool.needs, Needs::Owner),
     }
@@ -3112,7 +3113,10 @@ impl McpEngine {
         }
         if self.is_local() {
             let Some(account) = self.active_account() else {
-                return Err(Fail::new("app_locked", "unlock the app before requesting approval"));
+                return Err(Fail::new(
+                    "app_locked",
+                    "unlock the app before requesting approval",
+                ));
             };
             if session.account.as_deref() != Some(&account) {
                 return Err(owner_refused());
@@ -3311,7 +3315,9 @@ impl McpEngine {
         if approval.tool != "send_user_dm" {
             return Ok(None);
         }
-        let recipient = approval.args["account"].as_str().ok_or("missing recipient")?;
+        let recipient = approval.args["account"]
+            .as_str()
+            .ok_or("missing recipient")?;
         let draft = approval.args["text"].as_str().ok_or("missing reply")?;
         Ok(Some((recipient.to_owned(), draft.to_owned())))
     }
@@ -4362,7 +4368,9 @@ impl McpEngine {
 
     fn personal_account(&self, session: &Session) -> Result<(String, Arc<dyn OwnerDms>), Fail> {
         let dms = self.owner_dms().ok_or_else(owner_refused)?;
-        let account = session.account.clone()
+        let account = session
+            .account
+            .clone()
             .ok_or_else(|| Fail::new("app_locked", "unlock the app to use personal permissions"))?;
         Ok((account, dms))
     }

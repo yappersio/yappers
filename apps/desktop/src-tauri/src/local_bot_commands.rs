@@ -574,7 +574,9 @@ pub async fn local_bot_mcp_disable<R: Runtime>(
     drop(management);
     mcp.follow(&dir).await;
     let drained = engine.sessions_closed().await;
-    let result = revoke(&dir, &name, &engine).and(drained).and(engine.hide_badge().await);
+    let result = revoke(&dir, &name, &engine)
+        .and(drained)
+        .and(engine.hide_badge().await);
     result.map_err(|e| BotCommandError::new("internal", e))?;
     Ok(Value::Null)
 }
@@ -596,7 +598,10 @@ pub async fn local_bot_mcp_set<R: Runtime>(
     // Serialize the final owner check and write with account removal. Never
     // queue an edit from an outgoing page behind a switch.
     let host = app.state::<AccountHost>();
-    let _slot = host.swap.try_lock().map_err(|_| BotCommandError::new("account_switching", ""))?;
+    let _slot = host
+        .swap
+        .try_lock()
+        .map_err(|_| BotCommandError::new("account_switching", ""))?;
     finish_save(&engine, switches)
 }
 
@@ -676,7 +681,10 @@ pub struct ReplyDialogLabels {
 }
 
 fn reply_dialog_text(labels: &ReplyDialogLabels, recipient: &str, draft: &str) -> String {
-    format!("{}\n{recipient}\n\n―――― {} ――――\n{draft}", labels.recipient, labels.draft)
+    format!(
+        "{}\n{recipient}\n\n―――― {} ――――\n{draft}",
+        labels.recipient, labels.draft
+    )
 }
 
 #[tauri::command]
@@ -693,8 +701,14 @@ pub async fn local_bot_mcp_decide<R: Runtime>(
         && let Some((recipient, draft)) = engine
             .reply_preview(&id)
             .map_err(|e| BotCommandError::new("invalid", e))?
-        && !native_confirm(&app, name, reply_dialog_text(&labels, &recipient, &draft),
-            &labels.approve, &labels.cancel).await
+        && !native_confirm(
+            &app,
+            name,
+            reply_dialog_text(&labels, &recipient, &draft),
+            &labels.approve,
+            &labels.cancel,
+        )
+        .await
     {
         return Ok(json!({"approval_id": id, "state": "cancelled"}));
     }
@@ -778,20 +792,25 @@ async fn stop_everywhere(
     }
     // Remove all remaining startup markers before any unopened bot can
     // request its vault. Admission has been closed since before discovery.
-    let pending: Vec<_> = names.into_iter()
+    let pending: Vec<_> = names
+        .into_iter()
         .filter(|name| !known.contains_key(name))
         .filter(|name| !matches!(local_mcp::has_ai_files(&dir.join(name)), Ok(false)))
         .map(|name| {
             let marker = local_mcp::mark(dir, &name, false).map_err(|e| e.to_string());
             (name, marker)
-        }).collect();
+        })
+        .collect();
     for (name, marker) in pending {
         match bots.get(dir, &name).await {
             Ok(bot) => {
                 let engine = mcp.engine(dir, &name, &bot.bot);
                 engine.block();
                 let drained = engine.sessions_closed().await;
-                results.insert(name.clone(), marker.and(engine.persist_disabled()).and(drained));
+                results.insert(
+                    name.clone(),
+                    marker.and(engine.persist_disabled()).and(drained),
+                );
                 known.insert(name, engine);
             }
             Err(error) if error.code == "bot_not_found" => {
@@ -930,9 +949,16 @@ mod tests {
     }
 
     impl hub_bot_host::account::BotAccount for BadgeAccount {
-        fn account_id(&self) -> Option<String> { Some("12".repeat(32)) }
-        fn data_dir(&self) -> PathBuf { self.dir.clone() }
-        fn call(&self, call: hub_bot_host::account::AccountCall) -> BoxFuture<'_, Result<Value, AccountError>> {
+        fn account_id(&self) -> Option<String> {
+            Some("12".repeat(32))
+        }
+        fn data_dir(&self) -> PathBuf {
+            self.dir.clone()
+        }
+        fn call(
+            &self,
+            call: hub_bot_host::account::AccountCall,
+        ) -> BoxFuture<'_, Result<Value, AccountError>> {
             Box::pin(async move {
                 if let hub_bot_host::account::AccountCall::SetAiOperated { enabled } = call {
                     if enabled && self.fail_enable {
@@ -946,24 +972,66 @@ mod tests {
                 Ok(json!({}))
             })
         }
-        fn subscribe(&self) -> tokio::sync::broadcast::Receiver<hub_app::StateInvalidation> { unreachable!() }
-        fn set_mirror_file_modes(&self, _: &std::collections::BTreeMap<String, hub_bot_host::account::MirrorFiles>) {}
-        fn subscribe_owner_packets(&self) -> tokio::sync::broadcast::Receiver<hub_app::bot_owner::BotOwnerPacket> { unreachable!() }
-        fn subscribe_bot_add_calls(&self) -> tokio::sync::mpsc::UnboundedReceiver<hub_app::BotAddCall> { unreachable!() }
-        fn subscribe_yapp_updates(&self) -> tokio::sync::broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice> { unreachable!() }
-        fn subscribe_bot_interactions(&self) -> tokio::sync::broadcast::Receiver<hub_app::BotInteractionEvent> { unreachable!() }
+        fn subscribe(&self) -> tokio::sync::broadcast::Receiver<hub_app::StateInvalidation> {
+            unreachable!()
+        }
+        fn set_mirror_file_modes(
+            &self,
+            _: &std::collections::BTreeMap<String, hub_bot_host::account::MirrorFiles>,
+        ) {
+        }
+        fn subscribe_owner_packets(
+            &self,
+        ) -> tokio::sync::broadcast::Receiver<hub_app::bot_owner::BotOwnerPacket> {
+            unreachable!()
+        }
+        fn subscribe_bot_add_calls(
+            &self,
+        ) -> tokio::sync::mpsc::UnboundedReceiver<hub_app::BotAddCall> {
+            unreachable!()
+        }
+        fn subscribe_yapp_updates(
+            &self,
+        ) -> tokio::sync::broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice> {
+            unreachable!()
+        }
+        fn subscribe_bot_interactions(
+            &self,
+        ) -> tokio::sync::broadcast::Receiver<hub_app::BotInteractionEvent> {
+            unreachable!()
+        }
         fn declare_bot_host(&self, _: hub_app::BotHostDeclarations) {}
-        fn reply_bot_interaction(&self, _: hub_core::ids::RoomId, _: hub_core::ids::AccountId,
-            _: hub_core::bot_interaction::BotCallId, _: hub_app::BotReplyAnswer) -> Result<(), AccountError> { unreachable!() }
-        fn bot_host_status(&self) -> hub_app::BotHostStatus { Default::default() }
+        fn reply_bot_interaction(
+            &self,
+            _: hub_core::ids::RoomId,
+            _: hub_core::ids::AccountId,
+            _: hub_core::bot_interaction::BotCallId,
+            _: hub_app::BotReplyAnswer,
+        ) -> Result<(), AccountError> {
+            unreachable!()
+        }
+        fn bot_host_status(&self) -> hub_app::BotHostStatus {
+            Default::default()
+        }
     }
 
-    fn badge_engine(dir: &Path, name: &str, fail_enable: bool,
-        pause: Option<Arc<tokio::sync::Barrier>>) -> Arc<McpEngine> {
+    fn badge_engine(
+        dir: &Path,
+        name: &str,
+        fail_enable: bool,
+        pause: Option<Arc<tokio::sync::Barrier>>,
+    ) -> Arc<McpEngine> {
         let account = dir.join(name).join(bot::ACCOUNT_DIR);
         std::fs::create_dir_all(&account).unwrap();
-        let host = hub_bot_host::host::BotHost::new(name,
-            Arc::new(BadgeAccount { dir:account, fail_enable, pause }), Default::default());
+        let host = hub_bot_host::host::BotHost::new(
+            name,
+            Arc::new(BadgeAccount {
+                dir: account,
+                fail_enable,
+                pause,
+            }),
+            Default::default(),
+        );
         McpEngine::new(host, Arc::new(Vec::new), Arc::new(Vec::new))
     }
 
@@ -992,8 +1060,11 @@ mod tests {
             barrier.wait().await;
             barrier.wait().await;
         };
-        let (result, _) = tokio::time::timeout(std::time::Duration::from_secs(6),
-            async { tokio::join!(stop, inspect) }).await.unwrap();
+        let (result, _) = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+            tokio::join!(stop, inspect)
+        })
+        .await
+        .unwrap();
         assert_eq!(result.unwrap()["failed"], json!([]));
     }
 
@@ -1010,18 +1081,24 @@ mod tests {
                 std::fs::write(root.join(bot::SETTINGS_FILE), b"{}").unwrap();
             }
             if name != "never" {
-                std::fs::write(root.join(bot::ACCOUNT_DIR).join(DOCUMENT), b"TEST retained").unwrap();
+                std::fs::write(root.join(bot::ACCOUNT_DIR).join(DOCUMENT), b"TEST retained")
+                    .unwrap();
             }
         }
         local_mcp::mark(dir, "leftover", true).unwrap();
         for _ in 0..2 {
-            let report = stop_everywhere(dir, &mcp, &bots, || local_mcp::stop_targets(dir)).await.unwrap();
+            let report = stop_everywhere(dir, &mcp, &bots, || local_mcp::stop_targets(dir))
+                .await
+                .unwrap();
             assert!(!dir.join("leftover").join(local_mcp::MARKER_FILE).exists());
             let failures = report["failed"].as_array().unwrap();
             assert_eq!(failures.len(), 1, "{report}");
             assert_eq!(failures[0]["bot"], "broken");
             assert!(!report.to_string().contains("never"));
-            assert_eq!(std::fs::read(dir.join("leftover").join(bot::ACCOUNT_DIR).join(DOCUMENT)).unwrap(), b"TEST retained");
+            assert_eq!(
+                std::fs::read(dir.join("leftover").join(bot::ACCOUNT_DIR).join(DOCUMENT)).unwrap(),
+                b"TEST retained"
+            );
         }
     }
 
@@ -1058,14 +1135,27 @@ mod tests {
         let mcp = LocalMcp::new(Arc::new(|| None));
         let first = badge_engine(dir, "one", false, None);
         first.access().enable(1).unwrap();
-        first.access().set_owner_policy(&account, 1, OwnerPolicy::default()).unwrap();
-        let path = std::fs::read_dir(&account_dir).unwrap().flatten()
-            .find(|e| e.file_name().to_string_lossy().starts_with("mcp-owner-grant-")).unwrap().path();
+        first
+            .access()
+            .set_owner_policy(&account, 1, OwnerPolicy::default())
+            .unwrap();
+        let path = std::fs::read_dir(&account_dir)
+            .unwrap()
+            .flatten()
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("mcp-owner-grant-")
+            })
+            .unwrap()
+            .path();
         let damaged = b"TEST permanently damaged grant";
         std::fs::write(&path, damaged).unwrap();
         let engine = badge_engine(dir, "one", false, None);
         mcp.register_test_engine("one", engine.clone());
-        engine.attach_owner_dms(Arc::new(ActiveOwner(std::sync::Mutex::new(account.clone()))));
+        engine.attach_owner_dms(Arc::new(ActiveOwner(std::sync::Mutex::new(
+            account.clone(),
+        ))));
         let status = mcp_status(&mcp, "one", &engine).unwrap();
         assert_eq!(status["enabled"], true);
         assert_eq!(status["ownerPolicy"], Value::Null);
@@ -1076,8 +1166,16 @@ mod tests {
         let current = mcp_status(&mcp, "one", &engine).unwrap();
         assert_eq!(current["ownerPolicy"], Value::Null);
         let generation = answer["tokenCreatedAtMs"].as_u64().unwrap();
-        let policy = OwnerPolicy { my_yapps:true, ..Default::default() };
-        assert!(engine.access().set_owner_policy(&account, generation, policy.clone()).is_err());
+        let policy = OwnerPolicy {
+            my_yapps: true,
+            ..Default::default()
+        };
+        assert!(
+            engine
+                .access()
+                .set_owner_policy(&account, generation, policy.clone())
+                .is_err()
+        );
         let switches = serde_json::from_value(json!({
             "grants":{}, "wakeMentionsOnly":true, "historyDays":7, "allChannels":false,
             "approvalDestructive":true, "fileFolders":[], "createYappAskFirst":true,
@@ -1087,8 +1185,13 @@ mod tests {
         let reopened = Access::open(&account_dir);
         let key = reopened.authenticate(token, 2).unwrap();
         assert_eq!(reopened.owner_policy(&account, &key), Some(policy));
-        assert!(std::fs::read_dir(&account_dir).unwrap().flatten().any(|entry|
-            entry.path() != path && std::fs::read(entry.path()).is_ok_and(|b| b == damaged)));
+        assert!(
+            std::fs::read_dir(&account_dir)
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.path() != path
+                    && std::fs::read(entry.path()).is_ok_and(|b| b == damaged))
+        );
     }
 
     #[tokio::test]
@@ -1384,8 +1487,10 @@ mod tests {
     #[test]
     fn fxc2_native_dialog_labels_the_recipient_before_the_agent_draft() {
         let labels = ReplyDialogLabels {
-            approve: "Approve".into(), cancel: "Cancel".into(),
-            draft: "Draft from agent".into(), recipient: "Recipient".into(),
+            approve: "Approve".into(),
+            cancel: "Cancel".into(),
+            draft: "Draft from agent".into(),
+            recipient: "Recipient".into(),
         };
         let text = reply_dialog_text(&labels, "ab12", "TEST draft");
         assert!(text.starts_with("Recipient\nab12\n\n"));

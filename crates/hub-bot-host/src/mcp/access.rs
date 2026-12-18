@@ -126,8 +126,8 @@ fn owner_document(account: &str) -> Option<String> {
 
 /// Remove only the live grant for this account. No bot vault has to be opened.
 pub fn remove_owner_grant(dir: &Path, account: &str) -> std::io::Result<()> {
-    let name = owner_document(account)
-        .ok_or_else(|| std::io::Error::other("invalid owner account"))?;
+    let name =
+        owner_document(account).ok_or_else(|| std::io::Error::other("invalid owner account"))?;
     match std::fs::remove_file(dir.join(name)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         result => result,
@@ -552,20 +552,26 @@ impl Access {
             .ok_or_else(|| std::io::Error::other("invalid owner account"))?;
         // Account removal can revoke this file without opening the bot. Never
         // authorize from a cached policy after deletion or a failed read.
-        Ok(self.read_grant(&name)?
+        Ok(self
+            .read_grant(&name)?
             .filter(|grant| same(&grant.credential.0, hash))
             .map(|grant| grant.policy))
     }
 
     /// Only a damaged personal record yields None. Missing or superseded consent
     /// starts with no permissions. A bot-wide access error still fails the read.
-    pub fn local_status(&self, owner: Option<&str>) -> std::io::Result<(Status, Option<OwnerPolicy>)> {
+    pub fn local_status(
+        &self,
+        owner: Option<&str>,
+    ) -> std::io::Result<(Status, Option<OwnerPolicy>)> {
         self.retry_read()?;
         let state = self.state();
         let enabled = state.enabled && !self.blocked.load(Ordering::Acquire);
         let policy = match owner.filter(|_| enabled) {
-            Some(account) => self.bound_policy(account, &state.token_sha256)
-                .map(Option::unwrap_or_default).ok(),
+            Some(account) => self
+                .bound_policy(account, &state.token_sha256)
+                .map(Option::unwrap_or_default)
+                .ok(),
             None => Some(OwnerPolicy::default()),
         };
         let mut settings = state.settings.clone();
@@ -740,7 +746,11 @@ mod tests {
         );
         assert_eq!(failed_read.unwrap().1, None);
         // A delayed recovery click must not overwrite a now-readable policy.
-        assert!(access.replace_unreadable_owner_policy(&owner, 1, OwnerPolicy::default()).is_err());
+        assert!(
+            access
+                .replace_unreadable_owner_policy(&owner, 1, OwnerPolicy::default())
+                .is_err()
+        );
         let mut draft = access.local_status(Some(&owner)).unwrap().1.unwrap();
         draft.my_yapps = true;
         access.set_owner_policy(&owner, 1, draft).unwrap();

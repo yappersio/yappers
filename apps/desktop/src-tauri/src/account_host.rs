@@ -1698,10 +1698,14 @@ impl AccountHost {
         })?;
         #[cfg(desktop)]
         {
-            let owner = self.slots.lock_unpoisoned().as_ref()
+            let owner = self
+                .slots
+                .lock_unpoisoned()
+                .as_ref()
                 .and_then(|slots| slots.entry(slot)?.account_id.clone());
             if let Some(owner) = owner.filter(|id| !self.duplicate_account(slot, id))
-                && let Err(error) = crate::local_mcp::remove_owner_grants(&self.root.join("bots"), &owner)
+                && let Err(error) =
+                    crate::local_mcp::remove_owner_grants(&self.root.join("bots"), &owner)
             {
                 self.discard_page_storage_purge(slot);
                 tracing::warn!(%error, "personal bot permissions could not be removed");
@@ -5114,10 +5118,17 @@ mod tests {
         let owner = "22".repeat(32);
         let other = "33".repeat(32);
         host.record_for_test(&b, Some(&owner), Some("TEST"), None);
-        let policy = OwnerPolicy { my_yapps: true, ..Default::default() };
+        let policy = OwnerPolicy {
+            my_yapps: true,
+            ..Default::default()
+        };
         let mut accounts = Vec::new();
         for bot in ["one", "two"] {
-            let dir = root.path().join("bots").join(bot).join(hub_bot_host::bot::ACCOUNT_DIR);
+            let dir = root
+                .path()
+                .join("bots")
+                .join(bot)
+                .join(hub_bot_host::bot::ACCOUNT_DIR);
             std::fs::create_dir_all(&dir).unwrap();
             let access = Access::open(&dir);
             let key = access.enable(1).unwrap();
@@ -5132,7 +5143,10 @@ mod tests {
             let credential = reopened.authenticate(&key, 2).unwrap();
             assert_eq!(reopened.owner_policy(&owner, &credential), None);
             assert_eq!(cached.owner_policy(&owner, &credential), None);
-            assert_eq!(reopened.owner_policy(&other, &credential), Some(policy.clone()));
+            assert_eq!(
+                reopened.owner_policy(&other, &credential),
+                Some(policy.clone())
+            );
         }
     }
 
