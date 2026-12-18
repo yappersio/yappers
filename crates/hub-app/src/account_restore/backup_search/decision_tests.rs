@@ -705,7 +705,88 @@ async fn merge_previously_deferred(interrupt: bool) {
 }
 
 #[tokio::test]
-async fn fxar_declining_bobs_review_presents_the_other_retained_offer() {
+async fn fxa_defer_ten_keeps_its_token_when_five_arrives_in_the_background() {
+    defer_ten_with_older_offer(false).await;
+}
+
+#[tokio::test]
+async fn fxa_defer_ten_keeps_its_token_when_ten_displaced_eight() {
+    defer_ten_with_older_offer(true).await;
+}
+
+async fn defer_ten_with_older_offer(displaced: bool) {
+    let (dir, app, _, password) = tests::journaled_search();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let session = root(&app, &password);
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    let body = session.open_account_backup(held.blob()).unwrap();
+    assert!(app.skip_restore_backup_search());
+    app.replace_app_password_open_root(Some(root(&app, &password)));
+    let older = if displaced {
+        let hash = keep(&app, &seal(&session, &body, 8, 8));
+        assert_eq!(drive(&app, identity, None).await, SearchResult::Review);
+        Some(hash)
+    } else {
+        None
+    };
+    let ten = seal(&session, &body, 10, 10);
+    let key = RestoreCopyKey::verify(identity.account_id(), &ten).unwrap();
+    keep(&app, &ten);
+    let carol = AccountId::from_bytes([44; 32]);
+    assert_eq!(
+        drive_requested(&app, identity, carol, &[key]).await,
+        RestoreBackupAskOutcome::NeedsConfirm
+    );
+    let Some(RestoreBackupAction::Review { key: shown, token }) = app.restore_backup_action()
+    else {
+        panic!("missing version 10 review");
+    };
+    assert_eq!(shown, key);
+    let status = app.restore_backup_search_status();
+    assert!(
+        matches!(status, Some(RestoreBackupSearchStatus::ConfirmInstall {
+        version: 10, holder_account: Some(id), review_token: Some(current), ..
+    }) if id == carol && current == token)
+    );
+    let older = older.unwrap_or_else(|| keep(&app, &seal(&session, &body, 5, 5)));
+    app.defer_restore_review(key, token).await.unwrap();
+    assert_eq!(
+        app.pending_account_backup_adoption()
+            .unwrap()
+            .unwrap()
+            .backup_version,
+        key.version
+    );
+    assert!(app.restore_backup_review_current(token));
+    assert_eq!(app.restore_backup_search_status(), status);
+    assert!(
+        !app.account_restore
+            .search
+            .found()
+            .declined
+            .contains(&key.ciphertext_hash)
+    );
+    assert!(app.store().found_restore_copy(older).unwrap().is_some());
+    if !displaced {
+        assert!(
+            app.account_restore
+                .search
+                .found()
+                .alternatives
+                .contains(&older)
+        );
+    }
+    drop(app);
+    let reopened = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+    assert_eq!(drive(&reopened, identity, None).await, SearchResult::Review);
+    assert!(
+        matches!(reopened.restore_backup_action(), Some(RestoreBackupAction::Review { key: pending, token: fresh })
+        if pending == key && reopened.restore_backup_review_current(fresh))
+    );
+}
+
+#[tokio::test]
+async fn fxa_defer_eight_presents_the_displaced_ten() {
     let (_dir, app, _, password) = tests::journaled_search();
     let identity = app.store().local_identity().unwrap().unwrap();
     let session = root(&app, &password);
@@ -728,9 +809,8 @@ async fn fxar_declining_bobs_review_presents_the_other_retained_offer() {
         panic!("missing review")
     };
     assert_eq!(shown, key);
-    assert!(app.decline_restore_backup());
+    app.defer_restore_review(key, token).await.unwrap();
     assert!(!app.restore_backup_review_current(token));
-    assert_eq!(drive(&app, identity, None).await, SearchResult::Review);
     let Some(RestoreBackupAction::Review { key, token }) = app.restore_backup_action() else {
         panic!("no retained review")
     };
