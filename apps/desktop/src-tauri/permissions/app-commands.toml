@@ -653,6 +653,7 @@ permissions = [
   "allow-webxdc-permission-answer",
   "allow-webxdc-permissions",
   "allow-webxdc-platform-status",
+  "allow-webxdc-reclaim",
   "allow-webxdc-remove-instance",
   "allow-webxdc-send-channel-instance",
   "allow-webxdc-send-instance",

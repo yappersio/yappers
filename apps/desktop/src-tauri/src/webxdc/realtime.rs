@@ -178,7 +178,7 @@ impl RealtimeLink {
             instance,
             instance_hex: instance_hex.to_owned(),
             state: Arc::clone(state),
-            app: Some(app),
+            app: Some(app.clone()),
             chat_lock,
         };
         let mut channel = self.lock();
@@ -195,7 +195,7 @@ impl RealtimeLink {
             paused: false,
         };
         drop(channel);
-        self.spawn_join(runtime, intent);
+        self.spawn_join(runtime, intent, app);
         Ok(())
     }
 
@@ -203,10 +203,10 @@ impl RealtimeLink {
         self: &Arc<Self>,
         runtime: Arc<crate::account_host::AccountRuntime>,
         intent: Intent,
+        app: AppHandle,
     ) {
         let link = Arc::clone(self);
         let spawner = Arc::clone(&runtime);
-        let app = intent.app.clone();
         let account = intent.account;
         let instance = intent.instance;
         let instance_hex = intent.instance_hex.clone();
@@ -233,7 +233,7 @@ impl RealtimeLink {
                                 instance,
                                 instance_hex: instance_hex.clone(),
                                 state: Arc::clone(&state),
-                                app: app.clone(),
+                                app: Some(app.clone()),
                                 chat_lock,
                             }));
                             JoinSettled::Paused
@@ -266,7 +266,7 @@ impl RealtimeLink {
                                 instance,
                                 instance_hex: instance_hex.clone(),
                                 state: Arc::clone(&state),
-                                app: app.clone(),
+                                app: Some(app.clone()),
                                 carrier: joined.carrier,
                                 chat_lock,
                                 outgoing,
@@ -288,25 +288,23 @@ impl RealtimeLink {
                     }
                 }
             };
-            if let Some(app) = app {
-                match settled {
-                    JoinSettled::Live => {
-                        announce(&app, &state, &instance_hex, true, None);
-                        tell_view(&app, &instance_hex, None).await;
-                    }
-                    JoinSettled::Paused => {
-                        // The page's channel is joined from its point of view; its pending
-                        // promise settles, but the chrome does not show a suspended session.
-                        tell_view(&app, &instance_hex, None).await;
-                    }
-                    JoinSettled::Refused(refusal) => {
-                        if matches!(refusal, RealtimeRefusal::Busy | RealtimeRefusal::Full) {
-                            announce(&app, &state, &instance_hex, false, Some(refusal.reason()));
-                        }
-                        tell_view(&app, &instance_hex, Some(refusal.reason())).await;
-                    }
-                    JoinSettled::Dropped => {}
+            match settled {
+                JoinSettled::Live => {
+                    announce(&app, &state, &instance_hex, true, None);
+                    tell_view(&app, &instance_hex, None).await;
                 }
+                JoinSettled::Paused => {
+                    // The page's channel is joined from its point of view; its pending
+                    // promise settles, but the chrome does not show a suspended session.
+                    tell_view(&app, &instance_hex, None).await;
+                }
+                JoinSettled::Refused(refusal) => {
+                    if matches!(refusal, RealtimeRefusal::Busy | RealtimeRefusal::Full) {
+                        announce(&app, &state, &instance_hex, false, Some(refusal.reason()));
+                    }
+                    tell_view(&app, &instance_hex, Some(refusal.reason())).await;
+                }
+                JoinSettled::Dropped => {}
             }
         });
     }
@@ -369,7 +367,7 @@ impl RealtimeLink {
             self.abandon(&intent);
             return;
         };
-        self.spawn_join(runtime, intent);
+        self.spawn_join(runtime, intent, app);
     }
 
     /// Checks the lock and moves the page's paused intent to `Joining`; `None` clears it

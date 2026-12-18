@@ -19,7 +19,10 @@ vi.mock("../../bridge/backend", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../bridge/backend")>()),
   sendDirectMessage: vi.fn(),
 }));
-vi.mock("../../bridge/dmAttachmentsBridge", () => ({ dmSendAttachments: vi.fn() }));
+vi.mock("../../bridge/dmAttachmentsBridge", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../bridge/dmAttachmentsBridge")>()),
+  dmSendAttachments: vi.fn(),
+}));
 vi.mock("./ConversationQueryAdapter", () => ({
   conversationQueryAdapter: { refreshNewest: vi.fn() },
 }));
