@@ -113,9 +113,9 @@ describe("the restore step (#32/#34)", () => {
     })]);
     expect(rows).toEqual([{ ...laptop, name: "Work laptop", platform: "windows", lastSeenMs: 200,
       unused: false, unseenSinceRestore: false }]);
-    expect(restoreRemovalTargets([laptop], [device("laptop", { unused: false, unseenSinceRestore: false })], new Map())).toEqual([]);
+    expect(restoreRemovalTargets([laptop], [device("laptop", { lastActiveAtMs: 200, unused: false, unseenSinceRestore: false })], new Map())).toEqual([]);
     // A kept device's suppressed flags in the live projection also clear its automatic selection.
-    expect(restoreRemovalTargets([laptop], [device("laptop", { unused: false, unseenSinceRestore: false })], new Map())).toEqual([]);
+    expect(restoreRemovalTargets([laptop], [device("laptop", { lastActiveAtMs: 200, unused: false, unseenSinceRestore: false })], new Map())).toEqual([]);
     // A different generation is not the reviewed device.
     expect(liveReviewRows([laptop], [device("laptop", { deviceGeneration: 2, unused: true, unseenSinceRestore: true })])).toEqual([]);
     // Already removing or publishing rows are not targeted.
@@ -129,8 +129,47 @@ describe("the restore step (#32/#34)", () => {
     const unchecked = withReviewChoice(new Map(), laptop, false);
     expect(restoreRemovalTargets([laptop], [device("laptop", { unseenSinceRestore: true })], unchecked)).toEqual([]);
     // Rechecking before removal uses the latest flags: a device that synced after review drops out.
-    expect(restoreRemovalTargets([laptop], [device("laptop", { unseenSinceRestore: true })], new Map())).toHaveLength(1);
-    expect(restoreRemovalTargets([laptop], [device("laptop", { unseenSinceRestore: false })], new Map())).toEqual([]);
+    expect(restoreRemovalTargets([laptop], [device("laptop", { lastActiveAtMs: 200, unseenSinceRestore: true })], new Map())).toHaveLength(1);
+    expect(restoreRemovalTargets([laptop], [device("laptop", { lastActiveAtMs: 200, unseenSinceRestore: false })], new Map())).toEqual([]);
+  });
+
+  it("keeps a cleared keep flag on tied or missing contact times and after a fresh post-password review (#84)", () => {
+    const reviewed = (extra: Partial<OwnDeviceReview> = {}): OwnDeviceReview => ({
+      deviceId: "laptop", deviceGeneration: 1, name: "Laptop", platform: "linux", lastSeenMs: 100,
+      unused: true, unseenSinceRestore: false, inactive: false, ...extra,
+    });
+    const cleared = reviewed({ lastSeenMs: 100, unused: false, unseenSinceRestore: false });
+    const cachedWarning = device("laptop", { lastActiveAtMs: 100, unused: true, unseenSinceRestore: false });
+    expect(liveReviewRows([cleared], [cachedWarning])[0]).toMatchObject({
+      lastSeenMs: 100, unused: false, unseenSinceRestore: false,
+    });
+    expect(restoreRemovalTargets([cleared], [cachedWarning], new Map())).toEqual([]);
+    expect(unusedReviewRows([cleared], [cachedWarning])).toEqual([]);
+
+    const flagged = reviewed({ lastSeenMs: 100, unused: true, unseenSinceRestore: false });
+    const cachedCleared = device("laptop", { lastActiveAtMs: 100, unused: false, unseenSinceRestore: false });
+    expect(liveReviewRows([flagged], [cachedCleared])[0]).toMatchObject({
+      lastSeenMs: 100, unused: false, unseenSinceRestore: false,
+    });
+    expect(restoreRemovalTargets([flagged], [cachedCleared], new Map())).toEqual([]);
+
+    const clearedNull = reviewed({ lastSeenMs: null, unused: false, unseenSinceRestore: false });
+    const warningNull = device("laptop", { lastActiveAtMs: null, unused: false, unseenSinceRestore: true });
+    expect(liveReviewRows([clearedNull], [warningNull])[0]).toMatchObject({
+      lastSeenMs: null, unused: false, unseenSinceRestore: false,
+    });
+    expect(restoreRemovalTargets([clearedNull], [warningNull], new Map())).toEqual([]);
+    expect(restoreRemovalTargets([warningNull], [clearedNull], new Map())).toEqual([]);
+
+    // A fresh post-password review that cleared the flags never restores an automatic target,
+    // even with a stale cached warning or a later cached warning timestamp.
+    expect(recheckedRemovalTargets([flagged], [cleared], [cachedWarning], new Map())).toEqual([]);
+    const newerCachedWarning = device("laptop", { lastActiveAtMs: 200, unused: true, unseenSinceRestore: true });
+    expect(recheckedRemovalTargets([flagged], [cleared], [newerCachedWarning], new Map())).toEqual([]);
+    // A deliberate choice stays separate and is still kept.
+    const deliberate = withReviewChoice(new Map(), reviewed({ unused: false }), true);
+    expect(recheckedRemovalTargets([reviewed({ unused: false })], [cleared], [cachedWarning], deliberate)
+      .map((row) => row.deviceId)).toEqual(["laptop"]);
   });
 
   it("keeps fresher native review evidence over a stale snapshot in both arrival orders (#84)", () => {

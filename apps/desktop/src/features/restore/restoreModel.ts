@@ -188,14 +188,17 @@ export function liveReviewRows(review: readonly OwnDeviceReview[], live: readonl
     const row = rows.get(deviceKey(device));
     if (row === undefined || row.status === "revoked") return [];
     if (!liveEvidenceIsFresher(device, row)) return [device];
+    // On tied contact times (including two unknown times) a cleared flag wins, so a fresh
+    // "I still use it" or restored observation is not undone by a cached warning.
+    const tied = device.lastSeenMs === row.lastActiveAtMs;
     return [{
       ...device,
       name: row.name,
       platform: row.platform,
       lastSeenMs: row.lastActiveAtMs,
-      unused: row.unused,
-      unseenSinceRestore: row.unseenSinceRestore,
-      inactive: row.inactive,
+      unused: tied ? device.unused && row.unused : row.unused,
+      unseenSinceRestore: tied ? device.unseenSinceRestore && row.unseenSinceRestore : row.unseenSinceRestore,
+      inactive: tied ? device.inactive && row.inactive : row.inactive,
     }];
   });
 }
@@ -240,8 +243,15 @@ export function recheckedRemovalTargets(
   choices: RestoreChoices,
 ): OwnDeviceReview[] {
   const confirmedKeys = new Set(confirmed.map(deviceKey));
-  return restoreRemovalTargets(fresh, live, choices)
-    .filter((device) => confirmedKeys.has(deviceKey(device)));
+  const freshRows = new Map(fresh.map((device) => [deviceKey(device), device]));
+  return restoreRemovalTargets(fresh, live, choices).filter((device) => {
+    const key = deviceKey(device);
+    if (!confirmedKeys.has(key)) return false;
+    const explicit = choices.get(key);
+    if (explicit !== undefined) return explicit;
+    const freshRow = freshRows.get(key);
+    return freshRow !== undefined && (freshRow.unused || freshRow.unseenSinceRestore);
+  });
 }
 
 /**
