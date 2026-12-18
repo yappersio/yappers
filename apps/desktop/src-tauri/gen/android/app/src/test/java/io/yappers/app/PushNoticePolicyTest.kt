@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PushNoticePolicyTest {
+    @Test fun privacyClearRetractsPreviewsEvenAfterReceiptExpiry() {
+        val visible = mutableSetOf("missing", "expired", "other")
+        val readable = listOf("other")
+        PushNoticePolicy.dismiss("other", visible::clear) { visible.removeAll(readable) }
+        assertEquals(setOf("missing", "expired"), visible)
+        PushNoticePolicy.dismiss("warm:privacy-clear", visible::clear) { visible.removeAll(readable) }
+        assertTrue(visible.isEmpty())
+    }
+
     @Test fun aLaterRealMessageAlertsAgain() {
         assertFalse(PushNoticePolicy.onlyAlertOnce(null, false))
         assertTrue(PushNoticePolicy.onlyAlertOnce("ring", false))

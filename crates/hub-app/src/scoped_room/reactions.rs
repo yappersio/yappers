@@ -384,11 +384,15 @@ impl ScopedRoomUseCases {
             .collect();
         let topic = index::channel_topic(room_id, channel_id)?;
         let store = self.app.store();
-        let role_names: Vec<_> = state
-            .member_roles(local_account_id)
-            .into_iter()
-            .filter_map(|id| state.role(id).map(|role| role.name))
+        // Resolve role mentions from this page's governance snapshot. Never
+        // load or rank the Space's role catalog for an individual message.
+        let roles = state.member_roles(local_account_id);
+        let role_names: Vec<_> = roles
+            .iter()
+            .filter_map(|id| state.role(*id).map(|role| role.name))
             .collect();
+        #[cfg(feature = "test-hooks")]
+        self.count_assigned_roles(roles.len(), role_names.len());
         let mut shown = Vec::with_capacity(views.len());
         for view in views.iter() {
             if index::shows_marks(&self.app, room_id, channel_id, view.create_operation_id)? {
@@ -438,8 +442,12 @@ impl ScopedRoomUseCases {
                 && !view.blocked_author
                 && view.review.is_none()
                 && view.author_account_id != local_account_id
-                && matches!(&view.content, super::projection::ScopedMessageContent::Available {text:Some(text),..}
-                    if role_names.iter().any(|name| crate::sibling_wake::mentions_name(text,name.as_str())));
+                && matches!(&view.content, super::projection::ScopedMessageContent::Available { text: Some(text), .. }
+                if view.references.iter().any(|reference| {
+                    matches!(&reference.target, super::text_refs::ScopedTextReferenceTarget::Role { role_id } if roles.contains(role_id))
+                }) || super::text_refs::ScopedTextReference::any_plain_text(text, &view.references, |plain| {
+                    plain.contains('@') && role_names.iter().any(|name| crate::sibling_wake::mentions_name(plain, name.as_str()))
+                }));
             let target = view.create_operation_id;
             if !shown.contains(&target) {
                 view.poll = None;

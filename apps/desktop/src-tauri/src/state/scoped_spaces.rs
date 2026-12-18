@@ -21,6 +21,7 @@ use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperati
 use hub_core::room_scoped_control::{
     RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType, RoomIconId,
 };
+use hub_store::{LocalIdentity, RoomScopedReadMarkerPosition};
 use serde::{Deserialize, Serialize};
 
 use crate::command_error::CommandError;
@@ -37,7 +38,7 @@ use super::scoped_roles::{
     ScopedOperationsResponse, scoped_operations_response, scoped_permission_names,
 };
 use super::scoped_space_settings::ScopedOperationResponse;
-use super::{DesktopState, DesktopStateError, encode_id, now_ms};
+use super::{DesktopState, DesktopStateError, StartupAccount, encode_id, now_ms};
 
 /// Stable error-code buckets for every scoped-room failure the desktop
 /// surfaces (ADR 0055 plan slice S7b1a). `DesktopStateError::Scoped` wraps
@@ -460,35 +461,6 @@ impl ScopedMessagePageResponse {
             after_cursor: page.after_cursor.map(encode_scoped_message_after_cursor),
             gap: false,
         }
-    }
-
-    /// What a background notice reads of each message, typed (code review P5 #9).
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    pub(crate) fn notice_views(&self) -> Vec<crate::background_notify::ChannelNoticeView<'_>> {
-        self.messages
-            .iter()
-            .map(|message| {
-                let (available, text) = match &message.content {
-                    ScopedMessageContentDto::Available { text, .. } => {
-                        (true, text.as_deref().unwrap_or_default())
-                    }
-                    _ => (false, ""),
-                };
-                crate::background_notify::ChannelNoticeView {
-                    author_account_id: &message.author_account_id,
-                    blocked_author: message.blocked_author,
-                    available,
-                    text,
-                    received_at_ms: message.received_at_ms.unwrap_or(message.created_at_ms),
-                    newcomer: message.newcomer,
-                    mentions_reader: message.role_mention
-                        || message
-                            .reply_to
-                            .as_ref()
-                            .is_some_and(|reply| reply.mentions_reader),
-                }
-            })
-            .collect()
     }
 }
 
@@ -1574,6 +1546,24 @@ pub(super) fn encode_scoped_message_cursor(cursor: ScopedMessageCursor) -> Strin
     encode_id(&cursor.encode())
 }
 
+fn read_marker_position(cursor: ScopedMessageCursor) -> RoomScopedReadMarkerPosition {
+    // The use-case cursor exposes its canonical binary position to desktop callers.
+    let bytes = cursor.encode();
+    let (time, operation) = bytes.split_at(8);
+    RoomScopedReadMarkerPosition::new(
+        u64::from_be_bytes(time.try_into().expect("cursor timestamp")),
+        RoomOperationId::from_bytes(operation.try_into().expect("cursor operation ID")),
+    )
+}
+
+type ReadNoticeMarker<'a> =
+    &'a dyn Fn() -> Result<Option<RoomScopedReadMarkerPosition>, DesktopStateError>;
+
+#[cfg(test)]
+thread_local! {
+    static FAILED_NOTICE_MARKER_ROOM: std::cell::Cell<Option<RoomId>> = const { std::cell::Cell::new(None) };
+}
+
 pub(super) fn parse_scoped_message_cursor(
     value: &str,
 ) -> Result<ScopedMessageCursor, DesktopStateError> {
@@ -2391,7 +2381,6 @@ impl DesktopState {
         after: Option<String>,
         limit: usize,
     ) -> Result<ScopedMessagePageResponse, DesktopStateError> {
-        let mut trace = CommandTrace::start("channel_messages");
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let locked = self.chat_lock_blocks(hub_store::ChatLockTarget::room(room_id));
@@ -2404,6 +2393,36 @@ impl DesktopState {
             .map(parse_scoped_message_after_cursor)
             .transpose()?;
 
+        self.read_channel_page(
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest { before, limit },
+            after,
+            |page| match page {
+                Some(page) => {
+                    ScopedMessagePageResponse::from_page(self, room_id, channel_id, page, locked)
+                }
+                None => ScopedMessagePageResponse {
+                    messages: Vec::new(),
+                    next_cursor: None,
+                    locked,
+                    after_cursor: None,
+                    gap: true,
+                },
+            },
+        )
+        .await
+    }
+
+    async fn read_channel_page<T>(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        request: ScopedMessagePageRequest,
+        after: Option<ScopedMessageAfterCursor>,
+        project: impl FnOnce(Option<hub_app::ScopedMessagePage>) -> T,
+    ) -> Result<T, DesktopStateError> {
+        let mut trace = CommandTrace::start("channel_messages");
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
@@ -2421,35 +2440,20 @@ impl DesktopState {
                 room_id,
                 channel_id,
                 after,
-                limit,
+                request.limit,
             ),
             None => self
                 .app
                 .scoped_rooms()
-                .messages(
-                    device.signing_device(),
-                    room_id,
-                    channel_id,
-                    ScopedMessagePageRequest { before, limit },
-                )
+                .messages(device.signing_device(), room_id, channel_id, request)
                 .map(Some),
         });
         device.lock();
-        let Some(page) = result.map_err(map_scoped_projection_error)? else {
-            return Ok(ScopedMessagePageResponse {
-                messages: Vec::new(),
-                next_cursor: None,
-                locked,
-                after_cursor: None,
-                gap: true,
-            });
-        };
-        if let Some(newest) = page.messages.first() {
+        let page = result.map_err(map_scoped_projection_error)?;
+        if let Some(newest) = page.as_ref().and_then(|page| page.messages.first()) {
             trace.operation(newest.create_operation_id.as_bytes());
         }
-        Ok(ScopedMessagePageResponse::from_page(
-            self, room_id, channel_id, page, locked,
-        ))
+        Ok(project(page))
     }
 
     /// The page of `channel_id` that holds the message `create_operation_id`
@@ -2889,13 +2893,102 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         self.read_ready(|| {
-            self.app
-                .scoped_rooms()
-                .channel_read_marker(room_id, channel_id)
-                .map(|cursor| cursor.map(|cursor| encode_id(&cursor.encode())))
-                .map_err(map_scoped_read_marker_error)
+            self.read_scoped_channel_marker(room_id, channel_id)
+                .map(|cursor| cursor.map(encode_scoped_message_cursor))
         })
         .await
+    }
+
+    fn read_scoped_channel_marker(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<Option<ScopedMessageCursor>, DesktopStateError> {
+        #[cfg(test)]
+        if FAILED_NOTICE_MARKER_ROOM
+            .with(|pending| pending.get() == Some(room_id) && pending.take().is_some())
+        {
+            return Err(DesktopStateError::StateUnavailable);
+        }
+        self.app
+            .scoped_rooms()
+            .channel_read_marker(room_id, channel_id)
+            .map_err(map_scoped_read_marker_error)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_next_notice_marker_read_for_test(room: RoomId) {
+        FAILED_NOTICE_MARKER_ROOM.with(|pending| pending.set(Some(room)));
+    }
+
+    pub(crate) fn background_notice_identity(
+        &self,
+        account_id: AccountId,
+    ) -> Option<LocalIdentity> {
+        match self.ready_account().ok()? {
+            StartupAccount::Ready(identity)
+                if identity.account_id() == account_id
+                    && !self
+                        .shutting_down
+                        .load(std::sync::atomic::Ordering::Acquire) =>
+            {
+                Some(identity)
+            }
+            _ => None,
+        }
+    }
+
+    /// Open the native page without serializing it to the webview. The consumer can check the
+    /// marker after it has prepared the notice, under the same session guard.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) async fn with_background_channel_page(
+        &self,
+        account: AccountId,
+        room: RoomId,
+        channel: RoomChannelId,
+        limit: usize,
+        consume: impl FnOnce(
+            hub_app::ScopedMessagePage,
+            ReadNoticeMarker<'_>,
+        ) -> Result<(), DesktopStateError>,
+    ) -> Result<(), DesktopStateError> {
+        let (identity, before) = self
+            .read_ready(|| {
+                let identity = self
+                    .background_notice_identity(account)
+                    .ok_or_else(scoped_stale_binding)?;
+                let marker = self.read_scoped_channel_marker(room, channel)?;
+                Ok((identity, marker.map(read_marker_position)))
+            })
+            .await?;
+        let Some(page) = self
+            .read_channel_page(
+                room,
+                channel,
+                ScopedMessagePageRequest {
+                    before: None,
+                    limit,
+                },
+                None,
+                std::convert::identity,
+            )
+            .await?
+        else {
+            return Ok(());
+        };
+        let _operation = self.operations.read().await;
+        consume(page, &|| {
+            if self.background_notice_identity(account) != Some(identity) {
+                return Err(scoped_stale_binding());
+            }
+            let marker =
+                hub_app::run_store_work(|| self.read_scoped_channel_marker(room, channel))?
+                    .map(read_marker_position);
+            if marker < before {
+                return Err(scoped_stale_binding());
+            }
+            Ok(marker)
+        })
     }
 
     /// The local read marker is per-device and unsigned, so this never

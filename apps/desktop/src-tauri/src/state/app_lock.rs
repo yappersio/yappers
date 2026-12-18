@@ -413,6 +413,13 @@ impl DesktopState {
             .then(|| status.keys_sealed() || self.app_lock.locked())
     }
 
+    /// The native UI gate at Android display time. The worker has already
+    /// checked sealed keys. Do not load vault records on the UI thread.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn notice_ui_locked(&self) -> bool {
+        self.app_lock.locked()
+    }
+
     /// Whether the app lock is on now (an AI agent's local bot reaches none of this account's
     /// DMs while it is, `local_mcp.rs`).
     pub(crate) fn ui_locked(&self) -> bool {

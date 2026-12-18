@@ -205,14 +205,22 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
       args.optString("target", ""), args.optBoolean("quiet", false), null, false, ""))
   }
 
-  /** Rust's notification while the webview is paused (#3). */
-  fun showBackground(accountId: String, title: String, body: String, target: String?): Boolean {
-    if (closed || activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return false
-    // The authenticated message observer, not fetched control-item counts, decides what is new.
-    // Warm, locally decrypted notices follow the device's content and Lock settings.
-    // ColdPushNotifications remains generic and never starts the core.
-    return post(accountId, title, body, target ?: "", false, null, false, "")
+  /** Rust holds the pending batch. Only this activity's synchronous callback
+   * can obtain the current display text and commit its private tap receipt. */
+  fun showBackground(accountId: String, ticket: String?): Boolean {
+    if (closed || activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || ticket.isNullOrEmpty()) return false
+    return nativeDisplayWarmNotice(accountId, ticket) { payload ->
+      val notice = JSONObject(payload)
+      val tag = if (notice.isNull("tag")) null else notice.getString("tag")
+      val navigation = if (notice.isNull("navigation")) "" else notice.getString("navigation")
+      if (tag != null && navigation.isNotEmpty() && conversationTag(navigation) != tag) false
+      else post(accountId, notice.getString("title"), notice.getString("body"), navigation,
+        false, null, false, "", warmTag = tag, replacement = notice.optBoolean("replacement", false))
+    }
   }
+
+  private external fun nativeDisplayWarmNotice(accountId: String, ticket: String,
+    display: java.util.function.Predicate<String>): Boolean
 
   /** An incoming call while the webview is paused: full screen where allowed, else heads-up. */
   fun ring(accountId: String, callId: String, title: String, body: String, target: String?,
@@ -220,14 +228,23 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     !closed && callId.matches(Regex("[0-9A-Za-z_.:-]{1,128}")) && post(accountId, title, body,
       target ?: "", false, callId, video, videoTitleHidden, caller)
 
+  fun forgetWarmReceipts() {
+    queued = null
+    storage.edit().remove("queuedClick").remove("receipts").apply()
+  }
+
   /** Removes `accountId`'s notices of the conversation `tag` names, as `conversationTag` posts them. */
   fun dismissConversation(accountId: String, tag: String) {
     if (accountId.isEmpty() || tag.isEmpty() || tag.startsWith("ring:")) return
     val receipts = readReceipts()
-    val read = receipts.filter { it.optString("tag") == tag && it.optString("accountId") == accountId }
+    val read = receipts.filter {
+      it.optString("accountId") == accountId && it.optString("tag") == tag
+    }
     if (read.isEmpty()) return
     read.forEach { cancel(it) }
-    receipts.removeAll { it.optString("tag") == tag && it.optString("accountId") == accountId }
+    receipts.removeAll {
+      it.optString("accountId") == accountId && it.optString("tag") == tag
+    }
     saveReceipts(receipts)
   }
   fun cancelRing(callId: String) { manager.cancel("ring:$callId", RING_ID); LockedCallActivity.endFor(callId) }
@@ -235,7 +252,8 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   private fun post(accountId: String, rawTitle: String, rawBody: String, targetText: String,
     quiet: Boolean, call: String?, video: Boolean, videoTitleHidden: String,
     caller: String? = null,
-    forceGeneric: Boolean = false): Boolean {
+    forceGeneric: Boolean = false,
+    warmTag: String? = null, replacement: Boolean = false): Boolean {
     if (accountId != context.optString("accountId") || context.optString("accountId").isEmpty() || !context.optBoolean("enabled", false) ||
       context.optBoolean("doNotDisturb", false) || !status().optBoolean("enabled")) return false
     val locked = context.optBoolean("locked", true)
@@ -255,15 +273,11 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     val body = if (forceGeneric) genericBody else if (locked && call == null) genericBody else if (!context.optBoolean("showContent", false) && call == null) bounded(context.optString("hiddenBody", genericBody), 240) else bounded(rawBody, 240)
     val token = UUID.randomUUID().toString()
     // IDs remain in the private owned receipt while visible title/body are masked.
-    val rawTarget = targetText.takeIf { validTarget(it) }
-    val tag = if (call != null) "ring:$call" else rawTarget?.let { conversationTag(it) } ?: token
+    val rawTarget = targetText.takeIf { !locked && validTarget(it) }
+    val tag = if (call != null) "ring:$call" else warmTag ?: rawTarget?.let { conversationTag(it) } ?: token
     val id = if (call != null) RING_ID else MESSAGE_ID
     val receipt = JSONObject().put("token", token).put("tag", tag).put("accountId", context.getString("accountId"))
       .put("target", rawTarget ?: JSONObject.NULL).put("expires", System.currentTimeMillis() + 24 * 60 * 60 * 1000L)
-    val receipts = readReceipts().filter { it.optString("tag") != tag }.toMutableList()
-    receipts.add(receipt)
-    while (receipts.size > 128) { val old = receipts.removeAt(0); cancel(old) }
-    saveReceipts(receipts)
     // A ring opens only the narrow lock-screen call screen, never the app over the lock (F1).
     val tap = if (call != null) Intent(activity, LockedCallActivity::class.java).apply {
       data = Uri.parse("hub-notification://ring/$token")
@@ -285,14 +299,18 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(public).setCategory(NotificationCompat.CATEGORY_MESSAGE)
       // One notice per conversation (m12): a later real message alerts again; only a call ring
       // and a silent catch-up stay quiet when the same notice is updated.
-      .setOnlyAlertOnce(PushNoticePolicy.onlyAlertOnce(call, silent))
+      .setOnlyAlertOnce(replacement || PushNoticePolicy.onlyAlertOnce(call, silent))
     if (call != null) {
       builder.setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX).setOngoing(true).setTimeoutAfter(RING_TIMEOUT_MS)
       val native = activity.getSystemService(NotificationManager::class.java)
       if (Build.VERSION.SDK_INT < 34 || native.canUseFullScreenIntent()) builder.setFullScreenIntent(pending, true)
-    } else if (silent) builder.setSilent(true) else if (Build.VERSION.SDK_INT < 26) builder.setDefaults(Notification.DEFAULT_SOUND)
+    } else if (silent || replacement) builder.setSilent(true) else if (Build.VERSION.SDK_INT < 26) builder.setDefaults(Notification.DEFAULT_SOUND)
     val notice = builder.build()
     if (call != null) notice.flags = notice.flags or Notification.FLAG_INSISTENT
+    val receipts = readReceipts().filter { it.optString("tag") != tag }.toMutableList()
+    receipts.add(receipt)
+    while (receipts.size > 128) { val old = receipts.removeAt(0); cancel(old) }
+    saveReceipts(receipts)
     manager.notify(tag, id, notice)
     if (call == null) ColdPushNotifications.clearMessage(activity)
     return true

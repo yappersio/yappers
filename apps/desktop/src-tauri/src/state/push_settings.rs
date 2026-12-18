@@ -73,6 +73,13 @@ impl DesktopPushSettings {
     }
 }
 impl DesktopState {
+    #[cfg(feature = "gui")]
+    pub(crate) fn background_policy_account_matches(&self, account: &str) -> bool {
+        super::parse_account_id(account)
+            .ok()
+            .is_some_and(|account| self.background_notice_identity(account).is_some())
+    }
+
     pub(crate) fn sibling_wake_interests(
         &self,
         interests: crate::background_notify::WakeInterests,
@@ -82,6 +89,10 @@ impl DesktopState {
             interests,
             cfg!(target_os = "ios").then_some(notifications_allowed),
         )
+        .map_err(|error| {
+            tracing::warn!(%error, "sibling wake interests were not updated");
+            "background_policy_publication_failed".to_owned()
+        })
     }
 
     fn apply_sibling_wake_interests(

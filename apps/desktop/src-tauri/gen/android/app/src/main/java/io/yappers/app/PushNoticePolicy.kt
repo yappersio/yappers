@@ -2,6 +2,12 @@ package io.yappers.app
 
 /** Notification choices that do not need an Android context, kept testable on the JVM. */
 object PushNoticePolicy {
+    /** Run the ordered native dismissal independently of how receipts are stored. */
+    internal fun dismiss(tag: String, cancelAll: () -> Unit, dismissConversation: () -> Unit) {
+        // Tap receipts expire. The OS can still be displaying their previews.
+        if (tag == "warm:privacy-clear") cancelAll() else dismissConversation()
+    }
+
     /**
      * One notice per conversation is updated in place. A later real message must alert again;
      * only a call ring (one notice) and a silent catch-up stay quiet on update.
