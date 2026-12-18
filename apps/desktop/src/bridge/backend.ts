@@ -933,6 +933,7 @@ export type RestoreAskPhase = "connecting" | "found" | "restoring";
 /** #59: how a direct ask of a friend for the backup ended. */
 export type RestoreAskOutcome =
   | "installed"
+  | "incomplete"
   | "needs_confirm"
   | "review"
   | "no_copy"
@@ -985,7 +986,8 @@ export interface RestoreCopyKey {
 
 type InstallAction = { kind: "install"; key: RestoreCopyKey; token: string };
 type UnlockAction = InstallAction | { kind: "fetch"; target: string };
-export type RestoreBackupAction = UnlockAction | { kind: "apply"; key: RestoreCopyKey } | { kind: "retry" };
+export type RestoreBackupAction = UnlockAction | { kind: "defer"; key: RestoreCopyKey; token: string }
+  | { kind: "apply"; key: RestoreCopyKey } | { kind: "retry" };
 
 export type RestoreBackupSearch =
   | { kind: "none" }
@@ -1067,10 +1069,11 @@ function sameRestoreKey(a: RestoreCopyKey, b: RestoreCopyKey): boolean {
 function restoreAction(value: unknown): RestoreBackupAction {
   const action = record(value, "Restore action");
   switch (action.kind) {
+    case "defer":
     case "install":
-      exactKeys(action, ["kind", "key", "token"], "Restore install");
+      exactKeys(action, ["kind", "key", "token"], "Restore review");
       assertScopedId(action.token, "Restore review token");
-      return { kind: "install", key: restoreKey(action.key), token: action.token };
+      return { kind: action.kind, key: restoreKey(action.key), token: action.token };
     case "fetch":
       exactKeys(action, ["kind", "target"], "Restore fetch");
       assertScopedId(action.target, "Restore fetch target");
@@ -1232,7 +1235,7 @@ export async function askFriendForRestoreBackup(
 ): Promise<{ outcome: RestoreAskOutcome; status: RestoreBackupSearch; review: BackupMergeReview | null }> {
   const result = record(await invoke<unknown>("ask_friend_for_restore_backup", { ...target, rootPassword }), "Restore ask");
   exactKeys(result, ["outcome", "status", "review", "offerId"], "Restore ask");
-  assertClosedValue(result.outcome, ["installed", "needs_confirm", "review", "no_copy", "unreachable",
+  assertClosedValue(result.outcome, ["installed", "incomplete", "needs_confirm", "review", "no_copy", "unreachable",
     "needs_unlock", "invalid_code"] as const, "Restore outcome");
   const status = parseRestoreStatus(result.status);
   let mergeReview: BackupMergeReview | null = null;

@@ -811,19 +811,13 @@ impl HubApp {
         // sealed; a copy merely offered during a restore never counts). A fresh start only
         // when the person chose it: a restored device that went on without its backup
         // ("Skip backup", confirmed) and adopted none since.
+        let skipped = identity.kind() == hub_store::LocalIdentityKind::Restored
+            && crate::account_restore::backup_search::chose_fresh_start(self);
         let based_on = self
             .store()
             .own_account_backup_versions()
-            .state(identity.account_id())?
-            .adopted_floor;
-        let restored = identity.kind() == hub_store::LocalIdentityKind::Restored;
-        let fresh_start = (based_on.is_none()
-            && restored
-            && crate::account_restore::backup_search::chose_fresh_start(self))
-        .then_some(());
-        // A restored device that adopted nothing and did not choose a fresh start seals a copy
-        // that builds on nothing: a buddy keeps it beside the copy it holds, never in its place
-        // (A5).
+            .export_predecessor(identity, skipped)?;
+        let fresh_start = (based_on.is_none() && skipped).then_some(());
         let min_counter = if fresh_start.is_some() {
             hub_core::time::unix_now_ms_saturating()
         } else {
@@ -1465,14 +1459,12 @@ mod tests {
             .unwrap()
             .expect("the buddy path holds the exact file");
         assert_eq!(buddy_copy, pending.bytes());
-        assert_eq!(
-            alice
-                .app
-                .adopt_account_backup(Some(&root), &buddy_copy)
-                .expect("the buddy copy round-trips")
-                .blocks,
-            1
-        );
+        let (adoption, decision) = alice
+            .app
+            .adopt_settings_account_backup(&root, &buddy_copy)
+            .expect("the buddy copy round-trips");
+        assert_eq!(adoption.blocks, 1);
+        assert!(alice.app.finish_account_backup_reviewed(&decision).unwrap());
         let export_dir = tempfile::tempdir().unwrap();
         let destination = export_dir.path().join("blocked-and-ignored.yabk");
         pending.save(&alice.app, &destination).unwrap();

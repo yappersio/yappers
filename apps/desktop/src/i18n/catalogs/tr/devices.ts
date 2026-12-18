@@ -300,6 +300,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
       restoring: "Arkadaşların ve Space'lerin geri yükleniyor…",
       back: (contacts: number, spaces: number) => `${contacts} arkadaş, ${spaces} Space geri geldi.`,
       reason: {
+        incomplete: "Bazı kayıtlar henüz geri yüklenemedi. Şifreli kopyayı sakladık. Cihazların eşitlendikten sonra tekrar dene.",
         no_copy: "Bu arkadaşta yedeğin yok. Başka bir arkadaşını dene.",
         unreachable: "Bu arkadaşa ulaşılamadı. Yappers'ı açmasını iste, sonra tekrar dene.",
         invalid_code: "Bu kod çalışmadı. Kontrol et ya da başka bir arkadaşla dene.",

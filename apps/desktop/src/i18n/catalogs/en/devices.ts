@@ -310,6 +310,7 @@ export const deviceMessages = {
       restoring: "Restoring your friends and Spaces…",
       back: (contacts: number, spaces: number) => `${contacts} friends, ${spaces} Spaces are back.`,
       reason: {
+        incomplete: "Some records couldn’t be restored yet. We kept the encrypted copy. Try again after your devices sync.",
         no_copy: "This friend doesn't keep your backup. Try another friend.",
         unreachable: "Couldn't reach this friend. Ask them to open Yappers, then try again.",
         invalid_code: "That code didn't work. Check it, or try another friend.",

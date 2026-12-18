@@ -343,6 +343,7 @@ export const deviceMessages = {
       restoring: "Restaurando tus amigos y Spaces…",
       back: (contacts: number, spaces: number) => `Amigos recuperados: ${contacts}; Spaces recuperados: ${spaces}.`,
       reason: {
+        incomplete: "Aún no se han podido restaurar algunos registros. Conservamos la copia cifrada. Vuelve a intentarlo cuando se sincronicen tus dispositivos.",
         no_copy: "Este amigo no guarda tu copia de seguridad. Prueba con otro amigo.",
         unreachable: "No se pudo contactar con este amigo. Pídele que abra Yappers e inténtalo de nuevo.",
         invalid_code: "Ese código no funcionó. Compruébalo o prueba con otro amigo.",

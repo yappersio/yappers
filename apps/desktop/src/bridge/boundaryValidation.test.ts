@@ -25,6 +25,12 @@ const installed = { kind: "installed", key: restoreKey, version: "7", contacts: 
   preferences: null, settingsSkipped: [], history: null };
 const invalidBridge = { code: "bridge_validation_failed" };
 
+it("keeps an incomplete secondary request distinct from the installed primary", async () => {
+  const response = { outcome: "incomplete", status: installed, review: null };
+  vi.mocked(invoke).mockResolvedValueOnce({ ...response, offerId: null });
+  await expect(askFriendForRestoreBackup({ code: "test" })).resolves.toEqual(response);
+});
+
 it("validates the exact actionable review on polls and nested direct asks", async () => {
   const envelope = { outcome: "needs_confirm", status: reviewed, review: null, offerId: null };
   vi.mocked(invoke).mockResolvedValueOnce(envelope);

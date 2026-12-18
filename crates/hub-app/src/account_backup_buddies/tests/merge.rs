@@ -65,6 +65,64 @@ fn friend_ids(preview: &crate::AccountBackupMergePreview) -> Vec<AccountId> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fxa_a_friend_newly_eligible_after_preview_needs_fresh_consent() {
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let from = bounded(BuddyServer::start(owner.clone())).await;
+    let peer = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &from, &friend, &peer).await;
+    let copy = owner
+        .export_account_state(Some(&root(&owner)), preferences(), &mut OsEntropy)
+        .unwrap();
+    let (target, _target_dir) = fresh_sibling(&owner);
+    let local = bounded(BuddyServer::start(target.clone())).await;
+    target.replace_app_password_open_root(Some(root(&target)));
+    let device = local.node.signing_device();
+    target
+        .friend_private_decisions()
+        .block(device, peer.account(), now_ms())
+        .unwrap();
+    let changed = |_| crate::AccountBackupImportError::Changed;
+    let review = || {
+        HubApp::request_backup_merge_offer(
+            async { target.stage_swarm_merge_offer(&root(&target), copy.bytes().to_vec()) },
+            changed,
+        )
+    };
+    let (before, id) = review().await.unwrap();
+    assert!(before.preview.friends.is_empty());
+    target
+        .friend_private_decisions()
+        .unblock(device, peer.account(), now_ms() + 1)
+        .unwrap();
+    assert_eq!(
+        friend_ids(
+            &target
+                .preview_account_backup_merge(&root(&target), copy.bytes())
+                .unwrap()
+        ),
+        vec![peer.account()]
+    );
+    let result =
+        HubApp::act_on_backup_merge_offer(id.unwrap(), target.merge_reviewed_backup(), changed)
+            .await;
+    assert!(
+        matches!(result, Err(crate::AccountBackupImportError::Changed)),
+        "{result:?}"
+    );
+    assert!(relationship_document(&target, local.account(), peer.account()).is_none());
+    let (after, id) = review().await.unwrap();
+    assert_eq!(friend_ids(&after.preview), vec![peer.account()]);
+    HubApp::act_on_backup_merge_offer(id.unwrap(), target.merge_reviewed_backup(), changed)
+        .await
+        .unwrap();
+    assert!(friends_of(&target, local.account()).contains(&peer.account()));
+    bounded(local.shutdown()).await;
+    bounded(peer.shutdown()).await;
+    bounded(from.shutdown()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_friends_copy_lists_and_merges_only_what_this_device_lacks() {
     let (owner, _owner_dir) = account();
     let (friend, _friend_dir) = account();
@@ -155,6 +213,10 @@ async fn a_friend_removed_after_the_copy_stays_removed_and_is_not_listed() {
         .merge_account_backup(&owner_root, copy.bytes())
         .unwrap();
     assert_eq!(merged.contacts, 0);
+    assert!(
+        merged.is_complete(),
+        "an intentional removal needs no retry: {merged:?}"
+    );
     assert_eq!(
         relationship_document(&owner, local, friend_server.account()),
         pair,
@@ -279,6 +341,10 @@ async fn a_peer_blocked_after_the_copy_gets_no_relationship_records() {
         .merge_account_backup(&target_root, copy.bytes())
         .unwrap();
     assert_eq!(merged.contacts, 0);
+    assert!(
+        merged.is_complete(),
+        "a blocked peer needs no retry: {merged:?}"
+    );
     assert!(
         relationship_document(&target, local, friend_server.account()).is_none(),
         "the blocked peer's pair takes no record from the copy"

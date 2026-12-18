@@ -179,15 +179,20 @@ async fn blocks_an_ignore_and_two_buddies_survive_a_buddy_restore() {
     let target_server = bounded(BuddyServer::start(target.clone())).await;
     let target_root = root(&target);
     assert!(
-        bounded(retrieve_backup_for_restore(
-            &target,
-            target_server.node.endpoint(),
-            buddy_server.node.endpoint().addr(),
-            target_root.root(),
-            target_server.node.identity().iroh_endpoint_id(),
-        ))
-        .await
-            == crate::account_backup_buddies::RetrieveOutcome::Kept,
+        matches!(
+            bounded(retrieve_backup_for_restore(
+                &target,
+                target_server.node.endpoint(),
+                buddy_server.node.endpoint().addr(),
+                target_root.root(),
+                target_server.node.identity().iroh_endpoint_id(),
+            ))
+            .await,
+            crate::account_backup_buddies::RetrieveOutcome::Copies {
+                journaled: true,
+                ..
+            }
+        ),
         "the buddy copy arrives"
     );
     let copy = target

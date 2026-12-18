@@ -443,6 +443,24 @@ it("sends the displayed offer ID for a stale merge and for its cleanup", async (
   expect(invoke).toHaveBeenCalledWith("decline_friend_backup", { offerId: offerId("B") });
 });
 
+it("shows the retained review after deferring a direct friend's answer", async () => {
+  const bob = { ...review(copyB), holderAccount: friend("b").accountId };
+  nativeStatus = bob;
+  call = (command, args) => {
+    if (command !== "confirm_restore_backup") return normalCommand(command);
+    expect(args?.action).toEqual({ ...bob.action, kind: "defer" });
+    nativeStatus = review(copyA);
+    return Promise.resolve(nativeStatus);
+  };
+  owner.render();
+  openRestoreAsk();
+  (await receive(bob))!.props.onDismiss();
+  await vi.waitFor(() => expect(restoreAskStore.getState().status).toEqual(review(copyA)));
+  expect(owner.render()?.type.name).toBe("RestoreDecisionDialog");
+  expect(restoreDisposition(copyB)).toBe("deferred");
+  expect(invoke).not.toHaveBeenCalledWith("skip_restore_backup_search");
+});
+
 it("defers a foreground review without settling and reopens the same token", async () => {
   nativeStatus = foreground;
   owner.render();

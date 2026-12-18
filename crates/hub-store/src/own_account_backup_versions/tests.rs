@@ -580,8 +580,7 @@ fn only_an_adoption_raises_the_adopted_floor() {
         author_device_id: device(5),
     };
     assert_eq!(versions.state(owner()).unwrap().adopted_floor, None);
-    // A copy merely offered during a restore raises the signed floor only: an expired,
-    // unconfirmed restore exports with no `based_on`, which no holder takes.
+    // A copy merely offered during a restore raises the signed floor only.
     observe(&store, BASE).unwrap();
     assert!(versions.state(owner()).unwrap().signed_floor.is_some());
     assert_eq!(versions.state(owner()).unwrap().adopted_floor, None);

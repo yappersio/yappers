@@ -209,7 +209,17 @@ async fn search_003_direct_install_succeeds_when_a_secondary_merge_needs_retry()
         .search
         .found()
         .interrupt_merge_after_import = Some(true);
-    let outcome = drive(&app, identity, Some(AccountId::from_bytes([3; 32]))).await;
+    let keys = [RestoreCopyKey::verify(identity.account_id(), &winner).unwrap()];
+    let outcome = drive(
+        &app,
+        identity,
+        Some(HolderResponse {
+            holder: AccountId::from_bytes([3; 32]),
+            keys: &keys,
+            requested: true,
+        }),
+    )
+    .await;
     assert_eq!(direct_result(outcome), RestoreBackupAskOutcome::Installed);
     assert_eq!(app.restore_backup_action(), None);
     let installed = app.installed_restore_backup().unwrap();
@@ -539,6 +549,457 @@ async fn search_003_legacy_anchor_migrates_once_and_an_older_review_keeps_settin
     assert!(app.finish_installed_restore_backup(key).unwrap());
     assert!(app.store().restore_attempt().unwrap().unwrap().settled);
     assert_eq!(std::fs::read(dir.path().join(file)).unwrap(), b"retired");
+}
+
+#[tokio::test]
+async fn fxar_alices_automatic_ten_installs_when_bob_answers_eight() {
+    let (_dir, app, _, password) = tests::journaled_search();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let session = root(&app, &password);
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    let body = session.open_account_backup(held.blob()).unwrap();
+    let ten = seal(&session, &body, 10, 10);
+    let eight = seal(&session, &body, 8, 8);
+    let hash = keep(&app, &ten);
+    keep(&app, &eight);
+    let bob = AccountId::from_bytes([43; 32]);
+    let key = RestoreCopyKey::verify(identity.account_id(), &eight).unwrap();
+    assert_eq!(
+        drive_requested(&app, identity, bob, &[key]).await,
+        RestoreBackupAskOutcome::Installed
+    );
+    let done = app.installed_restore_backup().unwrap();
+    assert_eq!(done.key.ciphertext_hash, hash);
+    assert_eq!(app.restore_backup_preferences().unwrap().0, hash);
+    assert_eq!(
+        app.store()
+            .account_backup_adoptions()
+            .restore_branch(key)
+            .unwrap(),
+        Some(RestoreBranchState::Complete)
+    );
+}
+
+#[tokio::test]
+async fn fxar_seven_merges_beside_the_installed_nine_and_pending_ten() {
+    let (_dir, app, _, password) = tests::journaled_search();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let session = root(&app, &password);
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    let body = session.open_account_backup(held.blob()).unwrap();
+    keep(&app, &seal(&session, &body, 9, 9));
+    assert!(app.apply_search_candidate_for_test(&session).unwrap());
+    let done = app.installed_restore_backup().unwrap();
+    assert!(app.finish_installed_restore_backup(done.key).unwrap());
+    app.replace_app_password_open_root(Some(root(&app, &password)));
+    let ten = keep(&app, &seal(&session, &body, 10, 10));
+    assert_eq!(drive(&app, identity, None).await, SearchResult::Review);
+    let seven = seal(&session, &body, 7, 7);
+    let key = RestoreCopyKey::verify(identity.account_id(), &seven).unwrap();
+    keep(&app, &seven);
+    let bob = AccountId::from_bytes([43; 32]);
+    let result = drive_requested(&app, identity, bob, &[key]).await;
+    assert_eq!(result, RestoreBackupAskOutcome::Installed);
+    assert_eq!(app.installed_restore().unwrap(), Some(done));
+    assert!(app.installed_restore_backup().is_none());
+    assert!(app.restore_backup_preferences().is_none());
+    assert_eq!(
+        app.store()
+            .account_backup_adoptions()
+            .restore_branch(key)
+            .unwrap(),
+        Some(RestoreBranchState::Complete)
+    );
+    assert_eq!(
+        app.pending_account_backup_adoption()
+            .unwrap()
+            .unwrap()
+            .ciphertext_hash,
+        ten
+    );
+    assert!(
+        matches!(app.restore_backup_search_status(), Some(RestoreBackupSearchStatus::ConfirmInstall {
+        version: 10, holder_account: None, review_token: Some(token), ..
+    }) if app.restore_backup_review_current(token))
+    );
+}
+
+#[tokio::test]
+async fn fxar_asking_for_an_older_deferred_friend_copy_only_merges_it() {
+    merge_previously_deferred(false).await;
+}
+
+#[tokio::test]
+async fn fxar_an_interrupted_deferred_merge_cannot_resume_as_an_install() {
+    merge_previously_deferred(true).await;
+}
+
+async fn merge_previously_deferred(interrupt: bool) {
+    let (dir, mut app, _, password) = tests::journaled_search();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let session = root(&app, &password);
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    let body = session.open_account_backup(held.blob()).unwrap();
+    keep(&app, &seal(&session, &body, 9, 9));
+    assert!(app.apply_search_candidate_for_test(&session).unwrap());
+    let done = app.installed_restore_backup().unwrap();
+    assert!(app.finish_installed_restore_backup(done.key).unwrap());
+    app.replace_app_password_open_root(Some(root(&app, &password)));
+    // A higher known floor sent this secondary to review before the explicit ask.
+    app.account_restore
+        .backup_anchor
+        .raise(
+            app.store(),
+            identity.account_id(),
+            AccountBackupVersion {
+                counter: 10,
+                ..done.key.version
+            },
+        )
+        .unwrap();
+    let seven = seal(&session, &body, 7, 7);
+    keep(&app, &seven);
+    assert_eq!(drive(&app, identity, None).await, SearchResult::Review);
+    let Some(RestoreBackupAction::Review { key, token }) = app.restore_backup_action() else {
+        panic!("missing secondary review");
+    };
+    assert_eq!(key.version.counter, 7);
+    keep(&app, &seven);
+    if interrupt {
+        app.account_restore
+            .search
+            .found()
+            .interrupt_merge_after_import = Some(false);
+    }
+    let outcome = drive_requested(&app, identity, AccountId::from_bytes([43; 32]), &[key]).await;
+    if interrupt {
+        assert_ne!(outcome, RestoreBackupAskOutcome::Installed);
+        drop(app);
+        app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+        assert_eq!(
+            app.store()
+                .account_backup_adoptions()
+                .restore_branch(key)
+                .unwrap(),
+            Some(RestoreBranchState::Merging)
+        );
+        assert_eq!(
+            app.store().found_restore_copy(key.ciphertext_hash).unwrap(),
+            Some(seven)
+        );
+        assert!(!app.apply_search_candidate_for_test(&session).unwrap());
+    } else {
+        assert_eq!(outcome, RestoreBackupAskOutcome::Installed);
+    }
+    assert_eq!(app.installed_restore().unwrap(), Some(done));
+    assert_eq!(
+        app.store()
+            .account_backup_adoptions()
+            .restore_branch(key)
+            .unwrap(),
+        Some(RestoreBranchState::Complete)
+    );
+    assert!(!app.restore_backup_review_current(token));
+    assert!(app.restore_backup_action().is_none());
+    assert!(app.pending_account_backup_adoption().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn fxa_defer_ten_keeps_its_token_when_five_arrives_in_the_background() {
+    defer_ten_with_older_offer(false).await;
+}
+
+#[tokio::test]
+async fn fxa_defer_ten_keeps_its_token_when_ten_displaced_eight() {
+    defer_ten_with_older_offer(true).await;
+}
+
+async fn defer_ten_with_older_offer(displaced: bool) {
+    let (dir, app, _, password) = tests::journaled_search();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let session = root(&app, &password);
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    let body = session.open_account_backup(held.blob()).unwrap();
+    assert!(app.skip_restore_backup_search());
+    app.replace_app_password_open_root(Some(root(&app, &password)));
+    let older = if displaced {
+        let hash = keep(&app, &seal(&session, &body, 8, 8));
+        assert_eq!(drive(&app, identity, None).await, SearchResult::Review);
+        Some(hash)
+    } else {
+        None
+    };
+    let ten = seal(&session, &body, 10, 10);
+    let key = RestoreCopyKey::verify(identity.account_id(), &ten).unwrap();
+    keep(&app, &ten);
+    let carol = AccountId::from_bytes([44; 32]);
+    assert_eq!(
+        drive_requested(&app, identity, carol, &[key]).await,
+        RestoreBackupAskOutcome::NeedsConfirm
+    );
+    let Some(RestoreBackupAction::Review { key: shown, token }) = app.restore_backup_action()
+    else {
+        panic!("missing version 10 review");
+    };
+    assert_eq!(shown, key);
+    let status = app.restore_backup_search_status();
+    let Some(RestoreBackupSearchStatus::ConfirmInstall {
+        version,
+        holder_account,
+        review_token,
+        ..
+    }) = &status
+    else {
+        panic!("missing direct preview");
+    };
+    assert_eq!(
+        (*version, *holder_account, *review_token),
+        (10, Some(carol), Some(token))
+    );
+    let older = older.unwrap_or_else(|| keep(&app, &seal(&session, &body, 5, 5)));
+    app.defer_restore_review(key, token).await.unwrap();
+    let pending = app.pending_account_backup_adoption().unwrap().unwrap();
+    assert_eq!(pending.backup_version, key.version);
+    assert_eq!(pending.blob(), ten);
+    assert!(app.restore_backup_review_current(token));
+    assert_eq!(app.restore_backup_search_status(), status);
+    assert!(
+        !app.account_restore
+            .search
+            .found()
+            .declined
+            .contains(&key.ciphertext_hash)
+    );
+    assert!(app.store().found_restore_copy(older).unwrap().is_some());
+    if !displaced {
+        assert!(
+            app.account_restore
+                .search
+                .found()
+                .alternatives
+                .contains(&older)
+        );
+    }
+    drop(app);
+    let reopened = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+    assert_eq!(drive(&reopened, identity, None).await, SearchResult::Review);
+    let Some(RestoreBackupAction::Review {
+        key: pending,
+        token: fresh,
+    }) = reopened.restore_backup_action()
+    else {
+        panic!("missing review after reopen");
+    };
+    assert_eq!(pending, key);
+    assert!(reopened.restore_backup_review_current(fresh));
+}
+
+#[tokio::test]
+async fn fxa_defer_finds_a_higher_offer_behind_a_later_lower_one() {
+    let (_dir, app, _, password) = tests::journaled_search();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let session = root(&app, &password);
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    let body = session.open_account_backup(held.blob()).unwrap();
+    assert!(app.skip_restore_backup_search());
+    app.replace_app_password_open_root(Some(root(&app, &password)));
+    keep(&app, &seal(&session, &body, 10, 10));
+    assert_eq!(drive(&app, identity, None).await, SearchResult::Review);
+    let twelve = keep(&app, &seal(&session, &body, 12, 12));
+    // Refresh the warning against the new signed floor before deferring.
+    assert_eq!(drive(&app, identity, None).await, SearchResult::Review);
+    let Some(RestoreBackupAction::Review { key, token }) = app.restore_backup_action() else {
+        panic!("missing version 10 review");
+    };
+    assert_eq!(key.version.counter, 10);
+    let five = keep(&app, &seal(&session, &body, 5, 5));
+    app.defer_restore_review(key, token).await.unwrap();
+    let Some(RestoreBackupAction::Review { key, token }) = app.restore_backup_action() else {
+        panic!("missing version 12 review");
+    };
+    assert_eq!(key.ciphertext_hash, twelve);
+    assert!(app.restore_backup_review_current(token));
+    assert!(
+        app.account_restore
+            .search
+            .found()
+            .alternatives
+            .contains(&five)
+    );
+}
+
+#[tokio::test]
+async fn fxa_defer_eight_presents_the_displaced_ten() {
+    let (_dir, app, _, password) = tests::journaled_search();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let session = root(&app, &password);
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    let body = session.open_account_backup(held.blob()).unwrap();
+    assert!(app.skip_restore_backup_search());
+    app.replace_app_password_open_root(Some(root(&app, &password)));
+    let ten = keep(&app, &seal(&session, &body, 10, 10));
+    assert_eq!(drive(&app, identity, None).await, SearchResult::Review);
+    let eight = seal(&session, &body, 8, 8);
+    let key = RestoreCopyKey::verify(identity.account_id(), &eight).unwrap();
+    keep(&app, &eight);
+    let bob = AccountId::from_bytes([43; 32]);
+    assert_eq!(
+        drive_requested(&app, identity, bob, &[key]).await,
+        RestoreBackupAskOutcome::NeedsConfirm
+    );
+    let Some(RestoreBackupAction::Review { key: shown, token }) = app.restore_backup_action()
+    else {
+        panic!("missing review")
+    };
+    assert_eq!(shown, key);
+    app.defer_restore_review(key, token).await.unwrap();
+    assert!(!app.restore_backup_review_current(token));
+    let Some(RestoreBackupAction::Review { key, token }) = app.restore_backup_action() else {
+        panic!("no retained review")
+    };
+    assert_eq!(key.ciphertext_hash, ten);
+    assert!(
+        app.install_reviewed_restore_backup(&session, token)
+            .unwrap()
+    );
+    assert_eq!(app.installed_restore_backup().unwrap().key, key);
+}
+
+#[tokio::test]
+async fn fxar_begun_restore_and_its_delivery_survive_another_ask() {
+    let (_dir, app, _, password) = tests::journaled_search();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let session = root(&app, &password);
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    let body = session.open_account_backup(held.blob()).unwrap();
+    let nine = seal(&session, &body, 9, 9);
+    let nine_hash = keep(&app, &nine);
+    app.adopt_restore_account_backup(&session, &nine, nine_hash)
+        .unwrap();
+    let bob = AccountId::from_bytes([43; 32]);
+    for counter in [10, 11] {
+        let later = seal(&session, &body, counter, 10);
+        let hash = keep(&app, &later);
+        let key = RestoreCopyKey::verify(identity.account_id(), &later).unwrap();
+        assert_eq!(
+            drive_requested(&app, identity, bob, &[key]).await,
+            RestoreBackupAskOutcome::Installed
+        );
+        assert_eq!(
+            app.installed_restore_backup().unwrap().key.ciphertext_hash,
+            nine_hash
+        );
+        assert_eq!(app.restore_backup_action(), None);
+        assert!(matches!(
+            app.restore_backup_search_status(),
+            Some(RestoreBackupSearchStatus::Installed { version: 9, .. })
+        ));
+        assert_eq!(app.store().found_restore_copy(hash).unwrap(), Some(later));
+    }
+}
+
+#[tokio::test]
+async fn fxar_file_selection_and_settings_are_not_replaced_by_a_friend() {
+    for settings in [false, true] {
+        let (_dir, app, _, password) = tests::journaled_search();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let session = root(&app, &password);
+        let held = app.pending_account_backup_adoption().unwrap().unwrap();
+        let body = session.open_account_backup(held.blob()).unwrap();
+        let nine = seal(&session, &body, 9, 9);
+        if settings {
+            app.adopt_settings_account_backup(&session, &nine).unwrap();
+        } else {
+            app.stage_account_backup_for_restore(&nine).unwrap();
+        }
+        let ten = seal(&session, &body, 10, 10);
+        let hash = keep(&app, &ten);
+        let key = RestoreCopyKey::verify(identity.account_id(), &ten).unwrap();
+        let outcome =
+            drive_requested(&app, identity, AccountId::from_bytes([43; 32]), &[key]).await;
+        assert_eq!(
+            outcome,
+            if settings {
+                RestoreBackupAskOutcome::NoCopy
+            } else {
+                RestoreBackupAskOutcome::NeedsConfirm
+            }
+        );
+        assert_eq!(
+            app.pending_account_backup_adoption()
+                .unwrap()
+                .unwrap()
+                .blob(),
+            nine
+        );
+        assert_eq!(app.store().found_restore_copy(hash).unwrap(), Some(ten));
+        if !settings {
+            assert!(matches!(
+                app.restore_backup_search_status(),
+                Some(RestoreBackupSearchStatus::ConfirmInstall {
+                    version: 9,
+                    holder_account: None,
+                    ..
+                })
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn fxa_after_skip_a_background_answer_cannot_relabel_or_replace_a_review() {
+    let (_dir, app, _, password) = tests::journaled_search();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let session = root(&app, &password);
+    let pending = app.pending_account_backup_adoption().unwrap().unwrap();
+    let body = session.open_account_backup(pending.blob()).unwrap();
+    let five = seal(&session, &body, 5, 15);
+    let eight = seal(&session, &body, 8, 18);
+    assert!(app.skip_restore_backup_search());
+    app.replace_app_password_open_root(Some(root(&app, &password)));
+    let alice = AccountId::from_bytes([42; 32]);
+    let bob = AccountId::from_bytes([43; 32]);
+    keep(&app, &five);
+    let alice_keys = [RestoreCopyKey::verify(identity.account_id(), &five).unwrap()];
+    let alice_answer = HolderResponse {
+        holder: alice,
+        keys: &alice_keys,
+        requested: false,
+    };
+    assert_eq!(
+        drive(&app, identity, Some(alice_answer)).await,
+        SearchResult::Review
+    );
+    let old = app.restore_backup_action().unwrap();
+    keep(&app, &eight);
+    let bob_keys = [RestoreCopyKey::verify(identity.account_id(), &eight).unwrap()];
+    let bob_answer = HolderResponse {
+        holder: bob,
+        keys: &bob_keys,
+        requested: false,
+    };
+    assert_eq!(
+        drive(&app, identity, Some(bob_answer)).await,
+        SearchResult::Review
+    );
+    let Some(RestoreBackupSearchStatus::ConfirmInstall {
+        holder_account,
+        version,
+        ..
+    }) = app.restore_backup_search_status()
+    else {
+        panic!("missing preview")
+    };
+    assert_eq!(version, 5);
+    assert_ne!(holder_account, Some(bob));
+    assert_ne!(app.restore_backup_action(), Some(old), "the floor changed");
+    assert_eq!(
+        app.pending_account_backup_adoption()
+            .unwrap()
+            .unwrap()
+            .blob(),
+        five
+    );
 }
 
 #[tokio::test]

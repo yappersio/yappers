@@ -116,6 +116,17 @@ fn installed(
     Ok(value)
 }
 
+pub(super) fn at_or_below_install(
+    search: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    identity: RestoreDecisionIdentity,
+    version: AccountBackupVersion,
+) -> Result<bool, StoreError> {
+    Ok(
+        installed(search, identity)?
+            .is_some_and(|done| version.counter <= done.key.version.counter),
+    )
+}
+
 impl AccountBackupAdoptionRepository<'_> {
     /// A Settings selection belongs to its file importer, including while
     /// unbegun. Do not ask the restore-only decision loader to authorize it.
@@ -237,8 +248,33 @@ impl AccountBackupAdoptionRepository<'_> {
         blob: &[u8],
         state: RestoreBranchState,
     ) -> Result<(), AccountBackupAdoptionError> {
+        self.record_merge(expected, blob, state, None)
+    }
+
+    /// A direct ask for a secondary can arrive after that same file was
+    /// deferred. Bind its transition to merge-only intent to the exact
+    /// deferred friend decision, without consuming file or settings work.
+    pub fn begin_requested_merge(
+        &self,
+        expected: RestoreCopyKey,
+        blob: &[u8],
+        deferred: &ReviewedBackupDecision,
+    ) -> Result<(), AccountBackupAdoptionError> {
+        self.record_merge(expected, blob, RestoreBranchState::Merging, Some(deferred))
+    }
+
+    fn record_merge(
+        &self,
+        expected: RestoreCopyKey,
+        blob: &[u8],
+        state: RestoreBranchState,
+        deferred: Option<&ReviewedBackupDecision>,
+    ) -> Result<(), AccountBackupAdoptionError> {
         let owner = expected.owner;
         let copy = RestoreCopyKey::verify(owner, blob)?;
+        let merge_row = deferred
+            .map(|_| super::prepare(owner, blob, super::NEWEST_ROW_KIND).map(|(_, row)| row))
+            .transpose()?;
         let write = crate::durable_write(&self.store.database())?;
         let identity = self.binding(&write, owner, true)?.0;
         {
@@ -252,6 +288,10 @@ impl AccountBackupAdoptionRepository<'_> {
                     (previous, state),
                     (None, RestoreBranchState::Merging)
                         | (
+                            Some(RestoreBranchState::Incomplete),
+                            RestoreBranchState::Merging
+                        )
+                        | (
                             Some(RestoreBranchState::Merging),
                             RestoreBranchState::Complete | RestoreBranchState::Incomplete
                         )
@@ -264,14 +304,43 @@ impl AccountBackupAdoptionRepository<'_> {
             let matching = row
                 .as_ref()
                 .is_some_and(|row| row.value().get(HEADER_BYTES..) == Some(blob));
+            if deferred.is_some() && !matching {
+                return Err(AccountBackupAdoptionError::Changed);
+            }
             if matching {
                 let held = decode_held(owner, row.as_ref().map(|row| row.value()))?
                     .ok_or(AccountBackupAdoptionError::Changed)?;
-                if held.chosen || held.begun || active_decision(&search, owner)?.is_some() {
+                if held.begun {
+                    return Err(AccountBackupAdoptionError::Changed);
+                }
+                let active = active_decision(&search, owner)?;
+                if let Some(review) = deferred {
+                    if copy.version.counter > expected.version.counter
+                        || !review.deferred_friend()
+                        || review.context.identity != identity
+                        || review.context.window_revision
+                            != crate::restore_backup_search::window_revision(&search)?
+                        || !review.matches(&held)
+                        || active.as_ref().map(|(saved, _)| saved) != Some(review)
+                    {
+                        return Err(AccountBackupAdoptionError::Changed);
+                    }
+                    review.checked_history(&search)?;
+                    crate::restore_backup_search::remove_decision(
+                        &mut search,
+                        &review.key(),
+                        owner,
+                    )?;
+                    search.remove(super::active_key(owner).as_slice())?;
+                } else if held.chosen || active.is_some() {
                     return Err(AccountBackupAdoptionError::Changed);
                 }
                 drop(row);
-                if state != RestoreBranchState::Merging {
+                // Keep this as the pending source across a crash. The branch
+                // recorded in the same writer can only resume additively.
+                if let Some(row) = merge_row {
+                    adoptions.insert(owner.as_bytes().as_slice(), row.as_slice())?;
+                } else if state != RestoreBranchState::Merging {
                     adoptions.remove(owner.as_bytes().as_slice())?;
                 }
             }

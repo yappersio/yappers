@@ -1252,6 +1252,10 @@ mod two_copies;
 
 /// Recovery/pairing installs signed own-account authority before any account-data restore.
 pub(super) fn fresh_sibling(owner: &HubApp) -> (Arc<HubApp>, tempfile::TempDir) {
+    sibling_with_authority(owner, true)
+}
+
+fn sibling_with_authority(owner: &HubApp, sync_back: bool) -> (Arc<HubApp>, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let sibling = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     sibling
@@ -1283,7 +1287,11 @@ pub(super) fn fresh_sibling(owner: &HubApp) -> (Arc<HubApp>, tempfile::TempDir) 
     manifests
         .validate_and_insert(original.manifest(), original.operations())
         .unwrap();
-    for app in [owner, sibling.as_ref()] {
+    for app in sync_back
+        .then_some(owner)
+        .into_iter()
+        .chain([sibling.as_ref()])
+    {
         app.store()
             .merge_governance_with_manifest(
                 &governance,

@@ -265,6 +265,26 @@ impl ReviewedBackupDecision {
         self.mode
     }
 
+    pub fn deferred_friend(&self) -> bool {
+        matches!(
+            self.mode,
+            BackupDecisionMode::Restore {
+                source: RestoreAttemptSource::Friend,
+                defer: true,
+            }
+        ) && self.history == history_digest(&[])
+    }
+
+    /// For a directly requested replacement the reviewed snapshot identifies
+    /// the previous deferred offer, whose encrypted file is still retained.
+    pub fn displaced_friend_offer(&self) -> Option<[u8; 32]> {
+        let held = self.context.held?;
+        (self.deferred_friend()
+            && self.context.decision_digest.is_some()
+            && held.hash != self.copy.hash)
+            .then_some(held.hash)
+    }
+
     pub fn intent(&self) -> BackupDecisionIntent {
         self.intent
     }
@@ -538,6 +558,7 @@ enum DecisionAction {
     Begin,
     Confirm,
     DeferOffer,
+    RequestOffer,
     ConfirmOffer,
 }
 
@@ -749,6 +770,24 @@ impl AccountBackupAdoptionRepository<'_> {
         self.commit_reviewed(review, blob, history, now_ms, DecisionAction::Select)
     }
 
+    /// Switch the preview to the exact retained answer of a user-initiated ask.
+    /// The previous friend offer must remain recoverable. A file, its history
+    /// and a begun import are never eligible for this transition.
+    pub fn request_restore_offer(
+        &self,
+        previous: &ReviewedBackupDecision,
+        review: &ReviewedBackupDecision,
+        blob: &[u8],
+        now_ms: u64,
+    ) -> Result<PendingAccountBackupAdoption, AccountBackupAdoptionError> {
+        if !previous.deferred_friend()
+            || review.context.decision_digest != Some(*blake3::hash(&previous.encode()?).as_bytes())
+        {
+            return Err(AccountBackupAdoptionError::Changed);
+        }
+        self.commit_reviewed(review, blob, &[], now_ms, DecisionAction::RequestOffer)
+    }
+
     /// Admits exactly the reviewed state/settings/history in one durable writer.
     pub fn begin_reviewed(
         &self,
@@ -779,7 +818,11 @@ impl AccountBackupAdoptionRepository<'_> {
         now_ms: u64,
         action: DecisionAction,
     ) -> Result<PendingAccountBackupAdoption, AccountBackupAdoptionError> {
-        let begin = !matches!(action, DecisionAction::Select | DecisionAction::DeferOffer);
+        let requested = action == DecisionAction::RequestOffer;
+        let begin = !matches!(
+            action,
+            DecisionAction::Select | DecisionAction::DeferOffer | DecisionAction::RequestOffer
+        );
         let confirm = matches!(
             action,
             DecisionAction::Confirm | DecisionAction::ConfirmOffer
@@ -835,7 +878,40 @@ impl AccountBackupAdoptionRepository<'_> {
                 ..
             }
         );
-        if friend
+        if requested {
+            let Some(held) = held else {
+                return Err(AccountBackupAdoptionError::Changed);
+            };
+            let search = write.open_table(schema::RESTORE_BACKUP_SEARCH)?;
+            let found = crate::restore_backup_search::found_copy_key(&copy.ciphertext_hash);
+            if !friend
+                || held.begun
+                || !prior
+                    .as_ref()
+                    .is_some_and(ReviewedBackupDecision::deferred_friend)
+                || self::restore_progress::at_or_below_install(
+                    &search,
+                    context.identity,
+                    copy.backup_version,
+                )?
+                || !search
+                    .get(found.as_slice())?
+                    .is_some_and(|row| row.value() == blob)
+            {
+                return Err(AccountBackupAdoptionError::Changed);
+            }
+            drop(search);
+            let adoptions = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
+            let row = adoptions
+                .get(review.owner.as_bytes().as_slice())?
+                .ok_or(AccountBackupAdoptionError::Changed)?;
+            crate::restore_backup_search::keep_found_in_write(
+                self.store,
+                &write,
+                held.hash,
+                &row.value()[HEADER_BYTES..],
+            )?;
+        } else if friend
             && held.is_some_and(|held| {
                 (held.begun || held.chosen || prior.is_some())
                     && held.file_hash != review.copy.file_hash
@@ -857,15 +933,15 @@ impl AccountBackupAdoptionRepository<'_> {
             .newest_known()
             .is_some_and(|floor| floor > copy.backup_version);
         if let BackupDecisionMode::Restore { source, defer } = review.mode {
-            // Only the live search can re-review an existing offer after Skip,
-            // Start empty or settlement. It cannot pick a replacement, supply
-            // unbound history or relabel a friend's bytes as a file selection.
+            // Only an explicit request can switch a deferred friend preview.
+            // It still needs a separate confirmation of the new decision.
             let offer = matches!(
                 action,
                 DecisionAction::DeferOffer | DecisionAction::ConfirmOffer
             );
             let permitted = match context.window {
                 None => !offer && file && !begin && context.attempt_generation != 0,
+                Some(window) if requested => now_ms < window.until_ms && defer,
                 Some(window) if offer => {
                     now_ms < window.until_ms
                         && review.holds_reviewed_copy()
@@ -901,7 +977,7 @@ impl AccountBackupAdoptionRepository<'_> {
                         && (saved.context.window_revision != context.window_revision
                             || saved.context.window.map(|w| w.opened_ms)
                                 != context.window.map(|w| w.opened_ms)))
-                    || (!same && (begin || !file))
+                    || (!same && !requested && (begin || !file))
                     || (same
                         && (source != previous
                             || saved.history != review.history
@@ -928,7 +1004,8 @@ impl AccountBackupAdoptionRepository<'_> {
         if conflict
             || (older && review.intent != BackupDecisionIntent::ConfirmOlder)
             || (older && review.settings == BackupSettingsDisposition::ApplyReviewed)
-            || (held.is_some_and(|held| held.chosen && held.hash != copy.ciphertext_hash)
+            || (!requested
+                && held.is_some_and(|held| held.chosen && held.hash != copy.ciphertext_hash)
                 && matches!(
                     review.mode,
                     BackupDecisionMode::Restore {

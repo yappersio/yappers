@@ -358,6 +358,7 @@ export const deviceMessages = {
         return `${contacts} ${plural.select(contacts) === "one" ? "amigo" : "amigos"}, ${spaces} ${plural.select(spaces) === "one" ? "Space" : "Spaces"} de volta.`;
       },
       reason: {
+        incomplete: "Ainda não foi possível restaurar alguns registros. Guardamos a cópia criptografada. Tente de novo depois que seus dispositivos sincronizarem.",
         no_copy: "Este amigo não guarda seu backup. Tente outro amigo.",
         unreachable: "Não foi possível alcançar este amigo. Peça para ele abrir o Yappers e tente de novo.",
         invalid_code: "Esse código não funcionou. Confira-o ou tente outro amigo.",

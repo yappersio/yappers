@@ -161,6 +161,8 @@ pub enum RestoreAskPhase {
 pub enum RestoreBackupAskOutcome {
     /// The friend's copy is installed: friends, Spaces and settings are back.
     Installed,
+    /// The requested branch is retained pending missing evidence.
+    Incomplete,
     /// The friend holds no copy of this account's backup (or only this device's own).
     NoCopy,
     /// No device of the friend answered.
@@ -224,6 +226,10 @@ struct FoundQueue {
     // Higher offers which arrived while the journal was occupied. Reconsider
     // them only after finish, not on each new arrival.
     waiting: std::collections::HashSet<[u8; 32]>,
+    // Only newly retained responses enter this list. Deferring a preview
+    // never requires scanning the encrypted backup backlog.
+    alternatives: Vec<[u8; 32]>,
+    declined: std::collections::HashSet<[u8; 32]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -344,17 +350,22 @@ impl HubApp {
         owner: AccountId,
         ciphertext_hash: [u8; 32],
         blob: &[u8],
-    ) -> Result<bool, ImportError> {
+    ) -> Result<Option<hub_store::AccountBackupOffer>, ImportError> {
         let kept = self
             .store()
             .account_backup_adoptions()
             .offer_and_keep(owner, blob)?;
-        self.account_restore
-            .search
-            .found()
-            .dirty
-            .insert(ciphertext_hash);
-        Ok(kept.journaled())
+        if kept == hub_store::AccountBackupOffer::HeldConflicting {
+            self.store()
+                .isolate_restore_conflict(ciphertext_hash, blob)?;
+            return Ok(None);
+        }
+        let mut queue = self.account_restore.search.found();
+        if queue.dirty.insert(ciphertext_hash) && kept == hub_store::AccountBackupOffer::HeldChosen
+        {
+            queue.alternatives.push(ciphertext_hash);
+        }
+        Ok(Some(kept))
     }
 
     #[cfg(test)]
@@ -411,6 +422,8 @@ impl HubApp {
             if key.ciphertext_hash != *hash
                 || key == installed.key
                 || self.account_restore.search.is_unusable(hash)
+                || self.account_restore.search.found().declined.contains(hash)
+                || self.store().has_isolated_restore_copy(*hash, &blob)?
             {
                 continue;
             }
@@ -446,7 +459,7 @@ impl HubApp {
         installed: InstalledRestoreBackup,
         key: RestoreCopyKey,
         blob: &[u8],
-    ) -> Result<(), ImportError> {
+    ) -> Result<usize, ImportError> {
         let journal = self.store().account_backup_adoptions();
         let record = |state| {
             journal
@@ -454,10 +467,12 @@ impl HubApp {
                 .map_err(decision_error)
         };
         match journal.restore_branch(key).map_err(decision_error)? {
-            Some(state @ (RestoreBranchState::Complete | RestoreBranchState::Incomplete)) => {
-                return record(state);
+            Some(RestoreBranchState::Complete) => {
+                record(RestoreBranchState::Complete)?;
+                return Ok(0);
             }
             Some(RestoreBranchState::Merging) => {}
+            Some(RestoreBranchState::Incomplete) => record(RestoreBranchState::Merging)?,
             None => {
                 self.store()
                     .keep_found_restore_copy(key.ciphertext_hash, blob)?;
@@ -469,11 +484,16 @@ impl HubApp {
         let result = self.merge_account_backup(root, blob)?;
         #[cfg(test)]
         self.interrupt_merge_for_test(true)?;
-        record(if result.is_complete() {
-            RestoreBranchState::Complete
+        if result.is_complete() {
+            record(RestoreBranchState::Complete)?;
+            Ok(0)
         } else {
-            RestoreBranchState::Incomplete
-        })
+            record(RestoreBranchState::Incomplete)?;
+            Ok(result
+                .account_records_left
+                .saturating_add(result.lanes_left)
+                .max(1))
+        }
     }
 
     #[cfg(test)]
@@ -492,10 +512,14 @@ impl HubApp {
         &self,
         root: &RootVaultSession,
         installed: InstalledRestoreBackup,
-    ) -> Result<(), ImportError> {
+    ) -> Result<usize, ImportError> {
         let mut failed = None;
+        let mut left = 0usize;
         let search = &self.account_restore.search;
         for hash in self.take_found()? {
+            if search.is_unusable(&hash) || search.found().declined.contains(&hash) {
+                continue;
+            }
             #[cfg(test)]
             {
                 search.found().visits += 1;
@@ -518,7 +542,10 @@ impl HubApp {
                     search.found().waiting.insert(hash);
                     return Ok(());
                 }
-                self.merge_branch(root, installed, key, &blob)
+                // A fresh receive or another installation can provide evidence
+                // for a retained branch. Incomplete alone never requeues work.
+                left = left.saturating_add(self.merge_branch(root, installed, key, &blob)?);
+                Ok(())
             })();
             if let Err(error) = result {
                 if !never_adoptable(&error) {
@@ -528,7 +555,7 @@ impl HubApp {
                 failed = Some(error);
             }
         }
-        failed.map_or(Ok(()), Err)
+        failed.map_or(Ok(left), Err)
     }
 }
 
@@ -897,15 +924,92 @@ impl HubApp {
         self.note_restore_attempt(None, true);
     }
 
-    /// The person's "no" to a found copy: the search ends.
-    pub fn decline_restore_backup(&self) -> bool {
-        let status = self
-            .installed_restore()
-            .ok()
-            .flatten()
-            .map(installed_status)
-            .unwrap_or(RestoreBackupSearchStatus::Ended { installed: false });
-        self.close_restore_backup_search(status)
+    fn return_to_retained_offer(
+        &self,
+        key: RestoreCopyKey,
+        token: [u8; 32],
+    ) -> Result<bool, ImportError> {
+        let journal = self.store().account_backup_adoptions();
+        let identity = journal
+            .restore_identity(key.owner)
+            .map_err(decision_error)?;
+        let saved = journal
+            .selected_decision(identity)
+            .map_err(decision_error)?
+            .ok_or(ImportError::Changed)?;
+        if self.restore_backup_action() != Some(RestoreBackupAction::Review { key, token })
+            || !self.restore_backup_review_current(token)
+            || RestoreCopyKey::verify(key.owner, saved.pending.blob()).map_err(decision_error)?
+                != key
+        {
+            return Err(ImportError::Changed);
+        }
+        let Some(previous) = saved.review.filter(ReviewedBackupDecision::deferred_friend) else {
+            return Ok(false);
+        };
+        let search = &self.account_restore.search;
+        // All received versions are observed before they enter the queue.
+        // Deferring the newest one needs no reads of other encrypted files.
+        if self
+            .store()
+            .own_account_backup_versions()
+            .state(key.owner)?
+            .signed_floor
+            .is_none_or(|floor| floor.version <= key.version)
+        {
+            return Ok(false);
+        }
+        let installed = self.installed_restore()?;
+        // Inspect the append-only queue without consuming skipped entries
+        // or holding its lock while opening files. Later arrivals get their own turn.
+        let count = search.found().alternatives.len();
+        let queued = (0..count)
+            .rev()
+            .filter_map(|index| search.found().alternatives.get(index).copied());
+        for hash in previous.displaced_friend_offer().into_iter().chain(queued) {
+            if hash == key.ciphertext_hash
+                || search.is_unusable(&hash)
+                || search.found().declined.contains(&hash)
+            {
+                continue;
+            }
+            let Some(blob) = self.store().found_restore_copy(hash)? else {
+                continue;
+            };
+            let Ok(other) = RestoreCopyKey::verify(key.owner, &blob) else {
+                continue;
+            };
+            if other.ciphertext_hash != hash
+                || other.version <= key.version
+                || installed.is_some_and(|done| other.version.counter <= done.key.version.counter)
+                || self.store().has_isolated_restore_copy(hash, &blob)?
+            {
+                continue;
+            }
+            self.switch_friend_review(&previous, other)?;
+            search.found().declined.insert(key.ciphertext_hash);
+            *search.next() = NextAction::default();
+            self.set_search_status(journal_status(self));
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// "Not now" never ends the search or grants installation consent.
+    pub async fn defer_restore_review(
+        self: &Arc<Self>,
+        key: RestoreCopyKey,
+        token: [u8; 32],
+    ) -> Result<(), ImportError> {
+        if crate::run_store_work(|| self.return_to_retained_offer(key, token))? {
+            let identity = self.store().local_identity()?.ok_or(ImportError::Changed)?;
+            let candidate = self.restore_candidate(false)?.ok_or(ImportError::Changed)?;
+            if candidate.admission != Admission::Review {
+                return Err(ImportError::Changed);
+            }
+            publish_review(self, identity, &candidate, None).await?;
+        }
+        Ok(())
     }
 
     /// One admission policy for a direct ask, the grace timer, and restart.
@@ -1141,6 +1245,7 @@ impl HubApp {
                 return Err(ImportError::Changed);
             }
             self.apply_candidate(root, candidate, Some(approval))
+                .map(|result| matches!(result, SearchResult::Installed(_)))
         })();
         if let Err(error) = &result {
             self.rest_search(Some(if matches!(error, ImportError::Changed) {
@@ -1175,6 +1280,7 @@ impl HubApp {
             return Ok(false);
         };
         self.apply_candidate(root, candidate, None)
+            .map(|result| matches!(result, SearchResult::Installed(_)))
     }
 
     fn apply_candidate(
@@ -1182,7 +1288,7 @@ impl HubApp {
         root: &RootVaultSession,
         candidate: Candidate,
         approval: Option<Approval>,
-    ) -> Result<bool, ImportError> {
+    ) -> Result<SearchResult, ImportError> {
         let Candidate {
             key,
             pending,
@@ -1196,15 +1302,21 @@ impl HubApp {
         let blob = pending.blob();
         let (adoption, decision) = match admission {
             Admission::Merge(done) => {
-                self.merge_branch(root, done, key, blob)?;
+                let left = self.merge_branch(root, done, key, blob)?;
                 self.account_restore
                     .search
                     .found()
                     .dirty
                     .remove(&key.ciphertext_hash);
-                self.set_search_status(Some(installed_status(done)));
-                self.merge_found_restore_copies(root, done)?;
-                return Ok(false);
+                let left = left.saturating_add(self.merge_found_restore_copies(root, done)?);
+                let mut coverage = done;
+                coverage.records_left = coverage.records_left.saturating_add(left);
+                self.set_search_status(Some(installed_status(coverage)));
+                return Ok(if left == 0 {
+                    SearchResult::Merged
+                } else {
+                    SearchResult::Incomplete
+                });
             }
             Admission::Resume => {
                 let (adoption, saved) = self.resume_account_backup(root, blob)?;
@@ -1265,7 +1377,7 @@ impl HubApp {
         if let Err(error) = self.merge_found_restore_copies(root, installed) {
             tracing::warn!(?error, "restore: installed copy has outstanding branches");
         }
-        Ok(true)
+        Ok(SearchResult::Installed(key.version.counter))
     }
 
     /// Publishes the restore locator once more, if a search is open: the person just asked a
@@ -1781,6 +1893,7 @@ async fn relink(
 enum SearchResult {
     Installed(u64),
     Merged,
+    Incomplete,
     Review,
     NeedsInstallUnlock,
     Changed,
@@ -1822,6 +1935,23 @@ impl HubApp {
         self.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
     }
 
+    #[cfg(test)]
+    pub(crate) async fn retry_from_holder_for_test(
+        self: &Arc<Self>,
+        endpoint: &IrohEndpoint,
+        holder: AccountId,
+        address: IrohEndpointAddr,
+    ) -> RestoreBackupAskOutcome {
+        self.needs_fetch(
+            self.store().local_identity().unwrap().unwrap(),
+            holder,
+            address,
+        );
+        self.retry_restore_backup_fetch(endpoint, holder)
+            .await
+            .unwrap()
+    }
+
     /// Retry only the original fetch, with the unlocked session. Any installation
     /// still goes through classification, including Skip and late-setting review.
     pub async fn retry_restore_backup_fetch(
@@ -1857,8 +1987,8 @@ impl HubApp {
                 self.needs_fetch(identity, target, address);
                 Ok(RestoreBackupAskOutcome::NeedsUnlock)
             }
-            Some(RetrieveOutcome::Kept | RetrieveOutcome::AlreadyHeld) => {
-                Ok(direct_result(drive(self, identity, Some(target)).await))
+            Some(RetrieveOutcome::Copies { keys, .. }) => {
+                Ok(drive_requested(self, identity, target, &keys).await)
             }
             Some(outcome) => {
                 self.rest_search(None);
@@ -1875,6 +2005,7 @@ impl HubApp {
 fn direct_result(result: SearchResult) -> RestoreBackupAskOutcome {
     match result {
         SearchResult::Installed(_) | SearchResult::Merged => RestoreBackupAskOutcome::Installed,
+        SearchResult::Incomplete => RestoreBackupAskOutcome::Incomplete,
         SearchResult::Review => RestoreBackupAskOutcome::NeedsConfirm,
         SearchResult::NeedsInstallUnlock => RestoreBackupAskOutcome::NeedsUnlock,
         SearchResult::Changed | SearchResult::Failed => RestoreBackupAskOutcome::Unreachable,
@@ -1882,12 +2013,170 @@ fn direct_result(result: SearchResult) -> RestoreBackupAskOutcome {
     }
 }
 
+#[derive(Clone, Copy)]
+struct HolderResponse<'a> {
+    holder: AccountId,
+    keys: &'a [RestoreCopyKey],
+    requested: bool,
+}
+
+async fn drive_requested(
+    app: &Arc<HubApp>,
+    identity: LocalIdentity,
+    holder: AccountId,
+    keys: &[RestoreCopyKey],
+) -> RestoreBackupAskOutcome {
+    let response = HolderResponse {
+        holder,
+        keys,
+        requested: true,
+    };
+    direct_result(drive(app, identity, Some(response)).await)
+}
+
+impl HubApp {
+    fn live_restore_copy(&self, key: RestoreCopyKey) -> Result<Vec<u8>, ImportError> {
+        if self
+            .account_restore
+            .search
+            .is_unusable(&key.ciphertext_hash)
+        {
+            return Err(ImportError::Changed);
+        }
+        let blob = self
+            .store()
+            .found_restore_copy(key.ciphertext_hash)?
+            .ok_or(ImportError::Changed)?;
+        if self
+            .store()
+            .has_isolated_restore_copy(key.ciphertext_hash, &blob)?
+            || RestoreCopyKey::verify(key.owner, &blob).map_err(decision_error)? != key
+        {
+            return Err(ImportError::Changed);
+        }
+        Ok(blob)
+    }
+
+    /// A direct ask may replace only another deferred friend preview. A
+    /// settings import, begun work, a file or an automatic winner keeps its turn.
+    fn select_requested_copy(
+        &self,
+        key: RestoreCopyKey,
+        installed: Option<InstalledRestoreBackup>,
+    ) -> Result<Option<InstalledRestoreBackup>, ImportError> {
+        if self
+            .account_restore
+            .search
+            .is_unusable(&key.ciphertext_hash)
+        {
+            return Err(ImportError::Changed);
+        }
+        let journal = self.store().account_backup_adoptions();
+        let Some(pending) = journal
+            .pending_restore_offer(key.owner)
+            .map_err(decision_error)?
+        else {
+            return Ok(None);
+        };
+        if pending.begun() {
+            return Ok(None);
+        }
+        let identity = journal
+            .restore_identity(key.owner)
+            .map_err(decision_error)?;
+        let selected = journal
+            .selected_decision(identity)
+            .map_err(decision_error)?;
+        let previous = selected
+            .as_ref()
+            .and_then(|selection| selection.review.as_ref());
+        if previous.map_or(pending.chosen(), |review| !review.deferred_friend()) {
+            return Ok(None);
+        }
+        if let Some(done) = installed.filter(|done| key.version.counter <= done.key.version.counter)
+        {
+            return Ok(Some(done));
+        }
+        let Some(previous) = previous else {
+            return Ok(None);
+        };
+        if RestoreCopyKey::verify(key.owner, pending.blob()).map_err(decision_error)? != key {
+            self.switch_friend_review(previous, key)?;
+        }
+        Ok(None)
+    }
+
+    fn switch_friend_review(
+        &self,
+        previous: &ReviewedBackupDecision,
+        key: RestoreCopyKey,
+    ) -> Result<(), ImportError> {
+        let blob = self.live_restore_copy(key)?;
+        let mode = BackupDecisionMode::Restore {
+            source: RestoreAttemptSource::Friend,
+            defer: true,
+        };
+        let review = self.review_backup_file(&blob, &[], mode)?;
+        self.store()
+            .account_backup_adoptions()
+            .request_restore_offer(previous, &review, &blob, unix_now_ms_saturating())
+            .map_err(decision_error)?;
+        Ok(())
+    }
+
+    /// A fresh request can repair either slot without taking ownership of the
+    /// settings journal. Recompute any outstanding preview after the writes.
+    fn merge_requested_copies(
+        &self,
+        root: &RootVaultSession,
+        done: InstalledRestoreBackup,
+        keys: &[RestoreCopyKey],
+    ) -> Result<SearchResult, ImportError> {
+        let journal = self.store().account_backup_adoptions();
+        let identity = journal
+            .restore_identity(done.key.owner)
+            .map_err(decision_error)?;
+        let selected = journal
+            .selected_decision(identity)
+            .map_err(decision_error)?;
+        let mut left = 0usize;
+        for &key in keys {
+            let blob = self.live_restore_copy(key)?;
+            if let Some(review) = selected.as_ref().and_then(|row| row.review.as_ref())
+                && review.ciphertext_hash() == key.ciphertext_hash
+            {
+                journal
+                    .begin_requested_merge(done.key, &blob, review)
+                    .map_err(decision_error)?;
+                let mut next = self.account_restore.search.next();
+                if next.approval.as_ref().is_some_and(|saved| saved.key == key) {
+                    *next = NextAction::default();
+                }
+            }
+            left = left.saturating_add(self.merge_branch(root, done, key, &blob)?);
+            self.account_restore
+                .search
+                .found()
+                .dirty
+                .remove(&key.ciphertext_hash);
+        }
+        let mut coverage = done;
+        coverage.records_left = coverage.records_left.saturating_add(left);
+        self.set_search_status(Some(installed_status(coverage)));
+        Ok(if left == 0 {
+            SearchResult::Merged
+        } else {
+            SearchResult::Incomplete
+        })
+    }
+}
+
 async fn drive(
     app: &Arc<HubApp>,
     identity: LocalIdentity,
-    holder: Option<AccountId>,
+    response: Option<HolderResponse<'_>>,
 ) -> SearchResult {
-    match drive_once(app, identity, holder).await {
+    match drive_once(app, identity, response).await {
         Ok(result) => result,
         Err(error) => {
             tracing::warn!(?error, "restore: could not complete the found copy");
@@ -1905,7 +2194,7 @@ async fn drive(
 async fn drive_once(
     app: &Arc<HubApp>,
     identity: LocalIdentity,
-    holder: Option<AccountId>,
+    response: Option<HolderResponse<'_>>,
 ) -> Result<SearchResult, ImportError> {
     if app.store().local_identity()? != Some(identity)
         || app
@@ -1916,8 +2205,25 @@ async fn drive_once(
         return Err(ImportError::Changed);
     }
     let installed = app.installed_restore()?;
+    let mut merged = None;
+    if let Some(answer) = response.filter(|r| r.requested) {
+        let Some(&key) = answer.keys.iter().max_by_key(|key| key.version) else {
+            return Ok(SearchResult::Empty);
+        };
+        if let Some(done) = crate::run_store_work(|| app.select_requested_copy(key, installed))? {
+            let Some(root) = SearchRoot::open(app, identity).await else {
+                return Err(ImportError::WaitingForUnlock);
+            };
+            let result = crate::run_store_work(|| {
+                app.merge_requested_copies(root.session(), done, answer.keys)
+            });
+            root.release();
+            merged = Some(result?);
+        }
+    }
     let candidate = crate::run_store_work(|| {
-        if let Some(done) = installed
+        if !response.is_some_and(|r| r.requested)
+            && let Some(done) = installed
             && app.pending_account_backup_adoption()?.is_none()
         {
             app.stage_next_branch(done)?;
@@ -1925,11 +2231,14 @@ async fn drive_once(
         app.restore_candidate(true)
     })?;
     let Some(candidate) = candidate else {
+        if let Some(result) = merged {
+            return Ok(result);
+        }
         if let Some(installed) = installed {
             app.set_search_status(Some(installed_status(installed)));
             return Ok(SearchResult::Empty);
         }
-        if holder.is_some()
+        if response.is_some()
             || matches!(
                 app.restore_backup_search_status(),
                 Some(
@@ -1943,8 +2252,16 @@ async fn drive_once(
         return Ok(SearchResult::Empty);
     };
     let key = candidate.key;
+    if let Some(result) = merged
+        && candidate.admission != Admission::Review
+    {
+        return Ok(result);
+    }
+    let holder = response.filter(|r| r.keys.contains(&key)).map(|r| r.holder);
     if let Admission::Merge(done) = candidate.admission
-        && let Some(state @ (RestoreBranchState::Complete | RestoreBranchState::Incomplete)) = app
+        // A completed primary says nothing about the other slot in this answer.
+        && response.is_none_or(|answer| answer.keys.len() == 1)
+        && let Some(state @ RestoreBranchState::Complete) = app
             .store()
             .account_backup_adoptions()
             .restore_branch(key)
@@ -1964,28 +2281,8 @@ async fn drive_once(
         return Ok(SearchResult::Merged);
     }
     if candidate.admission == Admission::Review {
-        let mut status = candidate.confirmation();
-        let preview = preview(app, identity, candidate.pending.blob()).await;
-        if let RestoreBackupSearchStatus::ConfirmInstall {
-            holder_account,
-            holder_name: name,
-            preview: contents,
-            ..
-        } = &mut status
-        {
-            *holder_account = holder;
-            *name = holder.and_then(|id| holder_name(app, identity, id));
-            *contents = preview;
-        }
-        let token = app.remember_action(&candidate)?;
-        if !app.restore_backup_review_current(token) {
-            return Err(ImportError::Changed);
-        }
-        if let RestoreBackupSearchStatus::ConfirmInstall { review_token, .. } = &mut status {
-            *review_token = Some(token);
-        }
-        app.set_search_status(Some(status));
-        return Ok(SearchResult::Review);
+        publish_review(app, identity, &candidate, holder).await?;
+        return Ok(merged.unwrap_or(SearchResult::Review));
     }
     if candidate.admission == Admission::Resume
         && let Some(done) = app
@@ -2006,8 +2303,7 @@ async fn drive_once(
         let retire = candidate.admission == Admission::Automatic && !candidate.pending.chosen();
         let result = app.apply_candidate(root.session(), candidate, None);
         match result {
-            Ok(true) => Ok(SearchResult::Installed(key.version.counter)),
-            Ok(false) => Ok(SearchResult::Merged),
+            Ok(result) => Ok(result),
             Err(error) => {
                 if retire && never_adoptable(&error) {
                     let journal = app.store().account_backup_adoptions();
@@ -2091,10 +2387,9 @@ fn never_adoptable(error: &crate::AccountBackupImportError) -> bool {
 /// Whether this holder's own retrieve found a copy the journal holds. A copy another holder
 /// put in the journal does not count: a holder whose retrieve kept nothing is released, so its
 /// next hint is dialed again (a newer copy may sit only there).
-fn retrieve_found_copy(outcome: RetrieveOutcome, pending: Option<u64>) -> bool {
+fn retrieve_found_copy(outcome: &RetrieveOutcome, pending: Option<u64>) -> bool {
     match outcome {
-        RetrieveOutcome::Kept => true,
-        RetrieveOutcome::AlreadyHeld => pending.is_some(),
+        RetrieveOutcome::Copies { journaled, .. } => *journaled || pending.is_some(),
         RetrieveOutcome::NotHeld | RetrieveOutcome::OwnCopy | RetrieveOutcome::Failed => false,
     }
 }
@@ -2207,6 +2502,35 @@ fn queue_friend_asks(
     }
 }
 
+async fn publish_review(
+    app: &Arc<HubApp>,
+    identity: LocalIdentity,
+    candidate: &Candidate,
+    holder: Option<AccountId>,
+) -> Result<(), ImportError> {
+    let mut status = candidate.confirmation();
+    let preview = preview(app, identity, candidate.pending.blob()).await;
+    let token = app.remember_action(candidate)?;
+    if !app.restore_backup_review_current(token) {
+        return Err(ImportError::Changed);
+    }
+    if let RestoreBackupSearchStatus::ConfirmInstall {
+        holder_account,
+        holder_name: name,
+        preview: contents,
+        review_token,
+        ..
+    } = &mut status
+    {
+        *holder_account = holder;
+        *name = holder.and_then(|id| holder_name(app, identity, id));
+        *contents = preview;
+        *review_token = Some(token);
+    }
+    app.set_search_status(Some(status));
+    Ok(())
+}
+
 /// #64: what the journal's copy holds, read under the account root; `None` when the root does
 /// not open without the person or the copy does not read.
 async fn preview(
@@ -2290,8 +2614,8 @@ impl HubApp {
                     self.needs_fetch(identity, holder, address);
                     return RestoreBackupAskOutcome::NeedsUnlock;
                 }
-                Some(RetrieveOutcome::Kept | RetrieveOutcome::AlreadyHeld) => {
-                    return direct_result(drive(self, identity, Some(holder)).await);
+                Some(RetrieveOutcome::Copies { keys, .. }) => {
+                    return drive_requested(self, identity, holder, &keys).await;
                 }
                 Some(RetrieveOutcome::NotHeld | RetrieveOutcome::OwnCopy) => {
                     outcome = RestoreBackupAskOutcome::NoCopy;
@@ -2390,7 +2714,7 @@ async fn ask_own_devices(app: &Arc<HubApp>, search: &Search) {
             app.needs_fetch(identity, account, address);
             return;
         };
-        if retrieve_found_copy(outcome, pending_version(app)) {
+        if retrieve_found_copy(&outcome, pending_version(app)) {
             break;
         }
     }
@@ -2648,10 +2972,10 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                         search.prepared.handler.release(holder);
                         app.needs_fetch(search.identity, holder, candidate);
                     }
-                    Some((Some(outcome @ (RetrieveOutcome::Kept | RetrieveOutcome::AlreadyHeld)), holder, _)) =>
+                    Some((Some(RetrieveOutcome::Copies { keys, journaled }), holder, _)) =>
                     {
-                        if outcome == RetrieveOutcome::Kept {
-                            found_from = Some(holder);
+                        if journaled || found_from.is_none() {
+                            found_from = Some((holder, keys));
                         }
                         if let Some(status @ RestoreBackupSearchStatus::Found { .. }) = journal_status(&app)
                             && app.installed_restore_backup().is_none()
@@ -2684,10 +3008,13 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
             () = sleep_until(grace) => {
                 grace = None;
                 let Some(app) = app.upgrade() else { break };
-                let Some(result) = or_cancel(&cancel, drive(&app, search.identity, found_from)).await
+                let response = found_from.as_ref().map(|(holder, keys)| HolderResponse {
+                    holder: *holder, keys, requested: false,
+                });
+                let Some(result) = or_cancel(&cancel, drive(&app, search.identity, response)).await
                 else { break };
                 match result {
-                    SearchResult::Installed(_) | SearchResult::Merged => {
+                    SearchResult::Installed(_) | SearchResult::Merged | SearchResult::Incomplete => {
                         found_from = None;
                         ask_friends_at = Some(Instant::now());
                     }
@@ -2810,15 +3137,19 @@ mod tests {
             RetrieveOutcome::OwnCopy,
         ] {
             assert!(
-                !retrieve_found_copy(outcome, Some(3)),
+                !retrieve_found_copy(&outcome, Some(3)),
                 "{outcome:?} counted as a copy found from this holder"
             );
-            assert!(!retrieve_found_copy(outcome, None), "{outcome:?}");
+            assert!(!retrieve_found_copy(&outcome, None), "{outcome:?}");
         }
-        assert!(retrieve_found_copy(RetrieveOutcome::Kept, None));
-        assert!(retrieve_found_copy(RetrieveOutcome::Kept, Some(3)));
-        assert!(retrieve_found_copy(RetrieveOutcome::AlreadyHeld, Some(3)));
-        assert!(!retrieve_found_copy(RetrieveOutcome::AlreadyHeld, None));
+        let copies = |journaled| RetrieveOutcome::Copies {
+            keys: Vec::new(),
+            journaled,
+        };
+        assert!(retrieve_found_copy(&copies(true), None));
+        assert!(retrieve_found_copy(&copies(true), Some(3)));
+        assert!(retrieve_found_copy(&copies(false), Some(3)));
+        assert!(!retrieve_found_copy(&copies(false), None));
     }
 
     /// The flaky restore: direct asks to a friend's stale addresses fill every slot while the
@@ -3349,10 +3680,9 @@ mod tests {
         );
     }
 
-    /// The window opens once and is bounded. Skipping keeps the search open; the person's "no"
-    /// closes it, stops its task and keeps when the restore happened.
+    /// Skip keeps the search open until the deadline closes it.
     #[test]
-    fn the_search_window_skips_and_declines() {
+    fn the_search_window_stays_open_after_skip_until_the_deadline() {
         let directory = tempfile::tempdir().unwrap();
         let app = HubApp::open(Some(directory.path())).unwrap();
         assert_eq!(app.restore_backup_search_status(), None);
@@ -3370,7 +3700,9 @@ mod tests {
         assert!(read_window(&app).unwrap().skipped);
         assert!(open_window(&app, now).is_some(), "skipping keeps looking");
         assert!(!task.is_cancelled());
-        app.decline_restore_backup();
+        assert!(
+            app.close_restore_backup_search(RestoreBackupSearchStatus::Ended { installed: false })
+        );
         assert_eq!(
             app.restore_backup_search_status(),
             Some(RestoreBackupSearchStatus::Ended { installed: false })

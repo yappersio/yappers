@@ -72,8 +72,8 @@ fn own_backup_adoption_is_idempotent_and_journal_waits_for_finish() {
         .governance()
         .frontier(identity.account_id())
         .unwrap();
-    let adoption = app
-        .adopt_account_backup(Some(&root), pending.bytes())
+    let (adoption, decision) = app
+        .adopt_settings_account_backup(&root, pending.bytes())
         .unwrap();
     assert_eq!(adoption.owner, identity.account_id());
     assert_eq!(adoption.relation, AccountBackupVersionRelation::Current);
@@ -84,14 +84,14 @@ fn own_backup_adoption_is_idempotent_and_journal_waits_for_finish() {
     let journal = app.pending_account_backup_adoption().unwrap().unwrap();
     assert_eq!(journal.blob(), pending.bytes());
     assert_eq!(journal.ciphertext_hash, adoption.ciphertext_hash);
-    let again = app
-        .adopt_account_backup(Some(&root), pending.bytes())
-        .unwrap();
+    let (again, replay) = app.resume_account_backup(&root, pending.bytes()).unwrap();
+    assert_eq!(replay.as_ref(), Some(&decision));
     assert_eq!(again.account_records_merged, 0);
     assert!(
-        app.finish_account_backup_adoption(adoption.ciphertext_hash)
+        !app.finish_account_backup_adoption(adoption.ciphertext_hash)
             .unwrap()
     );
+    assert!(app.finish_account_backup_reviewed(&decision).unwrap());
     assert!(app.pending_account_backup_adoption().unwrap().is_none());
     let view = app.current_checkpoint(identity.account_id()).unwrap();
     assert_eq!(
@@ -133,8 +133,8 @@ fn older_files_keep_preferences_and_floor_and_conflicts_are_refused_unjournaled(
         .own_account_backup_versions()
         .state(identity.account_id())
         .unwrap();
-    let older = app
-        .adopt_account_backup(Some(&root), first.bytes())
+    let (older, decision) = app
+        .adopt_settings_account_backup(&root, first.bytes())
         .unwrap();
     assert_eq!(older.relation, AccountBackupVersionRelation::Older);
     assert_eq!(older.preferences, None);
@@ -145,10 +145,7 @@ fn older_files_keep_preferences_and_floor_and_conflicts_are_refused_unjournaled(
             .unwrap(),
         floor
     );
-    assert!(
-        app.finish_account_backup_adoption(older.ciphertext_hash)
-            .unwrap()
-    );
+    assert!(app.finish_account_backup_reviewed(&decision).unwrap());
     // The same signed version sealed again under a fresh nonce is a conflicting copy.
     let plaintext = root.open_account_backup(second.bytes()).unwrap();
     let conflicting = root
@@ -328,12 +325,13 @@ fn interrupted_adoption_resumes_from_the_journal_after_restart() {
     assert_eq!(pending.blob(), backup.as_slice());
     assert_eq!(pending.ciphertext_hash, hash);
     let root = unlock_root(&app, &password);
-    let resumed = app
-        .adopt_account_backup(Some(&root), pending.blob())
-        .unwrap();
+    let (resumed, decision) = app.resume_account_backup(&root, pending.blob()).unwrap();
     assert_eq!(resumed.relation, AccountBackupVersionRelation::Current);
     assert!(resumed.preferences.is_some());
-    assert!(app.finish_account_backup_adoption(hash).unwrap());
+    assert!(
+        app.finish_account_backup_reviewed(&decision.unwrap())
+            .unwrap()
+    );
     assert!(app.pending_account_backup_adoption().unwrap().is_none());
 }
 
@@ -537,12 +535,12 @@ fn concurrent_restore_offers_keep_the_newest_backup_whatever_order_they_commit_i
         (newer_kept, older_kept)
     });
     let held = held_restore_backup(restoring, offers.owner);
-    assert!(newer_kept);
+    assert!(newer_kept.unwrap().journaled());
     assert!(
         held.as_deref() == Some(offers.newer.as_slice()),
-        "the older copy committed last replaced the newer one (older kept: {older_kept})"
+        "the older copy committed last replaced the newer one (older kept: {older_kept:?})"
     );
-    assert!(!older_kept);
+    assert_eq!(older_kept, Some(hub_store::AccountBackupOffer::HeldNewer));
     let RestoreOffers {
         restoring,
         owner,
@@ -631,15 +629,15 @@ fn restore_offers_keep_equal_conflicting_older_and_foreign_copies_out() {
     );
 
     let picked = restoring
-        .stage_account_backup_for_restore(&offers.older)
+        .review_account_backup_file_for_restore(&offers.older, &[])
         .unwrap();
+    assert_eq!(picked.intent(), BackupDecisionIntent::ConfirmOlder);
     assert_eq!(
-        picked.blob(),
-        offers.newer.as_slice(),
-        "older picks keep the default newest copy"
+        held_restore_backup(restoring, owner),
+        Some(offers.newer.clone())
     );
     let confirmed = restoring
-        .confirm_older_account_backup_for_restore(&offers.older, picked.ciphertext_hash)
+        .select_account_backup_reviewed(&picked, &offers.older, &[])
         .unwrap();
     assert_eq!(confirmed.blob(), offers.older.as_slice());
     // The journal now holds an older copy, but its known higher signed floor still binds
@@ -677,11 +675,11 @@ fn older_restore_confirmation_is_exact_and_keeps_the_newest_settings_floor() {
         .stage_account_backup_for_restore(&offers.newer)
         .unwrap();
     let picked = restoring
-        .stage_account_backup_for_restore(&offers.older)
+        .review_older_account_backup_for_restore(&offers.older, &[], newest.ciphertext_hash)
         .unwrap();
-    assert_eq!(picked, newest);
+    assert_eq!(picked.intent(), BackupDecisionIntent::ConfirmOlder);
     assert!(matches!(
-        restoring.confirm_older_account_backup_for_restore(&offers.older, [0; 32]),
+        restoring.review_older_account_backup_for_restore(&offers.older, &[], [0; 32]),
         Err(AccountBackupImportError::Changed)
     ));
     assert_eq!(
@@ -697,7 +695,7 @@ fn older_restore_confirmation_is_exact_and_keeps_the_newest_settings_floor() {
         .unwrap();
     assert_eq!(floor.version, newest.backup_version);
     restoring
-        .confirm_older_account_backup_for_restore(&offers.older, newest.ciphertext_hash)
+        .select_account_backup_reviewed(&picked, &offers.older, &[])
         .unwrap();
     assert_eq!(
         held_restore_backup(restoring, offers.owner),
@@ -788,13 +786,27 @@ fn a_newer_arrival_invalidates_an_unconfirmed_older_warning() {
     let password = VaultPassword::new("restore-choice-warning");
     let offers = restore_offers(&password);
     let restoring = &offers.restoring;
+    // An unselected incoming offer is replaceable. A selected file is covered
+    // separately by cutoff_003_older_warning_expires_when_only_the_floor_changes.
+    assert!(
+        restoring
+            .offer_retrieved_backup_for_restore(&offers.newer)
+            .unwrap()
+    );
     let newest = restoring
-        .stage_account_backup_for_restore(&offers.newer)
+        .store()
+        .account_backup_adoptions()
+        .pending(offers.owner)
+        .unwrap()
         .unwrap();
     let picked = restoring
-        .stage_account_backup_for_restore(&offers.older)
+        .review_older_account_backup_for_restore(&offers.older, &[], newest.ciphertext_hash)
         .unwrap();
-    assert_eq!(picked, newest);
+    assert_eq!(picked.intent(), BackupDecisionIntent::ConfirmOlder);
+    assert_eq!(
+        held_restore_backup(restoring, offers.owner),
+        Some(offers.newer.clone())
+    );
     let latest = next_backup_version(&offers, &newest);
     assert!(
         restoring
@@ -802,7 +814,7 @@ fn a_newer_arrival_invalidates_an_unconfirmed_older_warning() {
             .unwrap()
     );
     assert!(matches!(
-        restoring.confirm_older_account_backup_for_restore(&offers.older, newest.ciphertext_hash),
+        restoring.select_account_backup_reviewed(&picked, &offers.older, &[]),
         Err(AccountBackupImportError::Changed)
     ));
     assert_eq!(
@@ -845,15 +857,19 @@ fn a_known_newer_restore_copy_prevents_older_preferences_after_explicit_selectio
     target
         .create_seeded_account_fixture(WORDS, InitialVaultProtector::Password(&password))
         .unwrap();
+    assert!(target.open_restore_backup_search(hub_core::time::unix_now_ms_saturating()));
     let newest = target
         .stage_account_backup_for_restore(&offers.newer)
         .unwrap();
-    target
-        .confirm_older_account_backup_for_restore(&offers.older, newest.ciphertext_hash)
+    let review = target
+        .review_older_account_backup_for_restore(&offers.older, &[], newest.ciphertext_hash)
+        .unwrap();
+    let selected = target
+        .select_account_backup_reviewed(&review, &offers.older, &[])
         .unwrap();
     let root = unlock_root(&target, &password);
-    let adopted = target
-        .adopt_account_backup(Some(&root), &offers.older)
+    let (adopted, decision) = target
+        .adopt_restore_account_backup(&root, &offers.older, selected.ciphertext_hash)
         .unwrap();
     assert_eq!(adopted.relation, AccountBackupVersionRelation::Older);
     assert_eq!(adopted.preferences, None);
@@ -865,6 +881,7 @@ fn a_known_newer_restore_copy_prevents_older_preferences_after_explicit_selectio
         .signed_floor
         .unwrap();
     assert_eq!(floor.version, newest.backup_version);
+    assert!(target.finish_account_backup_reviewed(&decision).unwrap());
 }
 
 #[test]
