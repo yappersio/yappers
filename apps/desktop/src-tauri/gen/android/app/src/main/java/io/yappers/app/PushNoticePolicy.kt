@@ -2,8 +2,16 @@ package io.yappers.app
 
 /** Notification choices that do not need an Android context, kept testable on the JVM. */
 object PushNoticePolicy {
-    internal fun receiptExpiry(expires: Long, now: Long): Long? =
-        expires.takeIf { it > now }
+    internal const val RECEIPT_LIFETIME_MS = 24 * 60 * 60 * 1000L
+
+    /** Keep the private dismissal key while Android still shows the message. */
+    internal fun receiptExpiry(expires: Long, now: Long, systemTag: String, active: (String) -> Boolean): Long? =
+        when {
+            expires > now -> expires
+            expires <= 0 || systemTag.isEmpty() || systemTag.startsWith("ring:") -> null
+            active(systemTag) -> now + RECEIPT_LIFETIME_MS
+            else -> null
+        }
 
     /** The conversation key never leaves the private receipt. A notification
      * listener may see the system tag, so it must also be independent of the tap token. */

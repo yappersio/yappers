@@ -296,7 +296,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     val id = if (call != null) RING_ID else MESSAGE_ID
     val receipt = JSONObject().put("token", token).put("tag", tags.conversation).put("accountId", accountId)
       .put("systemTag", tags.systemTag).put("privacy", privacy)
-      .put("target", rawTarget ?: JSONObject.NULL).put("expires", System.currentTimeMillis() + 24 * 60 * 60 * 1000L)
+      .put("target", rawTarget ?: JSONObject.NULL).put("expires", System.currentTimeMillis() + PushNoticePolicy.RECEIPT_LIFETIME_MS)
     // A ring opens only the narrow lock-screen call screen, never the app over the lock (F1).
     val tap = if (call != null) Intent(activity, LockedCallActivity::class.java).apply {
       data = Uri.parse("hub-notification://ring/$token")
@@ -388,11 +388,28 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   private fun readReceipts(): MutableList<JSONObject> = try {
     val array = JSONArray(storage.getString("receipts", "[]"))
     val now = System.currentTimeMillis()
-    (0 until minOf(array.length(), 128)).map { array.getJSONObject(it) }.filter { row ->
-      val expires = PushNoticePolicy.receiptExpiry(row.optLong("expires"), now)
+    // One OS snapshot for the entire pass, only when a message has expired.
+    val active by lazy(LazyThreadSafetyMode.NONE) {
+      runCatching {
+        val native = activity.getSystemService(NotificationManager::class.java)
+        native?.activeNotifications?.mapNotNullTo(HashSet()) {
+          if (it.id == MESSAGE_ID) it.tag else null
+        }.orEmpty()
+      }.getOrDefault(emptySet())
+    }
+    var renewed = false
+    val rows = (0 until minOf(array.length(), 128)).map { array.getJSONObject(it) }.filter { row ->
+      val previous = row.optLong("expires")
+      val expires = PushNoticePolicy.receiptExpiry(previous, now, systemTag(row)) { it in active }
       if (expires == null) cancel(row)
+      else if (expires != previous) {
+        row.put("expires", expires)
+        renewed = true
+      }
       expires != null
     }.toMutableList()
+    if (renewed) saveReceipts(rows)
+    rows
   } catch (_: Exception) { mutableListOf() }
   private fun saveReceipts(rows: List<JSONObject>) { storage.edit().putString("receipts", JSONArray(rows).toString()).apply() }
   private fun clear() { readReceipts().forEach { cancel(it) }; saveReceipts(emptyList()); ColdPushNotifications.clearMessage(activity) }

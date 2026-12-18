@@ -8,11 +8,18 @@ class PushNoticePolicyTest {
         val day = 24 * 60 * 60 * 1000L
         val now = day + 1
         val active = setOf("friday")
-        val kept = listOf("friday", "swiped").mapNotNull { tag ->
-            PushNoticePolicy.receiptExpiry(day, now)?.let { tag to it }
+        val kept = listOf("friday", "swiped", "ring:call").mapNotNull { tag ->
+            PushNoticePolicy.receiptExpiry(day, now, tag) {
+                assertFalse(it.startsWith("ring:"))
+                it in active
+            }?.let { tag to it }
         }.toMap()
         assertEquals(active, kept.keys)
-        assertTrue(kept.getValue("friday") > now)
+        assertEquals(now + day, kept.getValue("friday"))
+        assertEquals(now + day, PushNoticePolicy.receiptExpiry(now + day, now, "friday") {
+            fail("unexpired receipts need no OS lookup")
+            false
+        })
     }
 
     @Test fun hiddenWarmNoticeKeepsBothIdsOutOfTheSystemTag() {
