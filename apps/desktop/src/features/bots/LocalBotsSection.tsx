@@ -207,14 +207,14 @@ function DeviceBots({ hasRooms, onJoin }: LocalProps) {
         </SettingsRow>
       ))}
       {!hasRooms && !!bots?.length && <p data-type="caption">{messages.bots.mine.noRooms}</p>}
-      {(bots || error) && (
-        <div className="my-bots-actions">
+      <div className="my-bots-actions">
+        {(!!bots?.length || error) && (
           <HubButton type="button" variant="ghost" size="sm" disabled={busy}
             onClick={() => void run(refresh)}>{text.refresh}</HubButton>
-          <HubButton type="button" variant="danger" size="sm" disabled={busy}
-            onClick={() => void run(stopEverywhere)}>{messages.bots.ai.stopAll}</HubButton>
-        </div>
-      )}
+        )}
+        <HubButton type="button" variant="danger" size="sm"
+          onClick={() => void stopEverywhere()}>{messages.bots.ai.stopAll}</HubButton>
+      </div>
       {current && (
         <HubDialog open title={current.name} closeLabel={messages.common.close}
           description={panel.kind === "setup" ? text[localBotState(current.status)] : text[panel.kind]}

@@ -96,11 +96,20 @@ try {
     assert.deepEqual(await page.evaluate(() => window.fxc.notices), ["AI is off for every bot."]);
     console.log(width, "Stop cancellation, failure and retry passed");
 
-    await page.evaluate(() => { window.fxc.delay = true; window.fxc.poll(); });
+    await page.evaluate(() => {
+      window.fxc.status.settings.file_folders = ["/TEST/stale-poll"];
+      window.fxc.delay = true;
+      window.fxc.poll();
+      window.fxc.status.settings.file_folders = [];
+    });
     await page.getByRole("button", {name:"New key"}).click();
     const key = page.locator('input[value="TEST-KEY"]');
     await key.waitFor();
-    await page.evaluate(() => window.fxc.release());
+    await page.evaluate(async () => {
+      window.fxc.release();
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    });
+    assert.equal(await page.getByText("/TEST/stale-poll").count(), 0);
     await page.evaluate(async () => {
       window.fxc.status.ownerPolicy.read = {include: [{kind:"all_dms"}], exclude:[]};
       window.fxc.poll();

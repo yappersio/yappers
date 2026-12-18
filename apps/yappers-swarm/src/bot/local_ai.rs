@@ -273,4 +273,3 @@ async fn run(bot: &Arc<Bot>, cmd: &str, args: &Value) -> CmdResult {
         other => Err(CmdError::bad_args(format!("unknown command {other}"))),
     }
 }
-
