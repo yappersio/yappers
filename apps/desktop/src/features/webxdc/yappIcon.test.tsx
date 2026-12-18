@@ -60,13 +60,19 @@ describe("the Yapp icon loader", () => {
 
   it("bounds settled icons as an LRU and only shares in-flight calls", async () => {
     vi.mocked(webxdcIcon).mockResolvedValue({ mime: "image/png", base64: "AAAA" });
-    const first: YappIconSource = { kind: "held", id: "1".repeat(64) };
+    const oldest: YappIconSource = { kind: "held", id: "0".repeat(64) };
+    const newest: YappIconSource = {
+      kind: "held",
+      id: YAPP_ICON_CACHE_MAX_ENTRIES.toString(16).padStart(64, "0"),
+    };
     for (let index = 0; index <= YAPP_ICON_CACHE_MAX_ENTRIES; index += 1) {
       await loadYappIcon({ kind: "held", id: index.toString(16).padStart(64, "0") });
     }
     const calls = vi.mocked(webxdcIcon).mock.calls.length;
     expect(calls).toBe(YAPP_ICON_CACHE_MAX_ENTRIES + 1);
-    await loadYappIcon(first);
+    await loadYappIcon(oldest);
+    expect(webxdcIcon).toHaveBeenCalledTimes(calls + 1);
+    await loadYappIcon(newest);
     expect(webxdcIcon).toHaveBeenCalledTimes(calls + 1);
   });
 });
