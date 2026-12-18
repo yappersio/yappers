@@ -206,17 +206,13 @@ impl NoticePrivacyChange {
             // Enqueue the warm clear before releasing the generation fence, so a
             // subsequent notice cannot be cleared by this earlier lock change.
             self.lane.submit(move |lane| {
-                if lane.state(account).is_some()
-                    && deliver_notice(
+                lane.queue.privacy_clear(lane.state(account).is_some(), || deliver_notice(
                         "dismissConversation",
                         json!({
                             "accountId": encode_id(account.as_bytes()), "tag": "warm:privacy-clear",
                         }),
                     )
-                    .is_some()
-                {
-                    lane.queue.cleared();
-                }
+                    .is_some());
             });
         }
     }

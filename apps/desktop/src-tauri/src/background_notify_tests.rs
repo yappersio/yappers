@@ -546,6 +546,89 @@ async fn notice_007_unshown_callback_releases_reservation_without_confirming() {
     assert!(room.posts(&session).await.is_empty());
 }
 
+#[tokio::test]
+async fn notice_008_partial_read_after_display_refreshes_the_remaining_message() {
+    let mut failures = Vec::new();
+    for hidden in [false, true] {
+        for order in 0..3 {
+            let mut room = NoticeRoom::open().await;
+            let session = room.session(Level::All);
+            if hidden { room.lock_chat(true).await; }
+            let first = room.author(if order == 0 { "@Ada first" } else { "first" }, &[]).await;
+            let second = room.admit("second", &[]).await;
+            let queue = Arc::new(AndroidNoticeQueue::default());
+            let mut held = room.hold_post(&session).await.unwrap();
+            if order == 2 {
+                let WarmContent::Channel(batch) = &mut held.content else { unreachable!() };
+                for msg in &mut batch.messages {
+                    if msg.position == first { msg.received_at_ms = u64::MAX; }
+                }
+            }
+            let visible = Arc::new(Mutex::new(None));
+            let show = |notice: &Notice, _: Option<String>| {
+                *visible.lock_unpoisoned() = Some(notice.clone());
+                true
+            };
+            assert!(held.display_in(&session, &queue, &room.reader, |_| Some(None), show));
+            drop(held);
+            let key = AndroidNoticeChannel { room: room.room, channel: room.channel };
+            let initial = visible.lock_unpoisoned().clone().unwrap();
+            assert!(initial.body.contains("2 new messages"));
+            if !hidden { assert!(initial.body.ends_with(if order == 1 { "second" } else { "first" })); }
+            adopt_notice_read(&room.reader, room.reader_id, room.room, room.channel, first);
+            let worker = Arc::clone(&queue);
+            let session2 = Arc::clone(&session);
+            let reader = Arc::clone(&room.reader);
+            let os = Arc::clone(&visible);
+            let account = room.reader_id;
+            queue.submit(move || {
+                let through = reader.app().store().room_scoped_read_marker(account, key.room, key.channel).unwrap();
+                if worker.may_dismiss(key, through) {
+                    os.lock_unpoisoned().take();
+                    worker.dismissed(key);
+                }
+                drop(session2);
+            }, |task| task());
+            let actual = visible.lock_unpoisoned().clone();
+            if !actual.as_ref().is_some_and(|n| n.body == if hidden { "New message" } else { "second" } && n.target.is_none() == hidden) {
+                failures.push((order, hidden, actual.map(|n| n.body)));
+            }
+            assert!(room.posts(&session).await.is_empty());
+            assert!(queue.may_dismiss(key, Some(second)));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[tokio::test]
+async fn notice_008_dm_rejected_by_a_lock_is_retryable_without_a_second_message() {
+    let room = NoticeRoom::open().await;
+    let session = room.session(Level::All);
+    let stay = session.stay.lock_unpoisoned().clone().unwrap();
+    let policy = session.policy.lock_unpoisoned().clone().unwrap();
+    let queue = AndroidNoticeQueue::default();
+    let key = "dm:retry-008";
+    let admitted = room.now;
+    assert!(first_tell(key, admitted, stay.since));
+    let post = WarmPost {
+        stay: stay.clone(), generation: 0,
+        content: WarmContent::Rendered { notice: direct_notice(&policy,"retry-008","private",false), policy },
+    };
+    queue.begin_privacy_change();
+    room.reader.app_lock().unwrap();
+    queue.end_privacy_change();
+    assert!(!post.display_in(&session, &queue, &room.reader, |_| unreachable!(), |_,_| panic!("stale DM")));
+    assert!(admitted >= news_from(key, stay.since), "the unshown DM was marked told");
+}
+
+#[test]
+fn notice_008_recovery_does_not_block_privacy_cleanup() {
+    let queue = AndroidNoticeQueue::default();
+    let mut cleared = false;
+    queue.privacy_clear(false, || { cleared = true; true });
+    assert!(cleared);
+}
+
 struct NoticeRoom {
     reader: Arc<DesktopState>,
     author: DesktopState,

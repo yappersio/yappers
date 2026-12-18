@@ -317,6 +317,12 @@ impl AndroidNoticeQueue {
         self.displayed.lock_unpoisoned().remove(&channel);
     }
 
+    pub(crate) fn privacy_clear(&self, ready: bool, clear: impl FnOnce() -> bool) {
+        if ready && clear() {
+            self.cleared();
+        }
+    }
+
     pub(crate) fn cleared(&self) {
         self.displayed.lock_unpoisoned().clear();
     }
