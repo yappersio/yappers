@@ -8,11 +8,22 @@ class PushNoticePolicyTest {
         val room = "ab".repeat(32)
         val channel = "cd".repeat(32)
         val key = "channel:$room/$channel"
-        val hidden = PushNoticePolicy.warmTag(key, null, "tap-token")
+        val named = PushNoticePolicy.warmTag("a", key, key, "initial", "visible", emptySequence())
+        val hidden = PushNoticePolicy.warmTag("a", key, null, "tap-token", "hidden", sequenceOf(named))
+        assertNotEquals(named.systemTag, hidden.systemTag)
         assertEquals(key, hidden.conversation)
         assertFalse(hidden.systemTag.contains(room))
         assertFalse(hidden.systemTag.contains(channel))
         assertNotEquals("tap-token", hidden.systemTag)
+        val replacement = PushNoticePolicy.warmTag("a", key, null, "new-tap", "hidden", sequenceOf(hidden))
+        assertEquals(hidden.systemTag, replacement.systemTag)
+        assertEquals(hidden.systemTag, listOf(replacement).single { it.matches("a", key) }.systemTag)
+        assertNotEquals(hidden.systemTag,
+            PushNoticePolicy.warmTag("b", key, null, "tap", "hidden", sequenceOf(hidden)).systemTag)
+        assertNotEquals(hidden.systemTag,
+            PushNoticePolicy.warmTag("a", key, null, "tap", "locked", sequenceOf(hidden)).systemTag)
+        assertNotEquals(hidden.systemTag,
+            PushNoticePolicy.warmTag("a", key, null, "tap", "hidden", emptySequence()).systemTag)
     }
 
     @Test fun privacyClearRetractsPreviewsEvenAfterReceiptExpiry() {

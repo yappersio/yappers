@@ -1616,6 +1616,10 @@ pub(crate) struct WarmPost {
 }
 
 impl WarmPost {
+    pub(crate) fn chat_locked(&self) -> bool {
+        matches!(&self.content, WarmContent::Channel(batch) if batch.chat_locked)
+    }
+
     pub(crate) fn replacement(&self) -> bool {
         matches!(&self.content, WarmContent::Channel(batch) if batch.replacement)
     }

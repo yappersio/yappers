@@ -473,6 +473,9 @@ pub extern "system" fn Java_io_yappers_app_AndroidNotificationEngine_nativeDispl
         |channel| channel_marker(&state, account, channel),
         |notice, tag| {
             let mut payload = crate::background_notify::warm_payload(notice, tag);
+            if post.chat_locked() {
+                payload["chatLocked"] = Value::Bool(true);
+            }
             if post.replacement() {
                 payload["replacement"] = Value::Bool(true);
             }

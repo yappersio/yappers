@@ -2,11 +2,22 @@ package io.yappers.app
 
 /** Notification choices that do not need an Android context, kept testable on the JVM. */
 object PushNoticePolicy {
-    internal data class WarmTag(val conversation: String, val systemTag: String)
+    /** The conversation key never leaves the private receipt. A notification
+     * listener may see the system tag, so it must also be independent of the tap token. */
+    internal data class WarmTag(
+        val accountId: String,
+        val conversation: String,
+        val privacy: String,
+        val systemTag: String = java.util.UUID.randomUUID().toString()
+    ) {
+        fun matches(account: String, key: String) = accountId == account && conversation == key
+    }
 
-    internal fun warmTag(warmTag: String?, targetTag: String?, token: String): WarmTag {
-        val tag = warmTag ?: targetTag ?: token
-        return WarmTag(tag, tag)
+    internal fun warmTag(accountId: String, warmTag: String?, targetTag: String?, token: String,
+                         privacy: String, previous: Sequence<WarmTag>): WarmTag {
+        val key = warmTag ?: targetTag ?: token
+        return previous.firstOrNull { it.matches(accountId, key) && it.privacy == privacy }
+            ?: WarmTag(accountId, key, privacy)
     }
 
     /** Run the ordered native dismissal independently of how receipts are stored. */

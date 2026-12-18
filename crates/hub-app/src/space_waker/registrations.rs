@@ -183,8 +183,7 @@ pub(crate) struct RoomRegistrationIndex {
     accounts: BTreeMap<AccountId, Vec<SpaceWakeWakerRegistration>>,
     /// Each channel's explicit ALL overrides.
     all_overrides: BTreeMap<RoomChannelId, BTreeSet<AccountId>>,
-    /// Each channel's explicit mutes, so a level-ALL account muted there is
-    /// not even a candidate.
+    /// Accounts whose every level-ALL device muted this channel.
     muted_overrides: BTreeMap<RoomChannelId, BTreeSet<AccountId>>,
     /// Accounts whose registration level is ALL.
     all_level: BTreeSet<AccountId>,
@@ -227,10 +226,13 @@ impl RoomRegistrationIndex {
         rows: Vec<SpaceWakeWakerRegistration>,
         roles_of: &impl Fn(AccountId) -> BTreeSet<RoomOperationId>,
     ) {
+        let mut all_devices = 0;
+        let mut mutes = HashMap::new();
         for row in &rows {
             let registration = &row.registration;
-            if registration.level == SpaceWakeLevel::ALL {
-                self.all_level.insert(account);
+            let all = registration.level == SpaceWakeLevel::ALL;
+            if all {
+                all_devices += 1;
             }
             for choice in registration.channels.as_slice() {
                 match choice.state {
@@ -240,15 +242,21 @@ impl RoomRegistrationIndex {
                             .or_default()
                             .insert(account);
                     }
-                    SpaceWakeChannelState::MUTED => {
-                        self.muted_overrides
-                            .entry(choice.channel)
-                            .or_default()
-                            .insert(account);
+                    SpaceWakeChannelState::MUTED if all => {
+                        // Channel overrides are distinct within each registration.
+                        *mutes.entry(choice.channel).or_insert(0_usize) += 1;
                     }
                     // Unknown overrides are ignored, never a reason to skip a
                     // member this build does not understand.
                     _ => {}
+                }
+            }
+        }
+        if all_devices > 0 {
+            self.all_level.insert(account);
+            for (channel, count) in mutes {
+                if count == all_devices {
+                    self.muted_overrides.entry(channel).or_default().insert(account);
                 }
             }
         }
@@ -270,7 +278,7 @@ impl RoomRegistrationIndex {
     }
 
     /// The registered accounts that read `channel` as ALL: an explicit
-    /// override, or level ALL without a mute there. Iterated in place, never
+    /// override, or at least one level-ALL device without a mute. Iterated in place, never
     /// cloned for one message.
     pub(crate) fn all_accounts(
         &self,
