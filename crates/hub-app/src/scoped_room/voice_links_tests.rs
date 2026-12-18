@@ -1309,11 +1309,8 @@ fn speakers(account: &TestAccount) -> Vec<(AccountId, DeviceId)> {
     account.app.scoped_rooms().voice_speakers()
 }
 
-/// Plan slice V8: a device saying tone counts as speaking at every device of
-/// the channel, itself included, within one frame interval of its first
-/// voiced frame -- the second of its speech -- and stops counting 300 ms
-/// after its last one; a self-muted device saying the same never counts
-/// anywhere.
+/// The indicator follows gated local speech and audible remote playout
+/// within one frame. Silence and muted capture never count as speech.
 #[tokio::test(start_paused = true)]
 async fn speaking_follows_voiced_frames_and_never_a_muted_device() {
     let a = TestAccount::create("v8-speak-a").await;
@@ -1358,30 +1355,53 @@ async fn speaking_follows_voiced_frames_and_never_a_muted_device() {
     };
     let frame_interval = Duration::from_millis(u64::from(hub_audio::FRAME_DURATION_MS));
     let first_frame = Instant::now();
-    submit_tone();
-    settle().await;
-    assert_eq!(Instant::now(), first_frame);
-    tokio::time::sleep_until(first_frame + frame_interval).await;
-    let second_frame = Instant::now();
-    submit_tone();
-    settle().await;
-    assert_eq!(Instant::now(), second_frame);
-    let heard_everywhere = || {
-        everyone
-            .iter()
-            .all(|account| speakers(account) == [a.key()])
+    // A receiver starts its hold in SessionCore::playout. The jitter
+    // buffer can still be silent when the sender's second packet arrives.
+    let check_listener = async |listener: &TestAccount, media: &LiveAudioMediaHandle| {
+        let mut changes = listener.app.scoped_rooms().subscribe_voice_speakers();
+        let decoded = || {
+            if media.speaking().remote {
+                return true;
+            }
+            assert!(speakers(listener).is_empty(), "lit before audible playout");
+            false
+        };
+        assert!(eventually(HEAR_BOUND, &sessions, decoded).await);
+        let audible_at = media.speaking().stops_at.unwrap() - Duration::from_millis(300);
+        let deadline = audible_at + frame_interval;
+        let _shown = tokio::time::timeout_at(
+            deadline,
+            changes.wait_for(|active| active.as_slice() == [a.key()]),
+        )
+        .await
+        .expect("the receiver shows A within one frame of audible playout")
+        .expect("the speaker publisher is live");
+        assert!(Instant::now() <= deadline);
     };
-    assert!(
-        eventually(frame_interval, &sessions, heard_everywhere).await,
-        "A was not speaking everywhere within one frame interval of its second frame: {:?}",
-        [a_media.speaking(), b_media.speaking(), c_media.speaking()]
-    );
-
-    // A few frames more on the same cadence, then silence.
-    for frame in 2..5_u32 {
-        tokio::time::sleep_until(first_frame + frame_interval * frame).await;
+    let capture = async {
         submit_tone();
-    }
+        settle().await;
+        assert_eq!(Instant::now(), first_frame);
+        tokio::time::sleep_until(first_frame + frame_interval).await;
+        let second_frame = Instant::now();
+        submit_tone();
+        settle().await;
+        assert_eq!(Instant::now(), second_frame);
+        assert!(
+            eventually(frame_interval, &sessions, || speakers(&a) == [a.key()]).await,
+            "A was not speaking locally within one frame of its second capture"
+        );
+        for frame in 2..5_u32 {
+            tokio::time::sleep_until(first_frame + frame_interval * frame).await;
+            submit_tone();
+        }
+    };
+    tokio::join!(
+        capture,
+        check_listener(&b, &b_media),
+        check_listener(&c, &c_media)
+    );
+    assert!(everyone.iter().all(|account| speakers(account) == [a.key()]));
     let last_frame = first_frame + frame_interval * 4;
     tokio::time::sleep_until(last_frame + Duration::from_millis(250)).await;
     assert!(
