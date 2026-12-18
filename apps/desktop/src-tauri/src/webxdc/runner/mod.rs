@@ -48,6 +48,9 @@ use view::VIEW_ORIGIN;
 
 const MAX_RECORDED_URLS: usize = 64;
 
+/// Distinguishes one opened native view from a replacement with the same instance metadata.
+static NEXT_VIEW_GENERATION: AtomicU64 = AtomicU64::new(1);
+
 /// The block-all rule list the macOS and iOS views compile before they load
 /// the app: every load is refused except the app's own `xdc:` scheme. The test
 /// reads the same JSON on every platform.
@@ -232,6 +235,10 @@ struct OpenMeta {
     realtime: Arc<RealtimeLink>,
     /// The view's outbound update queue; reclaim checks it is empty and idle.
     sends: Arc<bridge::SendQueue>,
+    /// This open view's identity: delivery stops if the view is replaced.
+    generation: u64,
+    /// The chat whose lock stops update delivery as well as writes.
+    chat_lock: hub_store::ChatLockTarget,
 }
 
 fn lock_host(host: &Mutex<HostState>) -> MutexGuard<'_, HostState> {
@@ -273,7 +280,7 @@ impl RunnerSlot {
         app: &AppHandle,
         input: OpenInput,
     ) -> Result<WebxdcStatus, CommandError> {
-        let _operation = self.operation.lock().await;
+        let operation = self.operation.lock().await;
         let available = availability();
         if !available.available {
             return Err(available.open_error());
@@ -354,10 +361,11 @@ impl RunnerSlot {
         let drain_state = Arc::clone(&state);
         let realtime = Arc::new(RealtimeLink::default());
         let sends = Arc::new(bridge::SendQueue::default());
+        let chat_lock = prepared.lock;
         let scope = BridgeScope {
             account: prepared.account,
             instance: input.instance.clone(),
-            lock: prepared.lock,
+            lock: chat_lock,
             can_write: input.can_write,
             bundle_hash: prepared.record.bundle_hash,
             key: Arc::clone(&key),
@@ -382,6 +390,7 @@ impl RunnerSlot {
             view_url: view_url.clone(),
             realtime,
             sends,
+            chat_lock,
         };
         let request = ViewRequest {
             bounds: Bounds {
@@ -430,6 +439,9 @@ impl RunnerSlot {
                 realtime.pause();
             }
         }
+        // Catch-up never holds the open/visibility gate: a lock or close must be able to hide
+        // or tear down the native view while a backlog drains.
+        drop(operation);
         // An update that landed while the view was building had its notice
         // consumed before the metadata existed; drain everything after the
         // snapshot now, so no update waits for another notice or a reopen.
@@ -573,41 +585,45 @@ impl RunnerSlot {
         app: &AppHandle,
         visible: bool,
     ) -> Result<WebxdcStatus, CommandError> {
-        let _operation = self.operation.lock().await;
-        if !self.is_open() {
-            return Err(CommandError::from_code("webxdc_not_open"));
-        }
-        let (visible, native) = self.apply_visibility(app, visible).await.map_err(|error| {
-            tracing::warn!(%error, "the mini app view visibility could not be changed");
-            CommandError::from_code("webxdc_not_open")
-        })?;
-        self.record_visibility(visible, native);
-        // A hidden view (minimized to a bubble, covered by a layer or locked) pauses its
-        // realtime channel; showing it again rejoins for the same intent. Lock and close
-        // teardown call `leave_realtime` first, which clears that intent.
-        let realtime = lock_host(&self.host)
-            .meta
-            .as_ref()
-            .map(|meta| Arc::clone(&meta.realtime));
-        if let Some(realtime) = realtime {
-            if visible {
-                realtime.resume();
-            } else {
-                realtime.pause();
+        let catch_up = {
+            let _operation = self.operation.lock().await;
+            if !self.is_open() {
+                return Err(CommandError::from_code("webxdc_not_open"));
             }
-        }
-        if visible {
-            // Updates that arrived while hidden were held back; catch up from the stored
-            // delivery serial now that the view can apply them.
-            let state = lock_host(&self.host)
+            let (visible, native) = self.apply_visibility(app, visible).await.map_err(|error| {
+                tracing::warn!(%error, "the mini app view visibility could not be changed");
+                CommandError::from_code("webxdc_not_open")
+            })?;
+            self.record_visibility(visible, native);
+            // A hidden view (minimized to a bubble, covered by a layer or locked) pauses its
+            // realtime channel; showing it again rejoins for the same intent. Lock and close
+            // teardown call `leave_realtime` first, which clears that intent.
+            let realtime = lock_host(&self.host)
                 .meta
                 .as_ref()
-                .map(|meta| Arc::clone(&meta.state));
-            if let Some(state) = state
-                && let Err(error) = self.deliver_all_pending(app, &state).await
-            {
-                tracing::warn!(%error, "mini app updates could not be caught up after show");
+                .map(|meta| Arc::clone(&meta.realtime));
+            if let Some(realtime) = realtime {
+                if visible {
+                    realtime.resume();
+                } else {
+                    realtime.pause();
+                }
             }
+            if visible {
+                lock_host(&self.host)
+                    .meta
+                    .as_ref()
+                    .map(|meta| Arc::clone(&meta.state))
+            } else {
+                None
+            }
+            // Drop the visibility operation gate before awaiting any catch-up evaluation so a
+            // lock or hide never waits for a backlog drain.
+        };
+        if let Some(state) = catch_up
+            && let Err(error) = self.deliver_all_pending(app, &state).await
+        {
+            tracing::warn!(%error, "mini app updates could not be caught up after show");
         }
         Ok(self.status())
     }
@@ -771,19 +787,19 @@ impl RunnerSlot {
     {
         let instance = hub_app::webxdc::encode_instance_hex(&notice.instance);
         let _delivery = self.delivery.lock().await;
+        let mut generation: Option<u64> = None;
         loop {
             let scripts = {
                 let host = lock_host(&self.host);
                 let Some(meta) = host.meta.as_ref() else {
                     return Ok(());
                 };
-                if meta.account != notice.account
-                    || meta.instance != instance
-                    || !meta.replaying
-                    || !meta.visible
+                if generation.is_some_and(|current| current != meta.generation)
+                    || !delivery_ready(meta, notice.account, &instance)
                 {
                     return Ok(());
                 }
+                generation = Some(meta.generation);
                 let updates = state
                     .webxdc_updates_after(
                         meta.account,
@@ -818,26 +834,44 @@ impl RunnerSlot {
             if last.is_none() {
                 return Ok(());
             }
+            let Some(current_generation) = generation else {
+                return Ok(());
+            };
             for script in scripts {
+                if !self.delivery_allowed(notice.account, &instance, current_generation) {
+                    return Ok(());
+                }
                 evaluate(script).await?;
+                if !self.delivery_allowed(notice.account, &instance, current_generation) {
+                    return Ok(());
+                }
             }
             if let Some(last) = last {
                 let mut host = lock_host(&self.host);
-                let mut marked = None;
-                if let Some(meta) = host.meta.as_mut()
-                    && meta.instance == instance
-                    && meta.account == notice.account
+                let Some(meta) = host.meta.as_mut() else {
+                    return Ok(());
+                };
+                if meta.generation != current_generation
+                    || !delivery_ready(meta, notice.account, &instance)
                 {
-                    meta.last_serial = last;
-                    marked = Some((meta.account, meta.instance.clone()));
+                    return Ok(());
                 }
-                if let Some((account, instance)) = marked {
-                    lock_bridge(&host.bridge).delivered = last;
-                    drop(host);
-                    let _ = state.webxdc_mark_seen(account, &instance, last);
-                }
+                meta.last_serial = last;
+                let account = meta.account;
+                let instance = meta.instance.clone();
+                lock_bridge(&host.bridge).delivered = last;
+                drop(host);
+                let _ = state.webxdc_mark_seen(account, &instance, last);
             }
         }
+    }
+
+    /// Whether the same live view may still receive stored updates right now.
+    fn delivery_allowed(&self, account: AccountId, instance: &str, generation: u64) -> bool {
+        let host = lock_host(&self.host);
+        host.meta.as_ref().is_some_and(|meta| {
+            meta.generation == generation && delivery_ready(meta, account, instance)
+        })
     }
 
     /// The page of the open view asked for its tail after `after` (its first
@@ -1078,6 +1112,7 @@ struct BuildMeta {
     view_url: String,
     realtime: Arc<RealtimeLink>,
     sends: Arc<bridge::SendQueue>,
+    chat_lock: hub_store::ChatLockTarget,
 }
 
 /// The host metadata for one view, from the request and the engine's answers.
@@ -1109,7 +1144,20 @@ fn open_meta(meta: BuildMeta, facts: ViewFacts) -> OpenMeta {
         replaying: false,
         realtime: meta.realtime,
         sends: meta.sends,
+        generation: NEXT_VIEW_GENERATION.fetch_add(1, Ordering::Relaxed),
+        chat_lock: meta.chat_lock,
     }
+}
+
+/// Whether an update notice may be delivered to this view right now: same account and
+/// instance, replay started, visible, and neither the app nor its chat locked.
+fn delivery_ready(meta: &OpenMeta, account: AccountId, instance: &str) -> bool {
+    meta.account == account
+        && meta.instance == instance
+        && meta.replaying
+        && meta.visible
+        && !meta.state.app_ui_locked()
+        && !meta.state.chat_lock_blocks(meta.chat_lock)
 }
 
 /// The updates one stored batch can deliver, and how many rows were skipped because
@@ -1352,6 +1400,8 @@ mod tests {
                 replaying: false,
                 realtime: Arc::new(RealtimeLink::default()),
                 sends: Arc::new(bridge::SendQueue::default()),
+                generation: 1,
+                chat_lock: hub_store::ChatLockTarget::dm(AccountId::from_bytes([8; 32])),
             },
             directory,
         )
@@ -1453,6 +1503,8 @@ mod tests {
             replaying: true,
             realtime: Arc::new(RealtimeLink::default()),
             sends: Arc::new(bridge::SendQueue::default()),
+            generation: 2,
+            chat_lock: hub_store::ChatLockTarget::dm(peer),
         };
         install_meta(&host, Arc::clone(&bridge), meta);
         let slot = RunnerSlot {
@@ -1499,6 +1551,219 @@ mod tests {
             let meta = host.meta.as_ref().unwrap();
             assert_eq!(meta.last_serial, 1, "the caught-up update advances the cursor once");
             assert_eq!(lock_bridge(&host.bridge).delivered, 1);
+        }
+    }
+
+    /// A blocked native evaluation must not keep delivering once the view is hidden or its
+    /// chat locks; the cursor stays put so the next show catches up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn delivery_stops_when_hidden_or_locked_mid_backlog() {
+        let directory = tempfile::tempdir().unwrap();
+        let state =
+            Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
+        state.create_account().await.unwrap();
+        let account = state.event_account_id().unwrap();
+        let peer = AccountId::from_bytes([8; 32]);
+        let salt = [9_u8; 32];
+        let instance = hub_core::webxdc::dm_instance_id(account, peer, &salt);
+        let key = Arc::new(WebxdcStorageKey::for_device(
+            &hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap(),
+        ));
+        let store = state.store_for_test();
+        store
+            .webxdc_state()
+            .insert_instance(
+                &key,
+                &hub_store::WebxdcInstance {
+                    account,
+                    instance,
+                    created_by: account,
+                    place: hub_store::WebxdcPlace::Dm {
+                        peer,
+                        message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x12; 16]),
+                    },
+                    salt,
+                    manifest_name: "Test app".to_owned(),
+                    icon_hash: None,
+                    bundle_hash: [0x15; 32],
+                    bundle: hub_store::WebxdcBundleRef {
+                        content_id: hub_core::ids::ContentId::from_bytes([0x13; 32]),
+                        ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes(
+                            [0x14; 32],
+                        ),
+                        ciphertext_bytes: 2,
+                        plaintext_bytes: 1,
+                        file_name: "app.xdc".to_owned(),
+                        media_type: "application/x-webxdc".to_owned(),
+                    },
+                    next_sequence: 1,
+                    next_serial: 1,
+                    dropped_updates: 0,
+                    last_seen_serial: 0,
+                    created_at_ms: 1,
+                    mode: Default::default(),
+                },
+            )
+            .unwrap();
+        let author_device = hub_core::ids::DeviceId::from_bytes([0x21; 32]);
+        for serial in 1..=2_u64 {
+            store
+                .webxdc_state()
+                .append_update(
+                    &key,
+                    account,
+                    &instance,
+                    peer,
+                    author_device,
+                    serial,
+                    format!(r#"{{"n":{serial}}}"#).into_bytes(),
+                    String::new(),
+                    Vec::new(),
+                    1_000 + serial,
+                    Some(1_000 + serial),
+                )
+                .unwrap();
+        }
+        let host = Arc::new(Mutex::new(HostState::default()));
+        let bridge = Arc::new(Mutex::new(BridgeState::default()));
+        install_meta(
+            &host,
+            Arc::clone(&bridge),
+            OpenMeta {
+                account,
+                instance: hub_app::webxdc::encode_instance_hex(&instance),
+                peer: Some(peer),
+                context: WebxdcContext::Dm,
+                can_write: true,
+                manifest_name: None,
+                key: Arc::clone(&key),
+                state: Arc::clone(&state),
+                proxy_port: None,
+                proxy_connections: None,
+                blocked_loads: 0,
+                visible: true,
+                shown_at: std::time::Instant::now(),
+                native_visible: true,
+                data_dir_removed: None,
+                in_private: Some(true),
+                content_rules: None,
+                view_url: "xdc://localhost/index.html".to_owned(),
+                page_loads: Vec::new(),
+                refused_navigations: Vec::new(),
+                refused_new_windows: Vec::new(),
+                refused_downloads: Vec::new(),
+                last_serial: 0,
+                replaying: true,
+                realtime: Arc::new(RealtimeLink::default()),
+                sends: Arc::new(bridge::SendQueue::default()),
+                generation: 3,
+                chat_lock: hub_store::ChatLockTarget::dm(peer),
+            },
+        );
+        let slot = RunnerSlot {
+            host,
+            ..Default::default()
+        };
+        let notice = WebxdcUpdateNotice { account, instance };
+
+        // Hide while the first evaluated script is blocked.
+        let scripts = Arc::new(Mutex::new(Vec::<String>::new()));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let evaluate = {
+            let recorded = Arc::clone(&scripts);
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            move |script: String| {
+                let first = {
+                    let mut list = recorded
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    list.push(script);
+                    list.len() == 1
+                };
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                async move {
+                    if first {
+                        entered.notify_one();
+                        release.notified().await;
+                    }
+                    Ok::<(), String>(())
+                }
+            }
+        };
+        let delivery = slot.deliver_pending_with(&state, notice.clone(), evaluate);
+        let hide = async {
+            entered.notified().await;
+            lock_host(&slot.host).meta.as_mut().unwrap().visible = false;
+            release.notify_one();
+        };
+        let (result, ()) = tokio::join!(delivery, hide);
+        result.unwrap();
+        assert_eq!(scripts.lock().unwrap().len(), 1, "no script ran after hide");
+        {
+            let host = lock_host(&slot.host);
+            let meta = host.meta.as_ref().unwrap();
+            assert_eq!(meta.last_serial, 0);
+            assert_eq!(lock_bridge(&host.bridge).delivered, 0);
+        }
+
+        // Show again, then lock its chat while the first script is blocked.
+        lock_host(&slot.host).meta.as_mut().unwrap().visible = true;
+        let scripts = Arc::new(Mutex::new(Vec::<String>::new()));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let evaluate = {
+            let recorded = Arc::clone(&scripts);
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            move |script: String| {
+                let first = {
+                    let mut list = recorded
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    list.push(script);
+                    list.len() == 1
+                };
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                async move {
+                    if first {
+                        entered.notify_one();
+                        release.notified().await;
+                    }
+                    Ok::<(), String>(())
+                }
+            }
+        };
+        let delivery = slot.deliver_pending_with(&state, notice, evaluate);
+        let lock = async {
+            entered.notified().await;
+            state.chat_lock_set_session_for_test(true);
+            state
+                .chat_lock_set(
+                    &format!("dm:{}", crate::state::encode_id(peer.as_bytes())),
+                    true,
+                    crate::state::ChatLockGate {
+                        password: None,
+                        use_password: true,
+                        reason: String::new(),
+                    },
+                )
+                .await
+                .unwrap();
+            state.chat_lock_set_session_for_test(false);
+            release.notify_one();
+        };
+        let (result, ()) = tokio::join!(delivery, lock);
+        result.unwrap();
+        assert_eq!(scripts.lock().unwrap().len(), 1, "no script ran after the lock");
+        {
+            let host = lock_host(&slot.host);
+            let meta = host.meta.as_ref().unwrap();
+            assert_eq!(meta.last_serial, 0);
+            assert_eq!(lock_bridge(&host.bridge).delivered, 0);
         }
     }
 
