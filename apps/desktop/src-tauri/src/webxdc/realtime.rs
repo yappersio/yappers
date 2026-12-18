@@ -90,7 +90,7 @@ enum Channel {
     Idle,
     /// A join runs; a leave meanwhile makes it leave as it lands, and a pause makes the
     /// landed session suspend while keeping the page's join intent.
-    Joining { intent: Intent, paused: bool },
+    Joining { intent: Box<Intent>, paused: bool },
     Live(Box<Live>),
     /// The page joined, but a temporary hide tore the network session down. Showing the
     /// page again rejoins for the same intent; an explicit leave clears it.
@@ -195,7 +195,7 @@ impl RealtimeLink {
             return Ok(());
         }
         *channel = Channel::Joining {
-            intent: intent.clone(),
+            intent: Box::new(intent.clone()),
             paused: false,
         };
         drop(channel);
@@ -284,7 +284,7 @@ impl RealtimeLink {
                         JoinSettled::Dropped
                     }
                     Err(refusal) => settle_refused(
-                        &mut *channel,
+                        &mut channel,
                         account,
                         instance,
                         instance_hex.clone(),
@@ -408,7 +408,7 @@ impl RealtimeLink {
             return None;
         }
         *channel = Channel::Joining {
-            intent: intent.clone(),
+            intent: Box::new(intent.clone()),
             paused: false,
         };
         Some(intent)
@@ -769,7 +769,7 @@ mod tests {
         // The resumed join installs a fresh live channel: outgoing and incoming frames flow
         // again for the same intent.
         let resumed = match &*link.lock() {
-            Channel::Joining { intent, .. } => intent.clone(),
+            Channel::Joining { intent, .. } => (**intent).clone(),
             _ => panic!("joining intent"),
         };
         let (outgoing, mut resumed_frames) = mpsc::channel(OUTGOING_FRAMES);
@@ -802,7 +802,7 @@ mod tests {
         let instance = [8_u8; hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES];
         let link = Arc::new(RealtimeLink::default());
         *link.lock() = Channel::Joining {
-            intent: Intent {
+            intent: Box::new(Intent {
                 account,
                 instance,
                 instance_hex: hub_app::webxdc::encode_instance_hex(&instance),
@@ -810,7 +810,7 @@ mod tests {
                 app: None,
                 chat_lock: hub_store::ChatLockTarget::dm(AccountId::from_bytes([9; 32])),
                 page_joined: false,
-            },
+            }),
             paused: false,
         };
         link.pause();
@@ -910,7 +910,7 @@ mod tests {
 
         // An unanswered initial join is still rejected to the page and becomes idle.
         let mut channel = Channel::Joining {
-            intent: Intent {
+            intent: Box::new(Intent {
                 account,
                 instance,
                 instance_hex,
@@ -918,7 +918,7 @@ mod tests {
                 app: None,
                 chat_lock,
                 page_joined: false,
-            },
+            }),
             paused: false,
         };
         let outcome = settle_refused(
