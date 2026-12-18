@@ -510,7 +510,16 @@ export async function refreshChannelApp(
   try {
     const app = await webxdcChannelInstance(roomId, channelId, operationId);
     if (webxdcStore.getState().accountId !== accountId) return undefined;
-    if (read < (channelAppliedRead.get(key) ?? 0)) return undefined;
+    if (read < (channelAppliedRead.get(key) ?? 0)) {
+      const cached = webxdcStore.getState().channelApps.get(operationId);
+      if (cached === null) return null;
+      return cached !== undefined
+        && cached.roomId === roomId
+        && cached.channelId === channelId
+        && cached.operationId === operationId
+        ? cached
+        : undefined;
+    }
     channelAppliedRead.set(key, read);
     const channelApps = new Map(webxdcStore.getState().channelApps);
     channelApps.set(operationId, app);
