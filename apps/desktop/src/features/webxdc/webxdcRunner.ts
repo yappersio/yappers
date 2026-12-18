@@ -275,20 +275,20 @@ export function closeIfShowing(instance: string): Promise<void> {
 }
 
 /**
- * Reclaim a suspended runner: hand its queued edits to the host, save and close it. A failure
- * keeps the native view and restores the live bubble so nothing accepted is discarded.
+ * Reclaims a suspended runner when the host confirms it is fully idle. A refused reclaim (it has
+ * queued or unacknowledged edits) restores the bubble live and is logged only; reopening is the
+ * ordinary open path.
  */
 export function reclaimYapp(instance: string): Promise<void> {
   return trackClose(instance, async () => {
-    let status: WebxdcStatus;
     try {
-      status = await webxdcReclaim(instance);
+      const status = await webxdcReclaim(instance);
+      if (status.storageError) {
+        console.warn(`[hub] mini app ${instance} reclaim could not save its stored changes`);
+      }
     } catch (error) {
+      console.warn(`[hub] mini app ${instance} reclaim failed`, commandErrorCode(error));
       unsuspendYapp(instance);
-      throw error;
     }
-    // The native view is closed now; keep the bubble suspended (reopening starts fresh) and
-    // surface the storage refusal rather than pretending the reclaim succeeded.
-    if (status.storageError) throw { code: "webxdc_storage_unavailable" };
   });
 }

@@ -131,10 +131,10 @@
   var tokens = SEND_BURST;
   var tokenTime = Date.now();
   var timer = null;
-  // A host-requested handoff moves the remaining queue to the native send queue before the view
-  // is closed. Entries stay here until the host confirms the handoff, so a failed handoff can
-  // put them back in their original order.
-  var handoff = null;
+  var acceptedEdits = 0;
+  var postedUpdates = 0;
+  // Set by the host's idle-reclaim check just before closing; new edits are refused while set.
+  var reclaimLock = null;
 
   function refillTokens(now) {
     if (tokens >= SEND_BURST) {
@@ -162,6 +162,7 @@
       };
       if (entry.checkpoint) message.checkpoint = true;
       post(message);
+      postedUpdates += 1;
     }
     if (queued.length > 0) {
       timer = setTimeout(
@@ -184,6 +185,9 @@
 
   function enqueueUpdate(update, description, checkpoint) {
     if (!initial.canWrite) return;
+    if (reclaimLock !== null) {
+      throw new Error("webxdc sendUpdate is unavailable while the app is closing");
+    }
     var text;
     try {
       text = JSON.stringify(update);
@@ -211,40 +215,44 @@
     }
     queued.push(entry);
     queuedBytes += entry.bytes;
-    if (handoff === null && timer === null) pump();
+    acceptedEdits += 1;
+    if (timer === null) pump();
   }
 
-  function beginHandoff(id) {
-    if (handoff !== null) return;
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
-    }
-    var entries = queued;
-    queued = [];
-    queuedBytes = 0;
-    handoff = { id: id, entries: entries };
-    for (var index = 0; index < entries.length; index += 1) {
-      var entry = entries[index];
-      var update = { payload: entry.payload, summary: entry.summary };
-      if (entry.checkpoint) update.checkpoint = true;
-      post({ type: "handoff-update", id: id, entry: update });
-    }
-    post({ type: "handoff-end", id: id, count: entries.length });
+  function queueState(id, idle, locked) {
+    post({
+      type: "reclaim-state",
+      id: id,
+      idle: idle,
+      locked: locked,
+      edits: acceptedEdits,
+      posted: postedUpdates
+    });
   }
 
-  function finishHandoff(id, accepted) {
-    if (handoff === null || handoff.id !== id) return;
-    var finished = handoff;
-    handoff = null;
-    if (!accepted) {
-      var restored = finished.entries.concat(queued);
-      for (var index = 0; index < finished.entries.length; index += 1) {
-        queuedBytes += finished.entries[index].bytes;
-      }
-      queued = restored;
+  // Reclaim asks twice: first whether the send queue is empty (no lock), then to lock the page
+  // if no edit was accepted since that snapshot. Any edit between the two makes the lock fail
+  // and stays queued; once locked, new updates throw instead of being accepted and lost.
+  function reclaimSnapshot(id) {
+    queueState(id, queued.length === 0 && timer === null, false);
+  }
+
+  function reclaimLockAt(id, edits) {
+    if (
+      reclaimLock !== null ||
+      queued.length > 0 ||
+      timer !== null ||
+      acceptedEdits !== edits
+    ) {
+      queueState(id, false, false);
+      return;
     }
-    if (queued.length > 0 && timer === null) pump();
+    reclaimLock = id;
+    queueState(id, true, true);
+  }
+
+  function reclaimCancel(id) {
+    if (reclaimLock === id) reclaimLock = null;
   }
 
   // Every update this page has received, in host serial order. The host
@@ -1206,8 +1214,9 @@
     __webxdcImportChunk: importChunk,
     __webxdcImportEnd: endImport,
     __webxdcExportState: postExportState,
-    __webxdcHandoffUpdates: beginHandoff,
-    __webxdcHandoffResult: finishHandoff
+    __webxdcReclaimSnapshot: reclaimSnapshot,
+    __webxdcReclaimLock: reclaimLockAt,
+    __webxdcReclaimCancel: reclaimCancel
   };
   // Every Yapp gets the hook, locked before its own code runs, so a Yapp that opted out of the
   // theme cannot plant its own and read the host's look: for it the hook does nothing.

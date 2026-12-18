@@ -300,17 +300,49 @@ it("waits for a suspended runner's pending reclaim before resuming it", async ()
   expect(webxdcOpen).toHaveBeenCalledExactlyOnceWith(app.instance, rect, "Me", app.bundleHash, "Me");
 });
 
-it("reclaims through the host handoff and restores a suspended bubble when the handoff fails", async () => {
+it("logs a refused reclaim and restores the bubble, and logs a save error without reopening", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
   const suspended = { ...runner, phase: "open" as const, suspended: true };
   webxdcStore.setState({ accountId, minimized: [suspended], runner: null });
   vi.mocked(webxdcReclaim).mockResolvedValueOnce({ storageError: false } as Awaited<ReturnType<typeof webxdcReclaim>>);
   await reclaimYapp(runner.instance.instance);
   expect(webxdcReclaim).toHaveBeenCalledWith(runner.instance.instance);
   expect(webxdcStore.getState().minimized[0]?.suspended).toBe(true);
+  expect(warn).not.toHaveBeenCalled();
 
-  vi.mocked(webxdcReclaim).mockRejectedValueOnce({ code: "webxdc_handoff_failed" });
-  await expect(reclaimYapp(runner.instance.instance)).rejects.toMatchObject({ code: "webxdc_handoff_failed" });
+  vi.mocked(webxdcReclaim).mockRejectedValueOnce({ code: "webxdc_busy" });
+  await expect(reclaimYapp(runner.instance.instance)).resolves.toBeUndefined();
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("reclaim failed"), "webxdc_busy");
   expect(webxdcStore.getState().minimized[0]?.suspended).toBeUndefined();
+
+  webxdcStore.setState({ accountId, minimized: [suspended], runner: null });
+  vi.mocked(webxdcReclaim).mockResolvedValueOnce({ storageError: true } as Awaited<ReturnType<typeof webxdcReclaim>>);
+  await expect(reclaimYapp(runner.instance.instance)).resolves.toBeUndefined();
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("could not save"));
+  expect(webxdcStore.getState().minimized[0]?.suspended).toBe(true);
+});
+
+it("keeps a third mobile runner live when the LRU bubble cannot be reclaimed as idle", async () => {
+  vi.stubGlobal("navigator", { userAgent: "Android" });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const first = { ...runner, phase: "open" as const, instance: { ...runner.instance, instance: "1".repeat(32) } };
+  const second = { ...direct, phase: "open" as const, instance: { ...direct.instance, instance: "2".repeat(32) } };
+  const third = { ...direct, phase: "open" as const, instance: { ...direct.instance, instance: "3".repeat(32) } };
+  webxdcStore.setState({ runner: first, minimized: [] });
+  minimizeYapp();
+  webxdcStore.setState({ runner: second });
+  minimizeYapp();
+  startWebxdcRunner(third);
+  expect(webxdcStore.getState().minimized.find((item) => item.instance.instance === first.instance.instance)?.suspended)
+    .toBe(true);
+
+  vi.mocked(webxdcReclaim).mockRejectedValueOnce({ code: "webxdc_busy" });
+  await reclaimYapp(first.instance.instance);
+  const state = webxdcStore.getState();
+  expect(warn).toHaveBeenCalled();
+  expect(state.minimized.find((item) => item.instance.instance === first.instance.instance)?.suspended)
+    .toBeUndefined();
+  expect(liveYappSessions(state.runner, state.minimized)).toHaveLength(3);
 });
 
 it("keeps the one-view replacement policy on desktop", async () => {

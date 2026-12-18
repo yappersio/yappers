@@ -569,9 +569,9 @@ export async function webxdcClose(instance?: string): Promise<WebxdcStatus> {
 }
 
 /**
- * Reclaim a live mobile view for another runner: the host hands its queued updates to the
- * instance-bound native queue, saves its storage row and closes it. A refused handoff leaves
- * the view open so the reclaim can be retried without losing accepted edits.
+ * Reclaim a suspended mobile view when the host finds it fully idle: its update queue is empty
+ * and the page confirms no edit, then it saves its storage row and closes it. A busy view is left
+ * open and the command refuses without touching it.
  */
 export async function webxdcReclaim(instance: string): Promise<WebxdcStatus> {
   assertHexId(instance, "instance");

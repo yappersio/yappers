@@ -222,27 +222,16 @@ fn slots() -> std::sync::MutexGuard<'static, Vec<(String, Arc<StatusSlot>)>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The most live mobile Yapp views one phone keeps: two on every mobile host.
-const MOBILE_LIVE_LIMIT: usize = 2;
-
-/// The maximum live views for a platform build, by its platform flags.
-fn live_view_limit(android: bool, ios: bool, desktop: bool) -> Option<usize> {
-    if android || ios {
-        Some(MOBILE_LIVE_LIMIT)
-    } else if desktop {
-        Some(1)
-    } else {
-        None
-    }
+/// Desktop keeps one live view. On mobile the two-view cap is a frontend reclaim attempt:
+/// a busy view is never closed to make room, so a new view may briefly push the count past it.
+fn live_view_limit(desktop: bool) -> Option<usize> {
+    desktop.then_some(1)
 }
 
 fn reserve_slot(instance: &str) -> Result<Arc<StatusSlot>, CommandError> {
     let mut live = slots();
-    let limit = live_view_limit(cfg!(target_os = "android"), cfg!(target_os = "ios"), cfg!(desktop));
+    let limit = live_view_limit(cfg!(desktop));
     let full = limit.is_some_and(|limit| live.len() >= limit);
-    if full && (cfg!(target_os = "android") || cfg!(target_os = "ios")) {
-        return Err(CommandError::from_code("webxdc_session_limit"));
-    }
     if full || live.iter().any(|(id, _)| id == instance) {
         return Err(CommandError::from_code("webxdc_busy"));
     }
@@ -2488,11 +2477,9 @@ next: milk"
     }
 
     #[test]
-    fn the_platform_live_view_limit_covers_mobile_and_desktop() {
-        assert_eq!(live_view_limit(true, false, false), Some(2));
-        assert_eq!(live_view_limit(false, true, false), Some(2));
-        assert_eq!(live_view_limit(false, false, true), Some(1));
-        assert_eq!(live_view_limit(false, false, false), None);
+    fn the_platform_live_view_limit_keeps_only_the_desktop_single_view() {
+        assert_eq!(live_view_limit(false), None);
+        assert_eq!(live_view_limit(true), Some(1));
     }
 
     #[test]

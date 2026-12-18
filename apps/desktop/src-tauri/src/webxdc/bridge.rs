@@ -47,8 +47,6 @@ const MAX_DROPPED_LABEL_BYTES: usize = 64;
 /// The most sends one view queues while the one worker drains them, so a page
 /// that ignores its own pacing cannot grow host memory without bound.
 const MAX_QUEUED_SENDS: usize = 256;
-/// Pending updates handed off while reclaiming a view keep the page's one-a-second pace.
-const HANDOFF_SEND_SPACING: Duration = Duration::from_millis(1_100);
 /// One `sendToChat` file may hold what a pasted attachment may hold.
 const MAX_CHAT_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_CHAT_TEXT_BYTES: usize = 16_000;
@@ -122,15 +120,14 @@ enum BridgeMessage {
         #[serde(default)]
         checkpoint: bool,
     },
-    /// One queued update handed to the native queue before a view is reclaimed.
-    HandoffUpdate {
+    /// The page's answer to the host's idle-reclaim snapshot: `locked` says its queue was
+    /// empty and new updates are paused until the view closes (or the host cancels).
+    ReclaimState {
         id: String,
-        entry: HandoffEntry,
-    },
-    /// The end of a handoff: every queued update arrived; commit them to the native queue.
-    HandoffEnd {
-        id: String,
-        count: usize,
+        idle: bool,
+        locked: bool,
+        edits: u64,
+        posted: u64,
     },
     Storage {
         op: StorageOperation,
@@ -327,27 +324,21 @@ struct PendingSend {
     payload: Value,
     summary: String,
     checkpoint: bool,
-    /// Handoff entries keep the page's send pace from the moment of reclaim.
-    not_before: Option<Instant>,
 }
 
-/// One queued JS update handed off before its view closes.
-#[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HandoffEntry {
-    payload: Value,
-    #[serde(default)]
-    summary: String,
-    #[serde(default)]
-    checkpoint: bool,
+/// What the page answered to the idle-reclaim snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReclaimReply {
+    pub(crate) idle: bool,
+    pub(crate) locked: bool,
+    pub(crate) edits: u64,
+    pub(crate) posted: u64,
 }
 
-/// One in-flight handoff from a page about to be reclaimed.
-struct HandoffState {
+/// One in-flight idle-reclaim snapshot query.
+struct ReclaimProbe {
     id: String,
-    entries: Vec<PendingSend>,
-    failed: bool,
-    done: Option<tokio::sync::oneshot::Sender<Result<usize, ()>>>,
+    done: Option<tokio::sync::oneshot::Sender<ReclaimReply>>,
 }
 
 /// One `sendToChat` file still arriving as base64 pieces. Its text is kept
@@ -432,35 +423,31 @@ pub(crate) struct BridgeState {
     pub(crate) video_session: Option<String>,
     video_limiter: RateLimiter,
     video_load_limiter: RateLimiter,
-    handoff: Option<HandoffState>,
+    /// Every `send-update` that reached the bridge (compared with the page's posted count).
+    pub(crate) send_updates: u64,
+    reclaim: Option<ReclaimProbe>,
 }
 
-/// Registers a handoff transfer before the script tells the page to hand its queue over.
-pub(crate) fn begin_handoff(
+/// Asks the page for an idle snapshot before reclaiming its view. Registers the one-shot
+/// answer first so a fast page reply cannot race the caller.
+pub(crate) fn begin_reclaim_probe(
     bridge: &Arc<Mutex<BridgeState>>,
     id: String,
-) -> tokio::sync::oneshot::Receiver<Result<usize, ()>> {
+) -> tokio::sync::oneshot::Receiver<ReclaimReply> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let mut state = lock_bridge(bridge);
-    if let Some(previous) = state.handoff.take()
-        && let Some(done) = previous.done
-    {
-        let _ = done.send(Err(()));
-    }
-    state.handoff = Some(HandoffState {
+    state.reclaim = Some(ReclaimProbe {
         id,
-        entries: Vec::new(),
-        failed: false,
         done: Some(sender),
     });
     receiver
 }
 
-/// Drops a handoff registration after a timeout or failed script evaluation.
-pub(crate) fn cancel_handoff(bridge: &Arc<Mutex<BridgeState>>, id: &str) {
+/// Drops an idle-reclaim probe after a timeout or failed script evaluation.
+pub(crate) fn cancel_reclaim_probe(bridge: &Arc<Mutex<BridgeState>>, id: &str) {
     let mut state = lock_bridge(bridge);
-    if state.handoff.as_ref().is_some_and(|handoff| handoff.id == id) {
-        state.handoff = None;
+    if state.reclaim.as_ref().is_some_and(|probe| probe.id == id) {
+        state.reclaim = None;
     }
 }
 
@@ -605,6 +592,17 @@ pub(crate) struct BridgeScope {
 pub(crate) struct SendQueue {
     queue: Mutex<VecDeque<PendingSend>>,
     running: AtomicBool,
+    /// One update the worker popped and is authoring/sending right now.
+    in_flight: AtomicU64,
+}
+
+/// Keeps one popped update counted as in flight until the worker finishes it.
+struct SendLease<'a>(&'a SendQueue);
+
+impl Drop for SendLease<'_> {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl SendQueue {
@@ -617,23 +615,11 @@ impl SendQueue {
         Ok(())
     }
 
-    /// Commits handed-off updates atomically, paced one per the page's timer slot.
-    fn push_handoff(&self, sends: Vec<PendingSend>, now: Instant) -> Result<(), ()> {
-        let mut queue = self.queue.lock().map_err(|_| ())?;
-        if queue.len().saturating_add(sends.len()) > MAX_QUEUED_SENDS {
-            return Err(());
-        }
-        let mut at = now;
-        for mut send in sends {
-            at += HANDOFF_SEND_SPACING;
-            send.not_before = Some(at);
-            queue.push_back(send);
-        }
-        Ok(())
-    }
-
-    fn pop(&self) -> Option<PendingSend> {
-        self.queue.lock().ok()?.pop_front()
+    fn pop(&self) -> Option<(PendingSend, SendLease<'_>)> {
+        let mut queue = self.queue.lock().ok()?;
+        let send = queue.pop_front()?;
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        Some((send, SendLease(self)))
     }
 
     fn is_empty(&self) -> bool {
@@ -641,6 +627,14 @@ impl SendQueue {
             .lock()
             .map(|queue| queue.is_empty())
             .unwrap_or(true)
+    }
+
+    /// Whether no update is queued and none is being authored/sent right now.
+    pub(crate) fn is_idle(&self) -> bool {
+        let Ok(queue) = self.queue.lock() else {
+            return false;
+        };
+        queue.is_empty() && self.in_flight.load(Ordering::SeqCst) == 0
     }
 
     fn start_running(&self) -> bool {
@@ -719,8 +713,7 @@ pub(crate) fn handle(scope: &BridgeScope, request: Request<String>) {
     if !matches!(
         kind,
         "send-update"
-            | "handoff-update"
-            | "handoff-end"
+            | "reclaim-state"
             | "storage"
             | "heartbeat"
             | "realtime-join"
@@ -766,8 +759,7 @@ fn has_only_fields(value: &Value, kind: &str) -> bool {
     };
     let allowed: &[&str] = match kind {
         "send-update" => &["type", "payload", "summary", "checkpoint"],
-        "handoff-update" => &["type", "id", "entry"],
-        "handoff-end" => &["type", "id", "count"],
+        "reclaim-state" => &["type", "id", "idle", "locked", "edits", "posted"],
         "storage" => &["type", "op", "key", "value"],
         "heartbeat" | "realtime-join" | "realtime-leave" => &["type"],
         "realtime-send" => &["type", "data"],
@@ -804,6 +796,7 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
             summary,
             checkpoint,
         } => {
+            bridge.send_updates = bridge.send_updates.saturating_add(1);
             if !scope.can_write {
                 bridge.drop_message("read-only");
                 return Applied::Nothing;
@@ -836,76 +829,32 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 payload,
                 summary,
                 checkpoint,
-                not_before: None,
             }) {
                 Ok(()) => kick_send_worker(scope),
                 Err(()) => bridge.drop_message("update-queue-full"),
             }
             Applied::Nothing
         }
-        BridgeMessage::HandoffUpdate { id, entry } => {
-            if !bridge.handoff.as_ref().is_some_and(|handoff| handoff.id == id) {
-                bridge.drop_message("handoff-mismatch");
-                return Applied::Nothing;
-            }
-            let outcome = {
-                let Some(handoff) = bridge.handoff.as_mut() else {
-                    return Applied::Nothing;
-                };
-                if handoff.failed {
-                    Err("handoff-failed")
-                } else if handoff.entries.len() >= MAX_QUEUED_SENDS {
-                    handoff.failed = true;
-                    Err("update-queue-full")
-                } else {
-                    match handoff_send(scope, entry) {
-                        Ok(send) => {
-                            handoff.entries.push(send);
-                            Ok(())
-                        }
-                        Err(code) => {
-                            handoff.failed = true;
-                            Err(code)
-                        }
-                    }
+        BridgeMessage::ReclaimState {
+            id,
+            idle,
+            locked,
+            edits,
+            posted,
+        } => {
+            if let Some(probe) = bridge.reclaim.as_mut()
+                && probe.id == id
+            {
+                if let Some(done) = probe.done.take() {
+                    let _ = done.send(ReclaimReply {
+                        idle,
+                        locked,
+                        edits,
+                        posted,
+                    });
                 }
-            };
-            if let Err(code) = outcome {
-                bridge.drop_message(code);
-            }
-            Applied::Nothing
-        }
-        BridgeMessage::HandoffEnd { id, count } => {
-            let Some(mut handoff) = bridge.handoff.take() else {
-                bridge.drop_message("handoff-mismatch");
-                return Applied::Nothing;
-            };
-            if handoff.id != id {
-                bridge.handoff = Some(handoff);
-                bridge.drop_message("handoff-mismatch");
-                return Applied::Nothing;
-            }
-            let done = handoff.done.take();
-            if handoff.failed || handoff.entries.len() != count {
-                if let Some(done) = done {
-                    let _ = done.send(Err(()));
-                }
-                return Applied::Nothing;
-            }
-            let pushed = scope.sends.push_handoff(handoff.entries, now);
-            drop(bridge);
-            match pushed {
-                Ok(()) => {
-                    if let Some(done) = done {
-                        let _ = done.send(Ok(count));
-                    }
-                    kick_send_worker(scope);
-                }
-                Err(()) => {
-                    if let Some(done) = done {
-                        let _ = done.send(Err(()));
-                    }
-                }
+            } else {
+                bridge.drop_message("reclaim-mismatch");
             }
             Applied::Nothing
         }
@@ -1481,29 +1430,6 @@ fn shown(scope: &BridgeScope) -> bool {
     )
 }
 
-/// Validates one handed-off update with the same rules as a live `send-update`.
-fn handoff_send(scope: &BridgeScope, entry: HandoffEntry) -> Result<PendingSend, &'static str> {
-    if !scope.can_write {
-        return Err("read-only");
-    }
-    if scope.state.chat_lock_blocks(scope.lock) {
-        return Err("chat-locked");
-    }
-    if entry.summary.len() > MAX_SUMMARY_BYTES || entry.summary.chars().any(char::is_control) {
-        return Err("invalid-summary");
-    }
-    let encoded = serde_json::to_string(&entry.payload).map_err(|_| "invalid-payload")?;
-    if encoded.len() > MAX_UPDATE_BYTES {
-        return Err("update-too-large");
-    }
-    Ok(PendingSend {
-        payload: entry.payload,
-        summary: entry.summary,
-        checkpoint: entry.checkpoint,
-        not_before: None,
-    })
-}
-
 /// Start the one send worker if it is not running. The worker authors updates
 /// through the store in queue order; the store's notice makes the open view
 /// receive its own update on the same path as a peer's.
@@ -1520,21 +1446,18 @@ fn kick_send_worker(scope: &BridgeScope) {
     let bridge = Arc::clone(&scope.bridge);
     let task = async move {
         loop {
-            let Some(send) = sends.pop() else {
+            let Some((send, lease)) = sends.pop() else {
                 if !sends.stop_running() {
                     return;
                 }
                 continue;
             };
-            if let Some(not_before) = send.not_before {
-                let now = Instant::now();
-                if not_before > now {
-                    tokio::time::sleep(not_before - now).await;
-                }
-            }
             let payload = match serde_json::to_string(&send.payload) {
                 Ok(payload) => payload,
-                Err(_) => continue,
+                Err(_) => {
+                    drop(lease);
+                    continue;
+                }
             };
             if let Err(error) = state
                 .webxdc_send_update(
@@ -3056,67 +2979,71 @@ mod tests {
     }
 
     #[test]
-    fn handoff_entries_commit_in_order_with_pacing_and_validation() {
+    fn reclaim_probe_answers_once_and_the_send_queue_tracks_in_flight_updates() {
         let bridge = bridge();
         let (scope, _directory) = scope(Arc::clone(&bridge), true);
-        let now = Instant::now();
-        let mut receiver = begin_handoff(&scope.bridge, "handoff-1".to_owned());
-        for (n, checkpoint) in [(1, false), (2, true)] {
-            apply_at(
-                &scope,
-                BridgeMessage::HandoffUpdate {
-                    id: "handoff-1".to_owned(),
-                    entry: HandoffEntry {
-                        payload: serde_json::json!({ "n": n }),
-                        summary: String::new(),
-                        checkpoint,
-                    },
-                },
-                now,
-            );
-        }
+        assert!(scope.sends.is_idle());
+        let mut probe = begin_reclaim_probe(&scope.bridge, "reclaim-1".to_owned());
         apply_at(
             &scope,
-            BridgeMessage::HandoffEnd {
-                id: "handoff-1".to_owned(),
-                count: 2,
+            BridgeMessage::ReclaimState {
+                id: "reclaim-1".to_owned(),
+                idle: true,
+                locked: true,
+                edits: 3,
+                posted: 2,
             },
-            now,
+            Instant::now(),
         );
-        assert_eq!(receiver.try_recv().unwrap(), Ok(2));
-        let first = scope.sends.pop().expect("first handed-off update");
-        let second = scope.sends.pop().expect("second handed-off update");
-        assert_eq!(first.payload, serde_json::json!({ "n": 1 }));
-        assert_eq!(second.payload, serde_json::json!({ "n": 2 }));
-        assert!(second.checkpoint);
-        let first_at = first.not_before.expect("paced handoff");
-        let second_at = second.not_before.expect("paced handoff");
-        assert!(first_at > now);
-        assert!(second_at > first_at);
+        assert_eq!(
+            probe.try_recv().unwrap(),
+            ReclaimReply {
+                idle: true,
+                locked: true,
+                edits: 3,
+                posted: 2
+            }
+        );
+        apply_at(
+            &scope,
+            BridgeMessage::ReclaimState {
+                id: "reclaim-1".to_owned(),
+                idle: true,
+                locked: true,
+                edits: 3,
+                posted: 2,
+            },
+            Instant::now(),
+        );
+        assert_eq!(lock_bridge(&bridge).last_dropped, "reclaim-mismatch");
+        let mut probe = begin_reclaim_probe(&scope.bridge, "reclaim-2".to_owned());
+        cancel_reclaim_probe(&scope.bridge, "reclaim-2");
+        apply_at(
+            &scope,
+            BridgeMessage::ReclaimState {
+                id: "reclaim-2".to_owned(),
+                idle: true,
+                locked: true,
+                edits: 0,
+                posted: 0,
+            },
+            Instant::now(),
+        );
+        assert!(probe.try_recv().is_err(), "a cancelled probe gets no answer");
+        assert_eq!(lock_bridge(&bridge).last_dropped, "reclaim-mismatch");
 
-        let mut receiver = begin_handoff(&scope.bridge, "handoff-bad".to_owned());
         apply_at(
             &scope,
-            BridgeMessage::HandoffUpdate {
-                id: "handoff-bad".to_owned(),
-                entry: HandoffEntry {
-                    payload: serde_json::json!({ "n": 3 }),
-                    summary: "bad\u{0001}".to_owned(),
-                    checkpoint: false,
-                },
-            },
-            now,
+            update(r#"{"n":1}"#),
+            Instant::now(),
         );
-        apply_at(
-            &scope,
-            BridgeMessage::HandoffEnd {
-                id: "handoff-bad".to_owned(),
-                count: 0,
-            },
-            now,
-        );
-        assert_eq!(receiver.try_recv().unwrap(), Err(()));
-        assert_eq!(lock_bridge(&bridge).last_dropped, "invalid-summary");
+        assert_eq!(lock_bridge(&bridge).send_updates, 1);
+        assert!(!scope.sends.is_idle(), "a queued update is unfinished");
+        let (send, lease) = scope.sends.pop().expect("one queued update");
+        assert_eq!(send.payload, serde_json::json!({ "n": 1 }));
+        assert!(!scope.sends.is_idle(), "a popped update is still in flight");
+        drop(lease);
+        assert!(scope.sends.is_idle());
     }
 
     #[test]

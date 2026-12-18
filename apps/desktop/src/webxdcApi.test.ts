@@ -268,51 +268,75 @@ describe("the host watchdog's heartbeat", () => {
     ]);
   });
 
-  it("hands a burst's queued updates off in order, restores them on refusal and never duplicates on commit", () => {
+  it("reports a non-idle page and refuses a reclaim lock when an edit lands after the snapshot", () => {
     vi.useFakeTimers();
     try {
       const { page, posted } = load();
-      type Handoff = {
+      type Reclaim = {
         sendUpdate(update: unknown): void;
-        __webxdcHandoffUpdates(id: string): void;
-        __webxdcHandoffResult(id: string, accepted: boolean): void;
+        __webxdcReclaimSnapshot(id: string): void;
+        __webxdcReclaimLock(id: string, edits: number): void;
+        __webxdcReclaimCancel(id: string): void;
       };
       const api = page.webxdc as unknown as { sendUpdate(update: unknown): void };
-      const hooks = page as unknown as Handoff;
+      const hooks = page as unknown as Reclaim;
       for (let index = 0; index < 25; index += 1) api.sendUpdate({ n: index });
-      expect(posted.filter((item) => (item as { type: string }).type === "send-update"))
-        .toEqual(Array.from({ length: 20 }, (_, index) => ({ type: "send-update", payload: { n: index }, summary: "" })));
-
-      hooks.__webxdcHandoffUpdates("h1");
-      const handoff = posted.slice(20) as { type: string; id?: string; entry?: { payload: { n: number } }; count?: number }[];
-      expect(handoff.map((item) => item.type)).toEqual([...Array.from({ length: 5 }, () => "handoff-update"), "handoff-end"]);
-      expect(handoff.slice(0, 5).map((item) => item.entry?.payload.n)).toEqual([20, 21, 22, 23, 24]);
-      expect(handoff.at(-1)?.count).toBe(5);
-
-      hooks.__webxdcHandoffResult("h1", false);
-      vi.advanceTimersByTime(1100);
-      const restored = posted.slice(20 + 6) as { type: string; payload?: { n: number } }[];
-      expect(restored).toEqual([{ type: "send-update", payload: { n: 20 }, summary: "" }]);
-      vi.clearAllTimers();
-
+      hooks.__webxdcReclaimSnapshot("r1");
+      expect(posted.at(-1)).toEqual({
+        type: "reclaim-state", id: "r1", idle: false, locked: false, edits: 25, posted: 20,
+      });
+      // Accepted after the snapshot: the lock at edit 25 must refuse and keep this edit queued.
+      api.sendUpdate({ n: 25 });
       posted.length = 0;
-      const { page: second, posted: secondPosted } = load();
-      const secondApi = second.webxdc as unknown as { sendUpdate(update: unknown): void };
-      const secondHooks = second as unknown as Handoff;
-      for (let index = 0; index < 25; index += 1) secondApi.sendUpdate({ n: index });
-      secondHooks.__webxdcHandoffUpdates("h2");
-      secondHooks.__webxdcHandoffResult("h2", true);
-      const sent = secondPosted.filter((item) => (item as { type: string }).type === "send-update");
-      const handed = secondPosted.filter((item) => (item as { type: string }).type === "handoff-update");
-      expect(sent).toHaveLength(20);
-      expect(handed).toHaveLength(5);
-      expect([...sent, ...handed].map((item) => (item as { payload?: { n: number }; entry?: { payload: { n: number } } }).payload?.n
-        ?? (item as { entry: { payload: { n: number } } }).entry.payload.n)).toEqual(Array.from({ length: 25 }, (_, index) => index));
-      vi.advanceTimersByTime(10_000);
-      expect(secondPosted.filter((item) => (item as { type: string }).type === "send-update")).toHaveLength(20);
+      hooks.__webxdcReclaimLock("r1", 25);
+      expect(posted.at(-1)).toEqual({
+        type: "reclaim-state", id: "r1", idle: false, locked: false, edits: 26, posted: 20,
+      });
+      vi.advanceTimersByTime(6 * 1100);
+      const sent = posted.filter((item) => (item as { type: string }).type === "send-update") as
+        { payload: { n: number } }[];
+      expect(sent.map((item) => item.payload.n)).toEqual([20, 21, 22, 23, 24, 25]);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("locks only an empty queue and refuses edits until the host cancels or closes", () => {
+    const first = load();
+    const firstHooks = first.page as unknown as {
+      __webxdcReclaimSnapshot(id: string): void;
+      __webxdcReclaimLock(id: string, edits: number): void;
+    };
+    firstHooks.__webxdcReclaimSnapshot("r2");
+    expect(first.posted.at(-1)).toEqual({
+      type: "reclaim-state", id: "r2", idle: true, locked: false, edits: 0, posted: 0,
+    });
+    const firstApi = first.page.webxdc as unknown as { sendUpdate(update: unknown): void };
+    firstApi.sendUpdate({ n: 1 });
+    firstHooks.__webxdcReclaimLock("r2", 0);
+    expect(first.posted.at(-1)).toEqual({
+      type: "reclaim-state", id: "r2", idle: false, locked: false, edits: 1, posted: 1,
+    });
+
+    const { page, posted } = load();
+    const hooks = page as unknown as {
+      __webxdcReclaimSnapshot(id: string): void;
+      __webxdcReclaimLock(id: string, edits: number): void;
+      __webxdcReclaimCancel(id: string): void;
+    };
+    const api = page.webxdc as unknown as { sendUpdate(update: unknown): void };
+    hooks.__webxdcReclaimSnapshot("r3");
+    hooks.__webxdcReclaimLock("r3", 0);
+    expect(posted.at(-1)).toEqual({
+      type: "reclaim-state", id: "r3", idle: true, locked: true, edits: 0, posted: 0,
+    });
+    expect(() => api.sendUpdate({ n: 2 })).toThrow(/closing/);
+    expect(posted.filter((item) => (item as { type: string }).type === "send-update")).toHaveLength(0);
+    hooks.__webxdcReclaimCancel("r3");
+    api.sendUpdate({ n: 3 });
+    expect(posted.filter((item) => (item as { type: string }).type === "send-update")).toEqual([
+      { type: "send-update", payload: { n: 3 }, summary: "" },
+    ]);
   });
 
   // Hostile audit YI-1: the frozen extension still lets the app hand the host its export, and
