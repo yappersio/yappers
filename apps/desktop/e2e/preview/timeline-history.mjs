@@ -628,8 +628,17 @@ export async function auditTimelineHistory(page, timeline, caseName) {
       return { strategy: entry?.newestStrategy, older: entry?.older.status, cursor: entry?.nextBeforeSeq };
     });
     await probe(() => window.__HUB_TIMELINE_TEST__.holdQuote());
+    // Bring the edited fixture quote into the live page through the ordinary
+    // coalesced refresh. Its activity notice can follow another read in flight.
+    await page.evaluate(async (peer) => {
+      const { conversationStore } = await import("/src/features/messages/conversationStore.ts");
+      const { conversationQueryAdapter } = await import("/src/features/messages/ConversationQueryAdapter.ts");
+      const account = conversationStore.getState().accountId;
+      if (account !== null) await conversationQueryAdapter.refreshNewest(account, peer);
+    }, HISTORY_PEER);
     const quote = page.locator(`${row}[data-archive-seq="${HISTORY_DM_QUOTE}"] button[data-scope="reply-quote"][aria-label*="TEST history 101"]`);
-    await quote.click();
+    await quote.focus();
+    await page.keyboard.press("Enter");
     if (!await settle(page, async () => (await status()).quotePending)) throw new Error("Quote lookup did not start");
     const readsBeforeDecline = (await status()).reads;
     const atTop = await wheelUntil(page, -1, async () => (await newest()).top === 0);
