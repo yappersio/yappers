@@ -955,15 +955,15 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let full = Arc::new(AtomicBool::new(false));
         let store = Store::open_with_write_fault(directory.path(), Arc::clone(&full)).unwrap();
-        let write = store.database().begin_write().unwrap();
+        let seed = store.database().begin_write().unwrap();
         {
-            let mut table = write.open_table(CACHE_TABLE).unwrap();
+            let mut table = seed.open_table(CACHE_TABLE).unwrap();
             for key in 0..rows {
                 let value = vec![key as u8; CACHE_VALUE_BYTES];
                 table.insert(key, value.as_slice()).unwrap();
             }
         }
-        write.commit().unwrap();
+        seed.commit().unwrap();
         let first = read_all(&store, rows);
         assert!(
             first.used_bytes <= cap,
