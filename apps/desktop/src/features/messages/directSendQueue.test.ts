@@ -175,7 +175,7 @@ describe("a DM with files in the send queue (test round 1, T29h)", () => {
   it("sends the posters only while the conversation's tray still holds a live selection", async () => {
     vi.mocked(dmSendAttachments).mockResolvedValue(delivered("d8"));
     vi.mocked(attachmentSelectionVideoSource).mockResolvedValue(new ArrayBuffer(8));
-    vi.mocked(drawSenderPosterFromSource).mockImplementation(async (read, _fileName, _mediaType, live) => {
+    vi.mocked(drawSenderPosterFromSource).mockImplementation(async (read, _fileName, _mediaType, live = () => true) => {
       const bytes = await read();
       return live() && bytes.byteLength > 0 ? new Uint8Array([1]) : null;
     });

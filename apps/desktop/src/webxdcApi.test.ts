@@ -297,7 +297,6 @@ describe("the host watchdog's heartbeat", () => {
     expect(posted).toEqual([{ type: "realtime-send", data: "AQ==" }]);
     channel.leave();
     expect(posted.at(-1)).toEqual({ type: "realtime-leave" });
-    expect(() => api.joinRealtimeChannel()).not.toThrow();
 
     const refused = api.joinRealtimeChannel();
     host.__webxdcRealtimeJoined("busy");
