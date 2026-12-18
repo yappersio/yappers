@@ -427,6 +427,14 @@ export function dismissBubble(instance: string): void {
   }
 }
 
+/** A failed reclaim leaves the native view open: make its bubble live again. */
+export function unsuspendYapp(instance: string): void {
+  const { minimized } = webxdcStore.getState();
+  const bubble = minimized.find((item) => item.instance.instance === instance);
+  if (bubble?.suspended !== true) return;
+  webxdcStore.setState({ minimized: minimized.map((item) => item === bubble ? withoutSuspended(item) : item) });
+}
+
 export function resumeYapp(instance: string): void {
   const { runner, minimized } = webxdcStore.getState();
   const target = minimized.find((item) => item.instance.instance === instance);

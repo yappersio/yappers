@@ -46,7 +46,9 @@ const MAX_STORAGE_VALUE_BYTES: usize = 65_536;
 const MAX_DROPPED_LABEL_BYTES: usize = 64;
 /// The most sends one view queues while the one worker drains them, so a page
 /// that ignores its own pacing cannot grow host memory without bound.
-const MAX_QUEUED_SENDS: usize = 200;
+const MAX_QUEUED_SENDS: usize = 256;
+/// Pending updates handed off while reclaiming a view keep the page's one-a-second pace.
+const HANDOFF_SEND_SPACING: Duration = Duration::from_millis(1_100);
 /// One `sendToChat` file may hold what a pasted attachment may hold.
 const MAX_CHAT_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_CHAT_TEXT_BYTES: usize = 16_000;
@@ -119,6 +121,16 @@ enum BridgeMessage {
         /// (`hub_core::webxdc::WEBXDC_UPDATE_EXT_CHECKPOINT`).
         #[serde(default)]
         checkpoint: bool,
+    },
+    /// One queued update handed to the native queue before a view is reclaimed.
+    HandoffUpdate {
+        id: String,
+        entry: HandoffEntry,
+    },
+    /// The end of a handoff: every queued update arrived; commit them to the native queue.
+    HandoffEnd {
+        id: String,
+        count: usize,
     },
     Storage {
         op: StorageOperation,
@@ -315,6 +327,27 @@ struct PendingSend {
     payload: Value,
     summary: String,
     checkpoint: bool,
+    /// Handoff entries keep the page's send pace from the moment of reclaim.
+    not_before: Option<Instant>,
+}
+
+/// One queued JS update handed off before its view closes.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HandoffEntry {
+    payload: Value,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    checkpoint: bool,
+}
+
+/// One in-flight handoff from a page about to be reclaimed.
+struct HandoffState {
+    id: String,
+    entries: Vec<PendingSend>,
+    failed: bool,
+    done: Option<tokio::sync::oneshot::Sender<Result<usize, ()>>>,
 }
 
 /// One `sendToChat` file still arriving as base64 pieces. Its text is kept
@@ -399,6 +432,36 @@ pub(crate) struct BridgeState {
     pub(crate) video_session: Option<String>,
     video_limiter: RateLimiter,
     video_load_limiter: RateLimiter,
+    handoff: Option<HandoffState>,
+}
+
+/// Registers a handoff transfer before the script tells the page to hand its queue over.
+pub(crate) fn begin_handoff(
+    bridge: &Arc<Mutex<BridgeState>>,
+    id: String,
+) -> tokio::sync::oneshot::Receiver<Result<usize, ()>> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let mut state = lock_bridge(bridge);
+    if let Some(previous) = state.handoff.take()
+        && let Some(done) = previous.done
+    {
+        let _ = done.send(Err(()));
+    }
+    state.handoff = Some(HandoffState {
+        id,
+        entries: Vec::new(),
+        failed: false,
+        done: Some(sender),
+    });
+    receiver
+}
+
+/// Drops a handoff registration after a timeout or failed script evaluation.
+pub(crate) fn cancel_handoff(bridge: &Arc<Mutex<BridgeState>>, id: &str) {
+    let mut state = lock_bridge(bridge);
+    if state.handoff.as_ref().is_some_and(|handoff| handoff.id == id) {
+        state.handoff = None;
+    }
 }
 
 impl BridgeState {
@@ -554,6 +617,21 @@ impl SendQueue {
         Ok(())
     }
 
+    /// Commits handed-off updates atomically, paced one per the page's timer slot.
+    fn push_handoff(&self, sends: Vec<PendingSend>, now: Instant) -> Result<(), ()> {
+        let mut queue = self.queue.lock().map_err(|_| ())?;
+        if queue.len().saturating_add(sends.len()) > MAX_QUEUED_SENDS {
+            return Err(());
+        }
+        let mut at = now;
+        for mut send in sends {
+            at += HANDOFF_SEND_SPACING;
+            send.not_before = Some(at);
+            queue.push_back(send);
+        }
+        Ok(())
+    }
+
     fn pop(&self) -> Option<PendingSend> {
         self.queue.lock().ok()?.pop_front()
     }
@@ -641,6 +719,8 @@ pub(crate) fn handle(scope: &BridgeScope, request: Request<String>) {
     if !matches!(
         kind,
         "send-update"
+            | "handoff-update"
+            | "handoff-end"
             | "storage"
             | "heartbeat"
             | "realtime-join"
@@ -686,6 +766,8 @@ fn has_only_fields(value: &Value, kind: &str) -> bool {
     };
     let allowed: &[&str] = match kind {
         "send-update" => &["type", "payload", "summary", "checkpoint"],
+        "handoff-update" => &["type", "id", "entry"],
+        "handoff-end" => &["type", "id", "count"],
         "storage" => &["type", "op", "key", "value"],
         "heartbeat" | "realtime-join" | "realtime-leave" => &["type"],
         "realtime-send" => &["type", "data"],
@@ -754,9 +836,76 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 payload,
                 summary,
                 checkpoint,
+                not_before: None,
             }) {
                 Ok(()) => kick_send_worker(scope),
                 Err(()) => bridge.drop_message("update-queue-full"),
+            }
+            Applied::Nothing
+        }
+        BridgeMessage::HandoffUpdate { id, entry } => {
+            if !bridge.handoff.as_ref().is_some_and(|handoff| handoff.id == id) {
+                bridge.drop_message("handoff-mismatch");
+                return Applied::Nothing;
+            }
+            let outcome = {
+                let Some(handoff) = bridge.handoff.as_mut() else {
+                    return Applied::Nothing;
+                };
+                if handoff.failed {
+                    Err("handoff-failed")
+                } else if handoff.entries.len() >= MAX_QUEUED_SENDS {
+                    handoff.failed = true;
+                    Err("update-queue-full")
+                } else {
+                    match handoff_send(scope, entry) {
+                        Ok(send) => {
+                            handoff.entries.push(send);
+                            Ok(())
+                        }
+                        Err(code) => {
+                            handoff.failed = true;
+                            Err(code)
+                        }
+                    }
+                }
+            };
+            if let Err(code) = outcome {
+                bridge.drop_message(code);
+            }
+            Applied::Nothing
+        }
+        BridgeMessage::HandoffEnd { id, count } => {
+            let Some(mut handoff) = bridge.handoff.take() else {
+                bridge.drop_message("handoff-mismatch");
+                return Applied::Nothing;
+            };
+            if handoff.id != id {
+                bridge.handoff = Some(handoff);
+                bridge.drop_message("handoff-mismatch");
+                return Applied::Nothing;
+            }
+            let done = handoff.done.take();
+            if handoff.failed || handoff.entries.len() != count {
+                if let Some(done) = done {
+                    let _ = done.send(Err(()));
+                }
+                return Applied::Nothing;
+            }
+            let pushed = scope.sends.push_handoff(handoff.entries, now);
+            drop(bridge);
+            match pushed {
+                Ok(()) => {
+                    if let Some(done) = done {
+                        let _ = done.send(Ok(count));
+                    }
+                    kick_send_worker(scope);
+                }
+                Err(()) => {
+                    if let Some(done) = done {
+                        let _ = done.send(Err(()));
+                    }
+                }
             }
             Applied::Nothing
         }
@@ -1331,6 +1480,29 @@ fn shown(scope: &BridgeScope) -> bool {
     )
 }
 
+/// Validates one handed-off update with the same rules as a live `send-update`.
+fn handoff_send(scope: &BridgeScope, entry: HandoffEntry) -> Result<PendingSend, &'static str> {
+    if !scope.can_write {
+        return Err("read-only");
+    }
+    if scope.state.chat_lock_blocks(scope.lock) {
+        return Err("chat-locked");
+    }
+    if entry.summary.len() > MAX_SUMMARY_BYTES || entry.summary.chars().any(char::is_control) {
+        return Err("invalid-summary");
+    }
+    let encoded = serde_json::to_string(&entry.payload).map_err(|_| "invalid-payload")?;
+    if encoded.len() > MAX_UPDATE_BYTES {
+        return Err("update-too-large");
+    }
+    Ok(PendingSend {
+        payload: entry.payload,
+        summary: entry.summary,
+        checkpoint: entry.checkpoint,
+        not_before: None,
+    })
+}
+
 /// Start the one send worker if it is not running. The worker authors updates
 /// through the store in queue order; the store's notice makes the open view
 /// receive its own update on the same path as a peer's.
@@ -1353,6 +1525,12 @@ fn kick_send_worker(scope: &BridgeScope) {
                 }
                 continue;
             };
+            if let Some(not_before) = send.not_before {
+                let now = Instant::now();
+                if not_before > now {
+                    tokio::time::sleep(not_before - now).await;
+                }
+            }
             let payload = match serde_json::to_string(&send.payload) {
                 Ok(payload) => payload,
                 Err(_) => continue,
@@ -2874,6 +3052,70 @@ mod tests {
             start + Duration::from_secs(1),
         );
         assert_eq!(lock_bridge(&bridge).rate_limited, 1);
+    }
+
+    #[test]
+    fn handoff_entries_commit_in_order_with_pacing_and_validation() {
+        let bridge = bridge();
+        let (scope, _directory) = scope(Arc::clone(&bridge), true);
+        let now = Instant::now();
+        let mut receiver = begin_handoff(&scope.bridge, "handoff-1".to_owned());
+        for (n, checkpoint) in [(1, false), (2, true)] {
+            apply_at(
+                &scope,
+                BridgeMessage::HandoffUpdate {
+                    id: "handoff-1".to_owned(),
+                    entry: HandoffEntry {
+                        payload: serde_json::json!({ "n": n }),
+                        summary: String::new(),
+                        checkpoint,
+                    },
+                },
+                now,
+            );
+        }
+        apply_at(
+            &scope,
+            BridgeMessage::HandoffEnd {
+                id: "handoff-1".to_owned(),
+                count: 2,
+            },
+            now,
+        );
+        assert_eq!(receiver.try_recv().unwrap(), Ok(2));
+        let first = scope.sends.pop().expect("first handed-off update");
+        let second = scope.sends.pop().expect("second handed-off update");
+        assert_eq!(first.payload, serde_json::json!({ "n": 1 }));
+        assert_eq!(second.payload, serde_json::json!({ "n": 2 }));
+        assert!(second.checkpoint);
+        let first_at = first.not_before.expect("paced handoff");
+        let second_at = second.not_before.expect("paced handoff");
+        assert!(first_at > now);
+        assert!(second_at > first_at);
+
+        let mut receiver = begin_handoff(&scope.bridge, "handoff-bad".to_owned());
+        apply_at(
+            &scope,
+            BridgeMessage::HandoffUpdate {
+                id: "handoff-bad".to_owned(),
+                entry: HandoffEntry {
+                    payload: serde_json::json!({ "n": 3 }),
+                    summary: "bad\u{0001}".to_owned(),
+                    checkpoint: false,
+                },
+            },
+            now,
+        );
+        apply_at(
+            &scope,
+            BridgeMessage::HandoffEnd {
+                id: "handoff-bad".to_owned(),
+                count: 0,
+            },
+            now,
+        );
+        assert_eq!(receiver.try_recv().unwrap(), Err(()));
+        assert_eq!(lock_bridge(&bridge).last_dropped, "invalid-summary");
     }
 
     #[test]

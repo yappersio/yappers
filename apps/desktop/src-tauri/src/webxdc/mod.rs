@@ -1340,6 +1340,20 @@ pub(crate) async fn webxdc_close(app: AppHandle, instance: Option<String>) -> We
     }
 }
 
+/// Reclaim a live mobile view for another runner: flush its queued edits to the native send
+/// queue, save its storage row, then close and release the slot. Failure leaves the view open.
+#[tauri::command]
+pub(crate) async fn webxdc_reclaim(
+    app: AppHandle,
+    instance: String,
+) -> Result<WebxdcStatus, CommandError> {
+    validate_instance(&instance)?;
+    let slot = slot_for(Some(&instance))?;
+    let status = slot.runner.reclaim(&app).await?;
+    release_slot(&slot);
+    Ok(status)
+}
+
 /// Show or hide the native view. The host calls this whenever a modal, menu or
 /// lock screen covers the app area, because DOM cannot draw over a native
 /// child. Showing while the app is locked is forced off.

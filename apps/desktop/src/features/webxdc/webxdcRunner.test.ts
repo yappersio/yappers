@@ -2,17 +2,17 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { attachmentDownloadProgress } from "../../bridge/downloadsBridge";
 import { scopedChannelMessagesAround } from "../../bridge/scopedMessagesBridge";
-import { webxdcClose, webxdcOpen } from "../../bridge/webxdcBridge";
+import { webxdcClose, webxdcOpen, webxdcReclaim } from "../../bridge/webxdcBridge";
 import { dmTransferKey, dmTransfers } from "../messages/dmAttachmentStore";
 import { cancelScopedAttachmentFetch, downloadScopedAttachment } from "../scopedSpaces/scopedAttachmentReceiveActions";
-import { openRunner } from "./webxdcRunner";
+import { openRunner, reclaimYapp } from "./webxdcRunner";
 import { activateWebxdcAccount, dismissBubble, liveYappSessions, MAX_LIVE_MOBILE_YAPPS, minimizeYapp, requestWebxdcOpen, resumeYapp, retryWebxdcOpen, startWebxdcRunner, webxdcStore, type WebxdcRunner } from "./webxdcStore";
 
 vi.mock("../../bridge/downloadsBridge", () => ({ attachmentDownloadProgress: vi.fn() }));
 vi.mock("../../bridge/scopedMessagesBridge", () => ({ scopedChannelMessagesAround: vi.fn() }));
 vi.mock("../../bridge/webxdcBridge", async (original) => ({
   ...(await original<typeof import("../../bridge/webxdcBridge")>()),
-  webxdcChannelInstance: vi.fn(), webxdcClose: vi.fn(), webxdcOpen: vi.fn(),
+  webxdcChannelInstance: vi.fn(), webxdcClose: vi.fn(), webxdcOpen: vi.fn(), webxdcReclaim: vi.fn(),
 }));
 vi.mock("../scopedSpaces/scopedAttachmentReceiveActions", () => ({
   downloadScopedAttachment: vi.fn(), cancelScopedAttachmentFetch: vi.fn(),
@@ -226,6 +226,19 @@ it.each(["Android", "iPhone"])("caps %s live runners at two, reclaims the least 
   webxdcStore.setState({ runner: reopened });
   await start({ ...reopened, bundle: { ...reopened.bundle, state: "available" } } as WebxdcRunner);
   expect(webxdcOpen).toHaveBeenCalledWith(first.instance.instance, rect, "Me", app.bundleHash, "Me");
+});
+
+it("reclaims through the host handoff and restores a suspended bubble when the handoff fails", async () => {
+  const suspended = { ...runner, phase: "open" as const, suspended: true };
+  webxdcStore.setState({ accountId, minimized: [suspended], runner: null });
+  vi.mocked(webxdcReclaim).mockResolvedValueOnce({ storageError: false } as Awaited<ReturnType<typeof webxdcReclaim>>);
+  await reclaimYapp(runner.instance.instance);
+  expect(webxdcReclaim).toHaveBeenCalledWith(runner.instance.instance);
+  expect(webxdcStore.getState().minimized[0]?.suspended).toBe(true);
+
+  vi.mocked(webxdcReclaim).mockRejectedValueOnce({ code: "webxdc_handoff_failed" });
+  await expect(reclaimYapp(runner.instance.instance)).rejects.toMatchObject({ code: "webxdc_handoff_failed" });
+  expect(webxdcStore.getState().minimized[0]?.suspended).toBeUndefined();
 });
 
 it("keeps the one-view replacement policy on desktop", async () => {

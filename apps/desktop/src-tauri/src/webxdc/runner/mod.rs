@@ -427,19 +427,11 @@ impl RunnerSlot {
 
     pub(crate) async fn close(&self, app: &AppHandle) -> WebxdcStatus {
         let _operation = self.operation.lock().await;
-        // A second close can arrive from a pane cleanup after the old slot
-        // has been released. Never close its replacement's desktop view.
-        if !self.is_open() {
-            return self.status();
-        }
-        // Closing the pane leaves the realtime session first (note 33, S7).
-        self.leave_realtime();
-        #[cfg(mobile)]
-        let closed = view::close(app, &self.host).await;
-        #[cfg(desktop)]
-        let closed = view::close(app).await;
-        // Stop the view before the final row is written: no bridge message can
-        // change the map after the native child is gone.
+        self.close_locked(app).await
+    }
+
+    /// Saves the live storage map and last-seen serial; true when a save failed.
+    async fn flush_storage(&self) -> bool {
         let flush = {
             let host = lock_host(&self.host);
             host.meta.as_ref().map(|meta| {
@@ -453,7 +445,7 @@ impl RunnerSlot {
                 )
             })
         };
-        let storage_error = match flush {
+        match flush {
             Some((account, instance, key, state, local, last_serial)) => {
                 if state
                     .webxdc_mark_seen(account, &instance, last_serial)
@@ -469,7 +461,24 @@ impl RunnerSlot {
                 .unwrap_or(true)
             }
             None => false,
-        };
+        }
+    }
+
+    async fn close_locked(&self, app: &AppHandle) -> WebxdcStatus {
+        // A second close can arrive from a pane cleanup after the old slot
+        // has been released. Never close its replacement's desktop view.
+        if !self.is_open() {
+            return self.status();
+        }
+        // Closing the pane leaves the realtime session first (note 33, S7).
+        self.leave_realtime();
+        #[cfg(mobile)]
+        let closed = view::close(app, &self.host).await;
+        #[cfg(desktop)]
+        let closed = view::close(app).await;
+        // Stop the view before the final row is written: no bridge message can
+        // change the map after the native child is gone.
+        let storage_error = self.flush_storage().await;
         // No view taken means this close removed nothing; saying the data is
         // gone would let the smoke pass without the action.
         let (took_view, removed) = close_outcome(closed);
@@ -478,6 +487,71 @@ impl RunnerSlot {
         status.data_dir_removed = Some(removed);
         status.storage_error = storage_error;
         status
+    }
+
+    /// Hands the page's queued updates to the native send queue before its view closes.
+    async fn handoff_updates(&self, app: &AppHandle) -> Result<(), String> {
+        let (instance, bridge) = {
+            let host = lock_host(&self.host);
+            let Some(meta) = host.meta.as_ref() else {
+                return Ok(());
+            };
+            (meta.instance.clone(), Arc::clone(&host.bridge))
+        };
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = format!("handoff-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let receiver = bridge::begin_handoff(&bridge, id.clone());
+        let script = format!(
+            "window.__webxdcHandoffUpdates && window.__webxdcHandoffUpdates({});",
+            js::json_for_script(&id)
+        );
+        let accepted = match view::evaluate(app, instance.clone(), script).await {
+            Ok(()) => match tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                receiver,
+            )
+            .await
+            {
+                Ok(Ok(Ok(_))) => true,
+                _ => {
+                    bridge::cancel_handoff(&bridge, &id);
+                    false
+                }
+            },
+            Err(error) => {
+                bridge::cancel_handoff(&bridge, &id);
+                tracing::warn!(%error, "mini app updates could not be handed off");
+                false
+            }
+        };
+        let ack = format!(
+            "window.__webxdcHandoffResult && window.__webxdcHandoffResult({}, {});",
+            js::json_for_script(&id),
+            if accepted { "true" } else { "false" }
+        );
+        let _ = view::evaluate(app, instance, ack).await;
+        if accepted {
+            Ok(())
+        } else {
+            Err("the mini app's queued updates could not be handed off".to_owned())
+        }
+    }
+
+    /// Reclaims a live view for the mobile cap: hand off queued edits, save the local row, then
+    /// close. A failed handoff or pre-close save leaves the view and its queue intact.
+    pub(crate) async fn reclaim(&self, app: &AppHandle) -> Result<WebxdcStatus, CommandError> {
+        let _operation = self.operation.lock().await;
+        if !self.is_open() {
+            return Ok(self.status());
+        }
+        self.handoff_updates(app).await.map_err(|error| {
+            tracing::warn!(%error, "mini app reclaim deferred");
+            CommandError::from_code("webxdc_handoff_failed")
+        })?;
+        if self.flush_storage().await {
+            return Err(CommandError::from_code("webxdc_storage_unavailable"));
+        }
+        Ok(self.close_locked(app).await)
     }
 
     pub(crate) async fn set_visible(

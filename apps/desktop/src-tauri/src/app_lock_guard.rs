@@ -188,6 +188,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "web_storage_purge_ack",
     "web_storage_purge_pending",
     "webxdc_close",
+    "webxdc_reclaim",
     "webxdc_platform_status",
     "webxdc_set_bounds",
     "webxdc_set_visible",

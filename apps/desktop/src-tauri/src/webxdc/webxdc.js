@@ -131,6 +131,10 @@
   var tokens = SEND_BURST;
   var tokenTime = Date.now();
   var timer = null;
+  // A host-requested handoff moves the remaining queue to the native send queue before the view
+  // is closed. Entries stay here until the host confirms the handoff, so a failed handoff can
+  // put them back in their original order.
+  var handoff = null;
 
   function refillTokens(now) {
     if (tokens >= SEND_BURST) {
@@ -207,7 +211,40 @@
     }
     queued.push(entry);
     queuedBytes += entry.bytes;
-    if (timer === null) pump();
+    if (handoff === null && timer === null) pump();
+  }
+
+  function beginHandoff(id) {
+    if (handoff !== null) return;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    var entries = queued;
+    queued = [];
+    queuedBytes = 0;
+    handoff = { id: id, entries: entries };
+    for (var index = 0; index < entries.length; index += 1) {
+      var entry = entries[index];
+      var update = { payload: entry.payload, summary: entry.summary };
+      if (entry.checkpoint) update.checkpoint = true;
+      post({ type: "handoff-update", id: id, entry: update });
+    }
+    post({ type: "handoff-end", id: id, count: entries.length });
+  }
+
+  function finishHandoff(id, accepted) {
+    if (handoff === null || handoff.id !== id) return;
+    var finished = handoff;
+    handoff = null;
+    if (!accepted) {
+      var restored = finished.entries.concat(queued);
+      for (var index = 0; index < finished.entries.length; index += 1) {
+        queuedBytes += finished.entries[index].bytes;
+      }
+      queued = restored;
+    }
+    if (queued.length > 0 && timer === null) pump();
   }
 
   // Every update this page has received, in host serial order. The host
@@ -1168,7 +1205,9 @@
     __webxdcImportBegin: beginImport,
     __webxdcImportChunk: importChunk,
     __webxdcImportEnd: endImport,
-    __webxdcExportState: postExportState
+    __webxdcExportState: postExportState,
+    __webxdcHandoffUpdates: beginHandoff,
+    __webxdcHandoffResult: finishHandoff
   };
   // Every Yapp gets the hook, locked before its own code runs, so a Yapp that opted out of the
   // theme cannot plant its own and read the host's look: for it the hook does nothing.

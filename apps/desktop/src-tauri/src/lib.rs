@@ -105,6 +105,7 @@ mod heap_trim;
 #[cfg(feature = "gui")]
 mod installer_splash;
 mod invalidation;
+#[cfg(feature = "gui")]
 mod ipc_binary;
 #[cfg(target_os = "ios")]
 mod ios_audio;
@@ -769,6 +770,7 @@ pub fn run() {
             webxdc::webxdc_platform_status,
             webxdc::webxdc_open,
             webxdc::webxdc_close,
+            webxdc::webxdc_reclaim,
             webxdc::webxdc_set_visible,
             webxdc::webxdc_video_event,
             webxdc::webxdc_set_bounds,

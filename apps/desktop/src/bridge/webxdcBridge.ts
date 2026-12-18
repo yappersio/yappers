@@ -568,6 +568,16 @@ export async function webxdcClose(instance?: string): Promise<WebxdcStatus> {
   return parseWebxdcStatus(await invoke<unknown>("webxdc_close", instance ? { instance } : undefined));
 }
 
+/**
+ * Reclaim a live mobile view for another runner: the host hands its queued updates to the
+ * instance-bound native queue, saves its storage row and closes it. A refused handoff leaves
+ * the view open so the reclaim can be retried without losing accepted edits.
+ */
+export async function webxdcReclaim(instance: string): Promise<WebxdcStatus> {
+  assertHexId(instance, "instance");
+  return parseWebxdcStatus(await invoke<unknown>("webxdc_reclaim", { instance }));
+}
+
 export async function webxdcSetVisible(visible: boolean, instance?: string): Promise<WebxdcStatus> {
   return parseWebxdcStatus(await invoke<unknown>("webxdc_set_visible", { visible, instance }));
 }

@@ -56,7 +56,7 @@ import { bringBackTargetOfRunner } from "./yappBringBack";
 import { BringBackIconButton, useBringBack } from "./yappBringBackUi";
 import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { WebviewUpdateButton, WebxdcAppIcon, webxdcDisplayName } from "./WebxdcCard";
-import { closeIfShowing, closeWebxdcRunner, openRunner, viewRect, type BundleProgress } from "./webxdcRunner";
+import { closeIfShowing, closeWebxdcRunner, openRunner, reclaimYapp, viewRect, type BundleProgress } from "./webxdcRunner";
 import {
   handleWebxdcBundleChanged,
   markWebxdcWebviewOutdated,
@@ -64,6 +64,7 @@ import {
   openWebxdcInfo,
   retryWebxdcOpen,
   setWebxdcRunnerPhase,
+  webxdcStore,
   type WebxdcRunner,
 } from "./webxdcStore";
 import { webxdcChatRoute } from "./webxdcChatRoute";
@@ -531,9 +532,15 @@ export function WebxdcRunnerPane({ runner, accountId, senderName, minimized = fa
     await webxdcImportAnswer(request.instance, request.id, picked).catch(() => undefined);
   }, [text.importTooLarge]);
 
-  // Leaving the pane (another app replaces it, or the account swaps) closes the view it opened.
+  // Leaving the pane reclaims a suspended view (handing queued edits over first) or closes the
+  // view it opened.
   useEffect(() => () => {
-    if (opened.current !== null) void closeIfShowing(opened.current);
+    const current = latest.current.instance.instance;
+    const suspended = webxdcStore.getState().minimized.some(
+      (item) => item.instance.instance === current && item.suspended === true,
+    );
+    if (suspended) void reclaimYapp(current).catch(() => undefined);
+    else if (opened.current !== null || latest.current.phase === "open") void closeIfShowing(current);
   }, []);
 
   const bringBack = useBringBack(bringBackTargetOfRunner(accountId, runner.chat, instance, senderName));

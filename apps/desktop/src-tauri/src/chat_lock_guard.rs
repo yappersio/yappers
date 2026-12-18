@@ -24,6 +24,9 @@ pub(crate) enum TargetSpec {
     Typed(&'static str),
     /// A field inside a command's input object.
     Nested(&'static str, &'static str, ChatLockKind),
+    /// A binary command whose metadata object holds `request` with the target field. The guard
+    /// fails closed when either object (or the target) cannot be resolved.
+    BinaryNested(&'static str, &'static str, ChatLockKind),
     /// A download selector: `{"dm":[peer, ..]}` or `{"space":[room, ..]}`, each id raw bytes.
     Download(&'static str),
     /// A paste's piece header (`x-yappers-paste`, or the JSON `header` on Android), parsed the
@@ -99,11 +102,11 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
     ),
     (
         "webxdc_send_instance",
-        TargetSpec::Nested("request", "peerAccountId", DM),
+        TargetSpec::BinaryNested("request", "peerAccountId", DM),
     ),
     (
         "webxdc_send_channel_instance",
-        TargetSpec::Nested("request", "roomId", ROOM),
+        TargetSpec::BinaryNested("request", "roomId", ROOM),
     ),
     (
         "webxdc_channel_instance",
@@ -115,7 +118,7 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
     ),
     (
         "webxdc_set_channel_app",
-        TargetSpec::Nested("request", "roomId", ROOM),
+        TargetSpec::BinaryNested("request", "roomId", ROOM),
     ),
     (
         "dm_fetch_attachment",
@@ -356,6 +359,18 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     (
         "my_yapp_sessions",
         "Yapp names and places only; no chat message is read, and a locked chat's sessions are left out.",
+    ),
+    (
+        "my_yapps_add_file",
+        "a Yapp bundle the person picked, kept in My Yapps; it names no chat and reads no message.",
+    ),
+    (
+        "webxdc_bundle_setup",
+        "reads only the picked bundle's setup-field declarations; it names no chat and reads no message.",
+    ),
+    (
+        "expressions_store_sticker",
+        "a sticker image the person picked or received; it names no chat and reads no message.",
     ),
     (
         "discard_space_attachment_selection",
@@ -1440,6 +1455,7 @@ pub(crate) const FREE: &[&str] = &[
     "webxdc_import_answer",
     "webxdc_catalog_fetch",
     "webxdc_close",
+    "webxdc_reclaim",
     "webxdc_e2e_deliver_update",
     "webxdc_e2e_native_windows",
     "webxdc_e2e_forget_instance",
@@ -1522,7 +1538,29 @@ pub(crate) fn refuses(
     payload: &InvokeBody,
     headers: &HeaderMap,
 ) -> bool {
-    target_from_request(spec, payload, headers).is_some_and(|target| state.chat_lock_blocks(target))
+    match spec {
+        TargetSpec::BinaryNested(object, key, kind) => match binary_target(payload, object, key, *kind) {
+            Some(target) => state.chat_lock_blocks(target),
+            // The handler refuses the same malformed metadata; fail closed in the guard too.
+            None => true,
+        },
+        _ => target_from_request(spec, payload, headers)
+            .is_some_and(|target| state.chat_lock_blocks(target)),
+    }
+}
+
+/// The target a binary command's handler will deserialize: an object metadata value whose
+/// `object` field is an object holding `key`. Arrays, scalars and missing fields resolve nothing.
+fn binary_target(
+    payload: &InvokeBody,
+    object: &str,
+    key: &str,
+    kind: ChatLockKind,
+) -> Option<ChatLockTarget> {
+    let meta = crate::ipc_binary::envelope_meta(payload)?;
+    let meta = meta.as_object()?;
+    let request = meta.get(object)?.as_object()?;
+    target_from_value(request.get(key)?, kind)
 }
 
 fn target_from_request(
@@ -1532,6 +1570,7 @@ fn target_from_request(
 ) -> Option<ChatLockTarget> {
     match spec {
         TargetSpec::PasteHeader => paste_target(payload, headers),
+        TargetSpec::BinaryNested(object, key, kind) => binary_target(payload, object, key, *kind),
         _ => match payload {
             InvokeBody::Json(_) => target_from_payload(spec, payload),
             InvokeBody::Raw(_) => {
@@ -1573,6 +1612,10 @@ fn target_from_payload(spec: &TargetSpec, payload: &InvokeBody) -> Option<ChatLo
             }
         }
         TargetSpec::Nested(object, key, kind) => payload
+            .get(*object)?
+            .get(*key)
+            .and_then(|value| target_from_value(value, *kind)),
+        TargetSpec::BinaryNested(object, key, kind) => payload
             .get(*object)?
             .get(*key)
             .and_then(|value| target_from_value(value, *kind)),
@@ -1919,6 +1962,12 @@ mod tests {
             TargetSpec::Nested(object, key, ChatLockKind::Room) => {
                 serde_json::json!({ *object: { *key: room } })
             }
+            TargetSpec::BinaryNested(object, key, ChatLockKind::Dm) => {
+                serde_json::json!({ *object: { *key: dm } })
+            }
+            TargetSpec::BinaryNested(object, key, ChatLockKind::Room) => {
+                serde_json::json!({ *object: { *key: room } })
+            }
             TargetSpec::Download(key) => {
                 let id = data_encoding::HEXLOWER.decode(dm.as_bytes()).unwrap();
                 let id: Vec<serde_json::Value> = id.iter().map(|byte| (*byte).into()).collect();
@@ -2111,13 +2160,15 @@ mod tests {
             .iter()
             .find_map(|(name, spec)| (*name == "webxdc_send_instance").then_some(spec))
             .expect("webxdc_send_instance is a target command");
-        let body = InvokeBody::Json(serde_json::json!({
-            "request": {
-                "peerAccountId": crate::state::encode_id(&[7; 32]),
-                "fileName": "app.xdc",
-                "bundle": [1, 2, 3]
-            }
-        }));
+        let body = InvokeBody::Raw(crate::ipc_binary::encode_envelope(
+            &serde_json::json!({
+                "request": {
+                    "peerAccountId": crate::state::encode_id(&[7; 32]),
+                    "fileName": "app.xdc"
+                }
+            }),
+            &[1, 2, 3],
+        ));
         assert!(
             refuses(&state, spec, &body, &HeaderMap::new()),
             "a locked DM must refuse webxdc_send_instance's real invoke body"
@@ -2147,12 +2198,13 @@ mod tests {
             .unwrap();
         state.chat_lock_set_session_for_test(false);
         let channel = crate::state::encode_id(&[10; 32]);
-        for (command, request) in [
+        for (command, request, binary) in [
             (
                 "webxdc_send_channel_instance",
                 serde_json::json!({
-                    "roomId": room, "channelId": channel, "fileName": "app.xdc", "bundle": [1]
+                    "roomId": room, "channelId": channel, "fileName": "app.xdc"
                 }),
+                true,
             ),
             (
                 "webxdc_channel_instance",
@@ -2160,29 +2212,121 @@ mod tests {
                     "roomId": room, "channelId": channel,
                     "operationId": crate::state::encode_id(&[11; 32])
                 }),
+                false,
             ),
             (
                 "webxdc_app_room",
                 serde_json::json!({ "roomId": room, "channelId": channel }),
+                false,
             ),
             (
                 "webxdc_set_channel_app",
                 serde_json::json!({
                     "roomId": room, "channelId": channel, "fileName": "app.xdc",
-                    "bundle": [1], "resetState": false
+                    "resetState": false
                 }),
+                true,
             ),
         ] {
             let spec = TARGETS
                 .iter()
                 .find_map(|(name, spec)| (*name == command).then_some(spec))
                 .expect("a channel mini app command is a target command");
-            let body = InvokeBody::Json(serde_json::json!({ "request": request }));
+            let meta = serde_json::json!({ "request": request });
+            let body = if binary {
+                InvokeBody::Raw(crate::ipc_binary::encode_envelope(&meta, &[1]))
+            } else {
+                InvokeBody::Json(meta)
+            };
             assert!(
                 refuses(&state, spec, &body, &HeaderMap::new()),
                 "a locked Space must refuse {command}'s real invoke body"
             );
         }
+    }
+
+    /// The binary handlers' metadata must be objects with an object `request`; the guard fails
+    /// closed on malformed metadata and follows locked/unlocked targets through both transports.
+    #[tokio::test]
+    async fn binary_handlers_refuse_malformed_metadata_and_resolve_both_transports() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let locked_dm = crate::state::encode_id(&[7; 32]);
+        let open_dm = crate::state::encode_id(&[9; 32]);
+        let locked_room = crate::state::encode_id(&[8; 32]);
+        let open_room = crate::state::encode_id(&[10; 32]);
+        state.chat_lock_set_session_for_test(true);
+        for target in [
+            format!("dm:{locked_dm}"),
+            format!("group:{locked_room}"),
+        ] {
+            state
+                .chat_lock_set(
+                    &target,
+                    true,
+                    crate::state::ChatLockGate {
+                        password: None,
+                        use_password: true,
+                        reason: String::new(),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        state.chat_lock_set_session_for_test(false);
+        let spec = |command: &str| {
+            TARGETS
+                .iter()
+                .find_map(|(name, spec)| (*name == command).then_some(spec))
+                .expect("a binary target command")
+        };
+        let dm = spec("webxdc_send_instance");
+        let room = spec("webxdc_send_channel_instance");
+        let room_app = spec("webxdc_set_channel_app");
+        let body = |meta: serde_json::Value, binary: bool| {
+            if binary {
+                InvokeBody::Raw(crate::ipc_binary::encode_envelope(&meta, &[1]))
+            } else {
+                InvokeBody::Json(meta)
+            }
+        };
+        for binary in [true, false] {
+            assert!(refuses(&state, dm, &body(serde_json::json!({
+                "request": { "peerAccountId": locked_dm, "fileName": "a.xdc" }
+            }), binary), &HeaderMap::new()));
+            assert!(!refuses(&state, dm, &body(serde_json::json!({
+                "request": { "peerAccountId": open_dm, "fileName": "a.xdc" }
+            }), binary), &HeaderMap::new()));
+            for spec in [room, room_app] {
+                assert!(refuses(&state, spec, &body(serde_json::json!({
+                    "request": { "roomId": locked_room, "channelId": open_room, "fileName": "a.xdc", "resetState": false }
+                }), binary), &HeaderMap::new()));
+                assert!(!refuses(&state, spec, &body(serde_json::json!({
+                    "request": { "roomId": open_room, "channelId": locked_room, "fileName": "a.xdc", "resetState": false }
+                }), binary), &HeaderMap::new()));
+            }
+        }
+        for malformed in [
+            serde_json::json!([{ "peerAccountId": open_dm, "fileName": "a.xdc" }]),
+            serde_json::json!({ "request": [open_dm, "a.xdc"] }),
+            serde_json::json!({ "request": "a.xdc" }),
+            serde_json::json!({}),
+        ] {
+            for binary in [true, false] {
+                assert!(
+                    refuses(&state, dm, &body(malformed.clone(), binary), &HeaderMap::new()),
+                    "malformed metadata must be refused before any handler"
+                );
+            }
+        }
+        // A raw envelope whose header itself is not an object is refused too.
+        let raw_array = {
+            let mut out = 2_u32.to_be_bytes().to_vec();
+            out.extend_from_slice(b"[]");
+            out
+        };
+        assert!(refuses(&state, dm, &InvokeBody::Raw(raw_array), &HeaderMap::new()));
     }
 
     #[test]
