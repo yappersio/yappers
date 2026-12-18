@@ -531,6 +531,10 @@ export async function loadNewerScopedChannelMessages(
       requestGeneration: generation,
       errorCode: advanced ? null : "scoped_internal",
     });
+    // A notice while detached refreshed only the reader's rows, possibly short of the live end.
+    if (window.hasNewer && !bounded.hasNewer && bounded.changedAt > readAt) {
+      await loadScopedChannelMessages(store, spaceId, channelId);
+    }
     return true;
   } catch (error) {
     if (!isLatestGeneration(store, key, generation)) return false;

@@ -447,6 +447,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     settling: boolean;
   } | null>(null);
   const newerRequest = useRef<{ frontier: string | null; loading: boolean } | null>(null);
+  const settlingNewer = useRef(false);
   const requestNewer = useCallback((metrics: ScrollMetrics) => {
     const { hasNewer: more, newerStatus: status } = newer.current;
     // The newest messages are on their way back: no page in between.
@@ -528,6 +529,15 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     pendingFocus.current = false;
   }, [position]);
 
+  const measurementsPending = useCallback((list: HTMLElement, height = virtualizer.getTotalSize()) => {
+    const boxes = virtualizer.measurementsCache;
+    return Math.abs(list.offsetHeight - height) > 1 ||
+      [...elements.current.values()].some((element) => {
+        const box = boxes[Number(element.dataset.index)];
+        return !box || Math.abs(element.offsetHeight - box.size) > 1;
+      });
+  }, [virtualizer]);
+
   // The saved row is a measurement from before the change. Compare it once
   // against layout after the commit, then remember the resulting offset.
   const reconcile = useCallback((scrollEvent = false) => {
@@ -566,6 +576,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         } else position.follow();
       }
     }
+    // Decide once, when the final page has replaced the newer band at its measured height.
+    const settledNewer = settlingNewer.current && (!virtualizer.options.enabled || !measurementsPending(list));
     const result = position.reconcile(
       viewport, groupCount.current, readerInput.current, cancelJump.current !== null,
       () => {
@@ -575,7 +587,9 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       },
       () => row && anchorContentTop.current !== null ? rawTop + offset(row) - anchorContentTop.current : null,
       windowingReset,
+      settledNewer,
     );
+    if (settledNewer || result === "hidden" || position.atNewest) settlingNewer.current = false;
     if (result === "hidden") return;
     if (result === "moved" && !cancelJump.current) {
       if (rawTop > previous) {
@@ -583,6 +597,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         olderIntent.current = false;
       } else if (rawTop < previous) {
         newerIntent.current = false;
+        settlingNewer.current = false;
         if (!olderRequest.current) olderIntent.current = true;
       }
     }
@@ -613,7 +628,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       requestOlder(metrics);
       requestNewer(metrics);
     }
-  }, [position, saved, leaveNewest, clearAnchor, captureAnchor, remember, syncPill, reportReader, markScrolling, requestOlder, requestNewer]);
+  }, [position, saved, leaveNewest, clearAnchor, captureAnchor, remember, syncPill, reportReader, markScrolling,
+    requestOlder, requestNewer, virtualizer, measurementsPending]);
 
   // A collapsed run can keep its control in place up to the real end of
   // the list. Never manufacture scrollable space below the final message.
@@ -690,6 +706,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       position.noteWheel(wheelDelta, viewport.scrollTop);
       readerInput.current = direction;
       if (direction !== "either") leaveNewest();
+      if (direction === "up") settlingNewer.current = false;
       if (direction === "up" && !olderRequest.current) olderIntent.current = true;
       else if (direction !== "up") olderIntent.current = false;
       newerIntent.current = direction === "down";
@@ -750,6 +767,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     appliedGroups.current = groups;
     position.windowChanged(hasNewer);
     if (hadNewer || hasNewer) {
+      settlingNewer.current = !hasNewer && newerRequest.current !== null && newerIntent.current;
       if (position.atNewest) reachNewest.current?.();
       return;
     }
@@ -805,6 +823,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     newerIntent.current = false;
     olderIntent.current = false;
     if (!keepAnchor) clearAnchor();
+    settlingNewer.current = false;
   }, [stopJump, clearAnchor]);
   const jumpedTo = useRef<string | null>(null);
   // Scrolls once the highlighted group is mounted (it stays mounted while highlighted).
@@ -953,13 +972,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
               // the old anchor until those rows' measurements reach the DOM.
               const height = virtualizer.getTotalSize();
               const anchorTop = anchorContentTop.current;
-              const boxes = virtualizer.measurementsCache;
-              const pending = Math.abs(list.offsetHeight - height) > 1 ||
-                [...elements.current.values()].some((element) => {
-                  const box = boxes[Number(element.dataset.index)];
-                  return !box || Math.abs(element.offsetHeight - box.size) > 1;
-                });
-              if (pending || measured?.height !== height || measured?.anchorTop !== anchorTop) {
+              if (measurementsPending(list, height) || measured?.height !== height || measured?.anchorTop !== anchorTop) {
                 measured = { height, anchorTop };
                 requestAnimationFrame(settlePrepend);
                 return;
