@@ -708,6 +708,81 @@ async fn fxb_partial_sibling_read_dismisses_when_the_channel_is_no_longer_readab
     assert_eq!(partial_read_after_change(NoticeChange::Archive).await, None);
 }
 
+async fn show_two_mentions(
+    room: &mut NoticeRoom,
+    session: &BackgroundNoticeSession,
+    queue: &AndroidNoticeQueue,
+) -> (AndroidNoticeChannel, RoomScopedReadMarkerPosition, RoomScopedReadMarkerPosition) {
+    let first = room.author("@Ada first", &[]).await;
+    let second = room.admit("@Ada second", &[]).await;
+    let key = AndroidNoticeChannel { room: room.room, channel: room.channel };
+    let post = room.hold_post(session).await.unwrap();
+    assert!(post.display_in(session, queue, &room.reader, |_| Some(None), |notice, _| {
+        assert!(notice.body.contains("2 new messages"), "{notice:?}");
+        true
+    }));
+    (key, first, second)
+}
+
+#[tokio::test]
+async fn fxb_review_partial_read_keeps_an_unread_mention_beyond_the_latest_page() {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::Mentions);
+    let queue = AndroidNoticeQueue::default();
+    let (key, first, second) = show_two_mentions(&mut room, &session, &queue).await;
+    for _ in 0..PAGE_MESSAGES {
+        room.author("ordinary post", &[]).await;
+    }
+    room.admit("another ordinary post", &[]).await;
+    assert!(room.posts(&session).await.is_empty());
+    let account = room.reader_id;
+    adopt_notice_read(&room.reader, account, key.room, key.channel, first);
+    let stay = session.stay.lock_unpoisoned().clone();
+    let through = room.reader.app().store()
+        .room_scoped_read_marker(account, key.room, key.channel).unwrap();
+    let ChannelRead::Replace(post) = queue
+        .after_read_in(&session, &room.reader, account, key, through, stay.as_ref()).await
+    else {
+        panic!("unread second mention disappeared behind ordinary posts");
+    };
+    assert!(post.preflight(|_| Some(through)));
+    assert!(post.display_in(&session, &queue, &room.reader, |_| Some(through), |notice, tag| {
+        assert_eq!(tag, Some(key.tag()));
+        assert_eq!(notice.body, "New message");
+        true
+    }));
+    assert_eq!(queue.displayed.lock_unpoisoned()[&key].count, 1);
+    assert!(matches!(queue.plan_read(account, key, through, stay.as_ref()), ChannelRead::Keep));
+    assert!(matches!(queue.plan_read(account, key, Some(second), stay.as_ref()), ChannelRead::Dismiss));
+}
+
+#[tokio::test]
+async fn fxb_review_failed_partial_read_retries_the_unread_mention() {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::Mentions);
+    let queue = AndroidNoticeQueue::default();
+    let (key, first, _) = show_two_mentions(&mut room, &session, &queue).await;
+    let account = room.reader_id;
+    let stay = session.stay.lock_unpoisoned().clone().unwrap();
+    adopt_notice_read(&room.reader, account, key.room, key.channel, first);
+    DesktopState::fail_next_notice_marker_read_for_test(key.room);
+    let failed = queue.after_read_in(&session, &room.reader, account, key, Some(first), Some(&stay)).await;
+    if matches!(failed, ChannelRead::Dismiss) {
+        queue.dismissed(key);
+    }
+    let work = PendingRetry::Read(account, key);
+    assert_eq!(stay.take_ready(), HashSet::from([work]));
+    let ChannelRead::Replace(post) = queue
+        .after_read_in(&session, &room.reader, account, key, Some(first), Some(&stay)).await
+    else {
+        panic!("temporary failure lost the displayed coverage");
+    };
+    assert!(post.display_in(&session, &queue, &room.reader, |_| Some(Some(first)), |notice, _| {
+        assert_eq!(notice.body, "@Ada second");
+        true
+    }));
+}
+
 #[tokio::test]
 async fn notice_008_partial_read_after_display_refreshes_the_remaining_message() {
     let mut failures = Vec::new();

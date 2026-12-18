@@ -2,6 +2,9 @@ package io.yappers.app
 
 /** Notification choices that do not need an Android context, kept testable on the JVM. */
 object PushNoticePolicy {
+    internal fun receiptExpiry(expires: Long, now: Long): Long? =
+        expires.takeIf { it > now }
+
     /** The conversation key never leaves the private receipt. A notification
      * listener may see the system tag, so it must also be independent of the tap token. */
     internal data class WarmTag(

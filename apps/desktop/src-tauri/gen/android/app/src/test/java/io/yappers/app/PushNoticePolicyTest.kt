@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PushNoticePolicyTest {
+    @Test fun anUnrelatedPostKeepsAnActiveMessageReceiptPastOneDay() {
+        val day = 24 * 60 * 60 * 1000L
+        val now = day + 1
+        val active = setOf("friday")
+        val kept = listOf("friday", "swiped").mapNotNull { tag ->
+            PushNoticePolicy.receiptExpiry(day, now)?.let { tag to it }
+        }.toMap()
+        assertEquals(active, kept.keys)
+        assertTrue(kept.getValue("friday") > now)
+    }
+
     @Test fun hiddenWarmNoticeKeepsBothIdsOutOfTheSystemTag() {
         val room = "ab".repeat(32)
         val channel = "cd".repeat(32)

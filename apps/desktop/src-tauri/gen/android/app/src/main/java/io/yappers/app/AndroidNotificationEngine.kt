@@ -389,9 +389,9 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     val array = JSONArray(storage.getString("receipts", "[]"))
     val now = System.currentTimeMillis()
     (0 until minOf(array.length(), 128)).map { array.getJSONObject(it) }.filter { row ->
-      val valid = row.optLong("expires") > now
-      if (!valid) cancel(row)
-      valid
+      val expires = PushNoticePolicy.receiptExpiry(row.optLong("expires"), now)
+      if (expires == null) cancel(row)
+      expires != null
     }.toMutableList()
   } catch (_: Exception) { mutableListOf() }
   private fun saveReceipts(rows: List<JSONObject>) { storage.edit().putString("receipts", JSONArray(rows).toString()).apply() }
