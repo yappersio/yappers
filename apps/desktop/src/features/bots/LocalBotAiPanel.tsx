@@ -49,7 +49,7 @@ export function LocalBotAiPanel({ name }: { name: string }) {
   const account = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.accountId : null);
-  return <AgentSettings key={account} name={name} account={account} />;
+  return <AgentSettings key={`${name}:${account}`} name={name} account={account} />;
 }
 
 function AgentSettings({ name, account }: { name: string; account: string | null }) {
@@ -59,8 +59,10 @@ function AgentSettings({ name, account }: { name: string; account: string | null
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [key, setKey] = useState<McpKey | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const working = useRef(false);
+  const revision = useRef(0);
   const contacts = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.contacts : null);
@@ -71,20 +73,30 @@ function AgentSettings({ name, account }: { name: string; account: string | null
       name: contact.profile?.displayName || shortId(contact.accountId),
     })), [contacts]);
 
-  const load = useCallback(async () => {
-    const [next, lines] = await Promise.all([
-      localBotMcpStatus(name, account), localBotMcpAudit(name, AUDIT_LINES, account),
-    ]);
-    // A save started while this read ran has the newer answer.
-    if (working.current || next.account !== account) return;
-    setStatus(next);
-    setAudit(lines);
-    if (!next.enabled) setKey(null);
+  const refresh = useCallback(async () => {
+    const request = ++revision.current;
+    try {
+      const [next, lines] = await Promise.all([
+        localBotMcpStatus(name, account), localBotMcpAudit(name, AUDIT_LINES, account),
+      ]);
+      if (request !== revision.current || next.account !== account) return;
+      setStatus(next);
+      setReadError(null);
+      setAudit(lines);
+      setKey((held) => next.enabled && held?.tokenCreatedAtMs === next.tokenCreatedAtMs ? held : null);
+    } catch (failure) {
+      if (request !== revision.current) return;
+      // No personal edits until we have read the saved policy successfully.
+      setStatus(null);
+      setAudit([]);
+      throw failure;
+    }
   }, [account, name]);
 
   async function run(action: () => Promise<void>) {
     if (working.current) return;
     working.current = true;
+    revision.current++;
     setBusy(true);
     setError(null);
     try {
@@ -98,21 +110,20 @@ function AgentSettings({ name, account }: { name: string; account: string | null
   }
 
   useEffect(() => {
-    const read = () => void load().catch((failure) => {
-      setError(commandErrorMessage(locale, commandErrorCode(failure)));
+    const read = () => !working.current && void refresh().catch((failure) => {
+      setReadError(commandErrorMessage(locale, commandErrorCode(failure)));
     });
     read();
     const timer = window.setInterval(read, POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [load, locale]);
+    return () => {
+      window.clearInterval(timer);
+      revision.current++;
+    };
+  }, [refresh, locale]);
 
   async function copy(value: string) {
     await writeClipboardText(value);
     toast.show({ tone: "positive", title: messages.bots.mine.done });
-  }
-
-  async function refresh() {
-    setStatus(await localBotMcpStatus(name, account));
   }
 
   async function decide(id: string, approve: boolean) {
@@ -125,10 +136,11 @@ function AgentSettings({ name, account }: { name: string; account: string | null
 
   async function save(change: Partial<McpSwitches>) {
     if (!status) return;
-    setStatus(await localBotMcpSet(name, toSwitches(status, change)));
+    await localBotMcpSet(name, toSwitches(status, change));
+    await refresh();
   }
 
-  const feedback = error && <HubCallout tone="danger">{error}</HubCallout>;
+  const feedback = (readError || error) && <HubCallout tone="danger">{readError || error}</HubCallout>;
   if (!status || status.account !== account) return <div className="my-bots-room">{feedback}</div>;
   const snippetList = key?.url ? snippets(name, { ...key, url: key.url }) : [];
   const listener = key?.listener ?? status.listener;
@@ -186,15 +198,16 @@ function AgentSettings({ name, account }: { name: string; account: string | null
             <HubButton type="button" variant="ghost" disabled={busy}
               onClick={() => void run(async () => {
                 setKey(null);
-                setStatus(await localBotMcpDisable(name));
+                await localBotMcpDisable(name);
+                await refresh();
               })}>{text.turnOff}</HubButton>
           </div>
         </>
       )}
       {status.enabled && (
         <>
-          <PermissionsSection name={name} status={status} friends={friends} busy={busy}
-            run={run} save={save} onStatus={setStatus} />
+          <PermissionsSection key={status.tokenCreatedAtMs} name={name} status={status}
+            friends={friends} busy={busy} run={run} save={save} refresh={refresh} />
           <strong data-type="row-title">{text.waiting}</strong>
           {status.approvals.length === 0 && <p data-type="caption">{text.noWaiting}</p>}
           {status.approvals.map((approval) => (

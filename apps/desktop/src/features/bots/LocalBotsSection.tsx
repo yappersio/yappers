@@ -147,6 +147,9 @@ function DeviceBots({ hasRooms, onJoin }: LocalProps) {
       action: async () => {
         try {
           const { failed } = await aiStopEverywhere();
+          if (failed.some(({ code }) => code === "inventory")) {
+            return { ok: false, message: localBotMcpMessages[locale].inventoryFailed };
+          }
           if (failed.length > 0) {
             return { ok: false, message: localBotMcpMessages[locale].stopFailed(failed.map(({ bot }) => bot).join(", ")) };
           }
@@ -204,14 +207,12 @@ function DeviceBots({ hasRooms, onJoin }: LocalProps) {
         </SettingsRow>
       ))}
       {!hasRooms && !!bots?.length && <p data-type="caption">{messages.bots.mine.noRooms}</p>}
-      {(!!bots?.length || error) && (
+      {(bots || error) && (
         <div className="my-bots-actions">
           <HubButton type="button" variant="ghost" size="sm" disabled={busy}
             onClick={() => void run(refresh)}>{text.refresh}</HubButton>
-          {!!bots?.length && (
-            <HubButton type="button" variant="danger" size="sm" disabled={busy}
-              onClick={() => void run(stopEverywhere)}>{messages.bots.ai.stopAll}</HubButton>
-          )}
+          <HubButton type="button" variant="danger" size="sm" disabled={busy}
+            onClick={() => void run(stopEverywhere)}>{messages.bots.ai.stopAll}</HubButton>
         </div>
       )}
       {current && (

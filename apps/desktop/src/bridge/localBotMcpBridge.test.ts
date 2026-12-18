@@ -87,20 +87,20 @@ describe("local bot AI connection", () => {
   });
 
   it("returns the key from enable and sends the switches as given", async () => {
-    call.mockResolvedValueOnce({ token: "ymcp_1", url: null, listener: { state: "down", error: "busy" } });
+    call.mockResolvedValueOnce({ token: "ymcp_1", tokenCreatedAtMs: 2, url: null, listener: { state: "down", error: "busy" } });
     expect(await localBotMcpEnable(name)).toEqual({
-      token: "ymcp_1", url: null, listener: { state: "down", error: "busy" },
+      token: "ymcp_1", tokenCreatedAtMs: 2, url: null, listener: { state: "down", error: "busy" },
     });
-    call.mockResolvedValueOnce(status());
-    await localBotMcpSet(name, switches);
+    call.mockResolvedValueOnce(null);
+    expect(await localBotMcpSet(name, switches)).toBeUndefined();
     expect(call).toHaveBeenLastCalledWith("local_bot_mcp_set", { name, switches });
   });
 
   it("honors a cancelled folder picker and reads decisions, audit and stop", async () => {
     call.mockResolvedValueOnce({ added: false });
-    expect(await localBotMcpFolderPick(name)).toBeNull();
-    call.mockResolvedValueOnce({ added: true, status: status() });
-    expect((await localBotMcpFolderPick(name))?.enabled).toBe(true);
+    expect(await localBotMcpFolderPick(name)).toBe(false);
+    call.mockResolvedValueOnce({ added: true });
+    expect(await localBotMcpFolderPick(name)).toBe(true);
     const labels = { approve: "Approve", cancel: "Cancel" };
     call.mockResolvedValueOnce({ approval_id: "x1", state: "done" });
     expect(await localBotMcpDecide(name, "x1", true, labels)).toEqual({ approval_id: "x1", state: "done" });

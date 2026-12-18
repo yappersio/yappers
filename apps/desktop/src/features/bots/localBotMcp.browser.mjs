@@ -51,9 +51,11 @@ const fixture = `
       case "local_bot_mcp_rotate":
         status.tokenCreatedAtMs++;
         return {token:"TEST-KEY", tokenCreatedAtMs:status.tokenCreatedAtMs, listener:status.listener, url:status.url};
-      case "ai_stop_everywhere": return ++test.stops === 1
-        ? {stopped:["one"],failed:[{bot:"two",code:"internal"}]}
-        : {stopped:["one","two"],failed:[]};
+      case "ai_stop_everywhere":
+        test.stops++;
+        if (test.stops === 1) return {stopped:["one"],failed:[{bot:"two",code:"internal"}]};
+        if (test.stops === 2) return {stopped:["one"],failed:[{bot:"",code:"inventory"}]};
+        return {stopped:["one","two"],failed:[]};
     }
   }};
   createRoot(document.querySelector("#root")).render(
@@ -86,6 +88,9 @@ try {
     await submit.click();
     await confirm.getByText(/Could not finish turning off AI for two/).waitFor();
     assert.deepEqual(await page.evaluate(() => window.fxc.notices), []);
+    await submit.click();
+    await confirm.getByText(/Some bots could not be checked/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.fxc.notices), []);
     await submit.press("Enter");
     await confirm.waitFor({state:"hidden"});
     assert.deepEqual(await page.evaluate(() => window.fxc.notices), ["AI is off for every bot."]);
@@ -96,11 +101,17 @@ try {
     const key = page.locator('input[value="TEST-KEY"]');
     await key.waitFor();
     await page.evaluate(() => window.fxc.release());
+    await page.evaluate(async () => {
+      window.fxc.status.ownerPolicy.read = {include: [{kind:"all_dms"}], exclude:[]};
+      window.fxc.poll();
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    });
     await page.getByText("Read my private messages", {exact:true}).locator("..").getByRole("button", {name:"Edit"}).click();
     const save = page.getByRole("dialog").getByRole("button", {name:"Save", exact:true});
     await save.waitFor();
     await page.evaluate(async () => {
       window.fxc.status.tokenCreatedAtMs++;
+      window.fxc.status.ownerPolicy.read = {include: [], exclude:[]};
       window.fxc.poll();
       await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
     });

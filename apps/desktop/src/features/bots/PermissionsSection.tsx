@@ -17,14 +17,14 @@ import { useChipLabel } from "./useChipLabel";
 import { localBotMcpMessages } from "./localBotMcpMessages";
 
 /** "What this bot may do": one row per permission with its scope, and the settings beside them. */
-export function PermissionsSection({ name, status, friends, busy, run, save, onStatus }: {
+export function PermissionsSection({ name, status, friends, busy, run, save, refresh }: {
   name: string;
   status: McpStatus;
   friends: ScopePerson[];
   busy: boolean;
   run(action: () => Promise<void>): Promise<void>;
   save(change: Partial<McpSwitches>): Promise<void>;
-  onStatus(status: McpStatus): void;
+  refresh(): Promise<void>;
 }) {
   const { messages, locale } = useI18n();
   const text = messages.bots.ai;
@@ -98,8 +98,7 @@ export function PermissionsSection({ name, status, friends, busy, run, save, onS
             <div className="my-bots-actions">
               <HubButton type="button" variant="secondary" size="sm" disabled={busy}
                 onClick={() => void run(async () => {
-                  const next = await localBotMcpFolderPick(name);
-                  if (next) onStatus(next);
+                  if (await localBotMcpFolderPick(name)) await refresh();
                 })}>{text.addFolder}</HubButton>
             </div>
           </>

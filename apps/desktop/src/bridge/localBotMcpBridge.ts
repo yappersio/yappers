@@ -73,6 +73,7 @@ export interface McpStatus {
 /** The key is returned only by `enable` and `rotate`; it is never stored. */
 export interface McpKey {
   token: string;
+  tokenCreatedAtMs: number;
   url: string | null;
   listener: McpListener;
 }
@@ -230,6 +231,7 @@ function parseKey(value: unknown): McpKey {
   const key = record(value, "AI key");
   return {
     token: text(key.token, "AI key"),
+    tokenCreatedAtMs: count(key.tokenCreatedAtMs, "AI key time"),
     url: nullableText(key.url, "AI url"),
     listener: parseListener(key.listener),
   };
@@ -247,18 +249,18 @@ export async function localBotMcpRotate(name: string): Promise<McpKey> {
   return parseKey(await invoke("local_bot_mcp_rotate", { name }));
 }
 
-export async function localBotMcpDisable(name: string): Promise<McpStatus> {
-  return parseStatus(await invoke("local_bot_mcp_disable", { name }));
+export async function localBotMcpDisable(name: string): Promise<void> {
+  await invoke("local_bot_mcp_disable", { name });
 }
 
-export async function localBotMcpSet(name: string, switches: McpSwitches): Promise<McpStatus> {
-  return parseStatus(await invoke("local_bot_mcp_set", { name, switches }));
+export async function localBotMcpSet(name: string, switches: McpSwitches): Promise<void> {
+  await invoke("local_bot_mcp_set", { name, switches });
 }
 
-/** The native folder picker; `null` when the owner cancelled. */
-export async function localBotMcpFolderPick(name: string): Promise<McpStatus | null> {
+/** A cancelled picker leaves the current page unchanged. */
+export async function localBotMcpFolderPick(name: string): Promise<boolean> {
   const result = record(await invoke("local_bot_mcp_folder_pick", { name }), "AI folder");
-  return flag(result.added, "AI folder added") ? parseStatus(result.status) : null;
+  return flag(result.added, "AI folder added");
 }
 
 export async function localBotMcpDecide(
