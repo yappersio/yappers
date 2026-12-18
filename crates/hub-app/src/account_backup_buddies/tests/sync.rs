@@ -559,3 +559,237 @@ async fn an_interrupted_pushed_declaration_refreshes_the_receivers_device_cache(
     bounded(second_server.shutdown()).await;
     bounded(first_server.shutdown()).await;
 }
+
+/// #76/#81: when the initiator pulls a renamed sibling's declaration and the connection drops
+/// after the commit, the initiator still refreshes its device cache; a later equal-head retry
+/// then cannot leave the old name on screen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_interrupted_pulled_declaration_refreshes_the_initiators_device_cache() {
+    use crate::sync::DeviceSyncRuntimeConfig;
+
+    let (first, _first_dir) = account();
+    let (second, _second_dir) = fresh_sibling(&first);
+    let first_server = bounded(BuddyServer::start(first.clone())).await;
+    let second_server = bounded(BuddyServer::start_with_device_sync(
+        second.clone(),
+        |app, device| {
+            let inner = crate::sync::DeviceSyncHandler::new(
+                app.clone(),
+                device.clone(),
+                DeviceSyncRuntimeConfig::production(),
+            );
+            InterruptingOncePullResponder {
+                app,
+                device,
+                inner,
+                connections: std::sync::atomic::AtomicUsize::new(0),
+            }
+        },
+    ))
+    .await;
+    let now = hub_core::time::unix_now_ms_saturating();
+    let second_device = second_server.node.signing_device();
+    let key = (
+        second_server.node.identity().device_id(),
+        second_server.node.identity().device_generation(),
+    );
+    let active = crate::DeviceAuthorityStatus::Active;
+    assert_eq!(
+        first.own_device_seen(key, active, now).unwrap().name,
+        None,
+        "the initiator has not learned the renamed declaration yet"
+    );
+    second.set_local_device_label("Work phone", "android");
+    assert!(
+        second
+            .account_checkpoints()
+            .declare_device(second_device, now)
+            .unwrap()
+            .is_some()
+    );
+    let mut invalidations = first.subscribe_state_invalidations();
+    let interrupted = bounded(first.account_sync().sync_peer(
+        &first_server.node,
+        second_server.node.endpoint().addr(),
+        second_server.node.identity().device_id(),
+        second_server.node.identity().device_generation(),
+        &mut OsEntropy,
+    ))
+    .await;
+    assert!(
+        interrupted.is_err(),
+        "the dropped connection returns its transport error"
+    );
+
+    let retry = sync_pass(
+        &first,
+        &first_server.node,
+        second_server.node.endpoint().addr(),
+        second_server.node.identity().device_id(),
+        second_server.node.identity().device_generation(),
+    )
+    .await;
+    assert!(
+        retry
+            .documents
+            .iter()
+            .all(|document| document.sync.applied_changes == 0),
+        "the background retry after the interrupted pull has equal heads"
+    );
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let seen = first.own_device_seen(key, active, now).unwrap();
+        if seen.name.as_deref() == Some("Work phone") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the interrupted pull left the initiator showing the old name: {seen:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        std::iter::from_fn(|| invalidations.try_recv().ok()).any(|event| {
+            event.account_id == second_server.node.identity().account_id()
+                && event
+                    .scopes
+                    .as_slice()
+                    .contains(&crate::StateInvalidationScope::AccountProjection)
+        }),
+        "the initiator invalidates the projection after recovering the interrupted pull"
+    );
+    bounded(second_server.shutdown()).await;
+    bounded(first_server.shutdown()).await;
+}
+
+struct InterruptingOncePullResponder {
+    app: Arc<crate::HubApp>,
+    device: Arc<hub_crypto::DeviceKeyBundle>,
+    inner: crate::sync::DeviceSyncHandler,
+    connections: std::sync::atomic::AtomicUsize,
+}
+
+impl std::fmt::Debug for InterruptingOncePullResponder {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("InterruptingOncePullResponder")
+            .finish_non_exhaustive()
+    }
+}
+
+impl hub_net::HubProtocolHandler for InterruptingOncePullResponder {
+    async fn accept(
+        &self,
+        connection: hub_net::HubConnection,
+    ) -> Result<(), hub_net::ProtocolAcceptError> {
+        use crate::sync::{AccountDocumentDescriptor, DocumentActor, DocumentLimits};
+        use hub_core::device_sync::{DeviceSyncBody, DeviceSyncRecord, SyncBudget};
+        use hub_core::message::MessageType;
+        use hub_net::{
+            AuthenticatedTransportPeer, HubBiStream, HubProtocol, ProtocolLimits, read_frame,
+            write_wire_body,
+        };
+
+        async fn write_record(stream: &mut HubBiStream, record: &DeviceSyncRecord) {
+            let carrier = DeviceSyncBody::from_record(record).expect("wrap sync record");
+            write_wire_body(
+                stream.send_mut(),
+                &carrier,
+                ProtocolLimits::for_protocol(HubProtocol::DeviceSync).frame_write_timeout,
+            )
+            .await
+            .expect("write sync record");
+        }
+
+        async fn read_record(stream: &mut HubBiStream) -> DeviceSyncRecord {
+            let frame = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                read_frame(
+                    stream.recv_mut(),
+                    &[MessageType::DeviceSync],
+                    ProtocolLimits::for_protocol(HubProtocol::DeviceSync).frame_read_timeout,
+                ),
+            )
+            .await
+            .expect("sync record timeout")
+            .expect("read sync frame");
+            let carrier: DeviceSyncBody = frame.decode().expect("decode sync body");
+            carrier.decode_record().expect("decode sync record")
+        }
+
+        if self
+            .connections
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            > 0
+        {
+            return <crate::sync::DeviceSyncHandler as hub_net::HubProtocolHandler>::accept(
+                &self.inner,
+                connection,
+            )
+            .await;
+        }
+        let mut stream = connection.accept_bi().await.expect("accept bi");
+        let remote_open = read_record(&mut stream)
+            .await
+            .decode_sync_open()
+            .expect("decode initiator open");
+        let account_id = self
+            .app
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id();
+        let peer = AuthenticatedTransportPeer::from_connection(&connection);
+        let context = self
+            .app
+            .authorize_sync_peer(
+                account_id,
+                remote_open.device_id,
+                remote_open.device_generation,
+                peer.endpoint_id(),
+            )
+            .unwrap();
+        let descriptor = AccountDocumentDescriptor::account_core(account_id).unwrap();
+        let budget = SyncBudget::profile_maximum();
+        let local_open = self
+            .app
+            .build_document_sync_open(&descriptor, &self.device, budget)
+            .unwrap();
+        write_record(
+            &mut stream,
+            &DeviceSyncRecord::from_sync_open(&local_open).unwrap(),
+        )
+        .await;
+        let mut session = self
+            .app
+            .open_document_sync_session(
+                context,
+                &remote_open,
+                descriptor,
+                DocumentActor::new(self.device.device_id(), self.device.generation()).unwrap(),
+                DocumentLimits::production(),
+                budget,
+            )
+            .unwrap();
+        let first_turn = read_record(&mut stream).await;
+        if first_turn.record_kind == hub_core::wire::DeviceSyncRecordKind::AUTOMERGE_MESSAGE {
+            session
+                .receive_message(&first_turn.decode_automerge_message().unwrap())
+                .unwrap();
+        }
+        let message = session
+            .next_message()
+            .unwrap()
+            .expect("the renamed declaration has a change to send");
+        write_record(
+            &mut stream,
+            &DeviceSyncRecord::from_automerge_message(&message).unwrap(),
+        )
+        .await;
+        let _ = read_record(&mut stream).await;
+        drop(stream);
+        connection.close(0u8.into(), b"dropped after pull commit");
+        Ok(())
+    }
+}

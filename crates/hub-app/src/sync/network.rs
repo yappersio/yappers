@@ -590,6 +590,11 @@ impl DeviceSyncClient {
         let expected_endpoint =
             hub_core::ids::IrohEndpointId::from_bytes(*target.destination.id.as_bytes());
         let account_id = selected.account_id();
+        let account_core = matches!(
+            &selected,
+            SelectedDocument::Account(descriptor)
+                if descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
+        );
         // A standalone relationship sync knows the one peer it moved; the managed
         // connection path collects the peers its sessions changed.
         let invalidation_peers = match &selected {
@@ -666,6 +671,9 @@ impl DeviceSyncClient {
             && let Some(finalization) = finalization
         {
             finalization?;
+        }
+        if result.is_err() && account_core && report.applied_changes > 0 {
+            app.refresh_own_devices(account_id);
         }
         result.map(|()| report)
     }

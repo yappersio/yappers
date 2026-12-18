@@ -316,6 +316,8 @@ impl AccountSyncUseCases {
         // Keep each entropy reborrow inside its own attempt, with no lending
         // async closure between this future and the scheduler's spawn.
         let mut retries = 0;
+        let mut committed_core_changes = 0_u32;
+        let account_id = node.identity().account_id();
         let report = loop {
             let result = Box::pin(self.sync_peer_attempt(
                 node,
@@ -325,11 +327,20 @@ impl AccountSyncUseCases {
                 &mut *entropy,
                 coordinate_background,
                 progress,
+                &mut committed_core_changes,
             ))
             .await;
             let delay = match result {
                 Ok(report) => break report,
-                Err(error) => error.retry_delay(retries).ok_or(error)?,
+                Err(error) => match error.retry_delay(retries) {
+                    Some(delay) => delay,
+                    None => {
+                        if committed_core_changes > 0 {
+                            self.app.refresh_own_devices(account_id);
+                        }
+                        return Err(error);
+                    }
+                },
             };
             retries += 1;
             tokio::time::sleep(delay).await;
@@ -337,13 +348,11 @@ impl AccountSyncUseCases {
         // A sibling's newest device declaration can arrive on any sync path, including the
         // deferred or unchanged-catalog path that skips checkpoint maintenance. Refresh the
         // label cache before the Devices page re-reads the governance-backed device list.
-        let core_applied_changes = report
-            .documents
-            .iter()
-            .filter(|document| Some(document.document_id) == report.account_core_document_id)
-            .map(|document| document.sync.applied_changes)
-            .fold(0_u32, u32::saturating_add);
-        if own_devices_need_refresh(retries, report.manifest_refreshed, core_applied_changes) {
+        if own_devices_need_refresh(
+            retries,
+            report.manifest_refreshed,
+            committed_core_changes,
+        ) {
             self.app.refresh_own_devices(report.account_id);
         }
         if node.identity().kind() == hub_store::LocalIdentityKind::Restored {
@@ -352,6 +361,7 @@ impl AccountSyncUseCases {
         Ok(report)
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     async fn sync_peer_attempt<E: EntropySource>(
         &self,
@@ -362,6 +372,7 @@ impl AccountSyncUseCases {
         entropy: &mut E,
         coordinate_background: bool,
         progress: &PassProgress,
+        committed_core_changes: &mut u32,
     ) -> Result<AccountSyncReport, AccountSyncError> {
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _timer = crate::scoped_room::metrics::Timer::start(
@@ -424,6 +435,7 @@ impl AccountSyncUseCases {
                     peer_device_id,
                     peer_device_generation,
                     progress,
+                    committed_core_changes,
                 )
                 .await?;
             // The memo stays only while the core session applied nothing.
@@ -476,6 +488,7 @@ impl AccountSyncUseCases {
                     self.app
                         .account_core_target_generation(identity.account_id())?,
                     progress,
+                    committed_core_changes,
                 )
                 .await?;
             let mut scopes = adoption.invalidation_scopes();
@@ -585,6 +598,7 @@ impl AccountSyncUseCases {
                 &fetched,
                 core_target_generation,
                 progress,
+                committed_core_changes,
             )
             .await?;
         // Code review app-sync-dm #6: a pass that changed nothing keeps the current view.
@@ -796,6 +810,7 @@ impl AccountSyncUseCases {
         fetched: &FetchedDeviceCatalog,
         core_target_generation: u32,
         progress: &PassProgress,
+        committed_core_changes: &mut u32,
     ) -> Result<(Vec<AccountDocumentSyncReport>, DocumentId, u32, u32), AccountSyncError> {
         let identity = node.identity();
         let local_entries = self.local_catalog_entries(identity.account_id())?;
@@ -833,6 +848,8 @@ impl AccountSyncUseCases {
             let sync = self
                 .sync_entry(node, target.clone(), identity.account_id(), core, &mut pass)
                 .await?;
+            *committed_core_changes =
+                committed_core_changes.saturating_add(sync.applied_changes);
             progress.tick();
             if document_changed || sync.applied_changes > 0 || sync.mailbox_changed {
                 reports.push(AccountDocumentSyncReport {
@@ -1038,6 +1055,7 @@ impl AccountSyncUseCases {
         peer_device_id: DeviceId,
         peer_device_generation: u32,
         progress: &PassProgress,
+        committed_core_changes: &mut u32,
     ) -> Result<(Vec<AccountDocumentSyncReport>, DocumentId), AccountSyncError> {
         let account = node.identity().account_id();
         let local_entries = self.local_catalog_entries(account)?;
@@ -1051,6 +1069,7 @@ impl AccountSyncUseCases {
         let sync = self
             .sync_entry(node, target, account, &core, &mut pass)
             .await?;
+        *committed_core_changes = committed_core_changes.saturating_add(sync.applied_changes);
         progress.tick();
         let documents = if sync.applied_changes > 0 || sync.mailbox_changed {
             vec![AccountDocumentSyncReport {
