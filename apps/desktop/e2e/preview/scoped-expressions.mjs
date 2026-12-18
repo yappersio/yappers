@@ -21,6 +21,7 @@ function stickerBytes() {
 export function expressionsHandlers(context) {
   let rating = "pg-13";
   let sent = 0;
+  let stickerStored = false;
 
   function appendSticker(spaceId, channelId, title, stickerId, packItem) {
     const space = context.space(spaceId);
@@ -67,12 +68,18 @@ export function expressionsHandlers(context) {
   return {
     expressions_store_sticker: (args) => {
       const decoded = decodeBinaryArgs(args);
+      const preview = decoded.preview === true;
+      const created = !stickerStored;
+      stickerStored = true;
       return {
         stickerId: PERSONAL_ID,
         title: "",
         width: 160,
         height: 160,
         encodedBytes: decoded.bytes?.length ?? 0,
+        created,
+        // A preview holds a received-only sticker pending; a confirmed save adopts it.
+        pending: preview,
       };
     },
     expressions_delete: () => null,
