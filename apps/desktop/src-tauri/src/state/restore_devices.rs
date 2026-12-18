@@ -59,6 +59,10 @@ pub enum RestoreBackupCommand {
         key: RestoreCopyResponse,
         token: String,
     },
+    Defer {
+        key: RestoreCopyResponse,
+        token: String,
+    },
     Apply {
         key: RestoreCopyResponse,
     },
@@ -463,6 +467,25 @@ impl DesktopState {
         self.require_app_unlocked()?;
         match action {
             RestoreBackupCommand::Retry {} => self.app.retry_restore_backup_search(),
+            RestoreBackupCommand::Defer { key, token } => {
+                let Some(RestoreBackupAction::Review {
+                    key: native,
+                    token: held,
+                }) = self.app.restore_backup_action()
+                else {
+                    return Ok(Response::Changed);
+                };
+                if key != RestoreCopyResponse::from(native) || token != encode_id(&held) {
+                    return Ok(Response::Changed);
+                }
+                match self.app.defer_restore_review(native, held).await {
+                    Ok(()) => {}
+                    Err(hub_app::AccountBackupImportError::Changed) => {
+                        return Ok(Response::Changed);
+                    }
+                    Err(_) => return Ok(Response::Failed),
+                }
+            }
             RestoreBackupCommand::Fetch { target } => {
                 let Some(expected @ RestoreBackupAction::NeedsFetchUnlock { target: holder }) =
                     self.app.restore_backup_action()
@@ -1286,6 +1309,7 @@ mod tests {
         for input in [
             serde_json::json!(true),
             serde_json::json!({"kind":"install","token":"deadbeef"}),
+            serde_json::json!({"kind":"defer","token":"a".repeat(64)}),
             serde_json::json!({"kind":"fetch","target":"a".repeat(64),"token":"b".repeat(64)}),
             serde_json::json!({"kind":"retry","install":true}),
         ] {

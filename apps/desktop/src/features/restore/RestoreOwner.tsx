@@ -676,6 +676,19 @@ function RestoreOwnerBody({
       onDismiss={() => {
         if (working.current || !current() || currentStatus.current !== status) return;
         remember(pending, "deferred");
+        if (askOpen && !waitingForAsk && status.kind === "confirm_install" && status.holderAccount !== null) {
+          // The direct answer can be covering a different retained offer.
+          // Defer only this token, without opening the root for installation.
+          void runRestoreAction(async () => {
+            const next = await confirmRestoreBackup({ ...status.action, kind: "defer" });
+            if (!current()) return;
+            acceptActionStatus(next);
+            if (next.kind === "confirm_install" && restoreCopyIdentity(next.action.key) !== pendingIdentity) return;
+            closeAsk();
+            if (phaseRef.current === "backup") void toDevices(false);
+          });
+          return;
+        }
         closeAsk();
         setStatus({ ...status });
         if (phase === "backup") void toDevices(false);

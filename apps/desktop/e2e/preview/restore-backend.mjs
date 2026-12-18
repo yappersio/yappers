@@ -146,6 +146,11 @@ export function createRestoreBackend({ params, world, revoke }) {
           switch (action?.kind) {
             case "retry":
               return structuredClone(status);
+            case "defer":
+              if (status.kind !== "confirm_install" || action.token !== status.action.token || !matchesCopy(action.key)) {
+                return { kind: "changed" };
+              }
+              return structuredClone(status);
             case "fetch":
               if (status.kind !== "needs_unlock" || action.target !== status.action.target) return { kind: "changed" };
               break;
