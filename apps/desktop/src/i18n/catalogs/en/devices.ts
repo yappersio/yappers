@@ -55,6 +55,7 @@ export const deviceMessages = {
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Direct" : path === "relayed" ? "Relayed" : "Path unknown",
   ledgerTitle: "Your devices",
   ledgerDescription: "This device first, then your other devices.",
+  hideRemoved: "Hide removed devices",
   securityNotesTitle: "Security notes",
   rootSeedNote:
     "Your recovery words control your account. They are never sent to a device you pair.",
@@ -86,6 +87,12 @@ export const deviceMessages = {
   nameLabel: "Name",
   platformLabel: "Platform",
   addedLabel: "Added",
+  lastSeenLabel: "Last seen",
+  rename: "Rename",
+  renameTitle: "Rename this device",
+  renameDescription: "The name your other devices see for this one.",
+  renameLabel: "Device name",
+  renameReset: "Use computer name",
   platform: (platform: string): string => {
     switch (platform) {
       case "windows":
@@ -259,6 +266,10 @@ export const deviceMessages = {
     removeDescription: "They stop getting your messages. A device you still have can be paired again.",
     removed: (count: number) => (count === 1 ? "1 device removed" : `${count} devices removed`),
     removeIncomplete: "Some devices were not removed. Try again from Devices.",
+    removeSkipped: (count: number) =>
+      count === 1
+        ? "1 selected device was not removed because it is no longer eligible."
+        : `${count} selected devices were not removed because they are no longer eligible.`,
     confirmTitle: "Your backup was found",
     settingsOverwrite: "Finishing this restore may replace settings on this device with settings from the backup.",
     targetChanged: "This backup is no longer available to restore.",

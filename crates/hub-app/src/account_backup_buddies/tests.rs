@@ -314,6 +314,23 @@ pub(super) struct BuddyServer {
 
 impl BuddyServer {
     pub(super) async fn start(app: Arc<HubApp>) -> Self {
+        Self::start_with_device_sync(app, |app, device| {
+            crate::sync::DeviceSyncHandler::new(
+                app,
+                device,
+                crate::sync::DeviceSyncRuntimeConfig::production(),
+            )
+        })
+        .await
+    }
+
+    pub(super) async fn start_with_device_sync<H>(
+        app: Arc<HubApp>,
+        build_device_sync: impl FnOnce(Arc<HubApp>, Arc<hub_crypto::DeviceKeyBundle>) -> H,
+    ) -> Self
+    where
+        H: hub_net::HubProtocolHandler,
+    {
         let node = app
             .unlock_local_device_password(&VaultPassword::new(PASSWORD), now_ms())
             .unwrap()
@@ -358,15 +375,9 @@ impl BuddyServer {
         let packet =
             crate::FriendPacketIngress::new_with_authority(Arc::clone(&app), device, authority)
                 .unwrap();
+        let device_sync = build_device_sync(Arc::clone(&app), node.shared_signing_device());
         let router = hub_net::HubRouterBuilder::new(node.endpoint().clone())
-            .accept_handler(
-                hub_net::HubProtocol::DeviceSync,
-                crate::sync::DeviceSyncHandler::new(
-                    app.clone(),
-                    node.shared_signing_device(),
-                    crate::sync::DeviceSyncRuntimeConfig::production(),
-                ),
-            )
+            .accept_handler(hub_net::HubProtocol::DeviceSync, device_sync)
             .unwrap()
             .accept_handler(
                 hub_net::HubProtocol::AccountBackup,

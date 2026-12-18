@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
+import type { DeviceSnapshot } from "../../bridge/backend";
 import type { ConnectedPeer, ConnectedPeersSnapshot } from "../../bridge/connectedPeersBridge";
 import { deviceMessages as en } from "../../i18n/catalogs/en/devices";
 import { connectedPeerGroups, connectedPeerNames, connectedPeerPath } from "./connectedPeersModel";
+
+const device = (id: string, name: string | null, deviceGeneration = 1): DeviceSnapshot => ({
+  deviceId: id.repeat(64), deviceGeneration, status: "active", isLocal: false,
+  irohEndpointId: null, name, platform: null, addedAtMs: null, lastActiveAtMs: null,
+  unused: false, unseenSinceRestore: false, inactive: false,
+});
 
 const peer = (id: string, extra: Partial<ConnectedPeer> = {}): ConnectedPeer => ({
   endpointId: id.repeat(64), accountId: null, deviceId: null, deviceGeneration: null, isSibling: false,
@@ -47,6 +54,25 @@ describe("connected peer kinds", () => {
       en.connectedUnknown,
       en.connectedFriendRequest,
     ]);
+  });
+  it("names this account's own device from its announced name, numbering only unnamed devices", () => {
+    const named = peer("1", { kind: "own_device", deviceId: "c".repeat(64), deviceGeneration: 2 });
+    const unnamed = peer("2", { kind: "own_device", deviceId: "d".repeat(64), deviceGeneration: 1 });
+    const names = connectedPeerNames(snapshot([named, unnamed]), en, () => null,
+      [device("c", "omarchy", 2), device("d", null)]);
+    expect(names.get(named.endpointId)).toBe("omarchy");
+    expect(names.get(unnamed.endpointId)).toBe(en.otherDevice(null));
+  });
+  it("numbers unnamed siblings by the full roster, not connection order", () => {
+    const first = device("e", null);
+    const second = device("f", null);
+    const firstPeer = peer("1", { kind: "own_device", deviceId: first.deviceId, deviceGeneration: 1 });
+    const secondPeer = peer("2", { kind: "own_device", deviceId: second.deviceId, deviceGeneration: 1 });
+    for (const order of [[firstPeer, secondPeer], [secondPeer, firstPeer]]) {
+      const names = connectedPeerNames(snapshot(order), en, () => null, [second, first]);
+      expect(names.get(firstPeer.endpointId)).toBe(en.otherDevice(1));
+      expect(names.get(secondPeer.endpointId)).toBe(en.otherDevice(2));
+    }
   });
   it("uses the reported relay host and direct-path class in the caption", () => {
     expect(connectedPeerPath(peer("1", { directPaths: ["direct_lan"] }), en)).toBe(en.connectedDirectLan);

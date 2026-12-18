@@ -134,38 +134,123 @@ export function coalescedReads(read: () => Promise<void>): () => Promise<void> {
   };
 }
 
-/** The devices the review step pre-selects for removal: the unused ones. */
-export function preselectedDevices(devices: readonly OwnDeviceReview[]): Set<string> {
-  return new Set(devices.filter((device) => device.unused).map((device) => device.deviceId));
-}
-
-/** The account's other devices the strip names: unused, not removed, not already being removed. */
+/** The account's other devices the Home strip names: unused for 14 days, not removed, not already being removed. */
 export function unusedDevices(devices: readonly DeviceSnapshot[]): DeviceSnapshot[] {
   return devices.filter((device) =>
     !device.isLocal && device.status !== "revoked" && device.unused === true && device.removal == null);
 }
 
+/** The account's other devices the restore step's review names: unused or unseen since this restore. */
+export function restoreReviewDevices(devices: readonly DeviceSnapshot[]): DeviceSnapshot[] {
+  return devices.filter((device) =>
+    !device.isLocal && device.status !== "revoked" && device.removal == null &&
+    (device.unused === true || device.unseenSinceRestore === true));
+}
+
 const deviceKey = (device: { deviceId: string; deviceGeneration: number }) => `${device.deviceId}:${device.deviceGeneration}`;
 
+/** Explicit checkbox choices, keyed by device and generation; automatic choices stay derived from live flags. */
+export type RestoreChoices = ReadonlyMap<string, boolean>;
+
 /**
- * #66: the review rows the live device list still names unused (same device and generation): the
- * "Remove unused devices" notice warns only while one exists, from the same source as the strip.
+ * #66: the review rows the live device list still names for the restore step's review (same device
+ * and generation): unused or unseen since the restore. The "Remove unused devices" notice warns
+ * only while one exists; the Home strip reads only `unused` and never this signal.
  */
 export function unusedReviewRows(review: readonly OwnDeviceReview[], live: readonly DeviceSnapshot[]): OwnDeviceReview[] {
-  const unused = new Set(unusedDevices(live).map(deviceKey));
-  return review.filter((device) => unused.has(deviceKey(device)));
+  const removal = new Map(live.map((device) => [deviceKey(device), device.removal ?? null]));
+  return liveReviewRows(review, live).filter((device) =>
+    (removal.get(deviceKey(device)) ?? null) === null && (device.unused || device.unseenSinceRestore));
 }
 
 /**
- * #66: the review rows still on the account: a removed (revoked) or missing device goes, one whose
- * removal failed stays for a retry. `null` (no live list yet) keeps every row.
+ * Whether the live projection's evidence about a device is at least as fresh as the native review
+ * row's. Native review reads the RAM contact history directly, so a just-reconnected device can
+ * be fresher than the last account snapshot; a newer snapshot later supersedes that evidence.
+ */
+function liveEvidenceIsFresher(device: OwnDeviceReview, live: DeviceSnapshot): boolean {
+  if (live.lastActiveAtMs === null) return device.lastSeenMs === null;
+  if (device.lastSeenMs === null) return true;
+  return live.lastActiveAtMs >= device.lastSeenMs;
+}
+
+/**
+ * #66/#84: the review rows still on the account: a removed (revoked) or missing device goes, one
+ * whose removal failed stays for a retry. Facts and flags come from the fresher of the native
+ * review row and the latest matching live device and generation, so a fresh native observation is
+ * preserved over a stale snapshot until a newer projection supersedes it. `null` (no live list
+ * yet) keeps every row as reviewed.
  */
 export function liveReviewRows(review: readonly OwnDeviceReview[], live: readonly DeviceSnapshot[] | null): OwnDeviceReview[] {
   if (live === null) return [...review];
   const rows = new Map(live.map((device) => [deviceKey(device), device]));
-  return review.filter((device) => {
+  return review.flatMap((device) => {
     const row = rows.get(deviceKey(device));
-    return row !== undefined && row.status !== "revoked";
+    if (row === undefined || row.status === "revoked") return [];
+    if (!liveEvidenceIsFresher(device, row)) return [device];
+    // On tied contact times (including two unknown times) a cleared flag wins, so a fresh
+    // "I still use it" or restored observation is not undone by a cached warning.
+    const tied = device.lastSeenMs === row.lastActiveAtMs;
+    return [{
+      ...device,
+      name: row.name,
+      platform: row.platform,
+      lastSeenMs: row.lastActiveAtMs,
+      unused: tied ? device.unused && row.unused : row.unused,
+      unseenSinceRestore: tied ? device.unseenSinceRestore && row.unseenSinceRestore : row.unseenSinceRestore,
+      inactive: tied ? device.inactive && row.inactive : row.inactive,
+    }];
+  });
+}
+
+/** Whether a review row is checked now: the explicit choice if any, else its latest automatic flag. */
+export function reviewDeviceSelected(device: OwnDeviceReview, choices: RestoreChoices): boolean {
+  return choices.get(deviceKey(device)) ?? (device.unused || device.unseenSinceRestore);
+}
+
+/** Records one explicit checkbox choice, dropping the override once it matches the automatic state. */
+export function withReviewChoice(choices: RestoreChoices, device: OwnDeviceReview, checked: boolean): Map<string, boolean> {
+  const next = new Map(choices);
+  const key = deviceKey(device);
+  if (checked === (device.unused || device.unseenSinceRestore)) next.delete(key);
+  else next.set(key, checked);
+  return next;
+}
+
+/**
+ * The rows a removal would target now, rechecked against the latest live list: still present,
+ * not already being removed, and either explicitly chosen or automatically flagged by live facts.
+ */
+export function restoreRemovalTargets(
+  review: readonly OwnDeviceReview[],
+  live: readonly DeviceSnapshot[] | null,
+  choices: RestoreChoices,
+): OwnDeviceReview[] {
+  const removal = live === null ? null : new Map(live.map((device) => [deviceKey(device), device.removal]));
+  return liveReviewRows(review, live).filter((device) =>
+    (removal?.get(deviceKey(device)) ?? null) === null && reviewDeviceSelected(device, choices));
+}
+
+/**
+ * The confirmed removals that still stand after the password step: only the exact device and
+ * generation pairs already confirmed can remain, rechecked against fresh native facts and the
+ * current account. Automatic choices whose flags cleared drop out; deliberate choices stay.
+ */
+export function recheckedRemovalTargets(
+  confirmed: readonly OwnDeviceReview[],
+  fresh: readonly OwnDeviceReview[],
+  live: readonly DeviceSnapshot[] | null,
+  choices: RestoreChoices,
+): OwnDeviceReview[] {
+  const confirmedKeys = new Set(confirmed.map(deviceKey));
+  const freshRows = new Map(fresh.map((device) => [deviceKey(device), device]));
+  return restoreRemovalTargets(fresh, live, choices).filter((device) => {
+    const key = deviceKey(device);
+    if (!confirmedKeys.has(key)) return false;
+    const explicit = choices.get(key);
+    if (explicit !== undefined) return explicit;
+    const freshRow = freshRows.get(key);
+    return freshRow !== undefined && (freshRow.unused || freshRow.unseenSinceRestore);
   });
 }
 

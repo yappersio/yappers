@@ -27,6 +27,7 @@ import { IOSQrScanButton } from "../../shared/platform/IOSQrScanButton";
 import { ComparisonWords } from "../../shared/ui/pairing/ComparisonWords";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { OnboardingCard } from "./OnboardingCard";
+import { PairingDeviceNameField } from "./PairingDeviceNameField";
 import { toast } from "../../shared/ui/overlay/toast";
 
 
@@ -34,6 +35,8 @@ export function PairingFlow({
   pairing,
   pending,
   error,
+  deviceName,
+  onDeviceNameChange,
   onCancel,
   onRetry,
   onResume,
@@ -43,6 +46,8 @@ export function PairingFlow({
   pairing: JoinerPairingSnapshot;
   pending: boolean;
   error: string | null;
+  deviceName: string;
+  onDeviceNameChange(value: string): void;
   onCancel(): void;
   onRetry(): void;
   onResume(): void;
@@ -53,6 +58,9 @@ export function PairingFlow({
   const copy = messages.onboarding;
   const [whyOpen, setWhyOpen] = useState(false);
   const noticed = useRef<string | null>(null);
+  const nameField = (
+    <PairingDeviceNameField value={deviceName} onChange={onDeviceNameChange} />
+  );
   useEffect(() => {
     if (pairing.state === "waiting" && pairing.replaced_previous_session && noticed.current !== pairing.session_id) {
       noticed.current = pairing.session_id;
@@ -79,6 +87,7 @@ export function PairingFlow({
           expiresAtMs={pairing.expires_at_ms}
           error={error}
           cancel={cancel(pending)}
+          nameField={nameField}
           onStartFromCode={onStartFromCode}
           onNewCode={onRetry}
           refresh={<HubButton disabled={pending} state={Boolean(pending) ? "busy" : "idle"} onClick={onRetry}>{copy.refreshPairing}</HubButton>}
@@ -94,6 +103,7 @@ export function PairingFlow({
           feedbackLines={error ? 1 : 0}
           actions={<>{cancel(false)}</>}
         >
+          {nameField}
           <ComparisonWords
             words={pairing.words}
             accountLabel={copy.comparisonJoinerAccount}
@@ -123,6 +133,7 @@ export function PairingFlow({
           title={copy.reachingOtherDevice}
           detail={copy.codeConnectingStep}
           error={error}
+          nameField={nameField}
           cancel={cancel(pending)}
         />
       );
@@ -132,6 +143,7 @@ export function PairingFlow({
           title={copy.accountSyncing}
           detail={copy.accountSyncingDetail}
           error={error}
+          nameField={nameField}
           cancel={cancel(pending)}
         />
       );
@@ -141,6 +153,7 @@ export function PairingFlow({
           title={copy.devicePreparing}
           detail={copy.devicePreparingDetail}
           error={error}
+          nameField={nameField}
           cancel={cancel(pending)}
         />
       );
@@ -245,6 +258,7 @@ function WaitingPairing({
   error,
   cancel,
   refresh,
+  nameField,
   onStartFromCode,
   onNewCode,
 }: {
@@ -255,6 +269,7 @@ function WaitingPairing({
   error: string | null;
   cancel: ReactNode;
   refresh: ReactNode;
+  nameField: ReactNode;
   onStartFromCode(code: string): void;
   onNewCode(): void;
 }) {
@@ -273,6 +288,7 @@ function WaitingPairing({
       feedbackLines={error ? 1 : 0}
       actions={<>{refresh}{cancel}</>}
     >
+      {nameField}
       <PairingCodeDisplay
         code={code}
         shortCode={shortCode}
@@ -314,11 +330,13 @@ function PairingProgress({
   title,
   detail,
   error,
+  nameField,
   cancel,
 }: {
   title: string;
   detail: string;
   error: string | null;
+  nameField?: ReactNode;
   cancel: ReactNode;
 }) {
   return (
@@ -330,6 +348,7 @@ function PairingProgress({
       feedback={<ErrorLine error={error} />}
       actions={cancel}
     >
+      {nameField}
       <HubStatusStage step={detail} />
     </OnboardingCard>
   );

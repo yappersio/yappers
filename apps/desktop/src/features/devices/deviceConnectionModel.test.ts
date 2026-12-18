@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { DeviceSnapshot } from "../../bridge/backend";
 import type { ConnectedPeersSnapshot } from "../../bridge/connectedPeersBridge";
-import { deviceConnectionView } from "./deviceConnectionModel";
+import { deviceConnectionLastSeenMs, deviceConnectionView, type DeviceConnectionView } from "./deviceConnectionModel";
 const binding = { accountId: "a".repeat(64), localDeviceId: "b".repeat(64), localDeviceGeneration: 1 };
-const device: DeviceSnapshot = { unused: false, inactive: false, deviceId: "c".repeat(64), deviceGeneration: 1, status: "active", isLocal: false,
+const device: DeviceSnapshot = { unused: false, unseenSinceRestore: false, inactive: false, deviceId: "c".repeat(64), deviceGeneration: 1, status: "active", isLocal: false,
   irohEndpointId: "d".repeat(64), name: null, platform: null, addedAtMs: 999, lastActiveAtMs: 999 };
 const value = (): ConnectedPeersSnapshot => ({ ...binding, capturedAtMs: 1000, available: true, partial: false,
   homeRelayHost: null, privateMode: false, peers: [],
@@ -50,5 +50,20 @@ describe("device authority is not live status", () => {
     snapshot.deviceConnections = [];
     expect(deviceConnectionView(device, binding, { ...snapshot, partial: true }, 1000)).toEqual({ state: "unknown", lastSeenMs: null });
     expect(deviceConnectionView(device, binding, null, 1000)).toEqual({ state: "unknown", lastSeenMs: null });
+  });
+});
+
+describe("one last-seen reading for status and the date row (#79)", () => {
+  const snapshot = value();
+  snapshot.deviceConnections[0] = { ...snapshot.deviceConnections[0], online: false, lastSeenMs: 5000 };
+  const offline: DeviceConnectionView = deviceConnectionView(device, binding, snapshot, 5000);
+  it("suppresses the historical date while online", () => {
+    const online: DeviceConnectionView = { state: "online", lastSeenMs: null };
+    expect(deviceConnectionLastSeenMs({ ...device, lastActiveAtMs: 999 }, online)).toBeNull();
+  });
+  it("shows the freshest known time when offline", () => {
+    expect(deviceConnectionLastSeenMs({ ...device, lastActiveAtMs: 999 }, offline)).toBe(5000);
+    expect(deviceConnectionLastSeenMs({ ...device, lastActiveAtMs: 6000 }, offline)).toBe(6000);
+    expect(deviceConnectionLastSeenMs({ ...device, lastActiveAtMs: 999 }, { state: "offline", lastSeenMs: null })).toBe(999);
   });
 });

@@ -59,6 +59,7 @@ export const deviceMessages = {
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Direct" : path === "relayed" ? "Via relais" : "Chemin inconnu",
   ledgerTitle: "Tes appareils",
   ledgerDescription: "Cet appareil d'abord, puis tes autres appareils.",
+  hideRemoved: "Masquer les appareils retirés",
   securityNotesTitle: "Notes de sécurité",
   rootSeedNote:
     "Tes mots de récupération contrôlent ton compte. Ils ne sont jamais envoyés à un appareil que tu associes.",
@@ -105,6 +106,12 @@ export const deviceMessages = {
   nameLabel: "Nom",
   platformLabel: "Plateforme",
   addedLabel: "Ajouté",
+  lastSeenLabel: "Dernière activité",
+  rename: "Renommer",
+  renameTitle: "Renommer cet appareil",
+  renameDescription: "Le nom que vos autres appareils voient pour celui-ci.",
+  renameLabel: "Nom de l'appareil",
+  renameReset: "Utiliser le nom de l'ordinateur",
   platform: (platform: string): string => {
     switch (platform) {
       case "windows":
@@ -297,6 +304,12 @@ export const deviceMessages = {
       return plural === "one" ? `${count} appareil retiré` : `${count} appareils retirés`;
     },
     removeIncomplete: "Certains appareils n'ont pas été retirés. Réessaie depuis Appareils.",
+    removeSkipped: (count: number) => {
+      const plural = new Intl.PluralRules("fr-FR").select(count);
+      return plural === "one"
+        ? "1 appareil sélectionné n'a pas été retiré car il n'est plus éligible."
+        : `${count} appareils sélectionnés n'ont pas été retirés car ils ne sont plus éligibles.`;
+    },
     confirmTitle: "Ta sauvegarde a été trouvée",
     settingsOverwrite: "Terminer la restauration peut remplacer les réglages de cet appareil par ceux de la sauvegarde.",
     targetChanged: "Cette sauvegarde n’est plus disponible pour la restauration.",

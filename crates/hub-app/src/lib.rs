@@ -924,6 +924,8 @@ pub struct HubApp {
     friend_recovery_hints: account_restore::friends::FriendRecoveryHints,
     /// #34: this account's devices' declared labels and last-run times ([`own_devices`]).
     own_devices: own_devices::OwnDevicesState,
+    /// Pending declaration-cache refreshes shared with document-sync workers.
+    own_devices_refresh: Arc<own_devices::OwnDevicesRefreshState>,
     sibling_wake: sibling_wake::WakeState,
     /// A-12: the friend packet connections every delivery attempt reuses, one
     /// per peer device while a conversation is active; the network that stops
@@ -1265,6 +1267,7 @@ impl HubApp {
             account_restore: account_restore::AccountRestoreState::default(),
             friend_recovery_hints: account_restore::friends::FriendRecoveryHints::default(),
             own_devices: own_devices::OwnDevicesState::default(),
+            own_devices_refresh: Arc::new(own_devices::OwnDevicesRefreshState::default()),
             sibling_wake: Default::default(),
             friend_packet_connections: hub_net::ConnectionPool::default(),
             blob_connections: hub_net::BlobConnectionPool::default(),
@@ -2589,12 +2592,13 @@ impl HubApp {
             .device_connection_observations
             .last_seen(owner, peer_device.0, peer_device.1)
             .is_none();
+        let warned = self.own_device_warned(peer_device, now_ms);
         if self.device_connection_observations.note_live(
             owner,
             peer_device.0,
             peer_device.1,
             now_ms,
-        ) && first
+        ) && (first || (warned && !self.own_device_warned(peer_device, now_ms)))
         {
             self.notify_account_projection_changed(account);
         }
@@ -2615,13 +2619,22 @@ impl HubApp {
             local_device_id: local_device,
             local_device_generation: local_generation,
         };
+        let mut cleared_warning = false;
         for (peer, generation) in peers.iter().take(64) {
-            self.device_connection_observations.note_live(
+            let subject = (*peer, *generation);
+            let warned = self.own_device_warned(subject, captured_at_ms);
+            let recorded = self.device_connection_observations.note_live(
                 owner,
                 *peer,
                 *generation,
                 captured_at_ms,
             );
+            if recorded && warned && !self.own_device_warned(subject, captured_at_ms) {
+                cleared_warning = true;
+            }
+        }
+        if cleared_warning {
+            self.notify_account_projection_changed(account);
         }
     }
 }

@@ -43,7 +43,7 @@ import {
  * or an app room's pinned app (S6; `pin` says whether it keeps the room's data). Answers the
  * instance's catalog key, the id App info and the trust card's catalog badge read.
  */
-async function sendApp(
+export async function sendApp(
   chat: WebxdcChat,
   fileName: string,
   bundle: Uint8Array,
@@ -63,6 +63,20 @@ async function sendApp(
   const operationId = await webxdcSendChannelInstance(chat.roomId, chat.channelId, fileName, bundle, setup);
   const app = await refreshChannelApp(chat.roomId, chat.channelId, operationId);
   return app?.instance ?? null;
+}
+
+/** Sends a picked app and remembers the signed catalog source of a catalog pick. */
+export async function sendAppWithCatalog(
+  chat: WebxdcChat,
+  fileName: string,
+  bundle: Uint8Array,
+  pin: WebxdcPinOptions,
+  setup: YappSetupValues | null,
+  catalog: YappPick["catalog"],
+): Promise<string | null> {
+  const instance = await sendApp(chat, fileName, bundle, pin, setup);
+  if (instance !== null && catalog !== null) rememberCatalogSource(instance, catalog);
+  return instance;
 }
 
 /** A picked Yapp waiting for its setup values. */
@@ -97,8 +111,7 @@ export function WebxdcAddDialog() {
     setBusy(true);
     setError(null);
     try {
-      const instance = await sendApp(target, picked.fileName, picked.bytes, pin, values);
-      if (instance !== null && picked.catalog !== null) rememberCatalogSource(instance, picked.catalog);
+      await sendAppWithCatalog(target, picked.fileName, picked.bytes, pin, values, picked.catalog);
       toast.show({ tone: "positive", title: text.pickerSent(picked.name) });
       close();
     } catch (failure) {

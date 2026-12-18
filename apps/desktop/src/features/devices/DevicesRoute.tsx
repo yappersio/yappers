@@ -1,5 +1,5 @@
 import { ArrowLeft, KeyRound, Link2 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 
 import { useSnapshotCoordinator } from "../../app/bootstrap/SnapshotOwner";
@@ -20,7 +20,7 @@ import { useDeviceRevocation } from "./deviceRevocationState";
 import { deviceRevocationProjection } from "./deviceRevocationProjection";
 import { DeviceLedger } from "./DeviceLedger";
 import { DevicesNav } from "./DevicesNav";
-import { deviceStateCounts, deviceTargetKey, type DevicesProjection, type DeviceTarget } from "./deviceModel";
+import { deviceStateCounts, deviceTargetKey, selectedDeviceAfterPanel, type DevicesProjection, type DeviceTarget } from "./deviceModel";
 import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 
 /** The page's title, after the way back to Settings when Settings' navigator opened it (F20). */
@@ -75,6 +75,13 @@ export function DevicesRoute({
   const [selected, setSelected] = useState<{ target: DeviceTarget; sessionId: number } | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const nextSessionId = useRef(1);
+  const mobile = isMobileRuntime();
+
+  useEffect(() => {
+    if (selected === null) return;
+    const next = selectedDeviceAfterPanel(selected.target, mobile, context.mode === "overlay", context.shown);
+    if (next === null) setSelected(null);
+  }, [context.mode, context.shown, mobile, selected]);
 
   if (projection === null) {
     return (
@@ -154,7 +161,6 @@ export function DevicesRoute({
   );
 
   const selectedTarget = selected?.target ?? null;
-  const mobile = isMobileRuntime();
   const ledger = { accountId: projection.accountId, devices: projection.devices, selected: selectedTarget, onSelect: inspect };
 
   return (
@@ -246,6 +252,7 @@ export function DevicesRoute({
             target={selected.target}
             sessionId={selected.sessionId}
             onClose={() => setSelected(null)}
+            embedded={mobile}
           />
         </ContextSlot>
       )}

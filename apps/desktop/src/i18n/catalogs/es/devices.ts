@@ -55,6 +55,7 @@ export const deviceMessages = {
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Directa" : path === "relayed" ? "Por retransmisión" : "Ruta desconocida",
   ledgerTitle: "Tus dispositivos",
   ledgerDescription: "Este dispositivo primero, luego tus otros dispositivos.",
+  hideRemoved: "Ocultar dispositivos revocados",
   securityNotesTitle: "Notas de seguridad",
   rootSeedNote:
     "Tus palabras de recuperación controlan tu cuenta. Nunca se envían a un dispositivo que emparejas.",
@@ -95,6 +96,12 @@ export const deviceMessages = {
   nameLabel: "Nombre",
   platformLabel: "Plataforma",
   addedLabel: "Añadido",
+  lastSeenLabel: "Visto por última vez",
+  rename: "Renombrar",
+  renameTitle: "Renombrar este dispositivo",
+  renameDescription: "El nombre que tus otros dispositivos ven para este.",
+  renameLabel: "Nombre del dispositivo",
+  renameReset: "Usar el nombre del equipo",
   platform: (platform: string): string => {
     switch (platform) {
       case "windows":
@@ -281,6 +288,12 @@ export const deviceMessages = {
       return rules.select(count) === "one" ? "1 dispositivo quitado" : `${count} dispositivos quitados`;
     },
     removeIncomplete: "Algunos dispositivos no se quitaron. Inténtalo de nuevo desde Dispositivos.",
+    removeSkipped: (count: number) => {
+      const rules = new Intl.PluralRules("es-ES");
+      return rules.select(count) === "one"
+        ? "1 dispositivo seleccionado no se quitó porque ya no es elegible."
+        : `${count} dispositivos seleccionados no se quitaron porque ya no son elegibles.`;
+    },
     confirmTitle: "Se encontró tu copia de seguridad",
     settingsOverwrite: "Al completar la restauración, es posible que los ajustes de la copia sustituyan a los de este dispositivo.",
     targetChanged: "Esta copia de seguridad ya no está disponible para restaurar.",

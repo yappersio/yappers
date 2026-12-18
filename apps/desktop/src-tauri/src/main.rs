@@ -7,6 +7,12 @@
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    // Linux: the AppImage's WebKitGTK opens a blank window on NVIDIA Wayland without this.
+    // SAFETY: this is the first startup action, before Tauri or any worker threads.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        hub_desktop_lib::disable_dmabuf_renderer()
+    };
     // SAFETY: this is the first startup action, before Tauri or any worker threads.
     unsafe { hub_desktop_lib::clear_webview_runtime_overrides() };
     #[cfg(feature = "mimalloc")]

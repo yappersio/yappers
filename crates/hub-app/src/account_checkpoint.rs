@@ -610,8 +610,18 @@ impl<'app> AccountCheckpointUseCases<'app> {
             identity.account_id(),
             prepared.base.device_features(),
         );
-        let label = self.app.local_device_label();
         let current = prepared.base.device_features().get(&own);
+        // A chosen override or the machine's current default label comes first; a previously
+        // signed automatic name must not pin an old host name after the OS changes.
+        let label = self.app.local_device_label().or_else(|| {
+            if self.app.local_device_label_edited() {
+                None
+            } else {
+                current.and_then(|declared| declared.label.clone())
+            }
+        });
+        self.app
+            .adopt_declared_local_device_label(label.clone());
         // #34: the declaration is this device's label and its daily "last ran" evidence for its
         // siblings (`own_devices`).
         if current.is_some_and(|declared| {

@@ -6,14 +6,23 @@
 //!   (`account_checkpoint`). The declaration's signed `created_at_ms` is when that device last
 //!   ran; account sync and the encrypted backup carry it to every device of the account and to
 //!   nobody else (account-core operations go only to the account's own devices). A live account
-//!   sync with a sibling (RAM, `device_connection_observations`) counts too. A time ahead of
-//!   this clock counts as at most [`ALLOWED_CLOCK_SKEW_MS`] ahead.
-//! - **Unused** ([`UNUSED_AFTER_MS`]): not seen for 14 days, or, on a device restored from the
-//!   recovery words, not seen since that restore. The UI's strip and the restore step read it.
+//!   sync with a sibling (RAM, `device_connection_observations`) counts too, but every live
+//!   observation is process-local and lost on restart: after a launch only the signed
+//!   declarations remain until the next live sync. A time ahead of this clock counts as at most
+//!   [`ALLOWED_CLOCK_SKEW_MS`] ahead.
+//! - **Restore time.** A device restored from the recovery words keeps the backup search
+//!   window's `opened_ms` in the store as its restore time (`restored_at_ms`). The window opens
+//!   once for that restore; opening, skipping, backgrounding or closing it never resets
+//!   `opened_ms`, and a later launch leaves the existing window as it is.
+//! - **Unused** ([`UNUSED_AFTER_MS`]): not seen for 14 days. The Home strip reads it.
+//! - **Unseen since restore**: on a device restored from the recovery words, an active device
+//!   not seen since that restore. Only the restore step's device review reads it, never the Home
+//!   strip; a device unseen for less than [`UNUSED_AFTER_MS`] is not unused just because it was
+//!   not seen since the restore.
 //! - **Inactive** ([`INACTIVE_AFTER_MS`]): not seen for 30 days. Computed, never stored and
 //!   never a governance change: this device stops retrying account sync with it and stops
 //!   dialing it directly; its first verified contact makes it active again and the normal sync
-//!   catches it up. Unknown evidence is never inactive.
+//!   catches it up. Unknown evidence is never unused or inactive.
 use std::{
     collections::BTreeMap,
     sync::{Mutex, PoisonError},
@@ -22,9 +31,10 @@ use std::{
 use hub_core::{
     bounded::BoundedString,
     domain::{DEVICE_LABEL_NAME_BYTES, DEVICE_LABEL_PLATFORM_BYTES, DeviceLabel},
-    ids::{AccountId, DeviceId},
+    ids::{AccountId, DeviceId, OperationId},
     limits::ALLOWED_CLOCK_SKEW_MS,
 };
+use hub_crypto::DeviceKeyBundle;
 use hub_viewbase::DeviceFeatureProjection;
 
 /// The newest record (by source sequence) of each device the manifest lists as active, `skip`
@@ -61,11 +71,19 @@ pub const INACTIVE_AFTER_MS: u64 = 30 * DAY_MS;
 /// A device declares itself again once its newest declaration is this old.
 pub(crate) const DECLARATION_REFRESH_MS: u64 = DAY_MS;
 
+/// This process's local device label and whether a person chose it (a rename) rather than the
+/// machine's host name being filled in at startup.
+#[derive(Default)]
+struct LocalLabel {
+    value: Option<DeviceLabel>,
+    edited: bool,
+}
+
 /// The newest declaration of each device of the local account, as the last prepared account
 /// view held it, and this device's own label.
 #[derive(Default)]
 pub(crate) struct OwnDevicesState {
-    label: Mutex<Option<DeviceLabel>>,
+    label: Mutex<LocalLabel>,
     #[expect(
         clippy::type_complexity,
         reason = "One account-owned declaration book indexes exact device generations."
@@ -81,6 +99,40 @@ struct Declared {
     label: Option<DeviceLabel>,
 }
 
+/// Accounts with committed device-declaration changes whose cache refresh is still due. Each
+/// commit advances the account's revision; a successful refresh clears only the revision it read.
+#[derive(Default)]
+pub(crate) struct OwnDevicesRefreshState {
+    pending: Mutex<BTreeMap<AccountId, u64>>,
+}
+
+impl OwnDevicesRefreshState {
+    pub(crate) fn note_changed(&self, account: AccountId) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = pending
+            .get(&account)
+            .copied()
+            .unwrap_or(0)
+            .wrapping_add(1);
+        pending.insert(account, if next == 0 { 1 } else { next });
+    }
+
+    fn pending_version(&self, account: AccountId) -> Option<u64> {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&account)
+            .copied()
+    }
+
+    fn clear_if_unchanged(&self, account: AccountId, covered: u64) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if pending.get(&account) == Some(&covered) {
+            pending.remove(&account);
+        }
+    }
+}
+
 /// One other device of the account, for the restore step and the Devices page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnDeviceReview {
@@ -90,8 +142,10 @@ pub struct OwnDeviceReview {
     pub name: Option<String>,
     pub platform: Option<String>,
     pub last_seen_ms: Option<u64>,
-    /// Not seen for [`UNUSED_AFTER_MS`], or not since this device was restored.
+    /// Not seen for [`UNUSED_AFTER_MS`].
     pub unused: bool,
+    /// On a restored device, not seen since that restore: the restore step's review uses it.
+    pub unseen_since_restore: bool,
     /// Not seen for [`INACTIVE_AFTER_MS`].
     pub inactive: bool,
 }
@@ -164,18 +218,40 @@ fn unseen_for(last_seen: Option<u64>, now_ms: u64, limit: u64) -> bool {
     last_seen.is_some_and(|seen| now_ms.saturating_sub(seen) >= limit)
 }
 
+/// Whether an active device was not seen since this device's restore. The restore step's
+/// signal only: the Home strip uses [`unseen_for`] with [`UNUSED_AFTER_MS`].
+fn unseen_since_restore(seen: Option<u64>, restored_at_ms: Option<u64>) -> bool {
+    restored_at_ms.is_some_and(|restored| seen.is_none_or(|seen| seen < restored))
+}
+
 impl HubApp {
-    /// This device's name and platform, which its declarations carry to its siblings. Bounded to
-    /// the label's limits; blank parts leave the label out.
-    pub fn set_local_device_label(&self, name: &str, platform: &str) {
-        let label = bounded::<DEVICE_LABEL_NAME_BYTES>(name)
-            .zip(bounded::<DEVICE_LABEL_PLATFORM_BYTES>(platform))
+    fn write_local_device_label(&self, name: &str, platform: &str, edited: bool) {
+        let platform = bounded::<DEVICE_LABEL_PLATFORM_BYTES>(platform);
+        let name = if name.trim().is_empty() && !edited {
+            platform.as_ref().map_or("", |value| value.as_str())
+        } else {
+            name
+        };
+        let value = bounded::<DEVICE_LABEL_NAME_BYTES>(name)
+            .zip(platform)
             .map(|(name, platform)| DeviceLabel { name, platform });
         *self
             .own_devices
             .label
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = label;
+            .unwrap_or_else(PoisonError::into_inner) = LocalLabel { value, edited };
+    }
+
+    /// This device's name and platform, which its declarations carry to its siblings. Bounded to
+    /// the label's limits; blank parts leave the label out.
+    pub fn set_local_device_label(&self, name: &str, platform: &str) {
+        self.write_local_device_label(name, platform, true);
+    }
+
+    /// The machine's default label at startup: it does not mark the person as having renamed this
+    /// device, so a declaration already carrying a chosen name is kept.
+    pub fn init_local_device_label(&self, name: &str, platform: &str) {
+        self.write_local_device_label(name, platform, false);
     }
 
     pub(crate) fn local_device_label(&self) -> Option<DeviceLabel> {
@@ -183,7 +259,108 @@ impl HubApp {
             .label
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .value
             .clone()
+    }
+
+    /// The name this device currently shows for itself: the chosen label or the default.
+    pub fn local_device_label_name(&self) -> Option<String> {
+        self.local_device_label()
+            .map(|label| label.name.as_str().to_owned())
+    }
+
+    pub(crate) fn local_device_label_edited(&self) -> bool {
+        self.own_devices
+            .label
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .edited
+    }
+
+    /// Keeps the label a signed declaration already carries when this process has not renamed
+    /// the device; a device restarted with a chosen name keeps it.
+    pub(crate) fn adopt_declared_local_device_label(&self, label: Option<DeviceLabel>) {
+        let mut current = self
+            .own_devices
+            .label
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !current.edited {
+            current.value = label;
+        }
+    }
+
+    /// Renames this device and publishes the declaration at once so the account's other devices
+    /// learn the new label. A failure leaves the previous local label in place.
+    pub fn rename_local_device(
+        &self,
+        device: &DeviceKeyBundle,
+        name: &str,
+        platform: &str,
+        now_ms: u64,
+    ) -> Result<Option<OperationId>, crate::AccountCheckpointError> {
+        self.redeclare_local_device_label(device, name, platform, now_ms, true)
+    }
+
+    /// Resets this device's label to the machine's default name and publishes it, so automatic
+    /// names follow the OS again. A failure leaves the previous local label in place.
+    pub fn reset_local_device_label(
+        &self,
+        device: &DeviceKeyBundle,
+        name: &str,
+        platform: &str,
+        now_ms: u64,
+    ) -> Result<Option<OperationId>, crate::AccountCheckpointError> {
+        self.redeclare_local_device_label(device, name, platform, now_ms, false)
+    }
+
+    fn redeclare_local_device_label(
+        &self,
+        device: &DeviceKeyBundle,
+        name: &str,
+        platform: &str,
+        now_ms: u64,
+        edited: bool,
+    ) -> Result<Option<OperationId>, crate::AccountCheckpointError> {
+        let previous = self
+            .own_devices
+            .label
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let previous_value = previous.value.clone();
+        let previous_edited = previous.edited;
+        drop(previous);
+        self.write_local_device_label(name, platform, edited);
+        // A reset with no resolvable default still clears the signed label instead of letting
+        // declaration publication fall back to the name it is clearing.
+        if !edited && self.local_device_label().is_none() {
+            self.own_devices
+                .label
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .edited = true;
+        }
+        match self.account_checkpoints().declare_device(device, now_ms) {
+            Ok(operation) => {
+                if operation.is_some()
+                    && let Ok(Some(identity)) = self.store().local_identity()
+                {
+                    self.notify_account_state_changed(identity.account_id());
+                }
+                Ok(operation)
+            }
+            Err(error) => {
+                *self
+                    .own_devices
+                    .label
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = LocalLabel {
+                    value: previous_value,
+                    edited: previous_edited,
+                };
+                Err(error)
+            }
+        }
     }
 
     pub(crate) fn observe_own_device_declarations(
@@ -194,18 +371,29 @@ impl HubApp {
         self.own_devices.observe(account, features);
     }
 
-    /// Refresh the local label cache from signed declarations before the
-    /// Devices page re-reads the governance-backed device list.
-    pub(crate) fn refresh_restored_devices(&self, account: AccountId) {
-        crate::run_store_work(|| {
-            if let Ok(prepared) = self.prepare_rebuilt_account_view(account) {
-                self.observe_own_device_declarations(account, prepared.base.device_features());
-                let _ = self.publish_state_invalidation(
-                    account,
-                    [crate::StateInvalidationScope::AccountProjection],
-                );
-            }
+    pub(crate) fn own_devices_refresh_needed(&self, account: AccountId) -> bool {
+        self.own_devices_refresh.pending_version(account).is_some()
+    }
+
+    /// Refresh the local label cache from signed declarations after account sync brings in a
+    /// sibling's declaration (and before the Devices page re-reads the device list).
+    pub(crate) fn refresh_own_devices(&self, account: AccountId) {
+        let covered = self.own_devices_refresh.pending_version(account);
+        let refreshed = crate::run_store_work(|| {
+            let Ok(prepared) = self.prepare_rebuilt_account_view(account) else {
+                return false;
+            };
+            self.observe_own_device_declarations(account, prepared.base.device_features());
+            self.publish_state_invalidation(
+                account,
+                [crate::StateInvalidationScope::AccountProjection],
+            )
+            .is_ok()
         });
+        if refreshed && let Some(covered) = covered {
+            self.own_devices_refresh
+                .clear_if_unchanged(account, covered);
+        }
     }
 
     fn own_device_last_seen(
@@ -251,6 +439,13 @@ impl HubApp {
         )
     }
 
+    /// Whether `device` currently carries a warning derived from its last-seen evidence, so a
+    /// verified contact that clears one refreshes the account projection.
+    pub(crate) fn own_device_warned(&self, device: (DeviceId, u32), now_ms: u64) -> bool {
+        self.own_device_seen(device, DeviceAuthorityStatus::Active, now_ms)
+            .is_some_and(|seen| seen.unused || seen.unseen_since_restore || seen.inactive)
+    }
+
     /// What the account's records and this device's observations say of `device`, another
     /// device of the local account with authority `status`, from the declarations the last
     /// prepared account view held (no rebuild).
@@ -270,8 +465,7 @@ impl HubApp {
             .and_then(|declared| declared.label);
         let seen = self.own_device_last_seen(identity, device, now_ms);
         let active = status == DeviceAuthorityStatus::Active;
-        let before_restore =
-            restored_at.is_some_and(|restored| seen.is_none_or(|seen| seen < restored));
+        let before_restore = unseen_since_restore(seen, restored_at);
         Some(OwnDeviceReview {
             device_id: device.0,
             device_generation: device.1,
@@ -279,7 +473,8 @@ impl HubApp {
             name: label.as_ref().map(|label| label.name.as_str().to_owned()),
             platform: label.map(|label| label.platform.as_str().to_owned()),
             last_seen_ms: seen,
-            unused: active && (before_restore || unseen_for(seen, now_ms, UNUSED_AFTER_MS)),
+            unused: active && unseen_for(seen, now_ms, UNUSED_AFTER_MS),
+            unseen_since_restore: active && before_restore,
             inactive: active && unseen_for(seen, now_ms, INACTIVE_AFTER_MS),
         })
     }
@@ -377,8 +572,31 @@ mod tests {
             !unseen_for(None, now, INACTIVE_AFTER_MS),
             "unknown is never inactive"
         );
+        assert!(
+            !unseen_for(None, now, UNUSED_AFTER_MS),
+            "unknown is never unused"
+        );
         assert!(unseen_for(Some(now - 30 * DAY_MS), now, INACTIVE_AFTER_MS));
         assert!(!unseen_for(Some(now - 29 * DAY_MS), now, INACTIVE_AFTER_MS));
+    }
+
+    /// #84: on a restored device, a sibling seen 10 minutes ago (or never seen) is not unused;
+    /// only fourteen silent days make it unused. The restore step keeps its own signal for a
+    /// sibling not seen since the restore.
+    #[test]
+    fn a_restored_device_is_unused_only_after_fourteen_silent_days() {
+        let restored = 100 * DAY_MS;
+        let ten_minutes = 10 * 60 * 1_000;
+        let now = restored + ten_minutes;
+        let recent = Some(now);
+        assert!(!unseen_for(recent, now, UNUSED_AFTER_MS));
+        assert!(!unseen_since_restore(recent, Some(restored)));
+        assert!(!unseen_for(None, now, UNUSED_AFTER_MS));
+        assert!(unseen_since_restore(None, Some(restored)));
+        let now = restored + 15 * DAY_MS;
+        assert!(unseen_for(Some(now - 15 * DAY_MS), now, UNUSED_AFTER_MS));
+        assert!(unseen_since_restore(Some(restored - 1), Some(restored)));
+        assert!(!unseen_since_restore(Some(restored), Some(restored)));
     }
 
     #[test]

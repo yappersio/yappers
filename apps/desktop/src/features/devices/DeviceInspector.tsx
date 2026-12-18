@@ -18,6 +18,9 @@ import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { DeviceRemovalCue } from "./DeviceRemovalCue";
+import { RenameDeviceDialog } from "./RenameDeviceDialog";
+import { deviceConnectionLastSeenMs } from "./deviceConnectionModel";
+import { useDeviceConnectionView } from "./deviceConnectionStore";
 import { DeviceStateCue } from "./DeviceStateCue";
 import { DeviceCleanupPicker } from "./DeviceCleanupPicker";
 import { deviceRevokeRequest, type DeviceCleanupChoice } from "./deviceRevoke";
@@ -41,18 +44,22 @@ import { revokeNote, type RevokeNote } from "./governanceModel";
  * The prop shape (`projection`, `target`, `sessionId`) matches `shared/utility/InspectorHost.tsx`
  * (shared, unedited): a device selected from Home or the command palette still opens this same
  * component as its Utility Layer overlay; `device` is `null` once the target drops out of the
- * account snapshot -- the stale, "not found" state.
+ * account snapshot -- the stale, "not found" state. `embedded` is for the phone's one side
+ * panel, whose own header already names the panel and holds its close: the inspector then
+ * draws no second header or close.
  */
 export function DeviceInspector({
   projection,
   target,
   sessionId,
   onClose,
+  embedded = false,
 }: {
   projection: DevicesProjection;
   target: DeviceTarget;
   sessionId: number;
   onClose(): void;
+  embedded?: boolean;
 }) {
   const { messages, localeTag } = useI18n();
   const text = messages.devices;
@@ -61,7 +68,10 @@ export function DeviceInspector({
   const openModal = useUtilityStore((state) => state.openModal);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [retryingRemoval, setRetryingRemoval] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const device = findProjectedDevice(projection, target);
+  const connection = useDeviceConnectionView(projection.accountId, device);
+  const lastSeenMs = device === null ? null : deviceConnectionLastSeenMs(device, connection);
   const name =
     device === null ? text.inspectorTitle : deviceDisplayName(device, projection.devices, text);
 
@@ -128,6 +138,7 @@ export function DeviceInspector({
   return (
     <>
     <SheetPanel data-device-target={deviceTargetKey(target)} data-request-generation={sessionId}>
+      {!embedded && (
       <header className="device-inspector-header">
         <span className="device-inspector-icon" aria-hidden="true">
           {device === null ? <ShieldAlert size={20} /> : <Laptop size={20} />}
@@ -150,6 +161,7 @@ export function DeviceInspector({
           icon={<CloseIcon aria-hidden="true" size={18} />}
         />
       </header>
+      )}
 
       {device === null ? (
         <div className="device-inspector-stale" role="status">
@@ -165,7 +177,7 @@ export function DeviceInspector({
                 <DeviceStateCue status={device.status} />
                 {device.removal != null
                   ? <DeviceRemovalCue removal={device.removal} />
-                  : <DeviceConnectionCue accountId={projection.accountId} device={device} />}
+                  : <DeviceConnectionCue accountId={projection.accountId} device={device} connection={connection} />}
                 {device.removal === "failed" && projection.isAdmin && (
                   <HubButton
                     type="button"
@@ -180,10 +192,22 @@ export function DeviceInspector({
                 )}
               </dd>
             </div>
-            {device.name !== null && (
+            {(device.name !== null || device.isLocal || embedded) && (
               <div>
                 <dt data-type="section-label">{text.nameLabel}</dt>
-                <dd dir="auto">{device.name}</dd>
+                <dd dir="auto">
+                  {device.name ?? name}
+                  {device.isLocal && (
+                    <HubButton
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setRenaming(true)}
+                    >
+                      {text.rename}
+                    </HubButton>
+                  )}
+                </dd>
               </div>
             )}
             {device.platform !== null && (
@@ -196,6 +220,12 @@ export function DeviceInspector({
               <div>
                 <dt data-type="section-label">{text.addedLabel}</dt>
                 <dd>{formatDateTime(device.addedAtMs, localeTag)}</dd>
+              </div>
+            )}
+            {!device.isLocal && lastSeenMs !== null && (
+              <div>
+                <dt data-type="section-label">{text.lastSeenLabel}</dt>
+                <dd>{formatDateTime(lastSeenMs, localeTag)}</dd>
               </div>
             )}
 
@@ -271,6 +301,13 @@ export function DeviceInspector({
         </>
       )}
     </SheetPanel>
+    {renaming && device?.isLocal === true && (
+      <RenameDeviceDialog
+        currentName={device.name ?? ""}
+        onSnapshot={(snapshot) => canonicalStore.getState().acceptSnapshot(snapshot)}
+        onClose={() => setRenaming(false)}
+      />
+    )}
     {password.prompt}
     </>
   );

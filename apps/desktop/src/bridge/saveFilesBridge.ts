@@ -54,9 +54,9 @@ function parseSavedFile(value: unknown): SavedFile | null {
 }
 
 /**
- * Saves `diagnostics` (the plain-text report of `diagnosticsReport`) with the desktop's recent log
- * to a file the user picks. The log is the desktop's own, kept in memory, and every secret shaped
- * text is cut out of the file. `null`: the user cancelled.
+ * Saves `diagnostics` (the plain-text report of `diagnosticsReport`) with the desktop's current
+ * and previous sessions' logs to a file the user picks. The host decrypts the rotated log files
+ * and cuts every secret shaped text out of the file. `null`: the user cancelled.
  */
 export async function saveLogs(diagnostics: string, filterName: string): Promise<SavedFile | null> {
   return invoke<unknown>("save_logs", { diagnostics, filterName }).then(parseSavedFile);

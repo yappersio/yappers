@@ -216,13 +216,19 @@ pub struct OwnDeviceResponse {
     name: Option<String>,
     platform: Option<String>,
     last_seen_ms: Option<u64>,
-    /// Pre-selected for removal: not seen for 14 days, or not since this restore.
+    /// Pre-selected for removal: not seen for 14 days.
     unused: bool,
+    /// On a restored device, not seen since this restore: the restore step pre-selects it too.
+    unseen_since_restore: bool,
     inactive: bool,
 }
 
-impl From<OwnDeviceReview> for OwnDeviceResponse {
-    fn from(device: OwnDeviceReview) -> Self {
+impl OwnDeviceResponse {
+    fn from_review(mut device: OwnDeviceReview, kept: bool) -> Self {
+        if kept {
+            device.unused = false;
+            device.unseen_since_restore = false;
+        }
         Self {
             device_id: encode_id(device.device_id.as_bytes()),
             device_generation: device.device_generation,
@@ -230,6 +236,7 @@ impl From<OwnDeviceReview> for OwnDeviceResponse {
             platform: device.platform,
             last_seen_ms: device.last_seen_ms,
             unused: device.unused,
+            unseen_since_restore: device.unseen_since_restore,
             inactive: device.inactive,
         }
     }
@@ -969,7 +976,13 @@ impl DesktopState {
             .own_device_review(now_ms)
             .map_err(|_| DesktopStateError::DeviceProjection)?
             .into_iter()
-            .map(OwnDeviceResponse::from)
+            .map(|device| {
+                let device_id = encode_id(device.device_id.as_bytes());
+                let kept = self
+                    .device_book
+                    .kept(&device_id, device.device_generation, now_ms);
+                OwnDeviceResponse::from_review(device, kept)
+            })
             .collect())
     }
 
@@ -993,6 +1006,31 @@ impl DesktopState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_silence_is_thirty_days() {
+        assert_eq!(KEEP_SILENCE_MS, 30 * 24 * 60 * 60 * 1_000);
+    }
+
+    #[test]
+    fn a_kept_device_is_not_preselected_in_the_restore_list() {
+        let review = OwnDeviceReview {
+            device_id: hub_core::ids::DeviceId::from_bytes([3; 32]),
+            device_generation: 1,
+            status: hub_app::DeviceAuthorityStatus::Active,
+            name: Some("Old phone".to_owned()),
+            platform: Some("android".to_owned()),
+            last_seen_ms: Some(10),
+            unused: true,
+            unseen_since_restore: true,
+            inactive: false,
+        };
+        let kept = OwnDeviceResponse::from_review(review.clone(), true);
+        assert!(!kept.unused && !kept.unseen_since_restore);
+        assert_eq!(kept.name.as_deref(), Some("Old phone"));
+        let active = OwnDeviceResponse::from_review(review, false);
+        assert!(active.unused && active.unseen_since_restore);
+    }
 
     #[cfg(windows)]
     #[tokio::test]

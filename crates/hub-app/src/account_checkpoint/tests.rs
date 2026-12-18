@@ -2603,6 +2603,225 @@ fn declarations_carry_labels_refresh_daily_and_age_a_silent_sibling() {
     assert!(!app.own_device_inactive(fixture.account_id, own, at(60)));
 }
 
+/// #81: an automatic name follows the machine's new default, an explicit rename publishes its
+/// chosen name, and resetting returns to the machine default.
+#[test]
+fn an_automatic_label_follows_the_machine_default_and_a_reset_drops_the_override() {
+    let fixture = Fixture::new("own-device-label-refresh");
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    let app = fixture.app();
+    let own = (device.device_id(), device.generation());
+    let shown = || {
+        fixture.prepared().base.device_features()[&own]
+            .label
+            .as_ref()
+            .unwrap()
+            .name
+            .as_str()
+            .to_owned()
+    };
+    app.init_local_device_label("Old PC", "windows");
+    assert!(
+        app.account_checkpoints()
+            .declare_device(device, NOW)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(shown(), "Old PC");
+    app.init_local_device_label("Study PC", "windows");
+    assert!(
+        app.account_checkpoints()
+            .declare_device(device, NOW)
+            .unwrap()
+            .is_some(),
+        "a changed machine name publishes without waiting for the daily refresh"
+    );
+    assert_eq!(shown(), "Study PC");
+    app.rename_local_device(device, "Work phone", "windows", NOW + 1)
+        .unwrap();
+    assert_eq!(shown(), "Work phone");
+    app.reset_local_device_label(device, "Study PC", "windows", NOW + 2)
+        .unwrap();
+    assert_eq!(shown(), "Study PC");
+}
+
+/// #81: reset on a machine without a host name uses the platform fallback instead of restoring
+/// the signed name being cleared, and keeps that across a restart. With no fallback at all the
+/// reset still clears the signed label.
+#[test]
+fn a_reset_without_a_host_name_does_not_restore_the_cleared_signed_label() {
+    let mut fixture = Fixture::new("own-device-reset-fallback");
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    let app = fixture.app();
+    let own = (device.device_id(), device.generation());
+    let shown = |fixture: &Fixture| {
+        fixture
+            .prepared()
+            .base
+            .device_features()
+            .get(&own)
+            .and_then(|declared| declared.label.as_ref())
+            .map(|label| label.name.as_str().to_owned())
+    };
+    app.rename_local_device(device, "Work phone", "android", NOW)
+        .unwrap();
+    assert_eq!(shown(&fixture).as_deref(), Some("Work phone"));
+    app.reset_local_device_label(device, "", "android", NOW + 1)
+        .unwrap();
+    assert_eq!(shown(&fixture).as_deref(), Some("android"));
+    unlocked.lock();
+    fixture.reopen();
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    assert_eq!(
+        shown(&fixture).as_deref(),
+        Some("android"),
+        "reopening keeps the fallback name, not the cleared signed name"
+    );
+    let app = fixture.app();
+    app.init_local_device_label("", "android");
+    let _ = app
+        .account_checkpoints()
+        .declare_device(device, NOW + 2)
+        .unwrap();
+    assert_eq!(shown(&fixture).as_deref(), Some("android"));
+
+    app.rename_local_device(device, "Work phone", "android", NOW + 3)
+        .unwrap();
+    assert_eq!(shown(&fixture).as_deref(), Some("Work phone"));
+    app.reset_local_device_label(device, "", "", NOW + 4)
+        .unwrap();
+    assert_eq!(
+        shown(&fixture),
+        None,
+        "when no default can be resolved reset still clears instead of restoring the old name"
+    );
+}
+
+/// #84: a verified connection contact that clears an unused warning refreshes the account
+/// projection instead of leaving the desktop cache on the stale warning.
+#[test]
+fn a_verified_contact_clearing_a_warning_notifies_the_account_projection() {
+    let fixture = Fixture::new("own-device-contact-clears-warning");
+    let mut sibling = fixture.authorize_sibling();
+    fixture.declare_sibling(&mut sibling);
+    let key = (sibling.key.device_id(), sibling.key.generation());
+    let identity = fixture.app().store().local_identity().unwrap().unwrap();
+    let owner = crate::device_connection_observations::ObservationOwner {
+        account_id: identity.account_id(),
+        local_device_id: identity.device_id(),
+        local_device_generation: identity.device_generation(),
+    };
+    let _actor = fixture
+        .app()
+        .device_connection_observations
+        .activate(owner);
+    let later = NOW + 15 * 24 * 60 * 60 * 1_000;
+    let active = crate::DeviceAuthorityStatus::Active;
+    let _ = fixture.app().own_device_review(later).unwrap();
+    assert!(
+        fixture
+            .app()
+            .own_device_seen(key, active, later)
+            .unwrap()
+            .unused
+    );
+    let mut invalidations = fixture.app().subscribe_state_invalidations();
+    fixture.app().observe_current_sibling_connections(
+        identity.account_id(),
+        identity.device_id(),
+        identity.device_generation(),
+        &[key],
+        later,
+    );
+    assert!(
+        !fixture
+            .app()
+            .own_device_seen(key, active, later)
+            .unwrap()
+            .unused
+    );
+    assert!(
+        std::iter::from_fn(|| invalidations.try_recv().ok()).any(|event| {
+            event.account_id == fixture.account_id
+                && event
+                    .scopes
+                    .as_slice()
+                    .contains(&crate::StateInvalidationScope::AccountProjection)
+        }),
+        "the cleared warning invalidates the account projection"
+    );
+}
+
+/// #84: a sibling with no declaration and no live observation has unknown last-seen evidence:
+/// never unused, inactive or unseen since a restore (this isn't even a restored device here).
+#[test]
+fn an_unknown_sibling_is_never_unused() {
+    let fixture = Fixture::new("own-device-unknown");
+    let sibling = fixture.authorize_sibling();
+    let key = (sibling.key.device_id(), sibling.key.generation());
+    let now = NOW + 60 * crate::own_devices::DECLARATION_REFRESH_MS;
+    let review = fixture.app().own_device_review(now).unwrap();
+    let seen = review
+        .iter()
+        .find(|seen| (seen.device_id, seen.device_generation) == key)
+        .unwrap();
+    assert_eq!(seen.last_seen_ms, None);
+    assert!(!seen.unused);
+    assert!(!seen.unseen_since_restore);
+    assert!(!seen.inactive);
+    let direct = fixture
+        .app()
+        .own_device_seen(key, crate::DeviceAuthorityStatus::Active, now)
+        .unwrap();
+    assert!(!direct.unused && !direct.inactive);
+}
+
+/// A sibling's newer declaration reaches the label cache on refresh without a restart, so
+/// the Devices page names a newly paired device as soon as its declaration is synced.
+#[test]
+fn a_synced_sibling_declaration_is_known_without_a_restart() {
+    let fixture = Fixture::new("own-device-refresh");
+    let mut sibling = fixture.authorize_sibling();
+    let key = (sibling.key.device_id(), sibling.key.generation());
+    let declaration = fixture.sibling_operation(
+        &mut sibling,
+        1,
+        AccountOperationKind::DEVICE_FEATURES,
+        encode_canonical_body(&DeviceFeatures {
+            version: WireVersion::new(),
+            features: 0,
+            ext: hub_core::domain::DeviceFeaturesExt {
+                label: Some(hub_core::domain::DeviceLabel {
+                    name: BoundedString::new("PHONE".to_owned()).unwrap(),
+                    platform: BoundedString::new("android".to_owned()).unwrap(),
+                }),
+                ..Default::default()
+            },
+        })
+        .unwrap(),
+    );
+    fixture.deliver(1, std::slice::from_ref(&declaration));
+    assert_eq!(
+        fixture
+            .app()
+            .own_device_seen(key, crate::DeviceAuthorityStatus::Active, NOW)
+            .unwrap()
+            .name,
+        None,
+        "the declaration is in the store but not yet in the label cache"
+    );
+    fixture.app().refresh_own_devices(fixture.account_id);
+    let seen = fixture
+        .app()
+        .own_device_seen(key, crate::DeviceAuthorityStatus::Active, NOW)
+        .unwrap();
+    assert_eq!(seen.name.as_deref(), Some("PHONE"));
+    assert_eq!(seen.platform.as_deref(), Some("android"));
+}
+
 fn test_origin_catalog(account: AccountId) -> DocumentCatalog {
     DocumentCatalog::new(
         account,

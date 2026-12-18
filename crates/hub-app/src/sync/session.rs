@@ -39,6 +39,7 @@ pub(super) struct OwnedDocumentContext {
     >,
     delivery: crate::RelationshipDeliveryCoordinator,
     cpu_lane: Arc<super::cpu_lane::DocumentCpuLane>,
+    own_devices_refresh: Arc<crate::own_devices::OwnDevicesRefreshState>,
 }
 impl OwnedDocumentContext {
     pub(super) fn from_app(app: &HubApp) -> Self {
@@ -49,6 +50,7 @@ impl OwnedDocumentContext {
             authority: Arc::clone(&app.account_authority),
             delivery: app.relationship_delivery.clone(),
             cpu_lane: Arc::clone(&app.document_cpu_lane),
+            own_devices_refresh: Arc::clone(&app.own_devices_refresh),
         }
     }
     pub(super) fn store(&self) -> &hub_store::Store {
@@ -603,6 +605,8 @@ impl OwnedDocumentSyncSession {
         let state_bytes = encode_state_checked(&candidate_state)?;
         self.budget.ensure_time()?;
         let _commit_admission = self.admit_commit()?;
+        #[cfg(test)]
+        run_commit_admitted_hook(&self.app);
         let peer_update = PeerSyncStateUpdate {
             key: self.peer_key,
             expected_revision: self.peer_state_revision,
@@ -631,6 +635,12 @@ impl OwnedDocumentSyncSession {
                 (summary, committed, update)
             }
         };
+        if applied_changes > 0 && self.descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
+        {
+            self.app
+                .own_devices_refresh
+                .note_changed(self.descriptor.account_id);
+        }
         if let Some(close_intent) = close_intent {
             self.account_close_intent = Some(close_intent);
         }
@@ -1042,6 +1052,41 @@ fn validate_hashes(hashes: &[ChangeHash], limit: usize) -> Result<(), DocumentSy
         return Err(DocumentSyncSessionError::MessageMetadataExceeded);
     }
     Ok(())
+}
+
+#[cfg(test)]
+type CommitAdmittedHook = Box<dyn FnOnce() + Send + 'static>;
+#[cfg(test)]
+static COMMIT_ADMITTED_HOOKS: std::sync::OnceLock<
+    Mutex<std::collections::BTreeMap<usize, CommitAdmittedHook>>,
+> = std::sync::OnceLock::new();
+
+/// Test-only: runs `hook` inside the document-sync worker after a write commit is admitted,
+/// before the write proceeds.
+#[cfg(test)]
+pub(crate) fn set_commit_admitted_hook_for_app(
+    app: &HubApp,
+    hook: impl FnOnce() + Send + 'static,
+) {
+    let key = app.store() as *const hub_store::Store as usize;
+    COMMIT_ADMITTED_HOOKS
+        .get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
+        .lock()
+        .expect("commit admitted test hook lock")
+        .insert(key, Box::new(hook));
+}
+
+#[cfg(test)]
+fn run_commit_admitted_hook(app: &OwnedDocumentContext) {
+    let key = app.store() as *const hub_store::Store as usize;
+    let hook = COMMIT_ADMITTED_HOOKS
+        .get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
+        .lock()
+        .expect("commit admitted test hook lock")
+        .remove(&key);
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 #[cfg(test)]

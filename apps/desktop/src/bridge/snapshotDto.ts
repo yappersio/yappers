@@ -22,7 +22,7 @@ const READY_ACCOUNT_KEYS = ["state", "accountId", "deviceId", "deviceGeneration"
 const RECOVERY_ACCOUNT_KEYS = ["state", "accountId", "deviceId", "deviceGeneration",
   "backupPending"];
 const DEVICE_KEYS = ["deviceId", "deviceGeneration", "status", "isLocal", "irohEndpointId", "name",
-  "platform", "addedAtMs", "lastActiveAtMs", "unused", "inactive"];
+  "platform", "addedAtMs", "lastActiveAtMs", "unused", "unseenSinceRestore", "inactive"];
 /** Each pairing state's fields besides `state` and `session_id`. */
 const PAIRING_FIELDS = {
   waiting: ["pairing_code", "short_code", "expires_at_ms", "replaced_previous_session"],
@@ -255,7 +255,7 @@ function parseDevices(value: unknown): void {
     for (const key of ["addedAtMs", "lastActiveAtMs"]) {
       if (device[key] !== null) assertSafeCount(device[key], key);
     }
-    for (const key of ["unused", "inactive"]) {
+    for (const key of ["unused", "unseenSinceRestore", "inactive"]) {
       assertBoolean(device[key], key);
     }
     if (device.removal != null)

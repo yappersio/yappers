@@ -148,6 +148,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   finalizationContinue: "Yappers'a gir",
   handoffFrom: "Hoş geldin",
   handoffTo: "Ana sayfa",
+  deviceNameLabel: "Bu cihaza bir ad ver",
   pairDeviceHeading: "Bu cihazı eşleştir",
   pairDeviceDetail:
     "Diğer cihazında Cihazlar'ı aç ve Cihaz eşleştir'i seç. Telefon bu QR'ı tarar; bilgisayar kısa kodu yazar.",

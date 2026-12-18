@@ -137,8 +137,10 @@ pub(crate) struct DeviceDetails {
     /// The last time the device was seen active: now for this device; another's from its
     /// declarations its siblings share (`hub_app::own_devices`).
     pub(crate) last_active_at_ms: Option<u64>,
-    /// #34: another device not seen for 14 days (or since this restore), unless "I still use it".
+    /// #34: another device not seen for 14 days, unless "I still use it".
     pub(crate) unused: bool,
+    /// #84: on a restored device, another device not seen since this restore, unless "I still use it".
+    pub(crate) unseen_since_restore: bool,
     /// #34: another device not seen for 30 days: this device stops dialing it.
     pub(crate) inactive: bool,
     /// #180: where a removal this machine started stands, while it runs.
@@ -357,10 +359,30 @@ fn save(path: &Path, stored: &StoredDeviceBook) {
     }
 }
 
-/// This machine's name and platform, for its declarations to its siblings (#34).
-pub(crate) fn local_label() -> (Option<String>, &'static str) {
+/// This machine's name and platform, for its declarations to its siblings (#34/#81). A machine
+/// without a readable host name uses its platform as a nonempty name fallback.
+pub(crate) fn local_label() -> (String, &'static str) {
     let machine = local_machine();
-    (machine.name.clone(), machine.platform)
+    (
+        device_name_or_platform(machine.name.clone(), machine.platform),
+        machine.platform,
+    )
+}
+
+/// A nonempty device name: the cleaned host name when there is one, else the platform name, else
+/// a last-resort word so startup, pairing and reset never declare an empty name.
+fn device_name_or_platform(host_name: Option<String>, platform: &str) -> String {
+    host_name
+        .and_then(|raw| clean_host_name(&raw))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| {
+            let platform = platform.trim();
+            if platform.is_empty() {
+                "Device".to_owned()
+            } else {
+                platform.to_owned()
+            }
+        })
 }
 
 /// The machine this app runs on.
@@ -508,6 +530,24 @@ mod tests {
             book.removal(OTHER_ID, 1),
             Some(DeviceRemoval::Failed),
             "a live removal is kept"
+        );
+    }
+
+    #[test]
+    fn i_still_use_it_silences_a_device_for_thirty_days() {
+        let directory = tempfile::tempdir().unwrap();
+        let book = DeviceBook::open(directory.path(), None);
+        let now = 10_000;
+        let until = now + 30 * 24 * 60 * 60 * 1_000;
+        book.keep(OTHER_ID, 1, until);
+        assert!(book.kept(OTHER_ID, 1, now));
+        assert!(book.kept(OTHER_ID, 1, until - 1));
+        assert!(!book.kept(OTHER_ID, 1, until));
+        drop(book);
+        let reopened = DeviceBook::open(directory.path(), None);
+        assert!(
+            reopened.kept(OTHER_ID, 1, now + 1),
+            "the keep is remembered across restarts"
         );
     }
 
@@ -678,6 +718,20 @@ mod tests {
         let cut = clean_host_name(&wide).unwrap();
         assert!(cut.chars().count() <= MAX_HOST_NAME_CHARS);
         assert!(!cut.ends_with(' '));
+    }
+
+    #[test]
+    fn a_missing_host_name_falls_back_to_a_nonempty_platform_name() {
+        assert_eq!(
+            device_name_or_platform(Some("  CANER-PC ".to_owned()), "windows"),
+            "CANER-PC"
+        );
+        assert_eq!(device_name_or_platform(None, "android"), "android");
+        assert_eq!(
+            device_name_or_platform(Some(" \t\r\n".to_owned()), "linux"),
+            "linux"
+        );
+        assert_eq!(device_name_or_platform(None, "  "), "Device");
     }
 
     #[test]

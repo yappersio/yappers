@@ -17,6 +17,7 @@ import {
   findProjectedDevice,
   orderedDevices,
   projectReadyDevices,
+  selectedDeviceAfterPanel,
 } from "./deviceModel";
 
 const devices: DeviceSnapshot[] = [
@@ -173,6 +174,18 @@ describe("Device names", () => {
   });
 });
 
+describe("Phone device details panel", () => {
+  const target = { deviceId: "remote", deviceGeneration: 3 };
+
+  it("clears the selected device when the phone's one side panel closes", () => {
+    expect(selectedDeviceAfterPanel(target, true, true, true)).toBe(target);
+    expect(selectedDeviceAfterPanel(target, true, true, false)).toBeNull();
+    // A desktop docked column or a panel host that is not an overlay keeps the selection.
+    expect(selectedDeviceAfterPanel(target, false, true, false)).toBe(target);
+    expect(selectedDeviceAfterPanel(target, true, false, false)).toBe(target);
+  });
+});
+
 describe("Device detail targeting", () => {
   it("retargets one inspector session by the exact device tuple", () => {
     const store = createUtilityStore();
@@ -262,6 +275,6 @@ function device(
     status,
     isLocal,
     irohEndpointId: null,
-    name: null, platform: null, addedAtMs: null, lastActiveAtMs: null, unused: false, inactive: false,
+    name: null, platform: null, addedAtMs: null, lastActiveAtMs: null, unused: false, unseenSinceRestore: false, inactive: false,
   };
 }

@@ -38,9 +38,9 @@ import {
 } from "./restoreAskStore";
 import { startedEmptyRemembered, takeRecoverySource, type RecoverySource } from "../recovery/recoverySource";
 import {
-  askOffersItself, coalescedReads, liveReviewRows, mergeSummary, pendingRestoreCopy, preselectedDevices,
-  rememberRestoreDisposition, restoreCopyIdentity, restoreDecisionView, restoreDisposition, restorePollMs, restoreReadGuard, restoreStepHolds, searchOpen,
-  unusedDevices, unusedReviewRows, type MergeSummary, type RestorePhase,
+  askOffersItself, coalescedReads, liveReviewRows, mergeSummary, pendingRestoreCopy, recheckedRemovalTargets,
+  rememberRestoreDisposition, restoreCopyIdentity, restoreDecisionView, restoreDisposition, restorePollMs, restoreReadGuard, restoreStepHolds, restoreReviewDevices, restoreRemovalTargets, searchOpen,
+  unusedReviewRows, withReviewChoice, type MergeSummary, type RestoreChoices, type RestorePhase,
 } from "./restoreModel";
 import { accountSessionStorage } from "../../shared/storage/scopedStorage";
 import type { ToastId } from "../../shared/ui/overlay/toast";
@@ -605,11 +605,11 @@ function RestoreOwnerBody({
   const dismissReview = useRef(dismissReviewToast);
   dismissReview.current = dismissReviewToast;
   useEffect(() => () => dismissReview.current(), [accountId]);
-  // The same live source as the unused-devices strip: this account's devices, by device and generation.
+  // The restore step's live source: this account's devices, unused or unseen since the restore.
   const liveUnused = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       && state.loadState.snapshot.account.accountId === accountId
-      ? unusedDevices(state.loadState.snapshot.account.devices.items).map((device) => `${device.deviceId}:${device.deviceGeneration}`).join(",")
+      ? restoreReviewDevices(state.loadState.snapshot.account.devices.items).map((device) => `${device.deviceId}:${device.deviceGeneration}`).join(",")
       : null);
   useEffect(() => {
     if (reviewToast.current === null) return;
@@ -787,7 +787,7 @@ function BackupStep({ status, busy, waitingForAsk, dismissOnly = false, onAsk, o
   );
 }
 
-function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: string; devices: OwnDeviceReview[]; onDone(): void }) {
+export function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: string; devices: OwnDeviceReview[]; onDone(): void }) {
   const { messages, localeTag } = useI18n();
   const password = useRootPassword(accountId);
   const text = messages.devices.restore;
@@ -802,16 +802,18 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
     list.find((row) =>
       row.deviceId === device.deviceId && row.deviceGeneration === device.deviceGeneration)?.removal ?? null;
   const removalOf = (device: OwnDeviceReview) => removalIn(projectionDevices, device);
-  // #66: a device removed meanwhile (here, on the Devices page or by a sibling) leaves the list; a
-  // failed removal stays for its retry.
-  const devices = liveReviewRows(reviewed, liveDevices);
-  const [chosen, setChosen] = useState(() => {
-    const initial = preselectedDevices(devices);
-    for (const device of devices) if (removalOf(device) !== null) initial.delete(device.deviceId);
-    return initial;
-  });
+  // #66/#84: a device removed meanwhile (here, on the Devices page or by a sibling) leaves the
+  // list; a failed removal stays for its retry. Fresh native evidence replaces stale rows.
+  const [freshReview, setFreshReview] = useState<OwnDeviceReview[] | null>(null);
+  const currentReviewed = freshReview ?? reviewed;
+  const devices = liveReviewRows(currentReviewed, liveDevices);
+  const [choices, setChoices] = useState<RestoreChoices>(() => new Map());
+  const chosenDevices = restoreRemovalTargets(currentReviewed, liveDevices, choices);
+  const chosen = new Set(chosenDevices.map((device) => device.deviceId));
   const [busy, setBusy] = useState(false);
-  const named = devices.map((device) => ({ ...device, isLocal: false }));
+  // #76/#84: names are numbered from the account's whole roster (including hidden removed
+  // devices) exactly as the ledger, connection list and inspector number them.
+  const namingRoster = liveDevices ?? devices.map((device) => ({ ...device, isLocal: false }));
   const now = Date.now();
   const seen = (atMs: number | null) => {
     if (atMs === null) return text.notSeen;
@@ -821,35 +823,44 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
   };
   const failed = devices.filter((device) => removalOf(device) === "failed");
   const hasRemoval = devices.some((device) => removalOf(device) !== null);
-  const chosenCount = devices.filter((device) => chosen.has(device.deviceId)).length;
+  const chosenCount = chosenDevices.length;
   const resolved = devices.length === 0 && !busy;
   const done = useRef(onDone);
   done.current = onDone;
   useEffect(() => { if (resolved) done.current(); }, [resolved]);
 
-  async function runRemoval(targets: OwnDeviceReview[], closeWhenDone: boolean) {
+  async function runRemoval(targets: OwnDeviceReview[], closeWhenDone: boolean, recheckAfterPassword = false) {
     if (targets.length === 0) return;
     setBusy(true);
     try {
       const secret = await password.request();
       if (secret === null) return;
+      let confirmed = targets;
+      if (recheckAfterPassword) {
+        if (liveDevicesOf(accountId) === null) return;
+        const fresh = await restoreDeviceReview();
+        const live = liveDevicesOf(accountId);
+        if (live === null) return;
+        setFreshReview(fresh);
+        confirmed = recheckedRemovalTargets(targets, fresh, live, choices);
+        const dropped = targets.length - confirmed.length;
+        if (dropped > 0) {
+          toast.show({ tone: "warning", title: text.removeSkipped(dropped), dedupeKey: "restore-remove-skipped" });
+        }
+        if (confirmed.length === 0) return;
+      }
       const result = await removeDevices(
-        targets.map(({ deviceId, deviceGeneration }) => ({ deviceId, deviceGeneration })),
+        confirmed.map(({ deviceId, deviceGeneration }) => ({ deviceId, deviceGeneration })),
         secret === "" ? undefined : secret,
       );
       if (result.snapshot !== null) canonicalStore.getState().acceptSnapshot(result.snapshot);
       if (result.removed > 0) toast.show({ tone: "positive", title: text.removed(result.removed), dedupeKey: "restore-removed" });
       if (result.incomplete) toast.show({ tone: "warning", title: text.removeIncomplete, dedupeKey: "restore-remove-incomplete" });
-      setChosen((current) => {
-        const next = new Set(current);
-        for (const device of targets) next.delete(device.deviceId);
-        return next;
-      });
       const after = result.snapshot !== null && result.snapshot.account.state === "ready"
         ? result.snapshot.account.devices.items
         : projectionDevices;
       // A removal still running (removing or publishing) stays on its row; only a finished one closes.
-      if (closeWhenDone && !targets.some((device) => removalIn(after, device) !== null)) onDone();
+      if (closeWhenDone && !confirmed.some((device) => removalIn(after, device) !== null)) onDone();
     } catch (error) {
       toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-remove-failed" });
     } finally {
@@ -858,12 +869,20 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
   }
 
   async function remove() {
-    const picked = devices.filter((device) => chosen.has(device.deviceId));
+    const picked = restoreRemovalTargets(currentReviewed, liveDevicesOf(accountId), choices);
     if (picked.length === 0) return;
     const answer = await confirm({ title: text.removeTitle(picked.length), description: text.removeDescription,
       confirmLabel: text.removeSelected(picked.length), tone: "danger" });
     if (answer.status !== "confirmed") return;
-    await runRemoval(picked, true);
+    const live = liveDevicesOf(accountId);
+    if (live === null) return;
+    const targets = recheckedRemovalTargets(picked, currentReviewed, live, choices);
+    const dropped = picked.length - targets.length;
+    if (dropped > 0) {
+      toast.show({ tone: "warning", title: text.removeSkipped(dropped), dedupeKey: "restore-remove-skipped" });
+    }
+    if (targets.length === 0) return;
+    await runRemoval(targets, true, true);
   }
 
   return (
@@ -887,11 +906,11 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
       </>}>
       <ul data-scope="restore-devices" data-part="list" className="hub-has-scope hub-scope-restore-devices hub-has-part hub-part-list">
         {devices.map((device) => {
-          const name = deviceDisplayName({ ...device, isLocal: false }, named, messages.devices);
+          const name = deviceDisplayName({ ...device, isLocal: false }, namingRoster, messages.devices);
           const platform = device.platform === null ? null : (text.platform[device.platform] ?? device.platform);
           const removal = removalOf(device);
           return (
-            <li key={device.deviceId} data-scope="restore-devices" data-part="row" data-unused={device.unused || undefined}
+            <li key={device.deviceId} data-scope="restore-devices" data-part="row" data-unused={(device.unused || device.unseenSinceRestore) || undefined}
               data-removal={removal ?? undefined}
               className="hub-has-scope hub-scope-restore-devices hub-has-part hub-part-row">
               <HubCheckbox checked={chosen.has(device.deviceId)} disabled={busy || removal !== null}
@@ -901,11 +920,7 @@ function DevicesStep({ accountId, devices: reviewed, onDone }: { accountId: stri
                     ? <span data-type="caption">{seen(device.lastSeenMs)}</span>
                     : <DeviceRemovalCue removal={removal} />}
                 </span>}
-                onCheckedChange={(checked) => setChosen((current) => {
-                  const next = new Set(current);
-                  if (checked) next.add(device.deviceId); else next.delete(device.deviceId);
-                  return next;
-                })} />
+                onCheckedChange={(checked) => setChoices((current) => withReviewChoice(current, device, checked))} />
             </li>
           );
         })}

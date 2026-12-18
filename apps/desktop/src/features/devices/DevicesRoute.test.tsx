@@ -12,9 +12,10 @@ import { describe, expect, it, vi } from "vitest";
 import { SnapshotOwner } from "../../app/bootstrap/SnapshotOwner";
 import type { DeviceSnapshot } from "../../bridge/backend";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { byRole, hasPart } from "../../test/markup";
+import { byRole, hasPart, isChecked } from "../../test/markup";
 import { DevicesRoute } from "./DevicesRoute";
 import { DeviceRemovalNotice } from "./DeviceRemovalNotice";
+import { setHideRemovedDevices } from "./deviceListPreferences";
 import type { DevicesProjection } from "./deviceModel";
 
 function device(
@@ -33,7 +34,7 @@ function device(
     name: null,
     platform: null,
     addedAtMs: null,
-    lastActiveAtMs: null, unused: false, inactive: false,
+    lastActiveAtMs: null, unused: false, unseenSinceRestore: false, inactive: false,
     ...details,
   };
 }
@@ -117,19 +118,38 @@ describe("DevicesRoute", () => {
     expect(html).toContain("This device isn&#x27;t listed");
   });
 
-  it("shows a revoked device as Removed, not as a cutoff explanation", () => {
-    const html = render(
-      <DevicesRoute
-        projection={projection({
-          devices: [
-            device("local", 1, "active", true),
-            device("b", 1, "revoked", false),
-          ],
-        })}
-      />,
-    );
-    expect(html).toContain(">Removed<");
-    expect(html).not.toContain("cutoff");
+  it("hides a revoked device from Your devices by default, shows it as Removed when off, and keeps the archive", () => {
+    const ledger = (html: string) => {
+      const match = /<section class="device-ledger"[\s\S]*?<\/section>/.exec(html);
+      expect(match).not.toBeNull();
+      return match![0];
+    };
+    const archive = (html: string) => {
+      const match = /<div class="device-map-archive"[\s\S]*?<\/div>/.exec(html);
+      expect(match).not.toBeNull();
+      return match![0];
+    };
+    const revoked = () => projection({
+      devices: [device("local", 1, "active", true), device("b", 1, "revoked", false)],
+    });
+    setHideRemovedDevices("account-1", true);
+    const hidden = render(<DevicesRoute projection={revoked()} />);
+    expect(ledger(hidden)).not.toContain(">Removed<");
+    expect(isChecked(hidden, "Hide removed devices")).toBe(true);
+    // The connection map's separate archive still names the revoked device.
+    expect(archive(hidden)).toContain("Removed devices");
+    expect(archive(hidden)).toContain(">Removed<");
+
+    setHideRemovedDevices("account-1", false);
+    try {
+      const html = render(<DevicesRoute projection={revoked()} />);
+      expect(ledger(html)).toContain(">Removed<");
+      expect(ledger(html)).not.toContain("cutoff");
+      expect(isChecked(html, "Hide removed devices")).toBe(false);
+      expect(archive(html)).toContain(">Removed<");
+    } finally {
+      setHideRemovedDevices("account-1", true);
+    }
   });
 
   it("shows where a background removal stands on its own row", () => {

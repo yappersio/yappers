@@ -1029,11 +1029,27 @@ impl DesktopState {
             device.lock();
             return Err(DesktopStateError::Webxdc("webxdc_unavailable"));
         }
-        let result = self
-            .app
-            .scoped_rooms()
-            .channel_app_instance(device.signing_device(), room_id, channel_id, create)
-            .map_err(super::scoped_spaces::map_scoped_room_error);
+        let result = (|| {
+            let scoped = self.app.scoped_rooms();
+            let device = device.signing_device();
+            let Some(record) = scoped
+                .channel_app_instance(device, room_id, channel_id, create)
+                .map_err(super::scoped_spaces::map_scoped_room_error)?
+            else {
+                return Ok(None);
+            };
+            // A visible card can ask while its pane is closed: apply the channel's queued updates
+            // before naming the newest summary, and return the row as it stands after that pass.
+            scoped
+                .sync_channel_app(device, &record)
+                .map_err(super::scoped_spaces::map_scoped_room_error)?;
+            let refreshed = self
+                .app
+                .webxdc()
+                .instance(record.account, &record.instance)
+                .map_err(super::map_webxdc_error)?;
+            Ok(refreshed.or(Some(record)))
+        })();
         device.lock();
         result
     }

@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import type { BackupMergeReview, DeviceSnapshot, RestoreBackupSearch, RestoreCopyKey } from "../../bridge/backend";
+import type { BackupMergeReview, DeviceSnapshot, OwnDeviceReview, RestoreBackupSearch, RestoreCopyKey } from "../../bridge/backend";
 
 import {
-  askCode, askOffersItself, askPhase, coalescedReads, mergeNames, mergeSummary, preselectedDevices, RESTORE_ASK_POLL_MS, RESTORE_STEP_POLL_MS,
-  liveReviewRows, restorePollMs, restoreStepHolds, searchOpen, searchSummary, unusedDevices, unusedReviewRows,
+  askCode, askOffersItself, askPhase, coalescedReads, mergeNames, mergeSummary, recheckedRemovalTargets, RESTORE_ASK_POLL_MS,
+  RESTORE_STEP_POLL_MS, liveReviewRows, restorePollMs, restoreRemovalTargets, restoreStepHolds, reviewDeviceSelected, searchOpen,
+  searchSummary, unusedDevices, unusedReviewRows, withReviewChoice,
 } from "./restoreModel";
 
 const key: RestoreCopyKey = {
@@ -29,7 +30,7 @@ it("does not offer a friend while the restored account is connecting to its own 
 
 function device(id: string, extra: Partial<DeviceSnapshot> = {}): DeviceSnapshot {
   return { deviceId: id, deviceGeneration: 1, status: "active", isLocal: false, irohEndpointId: null, name: null, platform: null,
-    addedAtMs: null, lastActiveAtMs: null, unused: false, inactive: false, ...extra };
+    addedAtMs: null, lastActiveAtMs: null, unused: false, unseenSinceRestore: false, inactive: false, ...extra };
 }
 
 describe("the restore step (#32/#34)", () => {
@@ -59,19 +60,31 @@ describe("the restore step (#32/#34)", () => {
   });
 
   it("pre-selects the unused devices, and the strip names the unused ones still on the account", () => {
-    expect([...preselectedDevices([
-      { deviceId: "a", deviceGeneration: 1, name: null, platform: null, lastSeenMs: null, unused: true, inactive: false },
-      { deviceId: "b", deviceGeneration: 1, name: null, platform: null, lastSeenMs: 5, unused: false, inactive: false },
-    ])]).toEqual(["a"]);
+    expect(restoreRemovalTargets([
+      { deviceId: "a", deviceGeneration: 1, name: null, platform: null, lastSeenMs: null, unused: true, unseenSinceRestore: false, inactive: false },
+      { deviceId: "b", deviceGeneration: 1, name: null, platform: null, lastSeenMs: 5, unused: false, unseenSinceRestore: false, inactive: false },
+    ], null, new Map()).map((entry) => entry.deviceId)).toEqual(["a"]);
     const devices = [device("local", { isLocal: true, unused: true }), device("old", { unused: true }),
       device("gone", { unused: true, status: "revoked" }), device("removing", { unused: true, removal: "removing" }),
       device("used")];
     expect(unusedDevices(devices).map((entry) => entry.deviceId)).toEqual(["old"]);
   });
 
-  it("warns of a review row only while the live list names it unused, by account device and generation (#66)", () => {
+  it("shows no strip for a restored sibling merely unseen since the restore, but the restore step still reviews it (#84)", () => {
+    const recent = device("recent", { unused: false, unseenSinceRestore: true });
+    const unknown = device("unknown", { unused: false, unseenSinceRestore: true });
+    const old = device("old", { unused: true, unseenSinceRestore: false });
+    expect(unusedDevices([recent, unknown, old]).map((entry) => entry.deviceId)).toEqual(["old"]);
+    const restoreRow = { deviceId: "recent", deviceGeneration: 1, name: null, platform: null, lastSeenMs: null,
+      unused: false, unseenSinceRestore: true, inactive: false };
+    expect(restoreRemovalTargets([restoreRow], null, new Map()).map((entry) => entry.deviceId)).toEqual(["recent"]);
+    expect(unusedReviewRows([restoreRow], [recent]).map((entry) => entry.deviceId)).toEqual(["recent"]);
+    expect(unusedReviewRows([restoreRow], [device("recent")])).toEqual([]);
+  });
+
+  it("warns of a review row only while the live list names it unused or unseen since the restore, by account device and generation (#66/#84)", () => {
     const review = (id: string, generation = 1) => ({ deviceId: id, deviceGeneration: generation, name: null, platform: null,
-      lastSeenMs: null, unused: true, inactive: false });
+      lastSeenMs: null, unused: true, unseenSinceRestore: false, inactive: false });
     const rows = [review("old"), review("used"), review("again", 1)];
     const live = [device("old", { unused: true }), device("used"), device("again", { unused: true, deviceGeneration: 2 })];
     expect(unusedReviewRows(rows, live).map((entry) => entry.deviceId)).toEqual(["old"]);
@@ -82,11 +95,143 @@ describe("the restore step (#32/#34)", () => {
 
   it("keeps the review rows still on the account and a failed removal for retry (#66)", () => {
     const review = (id: string) => ({ deviceId: id, deviceGeneration: 1, name: null, platform: null, lastSeenMs: null,
-      unused: true, inactive: false });
+      unused: true, unseenSinceRestore: false, inactive: false });
     const rows = [review("gone"), review("revoked"), review("failed"), review("kept")];
     const live = [device("revoked", { status: "revoked" }), device("failed", { removal: "failed" }), device("kept")];
     expect(liveReviewRows(rows, live).map((entry) => entry.deviceId)).toEqual(["failed", "kept"]);
     expect(liveReviewRows(rows, null)).toEqual(rows);
+  });
+
+  it("updates review facts and automatic selections from the latest matching live device, keeping explicit choices (#84)", () => {
+    const reviewed = (extra: Partial<OwnDeviceReview> = {}): OwnDeviceReview => ({
+      deviceId: "laptop", deviceGeneration: 1, name: "Laptop", platform: "linux", lastSeenMs: 100,
+      unused: false, unseenSinceRestore: true, inactive: false, ...extra,
+    });
+    const laptop = reviewed();
+    const rows = liveReviewRows([laptop], [device("laptop", {
+      name: "Work laptop", platform: "windows", lastActiveAtMs: 200, unused: false, unseenSinceRestore: false,
+    })]);
+    expect(rows).toEqual([{ ...laptop, name: "Work laptop", platform: "windows", lastSeenMs: 200,
+      unused: false, unseenSinceRestore: false }]);
+    expect(restoreRemovalTargets([laptop], [device("laptop", { lastActiveAtMs: 200, unused: false, unseenSinceRestore: false })], new Map())).toEqual([]);
+    // A kept device's suppressed flags in the live projection also clear its automatic selection.
+    expect(restoreRemovalTargets([laptop], [device("laptop", { lastActiveAtMs: 200, unused: false, unseenSinceRestore: false })], new Map())).toEqual([]);
+    // A different generation is not the reviewed device.
+    expect(liveReviewRows([laptop], [device("laptop", { deviceGeneration: 2, unused: true, unseenSinceRestore: true })])).toEqual([]);
+    // Already removing or publishing rows are not targeted.
+    expect(restoreRemovalTargets([laptop], [device("laptop", { unseenSinceRestore: true, removal: "removing" })], new Map())).toEqual([]);
+
+    // An explicit check on an unflagged device survives live flags staying clear.
+    const desk = reviewed({ deviceId: "desk", unused: false, unseenSinceRestore: false });
+    const checked = withReviewChoice(new Map(), desk, true);
+    expect(restoreRemovalTargets([desk], [device("desk")], checked).map((row) => row.deviceId)).toEqual(["desk"]);
+    // An explicit uncheck of a flagged device survives the live flags still being set.
+    const unchecked = withReviewChoice(new Map(), laptop, false);
+    expect(restoreRemovalTargets([laptop], [device("laptop", { unseenSinceRestore: true })], unchecked)).toEqual([]);
+    // Rechecking before removal uses the latest flags: a device that synced after review drops out.
+    expect(restoreRemovalTargets([laptop], [device("laptop", { lastActiveAtMs: 200, unseenSinceRestore: true })], new Map())).toHaveLength(1);
+    expect(restoreRemovalTargets([laptop], [device("laptop", { lastActiveAtMs: 200, unseenSinceRestore: false })], new Map())).toEqual([]);
+  });
+
+  it("keeps a cleared keep flag on tied or missing contact times and after a fresh post-password review (#84)", () => {
+    const reviewed = (extra: Partial<OwnDeviceReview> = {}): OwnDeviceReview => ({
+      deviceId: "laptop", deviceGeneration: 1, name: "Laptop", platform: "linux", lastSeenMs: 100,
+      unused: true, unseenSinceRestore: false, inactive: false, ...extra,
+    });
+    const cleared = reviewed({ lastSeenMs: 100, unused: false, unseenSinceRestore: false });
+    const cachedWarning = device("laptop", { lastActiveAtMs: 100, unused: true, unseenSinceRestore: false });
+    expect(liveReviewRows([cleared], [cachedWarning])[0]).toMatchObject({
+      lastSeenMs: 100, unused: false, unseenSinceRestore: false,
+    });
+    expect(restoreRemovalTargets([cleared], [cachedWarning], new Map())).toEqual([]);
+    expect(unusedReviewRows([cleared], [cachedWarning])).toEqual([]);
+
+    const flagged = reviewed({ lastSeenMs: 100, unused: true, unseenSinceRestore: false });
+    const cachedCleared = device("laptop", { lastActiveAtMs: 100, unused: false, unseenSinceRestore: false });
+    expect(liveReviewRows([flagged], [cachedCleared])[0]).toMatchObject({
+      lastSeenMs: 100, unused: false, unseenSinceRestore: false,
+    });
+    expect(restoreRemovalTargets([flagged], [cachedCleared], new Map())).toEqual([]);
+
+    const clearedNativeNull = reviewed({ lastSeenMs: null, unused: false, unseenSinceRestore: false });
+    const warningSnapshotNull = device("laptop", { lastActiveAtMs: null, unused: false, unseenSinceRestore: true });
+    expect(liveReviewRows([clearedNativeNull], [warningSnapshotNull])[0]).toMatchObject({
+      lastSeenMs: null, unused: false, unseenSinceRestore: false,
+    });
+    expect(restoreRemovalTargets([clearedNativeNull], [warningSnapshotNull], new Map())).toEqual([]);
+    const flaggedNativeNull = reviewed({ lastSeenMs: null, unused: false, unseenSinceRestore: true });
+    const clearedSnapshotNull = device("laptop", { lastActiveAtMs: null, unused: false, unseenSinceRestore: false });
+    expect(restoreRemovalTargets([flaggedNativeNull], [clearedSnapshotNull], new Map())).toEqual([]);
+
+    // A fresh post-password review that cleared the flags never restores an automatic target,
+    // even with a stale cached warning or a later cached warning timestamp.
+    expect(recheckedRemovalTargets([flagged], [cleared], [cachedWarning], new Map())).toEqual([]);
+    const newerCachedWarning = device("laptop", { lastActiveAtMs: 200, unused: true, unseenSinceRestore: true });
+    expect(recheckedRemovalTargets([flagged], [cleared], [newerCachedWarning], new Map())).toEqual([]);
+    // A deliberate choice stays separate and is still kept.
+    const deliberate = withReviewChoice(new Map(), reviewed({ unused: false }), true);
+    expect(recheckedRemovalTargets([reviewed({ unused: false })], [cleared], [cachedWarning], deliberate)
+      .map((row) => row.deviceId)).toEqual(["laptop"]);
+  });
+
+  it("keeps fresher native review evidence over a stale snapshot in both arrival orders (#84)", () => {
+    const native = (extra: Partial<OwnDeviceReview> = {}): OwnDeviceReview => ({
+      deviceId: "laptop", deviceGeneration: 1, name: "Laptop", platform: "linux", lastSeenMs: 200,
+      unused: false, unseenSinceRestore: false, inactive: false, ...extra,
+    });
+    // The native review saw the reconnection (200, cleared) before the cached snapshot (100, flagged).
+    const staleSnapshot = device("laptop", {
+      lastActiveAtMs: 100, unused: true, unseenSinceRestore: true, inactive: true,
+    });
+    const freshRows = liveReviewRows([native()], [staleSnapshot]);
+    expect(freshRows[0]).toMatchObject({
+      lastSeenMs: 200, unused: false, unseenSinceRestore: false, inactive: false,
+    });
+    expect(reviewDeviceSelected(freshRows[0]!, new Map())).toBe(false);
+    expect(restoreRemovalTargets([native()], [staleSnapshot], new Map())).toEqual([]);
+    expect(unusedReviewRows([native()], [staleSnapshot])).toEqual([]);
+
+    // The reverse order: an older flagged native review response arrives after a newer projection.
+    const olderNative = native({ lastSeenMs: 100, unused: true, unseenSinceRestore: true, inactive: true });
+    const newerSnapshot = device("laptop", {
+      lastActiveAtMs: 200, unused: false, unseenSinceRestore: false, inactive: false,
+    });
+    const superseded = liveReviewRows([olderNative], [newerSnapshot]);
+    expect(superseded[0]).toMatchObject({
+      lastSeenMs: 200, unused: false, unseenSinceRestore: false, inactive: false,
+    });
+    expect(reviewDeviceSelected(superseded[0]!, new Map())).toBe(false);
+    expect(restoreRemovalTargets([olderNative], [newerSnapshot], new Map())).toEqual([]);
+    expect(unusedReviewRows([olderNative], [newerSnapshot])).toEqual([]);
+
+    // Until a newer projection arrives, the fresh native observation remains the one shown.
+    const newerStillSeen = device("laptop", {
+      lastActiveAtMs: 300, unused: false, unseenSinceRestore: false, inactive: false,
+    });
+    expect(liveReviewRows(freshRows, [newerStillSeen])[0]?.lastSeenMs).toBe(300);
+  });
+
+  it("rechecks confirmed removal targets after the password step against fresh facts (#84)", () => {
+    const reviewed = (extra: Partial<OwnDeviceReview> = {}): OwnDeviceReview => ({
+      deviceId: "laptop", deviceGeneration: 1, name: "Laptop", platform: "linux", lastSeenMs: 100,
+      unused: true, unseenSinceRestore: false, inactive: false, ...extra,
+    });
+    const laptop = reviewed();
+    const freshCleared = reviewed({ lastSeenMs: 200, unused: false, unseenSinceRestore: false });
+    const snapshot = device("laptop", { lastActiveAtMs: 200, unused: false, unseenSinceRestore: false });
+    // Automatic selection drops when the fresh native facts cleared its flag.
+    expect(recheckedRemovalTargets([laptop], [freshCleared], [snapshot], new Map())).toEqual([]);
+    // A deliberate choice stays even when the flags cleared meanwhile.
+    const deliberate = withReviewChoice(new Map(), reviewed({ unused: false }), true);
+    expect(recheckedRemovalTargets([reviewed({ unused: false })], [freshCleared], [snapshot], deliberate)
+      .map((row) => row.deviceId)).toEqual(["laptop"]);
+    // A fresh automatic selection the user never confirmed is never added to the removal.
+    const phone = reviewed({ deviceId: "phone", deviceGeneration: 1, lastSeenMs: null, unused: true });
+    expect(recheckedRemovalTargets([laptop], [freshCleared, phone], [snapshot], new Map())).toEqual([]);
+    // A changed generation under the confirmed device id is not the confirmed target.
+    const replaced = reviewed({ deviceGeneration: 2, lastSeenMs: null, unused: true });
+    expect(recheckedRemovalTargets([laptop], [replaced], [device("laptop", { deviceGeneration: 2, unused: true })], new Map()))
+      .toEqual([]);
   });
 
   it("reads on its own only while the step shows a running search (G7-03)", () => {

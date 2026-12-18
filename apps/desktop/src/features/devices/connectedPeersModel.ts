@@ -1,5 +1,7 @@
+import type { DeviceSnapshot } from "../../bridge/backend";
 import type { ConnectedPeer, ConnectedPeerBinding, ConnectedPeersSnapshot } from "../../bridge/connectedPeersBridge";
 import type { MessageCatalog } from "../../i18n/types";
+import { deviceDisplayName } from "./deviceModel";
 import { relayLabelForHost } from "./globe/globeModel";
 
 export function connectedBindingKey(binding: ConnectedPeerBinding): string {
@@ -28,17 +30,28 @@ export function connectedPeerGroups(snapshot: ConnectedPeersSnapshot): {
 
 /**
  * Every connected peer's name, by endpoint. The purpose tag the authenticating protocol attached
- * is the first source; a known server role or the Space/member name follows it. "Unknown
- * connection" is reserved for an endpoint no protocol has authenticated, never numbered.
+ * is the first source; a known server role or the Space/member name follows it. One of the
+ * account's own devices matched in the full device roster takes the same `deviceDisplayName` the
+ * ledger and Device details show (else any identity name), so unnamed siblings keep the same
+ * numbering in every view. "Unknown connection" is reserved for an endpoint no protocol has
+ * authenticated, never numbered.
  */
 export function connectedPeerNames(
   snapshot: ConnectedPeersSnapshot,
   text: MessageCatalog["devices"],
   contactName: (accountId: string) => string | null,
+  devices: readonly DeviceSnapshot[] = [],
 ): Map<string, string> {
   const known = (peer: ConnectedPeer) =>
     peer.displayName !== null && peer.displayName.trim() !== "" ? peer.displayName
       : peer.purposeAccountId !== null ? contactName(peer.purposeAccountId) : null;
+  const siblingName = (peer: ConnectedPeer): string | null => {
+    const device = peer.deviceId === null || peer.deviceGeneration === null
+      ? undefined
+      : devices.find((row) =>
+        row.deviceId === peer.deviceId && row.deviceGeneration === peer.deviceGeneration);
+    return (device === undefined ? null : deviceDisplayName(device, devices, text)) ?? known(peer);
+  };
   const name = (peer: ConnectedPeer): string => {
     switch (peer.purpose) {
       case "space_member":
@@ -59,12 +72,12 @@ export function connectedPeerNames(
       case "unknown": return text.connectedUnknown;
     }
   };
-  const siblings = snapshot.peers.filter((peer) => peer.kind === "own_device" && known(peer) === null);
+  const siblings = snapshot.peers.filter((peer) => peer.kind === "own_device" && siblingName(peer) === null);
   const names = new Map<string, string>();
   for (const peer of snapshot.peers) {
     if (peer.kind === "own_device") {
       const sibling = siblings.indexOf(peer);
-      names.set(peer.endpointId, known(peer)
+      names.set(peer.endpointId, siblingName(peer)
         ?? text.otherDevice(siblings.length > 1 ? sibling + 1 : null));
     } else {
       names.set(peer.endpointId, name(peer));

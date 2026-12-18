@@ -273,6 +273,8 @@ pub use connected_peers::ConnectedPeersResponse;
 pub use device::{DeviceRevokeResponse, DevicesRemoveResponse};
 mod device_book;
 pub(crate) use device_book::{DeviceBook, DeviceDetails, DeviceRemoval};
+mod local_device_label;
+use local_device_label::LocalDeviceLabelOverrides;
 use dm_calls::DesktopDmCalls;
 pub(crate) use dm_calls::incoming_ring;
 pub use dm_calls::{
@@ -850,6 +852,9 @@ pub struct DesktopState {
     /// What this machine knows of the account's devices beyond the account's own records (see
     /// `state/device_book.rs`).
     device_book: DeviceBook,
+    /// Explicit names the person chose for this machine, per device generation (see
+    /// `state/local_device_label.rs`).
+    local_device_labels: LocalDeviceLabelOverrides,
     /// The app password's lock (test round 1, T30; see `state/app_lock.rs`).
     app_lock: DesktopAppLock,
     /// #173: the locked chats and their open session (see `state/chat_lock.rs`).
@@ -2447,8 +2452,21 @@ impl DesktopState {
                 )
             }),
         );
-        if let (Some(name), platform) = device_book::local_label() {
+        let local_device_labels = LocalDeviceLabelOverrides::open(app.store().data_dir());
+        let (default_name, platform) = device_book::local_label();
+        let overrides_unreadable = local_device_labels.is_unreadable();
+        let explicit_name = if overrides_unreadable {
+            None
+        } else {
+            app.store().local_identity().ok().flatten().and_then(|identity| {
+                let device_id = encode_id(identity.device_id().as_bytes());
+                local_device_labels.name(&device_id, identity.device_generation())
+            })
+        };
+        if let Some(name) = explicit_name {
             app.set_local_device_label(&name, platform);
+        } else if !overrides_unreadable {
+            app.init_local_device_label(&default_name, platform);
         }
         let app_lock = DesktopAppLock::open(&app);
         let screen_share = Arc::new(DesktopScreenShare::open(app.store().data_dir()));
@@ -2566,6 +2584,7 @@ impl DesktopState {
             sync_uploads: Arc::new(SyncUploads::default()),
             space_relay_trust,
             device_book,
+            local_device_labels,
             app_lock,
             chat_lock: Arc::new(DesktopChatLock::open()),
             deadhand: DesktopDeadhand::new(false),

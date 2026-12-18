@@ -7,7 +7,7 @@
 // changes nothing.
 
 import { KeyRound, Link2, Plus } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import {
   answerPairingWords,
@@ -30,7 +30,14 @@ import { classifyScannedQr } from "../../mobile/qrScanModel";
 import { ImportFlow } from "./import/ImportFlow";
 import type { UninitializedOnboardingStage } from "./model/deriveStage";
 import { OnboardingCard, setOnboardingPath } from "./OnboardingCard";
+import { PairingDeviceNameField } from "./PairingDeviceNameField";
 import { PairingFlow } from "./PairingFlow";
+import {
+  loadDefaultPairingDeviceName,
+  pairingDeviceNameValue,
+  setPairingDeviceNameDraft,
+  subscribePairingDeviceName,
+} from "./pairingDeviceName";
 
 interface OnboardingProps {
   stage: UninitializedOnboardingStage;
@@ -58,6 +65,7 @@ export function Onboarding({
   const [error, setError] = useState<string | null>(null);
   const [reverse, setReverse] = useState<"scan" | "manual" | null>(null);
   const [otherCode, setOtherCode] = useState("");
+  const deviceName = useSyncExternalStore(subscribePairingDeviceName, pairingDeviceNameValue, pairingDeviceNameValue);
   const createTitleId = useId();
   const existingTitleId = useId();
   const mounted = useRef(true);
@@ -74,6 +82,10 @@ export function Onboarding({
   useEffect(() => {
     setError(null);
   }, [stage.kind]);
+
+  useEffect(() => {
+    void loadDefaultPairingDeviceName().catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     mounted.current = true;
@@ -198,6 +210,7 @@ export function Onboarding({
         }
         feedbackLines={3}
       >
+        <PairingDeviceNameField value={deviceName} onChange={setPairingDeviceNameDraft} />
         <MobileQrScanButton
           autoStart
           primary
@@ -249,6 +262,8 @@ export function Onboarding({
         pairing={stage.pairing}
         pending={pending !== null}
         error={error}
+        deviceName={deviceName}
+        onDeviceNameChange={setPairingDeviceNameDraft}
         onCancel={() => void onSession(cancelDevicePairing, onReturnToEntry)}
         onRetry={() => void startPairing()}
         onResume={() => void onSession(resumeDevicePairing)}

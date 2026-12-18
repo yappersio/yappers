@@ -58,6 +58,7 @@ export const deviceMessages = {
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Direto" : path === "relayed" ? "Via relay" : "Caminho desconhecido",
   ledgerTitle: "Seus dispositivos",
   ledgerDescription: "Este dispositivo primeiro, depois seus outros dispositivos.",
+  hideRemoved: "Ocultar dispositivos removidos",
   securityNotesTitle: "Notas de segurança",
   rootSeedNote:
     "Suas palavras de recuperação controlam sua conta. Elas nunca são enviadas para um dispositivo que você pareia.",
@@ -104,6 +105,12 @@ export const deviceMessages = {
   nameLabel: "Nome",
   platformLabel: "Plataforma",
   addedLabel: "Adicionado",
+  lastSeenLabel: "Visto pela última vez",
+  rename: "Renomear",
+  renameTitle: "Renomear este dispositivo",
+  renameDescription: "O nome que seus outros dispositivos veem para este.",
+  renameLabel: "Nome do dispositivo",
+  renameReset: "Usar o nome do computador",
   platform: (platform: string): string => {
     switch (platform) {
       case "windows":
@@ -294,6 +301,12 @@ export const deviceMessages = {
       return plural.select(count) === "one" ? `${count} dispositivo removido` : `${count} dispositivos removidos`;
     },
     removeIncomplete: "Alguns dispositivos não foram removidos. Tente de novo em Dispositivos.",
+    removeSkipped: (count: number) => {
+      const plural = new Intl.PluralRules("pt-BR");
+      return plural.select(count) === "one"
+        ? "1 dispositivo selecionado não foi removido porque não é mais elegível."
+        : `${count} dispositivos selecionados não foram removidos porque não são mais elegíveis.`;
+    },
     confirmTitle: "Seu backup foi encontrado",
     settingsOverwrite: "Concluir a restauração pode substituir as configurações deste dispositivo pelas do backup.",
     targetChanged: "Este backup não está mais disponível para restauração.",

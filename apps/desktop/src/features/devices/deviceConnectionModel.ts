@@ -21,3 +21,15 @@ export function deviceConnectionView(device: DeviceSnapshot, binding: ConnectedP
     : recorded.online === false && snapshot.available && !snapshot.partial ? "offline" : "unknown",
     lastSeenMs: recorded.online === true ? null : recorded.lastSeenMs };
 }
+
+/**
+ * #79: the last-seen time both the status cue and the Last seen row show. Online suppresses the
+ * historical snapshot date; offline or unknown shows the freshest known time from the same
+ * live reading or, when it never observed a contact, the snapshot's declaration time.
+ */
+export function deviceConnectionLastSeenMs(device: DeviceSnapshot, connection: DeviceConnectionView): number | null {
+  if (connection.state === "online") return null;
+  if (connection.lastSeenMs === null) return device.lastActiveAtMs;
+  if (device.lastActiveAtMs === null) return connection.lastSeenMs;
+  return Math.max(connection.lastSeenMs, device.lastActiveAtMs);
+}

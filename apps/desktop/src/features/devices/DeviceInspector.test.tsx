@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import type { DeviceSnapshot } from "../../bridge/backend";
+import { formatDateTime } from "../../i18n/format";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import {
   byRole,
@@ -30,7 +31,7 @@ function device(
     status,
     isLocal,
     irohEndpointId,
-    name: null, platform: null, addedAtMs: null, lastActiveAtMs: null, unused: false, inactive: false,
+    name: null, platform: null, addedAtMs: null, lastActiveAtMs: null, unused: false, unseenSinceRestore: false, inactive: false,
     ...details,
   };
 }
@@ -122,6 +123,11 @@ describe("DeviceInspector", () => {
     expect(visible).not.toContain("Device local");
   });
 
+  it("offers Rename on this device's details only", () => {
+    expect(byRole(render([LOCAL, REMOTE], "local"), "button", "Rename")).not.toBeNull();
+    expect(byRole(render([LOCAL, REMOTE], "remote"), "button", "Rename")).toBeNull();
+  });
+
   it("folds the ids and the key version into collapsed Technical details", () => {
     const html = render([LOCAL, REMOTE], "remote");
     expect(isExpanded(html, "Technical details")).toBe(false);
@@ -183,12 +189,73 @@ describe("DeviceInspector", () => {
     expect(byRole(html, "button", "Retry removal")).toBeNull();
   });
 
+  it("shows a non-current device's added date, platform and last seen when known, omitting unknown rows", () => {
+    const addedAtMs = Date.UTC(2025, 2, 14, 9, 30);
+    const lastActiveAtMs = Date.UTC(2025, 2, 15, 10, 15);
+    const known = device("remote", "active", false, "endpoint-remote", {
+      name: "omarchy",
+      platform: "linux",
+      addedAtMs,
+      lastActiveAtMs,
+    });
+    const { visible } = splitText(render([LOCAL, known], "remote"));
+    expect(visible).toContain("omarchy");
+    expect(visible).toContain("Platform");
+    expect(visible).toContain("Linux");
+    expect(visible).toContain("Added");
+    expect(visible).toContain(formatDateTime(addedAtMs, "en"));
+    expect(visible).toContain("Last seen");
+    expect(visible).toContain(formatDateTime(lastActiveAtMs, "en"));
+
+    const unknown = splitText(render([LOCAL, REMOTE], "remote")).visible;
+    expect(unknown).not.toContain("Platform");
+    expect(unknown).not.toContain("Added");
+    expect(unknown).not.toContain("Last seen");
+  });
+
   it("shows a plain not-found state once the device leaves the account snapshot", () => {
     const html = render([LOCAL], "remote");
     expect(html).toContain("Device not found");
     expect(html).toContain("This device is no longer in your account&#x27;s device list.");
     expect(byRole(html, "button", "Revoke device")).toBeNull();
     expect(byRole(html, "button", "Close device details")).not.toBeNull();
+  });
+
+  it("draws no second header or close when embedded in the phone's one side panel", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <DeviceInspector
+          projection={projection([LOCAL, REMOTE])}
+          target={{ deviceId: "remote", deviceGeneration: 3 }}
+          sessionId={1}
+          onClose={() => undefined}
+          embedded
+        />
+      </I18nProvider>,
+    );
+    expect(html).not.toContain("device-inspector-header");
+    expect(html).not.toContain("device-inspector-title");
+    expect(byRole(html, "button", "Close device details")).toBeNull();
+    expect(byRole(html, "button", "Revoke device")).not.toBeNull();
+    expect(html).toContain("Device id");
+  });
+
+  it("shows the roster's fallback name in the embedded phone facts for an unnamed device", () => {
+    const first = device("first", "active", false);
+    const second = device("second", "active", false);
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <DeviceInspector
+          projection={projection([LOCAL, first, second])}
+          target={{ deviceId: "second", deviceGeneration: 3 }}
+          sessionId={1}
+          onClose={() => undefined}
+          embedded
+        />
+      </I18nProvider>,
+    );
+    expect(html).toContain("Another device 2");
+    expect(html).toContain("Name");
   });
 
 

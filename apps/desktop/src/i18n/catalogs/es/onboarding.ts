@@ -158,6 +158,7 @@ export const onboardingMessages = {
   handoffFrom: "Bienvenida",
   handoffTo: "Inicio",
   // Pairing, the joiner side (10.13.5).
+  deviceNameLabel: "Ponle nombre a este dispositivo",
   pairDeviceHeading: "Empareja este dispositivo",
   pairDeviceDetail:
     "En tu otro dispositivo, abre Dispositivos y elige Emparejar dispositivo. Un teléfono escanea este QR; un ordenador escribe el código corto.",

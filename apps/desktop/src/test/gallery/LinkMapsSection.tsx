@@ -192,7 +192,7 @@ function listedDevice(
     name: null,
     platform: null,
     addedAtMs: null,
-    lastActiveAtMs: null, unused: false, inactive: false,
+    lastActiveAtMs: null, unused: false, unseenSinceRestore: false, inactive: false,
   };
 }
 

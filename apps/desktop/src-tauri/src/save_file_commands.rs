@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 // Android saves its logs through `android_logs.rs`; the logs file here is the desktop's.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::{
-    log_capture::{self, LOG_CAPTURE_MAX_BYTES},
+    log_capture::{self, time_range, LOG_FILES_MAX_BYTES},
     log_redaction::redact_secrets,
 };
 
@@ -166,12 +166,15 @@ fn check_diagnostics(diagnostics: &str) -> Result<(), SaveFileError> {
     Ok(())
 }
 
-/// The logs file: the diagnostics report first, then the recent log, all of it through
-/// [`redact_secrets`] (the report is made of fields that carry no secret and the log of lines that
-/// carry none either; the pass catches a slip of either).
+/// The logs file: the diagnostics report first, then this session's log and the previous
+/// sessions' rotated files oldest first, each with its file name and time range. The newest files
+/// are kept first within [`LOG_FILES_MAX_BYTES`]. Everything goes through [`redact_secrets`] (the
+/// report is made of fields that carry no secret and the log of lines that carry none either; the
+/// pass catches a slip of either).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn compose_logs_file(diagnostics: &str, logs: &str, saved_at: u64) -> String {
-    let mut file = String::with_capacity(diagnostics.len() + logs.len() + 512);
+fn compose_logs_file(diagnostics: &str, logs: &[(String, String)], saved_at: u64) -> String {
+    let log_bytes: usize = logs.iter().map(|(_, text)| text.len()).sum();
+    let mut file = String::with_capacity(diagnostics.len() + log_bytes + 512);
     file.push_str(diagnostics.trim_end());
     file.push_str("\n\nLog\n");
     // Writing to a String cannot fail.
@@ -179,18 +182,43 @@ fn compose_logs_file(diagnostics: &str, logs: &str, saved_at: u64) -> String {
     let _ = writeln!(
         file,
         "  kept: warnings from every part of Yappers and notes from Yappers's own code, newest last, at \
-         most {} MiB",
-        LOG_CAPTURE_MAX_BYTES / (1024 * 1024)
+         most {} MiB across this and the previous log files",
+        LOG_FILES_MAX_BYTES / (1024 * 1024)
     );
     file.push_str(
         "  cut out: keys, tokens, passwords and links are removed from this file; message text and \
          recovery words are never logged\n",
     );
-    if logs.is_empty() {
+    let mut kept = Vec::new();
+    let mut used = 0_usize;
+    for entry in logs.iter().rev() {
+        let (_, text) = entry;
+        if text.is_empty() {
+            continue;
+        }
+        if used.saturating_add(text.len()) > LOG_FILES_MAX_BYTES {
+            break;
+        }
+        used += text.len();
+        kept.push(entry);
+    }
+    kept.reverse();
+    if kept.is_empty() {
         file.push_str("\n  (nothing was logged)\n");
     } else {
-        file.push('\n');
-        file.push_str(logs);
+        for (name, text) in kept {
+            let _ = write!(file, "\n--- {name}");
+            match time_range(text) {
+                Some((first, last)) => {
+                    let _ = writeln!(file, " ({first} .. {last}) ---");
+                }
+                None => file.push_str(" (time range unknown) ---\n"),
+            }
+            file.push_str(text);
+            if !text.ends_with('\n') {
+                file.push('\n');
+            }
+        }
     }
     redact_secrets(&file)
 }
@@ -346,7 +374,7 @@ pub async fn export_logs(
 }
 
 /// Saves the diagnostics report (`diagnostics`, plain text made in the webview from typed fields)
-/// and the recent log, secrets cut out, to a file the user picks.
+/// and the current and rotated logs, secrets cut out, to a file the user picks.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
 pub async fn save_logs(
@@ -373,7 +401,8 @@ async fn save_logs_to_picked_file(
     };
     // The log is read after the pick, so the file holds what happened while the dialog was open.
     tokio::task::spawn_blocking(move || {
-        let text = compose_logs_file(&diagnostics, &log_capture::recent_logs(), unix_seconds());
+        let logs = log_capture::export_snapshot().map_err(|_| SaveFileError::WriteFailed)?;
+        let text = compose_logs_file(&diagnostics, &logs, unix_seconds());
         write_private_file(&path, &text)?;
         Ok::<_, SaveFileError>(Some(SavedFile::at(&path)))
     })

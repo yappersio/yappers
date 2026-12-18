@@ -118,6 +118,100 @@ impl DeviceRevokeResponse {
 }
 
 impl DesktopState {
+    /// The machine's default device name (its host name, else its platform), used to prefill
+    /// "Name this device".
+    pub fn default_local_device_name(&self) -> String {
+        super::device_book::local_label().0
+    }
+
+    /// Renames this device and publishes the declaration at once; blank resets to the machine's
+    /// default name and forgets the explicit override. Returns the refreshed snapshot.
+    pub async fn rename_local_device(&self, name: String) -> Result<AppSnapshot, DesktopStateError> {
+        let (default_name, platform) = super::device_book::local_label();
+        let trimmed = name.trim();
+        let reset = trimmed.is_empty();
+        let chosen = if reset {
+            default_name
+        } else {
+            trimmed.to_owned()
+        };
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.write().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::DeviceUnlock);
+        }
+        let identity = self.app.store().local_identity().ok().flatten();
+        let previous_override = identity.as_ref().and_then(|identity| {
+            let device_id = encode_id(identity.device_id().as_bytes());
+            self.local_device_labels
+                .name(&device_id, identity.device_generation())
+        });
+        let persisted = identity.as_ref().map_or(Ok(()), |identity| {
+            let device_id = encode_id(identity.device_id().as_bytes());
+            if reset {
+                self.local_device_labels
+                    .forget(&device_id, identity.device_generation())
+            } else {
+                self.local_device_labels.remember(
+                    &device_id,
+                    identity.device_generation(),
+                    &chosen,
+                )
+            }
+        });
+        if persisted.is_err() {
+            device.lock();
+            return Err(DesktopStateError::StateUnavailable);
+        }
+        let result = if reset {
+            self.app.reset_local_device_label(
+                device.signing_device(),
+                &chosen,
+                platform,
+                super::now_ms(),
+            )
+        } else {
+            self.app.rename_local_device(
+                device.signing_device(),
+                &chosen,
+                platform,
+                super::now_ms(),
+            )
+        };
+        if result.is_err()
+            && let Some(identity) = identity.as_ref()
+        {
+            let device_id = encode_id(identity.device_id().as_bytes());
+            match previous_override {
+                Some(name) => {
+                    let _ = self.local_device_labels.remember(
+                        &device_id,
+                        identity.device_generation(),
+                        &name,
+                    );
+                }
+                None => {
+                    let _ = self
+                        .local_device_labels
+                        .forget(&device_id, identity.device_generation());
+                }
+            }
+        }
+        device.lock();
+        result.map_err(|_| DesktopStateError::StateUnavailable)?;
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let account = *self
+            .account
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        self.snapshot_for(account, revision)
+    }
+}
+
+impl DesktopState {
     pub async fn enable_device_admin(
         &self,
         words: String,

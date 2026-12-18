@@ -56,6 +56,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Doğrudan" : path === "relayed" ? "Sunucu üzerinden" : "Yol bilinmiyor",
   ledgerTitle: "Cihazların",
   ledgerDescription: "Önce bu cihaz, sonra diğer cihazların.",
+  hideRemoved: "Kaldırılan cihazları gizle",
   securityNotesTitle: "Güvenlik notları",
   rootSeedNote:
     "Hesabını kurtarma kelimelerin yönetir. Eşleştirdiğin cihazlara gönderilmez.",
@@ -87,6 +88,12 @@ export const deviceMessages: MessageCatalog["devices"] = {
   nameLabel: "Ad",
   platformLabel: "Platform",
   addedLabel: "Eklendi",
+  lastSeenLabel: "Son görülme",
+  rename: "Yeniden adlandır",
+  renameTitle: "Bu cihazı yeniden adlandır",
+  renameDescription: "Diğer cihazlarının bu cihaz için gördüğü ad.",
+  renameLabel: "Cihaz adı",
+  renameReset: "Bilgisayarın adını kullan",
   platform: (platform: string): string => {
     switch (platform) {
       case "windows":
@@ -253,6 +260,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
     removeDescription: "Artık mesajlarını almazlar. Elinde olan bir cihazı yeniden eşleştirebilirsin.",
     removed: (count: number) => `${count} cihaz kaldırıldı`,
     removeIncomplete: "Bazı cihazlar kaldırılamadı. Cihazlar'dan tekrar dene.",
+    removeSkipped: (count: number) => `${count} seçili cihaz artık uygun olmadığı için kaldırılmadı.`,
     confirmTitle: "Yedeğin bulundu",
     settingsOverwrite: "Geri yüklemeyi tamamlamak, bu cihazdaki ayarları yedekteki ayarlarla değiştirebilir.",
     targetChanged: "Bu yedek artık geri yüklenemiyor.",

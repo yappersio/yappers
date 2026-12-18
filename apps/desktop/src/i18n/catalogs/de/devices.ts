@@ -55,6 +55,7 @@ export const deviceMessages = {
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Direkt" : path === "relayed" ? "Über Relay" : "Pfad unbekannt",
   ledgerTitle: "Deine Geräte",
   ledgerDescription: "Zuerst dieses Gerät, dann deine anderen Geräte.",
+  hideRemoved: "Entfernte Geräte ausblenden",
   securityNotesTitle: "Sicherheitshinweise",
   rootSeedNote:
     "Deine Wiederherstellungswörter kontrollieren dein Konto. Sie werden nie an ein gekoppeltes Gerät gesendet.",
@@ -89,6 +90,12 @@ export const deviceMessages = {
   nameLabel: "Name",
   platformLabel: "Plattform",
   addedLabel: "Hinzugefügt",
+  lastSeenLabel: "Zuletzt gesehen",
+  rename: "Umbenennen",
+  renameTitle: "Dieses Gerät umbenennen",
+  renameDescription: "Der Name, den deine anderen Geräte für dieses sehen.",
+  renameLabel: "Gerätename",
+  renameReset: "Computernamen verwenden",
   platform: (platform: string): string => {
     switch (platform) {
       case "windows":
@@ -278,6 +285,12 @@ export const deviceMessages = {
       return plural === "one" ? "1 Gerät entfernt" : `${count} Geräte entfernt`;
     },
     removeIncomplete: "Einige Geräte wurden nicht entfernt. Versuche es unter Geräte erneut.",
+    removeSkipped: (count: number) => {
+      const plural = new Intl.PluralRules("de-DE").select(count);
+      return plural === "one"
+        ? "1 ausgewähltes Gerät wurde nicht entfernt, weil es nicht mehr infrage kommt."
+        : `${count} ausgewählte Geräte wurden nicht entfernt, weil sie nicht mehr infrage kommen.`;
+    },
     confirmTitle: "Dein Backup wurde gefunden",
     settingsOverwrite: "Beim Abschließen der Wiederherstellung können die Einstellungen auf diesem Gerät durch die Einstellungen aus dem Backup ersetzt werden.",
     targetChanged: "Dieses Backup kann nicht mehr wiederhergestellt werden.",

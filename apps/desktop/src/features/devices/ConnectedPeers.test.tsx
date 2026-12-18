@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { DeviceSnapshot } from "../../bridge/backend";
 import type { ConnectedPeer, ConnectedPeersSnapshot } from "../../bridge/connectedPeersBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole } from "../../test/markup";
@@ -111,6 +112,23 @@ describe("Connected peers presentation", () => {
     expect(html).toContain(en.connectedServersTitle);
     expect(html).toContain(en.connectedOtherTitle);
     expect(html).toContain(en.connectedServerMirror("Book club"));
+  });
+  it("names a connected own device from the same source as Device details", () => {
+    const omarchy = peer("c", ["direct"], {
+      kind: "own_device", accountId: "a".repeat(64), isSibling: true,
+      deviceId: "d".repeat(64), deviceGeneration: 2,
+    });
+    const data = snapshot({ peers: [omarchy] });
+    const devices: DeviceSnapshot[] = [{
+      deviceId: "d".repeat(64), deviceGeneration: 2, status: "active", isLocal: false,
+      irohEndpointId: null, name: "omarchy", platform: "linux", addedAtMs: 1, lastActiveAtMs: 2,
+      unused: false, unseenSinceRestore: false, inactive: false,
+    }];
+    const html = renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}>
+      <ConnectedPeersView devices={devices} state={{ status: "ready", snapshot: data, refreshing: false, errorCode: null }} onRefresh={() => {}} />
+    </I18nProvider>);
+    expect(html).toContain("omarchy");
+    expect(html).not.toContain(en.otherDevice(null));
   });
   it("shows a Space member's Space and connected-since time in the row", () => {
     const member = peer("e", ["direct"], { accountId: "f".repeat(64), kind: "person", purpose: "space_member",

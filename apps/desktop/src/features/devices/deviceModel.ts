@@ -82,6 +82,20 @@ export function deviceTargetKey(target: DeviceTarget): string {
   return `${target.deviceId}:${target.deviceGeneration}`;
 }
 
+/**
+ * The selected device while the phone's one side panel is open; closing that panel returns to
+ * the list, so a closed panel never leaves a stale device detail behind. Outside the phone's
+ * overlay panel (docked desktop column, no panel host) the selection stays as it was.
+ */
+export function selectedDeviceAfterPanel(
+  selected: DeviceTarget | null,
+  mobile: boolean,
+  panelOverlay: boolean,
+  panelShown: boolean,
+): DeviceTarget | null {
+  return mobile && panelOverlay && !panelShown ? null : selected;
+}
+
 export function findProjectedDevice(
   projection: DevicesProjection,
   target: DeviceTarget,

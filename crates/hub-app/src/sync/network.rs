@@ -217,11 +217,23 @@ impl DeviceSyncHandler {
             }
             match core_invalidation {
                 Some(invalidation) => {
+                    let rebuilt_core =
+                        rebuild_view && report.applied_changes > 0 && rebuilt.is_some();
                     let finalization =
                         invalidation.finalize(self.app.as_ref(), account_id, rebuilt, &[], report);
                     if result.is_ok() {
                         finalization?;
+                        if rebuild_view && report.applied_changes > 0 {
+                            self.app.refresh_own_devices(account_id);
+                        }
                         session.finish_mailbox().await?;
+                    } else {
+                        // Committed core changes were rebuilt before the transport failed: refresh
+                        // and invalidate the device cache too, preserving the transport error.
+                        let _ = finalization;
+                        if rebuilt_core {
+                            self.app.refresh_own_devices(account_id);
+                        }
                     }
                 }
                 None => {
@@ -578,6 +590,11 @@ impl DeviceSyncClient {
         let expected_endpoint =
             hub_core::ids::IrohEndpointId::from_bytes(*target.destination.id.as_bytes());
         let account_id = selected.account_id();
+        let account_core = matches!(
+            &selected,
+            SelectedDocument::Account(descriptor)
+                if descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
+        );
         // A standalone relationship sync knows the one peer it moved; the managed
         // connection path collects the peers its sessions changed.
         let invalidation_peers = match &selected {
@@ -654,6 +671,9 @@ impl DeviceSyncClient {
             && let Some(finalization) = finalization
         {
             finalization?;
+        }
+        if result.is_err() && account_core && report.applied_changes > 0 {
+            app.refresh_own_devices(account_id);
         }
         result.map(|()| report)
     }
