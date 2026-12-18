@@ -109,6 +109,12 @@ struct OwnerGrant {
 #[serde(transparent)]
 pub struct Credential(String);
 
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Credential(..)")
+    }
+}
+
 fn owner_document(account: &str) -> Option<String> {
     (account.len() == 64
         && account.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))

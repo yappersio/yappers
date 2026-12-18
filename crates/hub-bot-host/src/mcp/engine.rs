@@ -556,7 +556,7 @@ pub enum CallError {
 }
 
 /// One MCP session (a connected client): its random nonce and how it came in.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Session {
     pub nonce: String,
     /// `stdio` or `http <peer>`, for the audit.
