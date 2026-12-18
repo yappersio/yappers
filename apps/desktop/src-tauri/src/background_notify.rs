@@ -2011,11 +2011,19 @@ impl ChannelBatch {
         }
         #[cfg(test)]
         measure_delivery(|cost| cost.visits += self.messages.len());
-        let unread: Vec<_> = self
-            .messages
-            .iter()
-            .filter(|m| m.position > reported.read_through && level_admits(level, m.mention))
-            .collect();
+        let mut unread = Vec::new();
+        for message in &self.messages {
+            if message.position <= reported.read_through {
+                continue;
+            }
+            if level_admits(level, message.mention) {
+                unread.push(message);
+            } else if self.replacement {
+                // The level may have changed while waiting for Android. This
+                // post was resolved, so it cannot contribute to the fallback.
+                reported.operations.remove(&message.position.operation_id);
+            }
+        }
         // A refresh covers confirmed operations and never records them twice.
         let total = reported.operations.len() + if self.replacement { 0 } else { unread.len() };
         if total == 0 || (!self.replacement && unread.is_empty()) {
