@@ -950,7 +950,7 @@ pub struct McpEngine {
     owner_dms: Mutex<Option<Arc<dyn OwnerDms>>>,
     /// Counts each time MCP is turned off: the HTTP layer closes the bot's sessions on it.
     turned_off: tokio::sync::watch::Sender<u64>,
-    /// One receiver per HTTP manager, held until its last session has closed.
+    /// One receiver per HTTP manager and per live SDK handler.
     http_drains: tokio::sync::watch::Sender<()>,
     key_change: tokio::sync::Mutex<()>,
     /// The bot's DM conversations that changed since the engine started (from the account's

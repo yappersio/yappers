@@ -47,6 +47,9 @@ pub type Lookup = Arc<dyn Fn(&str) -> Option<Arc<McpEngine>> + Send + Sync>;
 pub struct BotMcp {
     engine: Arc<McpEngine>,
     session: Session,
+    // The manager may remove a handle before the SDK drops its live handler.
+    // Keep the drain outstanding for the lifetime of the handler as well.
+    _http_handler: Option<tokio::sync::watch::Receiver<()>>,
 }
 
 impl BotMcp {
@@ -55,6 +58,7 @@ impl BotMcp {
         Self {
             engine,
             session: Session::new(transport),
+            _http_handler: None,
         }
     }
 }
@@ -253,8 +257,16 @@ async fn handle(
                 let admission = Arc::new(tokio::sync::Mutex::new(()));
                 let closing_gate = admission.clone();
                 let closing = sessions.clone();
+                let config = if state.loopback {
+                    StreamableHttpServerConfig::default()
+                } else {
+                    StreamableHttpServerConfig::default().disable_allowed_hosts()
+                };
+                let cancel = config.cancellation_token.clone();
                 tokio::spawn(async move {
                     let _ = turned_off.changed().await;
+                    // End the SDK workers and their response streams too.
+                    cancel.cancel();
                     let _guard = closing_gate.lock().await;
                     let open: Vec<_> = closing.sessions.write().await.drain().collect();
                     for (_, handle) in open {
@@ -269,17 +281,14 @@ async fn handle(
                     service: StreamableHttpService::new(
                         move || {
                             let mut mcp = BotMcp::new(Arc::clone(&factory_engine), "http");
+                            mcp._http_handler = Some(factory_engine.track_http_manager());
                             if let Some(key) = factory_key.clone() {
                                 mcp.session = mcp.session.authenticated(key);
                             }
                             Ok(mcp)
                         },
                         Arc::clone(&sessions),
-                        if state.loopback {
-                            StreamableHttpServerConfig::default()
-                        } else {
-                            StreamableHttpServerConfig::default().disable_allowed_hosts()
-                        },
+                        config,
                     ),
                     sessions,
                     admission,
@@ -611,6 +620,7 @@ mod tests {
         }).await.unwrap();
         let live = service.sessions.sessions.read().await;
         assert!(!live.is_empty());
+        let handle = live.values().next().unwrap().clone();
         let disabling = engine.disable();
         tokio::pin!(disabling);
         assert!(timeout(Duration::from_millis(50), &mut disabling).await.is_err(),
@@ -624,6 +634,7 @@ mod tests {
         timeout(Duration::from_secs(3), pending.read_to_end(&mut response)).await.unwrap().ok();
         assert!(!response.starts_with(b"HTTP/1.1 200"));
         assert!(service.sessions.sessions.read().await.is_empty());
+        assert!(handle.establish_common_channel().await.is_err(), "the live session worker ended");
         assert!(!super::super::access::Access::open(dir.path()).enabled());
         server.abort();
     }
