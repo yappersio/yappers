@@ -571,6 +571,34 @@ fn file_promotion_runs_without_holding_the_store_writer() {
 /// #58/#59 review A: an offered (observed) copy never raises the adopted floor; an adoption
 /// or an own export does, and it never goes down.
 #[test]
+fn fxa_a_bad_local_seal_is_isolated_and_preserved_on_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let identity = export_binding(&store).identity();
+    let key = local_seal_key(identity);
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::RESTORE_BACKUP_SEARCH)
+        .unwrap()
+        .insert(key.as_slice(), b"bad".as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    drop(store);
+    for _ in 0..2 {
+        let store = Store::open(Some(dir.path())).unwrap();
+        assert_eq!(store.local_identity().unwrap(), Some(identity));
+        let state = store.own_account_backup_versions().state(owner()).unwrap();
+        let read = store.database().begin_read().unwrap();
+        let table = read.open_table(schema::RESTORE_BACKUP_SEARCH).unwrap();
+        assert!(matches!(
+            local_seal(&table, identity, state),
+            Err(OwnAccountBackupVersionError::Corrupt)
+        ));
+        assert_eq!(table.get(key.as_slice()).unwrap().unwrap().value(), b"bad");
+    }
+}
+
+#[test]
 fn only_an_adoption_raises_the_adopted_floor() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(Some(dir.path())).unwrap();
@@ -580,8 +608,7 @@ fn only_an_adoption_raises_the_adopted_floor() {
         author_device_id: device(5),
     };
     assert_eq!(versions.state(owner()).unwrap().adopted_floor, None);
-    // A copy merely offered during a restore raises the signed floor only: an expired,
-    // unconfirmed restore exports with no `based_on`, which no holder takes.
+    // A copy merely offered during a restore raises the signed floor only.
     observe(&store, BASE).unwrap();
     assert!(versions.state(owner()).unwrap().signed_floor.is_some());
     assert_eq!(versions.state(owner()).unwrap().adopted_floor, None);

@@ -14,15 +14,42 @@ use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{LocalIdentity, Store, StoreError, schema};
 
-/// Whether a backup `identity` sealed with `ext` continues a lineage: only a restored device
-/// with nothing adopted (no `based_on`) and no fresh start starts none (HUNT-recovery-1).
-fn seal_carries_lineage(
+// Independent of the window lifetime. Never infer this counter from a reservation
+// or a signed copy merely encountered during recovery.
+fn local_seal_key(identity: LocalIdentity) -> Vec<u8> {
+    [
+        b"local-seal/1/".as_slice(),
+        identity.account_id().as_bytes(),
+        identity.device_id().as_bytes(),
+        &identity.device_generation().to_be_bytes(),
+    ]
+    .concat()
+}
+
+fn local_seal(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     identity: LocalIdentity,
-    ext: &hub_core::account_backup::AccountBackupExt,
-) -> bool {
-    identity.kind() != crate::LocalIdentityKind::Restored
-        || ext.based_on.is_some()
-        || ext.fresh_start.is_some()
+    state: OwnAccountBackupVersionState,
+) -> Result<Option<AccountBackupVersion>, OwnAccountBackupVersionError> {
+    let Some(row) = table.get(local_seal_key(identity).as_slice())? else {
+        return Ok(None);
+    };
+    let counter = u64::from_be_bytes(
+        row.value()
+            .try_into()
+            .map_err(|_| OwnAccountBackupVersionError::Corrupt)?,
+    );
+    if counter == 0
+        || state
+            .signed_floor
+            .is_none_or(|floor| floor.version.counter < counter)
+    {
+        return Err(OwnAccountBackupVersionError::Corrupt);
+    }
+    Ok(Some(AccountBackupVersion {
+        counter,
+        author_device_id: identity.device_id(),
+    }))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -228,31 +255,38 @@ impl OwnAccountBackupVersionRepository<'_> {
         self.observe_signed_floor_inner(owner, verified, None)
     }
 
-    /// Export completion CAS. Crypto is already complete before the writer is acquired.
-    ///
-    /// HUNT-recovery-1: a device's own sealed backup is what its state is built on
-    /// (`adopted_floor`) only when the seal itself carries a lineage: the account's origin
-    /// device, a seal that names the adopted copy it builds on (`based_on`), or the person's
-    /// explicit fresh start. A device restored from the words that adopted nothing never makes
-    /// lineage of its own seals, so its copies never claim to build on a friend's richer copy.
+    /// Start empty can continue this device's own branch without claiming it
+    /// has installed an independent copy. An adoption or explicit Skip takes priority.
+    pub fn export_predecessor(
+        &self,
+        identity: LocalIdentity,
+        skipped: bool,
+    ) -> Result<Option<AccountBackupVersion>, OwnAccountBackupVersionError> {
+        let read = self.store.database().begin_read()?;
+        let state = read_state(
+            &read.open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)?,
+            identity.account_id(),
+        )?;
+        if state.adopted_floor.is_some()
+            || skipped
+            || identity.kind() != crate::LocalIdentityKind::Restored
+        {
+            return Ok(state.adopted_floor);
+        }
+        local_seal(
+            &read.open_table(schema::RESTORE_BACKUP_SEARCH)?,
+            identity,
+            state,
+        )
+    }
+
+    /// Commit the complete seal and its predecessor bookkeeping atomically.
     pub fn observe_export_signed_floor(
         &self,
         binding: &OwnAccountBackupExportBinding,
         verified: &VerifiedAccountBackup<'_>,
     ) -> Result<OwnAccountBackupObserveOutcome, OwnAccountBackupVersionError> {
-        let outcome = self.observe_signed_floor_inner(
-            binding.identity.account_id(),
-            verified,
-            Some(binding),
-        )?;
-        let unsigned = &verified.envelope().unsigned;
-        if seal_carries_lineage(binding.identity, &unsigned.ext) {
-            self.observe_adopted(
-                binding.identity.account_id(),
-                unsigned.metadata.backup_version,
-            )?;
-        }
-        Ok(outcome)
+        self.observe_signed_floor_inner(binding.identity.account_id(), verified, Some(binding))
     }
 
     /// Explicit partial files consume their reservation but never become a recovery
@@ -398,6 +432,29 @@ impl OwnAccountBackupVersionRepository<'_> {
                         return Err(OwnAccountBackupVersionError::Conflict);
                     }
                     return Ok(OwnAccountBackupObserveOutcome::AlreadyKnown);
+                }
+            }
+            if let Some(binding) = expected_binding {
+                let identity = binding.identity;
+                if identity.kind() == crate::LocalIdentityKind::Restored
+                    && unsigned.ext.fresh_start.is_none()
+                    && state.adopted_floor.is_none()
+                {
+                    let mut search = write.open_table(schema::RESTORE_BACKUP_SEARCH)?;
+                    let previous = local_seal(&search, identity, state)?;
+                    if incoming.version.author_device_id != identity.device_id()
+                        || unsigned.ext.author_device_generation
+                            != Some(identity.device_generation())
+                        || unsigned.ext.based_on != previous
+                    {
+                        return Err(OwnAccountBackupVersionError::StaleSnapshot);
+                    }
+                    search.insert(
+                        local_seal_key(identity).as_slice(),
+                        incoming.version.counter.to_be_bytes().as_slice(),
+                    )?;
+                } else {
+                    state.adopted_floor = state.adopted_floor.max(Some(incoming.version));
                 }
             }
             state.reserved_counter = state.reserved_counter.max(incoming.version.counter);

@@ -252,6 +252,10 @@ impl AccountBackupAdoptionRepository<'_> {
                     (previous, state),
                     (None, RestoreBranchState::Merging)
                         | (
+                            Some(RestoreBranchState::Incomplete),
+                            RestoreBranchState::Merging
+                        )
+                        | (
                             Some(RestoreBranchState::Merging),
                             RestoreBranchState::Complete | RestoreBranchState::Incomplete
                         )

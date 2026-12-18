@@ -342,6 +342,7 @@ export const deviceMessages = {
         return `Zurück: ${contacts} ${plural.select(contacts) === "one" ? "Freund" : "Freunde"}, ${spaces} ${plural.select(spaces) === "one" ? "Space" : "Spaces"}.`;
       },
       reason: {
+        incomplete: "Einige Einträge konnten noch nicht wiederhergestellt werden. Die verschlüsselte Kopie bleibt gespeichert. Versuche es nach der Gerätesynchronisierung erneut.",
         no_copy: "Dieser Freund bewahrt dein Backup nicht auf. Versuche einen anderen Freund.",
         unreachable: "Dieser Freund war nicht erreichbar. Bitte ihn, Yappers zu öffnen, und versuche es dann erneut.",
         invalid_code: "Dieser Code hat nicht funktioniert. Prüfe ihn oder versuche einen anderen Freund.",

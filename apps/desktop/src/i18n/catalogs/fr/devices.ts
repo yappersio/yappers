@@ -361,6 +361,7 @@ export const deviceMessages = {
         return `${contacts} ${plural.select(contacts) === "one" ? "ami" : "amis"}, ${spaces} Spaces sont revenus.`;
       },
       reason: {
+        incomplete: "Certains éléments n’ont pas encore pu être restaurés. La copie chiffrée est conservée. Réessaie après la synchronisation de tes appareils.",
         no_copy: "Cet ami ne garde pas ta sauvegarde. Essaie un autre ami.",
         unreachable: "Impossible de joindre cet ami. Demande-lui d'ouvrir Yappers, puis réessaie.",
         invalid_code: "Ce code n'a pas fonctionné. Vérifie-le ou essaie un autre ami.",

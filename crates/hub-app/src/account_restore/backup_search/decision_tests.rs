@@ -209,7 +209,17 @@ async fn search_003_direct_install_succeeds_when_a_secondary_merge_needs_retry()
         .search
         .found()
         .interrupt_merge_after_import = Some(true);
-    let outcome = drive(&app, identity, Some(AccountId::from_bytes([3; 32]))).await;
+    let keys = [RestoreCopyKey::verify(identity.account_id(), &winner).unwrap()];
+    let outcome = drive(
+        &app,
+        identity,
+        Some(HolderResponse {
+            holder: AccountId::from_bytes([3; 32]),
+            keys: &keys,
+            requested: true,
+        }),
+    )
+    .await;
     assert_eq!(direct_result(outcome), RestoreBackupAskOutcome::Installed);
     assert_eq!(app.restore_backup_action(), None);
     let installed = app.installed_restore_backup().unwrap();
@@ -555,16 +565,46 @@ async fn fxa_after_skip_a_background_answer_cannot_relabel_or_replace_a_review()
     let alice = AccountId::from_bytes([42; 32]);
     let bob = AccountId::from_bytes([43; 32]);
     keep(&app, &five);
-    assert_eq!(drive(&app, identity, Some(alice)).await, SearchResult::Review);
+    let alice_keys = [RestoreCopyKey::verify(identity.account_id(), &five).unwrap()];
+    let alice_answer = HolderResponse {
+        holder: alice,
+        keys: &alice_keys,
+        requested: false,
+    };
+    assert_eq!(
+        drive(&app, identity, Some(alice_answer)).await,
+        SearchResult::Review
+    );
     let old = app.restore_backup_action().unwrap();
     keep(&app, &eight);
-    assert_eq!(drive(&app, identity, Some(bob)).await, SearchResult::Review);
-    let Some(RestoreBackupSearchStatus::ConfirmInstall { holder_account, version, .. }) =
-        app.restore_backup_search_status() else { panic!("missing preview") };
+    let bob_keys = [RestoreCopyKey::verify(identity.account_id(), &eight).unwrap()];
+    let bob_answer = HolderResponse {
+        holder: bob,
+        keys: &bob_keys,
+        requested: false,
+    };
+    assert_eq!(
+        drive(&app, identity, Some(bob_answer)).await,
+        SearchResult::Review
+    );
+    let Some(RestoreBackupSearchStatus::ConfirmInstall {
+        holder_account,
+        version,
+        ..
+    }) = app.restore_backup_search_status()
+    else {
+        panic!("missing preview")
+    };
     assert_eq!(version, 5);
     assert_ne!(holder_account, Some(bob));
     assert_ne!(app.restore_backup_action(), Some(old), "the floor changed");
-    assert_eq!(app.pending_account_backup_adoption().unwrap().unwrap().blob(), five);
+    assert_eq!(
+        app.pending_account_backup_adoption()
+            .unwrap()
+            .unwrap()
+            .blob(),
+        five
+    );
 }
 
 #[tokio::test]

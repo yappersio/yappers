@@ -804,6 +804,7 @@ impl DesktopState {
         let outcome = match outcome {
             None => "invalid_code",
             Some(RestoreBackupAskOutcome::Installed) => "installed",
+            Some(RestoreBackupAskOutcome::Incomplete) => "incomplete",
             Some(RestoreBackupAskOutcome::NoCopy) => "no_copy",
             Some(RestoreBackupAskOutcome::Unreachable) => "unreachable",
             Some(RestoreBackupAskOutcome::NeedsUnlock) => "needs_unlock",

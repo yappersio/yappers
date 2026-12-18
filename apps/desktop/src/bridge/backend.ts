@@ -933,6 +933,7 @@ export type RestoreAskPhase = "connecting" | "found" | "restoring";
 /** #59: how a direct ask of a friend for the backup ended. */
 export type RestoreAskOutcome =
   | "installed"
+  | "incomplete"
   | "needs_confirm"
   | "review"
   | "no_copy"
@@ -1232,7 +1233,7 @@ export async function askFriendForRestoreBackup(
 ): Promise<{ outcome: RestoreAskOutcome; status: RestoreBackupSearch; review: BackupMergeReview | null }> {
   const result = record(await invoke<unknown>("ask_friend_for_restore_backup", { ...target, rootPassword }), "Restore ask");
   exactKeys(result, ["outcome", "status", "review", "offerId"], "Restore ask");
-  assertClosedValue(result.outcome, ["installed", "needs_confirm", "review", "no_copy", "unreachable",
+  assertClosedValue(result.outcome, ["installed", "incomplete", "needs_confirm", "review", "no_copy", "unreachable",
     "needs_unlock", "invalid_code"] as const, "Restore outcome");
   const status = parseRestoreStatus(result.status);
   let mergeReview: BackupMergeReview | null = null;

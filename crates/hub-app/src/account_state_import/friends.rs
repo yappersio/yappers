@@ -15,7 +15,7 @@ impl HubApp {
         identity: LocalIdentity,
         snapshot: &AccountStateExport,
         restored: &hub_core::account_view::AccountViewCheckpoint,
-        only: Option<&BTreeSet<AccountId>>,
+        only: Option<&HashSet<AccountId>>,
     ) -> Result<(usize, usize, usize), AccountBackupImportError> {
         let owner = identity.account_id();
         // #181: the friends' last known names, shown until their cards arrive. The copy's
@@ -36,6 +36,27 @@ impl HubApp {
         self.store()
             .replace_contact_last_known_names(owner, &names)?;
         let mut counts = (0, 0, 0);
+        let accepted: HashSet<_> = restored
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .filter(|contact| contact.state == ContactState::ACCEPTED)
+            .map(|contact| contact.peer_account)
+            .collect();
+        let pairs: HashSet<_> = snapshot
+            .relationships
+            .as_slice()
+            .iter()
+            .map(|pair| pair.descriptor.peer_account)
+            .collect();
+        let routes: HashMap<_, _> = snapshot
+            .contact_reachability
+            .as_slice()
+            .iter()
+            .map(|routes| (routes.account_id, routes))
+            .collect();
         for contact in snapshot.contacts.as_slice() {
             // A merge touches only the friends it brings back: a friend this device holds a
             // newer record of (removed since the copy, say) gets no recovery intent.
@@ -47,14 +68,7 @@ impl HubApp {
             if matches!(contact.state, ContactState::IGNORED | ContactState::BLOCKED) {
                 continue;
             }
-            let actual = restored
-                .snapshot
-                .id_body
-                .contacts
-                .as_slice()
-                .iter()
-                .find(|actual| actual.peer_account == contact.peer_account);
-            let accepted = actual.is_some_and(|actual| actual.state == ContactState::ACCEPTED);
+            let accepted = accepted.contains(&contact.peer_account);
             if accepted {
                 counts.0 += usize::from(contact.state == ContactState::ACCEPTED);
                 if identity.kind() != hub_store::LocalIdentityKind::Restored {
@@ -65,18 +79,9 @@ impl HubApp {
                 // The signed friendship is back, but the friend still needs this
                 // restored device's current authority through the normal resync request.
             }
-            let failed = snapshot
-                .relationships
-                .as_slice()
-                .iter()
-                .any(|pair| pair.descriptor.peer_account == contact.peer_account);
+            let failed = pairs.contains(&contact.peer_account);
             let mut requests = Vec::new();
-            if let Some(routes) = snapshot
-                .contact_reachability
-                .as_slice()
-                .iter()
-                .find(|routes| routes.account_id == contact.peer_account)
-            {
+            if let Some(routes) = routes.get(&contact.peer_account) {
                 for endpoint in routes.endpoints.as_slice().iter().take(2) {
                     let mut request_id = [0; 16];
                     let mut nonce = [0; 32];

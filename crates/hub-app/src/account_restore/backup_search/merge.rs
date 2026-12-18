@@ -259,9 +259,17 @@ impl HubApp {
                 .await
                 .ok_or(AccountBackupImportError::WaitingForUnlock)?;
             let merged = crate::run_store_work(|| {
+                // Check both slots before writing either. Each import also checks
+                // its plan under the operation lock, including changes from slot one.
+                if offer.blobs.len() > 1 {
+                    for blob in &offer.blobs {
+                        self.check_merge_preview(root.session(), blob, &offer.review.preview)?;
+                    }
+                }
                 let mut first = None;
                 for blob in &offer.blobs {
-                    let adoption = self.merge_account_backup(root.session(), blob)?;
+                    let adoption =
+                        self.merge_reviewed_copy(root.session(), blob, &offer.review.preview)?;
                     first.get_or_insert(adoption);
                 }
                 first.ok_or(AccountBackupImportError::Changed)
@@ -270,7 +278,11 @@ impl HubApp {
             merged
         }
         .await;
-        if merged.is_err() {
+        if matches!(merged, Err(AccountBackupImportError::Changed)) {
+            // The displayed scope no longer matches. Use the same stale-selection
+            // response as a superseded offer and require a new preview and ID.
+            let _ = MERGE_OFFER_REQUEST.try_with(|request| request.matched.set(Some(false)));
+        } else if merged.is_err() {
             self.merge_offer().restore_after_failure(offer);
         }
         merged.map(Some)
@@ -308,20 +320,18 @@ impl HubApp {
 /// first copy's preferences.
 fn union_preview(preview: &mut AccountBackupMergePreview, other: AccountBackupMergePreview) {
     preview.created_at_ms = preview.created_at_ms.max(other.created_at_ms);
-    for friend in other.friends {
-        if !preview
+    let mut friends: std::collections::HashSet<_> =
+        preview.friends.iter().map(|f| f.account_id).collect();
+    let mut spaces: std::collections::HashSet<_> = preview.spaces.iter().copied().collect();
+    preview.friends.extend(
+        other
             .friends
-            .iter()
-            .any(|known| known.account_id == friend.account_id)
-        {
-            preview.friends.push(friend);
-        }
-    }
-    for space in other.spaces {
-        if !preview.spaces.contains(&space) {
-            preview.spaces.push(space);
-        }
-    }
+            .into_iter()
+            .filter(|f| friends.insert(f.account_id)),
+    );
+    preview
+        .spaces
+        .extend(other.spaces.into_iter().filter(|room| spaces.insert(*room)));
 }
 
 #[cfg(test)]
@@ -370,10 +380,7 @@ mod tests {
         let (review, matched) =
             HubApp::with_backup_merge_offer(reloaded_id, async { app.backup_merge_review() }).await;
         assert_eq!(matched, Some(true));
-        assert_eq!(
-            review.unwrap().holder_name.as_deref(),
-            Some("B")
-        );
+        assert_eq!(review.unwrap().holder_name.as_deref(), Some("B"));
         // A's response lands on the same native runtime after B's preview was displayed.
         app.merge_offer().publish(first_page);
     }
@@ -442,7 +449,8 @@ mod tests {
         )
         .await;
         let (review, matched) =
-            HubApp::with_backup_merge_offer(b_id.clone(), async { app.backup_merge_review() }).await;
+            HubApp::with_backup_merge_offer(b_id.clone(), async { app.backup_merge_review() })
+                .await;
         assert!(review.is_none());
         assert_eq!(matched, Some(false));
         let (_, matched) =

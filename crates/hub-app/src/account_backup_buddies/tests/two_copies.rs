@@ -98,7 +98,13 @@ async fn a_restore_fetches_both_copies_and_merges_them() {
             target_server.node.identity().iroh_endpoint_id(),
         ))
         .await,
-        crate::account_backup_buddies::RetrieveOutcome::Kept
+        crate::account_backup_buddies::RetrieveOutcome::Copies {
+            keys: vec![
+                hub_store::RestoreCopyKey::verify(owner_account, rich.bytes()).unwrap(),
+                hub_store::RestoreCopyKey::verify(owner_account, partial.bytes()).unwrap()
+            ],
+            journaled: true,
+        }
     );
     // 0.0.3 review H7: the second copy waits in the store, not in this process alone, so a
     // kill before the merge loses nothing.

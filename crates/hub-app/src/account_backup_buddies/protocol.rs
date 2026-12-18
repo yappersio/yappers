@@ -21,15 +21,17 @@ use hub_core::{
     space_recovery::SpaceRecoveryDirectory,
     wire::{BackupBuddyOutcome, BackupBuddyRequestKind, WireVersion},
 };
+#[cfg(test)]
+use hub_crypto::account_backup::verify_account_backup;
 use hub_crypto::{
     EntropySource, OsEntropy, RootSigningKey, RootVaultSession,
-    account_backup::{verify_account_backup, verify_backup_retrieve},
+    account_backup::verify_backup_retrieve,
 };
 use hub_net::{
     HubBiStream, HubConnection, HubDialer, HubProtocol, HubProtocolHandler, IrohEndpoint,
     IrohEndpointAddr, ProtocolAcceptError, read_wire_body, write_wire_body,
 };
-use hub_store::{BackupHolderCheck, BackupTrustStanding, HeldBackupMeta};
+use hub_store::{BackupHolderCheck, BackupTrustStanding, HeldBackupMeta, RestoreCopyKey};
 use tokio_util::sync::CancellationToken;
 
 use crate::HubApp;
@@ -851,7 +853,7 @@ pub(crate) async fn fetch_held_copies(
     candidate: IrohEndpointAddr,
     root: &RootSigningKey,
     claimant: IrohEndpointId,
-) -> Result<Vec<(BackupHeldCopy, Vec<u8>)>, BackupExchangeError> {
+) -> Result<Vec<(RestoreCopyKey, Vec<u8>)>, BackupExchangeError> {
     let owner = root.account_id();
     let retrieve =
         root_signed_request(BackupBuddyRequestKind::RETRIEVE, &candidate, root, claimant)?;
@@ -863,7 +865,7 @@ fn verified_copies(
     owner: AccountId,
     response: BackupBuddyResponse,
     files: Vec<Vec<u8>>,
-) -> Result<Vec<(BackupHeldCopy, Vec<u8>)>, BackupExchangeError> {
+) -> Result<Vec<(RestoreCopyKey, Vec<u8>)>, BackupExchangeError> {
     if response.outcome != BackupBuddyOutcome::OK {
         return if files.is_empty()
             && response.held.is_none()
@@ -892,14 +894,11 @@ fn verified_copies(
     let named = [response.held, response.other].into_iter().flatten();
     let mut copies = Vec::with_capacity(files.len());
     for (held, file) in named.zip(files) {
-        let Ok(verified) = verify_account_backup(&file, owner) else {
+        let Ok(key) = RestoreCopyKey::verify(owner, &file) else {
             continue;
         };
-        let unsigned = &verified.envelope().unsigned;
-        if unsigned.metadata.backup_version == held.backup_version
-            && unsigned.ciphertext_hash == held.ciphertext_hash
-        {
-            copies.push((held, file));
+        if key.version == held.backup_version && key.ciphertext_hash == held.ciphertext_hash {
+            copies.push((key, file));
         }
     }
     if copies.is_empty() {
@@ -1083,11 +1082,12 @@ pub(crate) async fn retrieve_backup_for_restore(
             .ok()
             .flatten()
             .map(|identity| identity.device_id());
-        let mut outcome = RetrieveOutcome::OwnCopy;
+        let mut keys = Vec::with_capacity(copies.len());
+        let mut journaled = false;
         for (held, file) in copies {
-            if own_device == Some(held.backup_version.author_device_id) {
+            if own_device == Some(held.version.author_device_id) {
                 tracing::info!(
-                    version = held.backup_version.counter,
+                    version = held.version.counter,
                     "restore: the holder has this device's own post-restore copy; not offered"
                 );
                 continue;
@@ -1098,17 +1098,19 @@ pub(crate) async fn retrieve_backup_for_restore(
                 .offer_retrieved_backup_for_restore(&file)
                 .map_err(|_| BackupExchangeError::State)?;
             tracing::info!(
-                version = held.backup_version.counter,
+                version = held.version.counter,
                 bytes = file.len(),
                 kept,
                 "restore: the device answered with a verified backup copy"
             );
-            outcome = match (outcome, kept) {
-                (_, true) | (RetrieveOutcome::Kept, _) => RetrieveOutcome::Kept,
-                _ => RetrieveOutcome::AlreadyHeld,
-            };
+            keys.push(held);
+            journaled |= kept;
         }
-        Ok(outcome)
+        Ok(if keys.is_empty() {
+            RetrieveOutcome::OwnCopy
+        } else {
+            RetrieveOutcome::Copies { keys, journaled }
+        })
     };
     match attempt.await {
         Ok(outcome) => outcome,
@@ -1120,12 +1122,14 @@ pub(crate) async fn retrieve_backup_for_restore(
 }
 
 /// What one ask for this account's backup at a friend's device found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RetrieveOutcome {
-    /// A verified copy newer than the journal's went to the adoption journal.
-    Kept,
-    /// A verified copy the journal already holds, or one older than it.
-    AlreadyHeld,
+    /// Exact verified answers from this connection, even when a prior
+    /// review kept them out of the adoption journal.
+    Copies {
+        keys: Vec<RestoreCopyKey>,
+        journaled: bool,
+    },
     /// The friend holds no copy.
     NotHeld,
     /// The friend holds only copies this device sealed after its restore (#64).

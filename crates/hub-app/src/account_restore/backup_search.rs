@@ -161,6 +161,8 @@ pub enum RestoreAskPhase {
 pub enum RestoreBackupAskOutcome {
     /// The friend's copy is installed: friends, Spaces and settings are back.
     Installed,
+    /// The requested branch is retained pending missing evidence.
+    Incomplete,
     /// The friend holds no copy of this account's backup (or only this device's own).
     NoCopy,
     /// No device of the friend answered.
@@ -446,7 +448,7 @@ impl HubApp {
         installed: InstalledRestoreBackup,
         key: RestoreCopyKey,
         blob: &[u8],
-    ) -> Result<(), ImportError> {
+    ) -> Result<usize, ImportError> {
         let journal = self.store().account_backup_adoptions();
         let record = |state| {
             journal
@@ -454,10 +456,12 @@ impl HubApp {
                 .map_err(decision_error)
         };
         match journal.restore_branch(key).map_err(decision_error)? {
-            Some(state @ (RestoreBranchState::Complete | RestoreBranchState::Incomplete)) => {
-                return record(state);
+            Some(RestoreBranchState::Complete) => {
+                record(RestoreBranchState::Complete)?;
+                return Ok(0);
             }
             Some(RestoreBranchState::Merging) => {}
+            Some(RestoreBranchState::Incomplete) => record(RestoreBranchState::Merging)?,
             None => {
                 self.store()
                     .keep_found_restore_copy(key.ciphertext_hash, blob)?;
@@ -469,11 +473,16 @@ impl HubApp {
         let result = self.merge_account_backup(root, blob)?;
         #[cfg(test)]
         self.interrupt_merge_for_test(true)?;
-        record(if result.is_complete() {
-            RestoreBranchState::Complete
+        if result.is_complete() {
+            record(RestoreBranchState::Complete)?;
+            Ok(0)
         } else {
-            RestoreBranchState::Incomplete
-        })
+            record(RestoreBranchState::Incomplete)?;
+            Ok(result
+                .account_records_left
+                .saturating_add(result.lanes_left)
+                .max(1))
+        }
     }
 
     #[cfg(test)]
@@ -518,7 +527,17 @@ impl HubApp {
                     search.found().waiting.insert(hash);
                     return Ok(());
                 }
-                self.merge_branch(root, installed, key, &blob)
+                // A retained incomplete source alone is not a new request.
+                if self
+                    .store()
+                    .account_backup_adoptions()
+                    .restore_branch(key)
+                    .map_err(decision_error)?
+                    == Some(RestoreBranchState::Incomplete)
+                {
+                    return Ok(());
+                }
+                self.merge_branch(root, installed, key, &blob).map(|_| ())
             })();
             if let Err(error) = result {
                 if !never_adoptable(&error) {
@@ -1141,6 +1160,7 @@ impl HubApp {
                 return Err(ImportError::Changed);
             }
             self.apply_candidate(root, candidate, Some(approval))
+                .map(|result| matches!(result, SearchResult::Installed(_)))
         })();
         if let Err(error) = &result {
             self.rest_search(Some(if matches!(error, ImportError::Changed) {
@@ -1175,6 +1195,7 @@ impl HubApp {
             return Ok(false);
         };
         self.apply_candidate(root, candidate, None)
+            .map(|result| matches!(result, SearchResult::Installed(_)))
     }
 
     fn apply_candidate(
@@ -1182,7 +1203,7 @@ impl HubApp {
         root: &RootVaultSession,
         candidate: Candidate,
         approval: Option<Approval>,
-    ) -> Result<bool, ImportError> {
+    ) -> Result<SearchResult, ImportError> {
         let Candidate {
             key,
             pending,
@@ -1196,15 +1217,21 @@ impl HubApp {
         let blob = pending.blob();
         let (adoption, decision) = match admission {
             Admission::Merge(done) => {
-                self.merge_branch(root, done, key, blob)?;
+                let left = self.merge_branch(root, done, key, blob)?;
                 self.account_restore
                     .search
                     .found()
                     .dirty
                     .remove(&key.ciphertext_hash);
-                self.set_search_status(Some(installed_status(done)));
+                let mut coverage = done;
+                coverage.records_left = coverage.records_left.saturating_add(left);
+                self.set_search_status(Some(installed_status(coverage)));
                 self.merge_found_restore_copies(root, done)?;
-                return Ok(false);
+                return Ok(if left == 0 {
+                    SearchResult::Merged
+                } else {
+                    SearchResult::Incomplete
+                });
             }
             Admission::Resume => {
                 let (adoption, saved) = self.resume_account_backup(root, blob)?;
@@ -1265,7 +1292,7 @@ impl HubApp {
         if let Err(error) = self.merge_found_restore_copies(root, installed) {
             tracing::warn!(?error, "restore: installed copy has outstanding branches");
         }
-        Ok(true)
+        Ok(SearchResult::Installed(key.version.counter))
     }
 
     /// Publishes the restore locator once more, if a search is open: the person just asked a
@@ -1781,6 +1808,7 @@ async fn relink(
 enum SearchResult {
     Installed(u64),
     Merged,
+    Incomplete,
     Review,
     NeedsInstallUnlock,
     Changed,
@@ -1829,8 +1857,14 @@ impl HubApp {
         holder: AccountId,
         address: IrohEndpointAddr,
     ) -> RestoreBackupAskOutcome {
-        self.needs_fetch(self.store().local_identity().unwrap().unwrap(), holder, address);
-        self.retry_restore_backup_fetch(endpoint, holder).await.unwrap()
+        self.needs_fetch(
+            self.store().local_identity().unwrap().unwrap(),
+            holder,
+            address,
+        );
+        self.retry_restore_backup_fetch(endpoint, holder)
+            .await
+            .unwrap()
     }
 
     /// Retry only the original fetch, with the unlocked session. Any installation
@@ -1868,8 +1902,8 @@ impl HubApp {
                 self.needs_fetch(identity, target, address);
                 Ok(RestoreBackupAskOutcome::NeedsUnlock)
             }
-            Some(RetrieveOutcome::Kept | RetrieveOutcome::AlreadyHeld) => {
-                Ok(direct_result(drive(self, identity, Some(target)).await))
+            Some(RetrieveOutcome::Copies { keys, .. }) => {
+                Ok(drive_requested(self, identity, target, &keys).await)
             }
             Some(outcome) => {
                 self.rest_search(None);
@@ -1886,6 +1920,7 @@ impl HubApp {
 fn direct_result(result: SearchResult) -> RestoreBackupAskOutcome {
     match result {
         SearchResult::Installed(_) | SearchResult::Merged => RestoreBackupAskOutcome::Installed,
+        SearchResult::Incomplete => RestoreBackupAskOutcome::Incomplete,
         SearchResult::Review => RestoreBackupAskOutcome::NeedsConfirm,
         SearchResult::NeedsInstallUnlock => RestoreBackupAskOutcome::NeedsUnlock,
         SearchResult::Changed | SearchResult::Failed => RestoreBackupAskOutcome::Unreachable,
@@ -1893,12 +1928,85 @@ fn direct_result(result: SearchResult) -> RestoreBackupAskOutcome {
     }
 }
 
+#[derive(Clone, Copy)]
+struct HolderResponse<'a> {
+    holder: AccountId,
+    keys: &'a [RestoreCopyKey],
+    requested: bool,
+}
+
+async fn drive_requested(
+    app: &Arc<HubApp>,
+    identity: LocalIdentity,
+    holder: AccountId,
+    keys: &[RestoreCopyKey],
+) -> RestoreBackupAskOutcome {
+    let response = HolderResponse {
+        holder,
+        keys,
+        requested: true,
+    };
+    direct_result(drive(app, identity, Some(response)).await)
+}
+
+impl HubApp {
+    /// A direct ask can select another friend's retained answer for review.
+    /// Background traffic can never replace the user's pending selection.
+    fn select_requested_copy(&self, key: RestoreCopyKey) -> Result<(), ImportError> {
+        let journal = self.store().account_backup_adoptions();
+        let pending = journal
+            .pending_restore_offer(key.owner)
+            .map_err(decision_error)?
+            .ok_or(ImportError::Changed)?;
+        if RestoreCopyKey::verify(key.owner, pending.blob()).map_err(decision_error)? == key {
+            return Ok(());
+        }
+        let blob = self
+            .store()
+            .found_restore_copy(key.ciphertext_hash)?
+            .ok_or(ImportError::Changed)?;
+        if RestoreCopyKey::verify(key.owner, &blob).map_err(decision_error)? != key {
+            return Err(ImportError::Changed);
+        }
+        let mode = BackupDecisionMode::Restore {
+            source: RestoreAttemptSource::Friend,
+            defer: true,
+        };
+        let mut review = self.review_account_backup_decision(
+            &blob,
+            &[],
+            mode,
+            BackupDecisionIntent::Current,
+            BackupSettingsDisposition::ApplyReviewed,
+        )?;
+        if review
+            .newest_known()
+            .is_some_and(|floor| floor > key.version)
+        {
+            review = journal
+                .review_decision(
+                    key.owner,
+                    &blob,
+                    &[],
+                    mode,
+                    BackupDecisionIntent::ConfirmOlder,
+                    BackupSettingsDisposition::KeepLocal,
+                )
+                .map_err(decision_error)?;
+        }
+        journal
+            .request_restore_offer(&review, &blob, unix_now_ms_saturating())
+            .map_err(decision_error)?;
+        Ok(())
+    }
+}
+
 async fn drive(
     app: &Arc<HubApp>,
     identity: LocalIdentity,
-    holder: Option<AccountId>,
+    response: Option<HolderResponse<'_>>,
 ) -> SearchResult {
-    match drive_once(app, identity, holder).await {
+    match drive_once(app, identity, response).await {
         Ok(result) => result,
         Err(error) => {
             tracing::warn!(?error, "restore: could not complete the found copy");
@@ -1916,7 +2024,7 @@ async fn drive(
 async fn drive_once(
     app: &Arc<HubApp>,
     identity: LocalIdentity,
-    holder: Option<AccountId>,
+    response: Option<HolderResponse<'_>>,
 ) -> Result<SearchResult, ImportError> {
     if app.store().local_identity()? != Some(identity)
         || app
@@ -1927,8 +2035,14 @@ async fn drive_once(
         return Err(ImportError::Changed);
     }
     let installed = app.installed_restore()?;
+    let requested = response
+        .filter(|r| r.requested)
+        .and_then(|r| r.keys.iter().max_by_key(|key| key.version))
+        .copied();
     let candidate = crate::run_store_work(|| {
-        if let Some(done) = installed
+        if let Some(key) = requested {
+            app.select_requested_copy(key)?;
+        } else if let Some(done) = installed
             && app.pending_account_backup_adoption()?.is_none()
         {
             app.stage_next_branch(done)?;
@@ -1940,7 +2054,7 @@ async fn drive_once(
             app.set_search_status(Some(installed_status(installed)));
             return Ok(SearchResult::Empty);
         }
-        if holder.is_some()
+        if response.is_some()
             || matches!(
                 app.restore_backup_search_status(),
                 Some(
@@ -1954,8 +2068,12 @@ async fn drive_once(
         return Ok(SearchResult::Empty);
     };
     let key = candidate.key;
+    if requested.is_some_and(|requested| requested != key) {
+        return Err(ImportError::Changed);
+    }
+    let holder = response.filter(|r| r.keys.contains(&key)).map(|r| r.holder);
     if let Admission::Merge(done) = candidate.admission
-        && let Some(state @ (RestoreBranchState::Complete | RestoreBranchState::Incomplete)) = app
+        && let Some(state @ RestoreBranchState::Complete) = app
             .store()
             .account_backup_adoptions()
             .restore_branch(key)
@@ -2017,8 +2135,7 @@ async fn drive_once(
         let retire = candidate.admission == Admission::Automatic && !candidate.pending.chosen();
         let result = app.apply_candidate(root.session(), candidate, None);
         match result {
-            Ok(true) => Ok(SearchResult::Installed(key.version.counter)),
-            Ok(false) => Ok(SearchResult::Merged),
+            Ok(result) => Ok(result),
             Err(error) => {
                 if retire && never_adoptable(&error) {
                     let journal = app.store().account_backup_adoptions();
@@ -2102,10 +2219,9 @@ fn never_adoptable(error: &crate::AccountBackupImportError) -> bool {
 /// Whether this holder's own retrieve found a copy the journal holds. A copy another holder
 /// put in the journal does not count: a holder whose retrieve kept nothing is released, so its
 /// next hint is dialed again (a newer copy may sit only there).
-fn retrieve_found_copy(outcome: RetrieveOutcome, pending: Option<u64>) -> bool {
+fn retrieve_found_copy(outcome: &RetrieveOutcome, pending: Option<u64>) -> bool {
     match outcome {
-        RetrieveOutcome::Kept => true,
-        RetrieveOutcome::AlreadyHeld => pending.is_some(),
+        RetrieveOutcome::Copies { journaled, .. } => *journaled || pending.is_some(),
         RetrieveOutcome::NotHeld | RetrieveOutcome::OwnCopy | RetrieveOutcome::Failed => false,
     }
 }
@@ -2301,8 +2417,8 @@ impl HubApp {
                     self.needs_fetch(identity, holder, address);
                     return RestoreBackupAskOutcome::NeedsUnlock;
                 }
-                Some(RetrieveOutcome::Kept | RetrieveOutcome::AlreadyHeld) => {
-                    return direct_result(drive(self, identity, Some(holder)).await);
+                Some(RetrieveOutcome::Copies { keys, .. }) => {
+                    return drive_requested(self, identity, holder, &keys).await;
                 }
                 Some(RetrieveOutcome::NotHeld | RetrieveOutcome::OwnCopy) => {
                     outcome = RestoreBackupAskOutcome::NoCopy;
@@ -2401,7 +2517,7 @@ async fn ask_own_devices(app: &Arc<HubApp>, search: &Search) {
             app.needs_fetch(identity, account, address);
             return;
         };
-        if retrieve_found_copy(outcome, pending_version(app)) {
+        if retrieve_found_copy(&outcome, pending_version(app)) {
             break;
         }
     }
@@ -2659,10 +2775,10 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                         search.prepared.handler.release(holder);
                         app.needs_fetch(search.identity, holder, candidate);
                     }
-                    Some((Some(outcome @ (RetrieveOutcome::Kept | RetrieveOutcome::AlreadyHeld)), holder, _)) =>
+                    Some((Some(RetrieveOutcome::Copies { keys, journaled }), holder, _)) =>
                     {
-                        if outcome == RetrieveOutcome::Kept {
-                            found_from = Some(holder);
+                        if journaled || found_from.is_none() {
+                            found_from = Some((holder, keys));
                         }
                         if let Some(status @ RestoreBackupSearchStatus::Found { .. }) = journal_status(&app)
                             && app.installed_restore_backup().is_none()
@@ -2695,10 +2811,13 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
             () = sleep_until(grace) => {
                 grace = None;
                 let Some(app) = app.upgrade() else { break };
-                let Some(result) = or_cancel(&cancel, drive(&app, search.identity, found_from)).await
+                let response = found_from.as_ref().map(|(holder, keys)| HolderResponse {
+                    holder: *holder, keys, requested: false,
+                });
+                let Some(result) = or_cancel(&cancel, drive(&app, search.identity, response)).await
                 else { break };
                 match result {
-                    SearchResult::Installed(_) | SearchResult::Merged => {
+                    SearchResult::Installed(_) | SearchResult::Merged | SearchResult::Incomplete => {
                         found_from = None;
                         ask_friends_at = Some(Instant::now());
                     }
@@ -2821,15 +2940,19 @@ mod tests {
             RetrieveOutcome::OwnCopy,
         ] {
             assert!(
-                !retrieve_found_copy(outcome, Some(3)),
+                !retrieve_found_copy(&outcome, Some(3)),
                 "{outcome:?} counted as a copy found from this holder"
             );
-            assert!(!retrieve_found_copy(outcome, None), "{outcome:?}");
+            assert!(!retrieve_found_copy(&outcome, None), "{outcome:?}");
         }
-        assert!(retrieve_found_copy(RetrieveOutcome::Kept, None));
-        assert!(retrieve_found_copy(RetrieveOutcome::Kept, Some(3)));
-        assert!(retrieve_found_copy(RetrieveOutcome::AlreadyHeld, Some(3)));
-        assert!(!retrieve_found_copy(RetrieveOutcome::AlreadyHeld, None));
+        let copies = |journaled| RetrieveOutcome::Copies {
+            keys: Vec::new(),
+            journaled,
+        };
+        assert!(retrieve_found_copy(&copies(true), None));
+        assert!(retrieve_found_copy(&copies(true), Some(3)));
+        assert!(retrieve_found_copy(&copies(false), Some(3)));
+        assert!(!retrieve_found_copy(&copies(false), None));
     }
 
     /// The flaky restore: direct asks to a friend's stale addresses fill every slot while the
