@@ -206,7 +206,7 @@ impl HubApp {
         self.review_backup_file(blob, history, file_decision_mode())
     }
 
-    fn review_backup_file(
+    pub(crate) fn review_backup_file(
         &self,
         blob: &[u8],
         history: &[Vec<u8>],

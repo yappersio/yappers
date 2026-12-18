@@ -501,8 +501,9 @@ impl HubApp {
         &self,
         root: &RootVaultSession,
         installed: InstalledRestoreBackup,
-    ) -> Result<(), ImportError> {
+    ) -> Result<usize, ImportError> {
         let mut failed = None;
+        let mut left = 0usize;
         let search = &self.account_restore.search;
         for hash in self.take_found()? {
             #[cfg(test)]
@@ -527,17 +528,10 @@ impl HubApp {
                     search.found().waiting.insert(hash);
                     return Ok(());
                 }
-                // A retained incomplete source alone is not a new request.
-                if self
-                    .store()
-                    .account_backup_adoptions()
-                    .restore_branch(key)
-                    .map_err(decision_error)?
-                    == Some(RestoreBranchState::Incomplete)
-                {
-                    return Ok(());
-                }
-                self.merge_branch(root, installed, key, &blob).map(|_| ())
+                // A fresh receive or another installation can provide evidence
+                // for a retained branch. Incomplete alone never requeues work.
+                left = left.saturating_add(self.merge_branch(root, installed, key, &blob)?);
+                Ok(())
             })();
             if let Err(error) = result {
                 if !never_adoptable(&error) {
@@ -547,7 +541,7 @@ impl HubApp {
                 failed = Some(error);
             }
         }
-        failed.map_or(Ok(()), Err)
+        failed.map_or(Ok(left), Err)
     }
 }
 
@@ -1223,10 +1217,10 @@ impl HubApp {
                     .found()
                     .dirty
                     .remove(&key.ciphertext_hash);
+                let left = left.saturating_add(self.merge_found_restore_copies(root, done)?);
                 let mut coverage = done;
                 coverage.records_left = coverage.records_left.saturating_add(left);
                 self.set_search_status(Some(installed_status(coverage)));
-                self.merge_found_restore_copies(root, done)?;
                 return Ok(if left == 0 {
                     SearchResult::Merged
                 } else {
@@ -1972,28 +1966,7 @@ impl HubApp {
             source: RestoreAttemptSource::Friend,
             defer: true,
         };
-        let mut review = self.review_account_backup_decision(
-            &blob,
-            &[],
-            mode,
-            BackupDecisionIntent::Current,
-            BackupSettingsDisposition::ApplyReviewed,
-        )?;
-        if review
-            .newest_known()
-            .is_some_and(|floor| floor > key.version)
-        {
-            review = journal
-                .review_decision(
-                    key.owner,
-                    &blob,
-                    &[],
-                    mode,
-                    BackupDecisionIntent::ConfirmOlder,
-                    BackupSettingsDisposition::KeepLocal,
-                )
-                .map_err(decision_error)?;
-        }
+        let review = self.review_backup_file(&blob, &[], mode)?;
         journal
             .request_restore_offer(&review, &blob, unix_now_ms_saturating())
             .map_err(decision_error)?;
@@ -2073,6 +2046,8 @@ async fn drive_once(
     }
     let holder = response.filter(|r| r.keys.contains(&key)).map(|r| r.holder);
     if let Admission::Merge(done) = candidate.admission
+        // A completed primary says nothing about the other slot in this answer.
+        && response.is_none_or(|answer| answer.keys.len() == 1)
         && let Some(state @ RestoreBranchState::Complete) = app
             .store()
             .account_backup_adoptions()
