@@ -284,6 +284,9 @@ describe("the image loader", () => {
     expect(loader.snapshot("a").status).toBe("ready");
     expect(loader.snapshot("b").status).toBe("ready");
     releaseA();
+    // The final release trims the over-budget cache immediately, without waiting for idle.
+    expect(loader.snapshot("a")).toEqual(IDLE_SNAPSHOT);
+    expect(revoked).toEqual(["blob:1"]);
     loader.retain("c", "1", "c");
     expect(loader.snapshot("a")).toEqual(IDLE_SNAPSHOT);
     expect(revoked).toEqual(["blob:1"]);

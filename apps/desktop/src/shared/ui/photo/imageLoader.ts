@@ -298,6 +298,9 @@ export function createImageLoader<Args>(
           held.idleTimer = null;
           if (held.refs === 0 && entries.get(held.id) === held) drop(held);
         }, options.idleMs);
+        // The last view let go: if the cache is over budget, trim now instead of waiting
+        // for the idle timeout or the next load.
+        evictIdle();
       };
     },
     snapshot: (id) => entries.get(id)?.snapshot ?? IDLE_SNAPSHOT,
