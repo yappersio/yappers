@@ -1292,7 +1292,7 @@ impl ScopedTextReference {
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static ROLE_CATALOG_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ROLE_WORK: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
 }
 
 impl ScopedRoomUseCases {
@@ -2169,10 +2169,19 @@ impl ScopedRoomUseCases {
             .collect())
     }
 
-    /// Rows read for member ranking and explicit role lists on this thread.
+    /// Catalog rows visited by both ranking and explicit lists, assigned IDs
+    /// looked up, and high-water mark of the page's live role name buffers.
     #[cfg(feature = "test-hooks")]
-    pub fn take_role_catalog_visits(&self) -> usize {
-        ROLE_CATALOG_VISITS.with(|n| n.replace(0))
+    pub fn take_role_projection_work(&self) -> (usize, usize, usize) {
+        ROLE_WORK.with(std::cell::Cell::take)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn count_assigned_roles(&self, ids: usize, names: usize) {
+        ROLE_WORK.with(|work| {
+            let (catalog, assigned, peak) = work.get();
+            work.set((catalog, assigned + ids, peak.max(names)));
+        });
     }
 
     /// The member list row of `account_id`, a current member of `room_id`
@@ -2290,7 +2299,10 @@ impl ScopedRoomUseCases {
         let mut ordered: Vec<((u64, RoomOperationId), ScopedSpaceRole)> = Vec::new();
         for role in state.roles() {
             #[cfg(feature = "test-hooks")]
-            ROLE_CATALOG_VISITS.with(|n| n.set(n.get() + 1));
+            ROLE_WORK.with(|work| {
+                let (catalog, assigned, peak) = work.get();
+                work.set((catalog + 1, assigned, peak));
+            });
             let defined =
                 authoring::find_scope_operation(self.app.store(), space_scope, role.role_id)?;
             let defined_at =

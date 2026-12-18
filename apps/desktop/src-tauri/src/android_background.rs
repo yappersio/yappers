@@ -5,7 +5,10 @@
 //! Biometric calls wait for the user's answer on the blocking pool. The data
 //! key of a biometric unlock moves only between Rust and that native side, never the webview.
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak, atomic::{AtomicU64, Ordering}};
+use std::sync::{
+    Arc, Mutex, OnceLock, PoisonError, Weak,
+    atomic::{AtomicU64, Ordering},
+};
 
 use hub_app::HubApp;
 use hub_core::{ids::AccountId, sync::LockExt};
@@ -15,12 +18,15 @@ use serde_json::{Value, json};
 use tauri::{
     Manager, Runtime,
     plugin::{Builder, TauriPlugin},
-    tao::platform::android::prelude::{JNIEnv, JObject, jni::objects::{JString, JValue}},
+    tao::platform::android::prelude::{
+        JNIEnv, JObject,
+        jni::objects::{JString, JValue},
+    },
 };
 use zeroize::Zeroizing;
 
 use crate::background_notify::{
-    AndroidNoticeChannel, AndroidNoticeQueue, BackgroundStay, WarmContent, WarmPost, Notice,
+    AndroidNoticeChannel, AndroidNoticeQueue, BackgroundStay, Notice, WarmContent, WarmPost,
 };
 use crate::command_error::CommandError;
 use crate::lock_settings_commands::BiometricPromptCopy;
@@ -169,7 +175,10 @@ pub(crate) struct NoticeGeneration {
     generation: u64,
 }
 
-pub(crate) fn notice_generation(state: &DesktopState, stay: &Arc<BackgroundStay>) -> Option<NoticeGeneration> {
+pub(crate) fn notice_generation(
+    state: &DesktopState,
+    stay: &Arc<BackgroundStay>,
+) -> Option<NoticeGeneration> {
     let lane = notice_lane(state.event_session_id())?;
     Some(NoticeGeneration {
         stay: Arc::clone(stay),
@@ -256,9 +265,15 @@ pub(crate) fn notify(account_id: &str, generation: NoticeGeneration, content: Wa
     ) else {
         return;
     };
-    let post = WarmPost { generation: generation.generation, stay: generation.stay, content };
+    let post = WarmPost {
+        generation: generation.generation,
+        stay: generation.stay,
+        content,
+    };
     lane.submit(move |lane| {
-        let Some(state) = lane.state(account) else { return };
+        let Some(state) = lane.state(account) else {
+            return;
+        };
         if !post.preflight(|channel| channel_marker(&state, account, channel)) {
             return;
         }
@@ -267,9 +282,12 @@ pub(crate) fn notify(account_id: &str, generation: NoticeGeneration, content: Wa
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
         *lane.current.lock_unpoisoned() = Some((ticket, post));
-        deliver_notice("notify", json!({
-            "accountId": encode_id(account.as_bytes()), "target": ticket.to_string()
-        }));
+        deliver_notice(
+            "notify",
+            json!({
+                "accountId": encode_id(account.as_bytes()), "target": ticket.to_string()
+            }),
+        );
         // A resumed/closed activity may never have requested the payload.
         lane.current.lock_unpoisoned().take();
     });
@@ -348,9 +366,17 @@ pub extern "system" fn Java_io_yappers_app_AndroidNotificationEngine_nativeDispl
     let (Ok(account), Ok(ticket)) = (parse_account_id(&account), ticket.parse::<u64>()) else {
         return 0;
     };
-    let Some(lane) = NOTICES.lock_unpoisoned().clone() else { return 0 };
-    let Some(state) = lane.state(account) else { return 0 };
-    let Some((_, post)) = lane.current.lock_unpoisoned().take_if(|(id, _)| *id == ticket) else {
+    let Some(lane) = NOTICES.lock_unpoisoned().clone() else {
+        return 0;
+    };
+    let Some(state) = lane.state(account) else {
+        return 0;
+    };
+    let Some((_, post)) = lane
+        .current
+        .lock_unpoisoned()
+        .take_if(|(id, _)| *id == ticket)
+    else {
         return 0;
     };
     u8::from(post.display(
@@ -360,7 +386,13 @@ pub extern "system" fn Java_io_yappers_app_AndroidNotificationEngine_nativeDispl
         |notice, tag| {
             let payload = crate::background_notify::warm_payload(notice, tag);
             let result = env.new_string(payload.to_string()).and_then(|payload| {
-                env.call_method(&display, "test", "(Ljava/lang/Object;)Z", &[JValue::Object(&payload)])?.z()
+                env.call_method(
+                    &display,
+                    "test",
+                    "(Ljava/lang/Object;)Z",
+                    &[JValue::Object(&payload)],
+                )?
+                .z()
             });
             result.unwrap_or_else(|_| {
                 if env.exception_check().unwrap_or(false) {
