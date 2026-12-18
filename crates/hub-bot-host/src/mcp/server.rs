@@ -574,6 +574,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fxc_rotating_a_local_key_rejects_the_old_http_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_fake, engine, token) = setup(dir.path(), true).await;
+        let owner = super::super::tests_local::FakeOwner::new();
+        let original_account = super::super::owner_dms::OwnerDms::owner(&*owner).unwrap();
+        engine.attach_owner_dms(owner.clone());
+        let held = Arc::clone(&engine);
+        let lookup: Lookup =
+            Arc::new(move |name: &str| (name == "helper").then(|| Arc::clone(&held)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(serve_http(listener, lookup));
+        let auth = format!("Bearer {token}");
+        let (status, session) = exchange(address, INITIALIZE, &[("Authorization", &auth)]).await;
+        assert_eq!(status, 200);
+        let session = session.unwrap();
+
+        owner.switch("0b".repeat(32));
+        let fresh = format!("Bearer {}", engine.rotate().unwrap());
+        owner.switch(original_account);
+        let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+        let (status, _) = exchange(
+            address, list, &[("Authorization", &auth), ("mcp-session-id", &session)],
+        ).await;
+        assert_eq!(status, 401);
+        let (status, _) = exchange(
+            address, list, &[("Authorization", &fresh), ("mcp-session-id", &session)],
+        ).await;
+        assert_eq!(status, 404);
+        let (status, _) = exchange(address, INITIALIZE, &[("Authorization", &fresh)]).await;
+        assert_eq!(status, 200);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn a_stdio_session_lists_tools_and_labels_member_text() {
         let dir = tempfile::tempdir().unwrap();
         let (_fake, engine, _) = setup(dir.path(), true).await;

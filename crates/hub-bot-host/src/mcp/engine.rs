@@ -2284,7 +2284,11 @@ impl McpEngine {
         let Some(account) = self.active_account() else {
             return Vec::new();
         };
-        self.audit.tail(count).iter().filter_map(|line| activity(line, &account)).collect()
+        let entries = self.audit.tail(count);
+        if self.active_account().as_deref() != Some(account.as_str()) {
+            return Vec::new();
+        }
+        entries.iter().filter_map(|line| activity(line, &account)).collect()
     }
 
     /// Turns MCP on, with a new token answered once, and shows the AI badge. When the badge
@@ -2821,7 +2825,7 @@ impl McpEngine {
             line.push_str(&format!(" {transport}"));
         }
         line.push_str(&format!(" tool={}", tool.name));
-        if args["account"].is_null() {
+        if args["account"].is_null() && !matches!(tool.name, "send_user_dm" | "send_dm") {
             line.push_str(&format!(" args={}", args_hash(args)));
         }
         for field in [
@@ -2922,6 +2926,9 @@ impl McpEngine {
         }
         let now = now_ms();
         let mut approvals = lock(&self.approvals);
+        if !self.session_live(session) {
+            return Err(Fail::new("killed", "MCP is turned off for this session"));
+        }
         for approval in approvals.values_mut() {
             if approval.state == ApprovalState::Pending && approval.expires_ms <= now {
                 approval.state = ApprovalState::Expired;
@@ -3023,13 +3030,20 @@ impl McpEngine {
     /// Every approval still waiting, for the operator: ids and targets, no member content.
     #[must_use]
     pub fn approvals(&self) -> Vec<Value> {
+        self.approvals_for(self.active_account().as_deref())
+    }
+
+    #[must_use]
+    pub fn approvals_for(&self, account: Option<&str>) -> Vec<Value> {
+        if self.is_local() && self.active_account().as_deref() != account {
+            return Vec::new();
+        }
         let now = now_ms();
-        let account = self.active_account();
         lock(&self.approvals)
             .iter()
             .filter(|(_, approval)| {
                 approval.state == ApprovalState::Pending && approval.expires_ms > now
-                    && self.approval_visible(approval, account.as_deref())
+                    && self.approval_visible(approval, account)
             })
             .map(|(id, approval)| {
                 let mut targets = Map::new();
@@ -4031,7 +4045,9 @@ impl McpEngine {
             }
             "list_user_dms" => {
                 let (owner, owner_dms) = self.personal_account(session)?;
-                self.owner_policy(session).ok_or_else(owner_refused)?;
+                self.owner_policy(session)
+                    .filter(|policy| policy.read.any() || policy.reply.any())
+                    .ok_or_else(owner_refused)?;
                 let friends = friends_of(&owner_dms.friends(owner).await.map_err(app_refused)?);
                 let policy = self.owner_policy(session).ok_or_else(owner_refused)?;
                 let rows: Vec<Value> = friends
@@ -4145,7 +4161,7 @@ impl McpEngine {
             &Place::Dm(peer.to_owned()),
             &Actor::account(peer),
             &self.owners_now(),
-            Settings::default().private(),
+            super::scope::Private::default(),
         ).then_some(()).ok_or_else(owner_refused)
     }
 

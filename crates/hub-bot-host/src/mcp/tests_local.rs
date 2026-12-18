@@ -221,9 +221,19 @@ async fn send_file_takes_a_path_only_inside_a_granted_folder() {
 }
 
 /// The desktop app's account, scripted: two friends, one DM page, what it sent.
-struct FakeOwner {
+pub(super) struct FakeOwner {
     account: Mutex<String>,
     sent: Mutex<Vec<(String, String, String, String)>>,
+}
+
+impl FakeOwner {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self { account: Mutex::new(owner_id()), sent: Mutex::new(Vec::new()) })
+    }
+
+    pub(super) fn switch(&self, account: String) {
+        *self.account.lock().unwrap() = account;
+    }
 }
 
 fn owner_id() -> String {
@@ -314,10 +324,7 @@ async fn local_names(engine: &McpEngine, session: &Session) -> Vec<&'static str>
 
 async fn local(dir: &std::path::Path) -> (Arc<Fake>, Arc<McpEngine>, Arc<FakeOwner>, Session) {
     let (fake, engine, token) = setup(dir, true).await;
-    let owner = Arc::new(FakeOwner {
-        account: Mutex::new(owner_id()),
-        sent: Mutex::new(Vec::new()),
-    });
+    let owner = FakeOwner::new();
     engine.attach_owner_dms(owner.clone());
     let session = authorized(&engine, &token);
     (fake, engine, owner, session)
@@ -445,6 +452,7 @@ async fn the_owners_dms_open_per_friend_and_only_for_the_account_that_granted_th
     assert_eq!(friends[0]["account"], friend_a());
     assert_eq!(friends[0]["can_reply"], false);
     let page = call(&engine, &session, "read_user_dm", read_a.clone()).await.unwrap();
+    assert_eq!(page["messages"].as_array().unwrap().len(), 2, "the personal history stays at seven days");
     assert!(page["messages"][0]["text"]["untrusted"].is_object());
     assert!(page["messages"][1]["ai_sent_by"]["untrusted"].is_object());
     assert_eq!(
@@ -461,7 +469,7 @@ async fn the_owners_dms_open_per_friend_and_only_for_the_account_that_granted_th
         call(&engine, &session, "read_user_dm", read_a.clone()).await.unwrap_err().code,
         "forbidden"
     );
-    assert!(!names(&engine).await.contains(&"read_user_dm"));
+    assert!(!local_names(&engine, &session).await.contains(&"read_user_dm"));
     *owner.account.lock().unwrap() = owner_id();
     assert!(call(&engine, &session, "read_user_dm", read_a).await.is_ok());
     // Reading never sends.

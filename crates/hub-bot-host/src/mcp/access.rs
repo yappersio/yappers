@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, PoisonError, atomic::{AtomicBool, Ordering}},
 };
 
 pub const DOCUMENT: &str = "mcp-access.json";
@@ -73,9 +73,16 @@ fn on() -> bool {
 pub struct OwnerPolicy {
     pub read: Scope,
     pub reply: Scope,
+    #[serde(deserialize_with = "required_history_days")]
     pub history_days: Option<u32>,
     pub reply_ask_first: bool,
     pub my_yapps: bool,
+}
+
+fn required_history_days<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u32>, D::Error> {
+    Option::deserialize(deserializer)
 }
 
 impl Default for OwnerPolicy {
@@ -234,6 +241,8 @@ pub struct Access {
     dir: PathBuf,
     state: Mutex<Document>,
     owner_grants: Mutex<HashMap<String, Option<OwnerGrant>>>,
+    readable: bool,
+    revocation_pending: AtomicBool,
 }
 
 /// What `bot mcp status` shows: never the token or its hash.
@@ -277,17 +286,19 @@ fn new_token() -> std::io::Result<String> {
 impl Access {
     #[must_use]
     pub fn open(dir: &Path) -> Self {
-        let state = hub_store::data_key::read_document(dir, DOCUMENT)
+        let saved = hub_store::data_key::read_document(dir, DOCUMENT)
             .and_then(|bytes| serde_json::from_slice::<Document>(&bytes).ok())
-            .filter(|document| document.v == VERSION)
-            .unwrap_or(Document {
-                v: VERSION,
-                ..Document::default()
-            });
+            .filter(|document| document.v == VERSION);
+        let readable = saved.is_some() || matches!(dir.join(DOCUMENT).try_exists(), Ok(false));
         Self {
             dir: dir.to_path_buf(),
-            state: Mutex::new(state),
+            state: Mutex::new(saved.unwrap_or(Document {
+                v: VERSION,
+                ..Document::default()
+            })),
             owner_grants: Mutex::default(),
+            readable,
+            revocation_pending: AtomicBool::new(false),
         }
     }
 
@@ -297,13 +308,26 @@ impl Access {
 
     /// Applies `change` and seals the document; a failed seal keeps it as it was.
     fn change<T>(&self, change: impl FnOnce(&mut Document) -> T) -> std::io::Result<T> {
+        self.check_readable()?;
         let mut state = self.state();
         let mut next = state.clone();
         let out = change(&mut next);
-        let bytes = serde_json::to_vec(&next).map_err(std::io::Error::other)?;
-        hub_store::data_key::write_document(&self.dir, DOCUMENT, &bytes)?;
+        self.write(&next)?;
         *state = next;
         Ok(out)
+    }
+
+    fn check_readable(&self) -> std::io::Result<()> {
+        if self.readable {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("the existing MCP access record could not be read"))
+        }
+    }
+
+    fn write(&self, next: &Document) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec(next).map_err(std::io::Error::other)?;
+        hub_store::data_key::write_document(&self.dir, DOCUMENT, &bytes)
     }
 
     #[must_use]
@@ -358,6 +382,9 @@ impl Access {
     pub(crate) fn block(&self) -> bool {
         let mut document = self.state();
         let was = document.enabled;
+        if was {
+            self.revocation_pending.store(true, Ordering::Relaxed);
+        }
         document.enabled = false;
         document.token_sha256.clear();
         document.previous = None;
@@ -365,12 +392,16 @@ impl Access {
     }
 
     pub(crate) fn persist_off(&self) -> std::io::Result<()> {
-        self.change(|document| {
-            if document.enabled {
-                return Err(std::io::Error::other("MCP was enabled again"));
-            }
-            Ok(())
-        })?
+        self.check_readable()?;
+        let state = self.state();
+        if state.enabled {
+            return Err(std::io::Error::other("MCP was enabled again"));
+        }
+        if self.revocation_pending.load(Ordering::Relaxed) {
+            self.write(&state)?;
+            self.revocation_pending.store(false, Ordering::Relaxed);
+        }
+        Ok(())
     }
 
     /// A new token; the old one keeps working for [`ROTATE_GRACE_MS`].
@@ -547,6 +578,18 @@ mod tests {
         assert!(reopened.owner_policy(&owner, &key).is_none());
         assert!(reopened.set_owner_policy(&owner, 1, policy).is_err());
         assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), damaged);
+    }
+
+    #[test]
+    fn fxc_disabling_an_unreadable_access_record_keeps_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        hub_store::data_key::write_document(dir.path(), DOCUMENT, b"unreadable TEST record").unwrap();
+        let record = dir.path().join(DOCUMENT);
+        let saved = std::fs::read(&record).unwrap();
+        let access = Access::open(dir.path());
+        assert!(!access.enabled());
+        assert!(access.disable().is_err());
+        assert_eq!(std::fs::read(record).unwrap(), saved);
     }
 
     #[test]

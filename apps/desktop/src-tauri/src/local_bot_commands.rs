@@ -423,7 +423,13 @@ fn listener_json(status: &ListenerStatus) -> Value {
 /// The device-wide settings and the active account's personal access.
 fn mcp_status(mcp: &LocalMcp, name: &str, engine: &McpEngine) -> Value {
     let account = engine.active_account();
-    let (access, policy) = engine.access().local_status(account.as_deref());
+    let (access, mut policy) = engine.access().local_status(account.as_deref());
+    let mut approvals = engine.approvals_for(account.as_deref());
+    let account = account.filter(|account| engine.active_account().as_deref() == Some(account.as_str()));
+    if account.is_none() {
+        policy = Default::default();
+        approvals.clear();
+    }
     json!({
         "enabled": access.enabled,
         "tokenCreatedAtMs": access.token_created_at_ms,
@@ -433,7 +439,7 @@ fn mcp_status(mcp: &LocalMcp, name: &str, engine: &McpEngine) -> Value {
         "badge": engine.host().ai_badge(),
         "url": mcp.url(name),
         "listener": listener_json(&mcp.status()),
-        "approvals": engine.approvals(),
+        "approvals": approvals,
     })
 }
 
