@@ -454,14 +454,14 @@ pub(crate) fn wake_interests(policy: &Policy) -> WakeInterests {
             channels.insert((room.to_owned(), channel.to_owned()), false);
         }
     }
-    // A group with no level of its own notifies of everything; Spaces of level All are
-    // already in `all_spaces`.
-    for (room, space) in &policy.spaces {
-        if muted.contains(room) || all_spaces.contains(room) {
-            continue;
-        }
-        for channel in space.channels.keys() {
-            if channel_level(policy, room, channel) == Some(Level::All) {
+    // Only groups with an implicit level need per-channel All overrides. Explicit All
+    // spaces use all_spaces, and the selector map already indexes the channel mutes.
+    if channel_events_open(policy) {
+        for (room, space) in &policy.spaces {
+            if !space.group || policy.levels.contains_key(room) || muted.contains(room) {
+                continue;
+            }
+            for channel in space.channels.keys() {
                 channels
                     .entry((room.clone(), channel.clone()))
                     .or_insert(true);
@@ -805,12 +805,16 @@ fn first_tell(key: &str, received_ms: u64, background_since_ms: u64) -> bool {
 
 // -- The rules --
 
-/// The level a channel message is weighed at, or `None` when nothing of it can notify.
-fn channel_level(policy: &Policy, space_id: &str, channel_id: &str) -> Option<Level> {
-    if !policy.open()
-        || !["channelMessage", "mention", "reply", "roleMention"]
+fn channel_events_open(policy: &Policy) -> bool {
+    policy.open()
+        && ["channelMessage", "mention", "reply", "roleMention"]
             .iter()
             .any(|kind| policy.event_enabled(kind))
+}
+
+/// The level a channel message is weighed at, or `None` when nothing of it can notify.
+fn channel_level(policy: &Policy, space_id: &str, channel_id: &str) -> Option<Level> {
+    if !channel_events_open(policy)
         || policy.muted_spaces.iter().any(|muted| muted == space_id)
         || policy
             .muted_channels
@@ -1171,31 +1175,95 @@ impl<'a> ChannelNoticeView<'a> {
             ),
             received_at_ms: message.received_at_ms.unwrap_or(message.created_at_ms),
             newcomer: message.newcomer,
-            mentions_reader: message.role_mention || reply_mentions_reader || member_mention,
+            mentions_reader: reply_mentions_reader || member_mention,
         }
     }
 
-    fn mentions(&self, own_names: &[String]) -> bool {
+    fn mentions(&self, own_names: &[String], roles: &NoticeRoles) -> bool {
         if self.newcomer {
             return false;
         }
-        if self.mentions_reader {
+        if self.mentions_reader
+            || self.references.iter().any(|reference| {
+                matches!(&reference.target, ScopedTextReferenceTarget::Role { role_id } if roles.ids.contains(role_id))
+            })
+        {
             return true;
         }
+        self.any_unreferenced_text(|text| {
+            mentions_any(text, own_names) || mentions_any(text, &roles.names)
+        })
+    }
+
+    fn any_unreferenced_text(&self, matches: impl Fn(&str) -> bool) -> bool {
         let mut end = 0;
         for reference in self.references {
-            if self
-                .text
-                .get(end..reference.start)
-                .is_some_and(|text| mentions_any(text, own_names))
-            {
+            if self.text.get(end..reference.start).is_some_and(&matches) {
                 return true;
             }
             end = end.max(reference.end);
         }
-        self.text
-            .get(end..)
-            .is_some_and(|text| mentions_any(text, own_names))
+        self.text.get(end..).is_some_and(matches)
+    }
+
+    fn eligible(&self, account: AccountId, since: u64) -> bool {
+        self.author != account
+            && !self.blocked_author
+            && self.available
+            && self.received_at_ms >= since
+    }
+}
+
+#[derive(Default)]
+struct NoticeRoles {
+    ids: HashSet<RoomOperationId>,
+    names: Vec<String>,
+}
+
+impl NoticeRoles {
+    fn read(
+        state: &crate::state::DesktopState,
+        room: RoomId,
+        account: AccountId,
+        since: u64,
+        views: &[ChannelNoticeView<'_>],
+    ) -> Self {
+        let eligible = || {
+            views
+                .iter()
+                .filter(|view| !view.newcomer && view.eligible(account, since))
+        };
+        let plain = eligible().any(|view| view.any_unreferenced_text(|text| text.contains('@')));
+        if !plain
+            && !eligible().any(|view| {
+                view.references.iter().any(|reference| {
+                    matches!(reference.target, ScopedTextReferenceTarget::Role { .. })
+                })
+            })
+        {
+            return Self::default();
+        }
+        hub_app::run_store_work(|| {
+            let scoped = state.app().scoped_rooms();
+            let ids: HashSet<_> = scoped
+                .space_members_by_id(room, &[account])
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(|member| member.role_ids)
+                .collect();
+            let names = if plain && !ids.is_empty() {
+                scoped
+                    .space_roles(room)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|role| ids.contains(&role.role_id))
+                    .map(|role| role.name.as_str().to_owned())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Self { ids, names }
+        })
     }
 }
 
@@ -1206,16 +1274,12 @@ fn channel_candidates<'m, 'a>(
     account: AccountId,
     since: u64,
     own_names: &[String],
+    roles: &NoticeRoles,
 ) -> Vec<ChannelCandidate<'m, 'a>> {
     messages
         .iter()
-        .filter(|message| {
-            message.author != account
-                && !message.blocked_author
-                && message.available
-                && message.received_at_ms >= since
-        })
-        .map(|message| (message, message.mentions(own_names)))
+        .filter(|message| message.eligible(account, since))
+        .map(|message| (message, message.mentions(own_names, roles)))
         .collect()
 }
 
@@ -1288,8 +1352,9 @@ async fn channel_message(
                         .collect(),
                     None => views,
                 };
+                let roles = NoticeRoles::read(state, room_id, account_id, since, &views);
                 let mut candidates =
-                    channel_candidates(&views, account_id, since, &policy.own_names);
+                    channel_candidates(&views, account_id, since, &policy.own_names, &roles);
                 #[cfg(test)]
                 {
                     let pause = session.before_dispatch.lock_unpoisoned().take();
@@ -1305,12 +1370,14 @@ async fn channel_message(
                     return Ok(());
                 };
                 if active.own_names != policy.own_names {
-                    candidates = channel_candidates(&views, account_id, since, &active.own_names);
+                    candidates =
+                        channel_candidates(&views, account_id, since, &active.own_names, &roles);
                 }
                 let level = channel_level(active, &space, &channel);
-                let chat_locked = state.chat_lock_is_locked(ChatLockTarget::room(room_id));
-                let app_locked = locked(state);
-                let hidden = chat_locked && state.chat_lock_entry_hidden();
+                let target = ChatLockTarget::room(room_id);
+                let was_chat_locked = state.chat_lock_is_locked(target);
+                let was_app_locked = locked(state);
+                let was_hidden = was_chat_locked && state.chat_lock_entry_hidden();
                 #[cfg(test)]
                 run_notice_test_pause(&session.after_lock_sample);
                 let mut channels = session.channels.lock_unpoisoned();
@@ -1344,6 +1411,18 @@ async fn channel_message(
                 let Some((subject, mention)) = channel_subject(&candidates) else {
                     return Ok(());
                 };
+                #[cfg(test)]
+                run_notice_test_pause(&session.before_handoff);
+                // A read can commit while the previous marker's positions are being retired.
+                // Leave these candidates unreported and let that read's invalidation recheck.
+                if read_marker()? != marker {
+                    return Ok(());
+                }
+                // Keep the subject as facts until handoff. A lock observed during this pass
+                // requires generic copy even when the page was originally opened unlocked.
+                let chat_locked = state.chat_lock_is_locked(target) || was_chat_locked;
+                let app_locked = locked(state) || was_app_locked;
+                let hidden = was_hidden || (chat_locked && state.chat_lock_entry_hidden());
                 let reported = channels
                     .get_or_insert_with(HashMap::new)
                     .entry(key)
@@ -1371,8 +1450,6 @@ async fn channel_message(
                         count,
                     )
                 };
-                #[cfg(test)]
-                run_notice_test_pause(&session.before_handoff);
                 tracing::info!(mention, count, "background notice: channel message posted");
                 post(&account, &notice);
                 Ok(())

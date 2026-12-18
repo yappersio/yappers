@@ -573,6 +573,7 @@ async fn notice_005_lock_changes_after_the_first_sample_hide_content_and_target(
             .chat_lock_is_locked(ChatLockTarget::room(room.room))
     );
     assert!(room.reader.chat_lock_entry_hidden());
+    assert_eq!(posts.len(), 1);
     assert!(
         posts
             .iter()
@@ -1046,7 +1047,13 @@ fn test_subject<'m, 'a>(
     names: &[String],
     marker: Option<RoomScopedReadMarkerPosition>,
 ) -> Option<(u64, &'m ChannelNoticeView<'a>, bool, usize)> {
-    let mut candidates = channel_candidates(messages, test_author(account), since, names);
+    let mut candidates = channel_candidates(
+        messages,
+        test_author(account),
+        since,
+        names,
+        &NoticeRoles::default(),
+    );
     candidates.retain(|(message, _)| marker.is_none_or(|marker| message.position > marker));
     let (subject, mention) = channel_subject(&candidates)?;
     let newest = candidates
