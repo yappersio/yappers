@@ -948,7 +948,7 @@ impl JobQueue {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "scale-lab"))]
 pub(super) fn drain_for_test(app: &Arc<HubApp>, room: RoomId) -> Result<(), ScopedRoomError> {
     let mut queue = JobQueue::default();
     loop {

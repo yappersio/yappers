@@ -317,6 +317,11 @@ pub fn author_channels(
             .lab("open the owner's writer lane")?;
         created.push(channel_id);
     }
+    // A live session discovers the membership sources after admission.
+    // Do this once per fixture room, before authoring any history.
+    rooms
+        .lab_discover_bundle_sources(room_id)
+        .lab("discover the room's key bundle sources")?;
     for channel_id in &created {
         for index in 0..messages_per_channel {
             rooms
