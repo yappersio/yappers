@@ -82,9 +82,9 @@ impl DesktopOwnerDms {
 
     fn state_for(&self, owner: &str) -> Result<Arc<DesktopState>, AccountError> {
         let state = self.state()?;
-        if !state
+        if state
             .event_account_id()
-            .is_some_and(|account| encode_id(account.as_bytes()) == owner)
+            .is_none_or(|account| encode_id(account.as_bytes()) != owner)
         {
             return Err(refused("account_unavailable"));
         }
