@@ -415,7 +415,9 @@ export class ConversationQueryAdapter {
     if (generation === null) return false;
     try {
       const page = await this.bridge.getAround(peerAccountId, edge.deliveryId);
-      return this.store.getState().applyAround(key, generation, page);
+      const applied = this.store.getState().applyAround(key, generation, page);
+      if (applied) this.refreshAfterTailAttachment(accountId, peerAccountId, generation);
+      return applied;
     } catch (error) {
       return this.store.getState().failNewest(key, generation, commandErrorCode(error));
     }
@@ -469,17 +471,28 @@ export class ConversationQueryAdapter {
       const applied = this.store
         .getState()
         .applyNewest(key, generation, page, "replace");
-      // An invalidation while the archive was displayed could not read its live tail.
-      // Only the replacement that actually attached it should schedule the catch-up.
-      const latest = this.store.getState().entries[key];
-      if (applied && latest?.newestGeneration === generation && (latest.window.changedAt ?? 0) > generation) {
-        void this.refreshNewest(accountId, peerAccountId);
-      }
+      if (applied) this.refreshAfterTailAttachment(accountId, peerAccountId, generation);
       return applied;
     } catch (error) {
       return this.store
         .getState()
         .failNewest(key, generation, commandErrorCode(error));
+    }
+  }
+
+  private refreshAfterTailAttachment(
+    accountId: string,
+    peerAccountId: string,
+    generation: number,
+  ): void {
+    // Invalidations in the archive defer newest reads until a winning request attaches the tail.
+    const latest = this.store.getState().entries[conversationKey(accountId, peerAccountId)];
+    if (
+      latest?.newestGeneration === generation &&
+      latest.window.mode === "tail" &&
+      (latest.window.changedAt ?? 0) > generation
+    ) {
+      void this.refreshNewest(accountId, peerAccountId);
     }
   }
 
