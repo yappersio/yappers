@@ -786,6 +786,40 @@ async fn defer_ten_with_older_offer(displaced: bool) {
 }
 
 #[tokio::test]
+async fn fxa_defer_finds_a_higher_offer_behind_a_later_lower_one() {
+    let (_dir, app, _, password) = tests::journaled_search();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let session = root(&app, &password);
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    let body = session.open_account_backup(held.blob()).unwrap();
+    assert!(app.skip_restore_backup_search());
+    app.replace_app_password_open_root(Some(root(&app, &password)));
+    keep(&app, &seal(&session, &body, 10, 10));
+    assert_eq!(drive(&app, identity, None).await, SearchResult::Review);
+    let twelve = keep(&app, &seal(&session, &body, 12, 12));
+    // Refresh the warning against the new signed floor before deferring.
+    assert_eq!(drive(&app, identity, None).await, SearchResult::Review);
+    let Some(RestoreBackupAction::Review { key, token }) = app.restore_backup_action() else {
+        panic!("missing version 10 review");
+    };
+    assert_eq!(key.version.counter, 10);
+    let five = keep(&app, &seal(&session, &body, 5, 5));
+    app.defer_restore_review(key, token).await.unwrap();
+    let Some(RestoreBackupAction::Review { key, token }) = app.restore_backup_action() else {
+        panic!("missing version 12 review");
+    };
+    assert_eq!(key.ciphertext_hash, twelve);
+    assert!(app.restore_backup_review_current(token));
+    assert!(
+        app.account_restore
+            .search
+            .found()
+            .alternatives
+            .contains(&five)
+    );
+}
+
+#[tokio::test]
 async fn fxa_defer_eight_presents_the_displaced_ten() {
     let (_dir, app, _, password) = tests::journaled_search();
     let identity = app.store().local_identity().unwrap().unwrap();
