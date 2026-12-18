@@ -113,7 +113,7 @@ describe("local bot AI connection", () => {
     call.mockResolvedValueOnce({ entries: [{ ...entry, own_text: "TEST draft" }] });
     expect(await localBotMcpAudit(name, 100, account)).toEqual([entry]);
     call.mockResolvedValueOnce({ lines: ["1 http tool=send_user_dm own_text=private"] });
-    await expect(localBotMcpAudit(name, 100, account)).rejects.toBeInstanceOf(TypeError);
+    await expect(localBotMcpAudit(name, 100, account)).rejects.toThrow("AI activity is invalid");
     const partial = { stopped: ["echo"], failed: [{ bot: "other", code: "internal" }] };
     call.mockResolvedValueOnce(partial);
     expect(await aiStopEverywhere()).toEqual(partial);
