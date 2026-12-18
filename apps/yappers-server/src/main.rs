@@ -2523,6 +2523,50 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn fxb_create_cannot_turn_load_success_into_a_profile_overwrite() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths { config: root.path().join("c"), data: root.path().join("d") };
+        private_directory(&paths.config).unwrap();
+        let server_paths = paths.clone();
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            control::serve(&server_paths, move |request| {
+                if !matches!(request, Request::Status) {
+                    sent.send(serde_json::to_value(&request).unwrap()).unwrap();
+                }
+                async move {
+                    match request {
+                        Request::Status => Ok("running".into()),
+                        // A daemon which already holds echo treats Load as idempotent.
+                        Request::Load { bot } if bot == "echo" => Ok("Loaded echo.".into()),
+                        Request::Control { command: ControlCommand::SetProfile { .. }, .. } =>
+                            Ok("changed existing profile".into()),
+                        _ => Err("unknown action".into()),
+                    }
+                }
+            }, async { let _ = stopped.await; }).await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !control::running(&paths).await {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        let avatar = root.path().join("avatar.png");
+        std::fs::write(&avatar, b"image").unwrap();
+        let result = bot_command(&paths, bot(&["create", "echo", "--about", "replacement",
+            "--avatar", avatar.to_str().unwrap()])).await;
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+        let first = received.try_recv().unwrap();
+        assert!(received.try_recv().is_err(), "sent a second command after {first}");
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(first, json!({"action":"create", "bot":"echo",
+            "about":"replacement", "avatar_png":data_encoding::BASE64.encode(b"image")}));
+        assert!(!paths.bots_dir().exists());
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn create_and_script_set_use_the_daemon_without_a_cli_key() {

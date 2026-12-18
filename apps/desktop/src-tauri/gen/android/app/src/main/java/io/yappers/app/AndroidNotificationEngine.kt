@@ -274,7 +274,9 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     val token = UUID.randomUUID().toString()
     // IDs remain in the private owned receipt while visible title/body are masked.
     val rawTarget = targetText.takeIf { !locked && validTarget(it) }
-    val tag = if (call != null) "ring:$call" else warmTag ?: rawTarget?.let { conversationTag(it) } ?: token
+    val tags = if (call != null) PushNoticePolicy.WarmTag("ring:$call", "ring:$call")
+      else PushNoticePolicy.warmTag(warmTag, rawTarget?.let { conversationTag(it) }, token)
+    val tag = tags.conversation
     val id = if (call != null) RING_ID else MESSAGE_ID
     val receipt = JSONObject().put("token", token).put("tag", tag).put("accountId", context.getString("accountId"))
       .put("target", rawTarget ?: JSONObject.NULL).put("expires", System.currentTimeMillis() + 24 * 60 * 60 * 1000L)
@@ -311,7 +313,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     receipts.add(receipt)
     while (receipts.size > 128) { val old = receipts.removeAt(0); cancel(old) }
     saveReceipts(receipts)
-    manager.notify(tag, id, notice)
+    manager.notify(tags.systemTag, id, notice)
     if (call == null) ColdPushNotifications.clearMessage(activity)
     return true
   }

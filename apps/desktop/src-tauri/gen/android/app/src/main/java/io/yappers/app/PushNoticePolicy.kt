@@ -2,6 +2,13 @@ package io.yappers.app
 
 /** Notification choices that do not need an Android context, kept testable on the JVM. */
 object PushNoticePolicy {
+    internal data class WarmTag(val conversation: String, val systemTag: String)
+
+    internal fun warmTag(warmTag: String?, targetTag: String?, token: String): WarmTag {
+        val tag = warmTag ?: targetTag ?: token
+        return WarmTag(tag, tag)
+    }
+
     /** Run the ordered native dismissal independently of how receipts are stored. */
     internal fun dismiss(tag: String, cancelAll: () -> Unit, dismissConversation: () -> Unit) {
         // Tap receipts expire. The OS can still be displaying their previews.

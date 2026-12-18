@@ -751,6 +751,15 @@ async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_ph
 /// Each device's registration answers for itself (#69).
 #[tokio::test]
 async fn a_device_that_muted_the_channel_is_not_woken_by_its_siblings_registration() {
+    check_one_muted_phone(SpaceWakeLevel::MENTIONS, true).await;
+}
+
+#[tokio::test]
+async fn fxb_an_ordinary_post_wakes_only_the_unmuted_all_phone() {
+    check_one_muted_phone(SpaceWakeLevel::ALL, false).await;
+}
+
+async fn check_one_muted_phone(level: SpaceWakeLevel, direct: bool) {
     let owner = TestAccount::create("space-waker-two-phones-owner");
     let member = TestAccount::create("space-waker-two-phones-member");
     let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
@@ -758,17 +767,11 @@ async fn a_device_that_muted_the_channel_is_not_woken_by_its_siblings_registrati
         .app
         .scoped_rooms()
         .set_waker_spaces(BTreeSet::from([room_id]));
-    owner
-        .app
-        .store()
-        .set_space_wake_registration(
-            room_id,
-            member.account_id(),
-            member.device_id(),
-            &registration(room_id),
-        )
-        .unwrap();
     let mut muted = registration(room_id);
+    muted.level = level;
+    owner.app.store().set_space_wake_registration(
+        room_id, member.account_id(), member.device_id(), &muted,
+    ).unwrap();
     muted.stores = BoundedVec::new(vec![SpaceWakeStore {
         slot: SlotId::from_bytes([6; 16]),
         ..muted.stores.as_slice()[0].clone()
@@ -793,17 +796,17 @@ async fn a_device_that_muted_the_channel_is_not_woken_by_its_siblings_registrati
     let session = owner.unlocked.duplicate_vault_session().unwrap();
     let (device, _endpoint) = session.into_parts();
     let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
-    let mention = send(
+    let post = send(
         &owner,
         room_id,
         channel_id,
-        "@asleep hi",
-        Some(member.account_id()),
+        if direct { "@asleep hi" } else { "ordinary post" },
+        direct.then(|| member.account_id()),
         1_200,
     );
     waker
         .wake_message(
-            (room_id, channel_id, mention),
+            (room_id, channel_id, post),
             1_201,
             11_201,
             tokio::time::Instant::now(),

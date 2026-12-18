@@ -572,6 +572,64 @@ async fn notice_007_unshown_callback_releases_reservation_without_confirming() {
     assert!(room.posts(&session).await.is_empty());
 }
 
+async fn partial_read_after_change(edit: Option<&str>) -> Option<Notice> {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::All);
+    let first = room.author("@Ada first", &[]).await;
+    let second = room.admit("sensitive text", &[]).await;
+    let key = AndroidNoticeChannel { room: room.room, channel: room.channel };
+    let queue = AndroidNoticeQueue::default();
+    let post = room.hold_post(&session).await.unwrap();
+    assert!(post.display_in(&session, &queue, &room.reader, |_| Some(None), |notice, _| {
+        assert!(notice.body.contains("2 new messages"));
+        assert!(notice.body.ends_with("@Ada first"));
+        assert!(!notice.body.contains("sensitive"));
+        true
+    }));
+    drop(post);
+
+    let device = room.author.app().unlock_local_device_platform_user().await.unwrap();
+    let writer = room.author.app().scoped_rooms();
+    if let Some(text) = edit {
+        writer.edit_text(device.signing_device(), room.room, room.channel,
+            second.operation_id, text, &[], room.now + 1).unwrap();
+    } else {
+        writer.delete_message(device.signing_device(), room.room, room.channel,
+            second.operation_id, room.now + 1).unwrap();
+    }
+    copy_notice_room(&room.author, &room.reader, room.room);
+    assert!(room.posts(&session).await.is_empty());
+    adopt_notice_read(&room.reader, room.reader_id, room.room, room.channel, first);
+    let through = room.reader.app().store()
+        .room_scoped_read_marker(room.reader_id, key.room, key.channel).unwrap();
+    let stay = session.stay.lock_unpoisoned().clone();
+    match queue.after_read(room.reader_id, key, through, stay.as_ref()) {
+        ChannelRead::Dismiss => None,
+        ChannelRead::Keep => panic!("the read mention is still on screen"),
+        ChannelRead::Replace(post) => {
+            let mut replacement = None;
+            if post.preflight(|_| Some(through)) {
+                post.display_in(&session, &queue, &room.reader, |_| Some(through), |notice, _| {
+                    replacement = Some(notice.clone());
+                    true
+                });
+            }
+            replacement
+        }
+    }
+}
+
+#[tokio::test]
+async fn fxb_partial_sibling_read_never_reveals_the_deleted_second_post() {
+    assert_eq!(partial_read_after_change(None).await, None);
+}
+
+#[tokio::test]
+async fn fxb_partial_sibling_read_shows_only_the_current_edit() {
+    let notice = partial_read_after_change(Some("edited")).await.unwrap();
+    assert_eq!(notice.body, "edited");
+}
+
 #[tokio::test]
 async fn notice_008_partial_read_after_display_refreshes_the_remaining_message() {
     let mut failures = Vec::new();

@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PushNoticePolicyTest {
+    @Test fun hiddenWarmNoticeKeepsBothIdsOutOfTheSystemTag() {
+        val room = "ab".repeat(32)
+        val channel = "cd".repeat(32)
+        val key = "channel:$room/$channel"
+        val hidden = PushNoticePolicy.warmTag(key, null, "tap-token")
+        assertEquals(key, hidden.conversation)
+        assertFalse(hidden.systemTag.contains(room))
+        assertFalse(hidden.systemTag.contains(channel))
+        assertNotEquals("tap-token", hidden.systemTag)
+    }
+
     @Test fun privacyClearRetractsPreviewsEvenAfterReceiptExpiry() {
         val visible = mutableSetOf("missing", "expired", "other")
         val readable = listOf("other")
