@@ -861,21 +861,38 @@ fn activity(line: &str, account: Option<&str>) -> Option<Activity> {
     let mut fields = line.split_ascii_whitespace();
     let time_ms = fields.next()?.parse().ok()?;
     let origin = fields.next()?;
-    if origin != "actor=bot" && Some(origin.strip_prefix("owner=")?) != account {
+    let tool = find_tool(fields.next()?.strip_prefix("tool=")?)?;
+    // A bare HTTP line can only be projected when the tool by itself
+    // identifies a bot action. Never parse member text as result metadata.
+    let visible = match origin {
+        "actor=bot" => true,
+        "http" => bot_activity(tool, None),
+        _ => Some(origin.strip_prefix("owner=")?) == account,
+    };
+    if !visible || line.contains("own_text=") {
         return None;
     }
-    let what = find_tool(fields.next()?.strip_prefix("tool=")?)?
-        .name
-        .to_owned();
     let result = fields.find_map(|field| field.strip_prefix("result="))?;
     if result.is_empty() || !result.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
         return None;
     }
     Some(Activity {
         time_ms,
-        what,
+        what: tool.name.to_owned(),
         result: result.to_owned(),
     })
+}
+
+/// Some Yapp tools can work with either the bot's data or a personal library.
+/// Without the original arguments, keep ambiguous activity private.
+fn bot_activity(tool: &Tool, args: Option<&Value>) -> bool {
+    match tool.name {
+        "approval_status" | "list_yapps" => false,
+        "create_yapp" => args.is_some_and(|args| args["save"] != true),
+        "send_yapp" => args.and_then(|args| optional(args, "yapp"))
+            .is_some_and(|id| !id.starts_with("mine:")),
+        _ => !matches!(tool.needs, Needs::Owner),
+    }
 }
 
 /// One routed event in the ring.
@@ -2986,13 +3003,7 @@ impl McpEngine {
         let mut line = now_ms().to_string();
         if let Some(account) = session.account.as_deref() {
             line.push_str(&format!(" owner={account}"));
-        } else if self.is_local()
-            && !matches!(tool.needs, Needs::Owner)
-            && !matches!(tool.name, "approval_status" | "list_yapps")
-            && !(tool.name == "create_yapp" && args["save"] == true)
-            && !(tool.name == "send_yapp" && optional(args, "yapp").is_some_and(|id| id.starts_with("mine:")))
-        {
-            // Explicit provenance keeps older, unclassified transport lines private.
+        } else if self.is_local() && bot_activity(tool, Some(args)) {
             line.push_str(" actor=bot");
         } else {
             let transport = sanitize(&session.transport, 64).replace(char::is_whitespace, "_");
@@ -4350,19 +4361,21 @@ impl McpEngine {
     }
 
     fn personal_account(&self, session: &Session) -> Result<(String, Arc<dyn OwnerDms>), Fail> {
-        let account = session.account.clone().ok_or_else(owner_refused)?;
         let dms = self.owner_dms().ok_or_else(owner_refused)?;
+        let account = session.account.clone()
+            .ok_or_else(|| Fail::new("app_locked", "unlock the app to use personal permissions"))?;
         Ok((account, dms))
     }
 
     fn library_owner(&self, session: &Session) -> Result<(String, Arc<dyn OwnerDms>), Fail> {
+        let owner = self.personal_account(session)?;
         if !self
             .owner_policy(session)
             .is_some_and(|policy| policy.my_yapps)
         {
             return Err(owner_refused());
         }
-        self.personal_account(session)
+        Ok(owner)
     }
 
     /// The owner's scope must cover the DM with `peer`.
