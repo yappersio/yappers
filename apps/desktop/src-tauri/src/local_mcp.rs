@@ -195,8 +195,10 @@ impl OwnerDms for DesktopOwnerDms {
 type Engines = Arc<Mutex<HashMap<String, Arc<McpEngine>>>>;
 
 /// Prevent new enables during overlapping Stops, including on cancellation.
+#[cfg(feature = "gui")]
 pub(crate) struct StopGuard<'a>(&'a AtomicUsize);
 
+#[cfg(feature = "gui")]
 impl Drop for StopGuard<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
@@ -214,6 +216,7 @@ pub struct LocalMcp {
     owner_dms: Arc<DesktopOwnerDms>,
     generation: AtomicU64,
     stopping: Arc<AtomicUsize>,
+    #[cfg(feature = "gui")]
     pub(crate) management: tokio::sync::Mutex<()>,
     following: tokio::sync::Mutex<()>,
 }
@@ -227,6 +230,7 @@ impl LocalMcp {
             owner_dms: Arc::new(DesktopOwnerDms::new(current)),
             generation: AtomicU64::new(0),
             stopping: Arc::default(),
+            #[cfg(feature = "gui")]
             management: tokio::sync::Mutex::new(()),
             following: tokio::sync::Mutex::new(()),
         }
@@ -274,12 +278,14 @@ impl LocalMcp {
         (self.stopping.load(Ordering::SeqCst) == 0).then_some(generation)
     }
 
+    #[cfg(feature = "gui")]
     pub(crate) fn begin_stop(&self) -> StopGuard<'_> {
         self.stopping.fetch_add(1, Ordering::SeqCst);
         self.generation.fetch_add(1, Ordering::SeqCst);
         StopGuard(&self.stopping)
     }
 
+    #[cfg(feature = "gui")]
     pub(crate) fn block_all(&self) -> HashMap<String, Arc<McpEngine>> {
         let engines = lock(&self.engines).clone();
         for engine in engines.values() {
@@ -443,12 +449,14 @@ pub fn save_switches(
 }
 
 /// Discovery is best-effort, but incomplete discovery must never produce a success toast.
+#[cfg(any(feature = "gui", test))]
 #[derive(Default)]
 pub(crate) struct StopInventory {
     pub names: Vec<String>,
     pub incomplete: bool,
 }
 
+#[cfg(any(feature = "gui", test))]
 pub(crate) fn stop_targets(bots_dir: &Path) -> StopInventory {
     let mut found = StopInventory::default();
     let Ok(entries) = std::fs::read_dir(bots_dir) else {

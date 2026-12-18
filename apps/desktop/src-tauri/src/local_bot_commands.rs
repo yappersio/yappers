@@ -21,7 +21,7 @@ use hub_bot_host::mcp::{
 };
 use hub_bot_host::control::{BotController, ControlCommand};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Manager, Runtime};
 
 /// Asks the user in a system dialog over the main window, which no page input can answer.
@@ -93,7 +93,7 @@ pub(crate) fn page_may_send(command: &ControlCommand) -> bool {
 /// The local bots this app runs, by name.
 #[derive(Default)]
 pub struct LocalBots {
-    loaded: tokio::sync::Mutex<BTreeMap<String, Arc<LoadedBot>>>,
+    loaded: tokio::sync::Mutex<HashMap<String, Arc<LoadedBot>>>,
     /// One mirror per Space among this app's local bots.
     mirrors: Arc<hub_bot_host::mirrors::HostMirrors>,
     /// Their MCP servers for an AI agent on this machine, made on first use.
@@ -738,50 +738,56 @@ async fn stop_everywhere(
     for engine in known.values() {
         engine.sessions_closed().await;
     }
-    let mut stopped = Vec::new();
-    let mut failed = Vec::new();
-    let discovered = inventory();
-    if discovered.incomplete {
-        failed.push(json!({"bot":"", "code":"inventory"}));
+    // Persist all registered engines before waiting on discovery or an unrelated open.
+    let mut report = StopReport::default();
+    for (name, engine) in &known {
+        report.record(name, revoke(dir, name, engine).await);
     }
-    // Persist loaded engines first, even if an unrelated open is stalled or
-    // the scan could not see their folders.
-    let mut names: Vec<_> = known.keys().cloned().collect();
-    names.extend(
-        discovered
-            .names
-            .into_iter()
-            .filter(|name| !known.contains_key(name)),
-    );
+    let discovered = inventory();
+    let mut names: std::collections::HashSet<_> = discovered.names.into_iter().collect();
+    if discovered.incomplete {
+        report.failed.push(json!({"bot":"", "code":"inventory"}));
+        // The bot list can have opened a bot without constructing its MCP engine.
+        names.extend(bots.loaded.lock().await.keys().cloned());
+    }
     for name in names {
-        let opened = match known.remove(&name) {
-            Some(engine) => Ok(engine),
-            None => bots
-                .get(dir, &name)
-                .await
-                .map(|bot| mcp.engine(dir, &name, &bot.bot)),
-        };
-        match opened {
-            Ok(engine) => {
+        if known.contains_key(&name) {
+            continue;
+        }
+        match bots.get(dir, &name).await {
+            Ok(bot) => {
+                let engine = mcp.engine(dir, &name, &bot.bot);
                 engine.block();
                 engine.sessions_closed().await;
-                match revoke(dir, &name, &engine).await {
-                    Ok(()) => stopped.push(name),
-                    Err(error) => {
-                        tracing::warn!(bot = %name, %error, "local MCP revocation was incomplete");
-                        failed.push(json!({"bot": name, "code": "internal"}));
-                    }
-                }
+                report.record(&name, revoke(dir, &name, &engine).await);
             }
             Err(error) => {
                 if let Err(error) = local_mcp::mark(dir, &name, false) {
                     tracing::warn!(bot = %name, %error, "local MCP marker could not be removed");
                 }
-                failed.push(json!({"bot": name, "code": error.code}));
+                report.failed.push(json!({"bot": name, "code": error.code}));
             }
         }
     }
-    Ok(json!({ "stopped": stopped, "failed": failed }))
+    Ok(json!(report))
+}
+
+#[derive(Default, serde::Serialize)]
+struct StopReport {
+    stopped: Vec<String>,
+    failed: Vec<Value>,
+}
+
+impl StopReport {
+    fn record(&mut self, name: &str, result: Result<(), String>) {
+        match result {
+            Ok(()) => self.stopped.push(name.to_owned()),
+            Err(error) => {
+                tracing::warn!(bot = %name, %error, "local MCP revocation was incomplete");
+                self.failed.push(json!({"bot": name, "code": "internal"}));
+            }
+        }
+    }
 }
 
 /// At launch: opens the local bots that had MCP on, so their agents can connect while the app
@@ -870,6 +876,8 @@ mod tests {
         let mcp = LocalMcp::new(Arc::new(|| None));
         let (one, token) = seed(dir, &bots, "one").await;
         let (two, other) = seed(dir, &bots, "two").await;
+        bots.loaded.lock().await.remove("two");
+        let (listed, listed_key) = seed(dir, &bots, "listed").await;
         let engine = mcp.engine(dir, "one", &one.bot);
         // Only one engine has been registered. Simulate a failing read_dir without
         // making its known path inaccessible to the persistence phase.
@@ -884,6 +892,9 @@ mod tests {
             "an unreadable listing is not an empty inventory"
         );
         assert_revoked(dir, "one", &token);
+        assert_revoked(dir, "listed", &listed_key);
+        assert!(Access::open(&dir.join("two").join(bot::ACCOUNT_DIR)).verify(&other, 2));
+        bots.loaded.lock().await.insert("two".into(), two.clone());
         let result = stop_everywhere(dir, &mcp, &bots, || local_mcp::stop_targets(dir))
             .await
             .unwrap();
@@ -892,6 +903,7 @@ mod tests {
         assert_revoked(dir, "two", &other);
         one.close().await;
         two.close().await;
+        listed.close().await;
     }
 
     #[tokio::test]
