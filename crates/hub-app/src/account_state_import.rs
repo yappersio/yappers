@@ -1115,12 +1115,12 @@ impl HubApp {
                     .map_or(0, |omitted| omitted as usize),
             preferences: (returning.is_some()
                 || (settings == BackupSettingsDisposition::ApplyReviewed
-                    && !self
+                    && self
                         .store()
                         .own_account_backup_versions()
                         .state(owner)?
                         .signed_floor
-                        .is_some_and(|floor| floor.version > version)))
+                        .is_none_or(|floor| floor.version <= version)))
             .then_some(snapshot.preferences),
         };
         if adoption.is_complete() {
