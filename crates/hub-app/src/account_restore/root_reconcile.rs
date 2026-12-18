@@ -218,6 +218,7 @@ async fn start_inner(
             tracing::warn!(%error, "finished root repair allowance cleanup remains pending");
         }
         status.retrying = false;
+        status.retry_at_ms = None;
         let incomplete = status.phase != AccountRestorePhase::Ready;
         sender.send_replace(status);
         let mut slot = app
