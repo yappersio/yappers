@@ -2353,12 +2353,12 @@ async fn fetch_on_device(
             }
             continue;
         }
-        let outcomes = verify_chunk(chunk, async |item| {
-            let mut request = item.clone();
+        let bot = slot.as_ref();
+        let outcomes = verify_chunk(chunk, |mut request| async move {
             let budget = timeout.saturating_sub((timeout / 10).min(Duration::from_secs(5)));
             request["timeoutMs"] = json!(budget.as_millis().min(180_000));
             run.fleet
-                .call(&slot, "fetch_verify", json!({"items": [request]}), timeout)
+                .call(bot, "fetch_verify", json!({"items": [request]}), timeout)
                 .await
                 .map(|answer| answer.result)
                 .map_err(|error| format!("fetch_verify: {}", error.code()))
@@ -2371,13 +2371,16 @@ async fn fetch_on_device(
 
 // Keep the bot's three-worker concurrency, with an independent reply and
 // deadline for each file. A late export can only put its own key on retry.
-async fn verify_chunk(
+async fn verify_chunk<F: Future<Output = Result<Value, String>>>(
     items: &[Value],
-    fetch: impl AsyncFn(&Value) -> Result<Value, String>,
+    fetch: impl Fn(Value) -> F,
 ) -> Vec<Result<(String, u64), String>> {
-    let one = async |index: usize| {
-        let item = &items[index];
-        let answer = fetch(item).await?;
+    let one = |index: usize| check_file(&items[index], fetch(items[index].clone()));
+    async fn check_file(
+        item: &Value,
+        reply: impl Future<Output = Result<Value, String>>,
+    ) -> Result<(String, u64), String> {
+        let answer = reply.await?;
         let result = &answer["results"][0];
         if result["key"] != item["key"] {
             return Err("fetch_verify: missing or mismatched key".to_owned());
@@ -2393,7 +2396,7 @@ async fn verify_chunk(
             (Some(hash), Some(size)) => Ok((hash.to_owned(), size)),
             _ => Err("fetch_verify: incomplete hash result".to_owned()),
         }
-    };
+    }
     match items.len() {
         1 => vec![one(0).await],
         2 => {
@@ -2984,7 +2987,7 @@ mod tests {
     async fn a_pending_export_does_not_discard_other_hashes() {
         use serde_json::json;
         let items = ["a", "b", "c"].map(|key| json!({"key": key}));
-        let results = super::verify_chunk(&items, async |item| {
+        let results = super::verify_chunk(&items, |item| async move {
             if item["key"] == "b" {
                 return Err("timeout".to_owned());
             }
