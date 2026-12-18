@@ -13,6 +13,110 @@ use hub_core::{
     wire::WireVersion,
 };
 
+#[derive(Default)]
+struct DelayedAndroid {
+    tasks: Mutex<Vec<AndroidNoticeTask>>,
+    visible: Mutex<Option<&'static str>>,
+    generation: AtomicU64,
+}
+
+impl DelayedAndroid {
+    fn schedule(&self, task: AndroidNoticeTask) {
+        self.tasks.lock_unpoisoned().push(task);
+    }
+
+    fn release(&self) {
+        loop {
+            // Independent blocking tasks are allowed to finish in reverse order.
+            let task = self.tasks.lock_unpoisoned().pop();
+            match task {
+                Some(task) => task(),
+                None => return,
+            }
+        }
+    }
+}
+
+#[test]
+fn notice_006_android_post_queued_before_dismissal_finishes_first() {
+    let queue = AndroidNoticeQueue;
+    let adapter = Arc::new(DelayedAndroid::default());
+    let display = Arc::clone(&adapter);
+    queue.submit(
+        move || *display.visible.lock_unpoisoned() = Some("read post"),
+        |task| adapter.schedule(task),
+    );
+    let display = Arc::clone(&adapter);
+    queue.submit(
+        move || *display.visible.lock_unpoisoned() = None,
+        |task| adapter.schedule(task),
+    );
+    adapter.release();
+    assert_eq!(*adapter.visible.lock_unpoisoned(), None);
+}
+
+#[test]
+fn notice_006_android_dismissal_queued_before_the_next_unread_post_finishes_first() {
+    let queue = AndroidNoticeQueue;
+    let adapter = Arc::new(DelayedAndroid::default());
+    *adapter.visible.lock_unpoisoned() = Some("old post");
+    let display = Arc::clone(&adapter);
+    queue.submit(
+        move || *display.visible.lock_unpoisoned() = None,
+        |task| adapter.schedule(task),
+    );
+    let display = Arc::clone(&adapter);
+    queue.submit(
+        move || *display.visible.lock_unpoisoned() = Some("next unread"),
+        |task| adapter.schedule(task),
+    );
+    adapter.release();
+    assert_eq!(*adapter.visible.lock_unpoisoned(), Some("next unread"));
+}
+
+#[test]
+fn notice_006_android_drops_a_preview_when_lock_changes_after_enqueue() {
+    let queue = AndroidNoticeQueue;
+    let adapter = Arc::new(DelayedAndroid::default());
+    let notice = Notice {
+        title: "private sender".into(),
+        body: "private text".into(),
+        target: Some("channel".into()),
+    };
+    let target = android_notice_target(&notice).map(str::to_owned);
+    let display = Arc::clone(&adapter);
+    queue.submit(
+        move || {
+            let generation = target
+                .as_deref()
+                .and_then(|target| serde_json::from_str::<serde_json::Value>(target).ok())
+                .and_then(|envelope| envelope["generation"].as_u64());
+            if generation
+                .is_none_or(|generation| generation == display.generation.load(Ordering::Acquire))
+            {
+                *display.visible.lock_unpoisoned() = Some("private text");
+            }
+        },
+        |task| adapter.schedule(task),
+    );
+    adapter.generation.fetch_add(1, Ordering::AcqRel);
+    *adapter.visible.lock_unpoisoned() = None; // The lock command finishes clearing.
+    adapter.release();
+    assert_eq!(*adapter.visible.lock_unpoisoned(), None);
+}
+
+#[test]
+fn notice_006_hidden_android_post_keeps_a_private_dismissal_key() {
+    let hidden = Notice {
+        title: "Yappers".into(),
+        body: "New message".into(),
+        target: None,
+    };
+    let first = android_notice_target(&hidden).expect("a hidden post needs a private channel key");
+    let second = android_notice_target(&hidden).expect("subsequent hidden posts need the same key");
+    assert_eq!(first, second);
+}
+
 struct NoticeRoom {
     reader: Arc<DesktopState>,
     author: DesktopState,
@@ -217,6 +321,47 @@ impl NoticeRoom {
         copy_notice_room(&self.author, &self.reader, self.room);
         role
     }
+
+    async fn seed_notice_roles(&mut self, count: usize) {
+        let device = self
+            .author
+            .app()
+            .unlock_local_device_platform_user()
+            .await
+            .unwrap();
+        let roles = self.author.app().scoped_rooms();
+        for index in 0..count {
+            self.now += 1;
+            let name = if index == 0 {
+                "Ada".to_owned()
+            } else {
+                format!("Test role {index}")
+            };
+            let role = roles
+                .define_role(
+                    device.signing_device(),
+                    self.room,
+                    &name,
+                    RoomPermissions::NONE,
+                    hub_app::ScopedRoleLook::default(),
+                    self.now,
+                )
+                .unwrap();
+            if index == 0 {
+                self.now += 1;
+                roles
+                    .assign_role(
+                        device.signing_device(),
+                        self.room,
+                        role,
+                        self.reader_id,
+                        self.now,
+                    )
+                    .unwrap();
+            }
+        }
+        copy_notice_room(&self.author, &self.reader, self.room);
+    }
 }
 
 async fn lock_notice_room(reader: &DesktopState, room: RoomId, hidden: bool) {
@@ -268,7 +413,7 @@ fn copy_notice_room_delaying_body(
         })
         .unwrap();
         let operations = store
-            .room_scoped_admission_operations(id, generation, 128)
+            .room_scoped_admission_operations(id, generation, 512)
             .unwrap();
         let objects = operations
             .iter()
@@ -627,6 +772,27 @@ async fn notice_005_dismissal_overtakes_a_pending_handoff() {
     assert!(dismissed.load(Ordering::Acquire));
     assert!(posts.is_empty(), "{posts:?}");
     assert!(room.posts(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn notice_006_reported_pages_do_not_resolve_roles_at_64_and_128() {
+    let mut visits = Vec::new();
+    for size in [64, 128] {
+        let mut room = NoticeRoom::open().await;
+        room.seed_notice_roles(size).await;
+        let session = room.session(Level::Mentions);
+        room.admit("@Ada", &[]).await;
+        NOTICE_ROLE_READS.with(|reads| reads.set(0));
+        assert_eq!(room.posts(&session).await.len(), 1);
+        let fresh = NOTICE_ROLE_READS.with(|reads| reads.replace(0));
+        assert!(room.posts(&session).await.is_empty());
+        let replay = NOTICE_ROLE_READS.with(|reads| reads.replace(0));
+        visits.push((size, fresh, replay));
+    }
+    assert!(
+        visits.iter().all(|&(_, _, replay)| replay == 0),
+        "{visits:?}"
+    );
 }
 
 #[tokio::test]

@@ -207,6 +207,24 @@ pub(crate) struct Notice {
     pub target: Option<String>,
 }
 
+pub(crate) type AndroidNoticeTask = Box<dyn FnOnce() + Send>;
+
+pub(crate) struct AndroidNoticeQueue;
+
+impl AndroidNoticeQueue {
+    pub(crate) fn submit(
+        &self,
+        work: impl FnOnce() + Send + 'static,
+        schedule: impl FnOnce(AndroidNoticeTask),
+    ) {
+        schedule(Box::new(work));
+    }
+}
+
+pub(crate) fn android_notice_target(notice: &Notice) -> Option<&str> {
+    notice.target.as_deref()
+}
+
 type ReportedChannels = HashMap<(AccountId, RoomId, RoomChannelId), ReportedChannel>;
 
 struct ReportedChannel {
@@ -1223,6 +1241,11 @@ struct NoticeRoles {
     names: Vec<String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static NOTICE_ROLE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl NoticeRoles {
     fn read(
         state: &crate::state::DesktopState,
@@ -1255,9 +1278,10 @@ impl NoticeRoles {
                 .flat_map(|member| member.role_ids)
                 .collect();
             let names = if plain && !ids.is_empty() {
-                scoped
-                    .space_roles(room)
-                    .unwrap_or_default()
+                let roles = scoped.space_roles(room).unwrap_or_default();
+                #[cfg(test)]
+                NOTICE_ROLE_READS.with(|reads| reads.set(reads.get() + roles.len()));
+                roles
                     .into_iter()
                     .filter(|role| ids.contains(&role.role_id))
                     .map(|role| role.name.as_str().to_owned())

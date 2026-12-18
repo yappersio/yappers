@@ -17,7 +17,7 @@ use tauri::{
 };
 use zeroize::Zeroizing;
 
-use crate::background_notify::Notice;
+use crate::background_notify::{AndroidNoticeQueue, Notice, android_notice_target};
 use crate::command_error::CommandError;
 use crate::lock_settings_commands::BiometricPromptCopy;
 
@@ -96,6 +96,22 @@ fn send(command: &'static str, args: impl Serialize) {
     });
 }
 
+static NOTICES: AndroidNoticeQueue = AndroidNoticeQueue;
+
+fn send_notice(command: &'static str, args: impl Serialize) {
+    let Ok(args) = serde_json::to_value(args) else {
+        return;
+    };
+    NOTICES.submit(
+        move || {
+            if let Err(error) = call(command, args) {
+                tracing::warn!(%error, command, "a native background call failed");
+            }
+        },
+        crate::crash_capture::spawn_blocking_logged,
+    );
+}
+
 async fn wait(command: &'static str, args: Value) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || call(command, args))
         .await
@@ -117,13 +133,13 @@ struct NoticeArgs<'a> {
 }
 
 pub(crate) fn notify(account_id: &str, notice: &Notice) {
-    send(
+    send_notice(
         "notify",
         NoticeArgs {
             account_id,
             title: &notice.title,
             body: &notice.body,
-            target: notice.target.as_deref(),
+            target: android_notice_target(notice),
             call_id: None,
             caller_name: None,
             video: false,
@@ -158,7 +174,7 @@ pub(crate) fn ring(
 /// Removes `account_id`'s notices of the conversation `tag` names: it was read here or on a
 /// sibling device (owner decision 2026-11-21).
 pub(crate) fn dismiss_conversation(account_id: &str, tag: &str) {
-    send(
+    send_notice(
         "dismissConversation",
         json!({ "accountId": account_id, "tag": tag }),
     );
