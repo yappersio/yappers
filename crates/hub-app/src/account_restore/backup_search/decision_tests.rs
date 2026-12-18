@@ -625,6 +625,53 @@ async fn fxar_seven_merges_beside_the_installed_nine_and_pending_ten() {
 }
 
 #[tokio::test]
+async fn fxar_asking_for_an_older_deferred_friend_copy_only_merges_it() {
+    let (_dir, app, _, password) = tests::journaled_search();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let session = root(&app, &password);
+    let held = app.pending_account_backup_adoption().unwrap().unwrap();
+    let body = session.open_account_backup(held.blob()).unwrap();
+    keep(&app, &seal(&session, &body, 9, 9));
+    assert!(app.apply_search_candidate_for_test(&session).unwrap());
+    let done = app.installed_restore_backup().unwrap();
+    assert!(app.finish_installed_restore_backup(done.key).unwrap());
+    app.replace_app_password_open_root(Some(root(&app, &password)));
+    // A higher known floor sent this secondary to review before the explicit ask.
+    app.account_restore
+        .backup_anchor
+        .raise(
+            app.store(),
+            identity.account_id(),
+            AccountBackupVersion {
+                counter: 10,
+                ..done.key.version
+            },
+        )
+        .unwrap();
+    let seven = seal(&session, &body, 7, 7);
+    keep(&app, &seven);
+    assert_eq!(drive(&app, identity, None).await, SearchResult::Review);
+    let Some(RestoreBackupAction::Review { key, token }) = app.restore_backup_action() else {
+        panic!("missing secondary review");
+    };
+    assert_eq!(key.version.counter, 7);
+    keep(&app, &seven);
+    let outcome = drive_requested(&app, identity, AccountId::from_bytes([43; 32]), &[key]).await;
+    assert_eq!(outcome, RestoreBackupAskOutcome::Installed);
+    assert_eq!(app.installed_restore().unwrap(), Some(done));
+    assert_eq!(
+        app.store()
+            .account_backup_adoptions()
+            .restore_branch(key)
+            .unwrap(),
+        Some(RestoreBranchState::Complete)
+    );
+    assert!(!app.restore_backup_review_current(token));
+    assert!(app.restore_backup_action().is_none());
+    assert!(app.pending_account_backup_adoption().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn fxar_declining_bobs_review_presents_the_other_retained_offer() {
     let (_dir, app, _, password) = tests::journaled_search();
     let identity = app.store().local_identity().unwrap().unwrap();
