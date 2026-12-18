@@ -1401,7 +1401,11 @@ async fn speaking_follows_voiced_frames_and_never_a_muted_device() {
         check_listener(&b, &b_media),
         check_listener(&c, &c_media)
     );
-    assert!(everyone.iter().all(|account| speakers(account) == [a.key()]));
+    assert!(
+        everyone
+            .iter()
+            .all(|account| speakers(account) == [a.key()])
+    );
     let last_frame = first_frame + frame_interval * 4;
     tokio::time::sleep_until(last_frame + Duration::from_millis(250)).await;
     assert!(
