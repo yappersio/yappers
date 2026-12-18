@@ -176,6 +176,7 @@ async fn blocks_an_ignore_and_two_buddies_survive_a_buddy_restore() {
 
     // Full loss: a device restored from the words fetches the copy from the online buddy.
     let (target, _target_dir) = fresh_sibling(&owner);
+    assert!(target.open_restore_backup_search(now_ms()));
     let target_server = bounded(BuddyServer::start(target.clone())).await;
     let target_root = root(&target);
     assert!(
@@ -195,15 +196,13 @@ async fn blocks_an_ignore_and_two_buddies_survive_a_buddy_restore() {
         ),
         "the buddy copy arrives"
     );
-    let copy = target
-        .pending_account_backup_adoption()
-        .unwrap()
-        .unwrap()
-        .blob()
-        .to_vec();
-    let adopted = target
-        .adopt_account_backup(Some(&target_root), &copy)
+    let pending = target.pending_account_backup_adoption().unwrap().unwrap();
+    let copy = pending.blob().to_vec();
+    let (adopted, decision) = target
+        .adopt_restore_account_backup(&target_root, &copy, pending.ciphertext_hash)
         .unwrap();
+    assert!(adopted.is_complete());
+    assert!(target.finish_account_backup_reviewed(&decision).unwrap());
     assert_eq!(adopted.blocks, 2);
     let (friend_state, friend_name) = listed(&target, local, buddy_server.account()).unwrap();
     assert_eq!(

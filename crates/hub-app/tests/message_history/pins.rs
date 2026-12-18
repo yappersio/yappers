@@ -201,21 +201,20 @@ async fn a_pin_that_arrives_before_its_message_shows_once_the_message_does() {
     let fixture = Fixture::new().await;
     let target = hub_store::dm_id_fixtures::bound_id(fixture.peer_account_id(), 120);
     peer_pin(&fixture, target, true, 110, 2_000).await;
-    let held = fixture
-        .app
-        .store()
-        .message_archive()
-        .pin(
-            fixture.local_account_id(),
-            fixture.peer_account_id(),
-            target,
-        )
-        .unwrap()
-        .expect("the pin register waits for its message");
-    assert!(held.pinned);
+    // R9 keeps early records outside the live register. An older unpin
+    // cannot displace the waiting pin, even before the message arrives.
+    let register = || fixture.app.store().message_archive().pin(
+        fixture.local_account_id(), fixture.peer_account_id(), target,
+    ).unwrap();
+    assert!(register().is_none());
+    peer_pin(&fixture, target, false, 111, 1_999).await;
+    assert!(register().is_none());
     assert!(pinned_rows(&fixture).is_empty(), "the reader skips it");
 
     fixture.receive_incoming("late", 120, 2_500).await;
+    let promoted = register().expect("the waiting pin was promoted");
+    assert!(promoted.pinned);
+    assert_eq!(promoted.changed_at_ms, 2_000);
     let message = conversation(&fixture)
         .into_iter()
         .find(|message| message.delivery_id == target)

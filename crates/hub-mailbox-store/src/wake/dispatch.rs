@@ -11,6 +11,7 @@ const MIN_RETRY_DELAY_MS: u64 = 1_000;
 /// gateway spacing, a provider hiccup) waits twice as long each time from
 /// [`MIN_RETRY_DELAY_MS`], so one wake is offered about seven times before its deadline rather
 /// than every second.
+/// bound: object -- delay of one retry, ending at the wake deadline.
 const MAX_RETRY_DELAY_MS: u64 = 32_000;
 
 /// The wait before the next try of a wake that answered `RETRY` on its `attempts`-th try.

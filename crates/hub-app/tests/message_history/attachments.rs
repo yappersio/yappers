@@ -608,6 +608,8 @@ async fn two_conversations_share_one_stored_sticker_and_clearing_one_keeps_it() 
         .await
         .unwrap();
     let sticker = hub_app::import_sticker(&STICKER_PNG, "wave").unwrap();
+    // These staged ciphertexts are temporary pins checked against wall time.
+    let staged_at = hub_core::time::unix_now_ms_saturating();
     let mut first_attachment = hub_app::stage_direct_message_sticker(
         &fixture.app,
         &blobs,
@@ -615,7 +617,7 @@ async fn two_conversations_share_one_stored_sticker_and_clearing_one_keeps_it() 
         local,
         first_peer,
         sticker.bytes.clone(),
-        2_700,
+        staged_at,
     )
     .await
     .unwrap()
@@ -630,7 +632,7 @@ async fn two_conversations_share_one_stored_sticker_and_clearing_one_keeps_it() 
         local,
         second_account,
         sticker.bytes.clone(),
-        2_750,
+        staged_at,
     )
     .await
     .unwrap()

@@ -35,6 +35,7 @@ pub const VIDEO_POSTER_FILE_NAME: &str = "poster.jpg";
 /// The most pairs a message names: the attachment maximum of a message
 /// ([`crate::channel_message_payload::CHANNEL_MESSAGE_ATTACHMENT_REFS`], the same as a DM's).
 /// A pair takes two attachments, so a valid list is at most half as long.
+/// bound: object -- one message's poster references, limited by its attachments.
 pub const VIDEO_POSTERS_MAX: usize =
     crate::channel_message_payload::CHANNEL_MESSAGE_ATTACHMENT_REFS;
 
