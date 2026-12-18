@@ -288,8 +288,8 @@ export const deviceMessages = {
     removeSkipped: (count: number) => {
       const plural = new Intl.PluralRules("de-DE").select(count);
       return plural === "one"
-        ? "1 Gerät wurde wieder gesehen und nicht entfernt."
-        : `${count} Geräte wurden wieder gesehen und nicht entfernt.`;
+        ? "1 ausgewähltes Gerät wurde nicht entfernt, weil es nicht mehr infrage kommt."
+        : `${count} ausgewählte Geräte wurden nicht entfernt, weil sie nicht mehr infrage kommen.`;
     },
     confirmTitle: "Dein Backup wurde gefunden",
     settingsOverwrite: "Beim Abschließen der Wiederherstellung können die Einstellungen auf diesem Gerät durch die Einstellungen aus dem Backup ersetzt werden.",

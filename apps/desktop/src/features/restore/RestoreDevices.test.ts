@@ -312,6 +312,29 @@ it("numbers unnamed restore devices from the full account roster, including a hi
   expect(labels[1]).toContain("Another device 3 · Linux");
 });
 
+it("uses neutral wording when a target is revoked remotely during the password prompt (#84)", async () => {
+  const laptop = review("laptop");
+  testState.liveDevices = [snapshot("laptop", { lastActiveAtMs: 100, unused: true })];
+  const password = deferred<string | null>();
+  testState.passwordRequest = () => password.promise;
+  // Another administrator revoked the device while the password prompt was open.
+  testState.restoreDeviceReview.mockResolvedValue([]);
+  hooks = new DeviceHooks({ accountId: ACCOUNT, devices: [laptop], onDone: vi.fn() });
+  const tree = elementsOf(hooks.render());
+  (button(tree, text.removeSelected(1)).props.onClick as () => void)();
+  await flush();
+  password.resolve("");
+  await flush();
+
+  expect(testState.removeDevices).not.toHaveBeenCalled();
+  expect(toast.show).toHaveBeenCalledWith(expect.objectContaining({
+    tone: "warning",
+    title: text.removeSkipped(1),
+    dedupeKey: "restore-remove-skipped",
+  }));
+  expect(text.removeSkipped(1)).not.toMatch(/seen again|come online|online/i);
+});
+
 it("keeps explicit failed-removal retries separate from the recheck (#84)", async () => {
   const laptop = review("laptop");
   testState.liveDevices = [snapshot("laptop", { removal: "failed" })];

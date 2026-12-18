@@ -260,7 +260,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
     removeDescription: "Artık mesajlarını almazlar. Elinde olan bir cihazı yeniden eşleştirebilirsin.",
     removed: (count: number) => `${count} cihaz kaldırıldı`,
     removeIncomplete: "Bazı cihazlar kaldırılamadı. Cihazlar'dan tekrar dene.",
-    removeSkipped: (count: number) => `${count} cihaz yeniden görüldüğü için kaldırılmadı.`,
+    removeSkipped: (count: number) => `${count} seçili cihaz artık uygun olmadığı için kaldırılmadı.`,
     confirmTitle: "Yedeğin bulundu",
     settingsOverwrite: "Geri yüklemeyi tamamlamak, bu cihazdaki ayarları yedekteki ayarlarla değiştirebilir.",
     targetChanged: "Bu yedek artık geri yüklenemiyor.",

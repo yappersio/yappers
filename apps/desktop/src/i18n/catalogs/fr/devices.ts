@@ -307,8 +307,8 @@ export const deviceMessages = {
     removeSkipped: (count: number) => {
       const plural = new Intl.PluralRules("fr-FR").select(count);
       return plural === "one"
-        ? "1 appareil a été revu et n'a pas été retiré."
-        : `${count} appareils ont été revus et n'ont pas été retirés.`;
+        ? "1 appareil sélectionné n'a pas été retiré car il n'est plus éligible."
+        : `${count} appareils sélectionnés n'ont pas été retirés car ils ne sont plus éligibles.`;
     },
     confirmTitle: "Ta sauvegarde a été trouvée",
     settingsOverwrite: "Terminer la restauration peut remplacer les réglages de cet appareil par ceux de la sauvegarde.",

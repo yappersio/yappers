@@ -267,7 +267,9 @@ export const deviceMessages = {
     removed: (count: number) => (count === 1 ? "1 device removed" : `${count} devices removed`),
     removeIncomplete: "Some devices were not removed. Try again from Devices.",
     removeSkipped: (count: number) =>
-      count === 1 ? "1 device was seen again and was not removed." : `${count} devices were seen again and were not removed.`,
+      count === 1
+        ? "1 selected device was not removed because it is no longer eligible."
+        : `${count} selected devices were not removed because they are no longer eligible.`,
     confirmTitle: "Your backup was found",
     settingsOverwrite: "Finishing this restore may replace settings on this device with settings from the backup.",
     targetChanged: "This backup is no longer available to restore.",
