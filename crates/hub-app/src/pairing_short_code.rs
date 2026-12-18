@@ -379,19 +379,31 @@ mod tests {
         );
     }
 
-    /// UX-2: the code ends with the long code's expiry.
     #[tokio::test]
-    async fn a_pairing_short_code_expires_with_its_long_code() {
+    async fn pairing_short_code_clock_skew_is_bounded_and_retirement_still_wins() {
+        use hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+
         let registry: Arc<dyn ShortCodeRegistry> = Arc::new(MemoryShortCodeRegistry::default());
         let expires = now_ms() + 300_000;
-        let published = publish_pairing_short_code(Arc::clone(&registry), &long_code(), expires)
+        let long = long_code();
+        let published = publish_pairing_short_code(Arc::clone(&registry), &long, expires)
             .await
             .unwrap();
         let budget = PairingShortCodeLookups::default();
+        let shown = published.display();
+        let end = expires + ALLOWED_CLOCK_SKEW_MS;
         assert_eq!(
-            resolve_pairing_short_code(registry.as_ref(), &published.display(), expires, &budget)
-                .await,
+            resolve_pairing_short_code(registry.as_ref(), &shown, end - 1, &budget)
+                .await.unwrap().as_str(), long
+        );
+        assert_eq!(
+            resolve_pairing_short_code(registry.as_ref(), &shown, end, &budget).await,
             Err(PairingShortCodeError::Expired)
+        );
+        published.retire().await;
+        assert_eq!(
+            resolve_pairing_short_code(registry.as_ref(), &shown, end - 1, &budget).await,
+            Err(PairingShortCodeError::NotFound)
         );
     }
 

@@ -69,6 +69,14 @@ describe("interrupted pairing", () => {
 });
 
 describe("pairing progress", () => {
+  it("keeps Save logs available during a stalled join or retry", () => {
+    for (const state of ["connecting", "catching_up", "installing", "cancelling"] as const) {
+      expect(render({ state, session_id: "s" }, true)).toContain("Save logs");
+    }
+    expect(render({ state: "recovery", session_id: "s", bootstrap_pending: false,
+      history_unavailable: false, reason: "source_unavailable" })).toContain("Save logs");
+  });
+
   it("shows the reverse join connecting before the words", () => {
     const html = render({ session_id: "s", state: "connecting" });
     expect(html).toContain("Reaching your other device");
@@ -95,6 +103,7 @@ describe("pairing progress", () => {
     // UX-2: the short code leads; the long code waits behind its disclosure.
     expect(html).toContain("4XH2K-9MQ7R");
     expect(html).toContain("Show the long code");
+    expect(html).toContain("Save logs");
   });
 
   it("says an expired code expired and offers no copy", () => {

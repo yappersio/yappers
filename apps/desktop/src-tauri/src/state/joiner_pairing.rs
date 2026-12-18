@@ -28,6 +28,33 @@ mod snapshot;
 pub(in crate::state) mod tests;
 pub(super) use snapshot::{JoinerPairingSnapshot, PairingFailureSnapshot};
 
+#[cfg(test)]
+#[tokio::test]
+async fn back_then_immediate_refresh_drains_the_old_joiner() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = Arc::new(DesktopState::open_with_network(
+        Some(directory.path()), Some(super::DesktopNetworkConfig::local())
+    ).unwrap());
+    let old = state.prepare_joiner_pairing().await.unwrap();
+    let session = old.attempt.session_id();
+    let (done, completed) = oneshot::channel();
+    old.task_registration.send(completed).unwrap();
+    let worker = Arc::clone(&state);
+    tokio::spawn(async move {
+        let result = old.attempt.complete(old.cancel, |_| {}).await;
+        worker.finish_joiner_pairing(old.attempt_id, result).await;
+        let _ = done.send(());
+    });
+    state.cancel_joiner_pairing(&super::encode_id(session.as_bytes())).await.unwrap();
+    let fresh = tokio::time::timeout(Duration::from_secs(10), state.prepare_joiner_pairing())
+        .await.unwrap().unwrap();
+    assert_ne!(fresh.attempt.session_id(), session);
+    assert!(state.cancel_joiner_pairing(&super::encode_id(session.as_bytes())).await.is_err());
+    state.discard_pairing_attempt(fresh.attempt).await;
+    drop(fresh.task_registration);
+    state.shutdown_network().await;
+}
+
 /// Bound on `shutdown_joiner_pairing`'s wait for a `Starting` reservation to
 /// resolve (discard or restore) and notify `done`. If the `prepare_*` future
 /// driving that resolution is ever dropped mid-start (its owning task
