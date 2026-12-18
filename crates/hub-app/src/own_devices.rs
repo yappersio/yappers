@@ -99,6 +99,40 @@ struct Declared {
     label: Option<DeviceLabel>,
 }
 
+/// Accounts with committed device-declaration changes whose cache refresh is still due. Each
+/// commit advances the account's revision; a successful refresh clears only the revision it read.
+#[derive(Default)]
+pub(crate) struct OwnDevicesRefreshState {
+    pending: Mutex<BTreeMap<AccountId, u64>>,
+}
+
+impl OwnDevicesRefreshState {
+    pub(crate) fn note_changed(&self, account: AccountId) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = pending
+            .get(&account)
+            .copied()
+            .unwrap_or(0)
+            .wrapping_add(1);
+        pending.insert(account, if next == 0 { 1 } else { next });
+    }
+
+    fn pending_version(&self, account: AccountId) -> Option<u64> {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&account)
+            .copied()
+    }
+
+    fn clear_if_unchanged(&self, account: AccountId, covered: u64) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if pending.get(&account) == Some(&covered) {
+            pending.remove(&account);
+        }
+    }
+}
+
 /// One other device of the account, for the restore step and the Devices page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnDeviceReview {
@@ -337,25 +371,14 @@ impl HubApp {
         self.own_devices.observe(account, features);
     }
 
-    /// Marks `account` as having committed core changes that changed device declarations, so a
-    /// later sync pass refreshes the cache even if this network task is cancelled.
-    pub(crate) fn note_own_devices_refresh_needed(&self, account: AccountId) {
-        self.own_devices_refresh_needed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(account);
-    }
-
     pub(crate) fn own_devices_refresh_needed(&self, account: AccountId) -> bool {
-        self.own_devices_refresh_needed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&account)
+        self.own_devices_refresh.pending_version(account).is_some()
     }
 
     /// Refresh the local label cache from signed declarations after account sync brings in a
     /// sibling's declaration (and before the Devices page re-reads the device list).
     pub(crate) fn refresh_own_devices(&self, account: AccountId) {
+        let covered = self.own_devices_refresh.pending_version(account);
         let refreshed = crate::run_store_work(|| {
             let Ok(prepared) = self.prepare_rebuilt_account_view(account) else {
                 return false;
@@ -367,11 +390,9 @@ impl HubApp {
             )
             .is_ok()
         });
-        if refreshed {
-            self.own_devices_refresh_needed
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&account);
+        if refreshed && let Some(covered) = covered {
+            self.own_devices_refresh
+                .clear_if_unchanged(account, covered);
         }
     }
 

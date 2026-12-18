@@ -584,6 +584,7 @@ async fn an_interrupted_pulled_declaration_refreshes_the_initiators_device_cache
                 inner,
                 connections: std::sync::atomic::AtomicUsize::new(0),
                 committed: None,
+                hold_after_send: None,
             }
         },
     ))
@@ -699,6 +700,7 @@ async fn a_cancelled_background_pull_refreshes_on_the_next_equal_head_pass() {
                 inner,
                 connections: std::sync::atomic::AtomicUsize::new(0),
                 committed: Some((script_committed, script_release)),
+                hold_after_send: None,
             }
         },
     ))
@@ -788,12 +790,160 @@ async fn a_cancelled_background_pull_refreshes_on_the_next_equal_head_pass() {
     bounded(first_server.shutdown()).await;
 }
 
+/// #76/#81: a route change can cancel the waiting pull after the database worker was admitted
+/// to commit. The worker still finishes and records the pending device refresh for the next pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pull_cancelled_during_commit_admission_refreshes_on_the_next_equal_head_pass() {
+    use crate::account_sync::PassProgress;
+    use crate::sync::{AccountDocumentDescriptor, DeviceSyncRuntimeConfig};
+
+    let (first, _first_dir) = account();
+    let (second, _second_dir) = fresh_sibling(&first);
+    let first_server = bounded(BuddyServer::start(first.clone())).await;
+    let release_responder = Arc::new(tokio::sync::Notify::new());
+    let script_release = Arc::clone(&release_responder);
+    let second_server = bounded(BuddyServer::start_with_device_sync(
+        second.clone(),
+        move |app, device| {
+            let inner = crate::sync::DeviceSyncHandler::new(
+                app.clone(),
+                device.clone(),
+                DeviceSyncRuntimeConfig::production(),
+            );
+            InterruptingOncePullResponder {
+                app,
+                device,
+                inner,
+                connections: std::sync::atomic::AtomicUsize::new(0),
+                committed: None,
+                hold_after_send: Some(script_release),
+            }
+        },
+    ))
+    .await;
+    let now = hub_core::time::unix_now_ms_saturating();
+    let second_device = second_server.node.signing_device();
+    let key = (
+        second_server.node.identity().device_id(),
+        second_server.node.identity().device_generation(),
+    );
+    let active = crate::DeviceAuthorityStatus::Active;
+    let account_id = second_server.node.identity().account_id();
+    second.set_local_device_label("Work phone", "android");
+    assert!(
+        second
+            .account_checkpoints()
+            .declare_device(second_device, now)
+            .unwrap()
+            .is_some()
+    );
+    let descriptor = AccountDocumentDescriptor::account_core(account_id).unwrap();
+    let document_id = descriptor.document_id;
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    crate::sync::set_commit_admitted_hook_for_app(&first, move || {
+        let _ = entered_tx.send(());
+        release_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    });
+    let mut invalidations = first.subscribe_state_invalidations();
+    {
+        let progress = PassProgress::default();
+        let mut entropy = OsEntropy;
+        let sync = first.account_sync();
+        let attempt = sync.sync_peer_background(
+            &first_server.node,
+            second_server.node.endpoint().addr(),
+            second_server.node.identity().device_id(),
+            second_server.node.identity().device_generation(),
+            &mut entropy,
+            &progress,
+        );
+        tokio::pin!(attempt);
+        tokio::select! {
+            result = &mut attempt => {
+                panic!("the paused worker must not finish the pull: {result:?}")
+            }
+            signal = entered_rx => signal.expect("commit-admitted hook entered"),
+        }
+        // Drop the waiting future while the admitted worker is paused inside the write.
+    }
+    release_tx.send(()).unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let first_document = first
+            .store()
+            .documents()
+            .get(account_id, document_id)
+            .unwrap();
+        let second_document = second
+            .store()
+            .documents()
+            .get(account_id, document_id)
+            .unwrap();
+        if first_document.is_some()
+            && first_document.as_ref().map(|snapshot| &snapshot.heads)
+                == second_document.as_ref().map(|snapshot| &snapshot.heads)
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the admitted worker did not finish its commit"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    release_responder.notify_one();
+
+    let progress = PassProgress::default();
+    let retry = bounded(first.account_sync().sync_peer_background(
+        &first_server.node,
+        second_server.node.endpoint().addr(),
+        second_server.node.identity().device_id(),
+        second_server.node.identity().device_generation(),
+        &mut OsEntropy,
+        &progress,
+    ))
+    .await
+    .unwrap();
+    assert!(
+        retry
+            .documents
+            .iter()
+            .all(|document| document.sync.applied_changes == 0),
+        "the retry after the cancelled commit has equal heads"
+    );
+    assert_eq!(
+        first
+            .own_device_seen(key, active, now)
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Work phone"),
+        "the worker-recorded refresh runs on the next pass"
+    );
+    assert!(
+        std::iter::from_fn(|| invalidations.try_recv().ok()).any(|event| {
+            event.account_id == account_id
+                && event
+                    .scopes
+                    .as_slice()
+                    .contains(&crate::StateInvalidationScope::AccountProjection)
+        }),
+        "the next pass invalidates the projection after the cancelled commit"
+    );
+    bounded(second_server.shutdown()).await;
+    bounded(first_server.shutdown()).await;
+}
+
 struct InterruptingOncePullResponder {
     app: Arc<crate::HubApp>,
     device: Arc<hub_crypto::DeviceKeyBundle>,
     inner: crate::sync::DeviceSyncHandler,
     connections: std::sync::atomic::AtomicUsize,
     committed: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    hold_after_send: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl std::fmt::Debug for InterruptingOncePullResponder {
@@ -915,6 +1065,12 @@ impl hub_net::HubProtocolHandler for InterruptingOncePullResponder {
             &DeviceSyncRecord::from_automerge_message(&message).unwrap(),
         )
         .await;
+        if let Some(release) = &self.hold_after_send {
+            release.notified().await;
+            drop(stream);
+            connection.close(0u8.into(), b"paused pull released");
+            return Ok(());
+        }
         let _ = read_record(&mut stream).await;
         if let Some((committed, release)) = &self.committed {
             committed.notify_one();

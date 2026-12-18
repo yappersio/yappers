@@ -45,3 +45,5 @@ pub use relationship_session::{RelationshipSyncSession, RelationshipSyncSessionE
 pub use session::{
     DocumentSyncProgress, DocumentSyncReceive, DocumentSyncSession, DocumentSyncSessionError,
 };
+#[cfg(test)]
+pub(crate) use session::set_commit_admitted_hook_for_app;

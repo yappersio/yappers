@@ -924,6 +924,8 @@ pub struct HubApp {
     friend_recovery_hints: account_restore::friends::FriendRecoveryHints,
     /// #34: this account's devices' declared labels and last-run times ([`own_devices`]).
     own_devices: own_devices::OwnDevicesState,
+    /// Pending declaration-cache refreshes shared with document-sync workers.
+    own_devices_refresh: Arc<own_devices::OwnDevicesRefreshState>,
     sibling_wake: sibling_wake::WakeState,
     /// A-12: the friend packet connections every delivery attempt reuses, one
     /// per peer device while a conversation is active; the network that stops
@@ -1020,9 +1022,6 @@ pub struct HubApp {
     /// (`HubApp::wake_authority_refresh`); route publication re-reads the account authority
     /// record instead of waiting for its refresh horizon.
     authority_refresh_wakes: tokio::sync::watch::Sender<u64>,
-    /// Accounts whose committed account-core sync changed device declarations; the next sync
-    /// pass refreshes them even if the network task was cancelled before refreshing.
-    own_devices_refresh_needed: Mutex<std::collections::BTreeSet<hub_core::ids::AccountId>>,
     /// T13: screen sharing in the call this device is in
     /// (`docs/design/screen-share.md`).
     screen_share_runtime: audio_runtime::ScreenShareRuntime,
@@ -1268,6 +1267,7 @@ impl HubApp {
             account_restore: account_restore::AccountRestoreState::default(),
             friend_recovery_hints: account_restore::friends::FriendRecoveryHints::default(),
             own_devices: own_devices::OwnDevicesState::default(),
+            own_devices_refresh: Arc::new(own_devices::OwnDevicesRefreshState::default()),
             sibling_wake: Default::default(),
             friend_packet_connections: hub_net::ConnectionPool::default(),
             blob_connections: hub_net::BlobConnectionPool::default(),
@@ -1319,7 +1319,6 @@ impl HubApp {
             dm_sibling_confirmations: dm_history::SiblingConfirmations::default(),
             account_sync_wakes: tokio::sync::watch::Sender::new(0),
             authority_refresh_wakes: tokio::sync::watch::Sender::new(0),
-            own_devices_refresh_needed: Mutex::new(std::collections::BTreeSet::new()),
             screen_share_runtime: audio_runtime::ScreenShareRuntime::default(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
             account_maintenance_idle: Mutex::new(BTreeMap::new()),

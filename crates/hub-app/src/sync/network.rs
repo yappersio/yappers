@@ -748,13 +748,6 @@ async fn run_initiator(
     {
         return Err(DeviceSyncNetworkError::UnexpectedDocument);
     }
-    let account_id = descriptor.account_id();
-    let core_commit = matches!(
-        &descriptor,
-        SelectedDocument::Account(descriptor)
-            if descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
-    )
-    .then_some((app, account_id));
     let mut session = match descriptor {
         SelectedDocument::Account(descriptor) => {
             app.validate_sync_open(&context, &remote_open, &descriptor, config.budget)?;
@@ -791,7 +784,7 @@ async fn run_initiator(
         }
     };
     session.prepare_mailbox(app, local_device).await?;
-    run_initiator_turns(&mut stream, &mut session, limits, report, core_commit).await?;
+    run_initiator_turns(&mut stream, &mut session, limits, report).await?;
     session.finish_mailbox().await
 }
 
@@ -800,11 +793,10 @@ async fn run_initiator_turns(
     session: &mut ActiveSyncSession,
     limits: ProtocolLimits,
     report: &mut DeviceSyncReport,
-    core_commit: Option<(&HubApp, AccountId)>,
 ) -> Result<(), DeviceSyncNetworkError> {
     loop {
         let (_, local_close) = write_next_turn(stream, session, limits, report).await?;
-        let remote_close = receive_turn(stream, session, limits, report, core_commit).await?;
+        let remote_close = receive_turn(stream, session, limits, report).await?;
         report.turns = report.turns.saturating_add(1);
         if local_close && remote_close {
             stream.finish_session(limits.frame_read_timeout).await?;
@@ -822,7 +814,7 @@ async fn run_responder_turns(
     report: &mut DeviceSyncReport,
 ) -> Result<(), DeviceSyncNetworkError> {
     loop {
-        let remote_close = receive_turn(stream, session, limits, report, rebuild).await?;
+        let remote_close = receive_turn(stream, session, limits, report).await?;
         let (record, local_close) = next_turn_record(session, report).await?;
         if let Some((app, account_id)) = rebuild {
             let rebuild_needed = local_close
@@ -902,18 +894,12 @@ async fn receive_turn(
     session: &mut ActiveSyncSession,
     limits: ProtocolLimits,
     report: &mut DeviceSyncReport,
-    core_commit: Option<(&HubApp, AccountId)>,
 ) -> Result<bool, DeviceSyncNetworkError> {
     let record = read_record(stream, limits, report).await?;
     if record.record_kind == DeviceSyncRecordKind::AUTOMERGE_MESSAGE {
         let applied_changes = session
             .receive_message(record.decode_automerge_message()?)
             .await?;
-        if applied_changes > 0
-            && let Some((app, account_id)) = core_commit
-        {
-            app.note_own_devices_refresh_needed(account_id);
-        }
         report.received_messages = report.received_messages.saturating_add(1);
         report.applied_changes = report.applied_changes.saturating_add(applied_changes);
         return Ok(false);
