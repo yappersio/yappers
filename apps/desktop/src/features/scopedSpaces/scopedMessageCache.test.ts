@@ -366,6 +366,51 @@ describe("FE-04: the rows one channel keeps stay bounded", () => {
     expect(entryOf(store).messages[0]?.messageId).toBe(id(2050));
   });
 
+  it("review regression retires a held newer page without blocking the next older page at the live bottom", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createScopedSpaceQueryStore();
+      const channel = fakeChannel(2050);
+      await loadPages(store, 12);
+      expect(entryOf(store).messages).toHaveLength(600);
+      expect(entryOf(store).messages[0]?.messageId).toBe(id(2050));
+
+      readerAt(store, 1550);
+      channel.append();
+      await messagesQuery.loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+      expect(entryOf(store).hasNewer).toBe(true);
+      expect(entryOf(store).messages[0]?.messageId).toBe(id(2050));
+
+      readerAt(store, 2038);
+      const olderEdge = entryOf(store).messages[0].createOperationId;
+      const snapshot = channel.around(olderEdge, messagesQuery.SCOPED_NEWER_READ_LIMIT);
+      let release!: (page: typeof snapshot) => void;
+      vi.mocked(scopedChannelMessagesAround).mockImplementation(async (_space, _channel, operation, limit) =>
+        operation === olderEdge && limit === messagesQuery.SCOPED_NEWER_READ_LIMIT
+          ? new Promise((resolve) => { release = resolve; })
+          : channel.around(operation, limit));
+      const pending = messagesQuery.loadNewerScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+      expect(entryOf(store)).toMatchObject({ status: "loadingMore", paging: "newer", hasNewer: true });
+
+      channel.append();
+      const refresh = messagesQuery.loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+      await vi.advanceTimersByTimeAsync(2000);
+      await refresh;
+      expect(entryOf(store)).toMatchObject({ status: "loadingMore", paging: "newer", hasNewer: false });
+      expect(entryOf(store).messages[0]?.messageId).toBe(id(2052));
+
+      readerAt(store, null);
+      expect(await messagesQuery.attachScopedChannelNewest(store, SPACE_ID, CHANNEL_ID)).toBe(true);
+      release(snapshot);
+      expect(await pending).toBe(false);
+      await messagesQuery.loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+      expect(await messagesQuery.loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID)).toBe(true);
+      expect(entryOf(store)).toMatchObject({ status: "ready", paging: undefined });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("refuses both page directions during reattachment and accepts one read on the next gesture after failure", async () => {
     const store = createScopedSpaceQueryStore();
     fakeChannel(2000);

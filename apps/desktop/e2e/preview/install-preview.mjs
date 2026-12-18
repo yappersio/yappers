@@ -250,7 +250,7 @@ export function installPreviewBackend({ scenario, previewId, delayMs, liveClock,
     const result = await (directMessages.handles(command)
       ? directMessages.invoke(command, args)
       : mockInvoke(command, args));
-    if (timelineProbe !== null) await timelineProbe.afterRead(command, args);
+    if (timelineProbe !== null) await timelineProbe.afterRead(command, args, result);
     timelineProbe?.completedRead(timelineDirection);
     if ((command === 'send_direct_message' || command === 'scoped_send_message' || command === 'dm_send_attachments' || command === 'scoped_send_attachments') && args.requestId) {
       pendingSends.committed(args.requestId);

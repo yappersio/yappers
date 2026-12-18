@@ -6,6 +6,14 @@ const wheelStep = 240;
 const tolerance = 2;
 const seedNewest = `TEST history ${HISTORY_SIZE}`;
 
+function dmChangeStamp(page) {
+  return page.evaluate(async (peer) => {
+    const { conversationKey, conversationStore } = await import("/src/features/messages/conversationStore.ts");
+    const state = conversationStore.getState();
+    return state.accountId === null ? 0 : state.entries[conversationKey(state.accountId, peer)]?.window.changedAt ?? 0;
+  }, HISTORY_PEER);
+}
+
 async function sample(page, watched = null) {
   return page.locator(viewport).first().evaluate((element, { row, watched }) => {
     const box = element.getBoundingClientRect();
@@ -496,11 +504,28 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   if (!newerRequested) throw new Error("Downward wheel did not request newer history");
   // Let the delayed read outlast the old reader-intent timer.
   await page.waitForTimeout(1_700);
+  if (timeline === "dm") await probe(() => window.__HUB_TIMELINE_TEST__.holdCapturedTail("around"));
   await probe(() => window.__HUB_TIMELINE_TEST__.releaseNewer());
-  const newerLoaded = await settle(page, async () => (await status()).newerCompleted > newerBefore);
+  const newerLoaded = await settle(page, async () => {
+    const current = await status();
+    return current.newerCompleted > newerBefore || current.capturedTailPending;
+  });
+  let manualNewest = seedNewest;
+  let invalidatedDuringReturn = true;
+  if (timeline === "dm") {
+    if (!await wheelUntil(page, 1, async () => (await status()).capturedTailPending, 400)) {
+      throw new Error("The final DM newer page did not capture the live tail");
+    }
+    const capturedAt = await dmChangeStamp(page);
+    manualNewest = "TEST incoming after the manual return captured its page";
+    await page.evaluate((text) => window.__HUB_TIMELINE_TEST__.receive("dm", text), manualNewest);
+    invalidatedDuringReturn = await settle(page, async () => await dmChangeStamp(page) > capturedAt);
+    await probe(() => window.__HUB_TIMELINE_TEST__.releaseCapturedTail());
+  }
   const returned = await wheelUntil(page, 1, async () =>
-    (await newerBand.count()) === 0 && atNewest(await newest(), seedNewest), 400);
-  record("manual return after eviction", newerLoaded && returned, beforeManual, await newest(),
+    (await newerBand.count()) === 0 && atNewest(await newest(), manualNewest), 400);
+  record(timeline === "dm" ? "manual return catches up after the final around snapshot" : "manual return after eviction",
+    newerLoaded && invalidatedDuringReturn && returned, beforeManual, await newest(),
     { newerPages: (await status()).newerCompleted - newerBefore });
 
   if (!await wheelUntil(page, -1, async () => (await newerBand.count()) > 0, 550)) {
@@ -544,11 +569,6 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     keyboardNewest = archivedSend;
   }
   if (timeline === "dm") {
-    const changeStamp = () => page.evaluate(async (peer) => {
-      const { conversationKey, conversationStore } = await import("/src/features/messages/conversationStore.ts");
-      const state = conversationStore.getState();
-      return state.accountId === null ? 0 : state.entries[conversationKey(state.accountId, peer)]?.window.changedAt ?? 0;
-    }, HISTORY_PEER);
     const beforeJump = await newest();
     await probe(() => window.__HUB_TIMELINE_TEST__.holdCapturedTail());
     await jump.focus();
@@ -556,10 +576,10 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     if (!await settle(page, async () => (await status()).capturedTailPending)) {
       throw new Error("The DM jump did not capture its newest page");
     }
-    const capturedAt = await changeStamp();
+    const capturedAt = await dmChangeStamp(page);
     const arrived = "TEST incoming after the jump captured its page";
     await page.evaluate((text) => window.__HUB_TIMELINE_TEST__.receive("dm", text), arrived);
-    const invalidated = await settle(page, async () => await changeStamp() > capturedAt);
+    const invalidated = await settle(page, async () => await dmChangeStamp(page) > capturedAt);
     await probe(() => window.__HUB_TIMELINE_TEST__.releaseCapturedTail());
     const caughtUp = await waitNewest(arrived);
     record("keyboard jump catches up with an incoming DM after its captured response",

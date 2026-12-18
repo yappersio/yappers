@@ -60,7 +60,7 @@ export function timelineHistoryProbe(direct, scoped) {
   let holdSend = false;
   let failTail = null;
   let releaseSend = null;
-  let holdCapturedTail = false;
+  let capturedTailKind = null;
   let releaseCapturedTail = null;
   return {
     status: () => ({ cursor, reads, completed, newerCompleted, pending: releaseOlder !== null,
@@ -70,7 +70,7 @@ export function timelineHistoryProbe(direct, scoped) {
     holdNewer() { holdNewer = true; },
     holdTail() { holdTail = true; },
     holdSend() { holdSend = true; },
-    holdCapturedTail() { holdCapturedTail = true; },
+    holdCapturedTail(kind = "newest") { capturedTailKind = kind; },
     releaseCapturedTail() {
       releaseCapturedTail?.();
       releaseCapturedTail = null;
@@ -131,10 +131,11 @@ export function timelineHistoryProbe(direct, scoped) {
       if (holdOlder) await new Promise((resolve) => { releaseOlder = resolve; });
       return "older";
     },
-    async afterRead(command, args) {
-      if (holdCapturedTail && command === "get_conversation_page" &&
-          args.peerAccountId === HISTORY_PEER && args.beforeSeq == null) {
-        holdCapturedTail = false;
+    async afterRead(command, args, result) {
+      const latestPage = capturedTailKind === "newest" && command === "get_conversation_page" && args.beforeSeq == null;
+      const finalAround = capturedTailKind === "around" && command === "get_conversation_page_around" && result.hasNewer === false;
+      if (args.peerAccountId === HISTORY_PEER && (latestPage || finalAround)) {
+        capturedTailKind = null;
         await new Promise((resolve) => { releaseCapturedTail = resolve; });
       }
     },

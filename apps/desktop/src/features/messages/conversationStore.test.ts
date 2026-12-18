@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type {
+  ConversationAroundResponse,
   ConversationMessageSnapshot,
   ConversationPageResponse,
   PacketDeliveryResponse,
@@ -18,6 +19,33 @@ import {
 import { directSendDependencies } from "./directSendQueue";
 
 describe("conversation query adapter", () => {
+  it("review regression catches up with a DM arriving after the final newer page captured its response", async () => {
+    const bridge = bridgeMock();
+    const reply = deferred<ConversationAroundResponse>();
+    const getAround = vi.fn<NonNullable<ConversationBridge["getAround"]>>().mockReturnValueOnce(reply.promise);
+    const store = createConversationStore();
+    const key = conversationKey("account", "peer");
+    store.getState().activateAccount("account");
+    const archive = operation(store.getState().beginNewest(key, "around"));
+    expect(store.getState().applyAround(key, archive, { ...page(["2049", "2048"], "2048"), hasNewer: true })).toBe(true);
+    const adapter = new ConversationQueryAdapter(store, { ...bridge, getAround });
+    await adapter.open("account", "peer");
+
+    const snapshot = { ...page(["2050", "2049", "2048"], "2048"), revision: 2050, hasNewer: false };
+    bridge.getPage.mockResolvedValueOnce({ ...page(["2051", "2050", "2049"], "2049"), revision: 2051 });
+    const returning = adapter.loadNewer("account", "peer");
+    expect(getAround).toHaveBeenCalledExactlyOnceWith("peer", "delivery-2049");
+    await adapter.invalidateNewest("account", "peer", 2051);
+    expect(store.getState().entries[key]?.window.mode).toBe("archive");
+    expect(bridge.getPage).not.toHaveBeenCalled();
+    reply.resolve(snapshot);
+
+    expect(await returning).toBe(true);
+    expect(store.getState().entries[key]?.window.mode).toBe("tail");
+    await vi.waitFor(() => expect(store.getState().entries[key]?.messages[0]?.archiveSeq).toBe("2051"));
+    expect(bridge.getPage).toHaveBeenCalledExactlyOnceWith("peer", null);
+  });
+
   it("review regression catches up with an incoming DM after a captured jump response", async () => {
     const bridge = bridgeMock();
     const store = createConversationStore();
