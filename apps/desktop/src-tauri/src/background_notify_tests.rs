@@ -60,14 +60,12 @@ impl DelayedAndroid {
                         true
                     });
                 if shown {
-                    let mut item = view("bob", "", 1);
-                    item.position = position;
                     worker.displayed.lock_unpoisoned().insert(
                         channel,
                         DisplayedChannel {
                             generation,
                             stay: std::sync::Weak::new(),
-                            messages: vec![PendingMessage::new(&item, false, false)],
+                            highest: position,
                             count: 1,
                             chat_locked: false,
                             app_locked: false,
@@ -91,9 +89,7 @@ impl DelayedAndroid {
                     .displayed
                     .lock_unpoisoned()
                     .get(&channel)
-                    .is_none_or(|shown| {
-                        marker.is_some_and(|through| shown.highest().position <= through)
-                    });
+                    .is_none_or(|shown| marker.is_some_and(|through| shown.highest <= through));
                 if read {
                     display.receipts.lock_unpoisoned().remove(&channel.tag());
                     worker.dismissed(channel);
@@ -388,7 +384,15 @@ async fn notice_007_marker_advances_after_worker_before_ui_without_invalidation(
     };
     let stay = session.stay.lock_unpoisoned().clone();
     assert!(matches!(
-        queue.after_read(room.reader_id, key, Some(first), stay.as_ref()),
+        queue
+            .after_read(
+                &room.reader,
+                room.reader_id,
+                key,
+                Some(first),
+                stay.as_ref()
+            )
+            .await,
         ChannelRead::Keep
     ));
     assert!(room.posts(&session).await.is_empty());
@@ -572,6 +576,317 @@ async fn notice_007_unshown_callback_releases_reservation_without_confirming() {
     assert!(room.posts(&session).await.is_empty());
 }
 
+enum NoticeChange {
+    Delete,
+    Edit,
+    Archive,
+}
+
+async fn partial_read_after_change(change: NoticeChange) -> Option<Notice> {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::All);
+    let first = room.author("@Ada first", &[]).await;
+    let second = room.admit("sensitive text", &[]).await;
+    let key = AndroidNoticeChannel {
+        room: room.room,
+        channel: room.channel,
+    };
+    let queue = AndroidNoticeQueue::default();
+    let post = room.hold_post(&session).await.unwrap();
+    assert!(post.display_in(
+        &session,
+        &queue,
+        &room.reader,
+        |_| Some(None),
+        |notice, _| {
+            assert!(notice.body.contains("2 new messages"));
+            assert!(notice.body.ends_with("@Ada first"));
+            assert!(!notice.body.contains("sensitive"));
+            true
+        }
+    ));
+    drop(post);
+
+    let device = room
+        .author
+        .app()
+        .unlock_local_device_platform_user()
+        .await
+        .unwrap();
+    let writer = room.author.app().scoped_rooms();
+    match change {
+        NoticeChange::Edit => {
+            writer
+                .edit_text(
+                    device.signing_device(),
+                    room.room,
+                    room.channel,
+                    second.operation_id,
+                    "edited",
+                    &[],
+                    room.now + 1,
+                )
+                .unwrap();
+        }
+        NoticeChange::Delete => {
+            writer
+                .delete_message(
+                    device.signing_device(),
+                    room.room,
+                    room.channel,
+                    second.operation_id,
+                    room.now + 1,
+                )
+                .unwrap();
+        }
+        NoticeChange::Archive => {
+            writer
+                .archive_channel(
+                    device.signing_device(),
+                    room.room,
+                    room.channel,
+                    room.now + 1,
+                )
+                .unwrap();
+        }
+    }
+    copy_notice_room(&room.author, &room.reader, room.room);
+    assert!(room.posts(&session).await.is_empty());
+    adopt_notice_read(&room.reader, room.reader_id, room.room, room.channel, first);
+    let through = room
+        .reader
+        .app()
+        .store()
+        .room_scoped_read_marker(room.reader_id, key.room, key.channel)
+        .unwrap();
+    let stay = session.stay.lock_unpoisoned().clone();
+    match queue
+        .after_read_in(
+            &session,
+            &room.reader,
+            room.reader_id,
+            key,
+            through,
+            stay.as_ref(),
+        )
+        .await
+    {
+        ChannelRead::Dismiss => None,
+        ChannelRead::Retry => panic!("the page should be readable or permanently archived"),
+        ChannelRead::Keep => panic!("the read mention is still on screen"),
+        ChannelRead::Replace(post) => {
+            let mut replacement = None;
+            if post.preflight(|_| Some(through)) {
+                post.display_in(
+                    &session,
+                    &queue,
+                    &room.reader,
+                    |_| Some(through),
+                    |notice, _| {
+                        replacement = Some(notice.clone());
+                        true
+                    },
+                );
+            }
+            replacement
+        }
+    }
+}
+
+#[tokio::test]
+async fn fxb_partial_sibling_read_never_reveals_the_deleted_second_post() {
+    assert_eq!(partial_read_after_change(NoticeChange::Delete).await, None);
+}
+
+#[tokio::test]
+async fn fxb_partial_sibling_read_shows_only_the_current_edit() {
+    let notice = partial_read_after_change(NoticeChange::Edit).await.unwrap();
+    assert_eq!(notice.body, "edited");
+}
+
+#[tokio::test]
+async fn fxb_partial_sibling_read_dismisses_when_the_channel_is_no_longer_readable() {
+    assert_eq!(partial_read_after_change(NoticeChange::Archive).await, None);
+}
+
+async fn show_two_mentions(
+    room: &mut NoticeRoom,
+    session: &BackgroundNoticeSession,
+    queue: &AndroidNoticeQueue,
+) -> (
+    AndroidNoticeChannel,
+    RoomScopedReadMarkerPosition,
+    RoomScopedReadMarkerPosition,
+) {
+    let first = room.author("@Ada first", &[]).await;
+    let second = room.admit("@Ada second", &[]).await;
+    let key = AndroidNoticeChannel {
+        room: room.room,
+        channel: room.channel,
+    };
+    let post = room.hold_post(session).await.unwrap();
+    assert!(post.display_in(
+        session,
+        queue,
+        &room.reader,
+        |_| Some(None),
+        |notice, _| {
+            assert!(notice.body.contains("2 new messages"), "{notice:?}");
+            true
+        }
+    ));
+    (key, first, second)
+}
+
+#[tokio::test]
+async fn fxb_review_partial_read_keeps_an_unread_mention_beyond_the_latest_page() {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::Mentions);
+    let queue = AndroidNoticeQueue::default();
+    let (key, first, second) = show_two_mentions(&mut room, &session, &queue).await;
+    for _ in 0..PAGE_MESSAGES {
+        room.author("ordinary post", &[]).await;
+    }
+    room.admit("another ordinary post", &[]).await;
+    assert!(room.posts(&session).await.is_empty());
+    let account = room.reader_id;
+    adopt_notice_read(&room.reader, account, key.room, key.channel, first);
+    let stay = session.stay.lock_unpoisoned().clone();
+    let through = room
+        .reader
+        .app()
+        .store()
+        .room_scoped_read_marker(account, key.room, key.channel)
+        .unwrap();
+    let ChannelRead::Replace(post) = queue
+        .after_read_in(&session, &room.reader, account, key, through, stay.as_ref())
+        .await
+    else {
+        panic!("unread second mention disappeared behind ordinary posts");
+    };
+    assert!(post.preflight(|_| Some(through)));
+    assert!(post.display_in(
+        &session,
+        &queue,
+        &room.reader,
+        |_| Some(through),
+        |notice, tag| {
+            assert_eq!(tag, Some(key.tag()));
+            assert_eq!(notice.body, "New message");
+            true
+        }
+    ));
+    assert_eq!(queue.displayed.lock_unpoisoned()[&key].count, 1);
+    assert!(matches!(
+        queue.plan_read(account, key, through, stay.as_ref()),
+        ChannelRead::Keep
+    ));
+    assert!(matches!(
+        queue.plan_read(account, key, Some(second), stay.as_ref()),
+        ChannelRead::Dismiss
+    ));
+}
+
+#[test]
+fn fxb_review_count_fallback_excludes_a_resolved_post_muted_before_display() {
+    let channel = android_channel_fixture();
+    let mut rules = policy();
+    let space = encode_id(channel.room.as_bytes());
+    rules.levels.insert(space.clone(), Level::All);
+    let mut item = view("bob", "ordinary post", 2);
+    item.position = android_position(2);
+    let reported = Arc::new(Mutex::new(ReportedChannel::default()));
+    reported.lock_unpoisoned().record(item.position);
+    let mut batch = ChannelBatch {
+        account: rules.account_id.clone(),
+        channel,
+        messages: Vec::new(),
+        replacement: true,
+        reported,
+        chat_locked: false,
+        app_locked: false,
+        hidden: false,
+    };
+    let marker = Some(android_position(1));
+    assert!(batch.refresh(&rules, test_author("reader"), 0, marker, [item].into_iter()));
+    assert_eq!(batch.messages.len(), 1);
+    rules.levels.insert(space, Level::Mentions);
+    assert!(!batch.display(&rules, marker, false, |_, _, _| true));
+}
+
+#[tokio::test]
+async fn fxb_review_failed_partial_read_retries_the_unread_mention() {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::Mentions);
+    let queue = AndroidNoticeQueue::default();
+    let (key, first, _) = show_two_mentions(&mut room, &session, &queue).await;
+    let account = room.reader_id;
+    let stay = session.stay.lock_unpoisoned().clone().unwrap();
+    adopt_notice_read(&room.reader, account, key.room, key.channel, first);
+    DesktopState::fail_next_notice_marker_read_for_test(key.room);
+    let failed = queue
+        .after_read_in(
+            &session,
+            &room.reader,
+            account,
+            key,
+            Some(first),
+            Some(&stay),
+        )
+        .await;
+    let mut dismissed = false;
+    queue.apply_read(
+        (account, key),
+        &stay,
+        failed,
+        false,
+        |_| panic!("a failed read must not display a preview"),
+        || {
+            dismissed = true;
+            true
+        },
+    );
+    assert!(dismissed);
+    let work = PendingRetry::Read(account, key);
+    assert_eq!(stay.take_ready(), HashSet::from([work]));
+    // A second failure, this time in the initial marker lookup, waits for
+    // a change before another attempt, just like a rejected display.
+    queue.apply_read(
+        (account, key),
+        &stay,
+        ChannelRead::Retry,
+        true,
+        |_| panic!("missing marker"),
+        || true,
+    );
+    assert!(stay.take_ready().is_empty());
+    stay.retry_on_change();
+    assert_eq!(stay.take_ready(), HashSet::from([work]));
+    let ChannelRead::Replace(post) = queue
+        .after_read_in(
+            &session,
+            &room.reader,
+            account,
+            key,
+            Some(first),
+            Some(&stay),
+        )
+        .await
+    else {
+        panic!("temporary failure lost the displayed coverage");
+    };
+    assert!(post.display_in(
+        &session,
+        &queue,
+        &room.reader,
+        |_| Some(Some(first)),
+        |notice, _| {
+            assert_eq!(notice.body, "@Ada second");
+            true
+        }
+    ));
+}
+
 #[tokio::test]
 async fn notice_008_partial_read_after_display_refreshes_the_remaining_message() {
     let mut failures = Vec::new();
@@ -594,7 +909,7 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
                 };
                 for msg in &mut batch.messages {
                     if msg.position == first {
-                        Arc::get_mut(msg).unwrap().received_at_ms = u64::MAX;
+                        msg.received_at_ms = u64::MAX;
                     }
                 }
             }
@@ -624,6 +939,7 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
             let reader = Arc::clone(&room.reader);
             let os = Arc::clone(&visible);
             let account = room.reader_id;
+            let mut scheduled = None;
             queue.submit(
                 move || {
                     let through = reader
@@ -632,8 +948,16 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
                         .room_scoped_read_marker(account, key.room, key.channel)
                         .unwrap();
                     let stay = session2.stay.lock_unpoisoned().clone();
-                    match worker.after_read(account, key, through, stay.as_ref()) {
+                    match tokio::runtime::Handle::current().block_on(worker.after_read_in(
+                        &session2,
+                        &reader,
+                        account,
+                        key,
+                        through,
+                        stay.as_ref(),
+                    )) {
                         ChannelRead::Keep => {}
+                        ChannelRead::Retry => panic!("unexpected read failure"),
                         ChannelRead::Dismiss => {
                             os.lock_unpoisoned().take();
                             worker.dismissed(key);
@@ -654,8 +978,9 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
                         }
                     }
                 },
-                |task| task(),
+                |task| scheduled = Some(tokio::task::spawn_blocking(task)),
             );
+            scheduled.unwrap().await.unwrap();
             let actual = visible.lock_unpoisoned().clone();
             if !actual.as_ref().is_some_and(|n| {
                 n.body == if hidden { "New message" } else { "second" }
@@ -666,11 +991,15 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
             assert!(room.posts(&session).await.is_empty());
             let stay = session.stay.lock_unpoisoned().clone();
             assert!(matches!(
-                queue.after_read(account, key, Some(first), stay.as_ref()),
+                queue
+                    .after_read(&room.reader, account, key, Some(first), stay.as_ref())
+                    .await,
                 ChannelRead::Keep
             ));
             assert!(matches!(
-                queue.after_read(account, key, Some(second), stay.as_ref()),
+                queue
+                    .after_read(&room.reader, account, key, Some(second), stay.as_ref())
+                    .await,
                 ChannelRead::Dismiss
             ));
         }
@@ -723,11 +1052,27 @@ async fn notice_008_post_display_reads_keep_linear_work_and_release_previews() {
             assert!(post.display_in(&session, &queue, &room.reader, |_| Some(read), |_, _| true));
             drop(post);
             read = Some(android_position(i));
-            let ChannelRead::Replace(update) =
-                queue.after_read(room.reader_id, key, read, Some(&stay))
+            let ChannelRead::Replace(mut update) =
+                queue.plan_read(room.reader_id, key, read, Some(&stay))
             else {
                 panic!("missing partial-read update")
             };
+            // No preview survives display. Feed the worker a fresh two-post page.
+            assert_eq!(DELIVERY_COST.with(|cost| cost.get().unwrap().live), 0);
+            let WarmContent::Channel(batch) = &mut update.content else {
+                unreachable!()
+            };
+            batch.refresh(
+                &room.rules(Level::All),
+                room.reader_id,
+                stay.since,
+                read,
+                [i, i + 1].into_iter().map(|id| {
+                    let mut item = view("bob", "fresh", stay.since + u64::from(id));
+                    item.position = android_position(id);
+                    item
+                }),
+            );
             assert!(update.display_in(
                 &session,
                 &queue,
@@ -751,7 +1096,7 @@ async fn notice_008_post_display_reads_keep_linear_work_and_release_previews() {
     let b = run(128);
     eprintln!("After-display work at 64 {a:?}, 128 {b:?}");
     assert_eq!((a.live, b.live), (0, 0));
-    assert_eq!((a.peak, b.peak), (3, 3));
+    assert_eq!((a.peak, b.peak), (2, 2));
     assert!(b.visits <= 2 * a.visits + 1);
     assert_eq!(b.bytes, a.bytes * 2);
 }

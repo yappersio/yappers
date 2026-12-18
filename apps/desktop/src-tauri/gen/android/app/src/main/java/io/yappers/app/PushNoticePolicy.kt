@@ -2,6 +2,37 @@ package io.yappers.app
 
 /** Notification choices that do not need an Android context, kept testable on the JVM. */
 object PushNoticePolicy {
+    internal const val RECEIPT_LIFETIME_MS = 24 * 60 * 60 * 1000L
+
+    /** Keep the private dismissal key while Android still shows the message. */
+    internal fun receiptExpiry(expires: Long, now: Long, systemTag: String, active: (String) -> Boolean): Long? =
+        when {
+            expires > now -> expires
+            expires <= 0 || systemTag.isEmpty() || systemTag.startsWith("ring:") -> null
+            active(systemTag) -> now + RECEIPT_LIFETIME_MS
+            else -> null
+        }
+
+    /** The conversation key never leaves the private receipt. A notification
+     * listener may see the system tag, so it must also be independent of the tap token. */
+    internal data class WarmTag(
+        val accountId: String,
+        val conversation: String,
+        val privacy: String,
+        val systemTag: String = java.util.UUID.randomUUID().toString()
+    ) {
+        fun matches(account: String, key: String) = accountId == account && conversation == key
+    }
+
+    internal fun warmTag(
+        accountId: String, warmTag: String?, targetTag: String?, token: String,
+        privacy: String, previous: Sequence<WarmTag>, active: (String) -> Boolean
+    ): WarmTag {
+        val key = warmTag ?: targetTag ?: token
+        val old = previous.firstOrNull { it.matches(accountId, key) && it.privacy == privacy }
+        return old?.takeIf { active(it.systemTag) } ?: WarmTag(accountId, key, privacy)
+    }
+
     /** Run the ordered native dismissal independently of how receipts are stored. */
     internal fun dismiss(tag: String, cancelAll: () -> Unit, dismissConversation: () -> Unit) {
         // Tap receipts expire. The OS can still be displaying their previews.

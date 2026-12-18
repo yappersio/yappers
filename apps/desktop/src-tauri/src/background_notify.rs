@@ -226,32 +226,23 @@ pub(crate) struct Notice {
 
 pub(crate) type AndroidNoticeTask = Box<dyn FnOnce() + Send>;
 
-/// Keep only the last rendered page plus a cursor-high survivor from earlier
-/// pages. Counts and membership live in the stay's position index. A read
-/// never has to enumerate previously reported history or reopen a device.
+/// A displayed notice retains no excerpts. A partial read can show a preview
+/// only for a freshly resolved subject, or a count for posts outside the page.
 #[derive(Clone)]
 struct DisplayedChannel {
     generation: u64,
     stay: std::sync::Weak<BackgroundStay>,
-    messages: Vec<Arc<PendingMessage>>,
+    highest: RoomScopedReadMarkerPosition,
     count: usize,
     chat_locked: bool,
     app_locked: bool,
     hidden: bool,
 }
 
-impl DisplayedChannel {
-    fn highest(&self) -> &Arc<PendingMessage> {
-        self.messages
-            .iter()
-            .max_by_key(|m| m.position)
-            .expect("shown batch is nonempty")
-    }
-}
-
 pub(crate) enum ChannelRead {
     Keep,
     Dismiss,
+    Retry,
     Replace(WarmPost),
 }
 
@@ -327,27 +318,31 @@ impl AndroidNoticeQueue {
         &self,
         post: &WarmPost,
         batch: &ChannelBatch,
-        unread: &[&Arc<PendingMessage>],
+        unread: &[&PendingMessage],
         count: usize,
         locked: bool,
     ) {
         let mut shown = self.displayed.lock_unpoisoned();
-        let mut messages: Vec<_> = unread.iter().map(|m| Arc::clone(m)).collect();
-        if !batch.replacement
-            && let Some(previous) = shown.get(&batch.channel)
-            && previous.generation == post.generation
-            && previous.stay.ptr_eq(&Arc::downgrade(&post.stay))
-            && let Some(highest) = messages.iter().map(|m| m.position).max()
-            && previous.highest().position > highest
-        {
-            messages.push(Arc::clone(previous.highest()));
-        }
+        // A replacement may resolve only part of the confirmed set. Preserve
+        // the upper bound even when no preview fits on the current page.
+        let previous = shown.get(&batch.channel).filter(|previous| {
+            previous.stay.ptr_eq(&Arc::downgrade(&post.stay))
+                && (batch.replacement || previous.generation == post.generation)
+        });
+        let Some(highest) = unread
+            .iter()
+            .map(|message| message.position)
+            .chain(previous.map(|p| p.highest))
+            .max()
+        else {
+            return;
+        };
         shown.insert(
             batch.channel,
             DisplayedChannel {
                 generation: post.generation,
                 stay: Arc::downgrade(&post.stay),
-                messages,
+                highest,
                 count,
                 chat_locked: batch.chat_locked,
                 app_locked: batch.app_locked || locked,
@@ -356,9 +351,85 @@ impl AndroidNoticeQueue {
         );
     }
 
-    /// The worker is ordered with display and dismissal. The UI callback still
-    /// samples the durable marker again before committing the quiet replacement.
-    pub(crate) fn after_read(
+    /// Called on the ordered adapter worker. Do no vault or page work for
+    /// a complete read, a duplicate marker or a stale session.
+    pub(crate) async fn after_read(
+        &self,
+        state: &crate::state::DesktopState,
+        account: AccountId,
+        channel: AndroidNoticeChannel,
+        through: Option<RoomScopedReadMarkerPosition>,
+        stay: Option<&Arc<BackgroundStay>>,
+    ) -> ChannelRead {
+        self.after_read_in(&SESSION, state, account, channel, through, stay)
+            .await
+    }
+
+    async fn after_read_in(
+        &self,
+        session: &BackgroundNoticeSession,
+        state: &crate::state::DesktopState,
+        account: AccountId,
+        channel: AndroidNoticeChannel,
+        through: Option<RoomScopedReadMarkerPosition>,
+        stay: Option<&Arc<BackgroundStay>>,
+    ) -> ChannelRead {
+        let mut plan = self.plan_read(account, channel, through, stay);
+        let ChannelRead::Replace(post) = &mut plan else {
+            return plan;
+        };
+        let WarmContent::Channel(batch) = &mut post.content else {
+            return ChannelRead::Dismiss;
+        };
+        // Release all queue and report locks before opening the page. Only
+        // already shown, still readable operations may supply the new body.
+        let since = post.stay.since;
+        let mut remaining = false;
+        let result = state
+            .with_background_channel_page(
+                account,
+                channel.room,
+                channel.channel,
+                PAGE_MESSAGES,
+                |page, read_marker| {
+                    let marker = read_marker()?;
+                    let Some(active) = session.policy.lock_unpoisoned().clone() else {
+                        return Ok(());
+                    };
+                    if active.account_id != batch.account {
+                        return Ok(());
+                    }
+                    batch.chat_locked |=
+                        state.chat_lock_is_locked(ChatLockTarget::room(channel.room));
+                    batch.hidden |= batch.chat_locked && state.chat_lock_entry_hidden();
+                    batch.app_locked |= locked(state);
+                    remaining = batch.refresh(
+                        &active,
+                        account,
+                        since,
+                        marker,
+                        page.messages
+                            .iter()
+                            .map(|message| ChannelNoticeView::from_message(message, account)),
+                    );
+                    Ok(())
+                },
+            )
+            .await;
+        use crate::state::{DesktopStateError, ScopedErrorKind};
+        match result {
+            Ok(()) if remaining => plan,
+            Ok(())
+            | Err(DesktopStateError::Scoped(
+                ScopedErrorKind::NotFound
+                | ScopedErrorKind::NotMember
+                | ScopedErrorKind::NoChannelAccess,
+            )) => ChannelRead::Dismiss,
+            Err(_) => ChannelRead::Retry,
+        }
+    }
+
+    fn plan_read(
         &self,
         account: AccountId,
         channel: AndroidNoticeChannel,
@@ -368,10 +439,10 @@ impl AndroidNoticeQueue {
         let Some(shown) = self.displayed.lock_unpoisoned().get(&channel).cloned() else {
             return ChannelRead::Dismiss;
         };
-        let Some(marker) = through else {
+        if through.is_none() && shown.count != 0 {
             return ChannelRead::Keep;
-        };
-        if marker >= shown.highest().position {
+        }
+        if through.is_some_and(|marker| marker >= shown.highest) {
             return ChannelRead::Dismiss;
         }
         let Some(stay) = stay.filter(|stay| shown.stay.ptr_eq(&Arc::downgrade(stay))) else {
@@ -387,7 +458,9 @@ impl AndroidNoticeQueue {
         };
         {
             let mut tracked = reported.lock_unpoisoned();
-            tracked.reconcile(marker);
+            if let Some(marker) = through {
+                tracked.reconcile(marker);
+            }
             if tracked.operations.is_empty() {
                 return ChannelRead::Dismiss;
             }
@@ -404,7 +477,7 @@ impl AndroidNoticeQueue {
             content: WarmContent::Channel(ChannelBatch {
                 account: crate::state::encode_id(account.as_bytes()),
                 channel,
-                messages: shown.messages,
+                messages: Vec::new(),
                 reported,
                 replacement: true,
                 chat_locked: shown.chat_locked,
@@ -412,6 +485,45 @@ impl AndroidNoticeQueue {
                 hidden: shown.hidden,
             }),
         })
+    }
+
+    /// Reads and display attempts share one retry budget. Retract the old
+    /// preview immediately, retaining only the information needed to retry.
+    pub(crate) fn apply_read(
+        &self,
+        (account, channel): (AccountId, AndroidNoticeChannel),
+        stay: &Arc<BackgroundStay>,
+        decision: ChannelRead,
+        retry: bool,
+        display: impl FnOnce(WarmPost) -> bool,
+        dismiss: impl FnOnce() -> bool,
+    ) {
+        let work = PendingRetry::Read(account, channel);
+        let failed = match decision {
+            ChannelRead::Keep => false,
+            ChannelRead::Dismiss => {
+                if dismiss() {
+                    self.dismissed(channel);
+                }
+                stay.confirmed(work);
+                return;
+            }
+            ChannelRead::Replace(post) => !display(post),
+            ChannelRead::Retry => true,
+        };
+        if !failed {
+            stay.confirmed(work);
+            return;
+        }
+        dismiss();
+        if let Some(shown) = self.displayed.lock_unpoisoned().get_mut(&channel)
+            && shown.stay.ptr_eq(&Arc::downgrade(stay))
+        {
+            // The failed marker may have covered no reported messages. The
+            // next successful read still has to restore the missing notice.
+            shown.count = 0;
+            stay.rejected(work, retry);
+        }
     }
 
     pub(crate) fn dismissed(&self, channel: AndroidNoticeChannel) {
@@ -1616,6 +1728,10 @@ pub(crate) struct WarmPost {
 }
 
 impl WarmPost {
+    pub(crate) fn chat_locked(&self) -> bool {
+        matches!(&self.content, WarmContent::Channel(batch) if batch.chat_locked)
+    }
+
     pub(crate) fn replacement(&self) -> bool {
         matches!(&self.content, WarmContent::Channel(batch) if batch.replacement)
     }
@@ -1634,8 +1750,13 @@ impl WarmPost {
                 Some(Some(read)) => {
                     // Retire older confirmed counts on the worker. The final
                     // read may advance further while the UI command waits.
-                    batch.reported.lock_unpoisoned().reconcile(read);
-                    batch.messages.iter().any(|item| item.position > read)
+                    let mut reported = batch.reported.lock_unpoisoned();
+                    reported.reconcile(read);
+                    if batch.replacement {
+                        !reported.operations.is_empty()
+                    } else {
+                        batch.messages.iter().any(|item| item.position > read)
+                    }
                 }
             },
         }
@@ -1768,7 +1889,7 @@ struct PendingMessage {
 }
 
 impl PendingMessage {
-    fn new(view: &ChannelNoticeView<'_>, mention: bool, preview: bool) -> Arc<Self> {
+    fn new(view: &ChannelNoticeView<'_>, mention: bool, preview: bool) -> Self {
         let text = if preview {
             excerpt(view.text)
         } else {
@@ -1782,17 +1903,17 @@ impl PendingMessage {
                 cost.peak = cost.peak.max(cost.live);
             }
         });
-        Arc::new(Self {
+        Self {
             position: view.position,
             received_at_ms: view.received_at_ms,
             author: view.author,
             mention,
             text,
-        })
+        }
     }
 }
 
-fn channel_subject<'a>(messages: &[&'a Arc<PendingMessage>]) -> Option<&'a Arc<PendingMessage>> {
+fn channel_subject<'a>(messages: &[&'a PendingMessage]) -> Option<&'a PendingMessage> {
     messages.iter().copied().find(|m| m.mention).or_else(|| {
         messages
             .iter()
@@ -1804,7 +1925,7 @@ fn channel_subject<'a>(messages: &[&'a Arc<PendingMessage>]) -> Option<&'a Arc<P
 pub(crate) struct ChannelBatch {
     account: String,
     channel: AndroidNoticeChannel,
-    messages: Vec<Arc<PendingMessage>>,
+    messages: Vec<PendingMessage>,
     replacement: bool,
     reported: Arc<Mutex<ReportedChannel>>,
     chat_locked: bool,
@@ -1827,12 +1948,56 @@ impl Drop for ChannelBatch {
 }
 
 impl ChannelBatch {
+    fn refresh<'a>(
+        &mut self,
+        policy: &Policy,
+        account: AccountId,
+        since: u64,
+        marker: Option<RoomScopedReadMarkerPosition>,
+        page: impl Iterator<Item = ChannelNoticeView<'a>>,
+    ) -> bool {
+        use crate::state::encode_id;
+        let Some(level) = channel_level(
+            policy,
+            &encode_id(self.channel.room.as_bytes()),
+            &encode_id(self.channel.channel.as_bytes()),
+        ) else {
+            return false;
+        };
+        let preview = policy.show_content && !self.app_locked && !self.chat_locked;
+        let mut reported = self.reported.lock_unpoisoned();
+        if let Some(marker) = marker {
+            reported.reconcile(marker);
+        }
+        for view in page {
+            #[cfg(test)]
+            measure_delivery(|cost| cost.visits += 1);
+            let id = view.position.operation_id;
+            if !reported.operations.contains(&id) {
+                continue;
+            }
+            if !view.eligible(account, since, Some(reported.read_through)) {
+                reported.operations.remove(&id);
+                continue;
+            }
+            let mention = view.mentions(&policy.own_names);
+            if level_admits(level, mention) {
+                self.messages
+                    .push(PendingMessage::new(&view, mention, preview));
+            } else {
+                reported.operations.remove(&id);
+            }
+        }
+        // Only the operations actually seen on this page could be ruled out.
+        !reported.operations.is_empty()
+    }
+
     fn display(
         &self,
         policy: &Policy,
         marker: Option<RoomScopedReadMarkerPosition>,
         app_locked: bool,
-        display: impl FnOnce(&Notice, &[&Arc<PendingMessage>], usize) -> bool,
+        display: impl FnOnce(&Notice, &[&PendingMessage], usize) -> bool,
     ) -> bool {
         use crate::state::encode_id;
         let space = encode_id(self.channel.room.as_bytes());
@@ -1846,26 +2011,30 @@ impl ChannelBatch {
         }
         #[cfg(test)]
         measure_delivery(|cost| cost.visits += self.messages.len());
-        let unread: Vec<_> = self
-            .messages
-            .iter()
-            .filter(|m| m.position > reported.read_through && level_admits(level, m.mention))
-            .collect();
-        let Some(subject) = channel_subject(&unread) else {
-            return false;
-        };
+        let mut unread = Vec::new();
+        for message in &self.messages {
+            if message.position <= reported.read_through {
+                continue;
+            }
+            if level_admits(level, message.mention) {
+                unread.push(message);
+            } else if self.replacement {
+                // The level may have changed while waiting for Android. This
+                // post was resolved, so it cannot contribute to the fallback.
+                reported.operations.remove(&message.position.operation_id);
+            }
+        }
         // A refresh covers confirmed operations and never records them twice.
         let total = reported.operations.len() + if self.replacement { 0 } else { unread.len() };
+        if total == 0 || (!self.replacement && unread.is_empty()) {
+            return false;
+        }
         let count = u32::try_from(total).unwrap_or(u32::MAX);
         let notice = if self.app_locked || app_locked {
             locked_notice(policy)
-        } else if self.chat_locked {
-            let target = (!self.hidden).then(|| {
-                serde_json::json!({ "kind": "channel", "spaceId": space, "channelId": channel })
-                    .to_string()
-            });
-            chat_locked_notice(policy, target, count)
-        } else {
+        } else if !self.chat_locked
+            && let Some(subject) = channel_subject(&unread)
+        {
             let message = ChannelMessage {
                 sender: policy
                     .contacts
@@ -1879,6 +2048,12 @@ impl ChannelBatch {
                 channel_notice(policy, &space, &channel, &message, false),
                 count,
             )
+        } else {
+            let target = (!self.hidden).then(|| {
+                serde_json::json!({ "kind": "channel", "spaceId": space, "channelId": channel })
+                    .to_string()
+            });
+            chat_locked_notice(policy, target, count)
         };
         if !display(&notice, &unread, total) {
             return false;

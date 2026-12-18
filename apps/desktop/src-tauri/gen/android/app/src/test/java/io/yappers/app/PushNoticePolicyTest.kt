@@ -4,6 +4,48 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PushNoticePolicyTest {
+    @Test fun anUnrelatedPostKeepsAnActiveMessageReceiptPastOneDay() {
+        val day = 24 * 60 * 60 * 1000L
+        val now = day + 1
+        val active = setOf("friday")
+        val kept = listOf("friday", "swiped", "ring:call").mapNotNull { tag ->
+            PushNoticePolicy.receiptExpiry(day, now, tag) {
+                assertFalse(it.startsWith("ring:"))
+                it in active
+            }?.let { tag to it }
+        }.toMap()
+        assertEquals(active, kept.keys)
+        assertEquals(now + day, kept.getValue("friday"))
+        assertEquals(now + day, PushNoticePolicy.receiptExpiry(now + day, now, "friday") {
+            fail("unexpired receipts need no OS lookup")
+            false
+        })
+    }
+
+    @Test fun hiddenWarmNoticeKeepsBothIdsOutOfTheSystemTag() {
+        val room = "ab".repeat(32)
+        val channel = "cd".repeat(32)
+        val key = "channel:$room/$channel"
+        val named = PushNoticePolicy.warmTag("a", key, key, "initial", "visible", emptySequence()) { true }
+        val hidden = PushNoticePolicy.warmTag("a", key, null, "tap-token", "hidden", sequenceOf(named)) { true }
+        assertNotEquals(named.systemTag, hidden.systemTag)
+        assertEquals(key, hidden.conversation)
+        assertFalse(hidden.systemTag.contains(room))
+        assertFalse(hidden.systemTag.contains(channel))
+        assertNotEquals("tap-token", hidden.systemTag)
+        val replacement = PushNoticePolicy.warmTag("a", key, null, "new-tap", "hidden", sequenceOf(hidden)) { it == hidden.systemTag }
+        assertEquals(hidden.systemTag, replacement.systemTag)
+        assertEquals(hidden.systemTag, listOf(replacement).single { it.matches("a", key) }.systemTag)
+        assertNotEquals(hidden.systemTag,
+            PushNoticePolicy.warmTag("b", key, null, "tap", "hidden", sequenceOf(hidden)) { true }.systemTag)
+        assertNotEquals(hidden.systemTag,
+            PushNoticePolicy.warmTag("a", key, null, "tap", "locked", sequenceOf(hidden)) { true }.systemTag)
+        assertNotEquals(hidden.systemTag,
+            PushNoticePolicy.warmTag("a", key, null, "tap", "hidden", emptySequence()) { true }.systemTag)
+        assertNotEquals(hidden.systemTag,
+            PushNoticePolicy.warmTag("a", key, null, "tap", "hidden", sequenceOf(hidden)) { false }.systemTag)
+    }
+
     @Test fun privacyClearRetractsPreviewsEvenAfterReceiptExpiry() {
         val visible = mutableSetOf("missing", "expired", "other")
         val readable = listOf("other")

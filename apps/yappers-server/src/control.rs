@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
-// A SetProfile request can contain a base64-encoded 512 KiB avatar.
+// Create and SetProfile can contain a base64-encoded 512 KiB avatar.
 const MAX_REQUEST: u64 = 768 * 1024;
 const MAX_REPLY: u64 = 8 * 1024 * 1024;
 
@@ -29,8 +29,14 @@ const MAX_REPLY: u64 = 8 * 1024 * 1024;
 pub enum Request {
     /// Every bot's status.
     Status,
-    /// Create and load a new bot in the daemon (`bot create`).
+    /// Load a bot which already exists.
     Load { bot: String },
+    /// Create a new account with its initial profile in one request.
+    Create {
+        bot: String,
+        about: Option<String>,
+        avatar_png: Option<String>,
+    },
     /// Stop and close a bot before its folder is deleted.
     Unload { bot: String },
     /// Stop, close and delete a bot (N5: the daemon holds the needed capabilities).

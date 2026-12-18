@@ -436,6 +436,22 @@ async fn registration_003_signed_online_desktop_keeps_the_sleeping_phone_eligibl
 
 #[tokio::test]
 async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_phone() {
+    check_mailbox_routes(None).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn fxb_accepted_unregistered_phone_still_reaches_its_working_mailbox() {
+    check_mailbox_routes(Some(false)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn fxb_partially_accepted_frame_still_reaches_the_other_mailbox() {
+    check_mailbox_routes(Some(true)).await;
+}
+
+// The optional first mailbox has the grant but no push registration for the
+// phone. In the mixed case it can wake the other slot in the very same frame.
+async fn check_mailbox_routes(mixed: Option<bool>) {
     use crate::push_registration::{
         SpaceWakeAction, SpaceWakeInput, SpaceWakeSettings, SpaceWakeWaker, plan,
     };
@@ -568,7 +584,7 @@ async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_ph
     let store = Store::open(
         directory.path().join("messages.redb"),
         directory.path().join("admission.redb"),
-        config,
+        config.clone(),
         clock(1_200),
         [9; 16],
     )
@@ -640,7 +656,11 @@ async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_ph
             .state,
         ControlState::APPLIED
     );
-    let register = |slot, key: &hub_crypto::mailbox::MailboxSigningKey, tag| {
+    let register = |store: &Store,
+                    slot,
+                    key: &hub_crypto::mailbox::MailboxSigningKey,
+                    tag,
+                    enable_push: bool| {
         let context = RequestContext {
             request_id: [tag; 16],
             remote_endpoint: [tag; 32],
@@ -678,24 +698,26 @@ async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_ph
             ),
             ext: Default::default(),
         };
-        assert_eq!(
-            store
-                .push_set(clock(1_200), &actor, &context, &push)
-                .unwrap()
-                .into_outcome()
-                .state,
-            PushState::ACCEPTED
-        );
+        if enable_push {
+            assert_eq!(
+                store
+                    .push_set(clock(1_200), &actor, &context, &push)
+                    .unwrap()
+                    .into_outcome()
+                    .state,
+                PushState::ACCEPTED
+            );
+        }
         (actor, provider, context)
     };
-    let _desktop = register(desktop_slot, &desktop_signer, 14);
-    let (actor, provider, mut context) = register(route.slot, &signer, 13);
+    let _desktop = register(&store, desktop_slot, &desktop_signer, 14, true);
+    let (actor, provider, mut wake_context) = register(&store, route.slot, &signer, 13, true);
     let batch = GrantBatch {
         grants: BoundedVec::new(vec![prepared.update]).unwrap(),
         ext: Default::default(),
     };
     let result = store
-        .grant_batch(&actor, &context, &batch, clock(1_200))
+        .grant_batch(&actor, &wake_context, &batch, clock(1_200))
         .unwrap()
         .into_outcome();
     assert_eq!(
@@ -703,7 +725,101 @@ async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_ph
         hub_core::mailbox::inbox::GrantResultState::APPLIED
     );
 
-    let (delivery, records) = SpaceWakeDelivery::recording();
+    // Two independent databases with the same signed allocation fixture at
+    // distinct endpoints. Only the second stores the phone's PUSH_SET.
+    let working = &registration.stores.as_slice()[0];
+    let mut other = working.clone();
+    other.mailbox.endpoint = [42; 32];
+    let first = mixed.map(|partial| {
+        use hub_core::codec::CanonicalBytes;
+        use hub_core::mailbox::{
+            allocation_binding::{AllocationBindingExtensions, grant_id},
+            grants::{GrantKind, GrantState, GrantUpdate, WakeGrant},
+        };
+        let first = Store::open(
+            directory.path().join("first.redb"),
+            directory.path().join("first-admission.redb"),
+            config,
+            clock(1_200),
+            [8; 16],
+        )
+        .unwrap();
+        assert_eq!(
+            first
+                .allocate(&context, &allocate, clock(1_200))
+                .unwrap()
+                .into_outcome()
+                .state,
+            ControlState::APPLIED
+        );
+        let (actor, _, ctx) = register(&first, route.slot, &signer, 13, false);
+        let applied = first
+            .grant_batch(&actor, &ctx, &batch, clock(1_200))
+            .unwrap()
+            .into_outcome();
+        assert_eq!(
+            applied.results.as_slice()[0].decode().unwrap().state,
+            hub_core::mailbox::inbox::GrantResultState::APPLIED
+        );
+        let mut both = registration.clone();
+        both.stores = BoundedVec::new(vec![other.clone(), working.clone()]).unwrap();
+        both.revision += 1;
+        owner
+            .app
+            .store()
+            .set_space_wake_registration(room, account, phone.device_id(), &both)
+            .unwrap();
+        if partial {
+            let (actor, _, ctx) = register(&first, desktop_slot, &desktop_signer, 14, true);
+            let tag = [17; 32];
+            let id = grant_id(route.allocation, &tag).unwrap();
+            let grant = WakeGrant {
+                id,
+                slot: desktop_slot,
+                waker_endpoint: endpoint.into_bytes(),
+                revision: 1,
+                wakes_per_hour: 30,
+                not_after_ms: registration.not_after_ms,
+                state: GrantState::ACTIVE,
+                ext: Default::default(),
+            };
+            let update = GrantUpdate {
+                kind: GrantKind::WAKE,
+                id,
+                payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
+                ext: AllocationBindingExtensions::new(tag),
+            };
+            let grants = GrantBatch {
+                grants: BoundedVec::new(vec![CanonicalBytes::from_value(&update).unwrap()])
+                    .unwrap(),
+                ext: Default::default(),
+            };
+            let applied = first
+                .grant_batch(&actor, &ctx, &grants, clock(1_200))
+                .unwrap()
+                .into_outcome();
+            assert_eq!(
+                applied.results.as_slice()[0].decode().unwrap().state,
+                hub_core::mailbox::inbox::GrantResultState::APPLIED
+            );
+            both.stores = BoundedVec::new(vec![SpaceWakeStore {
+                slot: desktop_slot,
+                grant_id: id,
+                ..other.clone()
+            }])
+            .unwrap();
+            owner
+                .app
+                .store()
+                .set_space_wake_registration(room, account, desktop.device_id(), &both)
+                .unwrap();
+        }
+        first
+    });
+    let (delivery, records) = SpaceWakeDelivery::delayed([(
+        working.mailbox.endpoint,
+        std::time::Duration::from_millis(25),
+    )]);
     let (device, _) = owner
         .unlocked
         .duplicate_vault_session()
@@ -720,21 +836,44 @@ async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_ph
         )
         .await;
     let delivered = records.lock().unwrap();
-    assert_eq!(delivered.len(), 1);
-    assert_eq!(delivered[0].store, route.store);
-    assert_eq!(delivered[0].entries.len(), 1);
-    context.remote_endpoint = endpoint.into_bytes();
-    let request = SpaceWake {
-        entries: BoundedVec::new(delivered[0].entries.clone()).unwrap(),
-        ext: Default::default(),
-    };
+    wake_context.remote_endpoint = endpoint.into_bytes();
+    for record in delivered.iter() {
+        assert_eq!(record.store, route.store);
+        let mailbox = if record.endpoint == working.mailbox.endpoint {
+            assert_eq!(record.entries.len(), 1);
+            &store
+        } else {
+            assert_eq!(record.endpoint, other.mailbox.endpoint);
+            assert_eq!(record.entries.len(), 1 + usize::from(mixed == Some(true)));
+            first.as_ref().unwrap()
+        };
+        let request = SpaceWake {
+            entries: BoundedVec::new(record.entries.clone()).unwrap(),
+            ext: Default::default(),
+        };
+        assert_eq!(
+            mailbox
+                .space_wake(clock(11_301), &wake_context, &request)
+                .unwrap()
+                .into_outcome()
+                .state,
+            PushState::ACCEPTED
+        );
+    }
+    if let Some(first) = first {
+        assert_eq!(delivered[0].endpoint, other.mailbox.endpoint);
+        let wakes = first.take_wakes(clock(14_301)).unwrap().into_outcome();
+        assert_eq!(wakes.len(), usize::from(mixed == Some(true)));
+        assert!(
+            wakes
+                .iter()
+                .all(|wake| wake.wake().registration != provider)
+        );
+    }
     assert_eq!(
-        store
-            .space_wake(clock(11_301), &context, &request)
-            .unwrap()
-            .into_outcome()
-            .state,
-        PushState::ACCEPTED
+        delivered.len(),
+        1 + usize::from(mixed.is_some()),
+        "missing fallback"
     );
     let wakes = store.take_wakes(clock(14_301)).unwrap().into_outcome();
     assert_eq!(
@@ -751,6 +890,15 @@ async fn registration_003_prepared_space_wake_grant_dirties_only_the_sleeping_ph
 /// Each device's registration answers for itself (#69).
 #[tokio::test]
 async fn a_device_that_muted_the_channel_is_not_woken_by_its_siblings_registration() {
+    check_one_muted_phone(SpaceWakeLevel::MENTIONS, true).await;
+}
+
+#[tokio::test]
+async fn fxb_an_ordinary_post_wakes_only_the_unmuted_all_phone() {
+    check_one_muted_phone(SpaceWakeLevel::ALL, false).await;
+}
+
+async fn check_one_muted_phone(level: SpaceWakeLevel, direct: bool) {
     let owner = TestAccount::create("space-waker-two-phones-owner");
     let member = TestAccount::create("space-waker-two-phones-member");
     let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
@@ -758,17 +906,13 @@ async fn a_device_that_muted_the_channel_is_not_woken_by_its_siblings_registrati
         .app
         .scoped_rooms()
         .set_waker_spaces(BTreeSet::from([room_id]));
+    let mut muted = registration(room_id);
+    muted.level = level;
     owner
         .app
         .store()
-        .set_space_wake_registration(
-            room_id,
-            member.account_id(),
-            member.device_id(),
-            &registration(room_id),
-        )
+        .set_space_wake_registration(room_id, member.account_id(), member.device_id(), &muted)
         .unwrap();
-    let mut muted = registration(room_id);
     muted.stores = BoundedVec::new(vec![SpaceWakeStore {
         slot: SlotId::from_bytes([6; 16]),
         ..muted.stores.as_slice()[0].clone()
@@ -793,17 +937,21 @@ async fn a_device_that_muted_the_channel_is_not_woken_by_its_siblings_registrati
     let session = owner.unlocked.duplicate_vault_session().unwrap();
     let (device, _endpoint) = session.into_parts();
     let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
-    let mention = send(
+    let post = send(
         &owner,
         room_id,
         channel_id,
-        "@asleep hi",
-        Some(member.account_id()),
+        if direct {
+            "@asleep hi"
+        } else {
+            "ordinary post"
+        },
+        direct.then(|| member.account_id()),
         1_200,
     );
     waker
         .wake_message(
-            (room_id, channel_id, mention),
+            (room_id, channel_id, post),
             1_201,
             11_201,
             tokio::time::Instant::now(),

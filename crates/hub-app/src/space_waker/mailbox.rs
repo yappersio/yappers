@@ -27,9 +27,9 @@ const DELIVER_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) type WakeEntry = (GrantId, SlotId);
 
-/// Supplies a frame after the dial, when its targets can be checked and claimed.
+/// Supplies a frame after the dial, when its targets can be checked.
 pub(super) trait FrameSource {
-    /// Reconcile pending entries before opening a connection, without claiming a phone.
+    /// Reconcile pending entries before opening a connection.
     fn prepare(&mut self) -> bool;
 
     fn next(
@@ -151,7 +151,7 @@ impl SpaceWakeDelivery {
     }
 
     #[cfg(test)]
-    pub(super) fn delayed(
+    pub(crate) fn delayed(
         delays: impl IntoIterator<Item = ([u8; 32], Duration)>,
     ) -> (Self, Records) {
         let records = Records::default();
@@ -359,8 +359,8 @@ fn timeout_result(deadline: Instant) -> DeliveryResult {
     }
 }
 
-/// ACCEPTED acknowledges the submitted targets even when the mailbox woke
-/// zero slots. Other states settle this frame without starting a cooldown.
+/// ACCEPTED acknowledges this mailbox's frame, even when it woke zero slots.
+/// It says nothing about any one recipient or an alternative mailbox.
 fn frame_reply(state: PushState) -> FrameReply {
     if state == PushState::ACCEPTED {
         FrameReply::Accepted

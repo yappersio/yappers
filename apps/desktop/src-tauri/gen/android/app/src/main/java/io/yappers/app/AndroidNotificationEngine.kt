@@ -215,7 +215,8 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
       val navigation = if (notice.isNull("navigation")) "" else notice.getString("navigation")
       if (tag != null && navigation.isNotEmpty() && conversationTag(navigation) != tag) false
       else post(accountId, notice.getString("title"), notice.getString("body"), navigation,
-        false, null, false, "", warmTag = tag, replacement = notice.optBoolean("replacement", false))
+        false, null, false, "", warmTag = tag, chatLocked = notice.optBoolean("chatLocked"),
+        replacement = notice.optBoolean("replacement", false))
     }
   }
 
@@ -253,7 +254,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     quiet: Boolean, call: String?, video: Boolean, videoTitleHidden: String,
     caller: String? = null,
     forceGeneric: Boolean = false,
-    warmTag: String? = null, replacement: Boolean = false): Boolean {
+    warmTag: String? = null, chatLocked: Boolean = false, replacement: Boolean = false): Boolean {
     if (accountId != context.optString("accountId") || context.optString("accountId").isEmpty() || !context.optBoolean("enabled", false) ||
       context.optBoolean("doNotDisturb", false) || !status().optBoolean("enabled")) return false
     val locked = context.optBoolean("locked", true)
@@ -274,10 +275,28 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     val token = UUID.randomUUID().toString()
     // IDs remain in the private owned receipt while visible title/body are masked.
     val rawTarget = targetText.takeIf { !locked && validTarget(it) }
-    val tag = if (call != null) "ring:$call" else warmTag ?: rawTarget?.let { conversationTag(it) } ?: token
+    val receipts = readReceipts()
+    val privacy = when {
+      locked -> "locked"
+      rawTarget == null -> "hidden"
+      chatLocked -> "chat-locked"
+      !context.optBoolean("showContent", false) -> "masked"
+      else -> "visible"
+    }
+    val tags = if (call != null) PushNoticePolicy.WarmTag(accountId, "ring:$call", privacy, "ring:$call")
+      else PushNoticePolicy.warmTag(accountId, warmTag, rawTarget?.let { conversationTag(it) }, token,
+        privacy, receipts.asSequence().mapNotNull { row ->
+          val systemTag = row.optString("systemTag").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+          PushNoticePolicy.WarmTag(row.optString("accountId"), row.optString("tag"), row.optString("privacy"), systemTag)
+        }) { candidate ->
+          // A swipe can retire the notice without consuming its private tap receipt.
+          val native = activity.getSystemService(NotificationManager::class.java)
+          native?.activeNotifications?.any { it.id == MESSAGE_ID && it.tag == candidate } == true
+        }
     val id = if (call != null) RING_ID else MESSAGE_ID
-    val receipt = JSONObject().put("token", token).put("tag", tag).put("accountId", context.getString("accountId"))
-      .put("target", rawTarget ?: JSONObject.NULL).put("expires", System.currentTimeMillis() + 24 * 60 * 60 * 1000L)
+    val receipt = JSONObject().put("token", token).put("tag", tags.conversation).put("accountId", accountId)
+      .put("systemTag", tags.systemTag).put("privacy", privacy)
+      .put("target", rawTarget ?: JSONObject.NULL).put("expires", System.currentTimeMillis() + PushNoticePolicy.RECEIPT_LIFETIME_MS)
     // A ring opens only the narrow lock-screen call screen, never the app over the lock (F1).
     val tap = if (call != null) Intent(activity, LockedCallActivity::class.java).apply {
       data = Uri.parse("hub-notification://ring/$token")
@@ -307,16 +326,20 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     } else if (silent || replacement) builder.setSilent(true) else if (Build.VERSION.SDK_INT < 26) builder.setDefaults(Notification.DEFAULT_SOUND)
     val notice = builder.build()
     if (call != null) notice.flags = notice.flags or Notification.FLAG_INSISTENT
-    val receipts = readReceipts().filter { it.optString("tag") != tag }.toMutableList()
+    receipts.removeAll { old ->
+      val same = tags.matches(old.optString("accountId"), old.optString("tag"))
+      if (same && systemTag(old) != tags.systemTag) cancel(old)
+      same
+    }
     receipts.add(receipt)
     while (receipts.size > 128) { val old = receipts.removeAt(0); cancel(old) }
     saveReceipts(receipts)
-    manager.notify(tag, id, notice)
+    manager.notify(tags.systemTag, id, notice)
     if (call == null) ColdPushNotifications.clearMessage(activity)
     return true
   }
 
-  /** One tag per conversation, whoever asked: the same target text from Rust or the webview. */
+  /** Private receipt key shared by Rust and webview displays. */
   private fun conversationTag(text: String): String? = try {
     val target = JSONObject(text)
     when (target.optString("kind")) {
@@ -347,8 +370,11 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   /** On screen the webview rings and shows the call itself: a background ring stops. */
   fun foreground() { readReceipts().filter { it.optString("tag").startsWith("ring:") }.forEach { cancel(it) } }
 
+  private fun systemTag(receipt: JSONObject) =
+    receipt.optString("systemTag").ifEmpty { receipt.optString("tag") }
+
   private fun cancel(receipt: JSONObject) {
-    val tag = receipt.optString("tag").ifEmpty { receipt.optString("token") }
+    val tag = systemTag(receipt)
     manager.cancel(tag, if (tag.startsWith("ring:")) RING_ID else MESSAGE_ID)
   }
   private fun validTarget(text: String): Boolean {
@@ -361,7 +387,29 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   }
   private fun readReceipts(): MutableList<JSONObject> = try {
     val array = JSONArray(storage.getString("receipts", "[]"))
-    (0 until minOf(array.length(), 128)).map { array.getJSONObject(it) }.filter { it.optLong("expires") > System.currentTimeMillis() }.toMutableList()
+    val now = System.currentTimeMillis()
+    // One OS snapshot for the entire pass, only when a message has expired.
+    val active by lazy(LazyThreadSafetyMode.NONE) {
+      runCatching {
+        val native = activity.getSystemService(NotificationManager::class.java)
+        native?.activeNotifications?.mapNotNullTo(HashSet()) {
+          if (it.id == MESSAGE_ID) it.tag else null
+        }.orEmpty()
+      }.getOrDefault(emptySet())
+    }
+    var renewed = false
+    val rows = (0 until minOf(array.length(), 128)).map { array.getJSONObject(it) }.filter { row ->
+      val previous = row.optLong("expires")
+      val expires = PushNoticePolicy.receiptExpiry(previous, now, systemTag(row)) { it in active }
+      if (expires == null) cancel(row)
+      else if (expires != previous) {
+        row.put("expires", expires)
+        renewed = true
+      }
+      expires != null
+    }.toMutableList()
+    if (renewed) saveReceipts(rows)
+    rows
   } catch (_: Exception) { mutableListOf() }
   private fun saveReceipts(rows: List<JSONObject>) { storage.edit().putString("receipts", JSONArray(rows).toString()).apply() }
   private fun clear() { readReceipts().forEach { cancel(it) }; saveReceipts(emptyList()); ColdPushNotifications.clearMessage(activity) }

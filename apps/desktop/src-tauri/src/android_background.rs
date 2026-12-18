@@ -402,30 +402,27 @@ fn submit_read(account_id: &str, tag: &str, retry: Option<Arc<BackgroundStay>>) 
         // scoped by the account and tag in Android's private receipts.
         if let Some(channel) = channel
             && let Some(state) = lane.state(account)
+            && let Some(stay) = stay.as_ref()
         {
-            let Some(through) = channel_marker(&state, account, channel) else {
-                return;
-            };
-            match lane
-                .queue
-                .after_read(account, channel, through, stay.as_ref())
-            {
-                ChannelRead::Keep => return,
-                ChannelRead::Replace(post) => {
-                    let work = PendingRetry::Read(account, channel);
-                    let current = post.stay.clone();
-                    if lane.deliver(account, post) {
-                        current.confirmed(work);
-                    } else {
-                        // Remove stale text immediately, but retain the coverage
-                        // until a replacement, a complete read or a privacy clear.
-                        deliver_notice("dismissConversation", args);
-                        current.rejected(work, retry.is_some());
-                    }
-                    return;
-                }
-                ChannelRead::Dismiss => {}
-            }
+            // This queue runs in spawn_blocking. Keep the page read off
+            // Android's UI thread and ordered with posts and privacy clears.
+            let decision =
+                match channel_marker(&state, account, channel) {
+                    Some(through) => tokio::runtime::Handle::current().block_on(
+                        lane.queue
+                            .after_read(&state, account, channel, through, Some(stay)),
+                    ),
+                    None => ChannelRead::Retry,
+                };
+            lane.queue.apply_read(
+                (account, channel),
+                stay,
+                decision,
+                retry.is_some(),
+                |post| lane.deliver(account, post),
+                || deliver_notice("dismissConversation", args).is_some(),
+            );
+            return;
         }
         if deliver_notice("dismissConversation", args).is_some()
             && let Some(channel) = channel
@@ -473,6 +470,9 @@ pub extern "system" fn Java_io_yappers_app_AndroidNotificationEngine_nativeDispl
         |channel| channel_marker(&state, account, channel),
         |notice, tag| {
             let mut payload = crate::background_notify::warm_payload(notice, tag);
+            if post.chat_locked() {
+                payload["chatLocked"] = Value::Bool(true);
+            }
             if post.replacement() {
                 payload["replacement"] = Value::Bool(true);
             }
