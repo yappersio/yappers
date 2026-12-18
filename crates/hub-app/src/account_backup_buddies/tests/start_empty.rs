@@ -285,6 +285,15 @@ async fn fxa_after_skip_a_direct_ask_reviews_bobs_eight_instead_of_alices_five()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fxa_request_retries_the_secondary_space_when_its_manifest_arrives() {
+    retry_secondary_space(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fxa_a_complete_slot_does_not_mask_an_incomplete_second_answer() {
+    retry_secondary_space(true).await;
+}
+
+async fn retry_secondary_space(include_primary: bool) {
     let (owner, _dir) = account();
     let source = bounded(super::BuddyServer::start(owner.clone())).await;
     let local = source.account();
@@ -311,6 +320,9 @@ async fn fxa_request_retries_the_secondary_space_when_its_manifest_arrives() {
     let target = bounded(super::BuddyServer::start(app.clone())).await;
     let _ = seal(&middle);
     let primary = seal(&middle);
+    if include_primary {
+        friend.offer_all(local, std::slice::from_ref(&primary));
+    }
     assert!(app.open_restore_backup_search(now_ms()));
     app.offer_retrieved_backup_for_restore(&primary).unwrap();
     app.offer_retrieved_backup_for_restore(&secondary).unwrap();
@@ -377,7 +389,8 @@ async fn fxa_request_retries_the_secondary_space_when_its_manifest_arrives() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(app.installed_restore_backup().unwrap(), installed);
+    assert_eq!(app.store().account_backup_adoptions().installed_restore(local).unwrap(), Some(installed));
+    assert!(app.installed_restore_backup().is_none(), "no second settings delivery");
     bounded(target.shutdown()).await;
     bounded(holder.shutdown()).await;
     bounded(source.shutdown()).await;
