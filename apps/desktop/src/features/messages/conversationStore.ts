@@ -36,6 +36,7 @@ export interface ConversationEntry {
   readThroughCreatedAtMs: number | null;
   newestGeneration: number;
   newestStrategy: NewestStrategy | null;
+  newestFailureStrategy: NewestStrategy | null;
   newestInvalidationRevision: number;
   olderGeneration: number;
   readGeneration: number;
@@ -140,6 +141,7 @@ const emptyEntry = (): ConversationEntry => {
     readThroughCreatedAtMs: null,
     newestGeneration: 0,
     newestStrategy: null,
+    newestFailureStrategy: null,
     newestInvalidationRevision: -1,
     olderGeneration: 0,
     readGeneration: 0,
@@ -239,6 +241,7 @@ export function createConversationStore(budget = { rows: CONVERSATION_ROW_BUDGET
             errorCode: null,
             newestGeneration: generation,
             newestStrategy: strategy,
+            newestFailureStrategy: null,
             newestInvalidationRevision: Math.max(
               current.newestInvalidationRevision,
               invalidationRevision ?? -1,
@@ -414,6 +417,7 @@ export function createConversationStore(budget = { rows: CONVERSATION_ROW_BUDGET
             ...current,
             status: current.messages.length === 0 ? "error" : "ready",
             errorCode: code,
+            newestFailureStrategy: current.newestStrategy,
             newestStrategy: null,
           },
         },

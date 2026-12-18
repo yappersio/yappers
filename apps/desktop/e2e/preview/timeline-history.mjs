@@ -154,14 +154,18 @@ async function growBetweenRows(page, first, original, whenPageCommits = false) {
     };
     if (!whenPageCommits) return grow();
     const root = element.parentElement;
+    const count = Number(root.dataset.messageCount);
     window.__TL_RESIZE_DURING_PREPEND__ = new Promise((resolve) => {
       const observer = new MutationObserver(() => {
+        if (Number(root.dataset.messageCount) <= count) return;
+        const grown = grow();
+        if (grown === null) return;
         observer.disconnect();
         clearTimeout(deadline);
-        resolve(grow());
+        resolve(grown);
       });
       const deadline = setTimeout(() => { observer.disconnect(); resolve(null); }, 3000);
-      observer.observe(root, { attributeFilter: ["data-message-count"] });
+      observer.observe(root, { attributeFilter: ["data-message-count"], childList: true, subtree: true });
     });
   }, { row, first, original, whenPageCommits });
 }

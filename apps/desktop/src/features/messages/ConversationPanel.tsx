@@ -476,7 +476,8 @@ export const ConversationPanel = memo(function ConversationPanel({
           calls={query.length > 0 ? [] : calls}
           placeholders={query.length > 0 ? [] : placeholders}
           onLoadNewer={entry.window.mode === "archive" ? loadNewer : undefined}
-          newerStatus={entry.newestStrategy === "newer" ? "loading" : entry.errorCode ? "error" : "idle"}
+          newerStatus={entry.newestStrategy === "newer" ? "loading" :
+            entry.newestFailureStrategy === "newer" && entry.errorCode !== null ? "error" : "idle"}
           onJumpToNewest={jumpToNewest}
           followRequest={followRequest}
           subscribeToSendConfirmation={subscribeToSendConfirmation}
