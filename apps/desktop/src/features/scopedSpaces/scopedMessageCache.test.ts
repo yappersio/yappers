@@ -344,6 +344,41 @@ describe("FE-01: rows on older loaded pages see later edits and deletions", () =
 });
 
 describe("FE-04: the rows one channel keeps stay bounded", () => {
+  it("catches up on a quick manual return when the final newer page predates an arrival", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createScopedSpaceQueryStore();
+      const channel = fakeChannel(2050);
+      await loadPages(store, 13);
+      expect(entryOf(store).messages[0].messageId).toBe(id(2000));
+      readerAt(store, 1988);
+      const snapshot = channel.around(id(2000), messagesQuery.SCOPED_NEWER_READ_LIMIT);
+      let release!: (page: typeof snapshot) => void;
+      vi.mocked(scopedChannelMessagesAround).mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+      const pending = messagesQuery.loadNewerScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+
+      channel.append();
+      channelChanged(store);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(entryOf(store).messages[0].messageId).toBe(id(2018));
+      expect(entryOf(store).hasNewer).toBe(true);
+      const reads = channel.reads;
+
+      release(snapshot);
+      await vi.advanceTimersByTimeAsync(0);
+      // Reach the bottom before the delayed reader refresh around 2038 can run.
+      readerAt(store, 2038);
+      readerAt(store, null);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await pending).toBe(true);
+      expect(entryOf(store)).toMatchObject({ status: "ready", hasNewer: false });
+      expect(entryOf(store).messages[0].messageId).toBe(id(2051));
+      expect(channel.reads).toBe(reads + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("review regression ignores a held older page after a failed background refresh and Jump to newest at the retention limit", async () => {
     const store = createScopedSpaceQueryStore();
     const channel = fakeChannel(2050);
