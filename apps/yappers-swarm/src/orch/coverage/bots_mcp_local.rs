@@ -789,9 +789,10 @@ async fn probe(
     // send_file: only inside the folder A granted.
     let share = std::env::temp_dir().join(format!("cov94-share-{}", crate::now_ms()));
     std::fs::create_dir_all(&share).map_err(|error| error.to_string())?;
+    let share = share.canonicalize().map_err(|error| error.to_string())?;
     let file = share.join("agenda.txt");
     std::fs::write(&file, b"1. intro\n2. demo\n").map_err(|error| error.to_string())?;
-    let outside = std::env::temp_dir().join(format!("cov94-outside-{}.txt", crate::now_ms()));
+    let outside = share.parent().ok_or("missing temp directory")?.join(format!("cov94-outside-{}.txt", crate::now_ms()));
     std::fs::write(&outside, b"not for the agent").map_err(|error| error.to_string())?;
     let before_folder = client
         .call(

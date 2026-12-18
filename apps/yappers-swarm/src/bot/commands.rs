@@ -292,7 +292,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "keystore_probe" => keystore_probe().await,
         "start_pairing" => start_pairing(bot).await,
         "show_pairing_code" => {
-            let snapshot = to_json(&swarm_hooks::show_pairing_code(&bot.state).await?)?;
+            let snapshot = to_json(&swarm_hooks::show_pairing_code(&bot.state, root_password()).await?)?;
             Ok(json!({ "pairingInvitation": snapshot["account"]["pairingInvitation"] }))
         }
         "start_device_pairing_from_code" => {

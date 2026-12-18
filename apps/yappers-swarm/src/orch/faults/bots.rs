@@ -382,6 +382,7 @@ impl Faults {
     /// network yet). Answers whether it did.
     async fn approve(
         &self,
+        joiner: &str,
         approver: &str,
         code: &str,
         label: &str,
@@ -392,6 +393,7 @@ impl Faults {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
+            let words = crate::orch::exec::Exec::answer_pairing_words(&self.fleet, joiner, approver);
             let approved = self
                 .call_device(
                     approver,
@@ -401,6 +403,7 @@ impl Faults {
                     Duration::from_secs(60),
                 )
                 .await;
+            words.abort();
             match approved {
                 Ok(_) => {
                     steps.push(format!("{label} approved"));
@@ -488,7 +491,7 @@ impl Faults {
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     continue;
                 }
-                "catching_up" | "installing" => {}
+                "connecting" | "comparing" | "catching_up" | "installing" => {}
                 "waiting" => {
                     // The approval never reached it: approve its code again;
                     // a code that no longer works is cancelled.
@@ -499,7 +502,7 @@ impl Faults {
                         .to_owned();
                     proposed_device = pairing_device_id(&code);
                     if !self
-                        .approve(approver, &code, "the waiting code", steps)
+                        .approve(joiner, approver, &code, "the waiting code", steps)
                         .await
                     {
                         let cancelled = self
@@ -515,7 +518,7 @@ impl Faults {
                     match self.pairing_code(joiner).await {
                         Ok(code) => {
                             proposed_device = pairing_device_id(&code);
-                            if !self.approve(approver, &code, "a fresh code", steps).await {
+                            if !self.approve(joiner, approver, &code, "a fresh code", steps).await {
                                 continue;
                             }
                         }
@@ -527,6 +530,8 @@ impl Faults {
                     }
                 }
             }
+            let words = matches!(state.as_str(), "connecting" | "comparing")
+                .then(|| crate::orch::exec::Exec::answer_pairing_words(&self.fleet, joiner, approver));
             let ready = self
                 .call_device(
                     joiner,
@@ -536,6 +541,9 @@ impl Faults {
                     Duration::from_secs(30),
                 )
                 .await;
+            if let Some(words) = words {
+                words.abort();
+            }
             if ready.is_ok() {
                 return true;
             }

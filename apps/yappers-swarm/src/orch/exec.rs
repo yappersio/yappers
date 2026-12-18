@@ -719,7 +719,6 @@ impl Exec {
         }
     }
 
-    /// Runs one action with its retries and records it.
     /// T49: watches both bots while an approval waits, compares the two word lists and answers
     /// each device with its own session id.
     pub(super) fn spawn_pairing_words_answerer(
@@ -727,7 +726,15 @@ impl Exec {
         joiner: &str,
         approver: &str,
     ) -> tokio::task::JoinHandle<()> {
-        let fleet = Arc::clone(&self.fleet);
+        Self::answer_pairing_words(&self.fleet, joiner, approver)
+    }
+
+    pub(super) fn answer_pairing_words(
+        fleet: &Arc<Fleet>,
+        joiner: &str,
+        approver: &str,
+    ) -> tokio::task::JoinHandle<()> {
+        let fleet = Arc::clone(fleet);
         let joiner = joiner.to_owned();
         let approver = approver.to_owned();
         tokio::spawn(async move {
@@ -783,6 +790,7 @@ impl Exec {
         })
     }
 
+    /// Runs one action with its retries and records it.
     pub async fn act(&self, act: Act<'_>) -> Result<Done, Failed> {
         let started_at = now_ms();
         let mut budget = Self::secs(self.config.timeouts.action_retry_s);
