@@ -78,6 +78,33 @@ beforeEach(() => {
   vi.mocked(scopedSearchMessages).mockReset();
 });
 
+/** A newest-first keyset backend: a cursor names the last returned match. */
+function pagedMatches(matches: () => number[]) {
+  return async (
+    _spaceId: string,
+    _channelId: string,
+    _query: string,
+    cursor: string | null,
+    limit: number,
+  ): Promise<ScopedMessageSearchResponse> => {
+    const all = [...matches()].sort((left, right) => right - left);
+    let start = 0;
+    if (cursor !== null) {
+      const at = all.indexOf(Number(cursor));
+      start = at < 0 ? all.length : at + 1;
+    }
+    const slice = all.slice(start, start + limit);
+    return {
+      results: slice.map((id) => ranked(id)),
+      nextCursor: start + slice.length < all.length ? String(slice.at(-1)) : null,
+    };
+  };
+}
+
+function resultIds(entry: ScopedSearchEntry | undefined): number[] {
+  return (entry?.results ?? []).map((message) => Number.parseInt(message.messageId, 16));
+}
+
 describe("searchScopedChannelMessages", () => {
   it("rejects an invalid query without ever invoking the bridge", async () => {
     const store = createScopedSearchStore();
@@ -212,6 +239,51 @@ describe("searchScopedChannelMessages", () => {
     await searching;
     expect(store.getState().entries[KEY]?.status).toBe("ready");
     expect(store.getState().entries[KEY]?.results).toHaveLength(50);
+  });
+
+  it("rebuilds the window without skipping a match inserted before paging back", async () => {
+    const store = createScopedSearchStore();
+    let matches = Array.from({ length: 250 }, (_, index) => index + 1);
+    vi.mocked(scopedSearchMessages).mockImplementation(pagedMatches(() => matches));
+    await searchScopedChannelMessages(store, SPACE_ID, CHANNEL_ID, "hello");
+    for (let index = 0; index < 4; index += 1) {
+      await loadMoreScopedSearchResults(store, SPACE_ID, CHANNEL_ID);
+    }
+    expect(resultIds(store.getState().entries[KEY])).toEqual(
+      Array.from({ length: 200 }, (_, index) => 200 - index),
+    );
+    expect(store.getState().entries[KEY]?.before).toEqual([null]);
+
+    matches = [...matches, 251];
+    await loadPreviousScopedSearchResults(store, SPACE_ID, CHANNEL_ID);
+    const entry = store.getState().entries[KEY];
+    expect(resultIds(entry)).toHaveLength(200);
+    expect(new Set(resultIds(entry)).size).toBe(200);
+    expect(resultIds(entry)).toEqual(Array.from({ length: 200 }, (_, index) => 251 - index));
+    expect(entry?.before).toEqual([]);
+    expect(entry?.nextCursor).toBe("52");
+  });
+
+  it("rebuilds the window without duplicating when the newest match is deleted before paging back", async () => {
+    const store = createScopedSearchStore();
+    let matches = Array.from({ length: 250 }, (_, index) => index + 1);
+    vi.mocked(scopedSearchMessages).mockImplementation(pagedMatches(() => matches));
+    await searchScopedChannelMessages(store, SPACE_ID, CHANNEL_ID, "hello");
+    for (let index = 0; index < 4; index += 1) {
+      await loadMoreScopedSearchResults(store, SPACE_ID, CHANNEL_ID);
+    }
+    expect(resultIds(store.getState().entries[KEY])).toEqual(
+      Array.from({ length: 200 }, (_, index) => 200 - index),
+    );
+
+    matches = matches.filter((id) => id !== 250);
+    await loadPreviousScopedSearchResults(store, SPACE_ID, CHANNEL_ID);
+    const entry = store.getState().entries[KEY];
+    expect(resultIds(entry)).toHaveLength(200);
+    expect(new Set(resultIds(entry)).size).toBe(200);
+    expect(resultIds(entry)).toEqual(Array.from({ length: 200 }, (_, index) => 249 - index));
+    expect(entry?.before).toEqual([]);
+    expect(entry?.nextCursor).toBe("50");
   });
 
   it("surfaces the bridge's own error code and keeps no stale results", async () => {

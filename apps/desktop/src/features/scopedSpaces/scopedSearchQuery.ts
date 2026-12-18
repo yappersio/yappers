@@ -317,6 +317,7 @@ export async function loadPreviousScopedSearchResults(
     return;
   }
   const cursor = current.before[current.before.length - 1]!;
+  const pageLimit = Math.min(limit, MAX_SCOPED_SEARCH_RESULTS);
   const generation = nextRequestGeneration();
   const release = store.getState().retain(key);
   try {
@@ -327,11 +328,48 @@ export async function loadPreviousScopedSearchResults(
       errorCode: null,
     });
     try {
-      const response = await scopedSearchMessages(spaceId, channelId, current.query, cursor, limit);
+      const response = await scopedSearchMessages(spaceId, channelId, current.query, cursor, pageLimit);
       if (!isLatestSearchGeneration(store, key, generation)) return;
+      const before = current.before.slice(0, -1);
+      // The stored pages stay continuous only while the refetched boundary still lands at
+      // the same cursor. An insertion or deletion moves that cursor, so rebuild the window
+      // from the requested cursor through the returned continuation instead of splicing.
+      if (current.pages[0]?.cursor !== response.nextCursor) {
+        let results = [...response.results];
+        const pages: ScopedSearchPage[] = [{ cursor, count: response.results.length }];
+        let nextCursor = response.nextCursor;
+        while (results.length < MAX_SCOPED_SEARCH_RESULTS && nextCursor !== null) {
+          const pageCursor = nextCursor;
+          const remaining = Math.min(pageLimit, MAX_SCOPED_SEARCH_RESULTS - results.length);
+          const next = await scopedSearchMessages(
+            spaceId,
+            channelId,
+            current.query,
+            pageCursor,
+            remaining,
+          );
+          if (!isLatestSearchGeneration(store, key, generation)) return;
+          pages.push({ cursor: pageCursor, count: next.results.length });
+          results.push(...next.results);
+          nextCursor = next.nextCursor;
+        }
+        if (results.length > MAX_SCOPED_SEARCH_RESULTS) {
+          results = results.slice(0, MAX_SCOPED_SEARCH_RESULTS);
+        }
+        store.getState().replace(key, {
+          status: "ready",
+          query: current.query,
+          results,
+          nextCursor,
+          errorCode: null,
+          requestGeneration: generation,
+          pages,
+          before,
+        });
+        return;
+      }
       let results = [...response.results, ...current.results];
       let pages = [{ cursor, count: response.results.length }, ...current.pages];
-      const before = current.before.slice(0, -1);
       let nextCursor = current.nextCursor;
       while (results.length > MAX_SCOPED_SEARCH_RESULTS && pages.length > 1) {
         const dropped = pages[pages.length - 1]!;
