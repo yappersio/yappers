@@ -367,8 +367,16 @@ pub(crate) fn dismiss_conversation(account_id: &str, tag: &str) {
     submit_read(account_id, tag, None);
 }
 
-pub(crate) fn retry_read(account: AccountId, channel: AndroidNoticeChannel, stay: &Arc<BackgroundStay>) {
-    submit_read(&encode_id(account.as_bytes()), &channel.tag(), Some(stay.clone()));
+pub(crate) fn retry_read(
+    account: AccountId,
+    channel: AndroidNoticeChannel,
+    stay: &Arc<BackgroundStay>,
+) {
+    submit_read(
+        &encode_id(account.as_bytes()),
+        &channel.tag(),
+        Some(stay.clone()),
+    );
 }
 
 fn submit_read(account_id: &str, tag: &str, retry: Option<Arc<BackgroundStay>>) {
@@ -384,7 +392,10 @@ fn submit_read(account_id: &str, tag: &str, retry: Option<Arc<BackgroundStay>>) 
     lane.submit(move |lane| {
         let stay = crate::background_notify::background_stay();
         if let Some(expected) = &retry
-            && !stay.as_ref().is_some_and(|current| Arc::ptr_eq(expected, current)) {
+            && !stay
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(expected, current))
+        {
             return;
         }
         // Only a replacement needs a Ready account. Dismissals are already
@@ -395,12 +406,10 @@ fn submit_read(account_id: &str, tag: &str, retry: Option<Arc<BackgroundStay>>) 
             let Some(through) = channel_marker(&state, account, channel) else {
                 return;
             };
-            match lane.queue.after_read(
-                account,
-                channel,
-                through,
-                stay.as_ref(),
-            ) {
+            match lane
+                .queue
+                .after_read(account, channel, through, stay.as_ref())
+            {
                 ChannelRead::Keep => return,
                 ChannelRead::Replace(post) => {
                     let work = PendingRetry::Read(account, channel);

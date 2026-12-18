@@ -679,6 +679,63 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
 }
 
 #[tokio::test]
+async fn notice_008_post_display_reads_keep_linear_work_and_release_previews() {
+    let room = NoticeRoom::open().await;
+    let key = AndroidNoticeChannel { room: room.room, channel: room.channel };
+    let run = |n: u8| {
+        let session = room.session(Level::All);
+        let stay = session.stay.lock_unpoisoned().clone().unwrap();
+        let queue = AndroidNoticeQueue::default();
+        let reported = Arc::new(Mutex::new(ReportedChannel::default()));
+        stay.channels.lock_unpoisoned().insert((room.reader_id, key), reported.clone());
+        DELIVERY_COST.with(|cost| cost.set(Some(DeliveryCost::default())));
+        let mut read = None;
+        for i in (1..=n).step_by(2) {
+            let mut items = Vec::new();
+            for id in [i, i + 1] {
+                let mut item = view("bob", "fresh", u64::from(id));
+                item.position = android_position(id);
+                items.push(PendingMessage::new(&item, id == i, true));
+                reported.lock_unpoisoned().pending.insert(item.position.operation_id);
+            }
+            let post = WarmPost {
+                generation: 0,
+                stay: stay.clone(),
+                content: WarmContent::Channel(ChannelBatch {
+                    account: encode_id(room.reader_id.as_bytes()),
+                    channel: key, messages: items, replacement: false, reported: reported.clone(),
+                    chat_locked: false, app_locked: false, hidden: false,
+                }),
+            };
+            assert!(post.display_in(&session, &queue, &room.reader, |_| Some(read), |_, _| true));
+            drop(post);
+            read = Some(android_position(i));
+            let ChannelRead::Replace(update) = queue.after_read(room.reader_id, key, read, Some(&stay)) else {
+                panic!("missing partial-read update")
+            };
+            assert!(update.display_in(&session, &queue, &room.reader, |_| Some(read), |notice, tag| {
+                assert_eq!(notice.body, "fresh");
+                let mut payload = warm_payload(notice, tag);
+                payload["replacement"] = serde_json::Value::Bool(true);
+                let len = serde_json::to_vec(&payload).unwrap().len();
+                measure_delivery(|cost| cost.bytes += len);
+                true
+            }));
+            assert_eq!(reported.lock_unpoisoned().operations.len(), 1);
+        }
+        queue.forget_displayed();
+        DELIVERY_COST.with(|cost| cost.take().unwrap())
+    };
+    let a = run(64);
+    let b = run(128);
+    eprintln!("After-display work at 64 {a:?}, 128 {b:?}");
+    assert_eq!((a.live, b.live), (0, 0));
+    assert_eq!((a.peak, b.peak), (3, 3));
+    assert!(b.visits <= 2 * a.visits + 1);
+    assert_eq!(b.bytes, a.bytes * 2);
+}
+
+#[tokio::test]
 async fn notice_008_dm_rejected_by_a_lock_is_retryable_without_a_second_message() {
     let room = NoticeRoom::open().await;
     let session = room.session(Level::All);
@@ -723,7 +780,10 @@ async fn notice_008_dm_rejected_by_a_lock_is_retryable_without_a_second_message(
         admitted >= news_from(key, stay.since),
         "the unshown DM was marked told"
     );
-    assert_eq!(stay.take_ready(), HashSet::from([PendingRetry::Changed(work)]));
+    assert_eq!(
+        stay.take_ready(),
+        HashSet::from([PendingRetry::Changed(work)])
+    );
     let retry = make_post(queue.generation().unwrap());
     assert!(retry.display_in(
         &session,
@@ -774,7 +834,10 @@ async fn notice_008_rejected_space_reopens_after_privacy_change_without_a_new_me
     assert!(stay.take_ready().is_empty());
     queue.end_privacy_change();
     stay.retry_on_change();
-    assert_eq!(stay.take_ready(), HashSet::from([PendingRetry::Changed(work)]));
+    assert_eq!(
+        stay.take_ready(),
+        HashSet::from([PendingRetry::Changed(work)])
+    );
     assert!(stay.take_ready().is_empty());
     let mut retry = room.hold_post(&session).await.unwrap();
     retry.generation = queue.generation().unwrap();
