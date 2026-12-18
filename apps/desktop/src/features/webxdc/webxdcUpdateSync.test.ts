@@ -296,6 +296,45 @@ describe("Yapp card summaries after an update", () => {
     stop();
   });
 
+  it("refreshes a DM conversation whose card unmounted between notification and refresh delay (#70)", async () => {
+    const stopCard = mountDm();
+    const { fire, stop } = await startSync();
+    vi.mocked(webxdcInstances).mockResolvedValue([{ ...dm, summary: "5 of 5 done" }]);
+    fire();
+    stopCard();
+    await vi.advanceTimersByTimeAsync(WEBXDC_UPDATE_SYNC_DELAY_MS);
+    await flush();
+    expect(webxdcInstances).not.toHaveBeenCalled();
+    expect(webxdcStore.getState().instances.get(PEER)?.[0]?.summary).toBe("3 of 5 done");
+
+    mountDm();
+    await flush();
+    expect(webxdcInstances).toHaveBeenCalledTimes(1);
+    expect(webxdcInstances).toHaveBeenCalledWith(PEER);
+    expect(webxdcStore.getState().instances.get(PEER)?.[0]?.summary).toBe("5 of 5 done");
+    stop();
+  });
+
+  it("keeps a summary stale when its refresh read fails so a remount retries (#70)", async () => {
+    const stopCard = mountDm();
+    const { fire, stop } = await startSync();
+    vi.mocked(webxdcInstances)
+      .mockRejectedValueOnce(new Error("busy"))
+      .mockResolvedValue([{ ...dm, summary: "5 of 5 done" }]);
+    fire();
+    await vi.advanceTimersByTimeAsync(WEBXDC_UPDATE_SYNC_DELAY_MS);
+    await flush();
+    expect(webxdcInstances).toHaveBeenCalledTimes(1);
+    expect(webxdcStore.getState().instances.get(PEER)?.[0]?.summary).toBe("3 of 5 done");
+
+    stopCard();
+    mountDm();
+    await flush();
+    expect(webxdcInstances).toHaveBeenCalledTimes(2);
+    expect(webxdcStore.getState().instances.get(PEER)?.[0]?.summary).toBe("5 of 5 done");
+    stop();
+  });
+
   it("refreshes visible pinned DM and channel summaries without a mounted card (#70)", async () => {
     tracked.push(trackWebxdcPinned({ kind: "dm", peerAccountId: PEER, name: "Peer" }, null));
     tracked.push(trackWebxdcPinned({ kind: "channel", roomId: ROOM, channelId: CHANNEL, name: "Channel" }, OPERATION));

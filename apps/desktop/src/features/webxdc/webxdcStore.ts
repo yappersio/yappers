@@ -234,7 +234,7 @@ function trackWebxdcSummary(chat: WebxdcChat, operationId: string | null, pinned
     const watched = pinned ? pinnedDmCards : mountedDmCards;
     const wasWatched = dmWatched(peer);
     watched.set(peer, (watched.get(peer) ?? 0) + 1);
-    if (!wasWatched && staleDmConversations.delete(peer)) void refreshWebxdcInstances(peer);
+    if (!wasWatched && staleDmConversations.has(peer)) void refreshWebxdcInstances(peer);
     return () => {
       const count = (watched.get(peer) ?? 1) - 1;
       if (count > 0) watched.set(peer, count);
@@ -252,7 +252,7 @@ function trackWebxdcSummary(chat: WebxdcChat, operationId: string | null, pinned
     operationId,
     count: (current?.count ?? 0) + 1,
   });
-  if (!wasWatched && staleChannelApps.delete(key)) {
+  if (!wasWatched && staleChannelApps.has(key)) {
     void refreshChannelApp(chat.roomId, chat.channelId, operationId);
   }
   return () => {
@@ -289,23 +289,19 @@ function pinnedChannelCardsIn(roomId: string, channelId: string) {
   return channelCardsIn(pinnedChannelCards.values(), roomId, channelId);
 }
 
-function markUnwatchedSummariesStale(): void {
+function markCachedSummariesStale(): void {
   const state = webxdcStore.getState();
-  for (const peer of state.instances.keys()) {
-    if (!dmWatched(peer)) staleDmConversations.add(peer);
-  }
+  for (const peer of state.instances.keys()) staleDmConversations.add(peer);
   for (const [operationId, app] of state.channelApps) {
     if (app === null || app === undefined) continue;
-    if (!channelWatched(app.roomId, app.channelId, operationId)) {
-      staleChannelApps.add(channelCardKey(app.roomId, app.channelId, operationId));
-    }
+    staleChannelApps.add(channelCardKey(app.roomId, app.channelId, operationId));
   }
 }
 
 /**
  * Read the mounted cards' and visible pinned chips' conversations and channel apps again after
  * the host says a Yapp update moved its store (`my-yapps-changed`). A failed read keeps what was
- * shown.
+ * shown and leaves its summary marked stale for the next card mount.
  */
 export async function refreshWebxdcUpdates(): Promise<void> {
   if (webxdcStore.getState().accountId === null) return;
@@ -315,14 +311,9 @@ export async function refreshWebxdcUpdates(): Promise<void> {
     channelCards.set(channelCardKey(card.roomId, card.channelId, card.operationId), card);
   }
   await Promise.all([
-    ...[...dmPeers].map((peer) => {
-      staleDmConversations.delete(peer);
-      return refreshWebxdcInstances(peer);
-    }),
-    ...[...channelCards.values()].map((card) => {
-      staleChannelApps.delete(channelCardKey(card.roomId, card.channelId, card.operationId));
-      return refreshChannelApp(card.roomId, card.channelId, card.operationId);
-    }),
+    ...[...dmPeers].map((peer) => refreshWebxdcInstances(peer)),
+    ...[...channelCards.values()].map((card) =>
+      refreshChannelApp(card.roomId, card.channelId, card.operationId)),
   ]);
 }
 
@@ -389,7 +380,7 @@ export function startWebxdcUpdateSync(): () => void {
 
   const onChange = () => {
     if (stopped) return;
-    markUnwatchedSummariesStale();
+    markCachedSummariesStale();
     pendingAll = true;
     markDirty();
   };
@@ -414,14 +405,13 @@ export function startWebxdcUpdateSync(): () => void {
       }
       for (const [operationId, app] of webxdcStore.getState().channelApps) {
         if (app === null || app === undefined) continue;
-        if (app.roomId === scope.spaceId && app.channelId === scope.channelId
-          && !channelWatched(scope.spaceId, scope.channelId, operationId)) {
+        if (app.roomId === scope.spaceId && app.channelId === scope.channelId) {
           staleChannelApps.add(channelCardKey(scope.spaceId, scope.channelId, operationId));
         }
       }
     }
     if (event.full) {
-      markUnwatchedSummariesStale();
+      markCachedSummariesStale();
       if (mountedDmCards.size > 0 || mountedChannelCards.size > 0
         || pinnedDmCards.size > 0 || pinnedChannelCards.size > 0) {
         pendingAll = true;
@@ -450,6 +440,8 @@ export function startWebxdcUpdateSync(): () => void {
     dirty = false;
     pendingAll = false;
     pendingChannels.clear();
+    staleDmConversations.clear();
+    staleChannelApps.clear();
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
