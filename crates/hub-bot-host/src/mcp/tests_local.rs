@@ -373,6 +373,69 @@ async fn local(dir: &std::path::Path) -> (Arc<Fake>, Arc<McpEngine>, Arc<FakeOwn
 }
 
 #[tokio::test]
+async fn fxc2_stop_cancels_tools_list_during_a_spaces_read() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, engine, _, session) = local(dir.path()).await;
+    fake.stall_spaces.store(true, std::sync::atomic::Ordering::Relaxed);
+    let list = engine.list_tools_for(&session);
+    tokio::pin!(list);
+    assert!(tokio::time::timeout(Duration::from_millis(20), &mut list).await.is_err());
+    assert_eq!(fake.called(|c| matches!(c, AccountCall::Spaces)), 1);
+    engine.block();
+    assert!(tokio::time::timeout(Duration::from_secs(1), list).await
+        .expect("tools/list kept its SDK handler alive").is_empty());
+}
+
+#[tokio::test]
+async fn fxc2_a_stuck_http_handler_cannot_prevent_durable_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, engine, _, _) = local(dir.path()).await;
+    let held = engine.track_http_manager();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), engine.disable())
+        .await.expect("Stop must time out and persist anyway");
+    assert!(result.is_err());
+    assert!(!super::access::Access::open(dir.path()).enabled());
+    drop(held);
+    engine.disable().await.unwrap();
+}
+
+#[tokio::test]
+async fn fxc2_locked_space_posts_have_public_metadata_but_private_calls_stay_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, engine, owner, session) = local(dir.path()).await;
+    owner.switch(String::new());
+    let send = json!({"space":space(), "channel":public(), "text":"TEST secret"});
+    call(&engine, &session, "send_message", send).await.unwrap();
+    let _ = call(&engine, &session, "read_user_dm", json!({"account":friend_a()})).await;
+    let _ = call(&engine, &session, "create_yapp", json!({"save":true,"name":"TEST","files":app_files()})).await;
+    let _ = call(&engine, &session, "send_yapp", json!({"yapp":"mine:TEST"})).await;
+    for account in [owner_id(), hexid("0b")] {
+        owner.switch(account);
+        let activity = serde_json::to_value(engine.activity(10)).unwrap();
+        assert_eq!(activity.as_array().unwrap().len(), 1, "{activity}");
+        assert!(activity[0]["timeMs"].is_number());
+        assert_eq!(activity[0]["what"], "send_message");
+        assert_eq!(activity[0]["result"], "ok");
+        assert_eq!(activity[0].as_object().unwrap().len(), 3);
+    }
+}
+
+#[tokio::test]
+async fn fxc2_locked_approval_returns_app_locked_and_queues_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, engine, owner, session) = local(dir.path()).await;
+    set(&engine, |s| s.grants.create_yapp = Scope::of(vec![Target::AllSpaces]));
+    owner.switch(String::new());
+    let args = json!({"space":space(),"channel":public(),"name":"TEST","files":app_files()});
+    let refusal = call(&engine, &session, "create_yapp", args.clone()).await.unwrap_err();
+    assert_eq!(refusal.code, "app_locked");
+    owner.switch(owner_id());
+    assert!(engine.approvals().is_empty());
+    assert_eq!(call(&engine, &session, "create_yapp", args).await.unwrap()["status"], "pending_approval");
+}
+
+#[tokio::test]
 async fn fxc_a_key_rotated_by_another_account_has_no_owner_access() {
     let dir = tempfile::tempdir().unwrap();
     let (_fake, engine, owner, old_session) = local(dir.path()).await;

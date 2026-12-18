@@ -667,6 +667,14 @@ mod tests {
     }
 
     #[test]
+    fn fxc2_grant_filename_does_not_disclose_the_account_id() {
+        let account = "ab".repeat(32);
+        let name = owner_document(&account).unwrap();
+        assert!(!name.contains(&account));
+        assert_ne!(Some(name), owner_document(&"cd".repeat(32)));
+    }
+
+    #[test]
     fn fxc_unreadable_grant_never_yields_an_editable_default() {
         let dir = tempfile::tempdir().unwrap();
         let access = Access::open(dir.path());
