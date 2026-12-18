@@ -372,6 +372,14 @@ impl Page {
     }
 }
 
+#[test]
+fn fxc_probe_switches_match_desktop_settings() {
+    let page = Page::new();
+    let update = page.switches();
+    assert!(update.get("ownerUpdate").is_none());
+    serde_json::from_value::<hub_desktop_lib::local_mcp::McpSwitches>(update).unwrap();
+}
+
 /// A `send_space` mention of `account` at the start of `text` (`@name ...`): its reference.
 fn mention(text: &str, account: &str) -> Value {
     let end = text.find(' ').unwrap_or(text.len());
