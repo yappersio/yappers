@@ -242,8 +242,8 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     val read = receipts.filter {
       it.optString("accountId") == accountId && (privacyClear || it.optString("tag") == tag)
     }
+    PushNoticePolicy.dismiss(tag, read, ::cancel, manager::cancelAll)
     if (read.isEmpty()) return
-    read.forEach { cancel(it) }
     receipts.removeAll {
       it.optString("accountId") == accountId && (privacyClear || it.optString("tag") == tag)
     }

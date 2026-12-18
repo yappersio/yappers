@@ -44,7 +44,7 @@ const PAGE_MESSAGES: usize = 20;
 /// The conversations whose last notified message is remembered.
 const MAX_REMEMBERED: usize = 512;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Level {
     All,
@@ -54,7 +54,7 @@ pub(crate) enum Level {
 
 /// The wording, from the catalog: templates with `{space}`, `{channel}`, `{sender}`, `{text}`
 /// and `{name}` where the webview's functions take arguments.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NoticeCopy {
     new_message: String,
@@ -112,7 +112,7 @@ pub(crate) struct ChatLockNoticeCopy {
 
 /// What the device knows of a Space or a group: its name, its channels' names, whether it is a
 /// group chat (muted as `group:<id>`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SpaceFacts {
     #[serde(default)]
@@ -123,7 +123,7 @@ pub(crate) struct SpaceFacts {
     channels: HashMap<String, String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Policy {
     account_id: String,

@@ -93,6 +93,26 @@ it("coalesces repeated snapshots while a bounded retry is pending", async () => 
   expect(native).toHaveBeenCalledTimes(5);
 });
 
+it("sends deadlines and the level to restore while the webview is paused", () => {
+  const until = Date.now() + 60_000;
+  scopedSpaceQueryStore.setState({
+    entries: {
+      [SCOPED_SPACE_LIST_KEY]: {
+        kind: "spaceList", status: "ready", requestGeneration: 0, errorCode: null,
+        spaces: [spaceSummary({ spaceId: "space" })], syncing: [],
+      },
+    },
+  });
+  const mutedUntil = { "space:space": until, "channel:space/c": until, "chat:dm:peer": until };
+  notificationPreferencesStore.setState({
+    preferences: { ...originalPreferences, mutedSpaces: ["space"], mutedChannels: ["space/c"], mutedUntil },
+  });
+  expect(backgroundPolicy("account", copy)).toMatchObject({
+    mutedSpaces: ["space"], mutedChannels: ["space/c"], mutedChats: ["dm:peer"],
+    mutedUntil, levels: { space: "all" },
+  });
+});
+
 it("visits mute lists linearly and preserves every active choice", () => {
   function visits(size: number) {
     let reads = 0;
@@ -131,7 +151,7 @@ it("visits mute lists linearly and preserves every active choice", () => {
     expect(policy?.mutedSpaces).toEqual(spaces.slice(1));
     expect(policy?.mutedChannels).toEqual(channels.slice(1));
     expect(policy?.levels[spaces[0]]).toBe("all");
-    expect(spaces.slice(1).every(space => policy?.levels[space] === "nothing")).toBe(true);
+    expect(spaces.slice(1).every(space => policy?.levels[space] === "all")).toBe(true);
     return reads;
   }
   const small = visits(64);

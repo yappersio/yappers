@@ -1275,6 +1275,11 @@ pub(super) fn channel_sort_key(
     }
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static ROLE_CATALOG_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl ScopedRoomUseCases {
     /// Every Space this store has locally admitted anything for
     /// ([`hub_store::Store::room_scoped_known_rooms`]) that the local
@@ -2149,6 +2154,12 @@ impl ScopedRoomUseCases {
             .collect())
     }
 
+    /// Rows read for member ranking and explicit role lists on this thread.
+    #[cfg(feature = "test-hooks")]
+    pub fn take_role_catalog_visits(&self) -> usize {
+        ROLE_CATALOG_VISITS.with(|n| n.replace(0))
+    }
+
     /// The member list row of `account_id`, a current member of `room_id`
     /// by `membership_operation_id`: its roles in `rank`'s order, named from
     /// its names row.
@@ -2263,6 +2274,8 @@ impl ScopedRoomUseCases {
         let space_scope = authoring::space_scope(room_id);
         let mut ordered: Vec<((u64, RoomOperationId), ScopedSpaceRole)> = Vec::new();
         for role in state.roles() {
+            #[cfg(feature = "test-hooks")]
+            ROLE_CATALOG_VISITS.with(|n| n.set(n.get() + 1));
             let defined =
                 authoring::find_scope_operation(self.app.store(), space_scope, role.role_id)?;
             let defined_at =

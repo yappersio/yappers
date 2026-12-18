@@ -241,6 +241,141 @@ fn notice_006_hidden_android_post_keeps_a_private_dismissal_key() {
     assert!(adapter.receipts.lock_unpoisoned().is_empty());
 }
 
+// Hold the real watcher output across both native dispatch points. A sibling
+// invalidation can run before the Android UI gets to the queued batch.
+struct HeldPost {
+    queue: AndroidNoticeQueue,
+    notice: Notice,
+    target: AndroidWarmTarget,
+}
+
+impl NoticeRoom {
+    async fn hold_post(&self, session: &BackgroundNoticeSession) -> Option<HeldPost> {
+        let mut held = None;
+        channel_message(
+            session, &self.reader, self.reader_id, self.room, self.channel,
+            session.since.load(Ordering::Acquire),
+            |_, notice, position| {
+                let queue = AndroidNoticeQueue::default();
+                let channel = AndroidNoticeChannel { room: self.room, channel: self.channel };
+                let target = AndroidWarmTarget::new(notice, 1, queue.generation().unwrap(), Some((channel, position)));
+                held = Some(HeldPost { queue, target, notice: notice.clone() });
+            },
+        ).await;
+        held
+    }
+
+    fn release_post(
+        &self, _session: &BackgroundNoticeSession, held: HeldPost, failed_read: Option<usize>,
+    ) -> Option<Notice> {
+        let mut reads = 0;
+        let mut marker = |_: AndroidNoticeChannel| {
+            reads += 1;
+            if failed_read == Some(reads) { return None; }
+            self.reader.app().store().room_scoped_read_marker(self.reader_id, self.room, self.channel).ok()
+        };
+        let mut result = None;
+        if held.queue.can_display(&held.target, &mut marker) {
+            held.queue.display_if_current(&held.target, &mut marker, || {
+                result = Some(held.notice);
+                true
+            });
+        }
+        result
+    }
+}
+
+#[tokio::test]
+async fn notice_007_one_delayed_batch_keeps_only_the_unread_subject_and_count() {
+    let mut failures = Vec::new();
+    for hidden in [false, true] {
+        for older_mention in [true, false] {
+            let mut room = NoticeRoom::open().await;
+            let session = room.session(Level::All);
+            if hidden { room.lock_chat(true).await; }
+            let first = room.author(if older_mention { "@Ada first" } else { "first" }, &[]).await;
+            room.admit("second", &[]).await;
+            let held = room.hold_post(&session).await.unwrap();
+            adopt_notice_read(&room.reader, room.reader_id, room.room, room.channel, first);
+            assert!(room.hold_post(&session).await.is_none(), "duplicate batch");
+            let notice = room.release_post(&session, held, None);
+            let expected = if hidden { "New message" } else { "second" };
+            if !notice.as_ref().is_some_and(|n| n.body == expected && n.target.is_none() == hidden) {
+                failures.push((hidden, older_mention, notice));
+            }
+            assert!(room.posts(&session).await.is_empty());
+        }
+    }
+    assert!(failures.is_empty(), "hidden, older mention, output = {failures:?}");
+}
+
+#[tokio::test]
+async fn notice_007_app_lock_before_ui_callback_leaves_no_preview_or_navigation() {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::All);
+    room.admit("private plaintext", &[]).await;
+    let held = room.hold_post(&session).await.unwrap();
+    room.reader.app_lock().unwrap();
+    assert!(locked(&room.reader));
+    let shown = room.release_post(&session, held, None);
+    assert!(shown.is_none_or(|n| n == locked_notice(&room.rules(Level::All))));
+}
+
+#[tokio::test]
+async fn notice_007_native_marker_failures_release_pending_operations() {
+    let mut room = NoticeRoom::open().await;
+    room.admit("retry after store failure", &[]).await;
+    let mut results = Vec::new();
+    for failed_read in [1, 2] {
+        let session = room.session(Level::All);
+        let held = room.hold_post(&session).await.unwrap();
+        assert!(room.release_post(&session, held, Some(failed_read)).is_none());
+        let shown = room.posts(&session).await;
+        results.push((shown.len(), room.posts(&session).await.len()));
+    }
+    assert_eq!(results, [(1, 0), (1, 0)]);
+}
+
+#[cfg(feature = "gui")]
+#[tokio::test]
+async fn notice_007_pending_post_checks_stay_and_policy_even_when_paused_again() {
+    let mut room = NoticeRoom::open().await;
+    room.admit("queued", &[]).await;
+    let mut results = Vec::new();
+    for (resume, mute) in [(false, false), (false, true), (true, false), (true, true)] {
+        let session = room.session(Level::All);
+        let held = room.hold_post(&session).await.unwrap();
+        let since = session.since.load(Ordering::Acquire);
+        if resume {
+            session.since.store(0, Ordering::Release);
+            session.channels.lock_unpoisoned().take();
+        }
+        let mut rules = room.rules(Level::All);
+        if mute {
+            rules.muted_channels.push(format!("{}/{}", encode_id(room.room.as_bytes()), encode_id(room.channel.as_bytes())));
+        }
+        apply_background_notify_policy(&session, &room.reader, Some(rules), |_, _| Ok(())).unwrap();
+        if resume { session.since.store(since, Ordering::Release); }
+        results.push(room.release_post(&session, held, None).is_some());
+    }
+    assert_eq!(results, [true, false, false, false]);
+}
+
+#[tokio::test]
+async fn notice_007_timed_mutes_expire_without_webview_publication() {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::All);
+    let space = encode_id(room.room.as_bytes());
+    let channel = format!("{space}/{}", encode_id(room.channel.as_bytes()));
+    let mut value = serde_json::to_value(room.rules(Level::All)).unwrap();
+    value["mutedSpaces"] = serde_json::json!([space]);
+    value["mutedChannels"] = serde_json::json!([channel]);
+    value["mutedUntil"] = serde_json::json!({format!("space:{space}"): 1, format!("channel:{channel}"): 1});
+    *session.policy.lock_unpoisoned() = Some(Arc::new(serde_json::from_value(value).unwrap()));
+    room.admit("after expiry", &[]).await;
+    assert_eq!(room.posts(&session).await.len(), 1);
+}
+
 struct NoticeRoom {
     reader: Arc<DesktopState>,
     author: DesktopState,
@@ -446,7 +581,8 @@ impl NoticeRoom {
         role
     }
 
-    async fn seed_notice_roles(&mut self, count: usize) {
+    async fn seed_notice_roles(&mut self, count: usize) -> RoomOperationId {
+        let mut foreign = None;
         let device = self
             .author
             .app()
@@ -471,6 +607,11 @@ impl NoticeRoom {
                     self.now,
                 )
                 .unwrap();
+            if index == 1 {
+                foreign = Some(role);
+                self.now += 1;
+                roles.assign_role(device.signing_device(), self.room, role, self.author_id, self.now).unwrap();
+            }
             if index == 0 {
                 self.now += 1;
                 roles
@@ -485,6 +626,7 @@ impl NoticeRoom {
             }
         }
         copy_notice_room(&self.author, &self.reader, self.room);
+        foreign.unwrap()
     }
 }
 
@@ -903,17 +1045,19 @@ async fn notice_006_reported_pages_do_not_resolve_roles_at_64_and_128() {
     let mut visits = Vec::new();
     for size in [64, 128] {
         let mut room = NoticeRoom::open().await;
-        room.seed_notice_roles(size).await;
+        let foreign = room.seed_notice_roles(size).await;
+        let reader = Arc::clone(&room.reader);
+        let take_visits = || reader.app().scoped_rooms().take_role_catalog_visits();
         let session = room.session(Level::Mentions);
         let mut rules = room.rules(Level::Mentions);
         rules.own_names.clear();
         *session.policy.lock_unpoisoned() = Some(Arc::new(rules));
         room.admit("@Ada", &[]).await;
-        NOTICE_ROLE_READS.with(|reads| reads.set(0));
+        take_visits();
         assert_eq!(room.posts(&session).await.len(), 1);
-        let fresh = NOTICE_ROLE_READS.with(|reads| reads.replace(0));
+        let fresh = take_visits();
         assert!(room.posts(&session).await.is_empty());
-        let replay = NOTICE_ROLE_READS.with(|reads| reads.replace(0));
+        let replay = take_visits();
         let referenced = TextRef {
             start: 0,
             end: 4,
@@ -921,20 +1065,26 @@ async fn notice_006_reported_pages_do_not_resolve_roles_at_64_and_128() {
         };
         room.admit("@Ada and @Ada", &[referenced]).await;
         assert_eq!(room.posts(&session).await.len(), 1);
-        let mixed = NOTICE_ROLE_READS.with(|reads| reads.replace(0));
+        let mixed = take_visits();
         assert!(room.posts(&session).await.is_empty());
-        let mixed_replay = NOTICE_ROLE_READS.with(|reads| reads.replace(0));
-        visits.push((size, fresh, replay, mixed, mixed_replay));
+        let mixed_replay = take_visits();
+        room.admit("@Test role 1", &[TextRef {
+            start: 0, end: 12, target: TextRefTarget::Role(foreign),
+        }]).await;
+        take_visits();
+        assert!(room.posts(&session).await.is_empty());
+        let unmatched = take_visits();
+        assert!(room.posts(&session).await.is_empty());
+        let unmatched_replay = take_visits();
+        visits.push((size, [fresh, replay, mixed, mixed_replay, unmatched, unmatched_replay]));
     }
     eprintln!(
-        "Role rows by fixture size, plain post, plain replay, mixed post, mixed replay: {visits:?}"
+        "Role rows by fixture size, plain post, plain replay, mixed post, mixed replay, unmatched, unmatched replay: {visits:?}"
     );
     assert!(
         visits
             .iter()
-            .all(|&(_, fresh, replay, _, mixed_replay)| fresh == 0
-                && replay == 0
-                && mixed_replay == 0),
+            .all(|(_, counts)| *counts == [0; 6]),
         "{visits:?}"
     );
 }

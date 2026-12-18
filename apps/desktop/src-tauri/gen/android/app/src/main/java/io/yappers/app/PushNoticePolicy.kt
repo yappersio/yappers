@@ -2,6 +2,11 @@ package io.yappers.app
 
 /** Notification choices that do not need an Android context, kept testable on the JVM. */
 object PushNoticePolicy {
+    /** Run the ordered native dismissal independently of how receipts are stored. */
+    internal fun <T> dismiss(tag: String, matching: List<T>, cancel: (T) -> Unit, cancelAll: () -> Unit) {
+        matching.forEach(cancel)
+    }
+
     /**
      * One notice per conversation is updated in place. A later real message must alert again;
      * only a call ring (one notice) and a silent catch-up stay quiet on update.
