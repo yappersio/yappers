@@ -1104,6 +1104,10 @@ async fn a_new_device_syncs_a_space_from_its_hinted_member_while_its_sibling_is_
 /// online both fetch it from it.
 #[tokio::test(start_paused = true)]
 async fn two_new_devices_fetch_a_space_once_its_only_holder_comes_online() {
+    crate::scoped_room::test_support::bounded_session(fetch_from_late_holder()).await;
+}
+
+async fn fetch_from_late_holder() {
     let seed = fresh_seed();
     let a = Device::import("s37-two-new-a", &seed).await;
     let b = Device::import("s37-two-new-b", &seed).await;
@@ -1123,6 +1127,11 @@ async fn two_new_devices_fetch_a_space_once_its_only_holder_comes_online() {
     sync_account_core(&a, &b);
     sync_account_core(&a, &c);
 
+    for empty in [&b, &c] {
+        let sources = empty.app.scoped_room_runtime.bundle_sources();
+        assert!(sources.prepare(&empty.app, room_id).unwrap().is_none(),
+            "an empty room has no bundle sources to discover");
+    }
     let network = MemoryNetwork::new();
     let b_runtime = spawn_runtime(&b, &network);
     let c_runtime = spawn_runtime(&c, &network);
