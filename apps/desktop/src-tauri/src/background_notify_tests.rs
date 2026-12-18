@@ -60,7 +60,14 @@ impl DelayedAndroid {
                         true
                     });
                 if shown {
-                    worker.displayed(channel, position);
+                    let mut item = view("bob", "", 1);
+                    item.position = position;
+                    worker.displayed.lock_unpoisoned().insert(channel, DisplayedChannel {
+                        generation,
+                        stay: std::sync::Weak::new(),
+                        messages: vec![PendingMessage::new(&item, false, false)],
+                        count: 1, chat_locked: false, app_locked: false, hidden: false,
+                    });
                 }
             },
             |task| self.schedule(task),
@@ -73,7 +80,10 @@ impl DelayedAndroid {
         queue.submit(
             move || {
                 display.order.lock_unpoisoned().push("dismiss".into());
-                if worker.may_dismiss(channel, *display.marker.lock_unpoisoned()) {
+                let marker = *display.marker.lock_unpoisoned();
+                let read = worker.displayed.lock_unpoisoned().get(&channel).is_none_or(|shown|
+                    marker.is_some_and(|through| shown.highest().position <= through));
+                if read {
                     display.receipts.lock_unpoisoned().remove(&channel.tag());
                     worker.dismissed(channel);
                 }
@@ -365,7 +375,8 @@ async fn notice_007_marker_advances_after_worker_before_ui_without_invalidation(
         room: room.room,
         channel: room.channel,
     };
-    assert!(!queue.may_dismiss(key, Some(first)));
+    let stay = session.stay.lock_unpoisoned().clone();
+    assert!(matches!(queue.after_read(room.reader_id, key, Some(first), stay.as_ref()), ChannelRead::Keep));
     assert!(room.posts(&session).await.is_empty());
 }
 
@@ -494,6 +505,7 @@ fn notice_007_pending_batch_cost_at_n_and_2n() {
                 account: policy.account_id.clone(),
                 channel,
                 messages: vec![message],
+                replacement: false,
                 reported: Arc::clone(&reported),
                 chat_locked: false,
                 app_locked: false,
@@ -502,7 +514,7 @@ fn notice_007_pending_batch_cost_at_n_and_2n() {
         }
         for (i, batch) in pending.into_iter().enumerate() {
             let read = (i > 0).then(|| android_position(u8::try_from(i).unwrap()));
-            assert!(batch.display(&policy, read, false, |notice, _| {
+            assert!(batch.display(&policy, read, false, |notice, _, _| {
                 assert_eq!(notice.body, "fresh");
                 let bytes = serde_json::to_vec(&warm_payload(notice, Some(channel.tag()))).unwrap();
                 measure_delivery(|cost| cost.bytes += bytes.len());
@@ -561,7 +573,7 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
             if order == 2 {
                 let WarmContent::Channel(batch) = &mut held.content else { unreachable!() };
                 for msg in &mut batch.messages {
-                    if msg.position == first { msg.received_at_ms = u64::MAX; }
+                    if msg.position == first { Arc::get_mut(msg).unwrap().received_at_ms = u64::MAX; }
                 }
             }
             let visible = Arc::new(Mutex::new(None));
@@ -583,18 +595,31 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
             let account = room.reader_id;
             queue.submit(move || {
                 let through = reader.app().store().room_scoped_read_marker(account, key.room, key.channel).unwrap();
-                if worker.may_dismiss(key, through) {
-                    os.lock_unpoisoned().take();
-                    worker.dismissed(key);
+                let stay = session2.stay.lock_unpoisoned().clone();
+                match worker.after_read(account, key, through, stay.as_ref()) {
+                    ChannelRead::Keep => {}
+                    ChannelRead::Dismiss => {
+                        os.lock_unpoisoned().take();
+                        worker.dismissed(key);
+                    }
+                    ChannelRead::Replace(post) => {
+                        assert!(post.replacement());
+                        assert!(post.preflight(|_| Some(through)));
+                        assert!(post.display_in(&session2, &worker, &reader, |_| Some(through), |n,_| {
+                            *os.lock_unpoisoned() = Some(n.clone());
+                            true
+                        }));
+                    }
                 }
-                drop(session2);
             }, |task| task());
             let actual = visible.lock_unpoisoned().clone();
             if !actual.as_ref().is_some_and(|n| n.body == if hidden { "New message" } else { "second" } && n.target.is_none() == hidden) {
                 failures.push((order, hidden, actual.map(|n| n.body)));
             }
             assert!(room.posts(&session).await.is_empty());
-            assert!(queue.may_dismiss(key, Some(second)));
+            let stay = session.stay.lock_unpoisoned().clone();
+            assert!(matches!(queue.after_read(account, key, Some(first), stay.as_ref()), ChannelRead::Keep));
+            assert!(matches!(queue.after_read(account, key, Some(second), stay.as_ref()), ChannelRead::Dismiss));
         }
     }
     assert!(failures.is_empty(), "{failures:?}");
@@ -609,23 +634,71 @@ async fn notice_008_dm_rejected_by_a_lock_is_retryable_without_a_second_message(
     let queue = AndroidNoticeQueue::default();
     let key = "dm:retry-008";
     let admitted = room.now;
-    assert!(first_tell(key, admitted, stay.since));
-    let post = WarmPost {
-        stay: stay.clone(), generation: 0,
-        content: WarmContent::Rendered { notice: direct_notice(&policy,"retry-008","private",false), policy },
+    let work = (room.reader_id, hub_app::StateInvalidationScope::Conversation { peer_account_id: room.author_id });
+    let make_post = |generation| WarmPost {
+        stay: stay.clone(), generation,
+        content: WarmContent::Rendered {
+            notice: direct_notice(&policy, "retry-008", "private", false),
+            policy: policy.clone(),
+            tell: Some(PendingTell {
+                key: key.into(), received: admitted, arrivals: vec![admitted], chat_locked: false,
+            }),
+        },
     };
+    let post = make_post(0);
     queue.begin_privacy_change();
     room.reader.app_lock().unwrap();
     queue.end_privacy_change();
     assert!(!post.display_in(&session, &queue, &room.reader, |_| unreachable!(), |_,_| panic!("stale DM")));
+    stay.rejected(work, false);
     assert!(admitted >= news_from(key, stay.since), "the unshown DM was marked told");
+    assert_eq!(stay.take_ready(), HashSet::from([work]));
+    let retry = make_post(queue.generation().unwrap());
+    assert!(retry.display_in(&session, &queue, &room.reader, |_| unreachable!(), |notice,_| {
+        assert_eq!(notice, &locked_notice(&policy));
+        true
+    }));
+    assert!(!retry.display_in(&session, &queue, &room.reader, |_| unreachable!(), |_,_| panic!("duplicate DM")));
+}
+
+#[tokio::test]
+async fn notice_008_rejected_space_reopens_after_privacy_change_without_a_new_message() {
+    let mut room = NoticeRoom::open().await;
+    let session = room.session(Level::All);
+    let stay = session.stay.lock_unpoisoned().clone().unwrap();
+    let work = (room.reader_id, hub_app::StateInvalidationScope::SpaceChannel {
+        room_id: room.room, channel_id: room.channel
+    });
+    room.admit("private", &[]).await;
+    let queue = AndroidNoticeQueue::default();
+    let post = room.hold_post(&session).await.unwrap();
+    queue.begin_privacy_change();
+    room.lock_chat(true).await;
+    assert!(!post.display_in(&session, &queue, &room.reader, |_| Some(None), |_,_| panic!("stale preview")));
+    drop(post);
+    stay.rejected(work, true);
+    stay.rejected(work, true);
+    assert!(stay.take_ready().is_empty());
+    queue.end_privacy_change();
+    stay.retry_on_change();
+    assert_eq!(stay.take_ready(), HashSet::from([work]));
+    assert!(stay.take_ready().is_empty());
+    let mut retry = room.hold_post(&session).await.unwrap();
+    retry.generation = queue.generation().unwrap();
+    assert!(retry.display_in(&session, &queue, &room.reader, |_| Some(None), |n,_| {
+        assert_eq!(n.body, "New message");
+        assert_eq!(n.target, None);
+        true
+    }));
+    drop(retry);
+    assert!(room.posts(&session).await.is_empty());
 }
 
 #[test]
 fn notice_008_recovery_does_not_block_privacy_cleanup() {
     let queue = AndroidNoticeQueue::default();
     let mut cleared = false;
-    queue.privacy_clear(false, || { cleared = true; true });
+    queue.privacy_clear(|| cleared = true);
     assert!(cleared);
 }
 
@@ -1789,7 +1862,7 @@ fn test_subject<'m, 'a>(
     let candidates: Vec<_> = messages
         .iter()
         .filter(|m| {
-            m.eligible(test_author(account), since) && marker.is_none_or(|read| m.position > read)
+            m.eligible(test_author(account), since, marker)
         })
         .map(|m| (m, PendingMessage::new(m, m.mentions(names), true)))
         .collect();

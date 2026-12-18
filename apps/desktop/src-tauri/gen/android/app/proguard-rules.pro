@@ -34,6 +34,12 @@
   native <methods>;
 }
 
+# Rust exports this callback by its fully qualified JNI name. The argument
+# passed back into Java is the erased java.util.function.Predicate.
+-keep class io.yappers.app.AndroidNotificationEngine {
+  private native boolean nativeDisplayWarmNotice(java.lang.String, java.lang.String, java.util.function.Predicate);
+}
+
 # Instrumentation runner references this existing transitive class in the target APK.
 -keep class androidx.tracing.Trace { *; }
 

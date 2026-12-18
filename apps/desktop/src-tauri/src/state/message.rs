@@ -97,6 +97,16 @@ impl ConversationPageResponse {
             })
     }
 
+    /// Snapshot the page's admission times so a later queued display can
+    /// exclude messages confirmed while the page was in flight.
+    #[cfg(target_os = "android")]
+    pub(crate) fn unread_admission_times(&self, from_ms: u64) -> Vec<u64> {
+        self.unread_incoming()
+            .map(|message| message.admitted_at_ms)
+            .filter(|time| *time >= from_ms)
+            .collect()
+    }
+
     /// How many unread incoming DMs of the page reached this device from `from_ms` on: the
     /// count a background summary tells (m12, "3 new messages").
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]

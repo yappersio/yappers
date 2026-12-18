@@ -215,7 +215,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
       val navigation = if (notice.isNull("navigation")) "" else notice.getString("navigation")
       if (tag != null && navigation.isNotEmpty() && conversationTag(navigation) != tag) false
       else post(accountId, notice.getString("title"), notice.getString("body"), navigation,
-        false, null, false, "", warmTag = tag)
+        false, null, false, "", warmTag = tag, replacement = notice.optBoolean("replacement", false))
     }
   }
 
@@ -253,7 +253,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     quiet: Boolean, call: String?, video: Boolean, videoTitleHidden: String,
     caller: String? = null,
     forceGeneric: Boolean = false,
-    warmTag: String? = null): Boolean {
+    warmTag: String? = null, replacement: Boolean = false): Boolean {
     if (accountId != context.optString("accountId") || context.optString("accountId").isEmpty() || !context.optBoolean("enabled", false) ||
       context.optBoolean("doNotDisturb", false) || !status().optBoolean("enabled")) return false
     val locked = context.optBoolean("locked", true)
@@ -299,12 +299,12 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(public).setCategory(NotificationCompat.CATEGORY_MESSAGE)
       // One notice per conversation (m12): a later real message alerts again; only a call ring
       // and a silent catch-up stay quiet when the same notice is updated.
-      .setOnlyAlertOnce(PushNoticePolicy.onlyAlertOnce(call, silent))
+      .setOnlyAlertOnce(replacement || PushNoticePolicy.onlyAlertOnce(call, silent))
     if (call != null) {
       builder.setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX).setOngoing(true).setTimeoutAfter(RING_TIMEOUT_MS)
       val native = activity.getSystemService(NotificationManager::class.java)
       if (Build.VERSION.SDK_INT < 34 || native.canUseFullScreenIntent()) builder.setFullScreenIntent(pending, true)
-    } else if (silent) builder.setSilent(true) else if (Build.VERSION.SDK_INT < 26) builder.setDefaults(Notification.DEFAULT_SOUND)
+    } else if (silent || replacement) builder.setSilent(true) else if (Build.VERSION.SDK_INT < 26) builder.setDefaults(Notification.DEFAULT_SOUND)
     val notice = builder.build()
     if (call != null) notice.flags = notice.flags or Notification.FLAG_INSISTENT
     val receipts = readReceipts().filter { it.optString("tag") != tag }.toMutableList()

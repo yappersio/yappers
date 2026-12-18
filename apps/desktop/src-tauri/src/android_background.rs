@@ -26,7 +26,7 @@ use tauri::{
 use zeroize::Zeroizing;
 
 use crate::background_notify::{
-    AndroidNoticeChannel, AndroidNoticeQueue, BackgroundStay, Notice, WarmContent, WarmPost,
+    AndroidNoticeChannel, AndroidNoticeQueue, BackgroundStay, ChannelRead, NoticeScope, Notice, WarmContent, WarmPost,
 };
 use crate::command_error::CommandError;
 use crate::lock_settings_commands::BiometricPromptCopy;
@@ -170,7 +170,8 @@ fn channel_marker(
 
 #[derive(Clone)]
 pub(crate) struct NoticeGeneration {
-    stay: Arc<BackgroundStay>,
+    pub stay: Arc<BackgroundStay>,
+    work: Option<(NoticeScope, bool)>,
     session: u64,
     generation: u64,
 }
@@ -181,38 +182,54 @@ pub(crate) fn notice_generation(
 ) -> Option<NoticeGeneration> {
     let lane = notice_lane(state.event_session_id())?;
     Some(NoticeGeneration {
+        work: None,
         stay: Arc::clone(stay),
         session: lane.session,
         generation: lane.queue.generation()?,
     })
 }
 
+pub(crate) fn generation_for_work(
+    state: &DesktopState,
+    stay: &Arc<BackgroundStay>,
+    work: NoticeScope,
+    retry: bool,
+) -> Option<NoticeGeneration> {
+    let lane = notice_lane(state.event_session_id())?;
+    let Some(mut generation) = notice_generation(state, stay) else {
+        // An invalidation can arrive while a password prompt is open. Register
+        // before the second check so the completing change cannot miss it.
+        stay.rejected(work, true);
+        if lane.queue.generation().is_some() {
+            stay.retry_on_change();
+        }
+        return None;
+    };
+    generation.work = Some((work, retry));
+    Some(generation)
+}
+
 pub(crate) struct NoticePrivacyChange {
     lane: Arc<AndroidNoticeLane>,
-    account: AccountId,
 }
 
 pub(crate) fn begin_notice_privacy_change(state: &DesktopState) -> Option<NoticePrivacyChange> {
     let lane = notice_lane(state.event_session_id())?;
-    let account = state.event_account_id()?;
     lane.queue.begin_privacy_change();
-    Some(NoticePrivacyChange { lane, account })
+    Some(NoticePrivacyChange { lane })
 }
 
 impl NoticePrivacyChange {
     pub(crate) fn finish(self, clear: bool) {
         if clear {
-            let account = self.account;
-            // Enqueue the warm clear before releasing the generation fence, so a
-            // subsequent notice cannot be cleared by this earlier lock change.
-            self.lane.submit(move |lane| {
-                lane.queue.privacy_clear(lane.state(account).is_some(), || deliver_notice(
-                        "dismissConversation",
-                        json!({
-                            "accountId": encode_id(account.as_bytes()), "tag": "warm:privacy-clear",
-                        }),
-                    )
-                    .is_some());
+            // Recovery or revocation can make new displays ineligible, but
+            // neither can withdraw the obligation to remove old previews.
+            self.lane.submit(|lane| {
+                lane.queue.privacy_clear(|| {
+                    if deliver_notice("dismissConversation", json!({"tag":"warm:privacy-clear"})).is_none() {
+                        crate::push_commands::clear_delivered_notifications();
+                    }
+                });
             });
         }
     }
@@ -221,6 +238,11 @@ impl NoticePrivacyChange {
 impl Drop for NoticePrivacyChange {
     fn drop(&mut self) {
         self.lane.queue.end_privacy_change();
+        if self.lane.queue.generation().is_some()
+            && let Some(stay) = crate::background_notify::background_stay()
+        {
+            stay.retry_on_change();
+        }
     }
 }
 
@@ -261,32 +283,47 @@ pub(crate) fn notify(account_id: &str, generation: NoticeGeneration, content: Wa
     ) else {
         return;
     };
-    let post = WarmPost {
-        generation: generation.generation,
-        stay: generation.stay,
-        content,
-    };
     lane.submit(move |lane| {
-        let Some(state) = lane.state(account) else {
-            return;
+        let post = WarmPost {
+            generation: generation.generation,
+            stay: generation.stay.clone(),
+            content,
         };
+        let shown = lane.deliver(account, post);
+        if let Some((scope, retry)) = generation.work {
+            if shown {
+                generation.stay.confirmed(scope);
+            } else {
+                // Drop the ticket (and pending IDs) before re-reading. One
+                // immediate retry, then wait for a real change in eligibility.
+                let unchanged = lane.queue.generation() == Some(generation.generation);
+                generation.stay.rejected(scope, retry && unchanged);
+            }
+        }
+    });
+}
+
+impl AndroidNoticeLane {
+    fn deliver(&self, account: AccountId, post: WarmPost) -> bool {
+        let Some(state) = self.state(account) else { return false };
         if !post.preflight(|channel| channel_marker(&state, account, channel)) {
-            return;
+            return false;
         }
         // There is only one outstanding plugin invocation per account. A late
         // callback must never consume the next invocation's message.
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
-        *lane.current.lock_unpoisoned() = Some((ticket, post));
-        deliver_notice(
+        *self.current.lock_unpoisoned() = Some((ticket, post));
+        let result = deliver_notice(
             "notify",
             json!({
                 "accountId": encode_id(account.as_bytes()), "target": ticket.to_string()
             }),
         );
         // A resumed/closed activity may never have requested the payload.
-        lane.current.lock_unpoisoned().take();
-    });
+        self.current.lock_unpoisoned().take();
+        result.is_some_and(|reply| reply.get("shown").and_then(Value::as_bool) == Some(true))
+    }
 }
 
 pub(crate) fn ring(
@@ -315,24 +352,24 @@ pub(crate) fn ring(
 /// Removes `account_id`'s notices of the conversation `tag` names: it was read here or on a
 /// sibling device (owner decision 2026-11-21).
 pub(crate) fn dismiss_conversation(account_id: &str, tag: &str) {
-    let (Ok(account), Some(lane)) = (
-        parse_account_id(account_id),
-        NOTICES.lock_unpoisoned().clone(),
-    ) else {
+    let Ok(account) = parse_account_id(account_id) else { return };
+    let args = json!({ "accountId": account_id, "tag": tag });
+    let Some(lane) = NOTICES.lock_unpoisoned().clone() else {
+        send("dismissConversation", args);
         return;
     };
     let channel = AndroidNoticeChannel::from_tag(tag);
-    let args = json!({ "accountId": account_id, "tag": tag });
     lane.submit(move |lane| {
-        let Some(state) = lane.state(account) else {
-            return;
-        };
-        if let Some(channel) = channel {
-            let Some(through) = channel_marker(&state, account, channel) else {
-                return;
-            };
-            if !lane.queue.may_dismiss(channel, through) {
-                return;
+        // Only a replacement needs a Ready account. Dismissals are already
+        // scoped by the account and tag in Android's private receipts.
+        if let Some(channel) = channel
+            && let Some(state) = lane.state(account)
+        {
+            let Some(through) = channel_marker(&state, account, channel) else { return };
+            match lane.queue.after_read(account, channel, through, crate::background_notify::background_stay().as_ref()) {
+                ChannelRead::Keep => return,
+                ChannelRead::Replace(post) => { if lane.deliver(account, post) { return; } }
+                ChannelRead::Dismiss => {}
             }
         }
         if deliver_notice("dismissConversation", args).is_some()
@@ -380,7 +417,8 @@ pub extern "system" fn Java_io_yappers_app_AndroidNotificationEngine_nativeDispl
         &state,
         |channel| channel_marker(&state, account, channel),
         |notice, tag| {
-            let payload = crate::background_notify::warm_payload(notice, tag);
+            let mut payload = crate::background_notify::warm_payload(notice, tag);
+            if post.replacement() { payload["replacement"] = Value::Bool(true); }
             let result = env.new_string(payload.to_string()).and_then(|payload| {
                 env.call_method(
                     &display,
