@@ -347,7 +347,8 @@ fn authorized(engine: &McpEngine, token: &str) -> Session {
 }
 
 fn grant(engine: &McpEngine, change: impl FnOnce(&mut OwnerPolicy)) {
-    let (status, mut policy) = engine.access().local_status(Some(&owner_id())).unwrap();
+    let (status, policy) = engine.access().local_status(Some(&owner_id())).unwrap();
+    let mut policy = policy.unwrap();
     change(&mut policy);
     engine
         .access()
@@ -510,8 +511,8 @@ async fn fxc_a_foreign_account_cannot_view_or_decide_a_reply() {
             .contains("TEST private draft")
     );
     assert_eq!(
-        engine.reply_preview(id).unwrap().as_deref(),
-        Some("TEST private draft")
+        engine.reply_preview(id).unwrap(),
+        Some((friend_a(), "TEST private draft".to_owned()))
     );
     *owner.account.lock().unwrap() = hexid("0b");
     assert!(engine.approvals().is_empty());
@@ -870,6 +871,7 @@ async fn a_reply_for_the_owner_waits_when_asked_and_always_carries_the_mark() {
             .local_status(Some(&owner_id()))
             .unwrap()
             .1
+            .unwrap()
             .reply_ask_first
     );
     let listed = local_names(&engine, &session).await;
@@ -890,9 +892,8 @@ async fn a_reply_for_the_owner_waits_when_asked_and_always_carries_the_mark() {
     assert_eq!(
         engine
             .reply_preview(held["approval_id"].as_str().unwrap())
-            .unwrap()
-            .as_deref(),
-        Some("on my way")
+            .unwrap(),
+        Some((friend_a(), "on my way".to_owned()))
     );
     // The notice goes to the app's own account and points at My bots.
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;

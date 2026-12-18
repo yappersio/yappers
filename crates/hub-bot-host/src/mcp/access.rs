@@ -14,7 +14,6 @@ use super::scope::{Perm, Private, Scope, Target};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Mutex, PoisonError,
@@ -122,7 +121,17 @@ fn owner_document(account: &str) -> Option<String> {
         && account
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-    .then(|| format!("mcp-owner-grant-{account}.json"))
+    .then(|| format!("mcp-owner-grant-{}.json", hash(account)))
+}
+
+/// Remove only the live grant for this account. No bot vault has to be opened.
+pub fn remove_owner_grant(dir: &Path, account: &str) -> std::io::Result<()> {
+    let name = owner_document(account)
+        .ok_or_else(|| std::io::Error::other("invalid owner account"))?;
+    match std::fs::remove_file(dir.join(name)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 /// One scope per permission.
@@ -250,7 +259,6 @@ struct Document {
 pub struct Access {
     dir: PathBuf,
     state: Mutex<Document>,
-    owner_grants: Mutex<HashMap<String, Option<OwnerGrant>>>,
     readable: AtomicBool,
     /// Stop closes admission without waiting on a settings write or a disk read.
     blocked: AtomicBool,
@@ -331,7 +339,6 @@ impl Access {
                 v: VERSION,
                 ..Document::default()
             })),
-            owner_grants: Mutex::default(),
             readable: AtomicBool::new(readable),
             blocked: AtomicBool::new(false),
         }
@@ -537,32 +544,24 @@ impl Access {
     fn bound_policy(&self, account: &str, hash: &str) -> std::io::Result<Option<OwnerPolicy>> {
         let name = owner_document(account)
             .ok_or_else(|| std::io::Error::other("invalid owner account"))?;
-        let mut grants = self
-            .owner_grants
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let grant = match grants.entry(account.to_owned()) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(self.read_grant(&name)?)
-            }
-        };
-        Ok(grant
-            .as_ref()
+        // Account removal can revoke this file without opening the bot. Never
+        // authorize from a cached policy after deletion or a failed read.
+        Ok(self.read_grant(&name)?
             .filter(|grant| same(&grant.credential.0, hash))
-            .map(|grant| grant.policy.clone()))
+            .map(|grant| grant.policy))
     }
 
-    /// The current key and its policy for the active account, read as one snapshot.
-    pub fn local_status(&self, owner: Option<&str>) -> std::io::Result<(Status, OwnerPolicy)> {
+    /// Only a damaged personal record yields None. Missing or superseded consent
+    /// starts with no permissions. A bot-wide access error still fails the read.
+    pub fn local_status(&self, owner: Option<&str>) -> std::io::Result<(Status, Option<OwnerPolicy>)> {
         self.retry_read()?;
         let state = self.state();
         let enabled = state.enabled && !self.blocked.load(Ordering::Acquire);
-        let grant = owner
-            .filter(|_| enabled)
-            .map(|account| self.bound_policy(account, &state.token_sha256))
-            .transpose()?
-            .flatten();
+        let policy = match owner.filter(|_| enabled) {
+            Some(account) => self.bound_policy(account, &state.token_sha256)
+                .map(Option::unwrap_or_default).ok(),
+            None => Some(OwnerPolicy::default()),
+        };
         let mut settings = state.settings.clone();
         settings.owner_account.clear();
         settings.owner_reply_ask_first = true;
@@ -574,7 +573,7 @@ impl Access {
                 token_created_at_ms: state.token_created_at_ms,
                 settings,
             },
-            grant.unwrap_or_default(),
+            policy,
         ))
     }
 
@@ -585,6 +584,26 @@ impl Access {
         token_created_at_ms: u64,
         policy: OwnerPolicy,
     ) -> std::io::Result<()> {
+        self.save_policy(account, token_created_at_ms, policy, false)
+    }
+
+    /// Only a fresh consent flow can set aside a still-unreadable document.
+    pub fn replace_unreadable_owner_policy(
+        &self,
+        account: &str,
+        token_created_at_ms: u64,
+        policy: OwnerPolicy,
+    ) -> std::io::Result<()> {
+        self.save_policy(account, token_created_at_ms, policy, true)
+    }
+
+    fn save_policy(
+        &self,
+        account: &str,
+        token_created_at_ms: u64,
+        policy: OwnerPolicy,
+        replace_unreadable: bool,
+    ) -> std::io::Result<()> {
         let name = owner_document(account)
             .ok_or_else(|| std::io::Error::other("invalid owner account"))?;
         let state = self.state();
@@ -594,20 +613,28 @@ impl Access {
         {
             return Err(std::io::Error::other("the agent key changed"));
         }
-        let mut grants = self
-            .owner_grants
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
         let grant = OwnerGrant {
             v: VERSION,
             credential: Credential(state.token_sha256.clone()),
             policy,
         };
-        self.read_grant(&name)?;
         let bytes = serde_json::to_vec(&grant).map_err(std::io::Error::other)?;
-        hub_store::data_key::write_document(&self.dir, &name, &bytes)?;
-        grants.insert(account.to_owned(), Some(grant));
-        Ok(())
+        match (self.read_grant(&name), replace_unreadable) {
+            (Ok(_), false) => {}
+            (Err(error), false) => return Err(error),
+            (Ok(_), true) => return Err(std::io::Error::other("reload the personal permissions")),
+            (Err(_), true) => {
+                let path = self.dir.join(&name);
+                if !path.symlink_metadata()?.is_file() {
+                    return Err(std::io::Error::other("invalid personal grant file"));
+                }
+                // The sealed writer replaces via atomic rename. Preserve the old
+                // file under a unique, non-live name before attempting the write.
+                let suffix = data_encoding::HEXLOWER.encode(&random(16)?);
+                std::fs::hard_link(&path, self.dir.join(format!("{name}.unreadable-{suffix}")))?;
+            }
+        }
+        hub_store::data_key::write_document(&self.dir, &name, &bytes)
     }
 
     /// Replaces the settings.
@@ -705,8 +732,10 @@ mod tests {
             Some(policy.clone()),
             "read again after failure"
         );
-        assert!(failed_read.is_err());
-        let (_, mut draft) = access.local_status(Some(&owner)).unwrap();
+        assert_eq!(failed_read.unwrap().1, None);
+        // A delayed recovery click must not overwrite a now-readable policy.
+        assert!(access.replace_unreadable_owner_policy(&owner, 1, OwnerPolicy::default()).is_err());
+        let mut draft = access.local_status(Some(&owner)).unwrap().1.unwrap();
         draft.my_yapps = true;
         access.set_owner_policy(&owner, 1, draft).unwrap();
         policy.my_yapps = true;

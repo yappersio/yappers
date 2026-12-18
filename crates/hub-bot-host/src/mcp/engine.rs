@@ -857,10 +857,11 @@ pub struct Activity {
     result: String,
 }
 
-fn activity(line: &str, account: &str) -> Option<Activity> {
+fn activity(line: &str, account: Option<&str>) -> Option<Activity> {
     let mut fields = line.split_ascii_whitespace();
     let time_ms = fields.next()?.parse().ok()?;
-    if fields.next()?.strip_prefix("owner=")? != account {
+    let origin = fields.next()?;
+    if origin != "actor=bot" && Some(origin.strip_prefix("owner=")?) != account {
         return None;
     }
     let what = find_tool(fields.next()?.strip_prefix("tool=")?)?
@@ -2364,8 +2365,11 @@ impl McpEngine {
         self.http_drains.subscribe()
     }
 
-    pub async fn sessions_closed(&self) {
-        self.http_drains.closed().await;
+    /// Admission is already shut. A stuck SDK handler must not keep an old key on disk.
+    pub async fn sessions_closed(&self) -> Result<(), String> {
+        tokio::time::timeout(Duration::from_secs(2), self.http_drains.closed())
+            .await
+            .map_err(|_| "MCP sessions did not close in time".to_owned())
     }
 
     /// Keep a re-enable from admitting a new HTTP manager while the previous
@@ -2379,19 +2383,17 @@ impl McpEngine {
         &self.audit
     }
 
-    /// Only entries with recorded account provenance can be shown in the desktop renderer.
+    /// Show this account's entries and explicitly bot-wide activity while locked.
     pub fn activity(&self, count: usize) -> Vec<Activity> {
         self.activity_for(self.active_account().as_deref(), count)
     }
 
     pub fn activity_for(&self, account: Option<&str>, count: usize) -> Vec<Activity> {
-        let Some(account) =
-            account.filter(|account| self.active_account().as_deref() == Some(*account))
-        else {
+        if self.active_account().as_deref() != account {
             return Vec::new();
-        };
+        }
         let entries = self.audit.tail(count);
-        if self.active_account().as_deref() != Some(account) {
+        if self.active_account().as_deref() != account {
             return Vec::new();
         }
         entries
@@ -2452,24 +2454,28 @@ impl McpEngine {
         self.ring_changed.notify_waiters();
     }
 
-    pub async fn persist_disabled(&self) -> Result<(), String> {
-        self.sessions_closed().await;
-        let persisted = self.access.persist_off().map_err(|error| error.to_string());
-        let badge = if self.host.ai_badge() {
+    /// Durable revocation and account profile updates are distinct phases of Stop.
+    pub fn persist_disabled(&self) -> Result<(), String> {
+        self.access.persist_off().map_err(|error| error.to_string())
+    }
+
+    pub async fn hide_badge(&self) -> Result<(), String> {
+        if self.host.ai_badge() {
             self.host
                 .set_ai_badge(false)
                 .await
                 .map_err(|refusal| refusal.message)
         } else {
             Ok(())
-        };
-        persisted.and(badge)
+        }
     }
 
     /// Turns MCP off and attempts durable revocation even if a previous attempt failed.
     pub async fn disable(&self) -> Result<(), String> {
         self.block();
-        let result = self.persist_disabled().await;
+        let drained = self.sessions_closed().await;
+        let persisted = self.persist_disabled();
+        let result = persisted.and(drained).and(self.hide_badge().await);
         self.audit.append(&format!("{} mcp disabled", now_ms()));
         let _ = self.audit.flush();
         result
@@ -2655,6 +2661,15 @@ impl McpEngine {
     }
 
     pub(crate) async fn list_tools_for(&self, session: &Session) -> Vec<Offered> {
+        let mut turned_off = self.turned_off();
+        tokio::select! {
+            biased;
+            _ = turned_off.changed() => Vec::new(),
+            tools = self.available_tools(session) => tools,
+        }
+    }
+
+    async fn available_tools(&self, session: &Session) -> Vec<Offered> {
         if !self.session_live(session) {
             return Vec::new();
         }
@@ -2971,6 +2986,14 @@ impl McpEngine {
         let mut line = now_ms().to_string();
         if let Some(account) = session.account.as_deref() {
             line.push_str(&format!(" owner={account}"));
+        } else if self.is_local()
+            && !matches!(tool.needs, Needs::Owner)
+            && !matches!(tool.name, "approval_status" | "list_yapps")
+            && !(tool.name == "create_yapp" && args["save"] == true)
+            && !(tool.name == "send_yapp" && optional(args, "yapp").is_some_and(|id| id.starts_with("mine:")))
+        {
+            // Explicit provenance keeps older, unclassified transport lines private.
+            line.push_str(" actor=bot");
         } else {
             let transport = sanitize(&session.transport, 64).replace(char::is_whitespace, "_");
             line.push_str(&format!(" {transport}"));
@@ -3076,10 +3099,13 @@ impl McpEngine {
         if approved || !wait {
             return Ok(None);
         }
-        if self.is_local()
-            && (session.account.is_none() || session.account != self.active_account())
-        {
-            return Err(owner_refused());
+        if self.is_local() {
+            let Some(account) = self.active_account() else {
+                return Err(Fail::new("app_locked", "unlock the app before requesting approval"));
+            };
+            if session.account.as_deref() != Some(&account) {
+                return Err(owner_refused());
+            }
         }
         let now = now_ms();
         let mut approvals = lock(&self.approvals);
@@ -3261,7 +3287,7 @@ impl McpEngine {
     }
 
     /// Used by the native confirmation dialog, outside of renderer IPC.
-    pub fn reply_preview(&self, id: &str) -> Result<Option<String>, String> {
+    pub fn reply_preview(&self, id: &str) -> Result<Option<(String, String)>, String> {
         let account = self.active_account();
         let approvals = lock(&self.approvals);
         let approval = approvals
@@ -3271,12 +3297,12 @@ impl McpEngine {
                 approval.state == ApprovalState::Pending && approval.expires_ms > now_ms()
             })
             .ok_or_else(|| "no such pending approval".to_owned())?;
-        Ok((approval.tool == "send_user_dm").then(|| {
-            approval.args["text"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned()
-        }))
+        if approval.tool != "send_user_dm" {
+            return Ok(None);
+        }
+        let recipient = approval.args["account"].as_str().ok_or("missing recipient")?;
+        let draft = approval.args["text"].as_str().ok_or("missing reply")?;
+        Ok(Some((recipient.to_owned(), draft.to_owned())))
     }
 
     /// The owner's or operator's decision: approve runs the stored arguments once, with every
