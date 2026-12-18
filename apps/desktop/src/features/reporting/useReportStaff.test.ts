@@ -75,6 +75,16 @@ describe("the report staff set a message row reads (F1)", () => {
     for (let index = 0; index < MAX_REPORT_STAFF_CACHE_ENTRIES; index += 1) {
       reportStaffSelector(store.getState(), `other-${index}`);
     }
+    // Fresh equivalent arrays miss the staff function's array-keyed WeakMap cache, so the
+    // returned set can only match `before` when the Space's own LRU entry survived.
+    store.getState().replace(scopedMembersKey(SPACE), {
+      kind: "members", spaceId: SPACE, status: "ready",
+      members: [member("1", { isOwner: true })], requestGeneration: 2, errorCode: null,
+    });
+    store.getState().replace(scopedRolesKey(SPACE), {
+      kind: "roles", spaceId: SPACE, status: "ready",
+      roles: [], offers: [], requestGeneration: 2, errorCode: null,
+    });
     const after = reportStaffSelector(store.getState(), SPACE);
     expect(after).not.toBe(before);
     expect([...after]).toEqual(["1".repeat(64)]);

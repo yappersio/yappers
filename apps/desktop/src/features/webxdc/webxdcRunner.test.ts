@@ -223,6 +223,7 @@ it.each(["Android", "iPhone"])("caps %s live runners at two, reclaims the least 
   expect(liveYappSessions(state.runner, state.minimized).map((item) => item.instance.instance))
     .toEqual([third.instance.instance, first.instance.instance]);
 
+  const reopened = state.runner!;
   webxdcStore.setState({ runner: reopened });
   await start({ ...reopened, bundle: { ...reopened.bundle, state: "available" } } as WebxdcRunner);
   expect(webxdcOpen).toHaveBeenCalledWith(first.instance.instance, rect, "Me", app.bundleHash, "Me");
