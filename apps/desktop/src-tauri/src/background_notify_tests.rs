@@ -787,6 +787,33 @@ async fn fxb_review_partial_read_keeps_an_unread_mention_beyond_the_latest_page(
     ));
 }
 
+#[test]
+fn fxb_review_count_fallback_excludes_a_resolved_post_muted_before_display() {
+    let channel = android_channel_fixture();
+    let mut rules = policy();
+    let space = encode_id(channel.room.as_bytes());
+    rules.levels.insert(space.clone(), Level::All);
+    let mut item = view("bob", "ordinary post", 2);
+    item.position = android_position(2);
+    let reported = Arc::new(Mutex::new(ReportedChannel::default()));
+    reported.lock_unpoisoned().record(item.position);
+    let mut batch = ChannelBatch {
+        account: rules.account_id.clone(),
+        channel,
+        messages: Vec::new(),
+        replacement: true,
+        reported,
+        chat_locked: false,
+        app_locked: false,
+        hidden: false,
+    };
+    let marker = Some(android_position(1));
+    assert!(batch.refresh(&rules, test_author("reader"), 0, marker, [item].into_iter()));
+    assert_eq!(batch.messages.len(), 1);
+    rules.levels.insert(space, Level::Mentions);
+    assert!(!batch.display(&rules, marker, false, |_, _, _| true));
+}
+
 #[tokio::test]
 async fn fxb_review_failed_partial_read_retries_the_unread_mention() {
     let mut room = NoticeRoom::open().await;
