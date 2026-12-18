@@ -4210,7 +4210,7 @@ impl McpEngine {
                 })
             })
             .collect();
-        json!({"messages": messages, "history_days": settings.history_days})
+        json!({"messages": messages, "history_days": history_days})
     }
 
     /// The bot's display name for the "sent by" mark: its profile name, else its own name;
