@@ -395,6 +395,7 @@ describe("conversation query adapter", () => {
     expect(store.getState().entries[key]?.errorCode).toBe(
       "platform_vault_access_failed",
     );
+    expect(store.getState().entries[key]?.newestFailureStrategy).toBe("replace");
     expect(store.getState().entries[key]?.older.status).toBe("idle");
     expect(
       store

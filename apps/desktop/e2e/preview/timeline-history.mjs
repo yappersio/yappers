@@ -450,10 +450,10 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   if (!eviction) throw new Error("Timeline did not detach from newest");
   record("detached rows keep logical edge styling", await checkLogicalEdges(page, true), detached, detached);
 
-  if (timeline === "space") {
+  {
     await probe(() => window.__HUB_TIMELINE_TEST__.holdTail());
     await jump.click();
-    if (!await settle(page, async () => (await status()).tailPending)) throw new Error("The Space jump was not held");
+    if (!await settle(page, async () => (await status()).tailPending)) throw new Error("The jump was not held");
     const readsBeforeDecline = (await status()).reads;
     await wheelUntil(page, -1, async () => (await newest()).top === 0);
     const declined = (await status()).reads === readsBeforeDecline;
@@ -464,7 +464,7 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     await settle(page, async () => (await status()).reads > readsBeforeDecline);
     await frames(page, 12);
     const reads = (await status()).reads - readsBeforeDecline;
-    record("Space paging resumes on the first gesture after a declined read", declined && reads === 1,
+    record("paging resumes on the first gesture after a declined read", declined && reads === 1,
       beforeRetry, await newest(), { reads });
   }
 
