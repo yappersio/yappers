@@ -216,6 +216,7 @@ export const scopedSpacesMessages = {
   searchResultsErrorTitle: "Busca indisponível",
   searchResultsLabel: (channelName: string) => `Resultados da busca em ${channelName}`,
   searchMore: "Mais resultados",
+  searchPrevious: "Resultados mais recentes",
   searchLoadingMore: "Carregando mais resultados…",
   searchQueryRejectionMessage: (
     reason: "empty" | "too_long" | "control_characters",

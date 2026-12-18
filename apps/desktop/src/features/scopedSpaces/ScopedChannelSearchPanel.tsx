@@ -1,6 +1,6 @@
 import { RotateCcw } from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
 import { safeDiagnosticCode } from "../feedback/feedbackModel";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -16,6 +16,8 @@ import type { ScopedJumpOutcome } from "./scopedSearchJump";
 import { scopedSearchPhase } from "./scopedSearchModel";
 import {
   loadMoreScopedSearchResults,
+  loadPreviousScopedSearchResults,
+  scopedSearchKey,
   scopedSearchStore,
   searchScopedChannelMessages,
   useScopedSearchQuery,
@@ -78,6 +80,21 @@ export function ScopedChannelSearchPanel({
   const text = messages.scopedSpaces;
   const entry = useScopedSearchQuery(spaceId, channelId);
   const results = entry?.results ?? [];
+  const body = useRef<HTMLDivElement>(null);
+  const anchor = useRef<{ id: string; top: number } | null>(null);
+  const rows = useRef<(HTMLButtonElement | null)[]>([]);
+  useEffect(() => scopedSearchStore.getState().retain(scopedSearchKey(spaceId, channelId)), [spaceId, channelId]);
+  // Keep the visible result under the same offset when the bounded window pages above or below.
+  useLayoutEffect(() => {
+    const held = anchor.current;
+    anchor.current = null;
+    if (held === null || body.current === null) return;
+    const index = results.findIndex((message) => message.messageId === held.id);
+    const row = index < 0 ? null : rows.current[index] ?? null;
+    if (row === null) return;
+    const offset = row.getBoundingClientRect().top - body.current.getBoundingClientRect().top;
+    body.current.scrollTop += offset - held.top;
+  }, [results]);
   const phase = scopedSearchPhase(
     entry === null
       ? null
@@ -89,7 +106,6 @@ export function ScopedChannelSearchPanel({
         },
   );
   const timeFormat = useMemo(() => scopedTimeFormat(localeTag), [localeTag]);
-  const rows = useRef<(HTMLButtonElement | null)[]>([]);
   const [jump, setJump] = useState<JumpState | null>(null);
   const jumpGeneration = useRef(0);
   const skeletons = useDelayed(phase === "loading", SKELETON_DELAY_MS);
@@ -148,6 +164,31 @@ export function ScopedChannelSearchPanel({
     if (entry !== null) void searchScopedChannelMessages(scopedSearchStore, spaceId, channelId, entry.query);
   };
 
+  function holdVisibleRow() {
+    const container = body.current;
+    if (container === null) return;
+    const bounds = container.getBoundingClientRect();
+    for (let index = 0; index < results.length; index += 1) {
+      const row = rows.current[index];
+      if (row === null || row === undefined) continue;
+      const top = row.getBoundingClientRect().top;
+      if (top >= bounds.top) {
+        anchor.current = { id: results[index]!.messageId, top: top - bounds.top };
+        return;
+      }
+    }
+  }
+
+  function more() {
+    holdVisibleRow();
+    void loadMoreScopedSearchResults(scopedSearchStore, spaceId, channelId);
+  }
+
+  function previous() {
+    holdVisibleRow();
+    void loadPreviousScopedSearchResults(scopedSearchStore, spaceId, channelId);
+  }
+
   return (
     <section data-scope="space-search" data-part="root" aria-labelledby={`space-search-title-${channelId}`}
       className="hub-has-scope hub-scope-space-search hub-has-part hub-part-root"
@@ -163,7 +204,7 @@ export function ScopedChannelSearchPanel({
         <HubIconButton label={text.searchClose} size="sm" icon={<CloseIcon aria-hidden="true" />} onClick={onClose} />
       </header>
 
-      <div data-scope="space-search" data-part="body" aria-busy={phase === "loading" || undefined}
+      <div ref={body} data-scope="space-search" data-part="body" aria-busy={phase === "loading" || undefined}
         className="hub-has-scope hub-scope-space-search hub-has-part hub-part-body"
       >
         {phase === "prompt" && <HubEmptyState kind="no-results" size="panel" description={text.searchPrompt} />}
@@ -217,6 +258,21 @@ export function ScopedChannelSearchPanel({
 
         {phase === "ready" && entry !== null && (
           <>
+            {entry.before.length > 0 && (
+              <div data-scope="space-search" data-part="previous"
+                className="hub-has-scope hub-scope-space-search hub-has-part hub-part-previous"
+              >
+                <HubButton
+                  variant="secondary"
+                  size="sm"
+                  state={entry.status === "loadingPrevious" ? "busy" : "idle"}
+                  busyLabel={text.searchLoadingMore}
+                  onClick={previous}
+                >
+                  {text.searchPrevious}
+                </HubButton>
+              </div>
+            )}
             {results.length === 0 && (
               <p data-scope="space-search" data-part="none-yet" data-type="caption"
                 className="hub-has-scope hub-scope-space-search hub-has-part hub-part-none-yet"
@@ -281,7 +337,7 @@ export function ScopedChannelSearchPanel({
                   size="sm"
                   state={entry.status === "loadingMore" ? "busy" : "idle"}
                   busyLabel={text.searchLoadingMore}
-                  onClick={() => void loadMoreScopedSearchResults(scopedSearchStore, spaceId, channelId)}
+                  onClick={more}
                 >
                   {text.searchMore}
                 </HubButton>

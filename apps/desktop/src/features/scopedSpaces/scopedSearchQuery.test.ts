@@ -8,10 +8,12 @@ import {
 import {
   createScopedSearchStore,
   loadMoreScopedSearchResults,
+  loadPreviousScopedSearchResults,
   MAX_SCOPED_SEARCH_ENTRIES,
   MAX_SCOPED_SEARCH_RESULTS,
   scopedSearchKey,
   searchScopedChannelMessages,
+  type ScopedSearchEntry,
 } from "./scopedSearchQuery";
 
 vi.mock("../../bridge/scopedCategoriesBridge", () => ({
@@ -40,6 +42,35 @@ function result(byte: string) {
     pinned: false,
     blockedAuthor: false,
     replyTo: null,
+  };
+}
+
+function ranked(id: number): ScopedSearchEntry["results"][number] {
+  return {
+    ...result("1"),
+    messageId: id.toString(16).padStart(64, "0"),
+    createOperationId: id.toString(16).padStart(64, "0"),
+    content: { kind: "available", text: `match ${id}` },
+  } as unknown as ScopedSearchEntry["results"][number];
+}
+
+function rankedPage(start: number, count: number, nextCursor: string | null): ScopedMessageSearchResponse {
+  return {
+    results: Array.from({ length: count }, (_, index) => ranked(start + index)) as never,
+    nextCursor,
+  };
+}
+
+function readyEntry(results: ScopedSearchEntry["results"]): ScopedSearchEntry {
+  return {
+    status: "ready",
+    query: "hello",
+    results,
+    nextCursor: null,
+    errorCode: null,
+    requestGeneration: 1,
+    pages: [{ cursor: null, count: results.length }],
+    before: [],
   };
 }
 
@@ -101,19 +132,86 @@ describe("searchScopedChannelMessages", () => {
     expect(entries[scopedSearchKey(SPACE_ID, channel(MAX_SCOPED_SEARCH_ENTRIES))]).toBeDefined();
   });
 
-  it("keeps at most the newest result window and drains old pages from memory", async () => {
+  it("moves the bounded result window with each requested page and keeps a way to page back", async () => {
     const store = createScopedSearchStore();
-    const page = (offset: number, nextCursor: string | null) => ({
-      results: Array.from({ length: 50 }, (_, index) => result(String((offset + index) % 10))),
-      nextCursor,
-    });
-    vi.mocked(scopedSearchMessages).mockResolvedValueOnce(page(0, "cursor-1"));
+    const pages = [
+      rankedPage(1, 50, "cursor-1"),
+      rankedPage(51, 50, "cursor-2"),
+      rankedPage(101, 50, "cursor-3"),
+      rankedPage(151, 50, "cursor-4"),
+      rankedPage(201, 50, null),
+    ];
+    vi.mocked(scopedSearchMessages).mockResolvedValueOnce(pages[0]!);
     await searchScopedChannelMessages(store, SPACE_ID, CHANNEL_ID, "hello");
     for (let index = 1; index <= 4; index += 1) {
-      vi.mocked(scopedSearchMessages).mockResolvedValueOnce(page(index * 50, index < 4 ? `cursor-${index + 1}` : null));
+      vi.mocked(scopedSearchMessages).mockResolvedValueOnce(pages[index]!);
       await loadMoreScopedSearchResults(store, SPACE_ID, CHANNEL_ID);
     }
-    expect(store.getState().entries[KEY]?.results).toHaveLength(MAX_SCOPED_SEARCH_RESULTS);
+    const windowed = store.getState().entries[KEY]!;
+    expect(windowed.results).toHaveLength(MAX_SCOPED_SEARCH_RESULTS);
+    expect(windowed.results[0]!.messageId).toBe(ranked(51).messageId);
+    expect(windowed.results.at(-1)!.messageId).toBe(ranked(250).messageId);
+    expect(windowed.before).toEqual([null]);
+    expect(windowed.nextCursor).toBeNull();
+
+    vi.mocked(scopedSearchMessages).mockResolvedValueOnce(pages[0]!);
+    await loadPreviousScopedSearchResults(store, SPACE_ID, CHANNEL_ID);
+    const back = store.getState().entries[KEY]!;
+    expect(back.results[0]!.messageId).toBe(ranked(1).messageId);
+    expect(back.results.at(-1)!.messageId).toBe(ranked(200).messageId);
+    expect(back.nextCursor).toBe("cursor-4");
+    expect(back.before).toEqual([]);
+
+    // The dropped fifth page stays reachable through "More results".
+    vi.mocked(scopedSearchMessages).mockResolvedValueOnce(pages[4]!);
+    await loadMoreScopedSearchResults(store, SPACE_ID, CHANNEL_ID);
+    const forward = store.getState().entries[KEY]!;
+    expect(forward.results[0]!.messageId).toBe(ranked(51).messageId);
+    expect(forward.results.at(-1)!.messageId).toBe(ranked(250).messageId);
+  });
+
+  it("keeps a retained open search through entry and byte pressure", () => {
+    const store = createScopedSearchStore();
+    const openKey = scopedSearchKey(SPACE_ID, CHANNEL_ID);
+    const release = store.getState().retain(openKey);
+    store.getState().replace(openKey, readyEntry([ranked(1)]));
+    for (let index = 1; index <= MAX_SCOPED_SEARCH_ENTRIES + 2; index += 1) {
+      store.getState().replace(scopedSearchKey(SPACE_ID, index.toString(16).padStart(64, "0")), readyEntry([ranked(index)]));
+    }
+    expect(store.getState().entries[openKey]).toBeDefined();
+    const huge = ranked(999);
+    (huge as unknown as { content: unknown }).content = { kind: "available", text: "x".repeat(1_100_000) };
+    for (let index = 0; index < 5; index += 1) {
+      store.getState().replace(
+        scopedSearchKey(SPACE_ID, (100 + index).toString(16).padStart(64, "0")),
+        readyEntry([huge]),
+      );
+    }
+    expect(store.getState().entries[openKey]).toBeDefined();
+    release();
+  });
+
+  it("keeps an in-flight search through entry and byte pressure until it answers", async () => {
+    const store = createScopedSearchStore();
+    let finish!: (value: ScopedMessageSearchResponse) => void;
+    vi.mocked(scopedSearchMessages).mockImplementationOnce(
+      () => new Promise((resolve) => { finish = resolve; }),
+    );
+    const searching = searchScopedChannelMessages(store, SPACE_ID, CHANNEL_ID, "hello");
+    expect(store.getState().entries[KEY]?.status).toBe("loading");
+    const huge = ranked(999);
+    (huge as unknown as { content: unknown }).content = { kind: "available", text: "x".repeat(1_100_000) };
+    for (let index = 0; index < MAX_SCOPED_SEARCH_ENTRIES + 2; index += 1) {
+      store.getState().replace(
+        scopedSearchKey(SPACE_ID, (100 + index).toString(16).padStart(64, "0")),
+        readyEntry(Array.from({ length: 2 }, () => huge)),
+      );
+    }
+    expect(store.getState().entries[KEY]?.status).toBe("loading");
+    finish(rankedPage(1, 50, null));
+    await searching;
+    expect(store.getState().entries[KEY]?.status).toBe("ready");
+    expect(store.getState().entries[KEY]?.results).toHaveLength(50);
   });
 
   it("surfaces the bridge's own error code and keeps no stale results", async () => {

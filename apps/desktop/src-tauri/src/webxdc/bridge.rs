@@ -987,6 +987,7 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 scope.app.as_ref(),
                 scope.account,
                 &scope.instance,
+                scope.lock,
             ) {
                 lock_bridge(&scope.bridge).drop_message(dropped.label());
             }

@@ -39,6 +39,12 @@ export const MAX_SCOPED_SEARCH_BYTES = 4 * 1024 * 1024;
 /** One query keeps at most this many newest results in memory; its cursor continues paging. */
 export const MAX_SCOPED_SEARCH_RESULTS = 200;
 
+/** One loaded result page: the cursor that fetched it and its row count. */
+export interface ScopedSearchPage {
+  cursor: string | null;
+  count: number;
+}
+
 export interface ScopedSearchEntry {
   status: ScopedSearchStatus;
   /** The last *validated* (trimmed) query text this entry's results answer -- never the raw, possibly-invalid field input. */
@@ -49,6 +55,10 @@ export interface ScopedSearchEntry {
   nextCursor: string | null;
   errorCode: string | null;
   requestGeneration: number;
+  /** The pages currently contributing to the bounded window, newest first. */
+  pages: readonly ScopedSearchPage[];
+  /** Cursors for pages before the window's first page, top of stack is nearest. */
+  before: readonly (string | null)[];
 }
 
 export interface ScopedSearchState {
@@ -57,6 +67,8 @@ export interface ScopedSearchState {
   recency: readonly string[];
   replace(key: string, entry: ScopedSearchEntry): void;
   remove(key: string): void;
+  /** Keeps an open panel's (or in-flight request's) entry through eviction until released. */
+  retain(key: string): () => void;
 }
 
 export type ScopedSearchStore = StoreApi<ScopedSearchState>;
@@ -67,39 +79,62 @@ function approximateEntryBytes(entry: ScopedSearchEntry): number {
 }
 
 function boundedEntry(entry: ScopedSearchEntry): ScopedSearchEntry {
-  return entry.results.length <= MAX_SCOPED_SEARCH_RESULTS
-    ? entry
-    : { ...entry, results: entry.results.slice(0, MAX_SCOPED_SEARCH_RESULTS) };
+  if (entry.results.length <= MAX_SCOPED_SEARCH_RESULTS) return entry;
+  return { ...entry, results: entry.results.slice(0, MAX_SCOPED_SEARCH_RESULTS) };
 }
 
 export function createScopedSearchStore(): ScopedSearchStore {
-  return createStore<ScopedSearchState>()((set) => ({
-    entries: {},
-    recency: [],
-    replace: (key, entry) =>
-      set((state) => {
-        const entries: Record<string, ScopedSearchEntry> = { ...state.entries, [key]: boundedEntry(entry) };
-        let recency = [...state.recency.filter((item) => item !== key && item in entries), key];
-        const totalBytes = () => recency.reduce((sum, item) => sum + approximateEntryBytes(entries[item]!), 0);
-        while (
-          recency.length > MAX_SCOPED_SEARCH_ENTRIES
-          || (recency.length > 1 && totalBytes() > MAX_SCOPED_SEARCH_BYTES)
-        ) {
-          const oldest = recency.find((item) => item !== key) ?? recency[0];
-          if (oldest === undefined) break;
-          delete entries[oldest];
-          recency = recency.filter((item) => item !== oldest);
-        }
-        return { entries, recency };
-      }),
-    remove: (key) =>
-      set((state) => {
-        if (!(key in state.entries)) return state;
-        const entries: Record<string, ScopedSearchEntry> = { ...state.entries };
-        delete entries[key];
-        return { entries, recency: state.recency.filter((item) => item !== key) };
-      }),
-  }));
+  const leases = new Map<string, number>();
+  return createStore<ScopedSearchState>()((set) => {
+    function trim(entries: Record<string, ScopedSearchEntry>, recency: readonly string[], keep?: string): {
+      entries: Record<string, ScopedSearchEntry>;
+      recency: string[];
+    } {
+      let nextEntries = entries;
+      let nextRecency = [...recency];
+      const over = () => nextRecency.length > MAX_SCOPED_SEARCH_ENTRIES
+        || (nextRecency.length > 1
+          && nextRecency.reduce((sum, item) => sum + approximateEntryBytes(nextEntries[item]!), 0) > MAX_SCOPED_SEARCH_BYTES);
+      while (over()) {
+        const idle = nextRecency.find((item) => item !== keep && (leases.get(item) ?? 0) === 0);
+        if (idle === undefined) break;
+        const copy = { ...nextEntries };
+        delete copy[idle];
+        nextEntries = copy;
+        nextRecency = nextRecency.filter((item) => item !== idle);
+      }
+      return { entries: nextEntries, recency: nextRecency };
+    }
+    return {
+      entries: {},
+      recency: [],
+      replace: (key, entry) =>
+        set((state) => {
+          const entries: Record<string, ScopedSearchEntry> = { ...state.entries, [key]: boundedEntry(entry) };
+          const recency = [...state.recency.filter((item) => item !== key && item in entries), key];
+          return trim(entries, recency, key);
+        }),
+      remove: (key) =>
+        set((state) => {
+          if (!(key in state.entries)) return state;
+          const entries: Record<string, ScopedSearchEntry> = { ...state.entries };
+          delete entries[key];
+          return { entries, recency: state.recency.filter((item) => item !== key) };
+        }),
+      retain: (key) => {
+        leases.set(key, (leases.get(key) ?? 0) + 1);
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          const left = (leases.get(key) ?? 0) - 1;
+          if (left > 0) leases.set(key, left);
+          else leases.delete(key);
+          set((state) => trim(state.entries, state.recency));
+        };
+      },
+    };
+  });
 }
 
 export const scopedSearchStore = createScopedSearchStore();
@@ -142,46 +177,57 @@ export async function searchScopedChannelMessages(
   if (!validation.ok) return { ok: false, reason: validation.reason };
   const key = scopedSearchKey(spaceId, channelId);
   const generation = nextRequestGeneration();
-  store.getState().replace(key, {
-    status: "loading",
-    query: validation.query,
-    results: [],
-    nextCursor: null,
-    errorCode: null,
-    requestGeneration: generation,
-  });
+  const release = store.getState().retain(key);
   try {
-    const response = await scopedSearchMessages(spaceId, channelId, validation.query, null, limit);
-    if (!isLatestSearchGeneration(store, key, generation)) return { ok: true };
     store.getState().replace(key, {
-      status: "ready",
-      query: validation.query,
-      results: response.results,
-      nextCursor: response.nextCursor,
-      errorCode: null,
-      requestGeneration: generation,
-    });
-  } catch (error) {
-    if (!isLatestSearchGeneration(store, key, generation)) return { ok: true };
-    store.getState().replace(key, {
-      status: "error",
+      status: "loading",
       query: validation.query,
       results: [],
       nextCursor: null,
-      errorCode: commandErrorCode(error),
+      errorCode: null,
       requestGeneration: generation,
+      pages: [],
+      before: [],
     });
+    try {
+      const response = await scopedSearchMessages(spaceId, channelId, validation.query, null, limit);
+      if (!isLatestSearchGeneration(store, key, generation)) return { ok: true };
+      const results = response.results.slice(0, MAX_SCOPED_SEARCH_RESULTS);
+      store.getState().replace(key, {
+        status: "ready",
+        query: validation.query,
+        results,
+        nextCursor: response.results.length > results.length ? null : response.nextCursor,
+        errorCode: null,
+        requestGeneration: generation,
+        pages: [{ cursor: null, count: results.length }],
+        before: [],
+      });
+    } catch (error) {
+      if (!isLatestSearchGeneration(store, key, generation)) return { ok: true };
+      store.getState().replace(key, {
+        status: "error",
+        query: validation.query,
+        results: [],
+        nextCursor: null,
+        errorCode: commandErrorCode(error),
+        requestGeneration: generation,
+        pages: [],
+        before: [],
+      });
+    }
+    return { ok: true };
+  } finally {
+    release();
   }
-  return { ok: true };
 }
 
 /**
- * Appends the next page onto the end of an already-loaded result list,
- * following `nextCursor` unchanged -- including resuming from a page that
- * itself came back with zero results but a non-null cursor (brief: "keep
- * offering 'more' until nextCursor is null"). A no-op when nothing is
- * cached yet for this channel, the last page is already loaded
- * (`nextCursor === null`), or a load is already in flight.
+ * Appends the next page onto the end of an already-loaded result list while keeping the newest
+ * {@link MAX_SCOPED_SEARCH_RESULTS} rows. When a page would push the window past that bound the
+ * oldest (newest-first: first) page moves out and its cursor is kept in `before` so the reader
+ * can page back to it; nothing is silently discarded. A no-op when nothing is cached yet for
+ * this channel, the last page is already loaded (`nextCursor === null`), or a load is in flight.
  */
 export async function loadMoreScopedSearchResults(
   store: ScopedSearchStore,
@@ -195,37 +241,126 @@ export async function loadMoreScopedSearchResults(
     current === undefined ||
     current.nextCursor === null ||
     current.status === "loading" ||
-    current.status === "loadingMore"
+    current.status === "loadingMore" ||
+    current.status === "loadingPrevious"
   ) {
     return;
   }
   const cursor = current.nextCursor;
   const generation = nextRequestGeneration();
-  store.getState().replace(key, {
-    ...current,
-    status: "loadingMore",
-    requestGeneration: generation,
-    errorCode: null,
-  });
+  const release = store.getState().retain(key);
   try {
-    const response = await scopedSearchMessages(spaceId, channelId, current.query, cursor, limit);
-    if (!isLatestSearchGeneration(store, key, generation)) return;
-    store.getState().replace(key, {
-      status: "ready",
-      query: current.query,
-      results: [...current.results, ...response.results].slice(0, MAX_SCOPED_SEARCH_RESULTS),
-      nextCursor: response.nextCursor,
-      errorCode: null,
-      requestGeneration: generation,
-    });
-  } catch (error) {
-    if (!isLatestSearchGeneration(store, key, generation)) return;
     store.getState().replace(key, {
       ...current,
-      status: "error",
+      status: "loadingMore",
       requestGeneration: generation,
-      errorCode: commandErrorCode(error),
+      errorCode: null,
     });
+    try {
+      const response = await scopedSearchMessages(spaceId, channelId, current.query, cursor, limit);
+      if (!isLatestSearchGeneration(store, key, generation)) return;
+      let results = [...current.results, ...response.results];
+      let pages = [...current.pages, { cursor, count: response.results.length }];
+      const before = [...current.before];
+      let nextCursor = response.nextCursor;
+      while (results.length > MAX_SCOPED_SEARCH_RESULTS && pages.length > 1) {
+        const dropped = pages[0]!;
+        pages = pages.slice(1);
+        results = results.slice(dropped.count);
+        before.push(dropped.cursor);
+      }
+      if (results.length > MAX_SCOPED_SEARCH_RESULTS) results = results.slice(0, MAX_SCOPED_SEARCH_RESULTS);
+      store.getState().replace(key, {
+        status: "ready",
+        query: current.query,
+        results,
+        nextCursor,
+        errorCode: null,
+        requestGeneration: generation,
+        pages,
+        before,
+      });
+    } catch (error) {
+      if (!isLatestSearchGeneration(store, key, generation)) return;
+      store.getState().replace(key, {
+        ...current,
+        status: "error",
+        requestGeneration: generation,
+        errorCode: commandErrorCode(error),
+      });
+    }
+  } finally {
+    release();
+  }
+}
+
+/**
+ * Pages the bounded window back toward newer matches by fetching the page recorded in `before`
+ * and dropping the oldest page so the window stays within budget. The next "More results" click
+ * follows the dropped page's cursor again.
+ */
+export async function loadPreviousScopedSearchResults(
+  store: ScopedSearchStore,
+  spaceId: string,
+  channelId: string,
+  limit: number = DEFAULT_SCOPED_SEARCH_PAGE_LIMIT,
+): Promise<void> {
+  const key = scopedSearchKey(spaceId, channelId);
+  const current = store.getState().entries[key];
+  if (
+    current === undefined ||
+    current.before.length === 0 ||
+    current.status === "loading" ||
+    current.status === "loadingMore" ||
+    current.status === "loadingPrevious"
+  ) {
+    return;
+  }
+  const cursor = current.before[current.before.length - 1]!;
+  const generation = nextRequestGeneration();
+  const release = store.getState().retain(key);
+  try {
+    store.getState().replace(key, {
+      ...current,
+      status: "loadingPrevious",
+      requestGeneration: generation,
+      errorCode: null,
+    });
+    try {
+      const response = await scopedSearchMessages(spaceId, channelId, current.query, cursor, limit);
+      if (!isLatestSearchGeneration(store, key, generation)) return;
+      let results = [...response.results, ...current.results];
+      let pages = [{ cursor, count: response.results.length }, ...current.pages];
+      const before = current.before.slice(0, -1);
+      let nextCursor = current.nextCursor;
+      while (results.length > MAX_SCOPED_SEARCH_RESULTS && pages.length > 1) {
+        const dropped = pages[pages.length - 1]!;
+        pages = pages.slice(0, -1);
+        results = results.slice(0, results.length - dropped.count);
+        nextCursor = dropped.cursor;
+      }
+      if (results.length > MAX_SCOPED_SEARCH_RESULTS) results = results.slice(0, MAX_SCOPED_SEARCH_RESULTS);
+      store.getState().replace(key, {
+        status: "ready",
+        query: current.query,
+        results,
+        nextCursor,
+        errorCode: null,
+        requestGeneration: generation,
+        pages,
+        before,
+      });
+    } catch (error) {
+      if (!isLatestSearchGeneration(store, key, generation)) return;
+      store.getState().replace(key, {
+        ...current,
+        status: "error",
+        requestGeneration: generation,
+        errorCode: commandErrorCode(error),
+      });
+    }
+  } finally {
+    release();
   }
 }
 

@@ -415,6 +415,16 @@ impl RunnerSlot {
                     tracing::warn!(%error, "the mini app view could not be hidden after the lock")
                 }
             }
+            // A lock never resumes a realtime session: clear any join intent and keep the
+            // link hidden until a later intentional show.
+            self.leave_realtime();
+            let realtime = lock_host(&self.host)
+                .meta
+                .as_ref()
+                .map(|meta| Arc::clone(&meta.realtime));
+            if let Some(realtime) = realtime {
+                realtime.pause();
+            }
         }
         // An update that landed while the view was building had its notice
         // consumed before the metadata existed; drain everything after the
@@ -568,10 +578,19 @@ impl RunnerSlot {
             CommandError::from_code("webxdc_not_open")
         })?;
         self.record_visibility(visible, native);
-        // A hidden view (minimized to a bubble, covered by a layer or locked) leaves its
-        // realtime channel at once; showing it again does not keep any stale live work.
-        if !visible {
-            self.leave_realtime();
+        // A hidden view (minimized to a bubble, covered by a layer or locked) pauses its
+        // realtime channel; showing it again rejoins for the same intent. Lock and close
+        // teardown call `leave_realtime` first, which clears that intent.
+        let realtime = lock_host(&self.host)
+            .meta
+            .as_ref()
+            .map(|meta| Arc::clone(&meta.realtime));
+        if let Some(realtime) = realtime {
+            if visible {
+                realtime.resume();
+            } else {
+                realtime.pause();
+            }
         }
         Ok(self.status())
     }

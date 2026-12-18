@@ -5,7 +5,7 @@ import { scopedChannelMessagesAround } from "../../bridge/scopedMessagesBridge";
 import { webxdcClose, webxdcOpen, webxdcReclaim } from "../../bridge/webxdcBridge";
 import { dmTransferKey, dmTransfers } from "../messages/dmAttachmentStore";
 import { cancelScopedAttachmentFetch, downloadScopedAttachment } from "../scopedSpaces/scopedAttachmentReceiveActions";
-import { openRunner, reclaimYapp } from "./webxdcRunner";
+import { closeIfShowing, openRunner, reclaimYapp } from "./webxdcRunner";
 import { activateWebxdcAccount, dismissBubble, liveYappSessions, MAX_LIVE_MOBILE_YAPPS, minimizeYapp, requestWebxdcOpen, resumeYapp, retryWebxdcOpen, startWebxdcRunner, webxdcStore, type WebxdcRunner } from "./webxdcStore";
 
 vi.mock("../../bridge/downloadsBridge", () => ({ attachmentDownloadProgress: vi.fn() }));
@@ -226,6 +226,77 @@ it.each(["Android", "iPhone"])("caps %s live runners at two, reclaims the least 
   webxdcStore.setState({ runner: reopened });
   await start({ ...reopened, bundle: { ...reopened.bundle, state: "available" } } as WebxdcRunner);
   expect(webxdcOpen).toHaveBeenCalledWith(first.instance.instance, rect, "Me", app.bundleHash, "Me");
+});
+
+it("waits for a pending close before opening a new mobile runner and drops it on cancellation afterwards", async () => {
+  vi.stubGlobal("navigator", { userAgent: "Android" });
+  let finishClose!: (status: Awaited<ReturnType<typeof webxdcClose>>) => void;
+  vi.mocked(webxdcClose).mockImplementationOnce(
+    () => new Promise((resolve) => { finishClose = resolve; }),
+  );
+  const closing = closeIfShowing("9".repeat(32));
+  const available = { ...runner, bundle: { ...runner.bundle, state: "available" as const } };
+  const opening = start(available);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(webxdcOpen).not.toHaveBeenCalled();
+
+  finishClose({} as Awaited<ReturnType<typeof webxdcClose>>);
+  await closing;
+  await opening;
+  expect(webxdcOpen).toHaveBeenCalledExactlyOnceWith(app.instance, rect, "Me", app.bundleHash, "Me");
+});
+
+it("rejects a mobile open cancelled or swapped account while a close is pending", async () => {
+  vi.stubGlobal("navigator", { userAgent: "Android" });
+  let finishClose!: (status: Awaited<ReturnType<typeof webxdcClose>>) => void;
+  vi.mocked(webxdcClose).mockImplementationOnce(
+    () => new Promise((resolve) => { finishClose = resolve; }),
+  );
+  const closing = closeIfShowing("9".repeat(32));
+  const available = { ...runner, bundle: { ...runner.bundle, state: "available" as const } };
+  const cancelled = start(available);
+  await vi.advanceTimersByTimeAsync(0);
+  controller.abort();
+  await expect(cancelled).rejects.toMatchObject({ code: "attachment_fetch_cancelled" });
+  expect(webxdcOpen).not.toHaveBeenCalled();
+  finishClose({} as Awaited<ReturnType<typeof webxdcClose>>);
+  await closing;
+
+  let finishCloseAgain!: (status: Awaited<ReturnType<typeof webxdcClose>>) => void;
+  vi.mocked(webxdcClose).mockImplementationOnce(
+    () => new Promise((resolve) => { finishCloseAgain = resolve; }),
+  );
+  const closingAgain = closeIfShowing("8".repeat(32));
+  controller = new AbortController();
+  const swapped = openRunner(available, rect, controller.signal, progress);
+  await vi.advanceTimersByTimeAsync(0);
+  webxdcStore.setState({ accountId: "different" });
+  finishCloseAgain({} as Awaited<ReturnType<typeof webxdcClose>>);
+  await closingAgain;
+  await expect(swapped).rejects.toMatchObject({ code: "account_switching" });
+  expect(webxdcOpen).not.toHaveBeenCalled();
+});
+
+it("waits for a suspended runner's pending reclaim before resuming it", async () => {
+  vi.stubGlobal("navigator", { userAgent: "iPhone" });
+  const suspended = { ...runner, phase: "open" as const, suspended: true };
+  webxdcStore.setState({ accountId, minimized: [suspended], runner: null });
+  let finishReclaim!: (status: Awaited<ReturnType<typeof webxdcReclaim>>) => void;
+  vi.mocked(webxdcReclaim).mockImplementationOnce(
+    () => new Promise((resolve) => { finishReclaim = resolve; }),
+  );
+  const reclaiming = reclaimYapp(runner.instance.instance);
+  resumeYapp(runner.instance.instance);
+  const reopened = webxdcStore.getState().runner!;
+  expect(reopened.phase).toBe("opening");
+  const opening = start({ ...reopened, bundle: { ...reopened.bundle, state: "available" } } as WebxdcRunner);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(webxdcOpen).not.toHaveBeenCalled();
+
+  finishReclaim({ storageError: false } as Awaited<ReturnType<typeof webxdcReclaim>>);
+  await reclaiming;
+  await opening;
+  expect(webxdcOpen).toHaveBeenCalledExactlyOnceWith(app.instance, rect, "Me", app.bundleHash, "Me");
 });
 
 it("reclaims through the host handoff and restores a suspended bubble when the handoff fails", async () => {
