@@ -15,10 +15,11 @@ function scroller(stick: StickState = INITIAL_STICK, archived = false) {
     set scrollTop(value) { writes.push(value); top = value; },
   };
   let row: number | null = null;
-  function layout(reader: boolean | ReaderIntent = false, jumping = false, count = 20, displacement?: number, windowingReset = false) {
+  function layout(reader: boolean | ReaderIntent = false, jumping = false, count = 20, displacement?: number,
+    windowingReset = false, settledNewer = false) {
     const intent = typeof reader === "boolean" ? reader ? "either" : null : reader;
     return position.reconcile(box, count, intent, jumping, () => row === null ? null : row - box.scrollTop,
-      () => displacement ?? null, windowingReset);
+      () => displacement ?? null, windowingReset, settledNewer);
   }
   function move(value: number, input = true) {
     top = value;
@@ -69,6 +70,24 @@ describe("one timeline position across layout and input", () => {
     box.scrollHeight -= 300;
     layout();
     expect(box.scrollTop).toBe(2400);
+  });
+
+  it.each([40, 204, 205, 240])("checks follow after a 180 px newer band becomes %i px of messages", (height) => {
+    const { position, box, move, layout } = scroller(INITIAL_STICK, true);
+    box.scrollHeight = 3600 + 180;
+    move(3180);
+    expect(position.atNewest).toBe(false);
+
+    position.windowChanged(false);
+    box.scrollHeight = 3600 + height;
+    expect(layout("down", false, 21, undefined, false, true)).toBe("layout");
+    const gap = box.scrollHeight - box.clientHeight - box.scrollTop;
+    expect(gap).toBe(Math.max(0, height - 180));
+    position.append({ own: false, fromOthers: 1 });
+    box.scrollHeight += 240;
+    layout();
+    expect(box.scrollHeight - box.clientHeight - box.scrollTop).toBe(gap <= 24 ? 0 : gap + 240);
+    expect(position.atNewest).toBe(gap <= 24);
   });
 
   it("does not forget a reader when a replacement window briefly fits the viewport", () => {

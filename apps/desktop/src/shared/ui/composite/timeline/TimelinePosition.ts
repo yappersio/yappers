@@ -89,6 +89,7 @@ export class TimelinePosition {
     drift: () => number | null,
     contentDisplacement: () => number | null = () => null,
     windowingReset = false,
+    settledNewer = false,
   ): "hidden" | "moved" | "layout" {
     if (!count || !viewport.clientHeight || !viewport.scrollHeight) {
       this.restoring = true;
@@ -156,6 +157,10 @@ export class TimelinePosition {
       if (Math.abs(next - top) >= 0.5) viewport.scrollTop = next;
     }
     this.stick = { ...this.stick, lastTop: Math.max(0, Math.min(end, viewport.scrollTop)) };
+    // A short last page can clamp to the live bottom without another reader movement.
+    if (settledNewer && !this.archived && !jumping && end - this.stick.lastTop <= PIN_THRESHOLD_PX) {
+      this.stick = stickToNewest(this.stick);
+    }
     return reader || jumping ? "moved" : "layout";
   }
 }
