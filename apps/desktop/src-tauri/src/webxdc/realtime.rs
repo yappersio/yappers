@@ -706,6 +706,28 @@ mod tests {
         assert!(link.resume_intent(intent).is_some());
         assert!(matches!(&*link.lock(), Channel::Joining { paused: false, .. }));
 
+        // The resumed join installs a fresh live channel: outgoing and incoming frames flow
+        // again for the same intent.
+        let resumed = match &*link.lock() {
+            Channel::Joining { intent, .. } => intent.clone(),
+            _ => panic!("joining intent"),
+        };
+        let (outgoing, mut resumed_frames) = mpsc::channel(OUTGOING_FRAMES);
+        *link.lock() = Channel::Live(Box::new(Live {
+            generation: 2,
+            account: resumed.account,
+            instance: resumed.instance,
+            instance_hex: resumed.instance_hex,
+            state: resumed.state,
+            app: resumed.app,
+            carrier: RealtimeCarrier::Dm,
+            chat_lock: resumed.chat_lock,
+            outgoing,
+        }));
+        assert_eq!(link.send(vec![3]), Ok(()));
+        assert_eq!(resumed_frames.try_recv().unwrap(), vec![3]);
+        assert!(receive_script(b"peer").contains("__webxdcReceiveRealtime(\"cGVlcg==\")"));
+
         link.leave();
         assert!(matches!(&*link.lock(), Channel::Idle));
     }
