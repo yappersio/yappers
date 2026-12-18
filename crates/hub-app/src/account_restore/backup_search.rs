@@ -1822,6 +1822,17 @@ impl HubApp {
         self.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
     }
 
+    #[cfg(test)]
+    pub(crate) async fn retry_from_holder_for_test(
+        self: &Arc<Self>,
+        endpoint: &IrohEndpoint,
+        holder: AccountId,
+        address: IrohEndpointAddr,
+    ) -> RestoreBackupAskOutcome {
+        self.needs_fetch(self.store().local_identity().unwrap().unwrap(), holder, address);
+        self.retry_restore_backup_fetch(endpoint, holder).await.unwrap()
+    }
+
     /// Retry only the original fetch, with the unlocked session. Any installation
     /// still goes through classification, including Skip and late-setting review.
     pub async fn retry_restore_backup_fetch(

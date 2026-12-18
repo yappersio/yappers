@@ -1659,6 +1659,12 @@ async fn restore_after_the_author_is_removed(case: RemovedAuthorCopy) {
     let adopted = if secondary {
         let parked = restored.store().parked_backup_relationships(local).unwrap();
         assert!(!parked.is_empty());
+        let preview = restored.preview_account_backup_merge(&root(&restored), &held).unwrap();
+        assert_eq!(
+            preview.friends.iter().map(|friend| friend.account_id).collect::<std::collections::HashSet<_>>(),
+            [asked_server.account(), asker_server.account(), later_server.account()].into_iter().collect(),
+            "both proof-only repairs and the new friend must be reviewed"
+        );
         let merged = restored
             .merge_account_backup(&root(&restored), &held)
             .unwrap();

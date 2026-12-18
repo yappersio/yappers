@@ -107,7 +107,7 @@ struct FriendWithCopy {
     full: Vec<u8>,
 }
 
-fn friend_with_copy(owner: &Arc<HubApp>, owner_account: AccountId) -> FriendWithCopy {
+fn friend_with_copy(owner: &Arc<HubApp>, owner_account: AccountId, existing: bool) -> FriendWithCopy {
     let (friend, dir) = account();
     let account = friend
         .store()
@@ -137,18 +137,20 @@ fn friend_with_copy(owner: &Arc<HubApp>, owner_account: AccountId) -> FriendWith
             .unwrap();
     }
     let mut full = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..if existing { 3 } else { 0 } {
         full = owner
             .export_account_state(Some(&root(owner)), preferences(), &mut OsEntropy)
             .unwrap()
             .bytes()
             .to_vec();
     }
-    friend
-        .store()
-        .backup_buddies()
-        .hold(account, owner_account, &full, now_ms())
-        .unwrap();
+    if existing {
+        friend
+            .store()
+            .backup_buddies()
+            .hold(account, owner_account, &full, now_ms())
+            .unwrap();
+    }
     FriendWithCopy {
         friend,
         _dir: dir,
@@ -172,14 +174,7 @@ impl FriendWithCopy {
                 copy,
                 now_ms(),
             );
-            if index == 0 {
-                assert_eq!(result.unwrap(), hub_store::HoldOutcome::Installed);
-            } else {
-                assert!(matches!(
-                    result,
-                    Err(hub_store::BackupBuddyStoreError::Conflict)
-                ));
-            }
+            assert_eq!(result.unwrap_or_else(|e| panic!("offer {index}: {e}")), hub_store::HoldOutcome::Installed);
         }
         let held = self
             .friend
@@ -201,15 +196,114 @@ fn seal(app: &HubApp) -> Vec<u8> {
         .to_vec()
 }
 
-/// A5: a restored, still empty device hands out its backups at once, and however far its own
-/// chain runs, none of its copies displaces the richer copy a trusted friend holds: each builds
-/// on nothing. The first takes the second slot. None can prove it continues that copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fxa_after_skip_a_direct_ask_reviews_bobs_eight_instead_of_alices_five() {
+    let service = CurrentService::new(None).await;
+    let fixture = bounded(start_empty_restore(&service)).await;
+    let (owner, app, local) = (&fixture.owner, &fixture.restored, fixture.account);
+    let alice = friend_with_copy(owner, local, false);
+    let bob = friend_with_copy(owner, local, false);
+    let a = bounded(super::BuddyServer::start(alice.friend.clone())).await;
+    let b = bounded(super::BuddyServer::start(bob.friend.clone())).await;
+    let target = bounded(super::BuddyServer::start(app.clone())).await;
+    crate::friend_test_support::know_peer(app, &alice.friend);
+    crate::friend_test_support::know_peer(app, &bob.friend);
+    let mut copies = (0..8).map(|_| seal(owner));
+    let five = copies.nth(4).unwrap();
+    let eight = copies.nth(2).unwrap();
+    let five_key = hub_store::RestoreCopyKey::verify(local, &five).unwrap();
+    let eight_key = hub_store::RestoreCopyKey::verify(local, &eight).unwrap();
+    assert_eq!((five_key.version.counter, eight_key.version.counter), (5, 8));
+    alice.offer_all(local, &[five]);
+    bob.offer_all(local, &[eight]);
+    assert!(app.skip_restore_backup_search());
+    app.replace_app_password_open_root(Some(root(app)));
+    let mut previous = None;
+    for (holder, expected) in [(alice.account, five_key), (bob.account, eight_key)] {
+        assert_eq!(
+            bounded(app.ask_friend_for_restore_backup(target.node.endpoint(), holder, None)).await,
+            crate::RestoreBackupAskOutcome::NeedsConfirm
+        );
+        let Some(crate::RestoreBackupSearchStatus::ConfirmInstall {
+            holder_account, version, review_token: Some(token), preview: Some(_), ..
+        }) = app.restore_backup_search_status() else {
+            panic!("missing direct preview: {:?}", app.restore_backup_search_status());
+        };
+        assert_eq!(holder_account, Some(holder));
+        assert_eq!(version, expected.version.counter);
+        assert_eq!(app.restore_backup_action(), Some(crate::RestoreBackupAction::Review { key: expected, token }));
+        if let Some(old) = previous {
+            assert!(!app.restore_backup_review_current(old));
+            assert!(app.store().found_restore_copy(five_key.ciphertext_hash).unwrap().is_some());
+        }
+        previous = Some(token);
+    }
+    assert!(app.install_reviewed_restore_backup(&root(app), previous.unwrap()).unwrap());
+    assert_eq!(app.installed_restore_backup().unwrap().key, eight_key);
+    bounded(target.shutdown()).await;
+    bounded(b.shutdown()).await;
+    bounded(a.shutdown()).await;
+    service.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fxa_request_retries_the_secondary_space_when_its_manifest_arrives() {
+    let (owner, _dir) = account();
+    let source = bounded(super::BuddyServer::start(owner.clone())).await;
+    let local = source.account();
+    let room = owner.scoped_rooms().create_space(source.node.signing_device(), "Waiting", now_ms()).unwrap().room_id;
+    assert_eq!(owner.scoped_rooms().reconcile_space_directory_for_test(source.node.signing_device(), now_ms()), 1);
+    let secondary = seal(&owner);
+    let key = hub_store::RestoreCopyKey::verify(local, &secondary).unwrap();
+    let friend = friend_with_copy(&owner, local, false);
+    friend.offer_all(local, std::slice::from_ref(&secondary));
+    let holder = bounded(super::BuddyServer::start(friend.friend.clone())).await;
+
+    // The new device initially knows the intermediate and current manifests only.
+    let (middle, _middle_dir) = super::fresh_sibling(&owner);
+    let (app, _app_dir) = super::fresh_sibling(&middle);
+    let target = bounded(super::BuddyServer::start(app.clone())).await;
+    let _ = seal(&middle);
+    let primary = seal(&middle);
+    assert!(app.open_restore_backup_search(now_ms()));
+    app.offer_retrieved_backup_for_restore(&primary).unwrap();
+    app.offer_retrieved_backup_for_restore(&secondary).unwrap();
+    assert!(app.apply_search_candidate_for_test(&root(&app)).unwrap());
+    let installed = app.installed_restore_backup().unwrap();
+    assert!(app.finish_installed_restore_backup(installed.key).unwrap());
+    let branch = || app.store().account_backup_adoptions().restore_branch(key).unwrap().unwrap();
+    let listed = || crate::scoped_room::local_space_directory(&app).unwrap().entries().iter().any(|entry| entry.room_id == room);
+    assert!(!listed());
+    assert_eq!(branch(), hub_store::RestoreBranchState::Incomplete);
+    assert_eq!(app.store().found_restore_copy(key.ciphertext_hash).unwrap().as_ref(), Some(&secondary));
+    super::restore::install_derived_manifest_history(&app, local);
+    app.replace_app_password_open_root(Some(root(&app)));
+    let result = bounded(app.retry_from_holder_for_test(target.node.endpoint(), friend.account, holder.node.endpoint().addr())).await;
+    assert_eq!(result, crate::RestoreBackupAskOutcome::Installed);
+    assert!(listed(), "the successful fresh request must admit the Space");
+    assert_eq!(branch(), hub_store::RestoreBranchState::Complete);
+    assert!(app.store().found_restore_copy(key.ciphertext_hash).unwrap().is_none());
+    assert_eq!(app.installed_restore_backup().unwrap(), installed);
+    bounded(target.shutdown()).await;
+    bounded(holder.shutdown()).await;
+    bounded(source.shutdown()).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_partial_baseline_never_displaces_a_rich_copy() {
+    repeated_restored_backups(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fxa_start_empty_keeps_updating_a_new_holder_after_expiry() {
+    repeated_restored_backups(false).await;
+}
+
+async fn repeated_restored_backups(existing: bool) {
     let service = CurrentService::new(None).await;
     let fixture = bounded(start_empty_restore(&service)).await;
     let (owner, restored, owner_account) = (&fixture.owner, &fixture.restored, fixture.account);
-    let holder = friend_with_copy(owner, owner_account);
+    let holder = friend_with_copy(owner, owner_account, existing);
 
     let first = seal(restored);
     restored
@@ -219,17 +313,25 @@ async fn a_partial_baseline_never_displaces_a_rich_copy() {
         hub_crypto::account_backup::verify_account_backup(&first, owner_account).unwrap();
     assert!(verified.envelope().unsigned.ext.fresh_start.is_none());
     assert!(verified.envelope().unsigned.ext.based_on.is_none());
-    let mut empty = vec![first];
-    for _ in 0..5 {
-        empty.push(seal(restored));
+    let mut window = restored.store().restore_backup_search_window().unwrap().unwrap();
+    window.until_ms = now_ms() - 1;
+    restored.store().write_restore_backup_search_window(window).unwrap();
+    let mut copies = vec![first];
+    for theme in ["light", "dark", "light", "dark", "light"] {
+        let mut settings = preferences();
+        settings.theme = hub_core::bounded::BoundedString::new(theme.to_owned()).unwrap();
+        copies.push(restored.export_account_state(Some(&root(restored)), settings, &mut OsEntropy).unwrap().bytes().to_vec());
     }
-    let (chained, other) = holder.offer_all(owner_account, &empty);
-    assert_eq!(
-        chained.as_deref(),
-        Some(holder.full.as_slice()),
-        "the empty restored account's backup displaced the friend's richer copy"
-    );
-    assert_eq!(other.as_deref(), empty.first().map(Vec::as_slice));
+    let (chained, other) = holder.offer_all(owner_account, &copies);
+    let latest = copies.last().map(Vec::as_slice);
+    if existing {
+        assert_eq!(chained.as_deref(), Some(holder.full.as_slice()));
+        assert_eq!(other.as_deref(), latest);
+    } else {
+        assert_eq!(chained.as_deref(), latest);
+        assert!(other.is_none());
+    }
+    assert_eq!(restored.store().own_account_backup_versions().state(owner_account).unwrap().adopted_floor, None);
     service.shutdown().await;
 }
 
