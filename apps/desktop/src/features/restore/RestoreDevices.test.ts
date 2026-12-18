@@ -237,6 +237,37 @@ it("drops an automatic target whose fresh flags cleared after password entry and
   expect(checkboxes(tree)[0]?.props.checked).toBe(false);
 });
 
+it("removes only the devices confirmed when another row becomes eligible during confirmation (#84)", async () => {
+  const laptop = review("laptop");
+  const phone = review("phone", { lastSeenMs: 100, unused: false, unseenSinceRestore: false });
+  testState.liveDevices = [
+    snapshot("laptop", { lastActiveAtMs: 100, unused: true }),
+    snapshot("phone", { lastActiveAtMs: 100, unused: false, unseenSinceRestore: false }),
+  ];
+  testState.confirm.mockImplementation(async () => {
+    testState.liveDevices = [
+      snapshot("laptop", { lastActiveAtMs: 100, unused: true }),
+      snapshot("phone", { lastActiveAtMs: 200, unused: false, unseenSinceRestore: true }),
+    ];
+    return { status: "confirmed" };
+  });
+  testState.restoreDeviceReview.mockResolvedValue([
+    review("laptop", { lastSeenMs: 200, unused: true }),
+    review("phone", { lastSeenMs: 200, unused: false, unseenSinceRestore: true }),
+  ]);
+  hooks = new DeviceHooks({ accountId: ACCOUNT, devices: [laptop, phone], onDone: vi.fn() });
+  let tree = elementsOf(hooks.render());
+  expect(checkboxes(tree).map((box) => box.props.checked)).toEqual([true, false]);
+
+  (button(tree, text.removeSelected(1)).props.onClick as () => void)();
+  await flush();
+  expect(testState.confirm).toHaveBeenCalledTimes(1);
+  expect(testState.removeDevices).toHaveBeenCalledWith(
+    [{ deviceId: "laptop", deviceGeneration: 1 }],
+    undefined,
+  );
+});
+
 it("preserves a deliberate removal through the fresh post-password check (#84)", async () => {
   const phone = review("phone", { lastSeenMs: null, unused: false, unseenSinceRestore: false });
   testState.liveDevices = [snapshot("phone", { lastActiveAtMs: null, unused: false })];

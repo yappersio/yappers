@@ -874,7 +874,13 @@ export function DevicesStep({ accountId, devices: reviewed, onDone }: { accountI
     const answer = await confirm({ title: text.removeTitle(picked.length), description: text.removeDescription,
       confirmLabel: text.removeSelected(picked.length), tone: "danger" });
     if (answer.status !== "confirmed") return;
-    const targets = restoreRemovalTargets(currentReviewed, liveDevicesOf(accountId), choices);
+    const live = liveDevicesOf(accountId);
+    if (live === null) return;
+    const targets = recheckedRemovalTargets(picked, currentReviewed, live, choices);
+    const dropped = picked.length - targets.length;
+    if (dropped > 0) {
+      toast.show({ tone: "warning", title: text.removeSkipped(dropped), dedupeKey: "restore-remove-skipped" });
+    }
     if (targets.length === 0) return;
     await runRemoval(targets, true, true);
   }
