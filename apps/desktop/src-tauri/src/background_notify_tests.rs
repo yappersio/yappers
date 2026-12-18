@@ -672,6 +672,7 @@ async fn partial_read_after_change(change: NoticeChange) -> Option<Notice> {
         .await
     {
         ChannelRead::Dismiss => None,
+        ChannelRead::Retry => panic!("the page should be readable or permanently archived"),
         ChannelRead::Keep => panic!("the read mention is still on screen"),
         ChannelRead::Replace(post) => {
             let mut replacement = None;
@@ -712,15 +713,28 @@ async fn show_two_mentions(
     room: &mut NoticeRoom,
     session: &BackgroundNoticeSession,
     queue: &AndroidNoticeQueue,
-) -> (AndroidNoticeChannel, RoomScopedReadMarkerPosition, RoomScopedReadMarkerPosition) {
+) -> (
+    AndroidNoticeChannel,
+    RoomScopedReadMarkerPosition,
+    RoomScopedReadMarkerPosition,
+) {
     let first = room.author("@Ada first", &[]).await;
     let second = room.admit("@Ada second", &[]).await;
-    let key = AndroidNoticeChannel { room: room.room, channel: room.channel };
+    let key = AndroidNoticeChannel {
+        room: room.room,
+        channel: room.channel,
+    };
     let post = room.hold_post(session).await.unwrap();
-    assert!(post.display_in(session, queue, &room.reader, |_| Some(None), |notice, _| {
-        assert!(notice.body.contains("2 new messages"), "{notice:?}");
-        true
-    }));
+    assert!(post.display_in(
+        session,
+        queue,
+        &room.reader,
+        |_| Some(None),
+        |notice, _| {
+            assert!(notice.body.contains("2 new messages"), "{notice:?}");
+            true
+        }
+    ));
     (key, first, second)
 }
 
@@ -738,22 +752,39 @@ async fn fxb_review_partial_read_keeps_an_unread_mention_beyond_the_latest_page(
     let account = room.reader_id;
     adopt_notice_read(&room.reader, account, key.room, key.channel, first);
     let stay = session.stay.lock_unpoisoned().clone();
-    let through = room.reader.app().store()
-        .room_scoped_read_marker(account, key.room, key.channel).unwrap();
+    let through = room
+        .reader
+        .app()
+        .store()
+        .room_scoped_read_marker(account, key.room, key.channel)
+        .unwrap();
     let ChannelRead::Replace(post) = queue
-        .after_read_in(&session, &room.reader, account, key, through, stay.as_ref()).await
+        .after_read_in(&session, &room.reader, account, key, through, stay.as_ref())
+        .await
     else {
         panic!("unread second mention disappeared behind ordinary posts");
     };
     assert!(post.preflight(|_| Some(through)));
-    assert!(post.display_in(&session, &queue, &room.reader, |_| Some(through), |notice, tag| {
-        assert_eq!(tag, Some(key.tag()));
-        assert_eq!(notice.body, "New message");
-        true
-    }));
+    assert!(post.display_in(
+        &session,
+        &queue,
+        &room.reader,
+        |_| Some(through),
+        |notice, tag| {
+            assert_eq!(tag, Some(key.tag()));
+            assert_eq!(notice.body, "New message");
+            true
+        }
+    ));
     assert_eq!(queue.displayed.lock_unpoisoned()[&key].count, 1);
-    assert!(matches!(queue.plan_read(account, key, through, stay.as_ref()), ChannelRead::Keep));
-    assert!(matches!(queue.plan_read(account, key, Some(second), stay.as_ref()), ChannelRead::Dismiss));
+    assert!(matches!(
+        queue.plan_read(account, key, through, stay.as_ref()),
+        ChannelRead::Keep
+    ));
+    assert!(matches!(
+        queue.plan_read(account, key, Some(second), stay.as_ref()),
+        ChannelRead::Dismiss
+    ));
 }
 
 #[tokio::test]
@@ -766,21 +797,67 @@ async fn fxb_review_failed_partial_read_retries_the_unread_mention() {
     let stay = session.stay.lock_unpoisoned().clone().unwrap();
     adopt_notice_read(&room.reader, account, key.room, key.channel, first);
     DesktopState::fail_next_notice_marker_read_for_test(key.room);
-    let failed = queue.after_read_in(&session, &room.reader, account, key, Some(first), Some(&stay)).await;
-    if matches!(failed, ChannelRead::Dismiss) {
-        queue.dismissed(key);
-    }
+    let failed = queue
+        .after_read_in(
+            &session,
+            &room.reader,
+            account,
+            key,
+            Some(first),
+            Some(&stay),
+        )
+        .await;
+    let mut dismissed = false;
+    queue.apply_read(
+        (account, key),
+        &stay,
+        failed,
+        false,
+        |_| panic!("a failed read must not display a preview"),
+        || {
+            dismissed = true;
+            true
+        },
+    );
+    assert!(dismissed);
     let work = PendingRetry::Read(account, key);
     assert_eq!(stay.take_ready(), HashSet::from([work]));
+    // A second failure, this time in the initial marker lookup, waits for
+    // a change before another attempt, just like a rejected display.
+    queue.apply_read(
+        (account, key),
+        &stay,
+        ChannelRead::Retry,
+        true,
+        |_| panic!("missing marker"),
+        || true,
+    );
+    assert!(stay.take_ready().is_empty());
+    stay.retry_on_change();
+    assert_eq!(stay.take_ready(), HashSet::from([work]));
     let ChannelRead::Replace(post) = queue
-        .after_read_in(&session, &room.reader, account, key, Some(first), Some(&stay)).await
+        .after_read_in(
+            &session,
+            &room.reader,
+            account,
+            key,
+            Some(first),
+            Some(&stay),
+        )
+        .await
     else {
         panic!("temporary failure lost the displayed coverage");
     };
-    assert!(post.display_in(&session, &queue, &room.reader, |_| Some(Some(first)), |notice, _| {
-        assert_eq!(notice.body, "@Ada second");
-        true
-    }));
+    assert!(post.display_in(
+        &session,
+        &queue,
+        &room.reader,
+        |_| Some(Some(first)),
+        |notice, _| {
+            assert_eq!(notice.body, "@Ada second");
+            true
+        }
+    ));
 }
 
 #[tokio::test]
@@ -853,6 +930,7 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
                         stay.as_ref(),
                     )) {
                         ChannelRead::Keep => {}
+                        ChannelRead::Retry => panic!("unexpected read failure"),
                         ChannelRead::Dismiss => {
                             os.lock_unpoisoned().take();
                             worker.dismissed(key);

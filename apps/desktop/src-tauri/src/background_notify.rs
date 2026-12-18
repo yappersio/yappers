@@ -226,8 +226,8 @@ pub(crate) struct Notice {
 
 pub(crate) type AndroidNoticeTask = Box<dyn FnOnce() + Send>;
 
-/// A displayed notice retains no excerpts. A partial read must resolve a
-/// subject from the current page before asking Android for a replacement.
+/// A displayed notice retains no excerpts. A partial read can show a preview
+/// only for a freshly resolved subject, or a count for posts outside the page.
 #[derive(Clone)]
 struct DisplayedChannel {
     generation: u64,
@@ -242,6 +242,7 @@ struct DisplayedChannel {
 pub(crate) enum ChannelRead {
     Keep,
     Dismiss,
+    Retry,
     Replace(WarmPost),
 }
 
@@ -322,16 +323,20 @@ impl AndroidNoticeQueue {
         locked: bool,
     ) {
         let mut shown = self.displayed.lock_unpoisoned();
-        let Some(mut highest) = unread.iter().map(|message| message.position).max() else {
+        // A replacement may resolve only part of the confirmed set. Preserve
+        // the upper bound even when no preview fits on the current page.
+        let previous = shown.get(&batch.channel).filter(|previous| {
+            previous.stay.ptr_eq(&Arc::downgrade(&post.stay))
+                && (batch.replacement || previous.generation == post.generation)
+        });
+        let Some(highest) = unread
+            .iter()
+            .map(|message| message.position)
+            .chain(previous.map(|p| p.highest))
+            .max()
+        else {
             return;
         };
-        if !batch.replacement
-            && let Some(previous) = shown.get(&batch.channel)
-            && previous.generation == post.generation
-            && previous.stay.ptr_eq(&Arc::downgrade(&post.stay))
-        {
-            highest = highest.max(previous.highest);
-        }
         shown.insert(
             batch.channel,
             DisplayedChannel {
@@ -379,6 +384,7 @@ impl AndroidNoticeQueue {
         // Release all queue and report locks before opening the page. Only
         // already shown, still readable operations may supply the new body.
         let since = post.stay.since;
+        let mut remaining = false;
         let result = state
             .with_background_channel_page(
                 account,
@@ -397,7 +403,7 @@ impl AndroidNoticeQueue {
                         state.chat_lock_is_locked(ChatLockTarget::room(channel.room));
                     batch.hidden |= batch.chat_locked && state.chat_lock_entry_hidden();
                     batch.app_locked |= locked(state);
-                    batch.refresh(
+                    remaining = batch.refresh(
                         &active,
                         account,
                         since,
@@ -410,10 +416,17 @@ impl AndroidNoticeQueue {
                 },
             )
             .await;
-        if result.is_err() || batch.messages.is_empty() {
-            return ChannelRead::Dismiss;
+        use crate::state::{DesktopStateError, ScopedErrorKind};
+        match result {
+            Ok(()) if remaining => plan,
+            Ok(())
+            | Err(DesktopStateError::Scoped(
+                ScopedErrorKind::NotFound
+                | ScopedErrorKind::NotMember
+                | ScopedErrorKind::NoChannelAccess,
+            )) => ChannelRead::Dismiss,
+            Err(_) => ChannelRead::Retry,
         }
-        plan
     }
 
     fn plan_read(
@@ -426,10 +439,10 @@ impl AndroidNoticeQueue {
         let Some(shown) = self.displayed.lock_unpoisoned().get(&channel).cloned() else {
             return ChannelRead::Dismiss;
         };
-        let Some(marker) = through else {
+        if through.is_none() && shown.count != 0 {
             return ChannelRead::Keep;
-        };
-        if marker >= shown.highest {
+        }
+        if through.is_some_and(|marker| marker >= shown.highest) {
             return ChannelRead::Dismiss;
         }
         let Some(stay) = stay.filter(|stay| shown.stay.ptr_eq(&Arc::downgrade(stay))) else {
@@ -445,7 +458,9 @@ impl AndroidNoticeQueue {
         };
         {
             let mut tracked = reported.lock_unpoisoned();
-            tracked.reconcile(marker);
+            if let Some(marker) = through {
+                tracked.reconcile(marker);
+            }
             if tracked.operations.is_empty() {
                 return ChannelRead::Dismiss;
             }
@@ -470,6 +485,45 @@ impl AndroidNoticeQueue {
                 hidden: shown.hidden,
             }),
         })
+    }
+
+    /// Reads and display attempts share one retry budget. Retract the old
+    /// preview immediately, retaining only the information needed to retry.
+    pub(crate) fn apply_read(
+        &self,
+        (account, channel): (AccountId, AndroidNoticeChannel),
+        stay: &Arc<BackgroundStay>,
+        decision: ChannelRead,
+        retry: bool,
+        display: impl FnOnce(WarmPost) -> bool,
+        dismiss: impl FnOnce() -> bool,
+    ) {
+        let work = PendingRetry::Read(account, channel);
+        let failed = match decision {
+            ChannelRead::Keep => false,
+            ChannelRead::Dismiss => {
+                if dismiss() {
+                    self.dismissed(channel);
+                }
+                stay.confirmed(work);
+                return;
+            }
+            ChannelRead::Replace(post) => !display(post),
+            ChannelRead::Retry => true,
+        };
+        if !failed {
+            stay.confirmed(work);
+            return;
+        }
+        dismiss();
+        if let Some(shown) = self.displayed.lock_unpoisoned().get_mut(&channel)
+            && shown.stay.ptr_eq(&Arc::downgrade(stay))
+        {
+            // The failed marker may have covered no reported messages. The
+            // next successful read still has to restore the missing notice.
+            shown.count = 0;
+            stay.rejected(work, retry);
+        }
     }
 
     pub(crate) fn dismissed(&self, channel: AndroidNoticeChannel) {
@@ -1696,8 +1750,13 @@ impl WarmPost {
                 Some(Some(read)) => {
                     // Retire older confirmed counts on the worker. The final
                     // read may advance further while the UI command waits.
-                    batch.reported.lock_unpoisoned().reconcile(read);
-                    batch.messages.iter().any(|item| item.position > read)
+                    let mut reported = batch.reported.lock_unpoisoned();
+                    reported.reconcile(read);
+                    if batch.replacement {
+                        !reported.operations.is_empty()
+                    } else {
+                        batch.messages.iter().any(|item| item.position > read)
+                    }
                 }
             },
         }
@@ -1896,14 +1955,14 @@ impl ChannelBatch {
         since: u64,
         marker: Option<RoomScopedReadMarkerPosition>,
         page: impl Iterator<Item = ChannelNoticeView<'a>>,
-    ) {
+    ) -> bool {
         use crate::state::encode_id;
         let Some(level) = channel_level(
             policy,
             &encode_id(self.channel.room.as_bytes()),
             &encode_id(self.channel.channel.as_bytes()),
         ) else {
-            return;
+            return false;
         };
         let preview = policy.show_content && !self.app_locked && !self.chat_locked;
         let mut reported = self.reported.lock_unpoisoned();
@@ -1929,6 +1988,8 @@ impl ChannelBatch {
                 reported.operations.remove(&id);
             }
         }
+        // Only the operations actually seen on this page could be ruled out.
+        !reported.operations.is_empty()
     }
 
     fn display(
@@ -1955,21 +2016,17 @@ impl ChannelBatch {
             .iter()
             .filter(|m| m.position > reported.read_through && level_admits(level, m.mention))
             .collect();
-        let Some(subject) = channel_subject(&unread) else {
-            return false;
-        };
         // A refresh covers confirmed operations and never records them twice.
         let total = reported.operations.len() + if self.replacement { 0 } else { unread.len() };
+        if total == 0 || (!self.replacement && unread.is_empty()) {
+            return false;
+        }
         let count = u32::try_from(total).unwrap_or(u32::MAX);
         let notice = if self.app_locked || app_locked {
             locked_notice(policy)
-        } else if self.chat_locked {
-            let target = (!self.hidden).then(|| {
-                serde_json::json!({ "kind": "channel", "spaceId": space, "channelId": channel })
-                    .to_string()
-            });
-            chat_locked_notice(policy, target, count)
-        } else {
+        } else if !self.chat_locked
+            && let Some(subject) = channel_subject(&unread)
+        {
             let message = ChannelMessage {
                 sender: policy
                     .contacts
@@ -1983,6 +2040,12 @@ impl ChannelBatch {
                 channel_notice(policy, &space, &channel, &message, false),
                 count,
             )
+        } else {
+            let target = (!self.hidden).then(|| {
+                serde_json::json!({ "kind": "channel", "spaceId": space, "channelId": channel })
+                    .to_string()
+            });
+            chat_locked_notice(policy, target, count)
         };
         if !display(&notice, &unread, total) {
             return false;
