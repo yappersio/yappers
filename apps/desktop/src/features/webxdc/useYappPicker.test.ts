@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  MAX_BUNDLE_BYTES,
   myYappsAddCatalog,
   myYappsAddFile,
   myYappsBundle,
@@ -9,7 +10,8 @@ import type { WebxdcCatalog } from "../../bridge/webxdcBridge";
 
 import { catalogYappPick, fileYappPick, keptYappPick } from "./useYappPicker";
 
-vi.mock("../../bridge/myYappsBridge", () => ({
+vi.mock("../../bridge/myYappsBridge", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../bridge/myYappsBridge")>()),
   myYappsList: vi.fn(),
   myYappsBundle: vi.fn(),
   myYappsAddCatalog: vi.fn(),
@@ -96,6 +98,7 @@ describe("Yapp picker bundle sources", () => {
     const bytes = Uint8Array.of(80, 75, 5, 6);
     const file = {
       name: "board.xdc",
+      size: bytes.byteLength,
       arrayBuffer: async () => bytes.buffer,
     } as File;
 
@@ -107,5 +110,15 @@ describe("Yapp picker bundle sources", () => {
       catalog: null,
     });
     expect(myYappsAddFile).toHaveBeenCalledWith("board.xdc", bytes);
+  });
+
+  it("refuses an oversized or empty .xdc before reading its bytes", async () => {
+    const read = vi.fn(async () => new ArrayBuffer(4));
+    for (const size of [0, MAX_BUNDLE_BYTES + 1]) {
+      const file = { name: "huge.xdc", size, arrayBuffer: read } as unknown as File;
+      await expect(fileYappPick(file)).rejects.toEqual({ code: "webxdc_invalid_bundle" });
+    }
+    expect(read).not.toHaveBeenCalled();
+    expect(myYappsAddFile).not.toHaveBeenCalled();
   });
 });

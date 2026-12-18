@@ -155,4 +155,20 @@ mod tests {
         }));
         assert!(envelope_meta(&bad_request).is_none());
     }
+
+    #[test]
+    fn json_metadata_is_bounded_apart_from_its_base64_payload() {
+        let huge = InvokeBody::Json(serde_json::json!({
+            "request": { "padding": "x".repeat(ENVELOPE_META_MAX_BYTES + 1) },
+            "data": "aGk="
+        }));
+        assert!(envelope_meta(&huge).is_none());
+        let big_data = "A".repeat(300 * 1024);
+        let payload = InvokeBody::Json(serde_json::json!({
+            "request": { "fileName": "app.xdc" },
+            "data": big_data
+        }));
+        let meta = envelope_meta(&payload).expect("the metadata is small without its data");
+        assert!(meta.get("data").is_none());
+    }
 }

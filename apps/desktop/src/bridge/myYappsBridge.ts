@@ -10,7 +10,7 @@ import { array, assertSafeCount, exactKeys, record } from "./scopedValidation";
 
 const BUNDLE_ID = /^[0-9a-f]{64}$/u;
 /** The host's compressed Yapp archive bound (`webxdc::archive::MAX_ARCHIVE_BYTES`). */
-const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
+export const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
 
 export interface OfficialYapp {
   id: string;

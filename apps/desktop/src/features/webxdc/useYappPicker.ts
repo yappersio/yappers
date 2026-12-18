@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { commandErrorCode } from "../../bridge/commandErrors";
 import {
+  MAX_BUNDLE_BYTES,
   myYappsAddCatalog,
   myYappsAddFile,
   myYappsBundle,
@@ -87,6 +88,8 @@ export async function catalogYappPick(
 
 /** A `.xdc` file from this device: read, kept in My Yapps, then handed on. */
 export async function fileYappPick(file: File): Promise<YappPick> {
+  // Refuse an oversized or empty pick before materializing its bytes.
+  if (file.size === 0 || file.size > MAX_BUNDLE_BYTES) throw { code: "webxdc_invalid_bundle" };
   const bytes = new Uint8Array(await file.arrayBuffer().catch(() => {
     throw { code: "webxdc_invalid_bundle" };
   }));
