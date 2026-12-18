@@ -233,8 +233,6 @@ struct OpenMeta {
     replaying: bool,
     /// Note 33, S7: the view's realtime channel, left when the view closes.
     realtime: Arc<RealtimeLink>,
-    /// The view's outbound update queue; reclaim checks it is empty and idle.
-    sends: Arc<bridge::SendQueue>,
     /// This open view's identity: delivery stops if the view is replaced.
     generation: u64,
     /// The chat whose lock stops update delivery as well as writes.
@@ -360,7 +358,6 @@ impl RunnerSlot {
         let key = Arc::new(prepared.key);
         let drain_state = Arc::clone(&state);
         let realtime = Arc::new(RealtimeLink::default());
-        let sends = Arc::new(bridge::SendQueue::default());
         let chat_lock = prepared.lock;
         let scope = BridgeScope {
             account: prepared.account,
@@ -373,7 +370,7 @@ impl RunnerSlot {
             app: Some(app.clone()),
             bridge: Arc::clone(&bridge),
             save: Arc::new(bridge::SaveSchedule::default()),
-            sends: Arc::clone(&sends),
+            sends: Arc::new(bridge::SendQueue::default()),
             realtime: Arc::clone(&realtime),
             yapp,
         };
@@ -389,7 +386,6 @@ impl RunnerSlot {
             state,
             view_url: view_url.clone(),
             realtime,
-            sends,
             chat_lock,
         };
         let request = ViewRequest {
@@ -513,71 +509,6 @@ impl RunnerSlot {
         status.data_dir_removed = Some(removed);
         status.storage_error = storage_error;
         status
-    }
-
-    /// Reclaims a live view for the mobile cap only while its update queue is fully idle:
-    /// no queued or in-flight native update, and the page confirms an empty queue and locks
-    /// new edits against the same edit snapshot. A busy view is refused untouched.
-    pub(crate) async fn reclaim(&self, app: &AppHandle) -> Result<WebxdcStatus, CommandError> {
-        let _operation = self.operation.lock().await;
-        if !self.is_open() {
-            return Ok(self.status());
-        }
-        let (instance, bridge_state, sends) = {
-            let host = lock_host(&self.host);
-            let Some(meta) = host.meta.as_ref() else {
-                return Ok(self.status());
-            };
-            (meta.instance.clone(), Arc::clone(&host.bridge), Arc::clone(&meta.sends))
-        };
-        if !sends.is_idle() {
-            return Err(CommandError::from_code("webxdc_busy"));
-        }
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = format!("reclaim-{}", NEXT.fetch_add(1, Ordering::Relaxed));
-        let script = |phase: &str, argument: String| {
-            format!("window.{phase} && window.{phase}({argument});")
-        };
-        let snapshot = ask_reclaim_page(
-            app,
-            &instance,
-            &bridge_state,
-            &id,
-            script("__webxdcReclaimSnapshot", js::json_for_script(&id)),
-        )
-        .await;
-        let Some(snapshot) = snapshot.filter(|reply| reply.idle && !reply.locked) else {
-            bridge::cancel_reclaim_probe(&bridge_state, &id);
-            return Err(CommandError::from_code("webxdc_busy"));
-        };
-        let processed = lock_bridge(&bridge_state).send_updates >= snapshot.posted;
-        if !processed || !sends.is_idle() {
-            bridge::cancel_reclaim_probe(&bridge_state, &id);
-            return Err(CommandError::from_code("webxdc_busy"));
-        }
-        let lock_script = script(
-            "__webxdcReclaimLock",
-            format!(
-                "{}, {}",
-                js::json_for_script(&id),
-                js::json_for_script(&snapshot.edits)
-            ),
-        );
-        let locked = ask_reclaim_page(app, &instance, &bridge_state, &id, lock_script).await;
-        let ready = locked.is_some_and(|reply| {
-            reply.locked
-                && reply.edits == snapshot.edits
-                && {
-                    let processed = lock_bridge(&bridge_state).send_updates >= reply.posted;
-                    processed && sends.is_idle()
-                }
-        });
-        if !ready {
-            let cancel = script("__webxdcReclaimCancel", js::json_for_script(&id));
-            let _ = view::evaluate(app, instance, cancel).await;
-            return Err(CommandError::from_code("webxdc_busy"));
-        }
-        Ok(self.close_locked(app).await)
     }
 
     pub(crate) async fn set_visible(
@@ -1026,30 +957,6 @@ impl RunnerSlot {
     }
 }
 
-/// Asks the page one idle-reclaim question and waits briefly for its reply. A missing hook,
-/// failed evaluation or timeout answers `None`, so reclaim keeps the view untouched.
-async fn ask_reclaim_page(
-    app: &AppHandle,
-    instance: &str,
-    bridge: &Arc<Mutex<BridgeState>>,
-    id: &str,
-    script: String,
-) -> Option<bridge::ReclaimReply> {
-    let receiver = bridge::begin_reclaim_probe(bridge, id.to_owned());
-    let reply = match view::evaluate(app, instance.to_owned(), script).await {
-        Ok(()) => match tokio::time::timeout(std::time::Duration::from_secs(5), receiver).await {
-            Ok(Ok(reply)) => Some(reply),
-            _ => None,
-        },
-        Err(error) => {
-            tracing::warn!(%error, "mini app idle state could not be read before reclaim");
-            None
-        }
-    };
-    bridge::cancel_reclaim_probe(bridge, id);
-    reply
-}
-
 /// Whether the WebKit block-all rule list is still pending, installed or
 /// failed; a platform without a rule list reports `None`.
 fn content_rules_status(state: Option<&Arc<AtomicU8>>) -> Option<bool> {
@@ -1111,7 +1018,6 @@ struct BuildMeta {
     state: Arc<DesktopState>,
     view_url: String,
     realtime: Arc<RealtimeLink>,
-    sends: Arc<bridge::SendQueue>,
     chat_lock: hub_store::ChatLockTarget,
 }
 
@@ -1143,7 +1049,6 @@ fn open_meta(meta: BuildMeta, facts: ViewFacts) -> OpenMeta {
         last_serial: 0,
         replaying: false,
         realtime: meta.realtime,
-        sends: meta.sends,
         generation: NEXT_VIEW_GENERATION.fetch_add(1, Ordering::Relaxed),
         chat_lock: meta.chat_lock,
     }
@@ -1399,7 +1304,6 @@ mod tests {
                 last_serial: 0,
                 replaying: false,
                 realtime: Arc::new(RealtimeLink::default()),
-                sends: Arc::new(bridge::SendQueue::default()),
                 generation: 1,
                 chat_lock: hub_store::ChatLockTarget::dm(AccountId::from_bytes([8; 32])),
             },
@@ -1502,7 +1406,6 @@ mod tests {
             last_serial: 0,
             replaying: true,
             realtime: Arc::new(RealtimeLink::default()),
-            sends: Arc::new(bridge::SendQueue::default()),
             generation: 2,
             chat_lock: hub_store::ChatLockTarget::dm(peer),
         };
@@ -1655,7 +1558,6 @@ mod tests {
                 last_serial: 0,
                 replaying: true,
                 realtime: Arc::new(RealtimeLink::default()),
-                sends: Arc::new(bridge::SendQueue::default()),
                 generation: 3,
                 chat_lock: hub_store::ChatLockTarget::dm(peer),
             },

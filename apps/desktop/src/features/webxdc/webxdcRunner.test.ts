@@ -2,17 +2,17 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { attachmentDownloadProgress } from "../../bridge/downloadsBridge";
 import { scopedChannelMessagesAround } from "../../bridge/scopedMessagesBridge";
-import { webxdcClose, webxdcOpen, webxdcReclaim } from "../../bridge/webxdcBridge";
+import { webxdcClose, webxdcOpen } from "../../bridge/webxdcBridge";
 import { dmTransferKey, dmTransfers } from "../messages/dmAttachmentStore";
 import { cancelScopedAttachmentFetch, downloadScopedAttachment } from "../scopedSpaces/scopedAttachmentReceiveActions";
-import { closeIfShowing, openRunner, reclaimYapp } from "./webxdcRunner";
-import { activateWebxdcAccount, dismissBubble, liveYappSessions, MAX_LIVE_MOBILE_YAPPS, minimizeYapp, requestWebxdcOpen, resumeYapp, retryWebxdcOpen, startWebxdcRunner, webxdcStore, type WebxdcRunner } from "./webxdcStore";
+import { openRunner } from "./webxdcRunner";
+import { activateWebxdcAccount, dismissBubble, minimizeYapp, requestWebxdcOpen, resumeYapp, retryWebxdcOpen, webxdcStore, type WebxdcRunner } from "./webxdcStore";
 
 vi.mock("../../bridge/downloadsBridge", () => ({ attachmentDownloadProgress: vi.fn() }));
 vi.mock("../../bridge/scopedMessagesBridge", () => ({ scopedChannelMessagesAround: vi.fn() }));
 vi.mock("../../bridge/webxdcBridge", async (original) => ({
   ...(await original<typeof import("../../bridge/webxdcBridge")>()),
-  webxdcChannelInstance: vi.fn(), webxdcClose: vi.fn(), webxdcOpen: vi.fn(), webxdcReclaim: vi.fn(),
+  webxdcChannelInstance: vi.fn(), webxdcClose: vi.fn(), webxdcOpen: vi.fn(),
 }));
 vi.mock("../scopedSpaces/scopedAttachmentReceiveActions", () => ({
   downloadScopedAttachment: vi.fn(), cancelScopedAttachmentFetch: vi.fn(),
@@ -187,162 +187,6 @@ it.each(["Android", "iPhone"])("keeps each %s session alive until its own bubble
   minimizeYapp();
   activateWebxdcAccount(null);
   expect(webxdcStore.getState().minimized).toEqual([]);
-});
-
-it.each(["Android", "iPhone"])("caps %s live runners at two, reclaims the least recently used bubble and reopens it through the open path", async (userAgent) => {
-  vi.stubGlobal("navigator", { userAgent });
-  const first = { ...runner, phase: "open" as const, instance: { ...runner.instance, instance: "1".repeat(32) } };
-  const second = { ...direct, phase: "open" as const, instance: { ...direct.instance, instance: "2".repeat(32) } };
-  const third = { ...direct, phase: "open" as const, instance: { ...direct.instance, instance: "3".repeat(32) } };
-  webxdcStore.setState({ runner: first, minimized: [] });
-  minimizeYapp();
-  webxdcStore.setState({ runner: second });
-  minimizeYapp();
-  expect(webxdcStore.getState().minimized).toEqual([first, second]);
-  expect(MAX_LIVE_MOBILE_YAPPS).toBe(2);
-
-  startWebxdcRunner(third);
-  let state = webxdcStore.getState();
-  expect(state.runner?.instance.instance).toBe(third.instance.instance);
-  expect(state.minimized.find((item) => item.instance.instance === first.instance.instance)?.suspended).toBe(true);
-  expect(state.minimized.find((item) => item.instance.instance === second.instance.instance)?.suspended).toBeUndefined();
-  expect(liveYappSessions(state.runner, state.minimized).map((item) => item.instance.instance))
-    .toEqual([second.instance.instance, third.instance.instance]);
-
-  webxdcStore.setState({ runner: { ...state.runner!, phase: "open" } });
-  resumeYapp(first.instance.instance);
-  state = webxdcStore.getState();
-  expect(state.runner).toMatchObject({
-    instance: { instance: first.instance.instance },
-    phase: "opening",
-    errorCode: null,
-    attempt: 0,
-  });
-  expect(state.runner?.suspended).toBeUndefined();
-  expect(state.minimized.find((item) => item.instance.instance === second.instance.instance)?.suspended).toBe(true);
-  expect(liveYappSessions(state.runner, state.minimized).map((item) => item.instance.instance))
-    .toEqual([third.instance.instance, first.instance.instance]);
-
-  const reopened = state.runner!;
-  webxdcStore.setState({ runner: reopened });
-  await start({ ...reopened, bundle: { ...reopened.bundle, state: "available" } } as WebxdcRunner);
-  expect(webxdcOpen).toHaveBeenCalledWith(first.instance.instance, rect, "Me", app.bundleHash, "Me");
-});
-
-it("waits for a pending close before opening a new mobile runner and drops it on cancellation afterwards", async () => {
-  vi.stubGlobal("navigator", { userAgent: "Android" });
-  let finishClose!: (status: Awaited<ReturnType<typeof webxdcClose>>) => void;
-  vi.mocked(webxdcClose).mockImplementationOnce(
-    () => new Promise((resolve) => { finishClose = resolve; }),
-  );
-  const closing = closeIfShowing("9".repeat(32));
-  const available = { ...runner, bundle: { ...runner.bundle, state: "available" as const } };
-  const opening = start(available);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(webxdcOpen).not.toHaveBeenCalled();
-
-  finishClose({} as Awaited<ReturnType<typeof webxdcClose>>);
-  await closing;
-  await opening;
-  expect(webxdcOpen).toHaveBeenCalledExactlyOnceWith(app.instance, rect, "Me", app.bundleHash, "Me");
-});
-
-it("rejects a mobile open cancelled or swapped account while a close is pending", async () => {
-  vi.stubGlobal("navigator", { userAgent: "Android" });
-  let finishClose!: (status: Awaited<ReturnType<typeof webxdcClose>>) => void;
-  vi.mocked(webxdcClose).mockImplementationOnce(
-    () => new Promise((resolve) => { finishClose = resolve; }),
-  );
-  const closing = closeIfShowing("9".repeat(32));
-  const available = { ...runner, bundle: { ...runner.bundle, state: "available" as const } };
-  const cancelled = start(available);
-  await vi.advanceTimersByTimeAsync(0);
-  controller.abort();
-  await expect(cancelled).rejects.toMatchObject({ code: "attachment_fetch_cancelled" });
-  expect(webxdcOpen).not.toHaveBeenCalled();
-  finishClose({} as Awaited<ReturnType<typeof webxdcClose>>);
-  await closing;
-
-  let finishCloseAgain!: (status: Awaited<ReturnType<typeof webxdcClose>>) => void;
-  vi.mocked(webxdcClose).mockImplementationOnce(
-    () => new Promise((resolve) => { finishCloseAgain = resolve; }),
-  );
-  const closingAgain = closeIfShowing("8".repeat(32));
-  controller = new AbortController();
-  const swapped = openRunner(available, rect, controller.signal, progress);
-  await vi.advanceTimersByTimeAsync(0);
-  webxdcStore.setState({ accountId: "different" });
-  finishCloseAgain({} as Awaited<ReturnType<typeof webxdcClose>>);
-  await closingAgain;
-  await expect(swapped).rejects.toMatchObject({ code: "account_switching" });
-  expect(webxdcOpen).not.toHaveBeenCalled();
-});
-
-it("waits for a suspended runner's pending reclaim before resuming it", async () => {
-  vi.stubGlobal("navigator", { userAgent: "iPhone" });
-  const suspended = { ...runner, phase: "open" as const, suspended: true };
-  webxdcStore.setState({ accountId, minimized: [suspended], runner: null });
-  let finishReclaim!: (status: Awaited<ReturnType<typeof webxdcReclaim>>) => void;
-  vi.mocked(webxdcReclaim).mockImplementationOnce(
-    () => new Promise((resolve) => { finishReclaim = resolve; }),
-  );
-  const reclaiming = reclaimYapp(runner.instance.instance);
-  resumeYapp(runner.instance.instance);
-  const reopened = webxdcStore.getState().runner!;
-  expect(reopened.phase).toBe("opening");
-  const opening = start({ ...reopened, bundle: { ...reopened.bundle, state: "available" } } as WebxdcRunner);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(webxdcOpen).not.toHaveBeenCalled();
-
-  finishReclaim({ storageError: false } as Awaited<ReturnType<typeof webxdcReclaim>>);
-  await reclaiming;
-  await opening;
-  expect(webxdcOpen).toHaveBeenCalledExactlyOnceWith(app.instance, rect, "Me", app.bundleHash, "Me");
-});
-
-it("logs a refused reclaim and restores the bubble, and logs a save error without reopening", async () => {
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-  const suspended = { ...runner, phase: "open" as const, suspended: true };
-  webxdcStore.setState({ accountId, minimized: [suspended], runner: null });
-  vi.mocked(webxdcReclaim).mockResolvedValueOnce({ storageError: false } as Awaited<ReturnType<typeof webxdcReclaim>>);
-  await reclaimYapp(runner.instance.instance);
-  expect(webxdcReclaim).toHaveBeenCalledWith(runner.instance.instance);
-  expect(webxdcStore.getState().minimized[0]?.suspended).toBe(true);
-  expect(warn).not.toHaveBeenCalled();
-
-  vi.mocked(webxdcReclaim).mockRejectedValueOnce({ code: "webxdc_busy" });
-  await expect(reclaimYapp(runner.instance.instance)).resolves.toBeUndefined();
-  expect(warn).toHaveBeenCalledWith(expect.stringContaining("reclaim failed"), "webxdc_busy");
-  expect(webxdcStore.getState().minimized[0]?.suspended).toBeUndefined();
-
-  webxdcStore.setState({ accountId, minimized: [suspended], runner: null });
-  vi.mocked(webxdcReclaim).mockResolvedValueOnce({ storageError: true } as Awaited<ReturnType<typeof webxdcReclaim>>);
-  await expect(reclaimYapp(runner.instance.instance)).resolves.toBeUndefined();
-  expect(warn).toHaveBeenCalledWith(expect.stringContaining("could not save"));
-  expect(webxdcStore.getState().minimized[0]?.suspended).toBe(true);
-});
-
-it("keeps a third mobile runner live when the LRU bubble cannot be reclaimed as idle", async () => {
-  vi.stubGlobal("navigator", { userAgent: "Android" });
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-  const first = { ...runner, phase: "open" as const, instance: { ...runner.instance, instance: "1".repeat(32) } };
-  const second = { ...direct, phase: "open" as const, instance: { ...direct.instance, instance: "2".repeat(32) } };
-  const third = { ...direct, phase: "open" as const, instance: { ...direct.instance, instance: "3".repeat(32) } };
-  webxdcStore.setState({ runner: first, minimized: [] });
-  minimizeYapp();
-  webxdcStore.setState({ runner: second });
-  minimizeYapp();
-  startWebxdcRunner(third);
-  expect(webxdcStore.getState().minimized.find((item) => item.instance.instance === first.instance.instance)?.suspended)
-    .toBe(true);
-
-  vi.mocked(webxdcReclaim).mockRejectedValueOnce({ code: "webxdc_busy" });
-  await reclaimYapp(first.instance.instance);
-  const state = webxdcStore.getState();
-  expect(warn).toHaveBeenCalled();
-  expect(state.minimized.find((item) => item.instance.instance === first.instance.instance)?.suspended)
-    .toBeUndefined();
-  expect(liveYappSessions(state.runner, state.minimized)).toHaveLength(3);
 });
 
 it("keeps the one-view replacement policy on desktop", async () => {

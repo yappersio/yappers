@@ -1455,7 +1455,6 @@ pub(crate) const FREE: &[&str] = &[
     "webxdc_import_answer",
     "webxdc_catalog_fetch",
     "webxdc_close",
-    "webxdc_reclaim",
     "webxdc_e2e_deliver_update",
     "webxdc_e2e_native_windows",
     "webxdc_e2e_forget_instance",

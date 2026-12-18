@@ -770,7 +770,6 @@ pub fn run() {
             webxdc::webxdc_platform_status,
             webxdc::webxdc_open,
             webxdc::webxdc_close,
-            webxdc::webxdc_reclaim,
             webxdc::webxdc_set_visible,
             webxdc::webxdc_video_event,
             webxdc::webxdc_set_bounds,

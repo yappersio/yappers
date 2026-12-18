@@ -222,16 +222,17 @@ fn slots() -> std::sync::MutexGuard<'static, Vec<(String, Arc<StatusSlot>)>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Desktop keeps one live view. On mobile the two-view cap is a frontend reclaim attempt:
-/// a busy view is never closed to make room, so a new view may briefly push the count past it.
-fn live_view_limit(desktop: bool) -> Option<usize> {
-    desktop.then_some(1)
-}
-
 fn reserve_slot(instance: &str) -> Result<Arc<StatusSlot>, CommandError> {
     let mut live = slots();
-    let limit = live_view_limit(cfg!(desktop));
-    let full = limit.is_some_and(|limit| live.len() >= limit);
+    // Android has four isolated service processes. Never evict a running app.
+    let full = if cfg!(target_os = "android") {
+        live.len() >= 4
+    } else {
+        cfg!(desktop) && !live.is_empty()
+    };
+    if full && cfg!(target_os = "android") {
+        return Err(CommandError::from_code("webxdc_session_limit"));
+    }
     if full || live.iter().any(|(id, _)| id == instance) {
         return Err(CommandError::from_code("webxdc_busy"));
     }
@@ -1327,20 +1328,6 @@ pub(crate) async fn webxdc_close(app: AppHandle, instance: Option<String>) -> We
         Ok(slot) => close_slot(&app, &slot).await,
         Err(_) => platform_status(),
     }
-}
-
-/// Reclaim a live mobile view for another runner: flush its queued edits to the native send
-/// queue, save its storage row, then close and release the slot. Failure leaves the view open.
-#[tauri::command]
-pub(crate) async fn webxdc_reclaim(
-    app: AppHandle,
-    instance: String,
-) -> Result<WebxdcStatus, CommandError> {
-    validate_instance(&instance)?;
-    let slot = slot_for(Some(&instance))?;
-    let status = slot.runner.reclaim(&app).await?;
-    release_slot(&slot);
-    Ok(status)
 }
 
 /// Show or hide the native view. The host calls this whenever a modal, menu or
@@ -2474,12 +2461,6 @@ next: milk"
         ] {
             assert!(!is_xdc_url(refused), "{refused} must be refused");
         }
-    }
-
-    #[test]
-    fn the_platform_live_view_limit_keeps_only_the_desktop_single_view() {
-        assert_eq!(live_view_limit(false), None);
-        assert_eq!(live_view_limit(true), Some(1));
     }
 
     #[test]

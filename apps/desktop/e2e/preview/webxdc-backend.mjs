@@ -447,12 +447,6 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
       drawView();
       return status();
     },
-    webxdc_reclaim: ({ instance }) => {
-      if (open?.instance.instance !== instance) return status();
-      open = null;
-      drawView();
-      return status();
-    },
     webxdc_set_visible: ({ visible: next }) => {
       if (open === null) refuse("webxdc_not_open");
       visible = next;

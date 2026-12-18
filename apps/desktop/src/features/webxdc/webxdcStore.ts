@@ -70,12 +70,7 @@ export interface WebxdcRunner {
   errorCode: string | null;
   /** Bumped by Try again so the pane starts the open once more. */
   attempt: number;
-  /** A bubble whose native view was reclaimed; reopening starts the existing open path again. */
-  suspended?: boolean;
 }
-
-/** The live mobile sessions (one foreground and the minimized ones whose views stay alive). */
-export const MAX_LIVE_MOBILE_YAPPS = 2;
 
 /** The host's code for an Android System WebView without the features a mini app view needs. */
 export const WEBVIEW_OUTDATED = "webview_outdated";
@@ -88,7 +83,7 @@ export const ENGINE_CHECK_FAILED = "engine_check_failed";
 export const WEBVIEW_PLAY_URL = "https://play.google.com/store/apps/details?id=com.google.android.webview";
 
 /** The request that opens one app, before the pane exists. */
-export type WebxdcOpenRequest = Omit<WebxdcRunner, "phase" | "errorCode" | "attempt" | "suspended">;
+export type WebxdcOpenRequest = Omit<WebxdcRunner, "phase" | "errorCode" | "attempt">;
 
 /**
  * An open the safety gate stopped: the introduction, then the trust card for one bundle, then a raise
@@ -369,44 +364,11 @@ export function instanceForMessage(
   return state.instances.get(peerAccountId)?.find((instance) => instance.deliveryId === deliveryId);
 }
 
-function withoutSuspended(runner: WebxdcRunner): WebxdcRunner {
-  if (runner.suspended === undefined) return runner;
-  const { suspended: _suspended, ...active } = runner;
-  return active;
-}
-
-/**
- * Bounds the live mobile panes: a third live session reclaims the least recently used
- * minimized runner. Its pane unmounts (closing the native view); its bubble descriptor stays
- * so reopening it goes through the ordinary open and state/update path.
- */
-function boundMobileSessions(runner: WebxdcRunner | null, minimized: readonly WebxdcRunner[]): readonly WebxdcRunner[] {
-  if (!isMobileRuntime()) return minimized;
-  let live = minimized.filter((item) => item.suspended !== true).length
-    + (runner !== null && runner.phase !== "failed" && runner.phase !== "stopped" ? 1 : 0);
-  if (live <= MAX_LIVE_MOBILE_YAPPS) return minimized;
-  const next = [...minimized];
-  for (let index = 0; index < next.length && live > MAX_LIVE_MOBILE_YAPPS; index += 1) {
-    const item = next[index]!;
-    if (item.suspended === true) continue;
-    next[index] = { ...item, suspended: true };
-    live -= 1;
-  }
-  return next;
-}
-
-/** The panes that stay mounted: live minimized runners and the foreground one, never suspended bubbles. */
-export function liveYappSessions(runner: WebxdcRunner | null, minimized: readonly WebxdcRunner[]): readonly WebxdcRunner[] {
-  const live = minimized.filter((item) => item.suspended !== true);
-  return runner ? [...live, runner] : live;
-}
-
-/** Keep the keyed pane mounted on phones until the live mobile cap reclaims it. */
+/** Keep the keyed pane mounted. Its native view and update subscriptions stay alive. */
 export function minimizeYapp(): void {
   const { runner, minimized } = webxdcStore.getState();
   if (runner?.phase !== "open" || !isMobileRuntime()) return;
-  const rest = [...minimized, withoutSuspended(runner)];
-  webxdcStore.setState({ runner: null, minimized: boundMobileSessions(null, rest) });
+  webxdcStore.setState({ runner: null, minimized: [...minimized, runner] });
 }
 
 /** The host closes these native views before removing their storage. */
@@ -427,35 +389,23 @@ export function dismissBubble(instance: string): void {
   }
 }
 
-/** A failed reclaim leaves the native view open: make its bubble live again. */
-export function unsuspendYapp(instance: string): void {
-  const { minimized } = webxdcStore.getState();
-  const bubble = minimized.find((item) => item.instance.instance === instance);
-  if (bubble?.suspended !== true) return;
-  webxdcStore.setState({ minimized: minimized.map((item) => item === bubble ? withoutSuspended(item) : item) });
-}
-
 export function resumeYapp(instance: string): void {
   const { runner, minimized } = webxdcStore.getState();
   const target = minimized.find((item) => item.instance.instance === instance);
   if (!target) return;
   const rest = minimized.filter((item) => item !== target);
-  if (runner?.phase === "open") rest.push(withoutSuspended(runner));
-  const active = target.suspended === true
-    ? { ...withoutSuspended(target), phase: "opening" as const, errorCode: null, attempt: 0 }
-    : withoutSuspended(target);
-  webxdcStore.setState({ runner: active, minimized: boundMobileSessions(active, rest) });
+  if (runner?.phase === "open") rest.push(runner);
+  webxdcStore.setState({ runner: target, minimized: rest });
 }
 
 /** Load the app's pane; only the gate's answered opens reach here. */
-export function startWebxdcRunner(request: WebxdcOpenRequest): void {
+function startWebxdcRunner(request: WebxdcOpenRequest): void {
   const { runner, minimized } = webxdcStore.getState();
   const id = request.instance.instance;
   if (runner?.instance.instance === id && runner.phase === "open") return;
   const rest = minimized.filter((item) => item.instance.instance !== id);
-  if (isMobileRuntime() && runner?.phase === "open") rest.push(withoutSuspended(runner));
-  const next: WebxdcRunner = { ...request, phase: "opening", errorCode: null, attempt: 0 };
-  webxdcStore.setState({ runner: next, minimized: boundMobileSessions(next, rest) });
+  if (isMobileRuntime() && runner?.phase === "open") rest.push(runner);
+  webxdcStore.setState({ runner: { ...request, phase: "opening", errorCode: null, attempt: 0 }, minimized: rest });
 }
 
 /** Every open that reached the permission check; a newer one makes an older answer stale. */

@@ -324,10 +324,6 @@ mod tests {
             "MAX_QUEUED_BYTES",
             "SEND_SPACING_MS",
             "webxdc sendUpdate queue is full",
-            "__webxdcReclaimSnapshot",
-            "__webxdcReclaimLock",
-            "__webxdcReclaimCancel",
-            "type: \"reclaim-state\"",
             // Note 33, S7: realtime, bytes only, through the same bridge.
             "joinRealtimeChannel: joinRealtimeChannel",
             // Standard webxdc additions: a chat draft and the system picker.

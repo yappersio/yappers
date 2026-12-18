@@ -56,7 +56,7 @@ import { bringBackTargetOfRunner } from "./yappBringBack";
 import { BringBackIconButton, useBringBack } from "./yappBringBackUi";
 import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { WebviewUpdateButton, WebxdcAppIcon, webxdcDisplayName } from "./WebxdcCard";
-import { closeIfShowing, closeWebxdcRunner, openRunner, reclaimYapp, viewRect, type BundleProgress } from "./webxdcRunner";
+import { closeIfShowing, closeWebxdcRunner, openRunner, viewRect, type BundleProgress } from "./webxdcRunner";
 import {
   handleWebxdcBundleChanged,
   markWebxdcWebviewOutdated,
@@ -64,7 +64,6 @@ import {
   openWebxdcInfo,
   retryWebxdcOpen,
   setWebxdcRunnerPhase,
-  webxdcStore,
   type WebxdcRunner,
 } from "./webxdcStore";
 import { webxdcChatRoute } from "./webxdcChatRoute";
@@ -425,7 +424,6 @@ export function WebxdcRunnerPane({ runner, accountId, senderName, minimized = fa
   useEffect(() => {
     setLive(false);
     setRefused(null);
-    if (minimized) return undefined;
     let stopped = false;
     let unlisten: (() => void) | null = null;
     void listenWebxdcRealtime((change) => {
@@ -440,7 +438,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName, minimized = fa
       stopped = true;
       unlisten?.();
     };
-  }, [instance.instance, minimized]);
+  }, [instance.instance]);
 
   // HUNT-apps-2: an update the host refused to author (past the app's pace, a conflict) is told
   // to the user, once per refusal, never silently dropped.
@@ -532,15 +530,9 @@ export function WebxdcRunnerPane({ runner, accountId, senderName, minimized = fa
     await webxdcImportAnswer(request.instance, request.id, picked).catch(() => undefined);
   }, [text.importTooLarge]);
 
-  // Leaving the pane reclaims a suspended view only if the host finds it idle, else restores it;
-  // or closes the view it opened.
+  // Leaving the pane (another app replaces it, or the account swaps) closes the view it opened.
   useEffect(() => () => {
-    const current = latest.current.instance.instance;
-    const suspended = webxdcStore.getState().minimized.some(
-      (item) => item.instance.instance === current && item.suspended === true,
-    );
-    if (suspended) void reclaimYapp(current);
-    else if (opened.current !== null || latest.current.phase === "open") void closeIfShowing(current);
+    if (opened.current !== null) void closeIfShowing(opened.current);
   }, []);
 
   const bringBack = useBringBack(bringBackTargetOfRunner(accountId, runner.chat, instance, senderName));

@@ -568,16 +568,6 @@ export async function webxdcClose(instance?: string): Promise<WebxdcStatus> {
   return parseWebxdcStatus(await invoke<unknown>("webxdc_close", instance ? { instance } : undefined));
 }
 
-/**
- * Reclaim a suspended mobile view when the host finds it fully idle: its update queue is empty
- * and the page confirms no edit, then it saves its storage row and closes it. A busy view is left
- * open and the command refuses without touching it.
- */
-export async function webxdcReclaim(instance: string): Promise<WebxdcStatus> {
-  assertHexId(instance, "instance");
-  return parseWebxdcStatus(await invoke<unknown>("webxdc_reclaim", { instance }));
-}
-
 export async function webxdcSetVisible(visible: boolean, instance?: string): Promise<WebxdcStatus> {
   return parseWebxdcStatus(await invoke<unknown>("webxdc_set_visible", { visible, instance }));
 }

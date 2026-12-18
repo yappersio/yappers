@@ -21,7 +21,7 @@ import { MobileYappBubbles } from "./MobileYappBubbles";
 import { WebxdcRunnerPane } from "./WebxdcRunnerPane";
 import { clearWebxdcDrafts, receiveWebxdcDraft } from "./webxdcDraft";
 import { closeWebxdcRunner } from "./webxdcRunner";
-import { activateWebxdcAccount, liveYappSessions, useWebxdcStore, webxdcChatLockKey, webxdcStore } from "./webxdcStore";
+import { activateWebxdcAccount, useWebxdcStore, webxdcChatLockKey, webxdcStore } from "./webxdcStore";
 import { startYappThemeSync } from "./webxdcTheme";
 
 function closeCoveredSessions(all: boolean) {
@@ -90,8 +90,8 @@ export function WebxdcHost({ accountId, profileName }: { accountId: string; prof
     return () => document.removeEventListener("visibilitychange", closeIfHidden);
   }, []);
 
-  // Stable sibling keys keep live minimized views alive; a reclaimed bubble renders no pane.
-  const sessions = liveYappSessions(runner, minimized);
+  // Stable sibling keys keep the native view, playback and bridge listeners alive on minimize.
+  const sessions = runner ? [...minimized, runner] : minimized;
   return (
     <>
       {sessions.map((app) => (

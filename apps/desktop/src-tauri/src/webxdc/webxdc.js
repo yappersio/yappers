@@ -131,10 +131,6 @@
   var tokens = SEND_BURST;
   var tokenTime = Date.now();
   var timer = null;
-  var acceptedEdits = 0;
-  var postedUpdates = 0;
-  // Set by the host's idle-reclaim check just before closing; new edits are refused while set.
-  var reclaimLock = null;
 
   function refillTokens(now) {
     if (tokens >= SEND_BURST) {
@@ -162,7 +158,6 @@
       };
       if (entry.checkpoint) message.checkpoint = true;
       post(message);
-      postedUpdates += 1;
     }
     if (queued.length > 0) {
       timer = setTimeout(
@@ -185,9 +180,6 @@
 
   function enqueueUpdate(update, description, checkpoint) {
     if (!initial.canWrite) return;
-    if (reclaimLock !== null) {
-      throw new Error("webxdc sendUpdate is unavailable while the app is closing");
-    }
     var text;
     try {
       text = JSON.stringify(update);
@@ -215,44 +207,7 @@
     }
     queued.push(entry);
     queuedBytes += entry.bytes;
-    acceptedEdits += 1;
     if (timer === null) pump();
-  }
-
-  function queueState(id, idle, locked) {
-    post({
-      type: "reclaim-state",
-      id: id,
-      idle: idle,
-      locked: locked,
-      edits: acceptedEdits,
-      posted: postedUpdates
-    });
-  }
-
-  // Reclaim asks twice: first whether the send queue is empty (no lock), then to lock the page
-  // if no edit was accepted since that snapshot. Any edit between the two makes the lock fail
-  // and stays queued; once locked, new updates throw instead of being accepted and lost.
-  function reclaimSnapshot(id) {
-    queueState(id, queued.length === 0 && timer === null, false);
-  }
-
-  function reclaimLockAt(id, edits) {
-    if (
-      reclaimLock !== null ||
-      queued.length > 0 ||
-      timer !== null ||
-      acceptedEdits !== edits
-    ) {
-      queueState(id, false, false);
-      return;
-    }
-    reclaimLock = id;
-    queueState(id, true, true);
-  }
-
-  function reclaimCancel(id) {
-    if (reclaimLock === id) reclaimLock = null;
   }
 
   // Every update this page has received, in host serial order. The host
@@ -1213,10 +1168,7 @@
     __webxdcImportBegin: beginImport,
     __webxdcImportChunk: importChunk,
     __webxdcImportEnd: endImport,
-    __webxdcExportState: postExportState,
-    __webxdcReclaimSnapshot: reclaimSnapshot,
-    __webxdcReclaimLock: reclaimLockAt,
-    __webxdcReclaimCancel: reclaimCancel
+    __webxdcExportState: postExportState
   };
   // Every Yapp gets the hook, locked before its own code runs, so a Yapp that opted out of the
   // theme cannot plant its own and read the host's look: for it the hook does nothing.

@@ -120,15 +120,6 @@ enum BridgeMessage {
         #[serde(default)]
         checkpoint: bool,
     },
-    /// The page's answer to the host's idle-reclaim snapshot: `locked` says its queue was
-    /// empty and new updates are paused until the view closes (or the host cancels).
-    ReclaimState {
-        id: String,
-        idle: bool,
-        locked: bool,
-        edits: u64,
-        posted: u64,
-    },
     Storage {
         op: StorageOperation,
         #[serde(default)]
@@ -326,21 +317,6 @@ struct PendingSend {
     checkpoint: bool,
 }
 
-/// What the page answered to the idle-reclaim snapshot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ReclaimReply {
-    pub(crate) idle: bool,
-    pub(crate) locked: bool,
-    pub(crate) edits: u64,
-    pub(crate) posted: u64,
-}
-
-/// One in-flight idle-reclaim snapshot query.
-struct ReclaimProbe {
-    id: String,
-    done: Option<tokio::sync::oneshot::Sender<ReclaimReply>>,
-}
-
 /// One `sendToChat` file still arriving as base64 pieces. Its text is kept
 /// until the whole file is here, so the draft lands as one piece of work.
 struct PendingChatDraft {
@@ -423,32 +399,6 @@ pub(crate) struct BridgeState {
     pub(crate) video_session: Option<String>,
     video_limiter: RateLimiter,
     video_load_limiter: RateLimiter,
-    /// Every `send-update` that reached the bridge (compared with the page's posted count).
-    pub(crate) send_updates: u64,
-    reclaim: Option<ReclaimProbe>,
-}
-
-/// Asks the page for an idle snapshot before reclaiming its view. Registers the one-shot
-/// answer first so a fast page reply cannot race the caller.
-pub(crate) fn begin_reclaim_probe(
-    bridge: &Arc<Mutex<BridgeState>>,
-    id: String,
-) -> tokio::sync::oneshot::Receiver<ReclaimReply> {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    let mut state = lock_bridge(bridge);
-    state.reclaim = Some(ReclaimProbe {
-        id,
-        done: Some(sender),
-    });
-    receiver
-}
-
-/// Drops an idle-reclaim probe after a timeout or failed script evaluation.
-pub(crate) fn cancel_reclaim_probe(bridge: &Arc<Mutex<BridgeState>>, id: &str) {
-    let mut state = lock_bridge(bridge);
-    if state.reclaim.as_ref().is_some_and(|probe| probe.id == id) {
-        state.reclaim = None;
-    }
 }
 
 impl BridgeState {
@@ -592,17 +542,6 @@ pub(crate) struct BridgeScope {
 pub(crate) struct SendQueue {
     queue: Mutex<VecDeque<PendingSend>>,
     running: AtomicBool,
-    /// One update the worker popped and is authoring/sending right now.
-    in_flight: AtomicU64,
-}
-
-/// Keeps one popped update counted as in flight until the worker finishes it.
-struct SendLease<'a>(&'a SendQueue);
-
-impl Drop for SendLease<'_> {
-    fn drop(&mut self) {
-        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
-    }
 }
 
 impl SendQueue {
@@ -615,11 +554,8 @@ impl SendQueue {
         Ok(())
     }
 
-    fn pop(&self) -> Option<(PendingSend, SendLease<'_>)> {
-        let mut queue = self.queue.lock().ok()?;
-        let send = queue.pop_front()?;
-        self.in_flight.fetch_add(1, Ordering::SeqCst);
-        Some((send, SendLease(self)))
+    fn pop(&self) -> Option<PendingSend> {
+        self.queue.lock().ok()?.pop_front()
     }
 
     fn is_empty(&self) -> bool {
@@ -627,14 +563,6 @@ impl SendQueue {
             .lock()
             .map(|queue| queue.is_empty())
             .unwrap_or(true)
-    }
-
-    /// Whether no update is queued and none is being authored/sent right now.
-    pub(crate) fn is_idle(&self) -> bool {
-        let Ok(queue) = self.queue.lock() else {
-            return false;
-        };
-        queue.is_empty() && self.in_flight.load(Ordering::SeqCst) == 0
     }
 
     fn start_running(&self) -> bool {
@@ -713,7 +641,6 @@ pub(crate) fn handle(scope: &BridgeScope, request: Request<String>) {
     if !matches!(
         kind,
         "send-update"
-            | "reclaim-state"
             | "storage"
             | "heartbeat"
             | "realtime-join"
@@ -759,7 +686,6 @@ fn has_only_fields(value: &Value, kind: &str) -> bool {
     };
     let allowed: &[&str] = match kind {
         "send-update" => &["type", "payload", "summary", "checkpoint"],
-        "reclaim-state" => &["type", "id", "idle", "locked", "edits", "posted"],
         "storage" => &["type", "op", "key", "value"],
         "heartbeat" | "realtime-join" | "realtime-leave" => &["type"],
         "realtime-send" => &["type", "data"],
@@ -796,7 +722,6 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
             summary,
             checkpoint,
         } => {
-            bridge.send_updates = bridge.send_updates.saturating_add(1);
             if !scope.can_write {
                 bridge.drop_message("read-only");
                 return Applied::Nothing;
@@ -832,29 +757,6 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
             }) {
                 Ok(()) => kick_send_worker(scope),
                 Err(()) => bridge.drop_message("update-queue-full"),
-            }
-            Applied::Nothing
-        }
-        BridgeMessage::ReclaimState {
-            id,
-            idle,
-            locked,
-            edits,
-            posted,
-        } => {
-            if let Some(probe) = bridge.reclaim.as_mut()
-                && probe.id == id
-            {
-                if let Some(done) = probe.done.take() {
-                    let _ = done.send(ReclaimReply {
-                        idle,
-                        locked,
-                        edits,
-                        posted,
-                    });
-                }
-            } else {
-                bridge.drop_message("reclaim-mismatch");
             }
             Applied::Nothing
         }
@@ -1446,7 +1348,7 @@ fn kick_send_worker(scope: &BridgeScope) {
     let bridge = Arc::clone(&scope.bridge);
     let task = async move {
         loop {
-            let Some((send, lease)) = sends.pop() else {
+            let Some(send) = sends.pop() else {
                 if !sends.stop_running() {
                     return;
                 }
@@ -1454,10 +1356,7 @@ fn kick_send_worker(scope: &BridgeScope) {
             };
             let payload = match serde_json::to_string(&send.payload) {
                 Ok(payload) => payload,
-                Err(_) => {
-                    drop(lease);
-                    continue;
-                }
+                Err(_) => continue,
             };
             if let Err(error) = state
                 .webxdc_send_update(
@@ -2976,74 +2875,6 @@ mod tests {
             start + Duration::from_secs(1),
         );
         assert_eq!(lock_bridge(&bridge).rate_limited, 1);
-    }
-
-    #[test]
-    fn reclaim_probe_answers_once_and_the_send_queue_tracks_in_flight_updates() {
-        let bridge = bridge();
-        let (scope, _directory) = scope(Arc::clone(&bridge), true);
-        assert!(scope.sends.is_idle());
-        let mut probe = begin_reclaim_probe(&scope.bridge, "reclaim-1".to_owned());
-        apply_at(
-            &scope,
-            BridgeMessage::ReclaimState {
-                id: "reclaim-1".to_owned(),
-                idle: true,
-                locked: true,
-                edits: 3,
-                posted: 2,
-            },
-            Instant::now(),
-        );
-        assert_eq!(
-            probe.try_recv().unwrap(),
-            ReclaimReply {
-                idle: true,
-                locked: true,
-                edits: 3,
-                posted: 2
-            }
-        );
-        apply_at(
-            &scope,
-            BridgeMessage::ReclaimState {
-                id: "reclaim-1".to_owned(),
-                idle: true,
-                locked: true,
-                edits: 3,
-                posted: 2,
-            },
-            Instant::now(),
-        );
-        assert_eq!(lock_bridge(&bridge).last_dropped, "reclaim-mismatch");
-        let mut probe = begin_reclaim_probe(&scope.bridge, "reclaim-2".to_owned());
-        cancel_reclaim_probe(&scope.bridge, "reclaim-2");
-        apply_at(
-            &scope,
-            BridgeMessage::ReclaimState {
-                id: "reclaim-2".to_owned(),
-                idle: true,
-                locked: true,
-                edits: 0,
-                posted: 0,
-            },
-            Instant::now(),
-        );
-        assert!(probe.try_recv().is_err(), "a cancelled probe gets no answer");
-        assert_eq!(lock_bridge(&bridge).last_dropped, "reclaim-mismatch");
-
-        apply_at(
-            &scope,
-            update(r#"{"n":1}"#),
-            Instant::now(),
-        );
-        assert_eq!(lock_bridge(&bridge).send_updates, 1);
-        assert!(!scope.sends.is_idle(), "a queued update is unfinished");
-        let (send, lease) = scope.sends.pop().expect("one queued update");
-        assert_eq!(send.payload, serde_json::json!({ "n": 1 }));
-        assert!(!scope.sends.is_idle(), "a popped update is still in flight");
-        drop(lease);
-        assert!(scope.sends.is_idle());
     }
 
     #[test]
