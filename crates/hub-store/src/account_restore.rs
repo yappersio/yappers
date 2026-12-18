@@ -1796,6 +1796,84 @@ mod tests {
     }
 
     #[test]
+    fn fxar_bad_local_seals_are_archived_and_the_next_export_restarts_the_chain() {
+        use hub_core::account_backup::AccountBackupExt;
+        use hub_crypto::account_backup::verify_account_backup;
+
+        let ActivationFixture {
+            _dir: dir,
+            store,
+            password,
+            ..
+        } = activation_fixture();
+        let identity = store.local_identity().unwrap().unwrap();
+        let owner = identity.account_id();
+        let key = crate::own_account_backup_versions::local_seal_key(identity);
+        let seal = |store: &Store, based_on| {
+            let versions = store.own_account_backup_versions();
+            assert_eq!(
+                versions.export_predecessor(identity, false).unwrap(),
+                based_on
+            );
+            let root = store
+                .vault()
+                .unlock_root_password(
+                    crate::VaultKey::new(owner, VaultRecordKind::Root),
+                    &password,
+                    200,
+                )
+                .unwrap();
+            let binding = versions.prepare_export_binding(identity).unwrap();
+            let version = versions.reserve_export(&binding, 0).unwrap();
+            let bytes = root
+                .seal_account_backup_with(
+                    version,
+                    1,
+                    b"sealed state",
+                    AccountBackupExt {
+                        based_on,
+                        author_device_generation: Some(identity.device_generation()),
+                        ..Default::default()
+                    },
+                    &mut hub_crypto::OsEntropy,
+                )
+                .unwrap();
+            let verified = verify_account_backup(&bytes, owner).unwrap();
+            versions
+                .observe_export_signed_floor(&binding, &verified)
+                .unwrap();
+            assert_eq!(versions.state(owner).unwrap().adopted_floor, None);
+            version
+        };
+        let mut last = seal(&store, None);
+        let mut store = store;
+        for damage in [b"bad".to_vec(), u64::MAX.to_be_bytes().to_vec()] {
+            let write = store.database().begin_write().unwrap();
+            write
+                .open_table(schema::RESTORE_BACKUP_SEARCH)
+                .unwrap()
+                .insert(key.as_slice(), damage.as_slice())
+                .unwrap();
+            write.commit().unwrap();
+            drop(store);
+            store = Store::open(Some(dir.path())).unwrap();
+            assert_eq!(store.local_identity().unwrap(), Some(identity));
+            let fresh = seal(&store, None);
+            assert!(fresh.counter > last.counter);
+            drop(store);
+            store = Store::open(Some(dir.path())).unwrap();
+            last = seal(&store, Some(fresh));
+            let archive = crate::restore_backup_search::archive_key(&key, &damage);
+            let read = store.database().begin_read().unwrap();
+            let table = read.open_table(schema::RESTORE_BACKUP_SEARCH).unwrap();
+            assert_eq!(
+                table.get(archive.as_slice()).unwrap().unwrap().value(),
+                damage
+            );
+        }
+    }
+
+    #[test]
     fn word_restore_self_activation_is_atomic_bound_to_install_and_survives_restart() {
         let fixture = activation_fixture();
         let identity = fixture.store.local_identity().unwrap().unwrap();

@@ -324,7 +324,7 @@ pub(crate) fn abandon_in_write(write: &redb::WriteTransaction) -> Result<(), Sto
     Ok(())
 }
 
-fn archive_key(key: &[u8], bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn archive_key(key: &[u8], bytes: &[u8]) -> Vec<u8> {
     [
         b"isolated-restore/1/".as_slice(),
         key,

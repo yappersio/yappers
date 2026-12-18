@@ -16,7 +16,7 @@ use crate::{LocalIdentity, Store, StoreError, schema};
 
 // Independent of the window lifetime. Never infer this counter from a reservation
 // or a signed copy merely encountered during recovery.
-fn local_seal_key(identity: LocalIdentity) -> Vec<u8> {
+pub(crate) fn local_seal_key(identity: LocalIdentity) -> Vec<u8> {
     [
         b"local-seal/1/".as_slice(),
         identity.account_id().as_bytes(),

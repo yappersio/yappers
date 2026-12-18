@@ -213,6 +213,10 @@ async fn a_friend_removed_after_the_copy_stays_removed_and_is_not_listed() {
         .merge_account_backup(&owner_root, copy.bytes())
         .unwrap();
     assert_eq!(merged.contacts, 0);
+    assert!(
+        merged.is_complete(),
+        "an intentional removal needs no retry: {merged:?}"
+    );
     assert_eq!(
         relationship_document(&owner, local, friend_server.account()),
         pair,
@@ -337,6 +341,10 @@ async fn a_peer_blocked_after_the_copy_gets_no_relationship_records() {
         .merge_account_backup(&target_root, copy.bytes())
         .unwrap();
     assert_eq!(merged.contacts, 0);
+    assert!(
+        merged.is_complete(),
+        "a blocked peer needs no retry: {merged:?}"
+    );
     assert!(
         relationship_document(&target, local, friend_server.account()).is_none(),
         "the blocked peer's pair takes no record from the copy"

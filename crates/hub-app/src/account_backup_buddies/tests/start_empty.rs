@@ -204,6 +204,128 @@ fn seal(app: &HubApp) -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fxar_unreadable_nine_leaves_eight_on_the_second_ask() {
+    ask_for_two_versions(false, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fxar_conflicting_nine_does_not_hide_eight() {
+    ask_for_two_versions(true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fxar_only_an_isolated_answer_reports_no_copy() {
+    ask_for_two_versions(true, false).await;
+}
+
+async fn ask_for_two_versions(conflict: bool, include_eight: bool) {
+    use crate::{RestoreBackupAction, RestoreBackupAskOutcome, RestoreBackupSearchStatus};
+    use hub_core::{
+        account_backup::AccountBackupVersion, account_state_export::ACCOUNT_STATE_EXPORT_SCHEMA,
+        ids::DeviceId,
+    };
+    let (owner, _dir) = account();
+    let local = root(&owner).root().account_id();
+    let signer = root(&owner);
+    let body = signer.open_account_backup(&seal(&owner)).unwrap();
+    let make = |counter, bytes: &[u8]| {
+        signer
+            .seal_account_backup(
+                AccountBackupVersion {
+                    counter,
+                    author_device_id: DeviceId::from_bytes([91; 32]),
+                },
+                ACCOUNT_STATE_EXPORT_SCHEMA,
+                bytes,
+                &mut OsEntropy,
+            )
+            .unwrap()
+    };
+    let nine = make(
+        9,
+        if conflict {
+            &body
+        } else {
+            b"unreadable signed state"
+        },
+    );
+    let eight = make(8, &body);
+    let nine_key = hub_store::RestoreCopyKey::verify(local, &nine).unwrap();
+    let eight_key = hub_store::RestoreCopyKey::verify(local, &eight).unwrap();
+    let holder = friend_with_copy(&owner, local, false);
+    holder.offer_all(local, std::slice::from_ref(&nine));
+    if include_eight {
+        holder.offer_all(local, std::slice::from_ref(&eight));
+    }
+    let server = bounded(super::BuddyServer::start(holder.friend.clone())).await;
+    let (app, _target_dir) = super::fresh_sibling(&owner);
+    let target = bounded(super::BuddyServer::start(app.clone())).await;
+    assert!(app.open_restore_backup_search(now_ms()));
+    app.replace_app_password_open_root(Some(root(&app)));
+    let ask = || {
+        app.retry_from_holder_for_test(
+            target.node.endpoint(),
+            holder.account,
+            server.node.endpoint().addr(),
+        )
+    };
+    if conflict {
+        let known = make(9, &body);
+        let verified = hub_crypto::account_backup::verify_account_backup(&known, local).unwrap();
+        app.store()
+            .own_account_backup_versions()
+            .observe_signed_floor(local, &verified)
+            .unwrap();
+    } else {
+        assert_eq!(bounded(ask()).await, RestoreBackupAskOutcome::Unreachable);
+        assert!(
+            app.account_restore
+                .search
+                .is_unusable(&nine_key.ciphertext_hash)
+        );
+        assert!(app.pending_account_backup_adoption().unwrap().is_none());
+        assert_eq!(
+            app.store()
+                .found_restore_copy(nine_key.ciphertext_hash)
+                .unwrap(),
+            Some(nine.clone())
+        );
+    }
+    let answer = bounded(ask()).await;
+    if conflict {
+        assert!(
+            app.store()
+                .has_isolated_restore_copy(nine_key.ciphertext_hash, &nine)
+                .unwrap()
+        );
+    }
+    if include_eight {
+        assert_eq!(answer, RestoreBackupAskOutcome::NeedsConfirm);
+        assert!(
+            matches!(app.restore_backup_search_status(), Some(RestoreBackupSearchStatus::ConfirmInstall {
+            version: 8, preview: Some(_), holder_account: Some(id), newer_known: Some(9), ..
+        }) if id == holder.account),
+            "{:?}",
+            app.restore_backup_search_status()
+        );
+        let Some(RestoreBackupAction::Review { key, token }) = app.restore_backup_action() else {
+            panic!("missing review")
+        };
+        assert_eq!(key, eight_key);
+        assert!(
+            app.install_reviewed_restore_backup(&root(&app), token)
+                .unwrap()
+        );
+        assert_eq!(app.installed_restore_backup().unwrap().key, eight_key);
+    } else {
+        assert_eq!(answer, RestoreBackupAskOutcome::NoCopy);
+        assert!(app.pending_account_backup_adoption().unwrap().is_none());
+    }
+    bounded(target.shutdown()).await;
+    bounded(server.shutdown()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fxa_after_skip_a_direct_ask_reviews_bobs_eight_instead_of_alices_five() {
     let service = CurrentService::new(None).await;
     let fixture = bounded(start_empty_restore(&service)).await;
