@@ -354,10 +354,12 @@ async fn notice_007_marker_advances_after_worker_before_ui_without_invalidation(
     };
     assert!(held.preflight(marker));
     adopt_notice_read(&room.reader, room.reader_id, room.room, room.channel, first);
-    assert!(held.display_in(&session, &queue, &room.reader, marker, |notice, _| {
-        assert_eq!(notice.body, "second");
-        true
-    }));
+    assert!(
+        held.display_in(&session, &queue, &room.reader, marker, |notice, _| {
+            assert_eq!(notice.body, "second");
+            true
+        })
+    );
     drop(held);
     let key = AndroidNoticeChannel {
         room: room.room,
@@ -441,7 +443,11 @@ fn notice_007_timed_mute_deadlines_are_strict_and_do_not_end_permanent_mutes() {
     assert!(channel_level(&rules, "s2", "c").is_some());
     assert!(direct_open(&rules, "p1"));
     assert!(!direct_open(&rules, "p2"));
-    for invalid in [serde_json::json!(-1), serde_json::json!("now"), serde_json::Value::Null] {
+    for invalid in [
+        serde_json::json!(-1),
+        serde_json::json!("now"),
+        serde_json::Value::Null,
+    ] {
         value["mutedUntil"]["space:s1"] = invalid;
         assert!(serde_json::from_value::<Policy>(value.clone()).is_err());
     }
