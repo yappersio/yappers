@@ -1098,7 +1098,10 @@ async fn forward_offline(paths: &Paths, request: Request) -> Result<String, Stri
         return result;
     }
     let name = match &request {
-        Request::Status | Request::Load { .. } | Request::Unload { .. } => None,
+        Request::Status
+        | Request::Create { .. }
+        | Request::Load { .. }
+        | Request::Unload { .. } => None,
         Request::Control { bot, .. }
         | Request::ScriptFile { bot, .. }
         | Request::OwnerPair { bot }
@@ -1123,6 +1126,7 @@ async fn forward_offline(paths: &Paths, request: Request) -> Result<String, Stri
                 bots.insert(&name, open_bot(paths, &name, false).await?);
             }
         }
+        None if matches!(request, Request::Create { .. }) => {}
         None => return Ok(String::new()),
     }
     let reports = matches!(
@@ -1132,9 +1136,18 @@ async fn forward_offline(paths: &Paths, request: Request) -> Result<String, Stri
             ..
         }
     );
+    let created = match &request {
+        Request::Create { bot, .. } => Some(bot.clone()),
+        _ => None,
+    };
     let result = Box::pin(execute(paths, &bots, request)).await;
     for loaded in bots.all() {
         loaded.close().await;
+    }
+    if let Some(name) = created {
+        return result.map(|reply| format!(
+            "{reply}\nNext: yappers-server bot join {name} <invite>, then bot script set {name} ..."
+        ));
     }
     if reports {
         return result.map(|text| {
@@ -1200,6 +1213,8 @@ fn pretty(value: &Value) -> String {
 
 /// Executes one request on the opened bots.
 async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String, String> {
+    // A concurrent load must not open a new root before its creator publishes it.
+    static OPEN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let loaded = |name: &str| {
         bots.get(name).ok_or_else(|| {
             format!("bot {name} is not loaded. Check the server log and restart yappers-server")
@@ -1220,14 +1235,45 @@ async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String,
             Ok(pretty(&json!({"version": update::VERSION, "bots": all})))
         }
         Request::Load { bot } => {
-            // Only bot create sends Load. Keep concurrent creates from
-            // reserving the same name before either root exists.
-            static CREATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-            let _create = CREATE.lock().await;
+            let _open = OPEN.lock().await;
+            if bots.get(&bot).is_none() {
+                bots.insert(&bot, open_bot(paths, &bot, false).await?);
+            }
+            Ok(format!("Loaded {bot}."))
+        }
+        Request::Create {
+            bot,
+            about,
+            avatar_png,
+        } => {
+            let _open = OPEN.lock().await;
+            if bots.get(&bot).is_some() {
+                return Err(format!("a bot {bot} exists"));
+            }
+            // open_bot also rejects an existing root, even when it is unloaded.
+            // Apply the profile to this exact handle before publishing it.
             let loaded = open_bot(paths, &bot, true).await?;
             let account = loaded.account.account_id().unwrap_or_default();
+            let reply = format!("Created bot {bot} ({account}).");
+            let profile = if about.is_some() || avatar_png.is_some() {
+                loaded
+                    .bot
+                    .execute(
+                        ControlCommand::SetProfile {
+                            name: Some(bot.clone()),
+                            about,
+                            avatar_png,
+                        },
+                        &Origin::Local,
+                    )
+                    .await
+                    .map(|_| ())
+            } else {
+                Ok(())
+            };
             bots.insert(&bot, loaded);
-            Ok(format!("Created bot {bot} ({account})."))
+            profile.map_err(|e| format!("{reply} Profile update failed: {e}"))?;
+            Ok(reply)
         }
         Request::Unload { bot } => {
             if let Some(loaded) = bots.remove(&bot) {
@@ -1789,6 +1835,7 @@ async fn daemon(paths: &Paths) -> Result<String, String> {
                         Request::Mcp { .. }
                             | Request::Delete { .. }
                             | Request::Load { .. }
+                            | Request::Create { .. }
                             | Request::Control { .. }
                     );
                     let reports = matches!(
@@ -1985,30 +2032,15 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
             avatar,
             about,
         } => {
-            let avatar = read_avatar(avatar.as_deref())?;
-            let request = Request::Load { bot: name.clone() };
-            if let Some(reply) = control::request(paths, &request).await? {
-                // LoadedBot::open already sets the display name. Optional
-                // profile fields travel on the existing operator command.
-                if about.is_some() || avatar.is_some() {
-                    let profile = control(
-                        name.clone(),
-                        ControlCommand::SetProfile {
-                            name: Some(name),
-                            about,
-                            avatar_png: avatar,
-                        },
-                    );
-                    control::request(paths, &profile)
-                        .await
-                        .map_err(|e| format!("{reply} Profile update failed: {e}"))?
-                        .ok_or_else(|| {
-                            format!("{reply} Restart yappers-server before setting the profile.")
-                        })?;
-                }
-                return Ok(reply);
-            }
-            Box::pin(create_offline(paths, &name, about, avatar)).await
+            forward(
+                paths,
+                Request::Create {
+                    bot: name,
+                    about,
+                    avatar_png: read_avatar(avatar.as_deref())?,
+                },
+            )
+            .await
         }
         BotCommand::List => {
             let roots = bot::list_roots(&paths.bots_dir());
@@ -2420,34 +2452,6 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
     }
 }
 
-async fn create_offline(
-    paths: &Paths,
-    name: &str,
-    about: Option<String>,
-    avatar_png: Option<String>,
-) -> Result<String, String> {
-    #[cfg(target_os = "linux")]
-    let _offline = offline_guard(paths)?;
-    let loaded = open_bot(paths, name, true).await?;
-    let result = loaded
-        .bot
-        .execute(
-            ControlCommand::SetProfile {
-                name: Some(name.to_owned()),
-                about,
-                avatar_png,
-            },
-            &Origin::Local,
-        )
-        .await;
-    let account = loaded.account.account_id().unwrap_or_default();
-    loaded.close().await;
-    result.map_err(|e| e.to_string())?;
-    Ok(format!(
-        "Created bot {name} ({account}).\nNext: yappers-server bot join {name} <invite>, then bot script set {name} ..."
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2526,45 +2530,99 @@ mod tests {
     #[tokio::test]
     async fn fxb_create_cannot_turn_load_success_into_a_profile_overwrite() {
         let root = tempfile::tempdir().unwrap();
-        let paths = Paths { config: root.path().join("c"), data: root.path().join("d") };
+        let paths = Paths {
+            config: root.path().join("c"),
+            data: root.path().join("d"),
+        };
         private_directory(&paths.config).unwrap();
         let server_paths = paths.clone();
         let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
-            control::serve(&server_paths, move |request| {
-                if !matches!(request, Request::Status) {
-                    sent.send(serde_json::to_value(&request).unwrap()).unwrap();
-                }
-                async move {
-                    match request {
-                        Request::Status => Ok("running".into()),
-                        // A daemon which already holds echo treats Load as idempotent.
-                        Request::Load { bot } if bot == "echo" => Ok("Loaded echo.".into()),
-                        Request::Control { command: ControlCommand::SetProfile { .. }, .. } =>
-                            Ok("changed existing profile".into()),
-                        _ => Err("unknown action".into()),
+            control::serve(
+                &server_paths,
+                move |request| {
+                    if !matches!(request, Request::Status) {
+                        sent.send(serde_json::to_value(&request).unwrap()).unwrap();
                     }
-                }
-            }, async { let _ = stopped.await; }).await
+                    async move {
+                        match request {
+                            Request::Status => Ok("running".into()),
+                            // A daemon which already holds echo treats Load as idempotent.
+                            Request::Load { bot } if bot == "echo" => Ok("Loaded echo.".into()),
+                            Request::Control {
+                                command: ControlCommand::SetProfile { .. },
+                                ..
+                            } => Ok("changed existing profile".into()),
+                            _ => Err("unknown action".into()),
+                        }
+                    }
+                },
+                async {
+                    let _ = stopped.await;
+                },
+            )
+            .await
         });
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while !control::running(&paths).await {
                 tokio::task::yield_now().await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         let avatar = root.path().join("avatar.png");
         std::fs::write(&avatar, b"image").unwrap();
-        let result = bot_command(&paths, bot(&["create", "echo", "--about", "replacement",
-            "--avatar", avatar.to_str().unwrap()])).await;
+        let result = bot_command(
+            &paths,
+            bot(&[
+                "create",
+                "echo",
+                "--about",
+                "replacement",
+                "--avatar",
+                avatar.to_str().unwrap(),
+            ]),
+        )
+        .await;
         stop.send(()).unwrap();
         server.await.unwrap().unwrap();
         let first = received.try_recv().unwrap();
-        assert!(received.try_recv().is_err(), "sent a second command after {first}");
+        assert!(
+            received.try_recv().is_err(),
+            "sent a second command after {first}"
+        );
         assert!(result.is_err(), "{result:?}");
-        assert_eq!(first, json!({"action":"create", "bot":"echo",
-            "about":"replacement", "avatar_png":data_encoding::BASE64.encode(b"image")}));
+        assert_eq!(
+            first,
+            json!({"action":"create", "bot":"echo",
+            "about":"replacement", "avatar_png":data_encoding::BASE64.encode(b"image")})
+        );
         assert!(!paths.bots_dir().exists());
+    }
+
+    #[tokio::test]
+    async fn fxb_create_refuses_an_existing_unloaded_bot_before_opening_it() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: root.path().join("c"),
+            data: root.path().join("d"),
+        };
+        let bot_root = bot::create_root(&paths.bots_dir(), "echo").unwrap();
+        let settings = bot_root.join(bot::SETTINGS_FILE);
+        let original = std::fs::read(&settings).unwrap();
+        let bots = Bots::default();
+        let request = Request::Create {
+            bot: "echo".into(),
+            about: Some("overwrite".into()),
+            avatar_png: Some("aW1hZ2U=".into()),
+        };
+        assert_eq!(
+            execute(&paths, &bots, request).await.unwrap_err(),
+            "a bot echo exists"
+        );
+        assert!(bots.get("echo").is_none());
+        assert_eq!(std::fs::read(settings).unwrap(), original);
     }
 
     #[cfg(target_os = "linux")]
@@ -2589,7 +2647,11 @@ mod tests {
                 &server_paths,
                 |request| async move {
                     match request {
-                        Request::Load { bot } if bot == "echo" => Ok("created here".into()),
+                        Request::Create {
+                            bot,
+                            about: None,
+                            avatar_png: None,
+                        } if bot == "echo" => Ok("created here".into()),
                         Request::ScriptFile { bot, path }
                             if bot == "echo" && path.ends_with("echo.py") =>
                         {
