@@ -15,6 +15,7 @@ use super::scope::{Perm, Private, Scope, Target};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
@@ -63,6 +64,48 @@ pub struct Settings {
 
 fn on() -> bool {
     true
+}
+
+/// Personal grants are stored under an account-specific document name, apart from the bot's
+/// settings. Bot-wide history and destination permissions never authorize personal data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OwnerPolicy {
+    pub read: Scope,
+    pub reply: Scope,
+    pub history_days: Option<u32>,
+    pub reply_ask_first: bool,
+    pub my_yapps: bool,
+}
+
+impl Default for OwnerPolicy {
+    fn default() -> Self {
+        Self {
+            read: Scope::default(),
+            reply: Scope::default(),
+            history_days: Some(DEFAULT_HISTORY_DAYS),
+            reply_ask_first: true,
+            my_yapps: false,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct OwnerGrant {
+    v: u32,
+    credential: Credential,
+    policy: OwnerPolicy,
+}
+
+/// The identity of a bearer token after authentication. Never returned to an IPC caller.
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct Credential(String);
+
+fn owner_document(account: &str) -> Option<String> {
+    (account.len() == 64
+        && account.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    .then(|| format!("mcp-owner-grant-{account}.json"))
 }
 
 /// One scope per permission.
@@ -190,6 +233,7 @@ struct Document {
 pub struct Access {
     dir: PathBuf,
     state: Mutex<Document>,
+    owner_grants: Mutex<HashMap<String, Option<OwnerGrant>>>,
 }
 
 /// What `bot mcp status` shows: never the token or its hash.
@@ -243,6 +287,7 @@ impl Access {
         Self {
             dir: dir.to_path_buf(),
             state: Mutex::new(state),
+            owner_grants: Mutex::default(),
         }
     }
 
@@ -294,7 +339,7 @@ impl Access {
             }
             document.enabled = true;
             document.token_sha256 = hashed;
-            document.token_created_at_ms = now_ms;
+            document.token_created_at_ms = now_ms.max(document.token_created_at_ms.saturating_add(1));
             document.previous = None;
             Ok(())
         })
@@ -304,17 +349,36 @@ impl Access {
 
     /// Turns MCP off: both tokens stop working at once. Answers whether it was on.
     pub fn disable(&self) -> std::io::Result<bool> {
+        let was = self.block();
+        self.persist_off()?;
+        Ok(was)
+    }
+
+    /// Revokes runtime access even when storage is unavailable.
+    pub(crate) fn block(&self) -> bool {
+        let mut document = self.state();
+        let was = document.enabled;
+        document.enabled = false;
+        document.token_sha256.clear();
+        document.previous = None;
+        was
+    }
+
+    pub(crate) fn persist_off(&self) -> std::io::Result<()> {
         self.change(|document| {
-            let was = document.enabled;
-            document.enabled = false;
-            document.token_sha256.clear();
-            document.previous = None;
-            was
-        })
+            if document.enabled {
+                return Err(std::io::Error::other("MCP was enabled again"));
+            }
+            Ok(())
+        })?
     }
 
     /// A new token; the old one keeps working for [`ROTATE_GRACE_MS`].
     pub fn rotate(&self, now_ms: u64) -> Result<String, String> {
+        self.rotate_with_grace(now_ms, true)
+    }
+
+    pub(crate) fn rotate_with_grace(&self, now_ms: u64, grace: bool) -> Result<String, String> {
         let token = new_token().map_err(|e| e.to_string())?;
         let hashed = hash(&token);
         self.change(|document| {
@@ -322,8 +386,8 @@ impl Access {
                 return Err("MCP is off for this bot; `bot mcp enable` it first".to_owned());
             }
             let old = std::mem::replace(&mut document.token_sha256, hashed);
-            document.previous = Some((old, now_ms + ROTATE_GRACE_MS));
-            document.token_created_at_ms = now_ms;
+            document.previous = grace.then_some((old, now_ms.saturating_add(ROTATE_GRACE_MS)));
+            document.token_created_at_ms = now_ms.max(document.token_created_at_ms.saturating_add(1));
             Ok(())
         })
         .map_err(|e| e.to_string())??;
@@ -333,9 +397,14 @@ impl Access {
     /// Whether `token` opens this bot's MCP server now.
     #[must_use]
     pub fn verify(&self, token: &str, now_ms: u64) -> bool {
+        self.authenticate(token, now_ms).is_some()
+    }
+
+    #[must_use]
+    pub fn authenticate(&self, token: &str, now_ms: u64) -> Option<Credential> {
         let state = self.state();
         if !state.enabled || state.token_sha256.is_empty() || !token.starts_with(TOKEN_PREFIX) {
-            return false;
+            return None;
         }
         let presented = hash(token);
         let current = same(&presented, &state.token_sha256);
@@ -343,18 +412,142 @@ impl Access {
             .previous
             .as_ref()
             .is_some_and(|(old, until)| now_ms < *until && same(&presented, old));
-        current | previous
+        (current | previous).then_some(Credential(presented))
+    }
+
+    pub(crate) fn is_current(&self, credential: &Credential) -> bool {
+        let state = self.state();
+        state.enabled && same(&state.token_sha256, &credential.0)
+    }
+
+    #[must_use]
+    pub fn owner_policy(&self, account: &str, credential: &Credential) -> Option<OwnerPolicy> {
+        let state = self.state();
+        if !state.enabled || !same(&state.token_sha256, &credential.0) {
+            return None;
+        }
+        self.bound_policy(account, &state.token_sha256)
+    }
+
+    fn bound_policy(&self, account: &str, hash: &str) -> Option<OwnerPolicy> {
+        let name = owner_document(account)?;
+        let mut grants = self.owner_grants.lock().unwrap_or_else(PoisonError::into_inner);
+        let grant = grants.entry(account.to_owned()).or_insert_with(|| {
+            let bytes = hub_store::data_key::read_document(&self.dir, &name)?;
+            serde_json::from_slice::<OwnerGrant>(&bytes)
+                .ok()
+                .filter(|grant| grant.v == VERSION)
+        });
+        grant.as_ref()
+            .filter(|grant| same(&grant.credential.0, hash))
+            .map(|grant| grant.policy.clone())
+    }
+
+    /// The current key and its policy for the active account, read as one snapshot.
+    #[must_use]
+    pub fn local_status(&self, owner: Option<&str>) -> (Status, OwnerPolicy) {
+        let state = self.state();
+        let grant = owner
+            .filter(|_| state.enabled)
+            .and_then(|account| self.bound_policy(account, &state.token_sha256));
+        let mut settings = state.settings.clone();
+        settings.owner_account.clear();
+        settings.owner_reply_ask_first = true;
+        settings.grants.owner_read = Scope::default();
+        settings.grants.owner_reply = Scope::default();
+        (Status {
+            enabled: state.enabled,
+            token_created_at_ms: state.token_created_at_ms,
+            settings,
+        }, grant.unwrap_or_default())
+    }
+
+    /// Explicit consent for the key shown by the settings page.
+    pub fn set_owner_policy(
+        &self,
+        account: &str,
+        token_created_at_ms: u64,
+        policy: OwnerPolicy,
+    ) -> std::io::Result<()> {
+        let name = owner_document(account)
+            .ok_or_else(|| std::io::Error::other("invalid owner account"))?;
+        let state = self.state();
+        if !state.enabled || state.token_created_at_ms != token_created_at_ms {
+            return Err(std::io::Error::other("the agent key changed"));
+        }
+        let mut grants = self.owner_grants.lock().unwrap_or_else(PoisonError::into_inner);
+        let grant = OwnerGrant {
+            v: VERSION,
+            credential: Credential(state.token_sha256.clone()),
+            policy,
+        };
+        if self.dir.join(&name).try_exists()? {
+            let bytes = hub_store::data_key::read_document(&self.dir, &name)
+                .ok_or_else(|| std::io::Error::other("owner grant could not be read"))?;
+            let stored: OwnerGrant = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
+            if stored.v != VERSION {
+                return Err(std::io::Error::other("unsupported owner grant"));
+            }
+        }
+        let bytes = serde_json::to_vec(&grant).map_err(std::io::Error::other)?;
+        hub_store::data_key::write_document(&self.dir, &name, &bytes)?;
+        grants.insert(account.to_owned(), Some(grant));
+        Ok(())
     }
 
     /// Replaces the settings.
     pub fn set_settings(&self, settings: Settings) -> std::io::Result<()> {
         self.change(|document| document.settings = settings)
     }
+
+    pub fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
+        self.change(|document| change(&mut document.settings))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fxc_existing_access_reopens_and_personal_consent_is_sealed_separately() {
+        let dir = tempfile::tempdir().unwrap();
+        let access = Access::open(dir.path());
+        let token = access.enable(1).unwrap();
+        let owner = "ab".repeat(32);
+        let mut legacy = Settings::local();
+        legacy.history_days = None;
+        legacy.owner_account = owner.clone();
+        legacy.grants.owner_read = Scope::of(vec![Target::AllDms]);
+        legacy.owner_reply_ask_first = false;
+        access.set_settings(legacy.clone()).unwrap();
+        let old = std::fs::read(dir.path().join(DOCUMENT)).unwrap();
+        let reopened = Access::open(dir.path());
+        let key = reopened.authenticate(&token, 2).unwrap();
+        assert_eq!(reopened.settings(), legacy);
+        assert!(reopened.owner_policy(&owner, &key).is_none());
+
+        let policy = OwnerPolicy {
+            my_yapps: true,
+            read: Scope::of(vec![Target::AllDms]),
+            ..OwnerPolicy::default()
+        };
+        reopened.set_owner_policy(&owner, 1, policy.clone()).unwrap();
+        assert_eq!(std::fs::read(dir.path().join(DOCUMENT)).unwrap(), old);
+        for _ in 0..2 {
+            let reopened = Access::open(dir.path());
+            assert_eq!(reopened.owner_policy(&owner, &key), Some(policy.clone()));
+        }
+
+        let name = owner_document(&owner).unwrap();
+        hub_store::data_key::write_document(dir.path(), &name, b"malformed TEST record").unwrap();
+        let damaged = std::fs::read(dir.path().join(&name)).unwrap();
+        let reopened = Access::open(dir.path());
+        assert!(reopened.verify(&token, 2));
+        assert!(reopened.owner_policy(&owner, &key).is_none());
+        assert!(reopened.set_owner_policy(&owner, 1, policy).is_err());
+        assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), damaged);
+    }
 
     #[test]
     fn the_token_is_shown_once_kept_hashed_and_rotates_with_grace() {

@@ -3,8 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import {
   localBotMcpAudit, localBotMcpDecide, localBotMcpDisable, localBotMcpEnable,
-  localBotMcpRotate, localBotMcpSet, localBotMcpStatus, parseAuditLine,
-  type McpKey, type McpStatus, type McpSwitches,
+  localBotMcpRotate, localBotMcpSet, localBotMcpStatus,
+  type AuditEntry, type McpKey, type McpStatus, type McpSwitches,
 } from "../../bridge/localBotMcpBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { formatDateTime } from "../../i18n/format";
@@ -46,10 +46,17 @@ export function snippets(name: string, key: McpKey & { url: string }) {
  * the owner controls. The key shown after connecting lives only in this panel's state.
  */
 export function LocalBotAiPanel({ name }: { name: string }) {
+  const account = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.accountId : null);
+  return <AgentSettings key={account} name={name} account={account} />;
+}
+
+function AgentSettings({ name, account }: { name: string; account: string | null }) {
   const { messages, locale, localeTag } = useI18n();
   const text = messages.bots.ai;
   const [status, setStatus] = useState<McpStatus | null>(null);
-  const [audit, setAudit] = useState<string[]>([]);
+  const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [key, setKey] = useState<McpKey | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -69,10 +76,11 @@ export function LocalBotAiPanel({ name }: { name: string }) {
       localBotMcpStatus(name), localBotMcpAudit(name, AUDIT_LINES),
     ]);
     // A save started while this read ran has the newer answer.
-    if (working.current) return;
+    if (working.current || next.account !== account) return;
     setStatus(next);
     setAudit(lines);
-  }, [name]);
+    if (!next.enabled) setKey(null);
+  }, [account, name]);
 
   async function run(action: () => Promise<void>) {
     if (working.current) return;
@@ -108,7 +116,9 @@ export function LocalBotAiPanel({ name }: { name: string }) {
   }
 
   async function decide(id: string, approve: boolean) {
-    const result = await localBotMcpDecide(name, id, approve);
+    const result = await localBotMcpDecide(name, id, approve, {
+      approve: text.approve, cancel: messages.common.cancel,
+    });
     if (result.state === "failed") setError(messages.bots.mine.error);
     await refresh();
   }
@@ -119,7 +129,7 @@ export function LocalBotAiPanel({ name }: { name: string }) {
   }
 
   const feedback = error && <HubCallout tone="danger">{error}</HubCallout>;
-  if (!status) return <div className="my-bots-room">{feedback}</div>;
+  if (!status || status.account !== account) return <div className="my-bots-room">{feedback}</div>;
   const snippetList = key?.url ? snippets(name, { ...key, url: key.url }) : [];
   const listener = key?.listener ?? status.listener;
   const url = key?.url ?? status.url;
@@ -198,7 +208,7 @@ export function LocalBotAiPanel({ name }: { name: string }) {
         ? <p data-type="caption">{text.noActivity}</p>
         : (
           <pre className="my-bots-output" tabIndex={0}>
-            {audit.flatMap((line) => parseAuditLine(line) ?? []).reverse()
+            {audit.slice().reverse()
               .map((entry) => [formatDateTime(entry.timeMs, localeTag), entry.what, entry.result]
                 .filter(Boolean).join("  ")).join("\n")}
           </pre>

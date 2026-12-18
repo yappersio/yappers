@@ -14,6 +14,16 @@ function render(approval: McpApproval): string {
 }
 
 describe("a waiting action", () => {
+  it("keeps a private reply draft out of the card", () => {
+    const html = render({
+      approval_id: "dm", tool: "send_user_dm", reason: null, created_at_ms: 1,
+      expires_at_ms: Date.now() + 600_000,
+      targets: { account: "ab".repeat(32), text: "TEST private draft" },
+    });
+    expect(html).toContain("Friend");
+    expect(html).not.toContain("TEST private draft");
+  });
+
   it("shows a Yapp's name, description, files with sizes, target and bundle", () => {
     const html = render({
       approval_id: "x", tool: "create_yapp", reason: null, created_at_ms: 1,

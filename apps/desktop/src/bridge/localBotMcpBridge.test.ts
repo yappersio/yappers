@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   aiStopEverywhere, localBotMcpAudit, localBotMcpDecide, localBotMcpDirectory, localBotMcpEnable,
   localBotMcpFolderPick,
-  localBotMcpSet, localBotMcpStatus, parseAuditLine, type McpSwitches,
+  localBotMcpSet, localBotMcpStatus, type McpSwitches,
 } from "./localBotMcpBridge";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -16,7 +16,7 @@ const grants = {
   read: { include: [{ kind: "space", space: "ab" }], exclude: [{ kind: "channel", space: "ab", channel: "cd" }] },
   wake: { include: [{ kind: "role", space: "ab", role: "ef" }, { kind: "all_dms" }] },
   send: off, send_file: off, yapps: off, create_yapp: off,
-  owner_read: { include: [{ kind: "dm", account: "b" }], exclude: [] },
+  owner_read: off,
   owner_reply: off,
 };
 
@@ -31,15 +31,18 @@ const status = (extra: Record<string, unknown> = {}) => ({
     grants,
     wake_mentions_only: true,
     file_folders: ["/home/a"],
-    owner_account: "a".repeat(64),
-    owner_reply_ask_first: true,
     create_yapp_ask_first: true,
+  },
+  account: "a".repeat(64),
+  ownerPolicy: {
+    read: { include: [{ kind: "dm", account: "b" }], exclude: [] },
+    reply: off, historyDays: 7, replyAskFirst: true, myYapps: false,
   },
   badge: false,
   url: "http://127.0.0.1:9/mcp",
   listener: { state: "listening", port: 9 },
   approvals: [{
-    approval_id: "x1", tool: "send_user_dm", targets: { account: "b", text: "hi" },
+    approval_id: "x1", tool: "send_user_dm", targets: { account: "b" },
     reason: null, created_at_ms: 1, expires_at_ms: 2,
   }],
   ...extra,
@@ -48,7 +51,7 @@ const status = (extra: Record<string, unknown> = {}) => ({
 const switches: McpSwitches = {
   grants: Object.fromEntries(Object.keys(grants).map((key) => [key, off])) as unknown as McpSwitches["grants"],
   wakeMentionsOnly: false, historyDays: null, allChannels: true, approvalDestructive: true,
-  fileFolders: [], ownerReplyAskFirst: true, createYappAskFirst: true, ownerAccount: "",
+  fileFolders: [], createYappAskFirst: true,
 };
 
 
@@ -59,10 +62,10 @@ describe("local bot AI connection", () => {
     call.mockResolvedValueOnce(status());
     const read = await localBotMcpStatus(name);
     expect(read.settings.file_folders).toEqual(["/home/a"]);
-    expect(read.approvals[0].targets.text).toBe("hi");
+    expect(read.approvals[0].targets).toEqual({ account: "b" });
     expect(read.settings.grants.read.exclude).toEqual([{ kind: "channel", space: "ab", channel: "cd" }]);
     expect(read.settings.grants.wake.exclude).toEqual([]);
-    expect(read.settings.grants.owner_read.include).toEqual([{ kind: "dm", account: "b" }]);
+    expect(read.ownerPolicy.read.include).toEqual([{ kind: "dm", account: "b" }]);
     expect(call).toHaveBeenCalledWith("local_bot_mcp_status", { name });
     call.mockResolvedValueOnce(status({ enabled: "yes" }));
     await expect(localBotMcpStatus(name)).rejects.toBeInstanceOf(TypeError);
@@ -97,17 +100,22 @@ describe("local bot AI connection", () => {
     expect(await localBotMcpFolderPick(name)).toBeNull();
     call.mockResolvedValueOnce({ added: true, status: status() });
     expect((await localBotMcpFolderPick(name))?.enabled).toBe(true);
+    const labels = { approve: "Approve", cancel: "Cancel" };
     call.mockResolvedValueOnce({ approval_id: "x1", state: "done" });
-    expect(await localBotMcpDecide(name, "x1", true)).toEqual({ approval_id: "x1", state: "done" });
-    expect(call).toHaveBeenLastCalledWith("local_bot_mcp_decide", { name, id: "x1", approve: true });
+    expect(await localBotMcpDecide(name, "x1", true, labels)).toEqual({ approval_id: "x1", state: "done" });
+    expect(call).toHaveBeenLastCalledWith("local_bot_mcp_decide", { name, id: "x1", approve: true, labels });
+    call.mockResolvedValueOnce({ approval_id: "x1", state: "cancelled" });
+    expect((await localBotMcpDecide(name, "x1", true, labels)).state).toBe("cancelled");
     call.mockResolvedValueOnce({ approval_id: "x1", state: "later" });
-    await expect(localBotMcpDecide(name, "x1", false)).rejects.toBeInstanceOf(TypeError);
-    call.mockResolvedValueOnce({ lines: ["1 mcp enabled"] });
-    expect(await localBotMcpAudit(name, 100)).toEqual(["1 mcp enabled"]);
-    call.mockResolvedValueOnce({ lines: [1] });
+    await expect(localBotMcpDecide(name, "x1", false, labels)).rejects.toBeInstanceOf(TypeError);
+    const entry = { timeMs: 1, what: "send_user_dm", result: "ok" };
+    call.mockResolvedValueOnce({ entries: [{ ...entry, own_text: "TEST draft" }] });
+    expect(await localBotMcpAudit(name, 100)).toEqual([entry]);
+    call.mockResolvedValueOnce({ lines: ["1 http tool=send_user_dm own_text=private"] });
     await expect(localBotMcpAudit(name, 100)).rejects.toBeInstanceOf(TypeError);
-    call.mockResolvedValueOnce({ stopped: ["echo"] });
-    expect(await aiStopEverywhere()).toEqual(["echo"]);
+    const partial = { stopped: ["echo"], failed: [{ bot: "other", code: "internal" }] };
+    call.mockResolvedValueOnce(partial);
+    expect(await aiStopEverywhere()).toEqual(partial);
     expect(call).toHaveBeenLastCalledWith("ai_stop_everywhere");
   });
 });
@@ -127,18 +135,5 @@ describe("the bot's directory", () => {
     expect(call).toHaveBeenLastCalledWith("local_bot_mcp_directory", { name });
     call.mockResolvedValueOnce({ spaces: [{ name: "x" }], friends: [] });
     await expect(localBotMcpDirectory(name)).rejects.toThrow(TypeError);
-  });
-});
-
-describe("activity lines", () => {
-  it("keeps only the time, the tool and the result", () => {
-    expect(parseAuditLine(
-      '1765612345678 http tool=send_message args=ab12cd34 space=aa channel=c1 own_text="hi there" result=ok ms=12',
-    )).toEqual({ timeMs: 1765612345678, what: "send_message", result: "ok" });
-    expect(parseAuditLine("1765612345678 mcp enabled"))
-      .toEqual({ timeMs: 1765612345678, what: "mcp enabled", result: null });
-    expect(parseAuditLine("1765612345678 operator approval=abc decision=refused"))
-      .toEqual({ timeMs: 1765612345678, what: "operator", result: "refused" });
-    expect(parseAuditLine("garbage")).toBeNull();
   });
 });

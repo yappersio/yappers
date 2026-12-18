@@ -15,7 +15,7 @@
 //! changes its own permissions, consent, owners or MCP access; destructive tools wait for a
 //! human; every tool class has a rate limit and a day budget; every call is audited (sealed,
 //! no member content).
-use super::access::{Access, Settings};
+use super::access::{Access, Credential, OwnerPolicy, Settings};
 use super::owner_dms::OwnerDms;
 use super::scope::{Actor, Perm, Place, Target};
 use crate::ai_consent::AiConsent;
@@ -556,11 +556,13 @@ pub enum CallError {
 }
 
 /// One MCP session (a connected client): its random nonce and how it came in.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Session {
     pub nonce: String,
     /// `stdio` or `http <peer>`, for the audit.
     pub transport: String,
+    credential: Option<Credential>,
+    account: Option<String>,
     /// Where this client stands in the bot's event ring.
     events: Arc<Mutex<EventCursor>>,
     /// Where this client stands in the bot's DM conversations.
@@ -635,9 +637,17 @@ impl Session {
         Self {
             nonce,
             transport: transport.into(),
+            credential: None,
+            account: None,
             events: Arc::default(),
             dm: Arc::default(),
         }
+    }
+
+    #[must_use]
+    pub fn authenticated(mut self, credential: Credential) -> Self {
+        self.credential = Some(credential);
+        self
     }
 
     /// The first wait of this session: DMs older than now are not news.
@@ -829,12 +839,36 @@ pub enum ApprovalState {
 #[derive(Clone, Debug)]
 struct Approval {
     tool: &'static str,
+    account: Option<String>,
+    credential: Option<Credential>,
     args: Value,
     created_ms: u64,
     expires_ms: u64,
     state: ApprovalState,
     result: Option<Value>,
     decided_ms: u64,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Activity {
+    time_ms: u64,
+    what: String,
+    result: String,
+}
+
+fn activity(line: &str, account: &str) -> Option<Activity> {
+    let mut fields = line.split_ascii_whitespace();
+    let time_ms = fields.next()?.parse().ok()?;
+    if fields.next()?.strip_prefix("owner=")? != account {
+        return None;
+    }
+    let what = find_tool(fields.next()?.strip_prefix("tool=")?)?.name.to_owned();
+    let result = fields.find_map(|field| field.strip_prefix("result="))?;
+    if result.is_empty() || !result.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+        return None;
+    }
+    Some(Activity { time_ms, what, result: result.to_owned() })
 }
 
 /// One routed event in the ring.
@@ -1101,6 +1135,10 @@ fn friends_of(listed: &Value) -> BTreeMap<String, String> {
 /// The app's refusal of an owner DM call: its code only.
 fn app_refused(error: crate::account::AccountError) -> Fail {
     Fail::new(&sanitize(&error.code, 64), "the app refused this")
+}
+
+fn owner_refused() -> Fail {
+    Fail::new("forbidden", "the active account has not granted this access to this key")
 }
 
 /// Where a Yapp tool posts.
@@ -1824,11 +1862,14 @@ impl McpEngine {
         })
     }
 
-    /// A new token (the old one works 10 more minutes); a new token generation remembers no
-    /// idempotency key of the old one.
+    /// Hosted bots keep their rotation grace. Desktop keys end their sessions on rotation.
     pub fn rotate(&self) -> Result<String, String> {
-        let token = self.access.rotate(now_ms())?;
+        let local = self.is_local();
+        let token = self.access.rotate_with_grace(now_ms(), !local)?;
         lock(&self.idempotency).clear();
+        if local {
+            self.close_sessions();
+        }
         Ok(token)
     }
 
@@ -1864,14 +1905,37 @@ impl McpEngine {
     }
 
     /// Makes this the engine of a desktop local bot: the account open in the app gets the
-    /// approval notices, decides in the app, and may grant its own DMs
-    /// ([`super::access::OwnerGrant`]).
+    /// approval notices, decides in the app, and may grant its own DMs.
     pub fn attach_owner_dms(&self, owner_dms: Arc<dyn OwnerDms>) {
         *lock(&self.owner_dms) = Some(owner_dms);
     }
 
     fn owner_dms(&self) -> Option<Arc<dyn OwnerDms>> {
         lock(&self.owner_dms).clone()
+    }
+
+    pub(crate) fn is_local(&self) -> bool {
+        lock(&self.owner_dms).is_some()
+    }
+
+    #[must_use]
+    pub fn active_account(&self) -> Option<String> {
+        self.owner_dms().and_then(|dms| dms.owner())
+    }
+
+    fn session_live(&self, session: &Session) -> bool {
+        if self.is_local() {
+            return session.credential.as_ref().is_some_and(|key| self.access.is_current(key));
+        }
+        self.access.enabled()
+    }
+
+    fn owner_policy(&self, session: &Session) -> Option<OwnerPolicy> {
+        let account = session.account.as_deref()?;
+        if self.active_account().as_deref() != Some(account) {
+            return None;
+        }
+        self.access.owner_policy(account, session.credential.as_ref()?)
     }
 
     /// The bot's owners and, on the desktop, the account open in the app: the `Owner` target.
@@ -1885,21 +1949,8 @@ impl McpEngine {
         owners
     }
 
-    /// Whether the owner's DM grants stand now: a local bot, and the account that made them is
-    /// the one open in the app.
-    fn owner_live(&self, settings: &Settings) -> bool {
-        !settings.owner_account.is_empty()
-            && self
-                .owner_dms()
-                .and_then(|dms| dms.owner())
-                .is_some_and(|owner| owner == settings.owner_account)
-    }
-
     /// The one decision for a call ([`super::scope::allows`]).
     fn allow(&self, settings: &Settings, perm: Perm, place: &Place, actor: &Actor) -> bool {
-        if matches!(perm, Perm::OwnerRead | Perm::OwnerReply) && !self.owner_live(settings) {
-            return false;
-        }
         super::scope::allows(
             settings.grants.get(perm),
             place,
@@ -1911,9 +1962,7 @@ impl McpEngine {
 
     /// Whether `perm` is granted anywhere a tool of it could act (for `tools/list`).
     fn offered(&self, settings: &Settings, perm: Perm) -> bool {
-        let scope = settings.grants.get(perm);
-        scope.any()
-            && (!matches!(perm, Perm::OwnerRead | Perm::OwnerReply) || self.owner_live(settings))
+        !matches!(perm, Perm::OwnerRead | Perm::OwnerReply) && settings.grants.get(perm).any()
     }
 
     /// `space` as the bot sees it, when its consent stands and `perm` can reach into it;
@@ -2230,13 +2279,21 @@ impl McpEngine {
         &self.audit
     }
 
+    /// Only entries with recorded account provenance can be shown in the desktop renderer.
+    pub fn activity(&self, count: usize) -> Vec<Activity> {
+        let Some(account) = self.active_account() else {
+            return Vec::new();
+        };
+        self.audit.tail(count).iter().filter_map(|line| activity(line, &account)).collect()
+    }
+
     /// Turns MCP on, with a new token answered once, and shows the AI badge. When the badge
     /// cannot be set, MCP stays off.
     pub async fn enable(&self) -> Result<String, String> {
         let token = self.access.enable(now_ms())?;
         lock(&self.idempotency).clear();
         if let Err(refusal) = self.host.set_ai_badge(true).await {
-            let _ = self.access.disable();
+            let _ = self.disable().await;
             return Err(format!(
                 "the AI badge could not be shown, so MCP stays off: {}",
                 refusal.message
@@ -2247,10 +2304,13 @@ impl McpEngine {
         Ok(token)
     }
 
-    /// Turns MCP off at once (every later call refused, pending approvals refused) and hides
-    /// the AI badge. MCP is off even when the badge cannot be hidden now; the error says so.
-    pub async fn disable(&self) -> Result<(), String> {
-        self.access.disable().map_err(|e| e.to_string())?;
+    /// Refuses calls and closes sessions before making any storage changes.
+    pub fn block(&self) {
+        self.access.block();
+        self.close_sessions();
+    }
+
+    fn close_sessions(&self) {
         lock(&self.idempotency).clear();
         for approval in lock(&self.approvals).values_mut() {
             if approval.state == ApprovalState::Pending {
@@ -2258,17 +2318,27 @@ impl McpEngine {
                 approval.decided_ms = now_ms();
             }
         }
-        self.audit.append(&format!("{} mcp disabled", now_ms()));
-        let _ = self.audit.flush();
-        // A waiting wait_events answers `killed` now, and open HTTP sessions close.
         self.turned_off.send_modify(|count| *count += 1);
         self.ring_changed.notify_waiters();
-        self.host.set_ai_badge(false).await.map_err(|refusal| {
-            format!(
-                "MCP is off, but the AI badge could not be hidden now: {}",
-                refusal.message
-            )
-        })
+    }
+
+    pub async fn persist_disabled(&self) -> Result<(), String> {
+        let persisted = self.access.persist_off().map_err(|error| error.to_string());
+        let badge = if self.host.ai_badge() {
+            self.host.set_ai_badge(false).await.map_err(|refusal| refusal.message)
+        } else {
+            Ok(())
+        };
+        persisted.and(badge)
+    }
+
+    /// Turns MCP off and attempts durable revocation even if a previous attempt failed.
+    pub async fn disable(&self) -> Result<(), String> {
+        self.block();
+        let result = self.persist_disabled().await;
+        self.audit.append(&format!("{} mcp disabled", now_ms()));
+        let _ = self.audit.flush();
+        result
     }
 
     /// Brings the badge in line with the access record (after a restart that interrupted an
@@ -2440,9 +2510,16 @@ impl McpEngine {
 
     /// The tools offered now, each with where it is usable.
     pub async fn list_tools(&self) -> Vec<Offered> {
-        if !self.access.enabled() {
+        self.list_tools_for(&Session::new("stdio")).await
+    }
+
+    pub(crate) async fn list_tools_for(&self, session: &Session) -> Vec<Offered> {
+        if !self.session_live(session) {
             return Vec::new();
         }
+        let mut session = session.clone();
+        session.account = self.active_account();
+        let owner = self.owner_policy(&session).unwrap_or_default();
         let settings = self.access.settings();
         let spaces = self.consented_spaces().await;
         // Owner and Admin commands are typed: the AI never sees or runs them.
@@ -2462,8 +2539,7 @@ impl McpEngine {
         let in_dms = |tool: &Tool| {
             self.offered(&settings, tool.perm) && settings.grants.get(tool.perm).reaches_dms()
         };
-        let reply_waits =
-            self.offered(&settings, Perm::OwnerReply) && settings.owner_reply_ask_first;
+        let reply_waits = owner.reply.any() && owner.reply_ask_first;
         let create_waits =
             self.offered(&settings, Perm::CreateYapp) && settings.create_yapp_ask_first;
         let any_destructive = TOOLS
@@ -2471,7 +2547,8 @@ impl McpEngine {
             .any(|tool| tool.approval && in_space(tool))
             || (!spaces.is_empty() && commands.iter().any(|command| command.destructive))
             || reply_waits
-            || create_waits;
+            || create_waits
+            || (owner.my_yapps && self.offered(&settings, Perm::CreateYapp));
         let wake = settings.grants.get(Perm::Wake).any()
             && (!spaces.is_empty() || settings.grants.read.reaches_dms());
         TOOLS
@@ -2487,11 +2564,9 @@ impl McpEngine {
                     in_dms(tool) || in_dms(find_tool("send_dm").unwrap_or(tool))
                 }
                 (Needs::Dms, _) => in_dms(tool),
-                (Needs::Owner, "list_user_dms") => {
-                    self.offered(&settings, Perm::OwnerRead)
-                        || self.offered(&settings, Perm::OwnerReply)
-                }
-                (Needs::Owner, _) => self.offered(&settings, tool.perm),
+                (Needs::Owner, "list_user_dms") => owner.read.any() || owner.reply.any(),
+                (Needs::Owner, "read_user_dm") => owner.read.any(),
+                (Needs::Owner, _) => owner.reply.any(),
                 (Needs::Events, _) => wake,
                 (Needs::YappList, _) => {
                     self.offered(&settings, Perm::Yapps)
@@ -2597,8 +2672,15 @@ impl McpEngine {
             Value::Null => json!({}),
             other => other,
         };
-        let outcome = self.checked_call(session, tool, &args).await;
-        self.audit_line(session, tool, &args, &outcome, started.elapsed());
+        let mut session = session.clone();
+        session.account = self.active_account();
+        let mut turned_off = self.turned_off();
+        let outcome = tokio::select! {
+            biased;
+            _ = turned_off.changed() => Err(Fail::new("killed", "MCP is turned off for this session")),
+            outcome = self.checked_call(&session, tool, &args) => outcome,
+        };
+        self.audit_line(&session, tool, &args, &outcome, started.elapsed());
         Ok(outcome)
     }
 
@@ -2647,7 +2729,7 @@ impl McpEngine {
                 "arguments are too large, too deep or hold a forbidden key",
             ));
         }
-        if !self.access.enabled() {
+        if !self.session_live(session) {
             return Err(Fail::new("killed", "MCP is turned off for this bot"));
         }
         self.meter(tool.class)?;
@@ -2661,6 +2743,10 @@ impl McpEngine {
         if key.chars().count() > 64 {
             return Err(Fail::invalid("idempotency_key is 1-64 characters"));
         }
+        let key = match &session.account {
+            Some(account) => format!("{account}:{key}"),
+            None => key,
+        };
         let mut stripped = args.clone();
         if let Some(map) = stripped.as_object_mut() {
             map.remove("idempotency_key");
@@ -2675,7 +2761,7 @@ impl McpEngine {
                 ));
             }
             // A replay answers only while access still stands as it did.
-            self.recheck(tool, args).await?;
+            self.recheck(session, tool, args).await?;
             return Ok(result);
         }
         let result = self.run(session, tool, args, false).await?;
@@ -2685,11 +2771,19 @@ impl McpEngine {
 
     /// What a replayed write must still pass: MCP on (checked before), the Space's consent and
     /// the channel's grant, and the history window of the message it named.
-    async fn recheck(&self, tool: &Tool, args: &Value) -> Result<(), Fail> {
+    async fn recheck(&self, session: &Session, tool: &Tool, args: &Value) -> Result<(), Fail> {
         let settings = self.access.settings();
         if tool.name == "send_user_dm" {
-            self.owner_access(&settings, Perm::OwnerReply, id(args, "account")?)?;
+            let policy = self.owner_policy(session).ok_or_else(owner_refused)?;
+            self.owner_access(&policy.reply, id(args, "account")?)?;
             return Ok(());
+        }
+        if tool.name == "create_yapp" && args["save"] == true {
+            self.library_owner(session)?;
+            return Ok(());
+        }
+        if tool.name == "send_yapp" && optional(args, "yapp").is_some_and(|id| id.starts_with("mine:")) {
+            self.library_owner(session)?;
         }
         if args.get("space").is_none() && args.get("account").is_some() {
             return self.bot_dm(&settings, tool.perm, id(args, "account")?).await;
@@ -2710,7 +2804,7 @@ impl McpEngine {
         Ok(())
     }
 
-    /// One audit line: no member content, only ids, counts and the bot's own text cut at 80.
+    /// One audit line with ids, counts and outcome metadata.
     fn audit_line(
         &self,
         session: &Session,
@@ -2719,13 +2813,17 @@ impl McpEngine {
         outcome: &Result<Value, Fail>,
         latency: Duration,
     ) {
-        let mut line = format!(
-            "{} {} tool={} args={}",
-            now_ms(),
-            sanitize(&session.transport, 64).replace(char::is_whitespace, "_"),
-            tool.name,
-            args_hash(args)
-        );
+        let mut line = now_ms().to_string();
+        if let Some(account) = session.account.as_deref() {
+            line.push_str(&format!(" owner={account}"));
+        } else {
+            let transport = sanitize(&session.transport, 64).replace(char::is_whitespace, "_");
+            line.push_str(&format!(" {transport}"));
+        }
+        line.push_str(&format!(" tool={}", tool.name));
+        if args["account"].is_null() {
+            line.push_str(&format!(" args={}", args_hash(args)));
+        }
         for field in [
             "space",
             "channel",
@@ -2757,12 +2855,6 @@ impl McpEngine {
                 .collect();
             line.push_str(&format!(" command={name}"));
         }
-        if matches!(tool.class, Class::Write)
-            && let Some(text) = args["text"].as_str()
-        {
-            let cut: String = crate::text::clean(text, 80);
-            line.push_str(&format!(" own_text={cut:?}"));
-        }
         match outcome {
             Ok(result) => {
                 if let Some(count) = result["messages"].as_array().map(Vec::len) {
@@ -2789,19 +2881,21 @@ impl McpEngine {
     }
 
     /// Holds a destructive call for approval when the settings ask for it; `None` lets it run.
-    fn hold(&self, tool: &Tool, args: &Value, approved: bool) -> Result<Option<Value>, Fail> {
-        self.hold_if(tool, args, approved, tool.approval)
+    fn hold(&self, session: &Session, tool: &Tool, args: &Value, approved: bool) -> Result<Option<Value>, Fail> {
+        self.hold_if(session, tool, args, approved, tool.approval)
     }
 
     /// [`Self::hold`] for a call whose need for approval is known only at call time (`gated`).
     fn hold_if(
         &self,
+        session: &Session,
         tool: &Tool,
         args: &Value,
         approved: bool,
         gated: bool,
     ) -> Result<Option<Value>, Fail> {
         self.hold_when(
+            session,
             tool,
             args,
             approved,
@@ -2812,6 +2906,7 @@ impl McpEngine {
     /// Holds the call for approval when `wait` (and it is not the approved run itself).
     fn hold_when(
         &self,
+        session: &Session,
         tool: &Tool,
         args: &Value,
         approved: bool,
@@ -2819,6 +2914,11 @@ impl McpEngine {
     ) -> Result<Option<Value>, Fail> {
         if approved || !wait {
             return Ok(None);
+        }
+        if self.is_local()
+            && (session.account.is_none() || session.account != self.active_account())
+        {
+            return Err(owner_refused());
         }
         let now = now_ms();
         let mut approvals = lock(&self.approvals);
@@ -2854,6 +2954,8 @@ impl McpEngine {
             id.clone(),
             Approval {
                 tool: tool.name,
+                account: session.account.clone(),
+                credential: session.credential.clone(),
                 args: stored,
                 created_ms: now,
                 expires_ms: now + APPROVAL_TTL_MS,
@@ -2863,7 +2965,7 @@ impl McpEngine {
             },
         );
         drop(approvals);
-        self.notify_owners(tool, args, &id);
+        self.notify_owners(session.account.as_deref(), tool, args, &id);
         Ok(Some(json!({
             "status": "pending_approval",
             "approval_id": id,
@@ -2873,14 +2975,8 @@ impl McpEngine {
     }
 
     /// A content-free direct message to each owner: what waits and how to decide.
-    fn notify_owners(&self, tool: &Tool, args: &Value, id: &str) {
-        let local = self.owner_dms();
-        let mut owners = (self.owners)();
-        if let Some(account) = local.as_ref().and_then(|dms| dms.owner())
-            && !owners.contains(&account)
-        {
-            owners.push(account);
-        }
+    fn notify_owners(&self, account: Option<&str>, tool: &Tool, args: &Value, id: &str) {
+        let owners = account.map_or_else(|| (self.owners)(), |account| vec![account.to_owned()]);
         if owners.is_empty() {
             return;
         }
@@ -2891,7 +2987,7 @@ impl McpEngine {
             .take(8)
             .collect();
         let code = id[..4].to_ascii_uppercase();
-        let text = match (&local, space.is_empty()) {
+        let text = match (account, space.is_empty()) {
             (Some(_), true) => format!(
                 "AI action needs approval: {} (bot {}). Approve or refuse it in Yappers, My bots, {}. Code: {code}.",
                 tool.name,
@@ -2928,10 +3024,12 @@ impl McpEngine {
     #[must_use]
     pub fn approvals(&self) -> Vec<Value> {
         let now = now_ms();
+        let account = self.active_account();
         lock(&self.approvals)
             .iter()
             .filter(|(_, approval)| {
                 approval.state == ApprovalState::Pending && approval.expires_ms > now
+                    && self.approval_visible(approval, account.as_deref())
             })
             .map(|(id, approval)| {
                 let mut targets = Map::new();
@@ -2952,10 +3050,6 @@ impl McpEngine {
                         targets.insert(field.to_owned(), approval.args[field].clone());
                     }
                 }
-                // A reply for the owner shows the owner what would be sent in their name.
-                if approval.tool == "send_user_dm" {
-                    targets.insert("text".to_owned(), approval.args["text"].clone());
-                }
                 if approval.tool == "create_yapp" {
                     for field in ["name", "description", "bundle_hash"] {
                         targets.insert(field.to_owned(), approval.args[field].clone());
@@ -2975,7 +3069,7 @@ impl McpEngine {
                     "approval_id": id,
                     "tool": approval.tool,
                     "targets": targets,
-                    "reason": approval.args["reason"],
+                    "reason": if approval.tool == "send_user_dm" { Value::Null } else { approval.args["reason"].clone() },
                     "created_at_ms": approval.created_ms,
                     "expires_at_ms": approval.expires_ms,
                 })
@@ -2983,13 +3077,36 @@ impl McpEngine {
             .collect()
     }
 
+    fn approval_visible(&self, approval: &Approval, account: Option<&str>) -> bool {
+        if self.is_local() {
+            return account.is_some() && approval.account.as_deref() == account
+                && approval.credential.as_ref().is_some_and(|key| self.access.is_current(key));
+        }
+        true
+    }
+
+    /// Used by the native confirmation dialog, outside of renderer IPC.
+    pub fn reply_preview(&self, id: &str) -> Result<Option<String>, String> {
+        let account = self.active_account();
+        let approvals = lock(&self.approvals);
+        let approval = approvals.get(id)
+            .filter(|approval| self.approval_visible(approval, account.as_deref()))
+            .filter(|approval| approval.state == ApprovalState::Pending && approval.expires_ms > now_ms())
+            .ok_or_else(|| "no such pending approval".to_owned())?;
+        Ok((approval.tool == "send_user_dm")
+            .then(|| approval.args["text"].as_str().unwrap_or_default().to_owned()))
+    }
+
     /// The owner's or operator's decision: approve runs the stored arguments once, with every
     /// check again (governance may have changed); refuse drops them.
     pub async fn decide(&self, id: &str, approve: bool) -> Result<Value, String> {
-        let (tool, args) = {
+        let account = self.active_account();
+        let mut turned_off = self.turned_off();
+        let (tool, args, session) = {
             let mut approvals = lock(&self.approvals);
             let approval = approvals
                 .get_mut(id)
+                .filter(|approval| self.approval_visible(approval, account.as_deref()))
                 .ok_or_else(|| "no such approval".to_owned())?;
             if approval.state != ApprovalState::Pending {
                 return Err(format!("this approval is already {:?}", approval.state).to_lowercase());
@@ -3003,19 +3120,28 @@ impl McpEngine {
             approval.decided_ms = now;
             if !approve {
                 approval.state = ApprovalState::Refused;
-                self.audit
-                    .append(&format!("{now} operator approval={id} decision=refused"));
+                if let Some(account) = &approval.account {
+                    self.audit.append(&format!("{now} owner={account} tool={} result=refused", approval.tool));
+                } else {
+                    self.audit.append(&format!("{now} operator approval={id} decision=refused"));
+                }
                 return Ok(json!({"approval_id": id, "state": "refused"}));
             }
             // Runs once: a second decide finds it no longer pending.
             approval.state = ApprovalState::Done;
-            (find_tool(approval.tool), approval.args.clone())
+            let mut session = Session::new("approval");
+            session.account = approval.account.clone();
+            session.credential = approval.credential.clone();
+            (find_tool(approval.tool), approval.args.clone(), session)
         };
         let tool = tool.ok_or_else(|| "unknown tool".to_owned())?;
-        let session = Session::new("approval");
         let started = Instant::now();
-        let outcome = if self.access.enabled() {
-            self.run(&session, tool, &args, true).await
+        let outcome = if self.session_live(&session) && session.account == self.active_account() {
+            tokio::select! {
+                biased;
+                _ = turned_off.changed() => Err(Fail::new("killed", "MCP is turned off for this session")),
+                outcome = self.run(&session, tool, &args, true) => outcome,
+            }
         } else {
             Err(Fail::new("killed", "MCP is turned off for this bot"))
         };
@@ -3038,11 +3164,12 @@ impl McpEngine {
         Ok(answer)
     }
 
-    fn approval_status(&self, id: &str) -> Result<Value, Fail> {
+    fn approval_status(&self, session: &Session, id: &str) -> Result<Value, Fail> {
         let now = now_ms();
         let mut approvals = lock(&self.approvals);
         let approval = approvals
             .get_mut(id)
+            .filter(|approval| self.approval_visible(approval, session.account.as_deref()))
             .ok_or_else(|| Fail::new("not_found", "no such approval"))?;
         if approval.state == ApprovalState::Pending && approval.expires_ms <= now {
             approval.state = ApprovalState::Expired;
@@ -3137,7 +3264,7 @@ impl McpEngine {
     /// the member as the invoker (and its own checks, `admin` commands included).
     async fn run_command(
         &self,
-        _session: &Session,
+        session: &Session,
         tool: &Tool,
         args: &Value,
         approved: bool,
@@ -3270,7 +3397,7 @@ impl McpEngine {
                 lock(&engine.runs).remove(asked);
             }
         };
-        let pending = match self.hold_if(tool, args, approved, registered.destructive) {
+        let pending = match self.hold_if(session, tool, args, approved, registered.destructive) {
             Ok(pending) => pending,
             Err(fail) => {
                 release(self);
@@ -3340,6 +3467,7 @@ impl McpEngine {
         match tool.name {
             "whoami" => {
                 let spaces = self.consented_spaces().await;
+                let owner = self.owner_policy(session).unwrap_or_default();
                 Ok(json!({
                     "bot": self.host.name(),
                     "account": self.host.account().account_id(),
@@ -3350,10 +3478,14 @@ impl McpEngine {
                     "file_folders": settings.file_folders.len(),
                     "granted": Perm::ALL
                         .iter()
-                        .filter(|perm| self.offered(&settings, **perm))
+                        .filter(|perm| match perm {
+                            Perm::OwnerRead => owner.read.any(),
+                            Perm::OwnerReply => owner.reply.any(),
+                            perm => self.offered(&settings, **perm),
+                        })
                         .collect::<Vec<_>>(),
                     "wake_mentions_only": settings.wake_mentions_only,
-                    "reply_for_owner_waits_for_approval": settings.owner_reply_ask_first,
+                    "reply_for_owner_waits_for_approval": owner.reply_ask_first,
                     "create_yapp_waits_for_approval": settings.create_yapp_ask_first,
                 }))
             }
@@ -3640,7 +3772,7 @@ impl McpEngine {
                     Self::need(&space, "delete_others_messages")?;
                     self.target(&space, author).await?;
                 }
-                if let Some(pending) = self.hold(tool, args, approved)? {
+                if let Some(pending) = self.hold(session, tool, args, approved)? {
                     return Ok(pending);
                 }
                 self.host
@@ -3671,7 +3803,7 @@ impl McpEngine {
                     body["seconds"] = json!(seconds);
                 }
                 self.target(&space, account).await?;
-                if let Some(pending) = self.hold(tool, args, approved)? {
+                if let Some(pending) = self.hold(session, tool, args, approved)? {
                     return Ok(pending);
                 }
                 let answer = self.host.execute(kind, body).await?;
@@ -3752,7 +3884,7 @@ impl McpEngine {
                     .into_iter()
                     .collect();
                 // A dry run removes nothing, so nothing waits for approval.
-                if !dry_run && let Some(pending) = self.hold(tool, args, approved)? {
+                if !dry_run && let Some(pending) = self.hold(session, tool, args, approved)? {
                     return Ok(pending);
                 }
                 let answer = self
@@ -3838,7 +3970,7 @@ impl McpEngine {
                     }
                     None => {}
                 }
-                if let Some(pending) = self.hold(tool, args, approved)? {
+                if let Some(pending) = self.hold(session, tool, args, approved)? {
                     return Ok(pending);
                 }
                 let target = if file.is_some() { "file" } else { "space" };
@@ -3880,7 +4012,7 @@ impl McpEngine {
                         limit: limit(args, 50, 100),
                     })
                     .await?;
-                Ok(Self::dm_page(session, &page, &settings))
+                Ok(Self::dm_page(session, &page, settings.history_days))
             }
             "send_dm" => {
                 let account = id(args, "account")?;
@@ -3898,18 +4030,15 @@ impl McpEngine {
                 Ok(json!({"status": "sent"}))
             }
             "list_user_dms" => {
-                let owner_dms = self
-                    .owner_dms()
-                    .filter(|_| self.owner_live(&settings))
-                    .ok_or_else(|| Fail::new("forbidden", "the owner has not allowed this"))?;
-                let friends = friends_of(&owner_dms.friends().await.map_err(app_refused)?);
+                let (owner, owner_dms) = self.personal_account(session)?;
+                self.owner_policy(session).ok_or_else(owner_refused)?;
+                let friends = friends_of(&owner_dms.friends(owner).await.map_err(app_refused)?);
+                let policy = self.owner_policy(session).ok_or_else(owner_refused)?;
                 let rows: Vec<Value> = friends
                     .iter()
                     .filter_map(|(account, name)| {
-                        let place = Place::Dm(account.clone());
-                        let actor = Actor::account(account);
-                        let read = self.allow(&settings, Perm::OwnerRead, &place, &actor);
-                        let reply = self.allow(&settings, Perm::OwnerReply, &place, &actor);
+                        let read = self.owner_access(&policy.read, account).is_ok();
+                        let reply = self.owner_access(&policy.reply, account).is_ok();
                         (read || reply).then(|| {
                             json!({"account": account, "name": session.untrusted(name),
                                 "can_read": read, "can_reply": reply})
@@ -3920,40 +4049,48 @@ impl McpEngine {
             }
             "read_user_dm" => {
                 let account = id(args, "account")?;
-                let owner_dms = self.owner_access(&settings, Perm::OwnerRead, account)?;
-                Self::owner_friend(&*owner_dms, account).await?;
+                let (owner, owner_dms) = self.personal_account(session)?;
+                let policy = self.owner_policy(session).ok_or_else(owner_refused)?;
+                self.owner_access(&policy.read, account)?;
+                Self::owner_friend(&*owner_dms, &owner, account).await?;
                 let page = owner_dms
-                    .messages(account.to_owned(), limit(args, 50, 100))
+                    .messages(owner, account.to_owned(), limit(args, 50, 100))
                     .await
                     .map_err(app_refused)?;
-                Ok(Self::dm_page(session, &page, &settings))
+                let policy = self.owner_policy(session).ok_or_else(owner_refused)?;
+                self.owner_access(&policy.read, account)?;
+                Ok(Self::dm_page(session, &page, policy.history_days))
             }
             "send_user_dm" => {
                 let account = id(args, "account")?;
-                let owner_dms = self.owner_access(&settings, Perm::OwnerReply, account)?;
+                let (owner, owner_dms) = self.personal_account(session)?;
+                let policy = self.owner_policy(session).ok_or_else(owner_refused)?;
+                self.owner_access(&policy.reply, account)?;
                 let text = message_text(args, "text")?;
                 if text.trim().is_empty() {
                     return Err(Fail::invalid("text is empty"));
                 }
-                Self::owner_friend(&*owner_dms, account).await?;
+                Self::owner_friend(&*owner_dms, &owner, account).await?;
+                let bot = self.own_id().await?;
+                let name = self.display_name().await;
+                let policy = self.owner_policy(session).ok_or_else(owner_refused)?;
+                self.owner_access(&policy.reply, account)?;
                 if let Some(pending) =
-                    self.hold_when(tool, args, approved, settings.owner_reply_ask_first)?
+                    self.hold_when(session, tool, args, approved, policy.reply_ask_first)?
                 {
                     return Ok(pending);
                 }
-                let bot = self.own_id().await?;
-                let name = self.display_name().await;
                 let sent = owner_dms
-                    .send(account.to_owned(), text, bot, name)
+                    .send(owner, account.to_owned(), text, bot, name)
                     .await
                     .map_err(app_refused)?;
                 Ok(json!({"status": "sent", "delivery_id": sent["delivery_id"]}))
             }
             "search_messages" => self.search_messages(session, tool, args, &settings).await,
             "list_yapps" => self.list_yapps(session).await,
-            "send_yapp" => self.send_yapp(args, &settings).await,
-            "create_yapp" => self.create_yapp(tool, args, approved, &settings).await,
-            "approval_status" => self.approval_status(id(args, "approval_id")?),
+            "send_yapp" => self.send_yapp(session, args, &settings).await,
+            "create_yapp" => self.create_yapp(session, tool, args, approved, &settings).await,
+            "approval_status" => self.approval_status(session, id(args, "approval_id")?),
             other => Err(Fail::invalid(format!("unknown tool {other}"))),
         }
     }
@@ -3984,28 +4121,37 @@ impl McpEngine {
         }
     }
 
-    /// The owner's DMs, when `perm` (owner read or reply) covers the DM with `peer` now.
+    fn personal_account(&self, session: &Session) -> Result<(String, Arc<dyn OwnerDms>), Fail> {
+        let account = session.account.clone().ok_or_else(owner_refused)?;
+        let dms = self.owner_dms().ok_or_else(owner_refused)?;
+        Ok((account, dms))
+    }
+
+    fn library_owner(&self, session: &Session) -> Result<(String, Arc<dyn OwnerDms>), Fail> {
+        if !self.owner_policy(session).is_some_and(|policy| policy.my_yapps) {
+            return Err(owner_refused());
+        }
+        self.personal_account(session)
+    }
+
+    /// The owner's scope must cover the DM with `peer`.
     fn owner_access(
         &self,
-        settings: &Settings,
-        perm: Perm,
+        scope: &super::scope::Scope,
         peer: &str,
-    ) -> Result<Arc<dyn OwnerDms>, Fail> {
-        let refused = || {
-            Fail::new(
-                "forbidden",
-                "the owner has not allowed this for the AI, or another account is open in the app",
-            )
-        };
-        if !self.allow(settings, perm, &Place::Dm(peer.to_owned()), &Actor::account(peer)) {
-            return Err(refused());
-        }
-        self.owner_dms().ok_or_else(refused)
+    ) -> Result<(), Fail> {
+        super::scope::allows(
+            scope,
+            &Place::Dm(peer.to_owned()),
+            &Actor::account(peer),
+            &self.owners_now(),
+            Settings::default().private(),
+        ).then_some(()).ok_or_else(owner_refused)
     }
 
     /// `account` is one of the owner's accepted friends.
-    async fn owner_friend(owner_dms: &dyn OwnerDms, account: &str) -> Result<(), Fail> {
-        let friends = friends_of(&owner_dms.friends().await.map_err(app_refused)?);
+    async fn owner_friend(owner_dms: &dyn OwnerDms, owner: &str, account: &str) -> Result<(), Fail> {
+        let friends = friends_of(&owner_dms.friends(owner.to_owned()).await.map_err(app_refused)?);
         if friends.contains_key(account) {
             Ok(())
         } else {
@@ -4014,8 +4160,8 @@ impl McpEngine {
     }
 
     /// One DM page for the AI: within the history window, member text untrusted.
-    fn dm_page(session: &Session, page: &Value, settings: &Settings) -> Value {
-        let start = Self::window_start(settings);
+    fn dm_page(session: &Session, page: &Value, history_days: Option<u32>) -> Value {
+        let start = history_days.map_or(0, |days| now_ms().saturating_sub(u64::from(days) * DAY_MS));
         let messages: Vec<Value> = page["messages"]
             .as_array()
             .into_iter()
@@ -4252,8 +4398,9 @@ impl McpEngine {
             .flatten()
             .map(row)
             .collect();
-        if let Some(owner_dms) = self.owner_dms()
-            && let Ok(mine) = owner_dms.my_yapps().await
+        if let Ok((owner, owner_dms)) = self.library_owner(session)
+            && let Ok(mine) = owner_dms.my_yapps(owner).await
+            && self.library_owner(session).is_ok()
         {
             rows.extend(mine["yapps"].as_array().into_iter().flatten().map(|yapp| {
                 let mut shown = row(yapp);
@@ -4265,17 +4412,17 @@ impl McpEngine {
     }
 
     /// `send_yapp`: a fresh copy of a listed Yapp into a channel or DM.
-    async fn send_yapp(&self, args: &Value, settings: &Settings) -> Result<Value, Fail> {
+    async fn send_yapp(&self, session: &Session, args: &Value, settings: &Settings) -> Result<Value, Fail> {
         let yapp = string(args, "yapp")?;
         let target = self.yapp_target(args, settings, Perm::Yapps).await?;
         let (file_name, bytes) = if let Some(id) = yapp.strip_prefix("mine:") {
-            let owner_dms = self
-                .owner_dms()
-                .ok_or_else(|| Fail::new("not_found", "no such Yapp"))?;
-            owner_dms
-                .my_yapp_bundle(id.to_owned())
+            let (owner, owner_dms) = self.library_owner(session)?;
+            let bundle = owner_dms
+                .my_yapp_bundle(owner, id.to_owned())
                 .await
-                .map_err(app_refused)?
+                .map_err(app_refused)?;
+            self.library_owner(session)?;
+            bundle
         } else if yapp.starts_with("official:") || yapp.starts_with("bot:") {
             let found = self
                 .host
@@ -4303,6 +4450,7 @@ impl McpEngine {
     /// keeps it in the owner's My Yapps.
     async fn create_yapp(
         &self,
+        session: &Session,
         tool: &Tool,
         args: &Value,
         approved: bool,
@@ -4320,7 +4468,8 @@ impl McpEngine {
         let files = yapp_files(&args["files"])?;
         let save = flag(args, "save", false)?;
         let target = if save {
-            if !self.offered(settings, Perm::CreateYapp) || self.owner_dms().is_none() {
+            self.library_owner(session)?;
+            if !self.offered(settings, Perm::CreateYapp) {
                 return Err(Fail::new(
                     "forbidden",
                     "keeping a Yapp needs the desktop app and the owner's Yapp switch",
@@ -4343,18 +4492,19 @@ impl McpEngine {
         // (names and sizes), where it goes and the checked bundle's hash.
         let mut held = args.clone();
         held["bundle_hash"] = checked["id"].clone();
+        if save {
+            self.library_owner(session)?;
+        }
         if let Some(pending) =
-            self.hold_when(tool, &held, approved, settings.create_yapp_ask_first)?
+            self.hold_when(session, tool, &held, approved, save || settings.create_yapp_ask_first)?
         {
             return Ok(pending);
         }
         let mut done = match target {
             None => {
-                let owner_dms = self
-                    .owner_dms()
-                    .ok_or_else(|| Fail::new("forbidden", "no app account"))?;
+                let (owner, owner_dms) = self.library_owner(session)?;
                 let saved = owner_dms
-                    .save_yapp(file_name, bundle.clone())
+                    .save_yapp(owner, file_name, bundle.clone())
                     .await
                     .map_err(app_refused)?;
                 json!({"status": "saved", "yapp": format!("mine:{}", saved["id"].as_str().unwrap_or_default())})

@@ -134,9 +134,7 @@ export function toSwitches(status: McpStatus, change: Partial<McpSwitches>): Mcp
     allChannels: settings.all_channels,
     approvalDestructive: settings.approval_destructive,
     fileFolders: settings.file_folders,
-    ownerReplyAskFirst: settings.owner_reply_ask_first,
     createYappAskFirst: settings.create_yapp_ask_first,
-    ownerAccount: settings.owner_account,
     ...change,
   };
 }

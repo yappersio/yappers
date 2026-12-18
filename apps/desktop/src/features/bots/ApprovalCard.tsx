@@ -20,9 +20,8 @@ function yappFiles(value: unknown): YappFile[] {
 }
 
 /**
- * One action the agent waits on: what it would do, so the owner can judge it. A reply for the
- * owner shows its exact text; a Yapp shows its name, description, files with sizes, where it
- * goes and its bundle hash. Every member-written or agent-written part is text only.
+ * One action the agent waits on. A Yapp shows its name, description, files with sizes,
+ * destination and bundle hash. The native confirmation previews private reply text.
  */
 export function ApprovalCard({ approval, friends, busy, onDecide }: {
   approval: McpApproval;
@@ -32,7 +31,7 @@ export function ApprovalCard({ approval, friends, busy, onDecide }: {
 }) {
   const { messages, localeTag } = useI18n();
   const text = messages.bots.ai;
-  const { account, space, channel, text: body, name, description, save, bundle_hash: hash } =
+  const { account, space, channel, name, description, save, bundle_hash: hash } =
     approval.targets;
   const person = typeof account === "string"
     ? friends.find((friend) => friend.account === account)?.name ?? shortId(account) : null;
@@ -62,9 +61,6 @@ export function ApprovalCard({ approval, friends, busy, onDecide }: {
             <p data-type="caption">{text.approvalBundle}: <code>{shortId(hash)}</code></p>
           )}
         </>
-      )}
-      {approval.tool === "send_user_dm" && typeof body === "string" && (
-        <pre className="my-bots-output" data-user-text="" tabIndex={0}>{body}</pre>
       )}
       <p data-type="caption">{text.expiresIn(minutes)}</p>
       <div className="my-bots-pair">

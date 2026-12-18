@@ -16,7 +16,7 @@ use crate::headless_account::dm_rows;
 use crate::state::{DesktopState, encode_id, parse_account_id};
 use hub_bot_host::account::{AccountError, BoxFuture};
 use hub_bot_host::mcp::{
-    access::{Grants, Settings},
+    access::{Grants, OwnerPolicy, Settings},
     scope::{Perm, Scope, Target},
     engine::McpEngine,
     owner_dms::OwnerDms,
@@ -27,7 +27,7 @@ use std::{
     collections::BTreeMap,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, Ordering}},
 };
 
 /// The account open in the app, read at call time (it may change, or lock).
@@ -78,9 +78,17 @@ impl DesktopOwnerDms {
         Ok(state)
     }
 
-    /// The state, when the DM with `peer` is not a locked chat.
-    fn unlocked(&self, peer: &str) -> Result<Arc<DesktopState>, AccountError> {
+    fn state_for(&self, owner: &str) -> Result<Arc<DesktopState>, AccountError> {
         let state = self.state()?;
+        if !state.event_account_id().is_some_and(|account| encode_id(account.as_bytes()) == owner) {
+            return Err(refused("account_unavailable"));
+        }
+        Ok(state)
+    }
+
+    /// The state, when the DM with `peer` is not a locked chat.
+    fn unlocked(&self, owner: &str, peer: &str) -> Result<Arc<DesktopState>, AccountError> {
+        let state = self.state_for(owner)?;
         let account = parse_account_id(peer)?;
         if state.chat_lock_blocks(hub_store::ChatLockTarget::dm(account)) {
             return Err(refused("chat_locked"));
@@ -97,16 +105,16 @@ impl OwnerDms for DesktopOwnerDms {
             .map(|account| encode_id(account.as_bytes()))
     }
 
-    fn friends(&self) -> BoxFuture<'_, Result<Value, AccountError>> {
+    fn friends(&self, owner: String) -> BoxFuture<'_, Result<Value, AccountError>> {
         Box::pin(async move {
-            let state = self.state()?;
+            let state = self.state_for(&owner)?;
             accepted_friends(&state)
         })
     }
 
-    fn messages(&self, peer: String, limit: usize) -> BoxFuture<'_, Result<Value, AccountError>> {
+    fn messages(&self, owner: String, peer: String, limit: usize) -> BoxFuture<'_, Result<Value, AccountError>> {
         Box::pin(async move {
-            let state = self.unlocked(&peer)?;
+            let state = self.unlocked(&owner, &peer)?;
             let page = serde_json::to_value(state.conversation_page(peer, None).await?)
                 .map_err(|_| refused("internal"))?;
             if page["locked"] == true {
@@ -118,13 +126,14 @@ impl OwnerDms for DesktopOwnerDms {
 
     fn send(
         &self,
+        owner: String,
         peer: String,
         text: String,
         bot: String,
         bot_name: String,
     ) -> BoxFuture<'_, Result<Value, AccountError>> {
         Box::pin(async move {
-            let state = self.unlocked(&peer)?;
+            let state = self.unlocked(&owner, &peer)?;
             let mark = hub_core::direct_message::AiSentMark {
                 bot: parse_account_id(&bot)?,
                 bot_name: hub_core::direct_message::AiSentBotName::new(bot_name)
@@ -137,17 +146,17 @@ impl OwnerDms for DesktopOwnerDms {
     }
 
     #[cfg(feature = "gui")]
-    fn my_yapps(&self) -> BoxFuture<'_, Result<Value, AccountError>> {
+    fn my_yapps(&self, owner: String) -> BoxFuture<'_, Result<Value, AccountError>> {
         Box::pin(async move {
-            let state = self.state()?;
+            let state = self.state_for(&owner)?;
             Ok(json!({ "yapps": crate::my_yapps::library(&state).1 }))
         })
     }
 
     #[cfg(feature = "gui")]
-    fn my_yapp_bundle(&self, id: String) -> BoxFuture<'_, Result<(String, Vec<u8>), AccountError>> {
+    fn my_yapp_bundle(&self, owner: String, id: String) -> BoxFuture<'_, Result<(String, Vec<u8>), AccountError>> {
         Box::pin(async move {
-            let state = self.state()?;
+            let state = self.state_for(&owner)?;
             crate::my_yapps::named_bundle(&state, &id).ok_or_else(|| refused("not_found"))
         })
     }
@@ -155,11 +164,12 @@ impl OwnerDms for DesktopOwnerDms {
     #[cfg(feature = "gui")]
     fn save_yapp(
         &self,
+        owner: String,
         file_name: String,
         bytes: Vec<u8>,
     ) -> BoxFuture<'_, Result<Value, AccountError>> {
         Box::pin(async move {
-            let state = self.state()?;
+            let state = self.state_for(&owner)?;
             let kept = crate::my_yapps::keep_made(&state, &file_name, &bytes)
                 .map_err(|error| refused(error.code()))?;
             Ok(json!({ "id": kept.id, "name": kept.name }))
@@ -178,6 +188,8 @@ pub struct LocalMcp {
     engines: Engines,
     listener: Listener,
     owner_dms: Arc<DesktopOwnerDms>,
+    stopped: AtomicBool,
+    pub management: tokio::sync::Mutex<()>,
 }
 
 impl LocalMcp {
@@ -187,12 +199,14 @@ impl LocalMcp {
             engines: Arc::default(),
             listener: Listener::default(),
             owner_dms: Arc::new(DesktopOwnerDms::new(current)),
+            stopped: AtomicBool::new(false),
+            management: tokio::sync::Mutex::new(()),
         }
     }
 
     /// The engine of the open local bot `name` (made on first use, reaching the app's own
     /// account through [`DesktopOwnerDms`]); a reopened bot gets a new one.
-    pub fn engine(&self, name: &str, bot: &Arc<hub_bot_host::bot::Bot>) -> Arc<McpEngine> {
+    pub fn engine(&self, dir: &Path, name: &str, bot: &Arc<hub_bot_host::bot::Bot>) -> Arc<McpEngine> {
         let mut engines = lock(&self.engines);
         if let Some(engine) = engines.get(name)
             && Arc::ptr_eq(engine.host(), bot.host())
@@ -201,13 +215,28 @@ impl LocalMcp {
         }
         let engine = McpEngine::for_bot(bot);
         engine.attach_owner_dms(self.owner_dms.clone());
+        if engine.access().enabled()
+            && (self.stopped.load(Ordering::Relaxed) || !marker(dir, name).is_file())
+        {
+            engine.block();
+        }
         engines.insert(name.to_owned(), Arc::clone(&engine));
         engine
     }
 
     /// Forgets the engine of a bot that closed or was deleted.
     pub fn forget(&self, name: &str) {
-        lock(&self.engines).remove(name);
+        if let Some(engine) = lock(&self.engines).remove(name) {
+            engine.block();
+        }
+    }
+
+    pub fn block_all(&self) {
+        let engines = lock(&self.engines);
+        self.stopped.store(true, Ordering::Relaxed);
+        for engine in engines.values() {
+            engine.block();
+        }
     }
 
     /// Every engine with MCP on, by bot name.
@@ -275,10 +304,16 @@ pub struct McpSwitches {
     all_channels: bool,
     approval_destructive: bool,
     file_folders: Vec<String>,
-    owner_reply_ask_first: bool,
     create_yapp_ask_first: bool,
-    /// The account whose DM grants the page was showing (`""`: none); see [`apply_switches`].
-    owner_account: String,
+    owner_update: Option<OwnerUpdate>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OwnerUpdate {
+    account: String,
+    token_created_at_ms: u64,
+    policy: OwnerPolicy,
 }
 
 /// The most targets one scope's include and exclude lists hold together.
@@ -297,69 +332,44 @@ fn plain_ids(scope: &Scope) -> bool {
         })
 }
 
-/// The settings `switches` make of `current`, for the account `owner` open in the app: a folder
-/// the page names that was not granted is dropped, and the owner's DM grants belong to `owner`.
-pub fn apply_switches(
-    current: &Settings,
+/// Each settings write changes bot settings or grants the active account's personal access.
+pub fn save_switches(
+    access: &hub_bot_host::mcp::access::Access,
     switches: McpSwitches,
-    owner: Option<String>,
-) -> Result<Settings, (&'static str, &'static str)> {
-    if switches.history_days.is_some_and(|days| days == 0 || days > 36_500) {
+    owner: Option<&str>,
+) -> Result<(), (&'static str, &'static str)> {
+    let invalid_days = |days: Option<u32>| days.is_some_and(|days| days == 0 || days > 36_500);
+    if let Some(update) = switches.owner_update {
+        if Some(update.account.as_str()) != owner {
+            return Err(("invalid", "another account is open now"));
+        }
+        if invalid_days(update.policy.history_days) || !plain_ids(&update.policy.read) || !plain_ids(&update.policy.reply) {
+            return Err(("invalid", "invalid personal access settings"));
+        }
+        return access.set_owner_policy(&update.account, update.token_created_at_ms, update.policy)
+            .map_err(|_| ("invalid", "personal access settings could not be saved"));
+    }
+    if invalid_days(switches.history_days) {
         return Err(("invalid", "history is 1-36500 days"));
     }
-    if !Perm::ALL.iter().all(|perm| plain_ids(switches.grants.get(*perm))) {
+    if switches.grants.owner_read.any() || switches.grants.owner_reply.any()
+        || !Perm::ALL.iter().all(|perm| plain_ids(switches.grants.get(*perm))) {
         return Err(("invalid", "a scope names ids only, at most 500 of them"));
     }
-    let mut settings = current.clone();
-    settings.grants = switches.grants;
-    settings.wake_mentions_only = switches.wake_mentions_only;
-    settings.history_days = switches.history_days;
-    settings.all_channels = switches.all_channels;
-    settings.approval_destructive = switches.approval_destructive;
-    settings
-        .file_folders
-        .retain(|folder| switches.file_folders.contains(folder));
-    settings.owner_reply_ask_first = switches.owner_reply_ask_first;
-    settings.create_yapp_ask_first = switches.create_yapp_ask_first;
-    // The owner's DM grants belong to the account that made them (review finding 1). The page
-    // of another account was shown none of them ([`owner_view`]): saving without granting
-    // keeps them (inactive while that other account is open), granting fresh replaces them,
-    // and a page that was showing one account's grants never saves them for another.
-    let open = owner.as_deref();
-    let seen = switches.owner_account.as_str();
-    if !seen.is_empty() && Some(seen) != open {
-        return Err((
-            "owner_changed",
-            "another account is open now; reopen the page before changing its DM permissions",
-        ));
-    }
-    let grants_owner = settings.grants.owner_read.any() || settings.grants.owner_reply.any();
-    let foreign = !current.owner_account.is_empty() && Some(current.owner_account.as_str()) != open;
-    if foreign && !grants_owner {
-        settings.grants.owner_read = current.grants.owner_read.clone();
-        settings.grants.owner_reply = current.grants.owner_reply.clone();
-        settings.owner_account = current.owner_account.clone();
-    } else if grants_owner {
-        settings.owner_account = owner
-            .clone()
-            .ok_or(("account_unavailable", "no account is open in the app"))?;
-    } else {
-        settings.owner_account = String::new();
-    }
-    Ok(settings)
-}
-
-/// The settings as the page of the account `open` is shown them: another account's grants for
-/// its own DMs are not that page's to see or keep editing (review finding 1).
-#[must_use]
-pub fn owner_view(settings: &Settings, open: Option<&str>) -> Settings {
-    let mut view = settings.clone();
-    if !view.owner_account.is_empty() && Some(view.owner_account.as_str()) != open {
-        view.owner_account = String::new();
-        view.grants.owner_read = Scope::default();
-        view.grants.owner_reply = Scope::default();
-    }
-    view
+    access.update_settings(|settings: &mut Settings| {
+        let mut grants = switches.grants;
+        // Keep existing sealed grant data for pre-FXC records. Only the account-specific
+        // document can authorize personal access.
+        grants.owner_read = std::mem::take(&mut settings.grants.owner_read);
+        grants.owner_reply = std::mem::take(&mut settings.grants.owner_reply);
+        settings.grants = grants;
+        settings.wake_mentions_only = switches.wake_mentions_only;
+        settings.history_days = switches.history_days;
+        settings.all_channels = switches.all_channels;
+        settings.approval_destructive = switches.approval_destructive;
+        settings.file_folders.retain(|folder| switches.file_folders.contains(folder));
+        settings.create_yapp_ask_first = switches.create_yapp_ask_first;
+    }).map_err(|_| ("internal", "bot access settings could not be saved"))
 }
 
 /// Every local bot, by folder: "Stop AI everywhere" turns each one's AI off, also a bot whose
@@ -392,18 +402,15 @@ fn marker(bots_dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Records whether the bot `name` has MCP on, so the app opens it at the next launch.
-pub fn mark(bots_dir: &Path, name: &str, on: bool) {
+pub fn mark(bots_dir: &Path, name: &str, on: bool) -> std::io::Result<()> {
     let path = marker(bots_dir, name);
-    let result = if on {
+    if on {
         std::fs::write(&path, b"1")
     } else {
         match std::fs::remove_file(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             other => other,
         }
-    };
-    if let Err(error) = result {
-        tracing::warn!(%error, "a local bot's MCP marker could not be written");
     }
 }
 
@@ -444,102 +451,74 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
-    #[test]
-    fn fxc_foreign_settings_cannot_change_the_owner_reply_rule() {
-        let owner = "ab".repeat(32);
-        let mut current = Settings::local();
-        current.owner_account = owner.clone();
-        current.grants.owner_reply = Scope::of(vec![Target::AllDms]);
-        let foreign = switches(json!({"grants": {}, "wakeMentionsOnly": true,
-            "historyDays": null, "allChannels": false, "approvalDestructive": true,
-            "fileFolders": [], "ownerReplyAskFirst": false, "createYappAskFirst": false,
-            "ownerAccount": ""}));
-        let settings = apply_switches(&current, foreign, Some("cd".repeat(32))).unwrap();
-        assert_eq!(settings.owner_account, owner);
-        assert!(settings.owner_reply_ask_first);
+    fn page(grants: Value) -> Value {
+        json!({"grants": grants, "wakeMentionsOnly": true, "historyDays": null,
+            "allChannels": false, "approvalDestructive": true,
+            "fileFolders": ["/home/a/docs", "/etc"], "createYappAskFirst": false})
     }
 
-    /// The page adds no folder and moves no grant to another account: a folder it names that
-    /// was never picked is dropped, the owner's DM grants belong to the open account, and a
-    /// scope names plain ids only.
     #[test]
-    fn the_page_only_removes_folders_and_grants_bind_to_the_open_account() {
-        let mut current = Settings::local();
-        current.file_folders = vec!["/home/a/share".into(), "/home/a/docs".into()];
-        let owner = "ab".repeat(32);
-        let friend = "cd".repeat(32);
-        let page = |grants: Value| {
-            json!({"grants": grants, "wakeMentionsOnly": true, "historyDays": 30,
-                "allChannels": false, "approvalDestructive": true,
-                "fileFolders": ["/home/a/docs", "/etc"], "ownerReplyAskFirst": true,
-                "createYappAskFirst": true, "ownerAccount": ""})
+    fn fxc_foreign_settings_cannot_change_the_owner_reply_rule() {
+        use hub_bot_host::mcp::access::Access;
+        let dir = tempfile::tempdir().unwrap();
+        let access = Access::open(dir.path());
+        let a = "ab".repeat(32);
+        let b = "cd".repeat(32);
+        let token = access.enable(1).unwrap();
+        let credential = access.authenticate(&token, 2).unwrap();
+        let policy = OwnerPolicy {
+            reply: Scope::of(vec![Target::AllDms]),
+            ..OwnerPolicy::default()
         };
+        let mut personal = page(json!({}));
+        personal["ownerUpdate"] = json!({"account": a, "tokenCreatedAtMs": 1, "policy": policy});
+        save_switches(&access, switches(personal.clone()), Some(&a)).unwrap();
+
+        save_switches(&access, switches(page(json!({}))), Some(&b)).unwrap();
+        assert_eq!(access.settings().history_days, None);
+        assert_eq!(access.local_status(Some(&b)).1, OwnerPolicy::default());
+        personal["ownerUpdate"]["policy"]["replyAskFirst"] = json!(false);
+        personal["ownerUpdate"]["policy"]["historyDays"] = Value::Null;
+        assert!(save_switches(&access, switches(personal.clone()), Some(&b)).is_err());
+        assert!(save_switches(&access, switches(personal.clone()), None).is_err());
+        assert_eq!(access.owner_policy(&a, &credential), Some(policy.clone()));
+
+        personal["ownerUpdate"]["account"] = json!(b);
+        save_switches(&access, switches(personal.clone()), Some(&b)).unwrap();
+        assert_eq!(access.owner_policy(&a, &credential), Some(policy));
+        assert!(!access.local_status(Some(&b)).1.reply_ask_first);
+        assert_eq!(access.local_status(Some(&b)).1.history_days, None);
+
+        access.rotate(1).unwrap();
+        assert!(save_switches(&access, switches(personal), Some(&b)).is_err());
+    }
+
+    #[test]
+    fn the_page_only_removes_folders_and_accepts_typed_scopes() {
+        use hub_bot_host::mcp::access::Access;
+        let dir = tempfile::tempdir().unwrap();
+        let access = Access::open(dir.path());
+        access.update_settings(|settings| {
+            settings.file_folders = vec!["/home/a/share".into(), "/home/a/docs".into()];
+        }).unwrap();
         let grants = json!({"read": {"include": [{"kind": "all_spaces"}],
-            "exclude": [{"kind": "channel", "space": "aa", "channel": "bb"}]},
-            "owner_read": {"include": [{"kind": "dm", "account": friend}]}});
-        let settings =
-            apply_switches(&current, switches(page(grants.clone())), Some(owner.clone())).unwrap();
+            "exclude": [{"kind": "channel", "space": "aa", "channel": "bb"}]}});
+        save_switches(&access, switches(page(grants)), None).unwrap();
+        let settings = access.settings();
         assert_eq!(settings.file_folders, vec!["/home/a/docs".to_owned()]);
-        assert_eq!(settings.history_days, Some(30));
-        assert_eq!(settings.owner_account, owner);
-        assert!(settings.grants.read.any() && settings.grants.owner_read.any());
-        assert!(!settings.grants.send.any(), "a permission the page leaves out is off");
-        // No account open: a DM grant cannot be made.
-        assert!(apply_switches(&current, switches(page(grants)), None).is_err());
-        // Nothing for the owner's DMs: the grant forgets its account.
-        let settings = apply_switches(&current, switches(page(json!({}))), None).unwrap();
-        assert!(settings.owner_account.is_empty());
-        // A malformed id, an unknown target kind or an unknown field is refused.
+        assert!(settings.grants.read.any());
+        assert!(!settings.grants.send.any());
+
+        let detached_grant = json!({"owner_read": {"include": [{"kind": "all_dms"}]}});
+        assert!(save_switches(&access, switches(page(detached_grant)), None).is_err());
         let bad = json!({"send": {"include": [{"kind": "person", "account": "../x"}]}});
-        assert!(apply_switches(&current, switches(page(bad)), None).is_err());
+        assert!(save_switches(&access, switches(page(bad)), None).is_err());
         assert!(serde_json::from_value::<McpSwitches>(page(
             json!({"send": {"include": [{"kind": "everyone"}]}})
-        ))
-        .is_err());
+        )).is_err());
         let mut extra = page(json!({}));
         extra["extra"] = json!(true);
         assert!(serde_json::from_value::<McpSwitches>(extra).is_err());
-    }
-
-    /// Review finding 1: account A's grants for its own DMs never apply to account B, whoever
-    /// saves the page. B sees none of them; saving without touching them keeps them A's (and
-    /// inactive for B); B granting fresh replaces them for B; a page still showing A's grants
-    /// cannot save them as B's.
-    #[test]
-    fn owner_dm_grants_stay_with_the_account_that_made_them() {
-        let a = "aa".repeat(32);
-        let b = "bb".repeat(32);
-        let friend = "cd".repeat(32);
-        let mut current = Settings::local();
-        current.owner_account = a.clone();
-        current.grants.owner_read = Scope::of(vec![Target::Dm { account: friend.clone() }]);
-        current.grants.owner_reply = Scope::of(vec![Target::AllDms]);
-        // What B's page is shown.
-        let view = owner_view(&current, Some(&b));
-        assert!(!view.grants.owner_read.any() && !view.grants.owner_reply.any());
-        assert!(view.owner_account.is_empty());
-        assert_eq!(owner_view(&current, Some(&a)), current, "A sees its own grants");
-        let page = |grants: Value, seen: &str| {
-            json!({"grants": grants, "wakeMentionsOnly": true, "historyDays": 7,
-                "allChannels": false, "approvalDestructive": true, "fileFolders": [],
-                "ownerReplyAskFirst": true, "createYappAskFirst": true, "ownerAccount": seen})
-        };
-        // B saves other switches: A's grants stay A's.
-        let kept = apply_switches(&current, switches(page(json!({"read": {"include": [{"kind": "all_spaces"}]}}), "")), Some(b.clone())).unwrap();
-        assert_eq!(kept.owner_account, a);
-        assert_eq!(kept.grants.owner_read, current.grants.owner_read);
-        assert!(kept.grants.read.any());
-        // B grants its own, fresh: they are B's, A's are gone.
-        let fresh = json!({"owner_read": {"include": [{"kind": "dm", "account": "ef".repeat(32)}]}});
-        let mine = apply_switches(&current, switches(page(fresh.clone(), "")), Some(b.clone())).unwrap();
-        assert_eq!(mine.owner_account, b);
-        assert!(!mine.grants.owner_reply.any());
-        // A page that was showing A's grants cannot save them under B.
-        let stale = json!({"owner_read": {"include": [{"kind": "dm", "account": friend}]}});
-        assert!(apply_switches(&current, switches(page(stale, &a)), Some(b.clone())).is_err());
-        // A itself still edits its own.
-        let own = apply_switches(&current, switches(page(fresh, &a)), Some(a.clone())).unwrap();
-        assert_eq!(own.owner_account, a);
     }
 
     /// Review finding 2: Stop AI everywhere reaches every bot folder, also one whose engine
@@ -552,7 +531,7 @@ mod tests {
             std::fs::create_dir_all(&root).unwrap();
             std::fs::write(root.join(hub_bot_host::bot::SETTINGS_FILE), b"{}").unwrap();
         }
-        mark(dir.path(), "claude", true);
+        mark(dir.path(), "claude", true).unwrap();
         assert_eq!(stop_targets(dir.path()), vec!["claude".to_owned(), "quiet".to_owned()]);
     }
 
@@ -564,10 +543,10 @@ mod tests {
             std::fs::create_dir_all(&root).unwrap();
             std::fs::write(root.join(hub_bot_host::bot::SETTINGS_FILE), b"{}").unwrap();
         }
-        mark(dir.path(), "claude", true);
+        mark(dir.path(), "claude", true).unwrap();
         assert_eq!(marked(dir.path()), vec!["claude".to_owned()]);
-        mark(dir.path(), "claude", false);
-        mark(dir.path(), "claude", false);
+        mark(dir.path(), "claude", false).unwrap();
+        mark(dir.path(), "claude", false).unwrap();
         assert!(marked(dir.path()).is_empty());
     }
 }

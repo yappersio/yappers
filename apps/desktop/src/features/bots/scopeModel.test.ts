@@ -92,16 +92,14 @@ describe("the switches sent to save", () => {
         read: { include: [space], exclude: [hidden] }, wake: empty, send: empty, send_file: empty,
         yapps: empty, create_yapp: empty, owner_read: empty, owner_reply: empty,
       },
-      wake_mentions_only: true, file_folders: ["/a"], owner_account: "o",
-      owner_reply_ask_first: true, create_yapp_ask_first: false,
+      wake_mentions_only: true, file_folders: ["/a"], create_yapp_ask_first: false,
     },
   } as unknown as McpStatus;
 
   it("carry every setting as it is, with one change on top", () => {
     expect(toSwitches(status, {})).toEqual({
       grants: status.settings.grants, wakeMentionsOnly: true, historyDays: 7, allChannels: true,
-      approvalDestructive: true, fileFolders: ["/a"], ownerReplyAskFirst: true,
-      createYappAskFirst: false, ownerAccount: "o",
+      approvalDestructive: true, fileFolders: ["/a"], createYappAskFirst: false,
     });
     expect(toSwitches(status, { historyDays: null }).historyDays).toBeNull();
   });

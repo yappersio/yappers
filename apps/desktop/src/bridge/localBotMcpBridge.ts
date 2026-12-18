@@ -33,9 +33,15 @@ export interface McpSettings {
   grants: McpGrants;
   wake_mentions_only: boolean;
   file_folders: string[];
-  owner_account: string;
-  owner_reply_ask_first: boolean;
   create_yapp_ask_first: boolean;
+}
+
+export interface McpOwnerPolicy {
+  read: McpScope;
+  reply: McpScope;
+  historyDays: number | null;
+  replyAskFirst: boolean;
+  myYapps: boolean;
 }
 
 export type McpListener =
@@ -56,6 +62,8 @@ export interface McpStatus {
   enabled: boolean;
   tokenCreatedAtMs: number;
   settings: McpSettings;
+  account: string | null;
+  ownerPolicy: McpOwnerPolicy;
   badge: boolean;
   url: string | null;
   listener: McpListener;
@@ -77,10 +85,8 @@ export interface McpSwitches {
   allChannels: boolean;
   approvalDestructive: boolean;
   fileFolders: string[];
-  ownerReplyAskFirst: boolean;
   createYappAskFirst: boolean;
-  /** The account whose own-DM grants the page was showing ("" for none). */
-  ownerAccount: string;
+  ownerUpdate?: { account: string; tokenCreatedAtMs: number; policy: McpOwnerPolicy };
 }
 
 /** What the bot itself has, for naming its permissions: its Spaces and its friends. */
@@ -96,7 +102,7 @@ export interface McpDirectory {
 
 export interface McpDecision {
   approval_id: string;
-  state: "done" | "failed" | "refused";
+  state: "done" | "failed" | "refused" | "cancelled";
 }
 
 function text(value: unknown, what: string): string {
@@ -161,9 +167,18 @@ function parseSettings(value: unknown): McpSettings {
     grants: parseGrants(settings.grants),
     wake_mentions_only: flag(settings.wake_mentions_only, "AI wake"),
     file_folders: strings(settings.file_folders, "AI folders"),
-    owner_account: text(settings.owner_account, "AI owner"),
-    owner_reply_ask_first: flag(settings.owner_reply_ask_first, "AI owner ask"),
     create_yapp_ask_first: flag(settings.create_yapp_ask_first, "AI Yapp ask"),
+  };
+}
+
+function parseOwnerPolicy(value: unknown): McpOwnerPolicy {
+  const owner = record(value, "AI personal access");
+  return {
+    read: parseScope(owner.read),
+    reply: parseScope(owner.reply),
+    historyDays: owner.historyDays === null ? null : count(owner.historyDays, "AI personal history"),
+    replyAskFirst: flag(owner.replyAskFirst, "AI personal approval"),
+    myYapps: flag(owner.myYapps, "AI My Yapps"),
   };
 }
 
@@ -202,6 +217,8 @@ function parseStatus(value: unknown): McpStatus {
     enabled: flag(status.enabled, "AI enabled"),
     tokenCreatedAtMs: count(status.tokenCreatedAtMs, "AI key time"),
     settings: parseSettings(status.settings),
+    account: nullableText(status.account, "AI account"),
+    ownerPolicy: parseOwnerPolicy(status.ownerPolicy),
     badge: flag(status.badge, "AI badge"),
     url: nullableText(status.url, "AI url"),
     listener: parseListener(status.listener),
@@ -246,18 +263,26 @@ export async function localBotMcpFolderPick(name: string): Promise<McpStatus | n
 
 export async function localBotMcpDecide(
   name: string, id: string, approve: boolean,
+  labels: { approve: string; cancel: string },
 ): Promise<McpDecision> {
-  const result = record(await invoke("local_bot_mcp_decide", { name, id, approve }), "AI decision");
+  const result = record(await invoke("local_bot_mcp_decide", { name, id, approve, labels }), "AI decision");
   const state = result.state;
-  if (state !== "done" && state !== "failed" && state !== "refused") {
+  if (state !== "done" && state !== "failed" && state !== "refused" && state !== "cancelled") {
     throw new TypeError("Invalid AI decision");
   }
   return { approval_id: text(result.approval_id, "AI approval id"), state };
 }
 
-export async function localBotMcpAudit(name: string, lines: number): Promise<string[]> {
+export async function localBotMcpAudit(name: string, lines: number): Promise<AuditEntry[]> {
   const result = record(await invoke("local_bot_mcp_audit", { name, lines }), "AI activity");
-  return strings(result.lines, "AI activity");
+  return array(result.entries, "AI activity").map((value) => {
+    const row = record(value, "AI activity entry");
+    return {
+      timeMs: count(row.timeMs, "AI activity time"),
+      what: text(row.what, "AI activity type"),
+      result: text(row.result, "AI activity result"),
+    };
+  });
 }
 
 /** The bot's own Spaces (with channels and roles) and friends: what its permissions can name. */
@@ -284,40 +309,22 @@ export async function localBotMcpDirectory(name: string): Promise<McpDirectory> 
   };
 }
 
-export async function aiStopEverywhere(): Promise<string[]> {
+export async function aiStopEverywhere(): Promise<{
+  stopped: string[];
+  failed: { bot: string; code: string }[];
+}> {
   const result = record(await invoke("ai_stop_everywhere"), "AI stop");
-  return strings(result.stopped, "AI stop");
+  return {
+    stopped: strings(result.stopped, "AI stop"),
+    failed: array(result.failed, "AI stop failures").map((value) => {
+      const row = record(value, "AI stop failure");
+      return { bot: text(row.bot, "AI stop bot"), code: text(row.code, "AI stop code") };
+    }),
+  };
 }
 
 export interface AuditEntry {
   timeMs: number;
-  /** The tool name, or the event words ("enabled", "operator refused"). */
   what: string;
-  result: string | null;
-}
-
-/**
- * Reduces an audit line to its time, its tool (or event words) and its result. Nothing else of
- * the line (arguments, spaces, texts) is ever shown.
- */
-export function parseAuditLine(line: string): AuditEntry | null {
-  const match = /^(\d+) (\S+)(?: (.*))?$/.exec(line);
-  if (!match) return null;
-  const timeMs = Number(match[1]);
-  const rest = match[3] ?? "";
-  const fields = new Map<string, string>();
-  const words: string[] = [];
-  for (const part of rest.split(" ")) {
-    const at = part.indexOf("=");
-    if (at > 0) fields.set(part.slice(0, at), part.slice(at + 1));
-    else if (part) words.push(part);
-  }
-  const tool = fields.get("tool");
-  if (tool !== undefined) return { timeMs, what: tool, result: fields.get("result") ?? null };
-  const decision = fields.get("decision");
-  return {
-    timeMs,
-    what: [match[2], ...words].join(" "),
-    result: decision ?? fields.get("result") ?? null,
-  };
+  result: string;
 }

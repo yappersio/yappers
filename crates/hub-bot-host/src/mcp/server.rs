@@ -88,7 +88,7 @@ impl ServerHandler for BotMcp {
     ) -> Result<ListToolsResult, McpError> {
         let tools = self
             .engine
-            .list_tools()
+            .list_tools_for(&self.session)
             .await
             .into_iter()
             .map(|offered| {
@@ -160,6 +160,7 @@ type HttpService = StreamableHttpService<BotMcp, LocalSessionManager>;
 struct BotService {
     /// The engine it serves (a reopened bot gets a new service).
     engine: usize,
+    credential: Option<super::access::Credential>,
     service: HttpService,
     sessions: Arc<LocalSessionManager>,
     admission: Arc<tokio::sync::Mutex<()>>,
@@ -216,18 +217,23 @@ async fn handle(
     let Some(engine) = (state.lookup)(&bot) else {
         return unauthorized();
     };
-    if !engine.access().verify(&token, crate::events::now_ms()) {
+    let Some(credential) = engine.access().authenticate(&token, crate::events::now_ms()) else {
         return unauthorized();
-    }
-    // One service per engine (a reopened bot gets a new one, with new sessions).
+    };
+    let credential = engine.is_local().then_some(credential);
+    let authorized = || credential.as_ref().is_none_or(|key| engine.access().is_current(key));
+    // A local HTTP session belongs to the key that opened it.
     let key = Arc::as_ptr(&engine) as usize;
     let held = {
         let mut services = state
             .services
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if !authorized() {
+            return unauthorized();
+        }
         match services.get(&bot) {
-            Some(held) if held.engine == key => held.clone(),
+            Some(held) if held.engine == key && held.credential == credential => held.clone(),
             _ => {
                 let factory_engine = Arc::clone(&engine);
                 let mut manager = LocalSessionManager::default();
@@ -237,21 +243,36 @@ async fn handle(
                 // a client that held one starts over, with a key that works.
                 let mut turned_off = engine.turned_off();
                 let closing = Arc::downgrade(&sessions);
+                let closing_engine = Arc::downgrade(&engine);
+                let closing_key = credential.clone();
                 tokio::spawn(async move {
                     while turned_off.changed().await.is_ok() {
                         let Some(sessions) = closing.upgrade() else {
                             return;
                         };
+                        if let (Some(engine), Some(key)) = (closing_engine.upgrade(), &closing_key)
+                            && engine.access().is_current(key)
+                        {
+                            continue;
+                        }
                         let open: Vec<_> = sessions.sessions.write().await.drain().collect();
                         for (_, handle) in open {
                             let _ = handle.close().await;
                         }
                     }
                 });
+                let factory_key = credential.clone();
                 let held = BotService {
                     engine: key,
+                    credential: credential.clone(),
                     service: StreamableHttpService::new(
-                        move || Ok(BotMcp::new(Arc::clone(&factory_engine), "http")),
+                        move || {
+                            let mut mcp = BotMcp::new(Arc::clone(&factory_engine), "http");
+                            if let Some(key) = factory_key.clone() {
+                                mcp.session = mcp.session.authenticated(key);
+                            }
+                            Ok(mcp)
+                        },
                         Arc::clone(&sessions),
                         if state.loopback {
                             StreamableHttpServerConfig::default()
@@ -280,6 +301,9 @@ async fn handle(
             .into_response();
     }
     let _admission = held.admission.lock().await;
+    if !authorized() {
+        return unauthorized();
+    }
     if held.sessions.sessions.read().await.len() >= MAX_SESSIONS {
         return (
             StatusCode::CONFLICT,
