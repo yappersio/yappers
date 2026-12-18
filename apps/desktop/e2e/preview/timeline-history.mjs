@@ -166,6 +166,25 @@ async function growBetweenRows(page, first, original, whenPageCommits = false) {
   }, { row, first, original, whenPageCommits });
 }
 
+async function positionForLateResize(page) {
+  const distance = await page.locator(viewport).first().evaluate((element, row) => {
+    const start = element.scrollTop;
+    const top = element.getBoundingClientRect().top;
+    const ends = [...element.querySelectorAll(row)].map((candidate) => start + candidate.getBoundingClientRect().bottom - top);
+    // Leave a row between the current anchor and the one six 40 px steps will reach.
+    for (let distance = 0; distance < element.clientHeight; distance += 16) {
+      const before = ends.findIndex((end) => end > start + distance);
+      const after = ends.findIndex((end) => end > start + distance - 240);
+      if (after >= 0 && before - after >= 2) return distance;
+    }
+    throw new Error("No suitable rows for the held-page resize fixture");
+  }, row);
+  if (distance > 0) {
+    await page.mouse.wheel(0, distance);
+    await frames(page, 8);
+  }
+}
+
 async function growLastGroup(page) {
   return page.locator(viewport).first().evaluate((element) => new Promise((resolve, reject) => {
     const item = element.querySelector('[data-scope="timeline"][data-part="item"][data-newest]');
@@ -309,6 +328,7 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     if (!await wheelUntil(page, -1, async () => (await status()).pending)) {
       throw new Error("No held older page for the late resize");
     }
+    await positionForLateResize(page);
     const before = await newest();
     for (let step = 0; step < 6; step += 1) {
       await page.mouse.wheel(0, -40);
