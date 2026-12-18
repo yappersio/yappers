@@ -592,6 +592,19 @@ impl RunnerSlot {
                 realtime.pause();
             }
         }
+        if visible {
+            // Updates that arrived while hidden were held back; catch up from the stored
+            // delivery serial now that the view can apply them.
+            let state = lock_host(&self.host)
+                .meta
+                .as_ref()
+                .map(|meta| Arc::clone(&meta.state));
+            if let Some(state) = state
+                && let Err(error) = self.deliver_all_pending(app, &state).await
+            {
+                tracing::warn!(%error, "mini app updates could not be caught up after show");
+            }
+        }
         Ok(self.status())
     }
 
@@ -724,13 +737,34 @@ impl RunnerSlot {
 
     /// Deliver every stored update after the view's last delivered serial for
     /// the instance a notice names. Notices for another account or instance are
-    /// ignored.
+    /// ignored, and a hidden view holds its delivery cursor so its updates catch
+    /// up when shown again.
     pub(crate) async fn deliver_pending(
         &self,
         app: &AppHandle,
         state: &Arc<DesktopState>,
         notice: WebxdcUpdateNotice,
     ) -> Result<(), String> {
+        let app = app.clone();
+        let instance_hex = hub_app::webxdc::encode_instance_hex(&notice.instance);
+        self.deliver_pending_with(state, notice, move |script| {
+            let app = app.clone();
+            let instance_hex = instance_hex.clone();
+            async move { view::evaluate(&app, instance_hex, script).await }
+        })
+        .await
+    }
+
+    async fn deliver_pending_with<F, Fut>(
+        &self,
+        state: &Arc<DesktopState>,
+        notice: WebxdcUpdateNotice,
+        mut evaluate: F,
+    ) -> Result<(), String>
+    where
+        F: FnMut(String) -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>>,
+    {
         let instance = hub_app::webxdc::encode_instance_hex(&notice.instance);
         let _delivery = self.delivery.lock().await;
         loop {
@@ -739,7 +773,11 @@ impl RunnerSlot {
                 let Some(meta) = host.meta.as_ref() else {
                     return Ok(());
                 };
-                if meta.account != notice.account || meta.instance != instance || !meta.replaying {
+                if meta.account != notice.account
+                    || meta.instance != instance
+                    || !meta.replaying
+                    || !meta.visible
+                {
                     return Ok(());
                 }
                 let updates = state
@@ -777,7 +815,7 @@ impl RunnerSlot {
                 return Ok(());
             }
             for script in scripts {
-                view::evaluate(app, instance.clone(), script).await?;
+                evaluate(script).await?;
             }
             if let Some(last) = last {
                 let mut host = lock_host(&self.host);
@@ -1286,6 +1324,150 @@ mod tests {
             },
             directory,
         )
+    }
+
+    /// Updates that arrive while the view is hidden wait in the store without advancing its
+    /// delivery cursor or seen serial; showing it again catches up from the stored serial.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn updates_arriving_while_minimized_wait_and_catch_up_on_show() {
+        let directory = tempfile::tempdir().unwrap();
+        let state =
+            Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
+        let account = AccountId::from_bytes([7; 32]);
+        let peer = AccountId::from_bytes([8; 32]);
+        let salt = [9_u8; 32];
+        let instance = hub_core::webxdc::dm_instance_id(account, peer, &salt);
+        let key = Arc::new(WebxdcStorageKey::for_device(
+            &hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap(),
+        ));
+        let store = state.store_for_test();
+        store
+            .webxdc_state()
+            .insert_instance(
+                &key,
+                &hub_store::WebxdcInstance {
+                    account,
+                    instance,
+                    created_by: account,
+                    place: hub_store::WebxdcPlace::Dm {
+                        peer,
+                        message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x12; 16]),
+                    },
+                    salt,
+                    manifest_name: "Test app".to_owned(),
+                    icon_hash: None,
+                    bundle_hash: [0x15; 32],
+                    bundle: hub_store::WebxdcBundleRef {
+                        content_id: hub_core::ids::ContentId::from_bytes([0x13; 32]),
+                        ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes(
+                            [0x14; 32],
+                        ),
+                        ciphertext_bytes: 2,
+                        plaintext_bytes: 1,
+                        file_name: "app.xdc".to_owned(),
+                        media_type: "application/x-webxdc".to_owned(),
+                    },
+                    next_sequence: 1,
+                    next_serial: 1,
+                    dropped_updates: 0,
+                    last_seen_serial: 0,
+                    created_at_ms: 1,
+                    mode: Default::default(),
+                },
+            )
+            .unwrap();
+        let author_device = hub_core::ids::DeviceId::from_bytes([0x21; 32]);
+        store
+            .webxdc_state()
+            .append_update(
+                &key,
+                account,
+                &instance,
+                peer,
+                author_device,
+                1,
+                br#"{"n":1}"#.to_vec(),
+                String::new(),
+                Vec::new(),
+                1_000,
+                Some(1_000),
+            )
+            .unwrap();
+        let host = Arc::new(Mutex::new(HostState::default()));
+        let bridge = Arc::new(Mutex::new(BridgeState::default()));
+        let meta = OpenMeta {
+            account,
+            instance: hub_app::webxdc::encode_instance_hex(&instance),
+            peer: Some(peer),
+            context: WebxdcContext::Dm,
+            can_write: true,
+            manifest_name: None,
+            key: Arc::clone(&key),
+            state: Arc::clone(&state),
+            proxy_port: None,
+            proxy_connections: None,
+            blocked_loads: 0,
+            visible: false,
+            shown_at: std::time::Instant::now(),
+            native_visible: false,
+            data_dir_removed: None,
+            in_private: Some(true),
+            content_rules: None,
+            view_url: "xdc://localhost/index.html".to_owned(),
+            page_loads: Vec::new(),
+            refused_navigations: Vec::new(),
+            refused_new_windows: Vec::new(),
+            refused_downloads: Vec::new(),
+            last_serial: 0,
+            replaying: true,
+            realtime: Arc::new(RealtimeLink::default()),
+        };
+        install_meta(&host, Arc::clone(&bridge), meta);
+        let slot = RunnerSlot {
+            host,
+            ..Default::default()
+        };
+        let notice = WebxdcUpdateNotice { account, instance };
+        let mut seen = Vec::new();
+        slot.deliver_pending_with(&state, notice.clone(), |script| {
+            seen.push(script);
+            async { Ok::<(), String>(()) }
+        })
+        .await
+        .unwrap();
+        assert!(seen.is_empty(), "a hidden view receives no update");
+        {
+            let host = lock_host(&slot.host);
+            let meta = host.meta.as_ref().unwrap();
+            assert_eq!(meta.last_serial, 0, "the delivery cursor does not advance");
+            assert_eq!(lock_bridge(&host.bridge).delivered, 0);
+            assert_eq!(
+                store
+                    .webxdc_state()
+                    .instance(account, &instance)
+                    .unwrap()
+                    .unwrap()
+                    .last_seen_serial,
+                0
+            );
+        }
+
+        lock_host(&slot.host).meta.as_mut().unwrap().visible = true;
+        slot.deliver_pending_with(&state, notice, |script| {
+            seen.push(script);
+            async { Ok::<(), String>(()) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].starts_with("window.__webxdcReceiveUpdate("));
+        assert!(seen[0].contains("1"));
+        {
+            let host = lock_host(&slot.host);
+            let meta = host.meta.as_ref().unwrap();
+            assert_eq!(meta.last_serial, 1, "the caught-up update advances the cursor once");
+            assert_eq!(lock_bridge(&host.bridge).delivered, 1);
+        }
     }
 
     #[test]
