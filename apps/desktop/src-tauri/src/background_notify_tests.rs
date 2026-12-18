@@ -60,14 +60,12 @@ impl DelayedAndroid {
                         true
                     });
                 if shown {
-                    let mut item = view("bob", "", 1);
-                    item.position = position;
                     worker.displayed.lock_unpoisoned().insert(
                         channel,
                         DisplayedChannel {
                             generation,
                             stay: std::sync::Weak::new(),
-                            messages: vec![PendingMessage::new(&item, false, false)],
+                            highest: position,
                             count: 1,
                             chat_locked: false,
                             app_locked: false,
@@ -91,9 +89,7 @@ impl DelayedAndroid {
                     .displayed
                     .lock_unpoisoned()
                     .get(&channel)
-                    .is_none_or(|shown| {
-                        marker.is_some_and(|through| shown.highest().position <= through)
-                    });
+                    .is_none_or(|shown| marker.is_some_and(|through| shown.highest <= through));
                 if read {
                     display.receipts.lock_unpoisoned().remove(&channel.tag());
                     worker.dismissed(channel);
@@ -388,7 +384,15 @@ async fn notice_007_marker_advances_after_worker_before_ui_without_invalidation(
     };
     let stay = session.stay.lock_unpoisoned().clone();
     assert!(matches!(
-        queue.after_read(room.reader_id, key, Some(first), stay.as_ref()),
+        queue
+            .after_read(
+                &room.reader,
+                room.reader_id,
+                key,
+                Some(first),
+                stay.as_ref()
+            )
+            .await,
         ChannelRead::Keep
     ));
     assert!(room.posts(&session).await.is_empty());
@@ -572,47 +576,116 @@ async fn notice_007_unshown_callback_releases_reservation_without_confirming() {
     assert!(room.posts(&session).await.is_empty());
 }
 
-async fn partial_read_after_change(edit: Option<&str>) -> Option<Notice> {
+enum NoticeChange {
+    Delete,
+    Edit,
+    Archive,
+}
+
+async fn partial_read_after_change(change: NoticeChange) -> Option<Notice> {
     let mut room = NoticeRoom::open().await;
     let session = room.session(Level::All);
     let first = room.author("@Ada first", &[]).await;
     let second = room.admit("sensitive text", &[]).await;
-    let key = AndroidNoticeChannel { room: room.room, channel: room.channel };
+    let key = AndroidNoticeChannel {
+        room: room.room,
+        channel: room.channel,
+    };
     let queue = AndroidNoticeQueue::default();
     let post = room.hold_post(&session).await.unwrap();
-    assert!(post.display_in(&session, &queue, &room.reader, |_| Some(None), |notice, _| {
-        assert!(notice.body.contains("2 new messages"));
-        assert!(notice.body.ends_with("@Ada first"));
-        assert!(!notice.body.contains("sensitive"));
-        true
-    }));
+    assert!(post.display_in(
+        &session,
+        &queue,
+        &room.reader,
+        |_| Some(None),
+        |notice, _| {
+            assert!(notice.body.contains("2 new messages"));
+            assert!(notice.body.ends_with("@Ada first"));
+            assert!(!notice.body.contains("sensitive"));
+            true
+        }
+    ));
     drop(post);
 
-    let device = room.author.app().unlock_local_device_platform_user().await.unwrap();
+    let device = room
+        .author
+        .app()
+        .unlock_local_device_platform_user()
+        .await
+        .unwrap();
     let writer = room.author.app().scoped_rooms();
-    if let Some(text) = edit {
-        writer.edit_text(device.signing_device(), room.room, room.channel,
-            second.operation_id, text, &[], room.now + 1).unwrap();
-    } else {
-        writer.delete_message(device.signing_device(), room.room, room.channel,
-            second.operation_id, room.now + 1).unwrap();
+    match change {
+        NoticeChange::Edit => {
+            writer
+                .edit_text(
+                    device.signing_device(),
+                    room.room,
+                    room.channel,
+                    second.operation_id,
+                    "edited",
+                    &[],
+                    room.now + 1,
+                )
+                .unwrap();
+        }
+        NoticeChange::Delete => {
+            writer
+                .delete_message(
+                    device.signing_device(),
+                    room.room,
+                    room.channel,
+                    second.operation_id,
+                    room.now + 1,
+                )
+                .unwrap();
+        }
+        NoticeChange::Archive => {
+            writer
+                .archive_channel(
+                    device.signing_device(),
+                    room.room,
+                    room.channel,
+                    room.now + 1,
+                )
+                .unwrap();
+        }
     }
     copy_notice_room(&room.author, &room.reader, room.room);
     assert!(room.posts(&session).await.is_empty());
     adopt_notice_read(&room.reader, room.reader_id, room.room, room.channel, first);
-    let through = room.reader.app().store()
-        .room_scoped_read_marker(room.reader_id, key.room, key.channel).unwrap();
+    let through = room
+        .reader
+        .app()
+        .store()
+        .room_scoped_read_marker(room.reader_id, key.room, key.channel)
+        .unwrap();
     let stay = session.stay.lock_unpoisoned().clone();
-    match queue.after_read(room.reader_id, key, through, stay.as_ref()) {
+    match queue
+        .after_read_in(
+            &session,
+            &room.reader,
+            room.reader_id,
+            key,
+            through,
+            stay.as_ref(),
+        )
+        .await
+    {
         ChannelRead::Dismiss => None,
         ChannelRead::Keep => panic!("the read mention is still on screen"),
         ChannelRead::Replace(post) => {
             let mut replacement = None;
             if post.preflight(|_| Some(through)) {
-                post.display_in(&session, &queue, &room.reader, |_| Some(through), |notice, _| {
-                    replacement = Some(notice.clone());
-                    true
-                });
+                post.display_in(
+                    &session,
+                    &queue,
+                    &room.reader,
+                    |_| Some(through),
+                    |notice, _| {
+                        replacement = Some(notice.clone());
+                        true
+                    },
+                );
             }
             replacement
         }
@@ -621,13 +694,18 @@ async fn partial_read_after_change(edit: Option<&str>) -> Option<Notice> {
 
 #[tokio::test]
 async fn fxb_partial_sibling_read_never_reveals_the_deleted_second_post() {
-    assert_eq!(partial_read_after_change(None).await, None);
+    assert_eq!(partial_read_after_change(NoticeChange::Delete).await, None);
 }
 
 #[tokio::test]
 async fn fxb_partial_sibling_read_shows_only_the_current_edit() {
-    let notice = partial_read_after_change(Some("edited")).await.unwrap();
+    let notice = partial_read_after_change(NoticeChange::Edit).await.unwrap();
     assert_eq!(notice.body, "edited");
+}
+
+#[tokio::test]
+async fn fxb_partial_sibling_read_dismisses_when_the_channel_is_no_longer_readable() {
+    assert_eq!(partial_read_after_change(NoticeChange::Archive).await, None);
 }
 
 #[tokio::test]
@@ -652,7 +730,7 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
                 };
                 for msg in &mut batch.messages {
                     if msg.position == first {
-                        Arc::get_mut(msg).unwrap().received_at_ms = u64::MAX;
+                        msg.received_at_ms = u64::MAX;
                     }
                 }
             }
@@ -682,6 +760,7 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
             let reader = Arc::clone(&room.reader);
             let os = Arc::clone(&visible);
             let account = room.reader_id;
+            let mut scheduled = None;
             queue.submit(
                 move || {
                     let through = reader
@@ -690,7 +769,14 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
                         .room_scoped_read_marker(account, key.room, key.channel)
                         .unwrap();
                     let stay = session2.stay.lock_unpoisoned().clone();
-                    match worker.after_read(account, key, through, stay.as_ref()) {
+                    match tokio::runtime::Handle::current().block_on(worker.after_read_in(
+                        &session2,
+                        &reader,
+                        account,
+                        key,
+                        through,
+                        stay.as_ref(),
+                    )) {
                         ChannelRead::Keep => {}
                         ChannelRead::Dismiss => {
                             os.lock_unpoisoned().take();
@@ -712,8 +798,9 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
                         }
                     }
                 },
-                |task| task(),
+                |task| scheduled = Some(tokio::task::spawn_blocking(task)),
             );
+            scheduled.unwrap().await.unwrap();
             let actual = visible.lock_unpoisoned().clone();
             if !actual.as_ref().is_some_and(|n| {
                 n.body == if hidden { "New message" } else { "second" }
@@ -724,11 +811,15 @@ async fn notice_008_partial_read_after_display_refreshes_the_remaining_message()
             assert!(room.posts(&session).await.is_empty());
             let stay = session.stay.lock_unpoisoned().clone();
             assert!(matches!(
-                queue.after_read(account, key, Some(first), stay.as_ref()),
+                queue
+                    .after_read(&room.reader, account, key, Some(first), stay.as_ref())
+                    .await,
                 ChannelRead::Keep
             ));
             assert!(matches!(
-                queue.after_read(account, key, Some(second), stay.as_ref()),
+                queue
+                    .after_read(&room.reader, account, key, Some(second), stay.as_ref())
+                    .await,
                 ChannelRead::Dismiss
             ));
         }
@@ -781,11 +872,27 @@ async fn notice_008_post_display_reads_keep_linear_work_and_release_previews() {
             assert!(post.display_in(&session, &queue, &room.reader, |_| Some(read), |_, _| true));
             drop(post);
             read = Some(android_position(i));
-            let ChannelRead::Replace(update) =
-                queue.after_read(room.reader_id, key, read, Some(&stay))
+            let ChannelRead::Replace(mut update) =
+                queue.plan_read(room.reader_id, key, read, Some(&stay))
             else {
                 panic!("missing partial-read update")
             };
+            // No preview survives display. Feed the worker a fresh two-post page.
+            assert_eq!(DELIVERY_COST.with(|cost| cost.get().unwrap().live), 0);
+            let WarmContent::Channel(batch) = &mut update.content else {
+                unreachable!()
+            };
+            batch.refresh(
+                &room.rules(Level::All),
+                room.reader_id,
+                stay.since,
+                read,
+                [i, i + 1].into_iter().map(|id| {
+                    let mut item = view("bob", "fresh", stay.since + u64::from(id));
+                    item.position = android_position(id);
+                    item
+                }),
+            );
             assert!(update.display_in(
                 &session,
                 &queue,
@@ -809,7 +916,7 @@ async fn notice_008_post_display_reads_keep_linear_work_and_release_previews() {
     let b = run(128);
     eprintln!("After-display work at 64 {a:?}, 128 {b:?}");
     assert_eq!((a.live, b.live), (0, 0));
-    assert_eq!((a.peak, b.peak), (3, 3));
+    assert_eq!((a.peak, b.peak), (2, 2));
     assert!(b.visits <= 2 * a.visits + 1);
     assert_eq!(b.bytes, a.bytes * 2);
 }

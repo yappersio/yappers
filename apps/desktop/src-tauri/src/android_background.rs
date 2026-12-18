@@ -403,13 +403,17 @@ fn submit_read(account_id: &str, tag: &str, retry: Option<Arc<BackgroundStay>>) 
         if let Some(channel) = channel
             && let Some(state) = lane.state(account)
         {
-            let Some(through) = channel_marker(&state, account, channel) else {
-                return;
-            };
-            match lane
-                .queue
-                .after_read(account, channel, through, stay.as_ref())
-            {
+            // This queue runs in spawn_blocking. Keep the page read off
+            // Android's UI thread and ordered with posts and privacy clears.
+            let decision =
+                match channel_marker(&state, account, channel) {
+                    Some(through) => tokio::runtime::Handle::current().block_on(
+                        lane.queue
+                            .after_read(&state, account, channel, through, stay.as_ref()),
+                    ),
+                    None => ChannelRead::Dismiss,
+                };
+            match decision {
                 ChannelRead::Keep => return,
                 ChannelRead::Replace(post) => {
                     let work = PendingRetry::Read(account, channel);

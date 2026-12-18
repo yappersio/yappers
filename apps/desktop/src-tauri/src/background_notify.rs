@@ -226,27 +226,17 @@ pub(crate) struct Notice {
 
 pub(crate) type AndroidNoticeTask = Box<dyn FnOnce() + Send>;
 
-/// Keep only the last rendered page plus a cursor-high survivor from earlier
-/// pages. Counts and membership live in the stay's position index. A read
-/// never has to enumerate previously reported history or reopen a device.
+/// A displayed notice retains no excerpts. A partial read must resolve a
+/// subject from the current page before asking Android for a replacement.
 #[derive(Clone)]
 struct DisplayedChannel {
     generation: u64,
     stay: std::sync::Weak<BackgroundStay>,
-    messages: Vec<Arc<PendingMessage>>,
+    highest: RoomScopedReadMarkerPosition,
     count: usize,
     chat_locked: bool,
     app_locked: bool,
     hidden: bool,
-}
-
-impl DisplayedChannel {
-    fn highest(&self) -> &Arc<PendingMessage> {
-        self.messages
-            .iter()
-            .max_by_key(|m| m.position)
-            .expect("shown batch is nonempty")
-    }
 }
 
 pub(crate) enum ChannelRead {
@@ -327,27 +317,27 @@ impl AndroidNoticeQueue {
         &self,
         post: &WarmPost,
         batch: &ChannelBatch,
-        unread: &[&Arc<PendingMessage>],
+        unread: &[&PendingMessage],
         count: usize,
         locked: bool,
     ) {
         let mut shown = self.displayed.lock_unpoisoned();
-        let mut messages: Vec<_> = unread.iter().map(|m| Arc::clone(m)).collect();
+        let Some(mut highest) = unread.iter().map(|message| message.position).max() else {
+            return;
+        };
         if !batch.replacement
             && let Some(previous) = shown.get(&batch.channel)
             && previous.generation == post.generation
             && previous.stay.ptr_eq(&Arc::downgrade(&post.stay))
-            && let Some(highest) = messages.iter().map(|m| m.position).max()
-            && previous.highest().position > highest
         {
-            messages.push(Arc::clone(previous.highest()));
+            highest = highest.max(previous.highest);
         }
         shown.insert(
             batch.channel,
             DisplayedChannel {
                 generation: post.generation,
                 stay: Arc::downgrade(&post.stay),
-                messages,
+                highest,
                 count,
                 chat_locked: batch.chat_locked,
                 app_locked: batch.app_locked || locked,
@@ -356,9 +346,77 @@ impl AndroidNoticeQueue {
         );
     }
 
-    /// The worker is ordered with display and dismissal. The UI callback still
-    /// samples the durable marker again before committing the quiet replacement.
-    pub(crate) fn after_read(
+    /// Called on the ordered adapter worker. Do no vault or page work for
+    /// a complete read, a duplicate marker or a stale session.
+    pub(crate) async fn after_read(
+        &self,
+        state: &crate::state::DesktopState,
+        account: AccountId,
+        channel: AndroidNoticeChannel,
+        through: Option<RoomScopedReadMarkerPosition>,
+        stay: Option<&Arc<BackgroundStay>>,
+    ) -> ChannelRead {
+        self.after_read_in(&SESSION, state, account, channel, through, stay)
+            .await
+    }
+
+    async fn after_read_in(
+        &self,
+        session: &BackgroundNoticeSession,
+        state: &crate::state::DesktopState,
+        account: AccountId,
+        channel: AndroidNoticeChannel,
+        through: Option<RoomScopedReadMarkerPosition>,
+        stay: Option<&Arc<BackgroundStay>>,
+    ) -> ChannelRead {
+        let mut plan = self.plan_read(account, channel, through, stay);
+        let ChannelRead::Replace(post) = &mut plan else {
+            return plan;
+        };
+        let WarmContent::Channel(batch) = &mut post.content else {
+            return ChannelRead::Dismiss;
+        };
+        // Release all queue and report locks before opening the page. Only
+        // already shown, still readable operations may supply the new body.
+        let since = post.stay.since;
+        let result = state
+            .with_background_channel_page(
+                account,
+                channel.room,
+                channel.channel,
+                PAGE_MESSAGES,
+                |page, read_marker| {
+                    let marker = read_marker()?;
+                    let Some(active) = session.policy.lock_unpoisoned().clone() else {
+                        return Ok(());
+                    };
+                    if active.account_id != batch.account {
+                        return Ok(());
+                    }
+                    batch.chat_locked |=
+                        state.chat_lock_is_locked(ChatLockTarget::room(channel.room));
+                    batch.hidden |= batch.chat_locked && state.chat_lock_entry_hidden();
+                    batch.app_locked |= locked(state);
+                    batch.refresh(
+                        &active,
+                        account,
+                        since,
+                        marker,
+                        page.messages
+                            .iter()
+                            .map(|message| ChannelNoticeView::from_message(message, account)),
+                    );
+                    Ok(())
+                },
+            )
+            .await;
+        if result.is_err() || batch.messages.is_empty() {
+            return ChannelRead::Dismiss;
+        }
+        plan
+    }
+
+    fn plan_read(
         &self,
         account: AccountId,
         channel: AndroidNoticeChannel,
@@ -371,7 +429,7 @@ impl AndroidNoticeQueue {
         let Some(marker) = through else {
             return ChannelRead::Keep;
         };
-        if marker >= shown.highest().position {
+        if marker >= shown.highest {
             return ChannelRead::Dismiss;
         }
         let Some(stay) = stay.filter(|stay| shown.stay.ptr_eq(&Arc::downgrade(stay))) else {
@@ -404,7 +462,7 @@ impl AndroidNoticeQueue {
             content: WarmContent::Channel(ChannelBatch {
                 account: crate::state::encode_id(account.as_bytes()),
                 channel,
-                messages: shown.messages,
+                messages: Vec::new(),
                 reported,
                 replacement: true,
                 chat_locked: shown.chat_locked,
@@ -1772,7 +1830,7 @@ struct PendingMessage {
 }
 
 impl PendingMessage {
-    fn new(view: &ChannelNoticeView<'_>, mention: bool, preview: bool) -> Arc<Self> {
+    fn new(view: &ChannelNoticeView<'_>, mention: bool, preview: bool) -> Self {
         let text = if preview {
             excerpt(view.text)
         } else {
@@ -1786,17 +1844,17 @@ impl PendingMessage {
                 cost.peak = cost.peak.max(cost.live);
             }
         });
-        Arc::new(Self {
+        Self {
             position: view.position,
             received_at_ms: view.received_at_ms,
             author: view.author,
             mention,
             text,
-        })
+        }
     }
 }
 
-fn channel_subject<'a>(messages: &[&'a Arc<PendingMessage>]) -> Option<&'a Arc<PendingMessage>> {
+fn channel_subject<'a>(messages: &[&'a PendingMessage]) -> Option<&'a PendingMessage> {
     messages.iter().copied().find(|m| m.mention).or_else(|| {
         messages
             .iter()
@@ -1808,7 +1866,7 @@ fn channel_subject<'a>(messages: &[&'a Arc<PendingMessage>]) -> Option<&'a Arc<P
 pub(crate) struct ChannelBatch {
     account: String,
     channel: AndroidNoticeChannel,
-    messages: Vec<Arc<PendingMessage>>,
+    messages: Vec<PendingMessage>,
     replacement: bool,
     reported: Arc<Mutex<ReportedChannel>>,
     chat_locked: bool,
@@ -1831,12 +1889,54 @@ impl Drop for ChannelBatch {
 }
 
 impl ChannelBatch {
+    fn refresh<'a>(
+        &mut self,
+        policy: &Policy,
+        account: AccountId,
+        since: u64,
+        marker: Option<RoomScopedReadMarkerPosition>,
+        page: impl Iterator<Item = ChannelNoticeView<'a>>,
+    ) {
+        use crate::state::encode_id;
+        let Some(level) = channel_level(
+            policy,
+            &encode_id(self.channel.room.as_bytes()),
+            &encode_id(self.channel.channel.as_bytes()),
+        ) else {
+            return;
+        };
+        let preview = policy.show_content && !self.app_locked && !self.chat_locked;
+        let mut reported = self.reported.lock_unpoisoned();
+        if let Some(marker) = marker {
+            reported.reconcile(marker);
+        }
+        for view in page {
+            #[cfg(test)]
+            measure_delivery(|cost| cost.visits += 1);
+            let id = view.position.operation_id;
+            if !reported.operations.contains(&id) {
+                continue;
+            }
+            if !view.eligible(account, since, Some(reported.read_through)) {
+                reported.operations.remove(&id);
+                continue;
+            }
+            let mention = view.mentions(&policy.own_names);
+            if level_admits(level, mention) {
+                self.messages
+                    .push(PendingMessage::new(&view, mention, preview));
+            } else {
+                reported.operations.remove(&id);
+            }
+        }
+    }
+
     fn display(
         &self,
         policy: &Policy,
         marker: Option<RoomScopedReadMarkerPosition>,
         app_locked: bool,
-        display: impl FnOnce(&Notice, &[&Arc<PendingMessage>], usize) -> bool,
+        display: impl FnOnce(&Notice, &[&PendingMessage], usize) -> bool,
     ) -> bool {
         use crate::state::encode_id;
         let space = encode_id(self.channel.room.as_bytes());
