@@ -876,6 +876,9 @@ export function ScopedComposer({
     const unstripped = await askAboutUnstrippedAttachments(confirm, messages.composer.unstrippedAttachments,
       { kind: "spaceChannel", spaceId, channelId }, selection);
     if (unstripped === "cancel") return;
+    const visible = lifetime.capture();
+    const live = () => mounted.current && lifetime.current(visible) && selectionRef.current === selection;
+    if (!live()) return;
     typing.stop();
     setSendState("sending");
     const result = await sendScopedAttachmentsAction(
@@ -889,6 +892,7 @@ export function ScopedComposer({
       references,
       unstripped === "sendAnyway",
       thread ?? null,
+      live,
     );
     if (!result.ok) {
       setSendState("failed");

@@ -190,6 +190,33 @@ export async function encodePosterJpeg(canvas: HTMLCanvasElement, limit = SENDER
 }
 
 /**
+ * Draws the poster from bytes already read, with the caller's lifetime: null when the
+ * video cannot be decoded, no quality fits, it takes longer than
+ * [`SENDER_POSTER_TIMEOUT_MS`], or `live` stops being true before and after encoding.
+ */
+async function drawSenderPosterBytes(
+  bytes: ArrayBuffer,
+  fileName: string,
+  mediaType: string,
+  live: () => boolean,
+): Promise<Uint8Array | null> {
+  if (bytes.byteLength === 0 || bytes.byteLength > SENDER_POSTER_MAX_SOURCE_BYTES) return null;
+  const url = URL.createObjectURL(new Blob([bytes], { type: previewBlobType(fileName, mediaType, "video") }));
+  let frame: Frame | null = null;
+  try {
+    frame = await firstFrame(url, SENDER_POSTER_TIMEOUT_MS, "metadata", live);
+    if (frame === null || !live()) return null;
+    const jpeg = await encodePosterJpeg(frame.canvas);
+    return live() ? jpeg : null;
+  } catch {
+    return null;
+  } finally {
+    if (frame !== null) releaseCanvas(frame.canvas);
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
  * Draws the poster a sender attaches to a video it sends: its first frame, taken at about 0.1 s
  * from the local bytes, as a JPEG within the poster bounds. Null when the video cannot be
  * decoded, no quality fits, or it takes longer than [`SENDER_POSTER_TIMEOUT_MS`]: the video then
@@ -204,17 +231,26 @@ export function drawSenderPoster(
   if (bytes.byteLength === 0 || bytes.byteLength > SENDER_POSTER_MAX_SOURCE_BYTES) return Promise.resolve(null);
   return runPosterExclusive(async () => {
     if (!live()) return null;
-    const url = URL.createObjectURL(new Blob([bytes], { type: previewBlobType(fileName, mediaType, "video") }));
-    let frame: Frame | null = null;
-    try {
-      frame = await firstFrame(url, SENDER_POSTER_TIMEOUT_MS, "metadata", live);
-      if (frame === null || !live()) return null;
-      return await encodePosterJpeg(frame.canvas);
-    } catch {
-      return null;
-    } finally {
-      if (frame !== null) releaseCanvas(frame.canvas);
-      URL.revokeObjectURL(url);
-    }
+    return drawSenderPosterBytes(bytes, fileName, mediaType, live);
+  });
+}
+
+/**
+ * Queues the authorized source read and the poster decode together behind the one extraction
+ * gate, so concurrent sends do not each hold a 16 MiB source while waiting to decode. A read
+ * refusal (the selection disappeared) propagates to the caller; `live` is rechecked before the
+ * read, before decoding and after encoding.
+ */
+export function drawSenderPosterFromSource(
+  read: () => Promise<ArrayBuffer>,
+  fileName: string,
+  mediaType: string,
+  live: () => boolean = () => true,
+): Promise<Uint8Array | null> {
+  return runPosterExclusive(async () => {
+    if (!live()) return null;
+    const bytes = await read();
+    if (!live()) return null;
+    return drawSenderPosterBytes(bytes, fileName, mediaType, live);
   });
 }

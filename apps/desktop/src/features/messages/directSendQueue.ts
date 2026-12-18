@@ -52,6 +52,7 @@ import {
 import type { ComposerReply } from "../composer/replyModel";
 
 import { conversationQueryAdapter } from "./ConversationQueryAdapter";
+import { dmTray, dmTrayKey } from "./dmTrayStore";
 import { pendingDmAttachments, type DmSendFiles } from "./dmAttachmentModel";
 import { encodeMessageDraft } from "./messagesModel";
 
@@ -92,10 +93,20 @@ export async function sendDirect(
 ): Promise<PacketDeliveryResponse> {
   const replyTo = target.replyTo?.targetId ?? null;
   if (target.files !== undefined) {
+    const files = target.files;
+    const trayKey = dmTrayKey({ accountId: target.accountId, peerAccountId: target.peerAccountId });
+    // Session-only files stay valid only while the conversation's tray holds that selection.
+    const live = () => {
+      const held = dmTray.store.getState().trays[trayKey]?.selection;
+      return held?.selectionToken === files.selection.selectionToken
+        && held.generation === files.selection.generation;
+    };
     const videoPosters = await outgoingVideoPosters(
       { kind: "directMessage", peerAccountId: target.peerAccountId },
       target.files.selection,
       target.files.files,
+      undefined,
+      live,
     );
     return dmSendAttachments(
       target.peerAccountId,

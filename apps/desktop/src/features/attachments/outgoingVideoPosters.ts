@@ -11,7 +11,15 @@ import {
 import type { OutgoingVideoPoster } from "../../bridge/scopedAttachmentsBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { detectFileKind } from "../../shared/files/fileKind";
-import { drawSenderPoster, SENDER_POSTER_MAX_SOURCE_BYTES } from "../../shared/ui/viewer/videoPoster";
+import { drawSenderPosterFromSource, SENDER_POSTER_MAX_SOURCE_BYTES } from "../../shared/ui/viewer/videoPoster";
+
+/** One queued source read plus poster decode, with the caller's selection lifetime. */
+export type DrawOutgoingPoster = (
+  read: () => Promise<ArrayBuffer>,
+  fileName: string,
+  mediaType: string,
+  live: () => boolean,
+) => Promise<Uint8Array | null>;
 
 /** The most videos given a poster in one message: a poster takes an attachment of its own, of eight. */
 const MAX_POSTERS = 4;
@@ -36,7 +44,7 @@ export async function outgoingVideoPosters(
   target: AttachmentThumbnailTarget,
   selection: { selectionToken: string; generation: number },
   files: readonly { fileName: string }[],
-  draw: typeof drawSenderPoster = drawSenderPoster,
+  draw: DrawOutgoingPoster = drawSenderPosterFromSource,
   live: () => boolean = () => true,
 ): Promise<OutgoingVideoPoster[]> {
   const posters: OutgoingVideoPoster[] = [];
@@ -45,11 +53,15 @@ export async function outgoingVideoPosters(
     const { fileName } = files[fileIndex]!;
     if (detectFileKind(fileName, "").kind !== "video") continue;
     try {
-      const bytes = await attachmentSelectionVideoSource(target, selection, fileIndex);
+      // The read and the decode queue together, so a concurrent send holds no source while it
+      // waits behind another poster extraction.
+      const jpeg = await draw(
+        () => attachmentSelectionVideoSource(target, selection, fileIndex),
+        fileName,
+        "",
+        live,
+      );
       if (!live()) break;
-      const jpeg = bytes.byteLength === 0 || bytes.byteLength > SENDER_POSTER_MAX_SOURCE_BYTES
-        ? null
-        : await draw(bytes, fileName, "", live);
       if (jpeg !== null) posters.push({ fileIndex, jpeg: posterBase64(jpeg) });
     } catch (error) {
       // A gone selection cancels the rest; any other video goes without a poster.

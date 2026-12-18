@@ -5,6 +5,7 @@ import {
   cachedVideoPoster,
   clearVideoPosterCache,
   drawSenderPoster,
+  drawSenderPosterFromSource,
   SENDER_POSTER_MAX_SOURCE_BYTES,
   takeVideoPoster,
   VIDEO_POSTER_CACHE_MAX_ENTRIES,
@@ -30,7 +31,7 @@ interface FakeVideo {
   src: string;
 }
 
-function fakeDom(delayMs = 0) {
+function fakeDom(delayMs = 0, onBlob?: () => void) {
   const canvases: FakeCanvas[] = [];
   const videos: FakeVideo[] = [];
   const createElement = (tag: string) => {
@@ -76,7 +77,10 @@ function fakeDom(delayMs = 0) {
         width: 0,
         height: 0,
         getContext: () => ({ drawImage() {} }),
-        toBlob: (callback, type) => callback(new Blob([new Uint8Array(8)], { type: type ?? "image/jpeg" })),
+        toBlob: (callback, type) => {
+          onBlob?.();
+          callback(new Blob([new Uint8Array(8)], { type: type ?? "image/jpeg" }));
+        },
       };
       canvases.push(canvas);
       return canvas;
@@ -121,6 +125,58 @@ describe("drawSenderPoster bounds and cleanup", () => {
     expect(canvases.length).toBe(1);
     expect(canvases[0]!.width).toBe(0);
     expect(canvases[0]!.height).toBe(0);
+  });
+
+  it("queues each source read with its decode so concurrent posters hold one source at a time", async () => {
+    fakeDom(20);
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:poster", revokeObjectURL: vi.fn() });
+    const events: string[] = [];
+    const read = (name: string) => async () => {
+      events.push(`read:${name}`);
+      return new ArrayBuffer(8);
+    };
+    const first = drawSenderPosterFromSource(read("a"), "a.mp4", "video/mp4");
+    const second = drawSenderPosterFromSource(read("b"), "b.mp4", "video/mp4");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(events).toEqual(["read:a"]);
+    await Promise.all([first, second]);
+    expect(events).toEqual(["read:a", "read:b"]);
+  });
+
+  it("cancels a source-and-decode when its lifetime ends mid-decode and releases its resources", async () => {
+    const { canvases } = fakeDom(25);
+    const revoke = vi.fn();
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:pending", revokeObjectURL: revoke });
+    let live = true;
+    const read = vi.fn(async () => new ArrayBuffer(8));
+    const pending = drawSenderPosterFromSource(read, "clip.mp4", "video/mp4", () => live);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    live = false;
+    await expect(pending).resolves.toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(revoke).toHaveBeenCalledWith("blob:pending");
+    expect(canvases.every((canvas) => canvas.width === 0 && canvas.height === 0)).toBe(true);
+  });
+
+  it("drops an encoded poster when its lifetime ended during encoding and releases the canvas", async () => {
+    let live = true;
+    const { canvases } = fakeDom(0, () => { live = false; });
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:poster", revokeObjectURL: vi.fn() });
+    const read = vi.fn(async () => new ArrayBuffer(8));
+    await expect(drawSenderPosterFromSource(read, "clip.mp4", "video/mp4", () => live)).resolves.toBeNull();
+    expect(canvases.length).toBe(1);
+    expect(canvases[0]!.width).toBe(0);
+    expect(canvases[0]!.height).toBe(0);
+  });
+
+  it("passes a selection-gone read refusal to the outgoing poster loop", async () => {
+    fakeDom();
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:poster", revokeObjectURL: vi.fn() });
+    await expect(drawSenderPosterFromSource(
+      async () => { throw { code: "space_attachment_selection_expired" }; },
+      "clip.mp4",
+      "video/mp4",
+    )).rejects.toMatchObject({ code: "space_attachment_selection_expired" });
   });
 
   it("runs one poster extraction at a time", async () => {
