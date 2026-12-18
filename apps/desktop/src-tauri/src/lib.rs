@@ -694,9 +694,6 @@ pub fn run() {
                 &root,
                 hub_core::time::unix_now_ms_saturating(),
             ));
-            // Local bots with MCP on serve their AI agents while the app runs.
-            #[cfg(desktop)]
-            local_bot_commands::start_ai_bots(app.handle().clone());
             #[cfg(target_os = "ios")]
             {
                 install_ios_native_bridge(app);
@@ -1637,6 +1634,8 @@ fn start_app_services(app: &AppHandle) {
 #[cfg(feature = "gui")]
 fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host::AccountRuntime>) {
     let state = runtime.state();
+    #[cfg(desktop)]
+    local_bot_commands::start_ai_bots(app.clone(), runtime);
     state.start_push_registration(app.clone(), runtime);
     invalidation::spawn(app.clone(), runtime);
     scoped_voice_commands::spawn_events(app.clone(), runtime);

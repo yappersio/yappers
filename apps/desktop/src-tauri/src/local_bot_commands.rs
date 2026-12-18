@@ -854,10 +854,10 @@ impl StopReport {
     }
 }
 
-/// At launch: opens the local bots that had MCP on, so their agents can connect while the app
-/// runs, and binds the listener.
-pub fn start_ai_bots<R: Runtime>(app: AppHandle<R>) {
-    tauri::async_runtime::spawn(async move {
+/// Resume marked bots once the account opens. The runtime drains this
+/// startup task on a switch, including an in-flight keystore open.
+pub(crate) fn start_ai_bots<R: Runtime>(app: AppHandle<R>, runtime: &crate::account_host::AccountRuntime) {
+    runtime.spawn("local-ai-bots", async move {
         let Some(bots) = app.try_state::<LocalBots>() else {
             return;
         };

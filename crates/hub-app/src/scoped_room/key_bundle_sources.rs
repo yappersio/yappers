@@ -306,6 +306,13 @@ impl Sources {
         room_id: RoomId,
     ) -> Result<Option<Job>, ScopedRoomError> {
         let state = governance::state(app, room_id)?;
+        // A directory hint can start the sweep before the first Space
+        // record arrives. Empty evaluators are released after every read,
+        // so a job could never satisfy run's same-snapshot check and would
+        // retry immediately forever. Admission wakes the sweep on genesis.
+        if state.genesis_operation_id().is_none() {
+            return Ok(None);
+        }
         let journal = &app.scoped_room_runtime.authority_changes().journal;
         let revision = journal.revision();
         let seal = app.scoped_room_runtime.seal_generation(room_id);

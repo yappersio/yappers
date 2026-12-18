@@ -73,14 +73,14 @@ fn run_and_terminate(data_dir: &Path, serving: bool) {
             .arg(data_dir)
             .env_remove("HUB_MAILBOX_BIND_PORT")
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::inherit())
             .spawn()
             .unwrap(),
     );
     let stdout = child.0.stdout.take().unwrap();
     let (ready, observed) = mpsc::sync_channel(1);
     let reader = std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().take(5) {
+        for line in BufReader::new(stdout).lines() {
             if line.unwrap().starts_with("mailbox_describe_reply=") {
                 let _ = ready.send(());
                 break;
@@ -92,7 +92,14 @@ fn run_and_terminate(data_dir: &Path, serving: bool) {
             .recv_timeout(Duration::from_secs(35))
             .expect("current CLI reached actual serving readiness");
     } else {
-        std::thread::sleep(Duration::from_millis(200));
+        // HostIdentity takes this fresh directory's lock only after the
+        // CLI installs its signal handlers and before opening either DB.
+        let started = Instant::now();
+        while !data_dir.join(".hub-mailbox.lock").exists() {
+            assert!(child.0.try_wait().unwrap().is_none(), "startup exited");
+            assert!(started.elapsed() < Duration::from_secs(35), "startup lock");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
     assert!(
         child.0.try_wait().unwrap().is_none(),
@@ -114,6 +121,11 @@ fn run_and_terminate(data_dir: &Path, serving: bool) {
     };
     assert!(status.success(), "SIGTERM exits cleanly: {status:?}");
     reader.join().unwrap();
+    if serving {
+        for name in [MESSAGE_FILE, LEDGER_FILE] {
+            assert!(data_dir.join(name).is_file(), "serving never opened {name}");
+        }
+    }
     assert_clean(data_dir);
 }
 #[test]

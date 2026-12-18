@@ -15,6 +15,7 @@ export function useSignWidths(list: RefObject<HTMLUListElement | null>) {
     // Probes in the document awaiting their layout, and the observer that reports it.
     let probes: HTMLElement[] = [];
     let probing: ResizeObserver | null = null;
+    let frame: number | undefined;
     const mutations = new MutationObserver(() => later());
     const observe = () => {
       mutations.observe(element, { childList: true });
@@ -76,10 +77,17 @@ export function useSignWidths(list: RefObject<HTMLUListElement | null>) {
       probes = place(pending);
       const observer = probing = new ResizeObserver(() => {
         observer.disconnect();
-        probing = null;
-        if (!live) return;
-        read(pending, next);
-        finish(next);
+        // The switcher also observes the labels. Removing probes and
+        // changing density during resize delivery invalidates that pass.
+        // Keep the in-flight marker until the next frame so a second
+        // notification cannot replace the probes awaiting measurement.
+        frame = requestAnimationFrame(() => {
+          frame = undefined;
+          probing = null;
+          if (!live) return;
+          read(pending, next);
+          finish(next);
+        });
       });
       probes.forEach(probe => observer.observe(probe));
     };
@@ -100,6 +108,7 @@ export function useSignWidths(list: RefObject<HTMLUListElement | null>) {
     return () => {
       live = false;
       probing?.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
       probes.forEach(probe => probe.remove());
       mutations.disconnect();
       document.fonts.removeEventListener("loadingdone", fontsChanged);
