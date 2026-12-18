@@ -382,6 +382,8 @@ struct OwnerUpdate {
     account: String,
     token_created_at_ms: u64,
     policy: OwnerPolicy,
+    #[serde(default)]
+    replace_unreadable: bool,
 }
 
 /// Whether every id a scope names is a plain lowercase hex id.
@@ -418,9 +420,12 @@ pub fn save_switches(
         {
             return Err(("invalid", "invalid personal access settings"));
         }
-        return access
-            .set_owner_policy(&update.account, update.token_created_at_ms, update.policy)
-            .map_err(|_| ("invalid", "personal access settings could not be saved"));
+        let saved = if update.replace_unreadable {
+            access.replace_unreadable_owner_policy(&update.account, update.token_created_at_ms, update.policy)
+        } else {
+            access.set_owner_policy(&update.account, update.token_created_at_ms, update.policy)
+        };
+        return saved.map_err(|_| ("invalid", "personal access settings could not be saved"));
     }
     if invalid_days(switches.history_days) {
         return Err(("invalid", "history is 1-36500 days"));
@@ -452,6 +457,40 @@ pub fn save_switches(
             settings.create_yapp_ask_first = switches.create_yapp_ask_first;
         })
         .map_err(|_| ("internal", "bot access settings could not be saved"))
+}
+
+/// Removes a departing account's personal grants, including from unopened bots.
+/// No vault unlock, script start, or access to a linked directory is needed.
+#[cfg(feature = "gui")]
+pub(crate) fn remove_owner_grants(bots_dir: &Path, account: &str) -> std::io::Result<()> {
+    fn directory(path: &Path) -> std::io::Result<bool> {
+        match path.symlink_metadata() {
+            Ok(info) => Ok(crate::account_slots::is_real_directory(&info)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+    if !directory(bots_dir)? {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(bots_dir)? {
+        let entry = entry?;
+        if !hub_bot_host::protocol::valid_name(&entry.file_name().to_string_lossy())
+            || !directory(&entry.path())? {
+            continue;
+        }
+        let dir = entry.path().join(hub_bot_host::bot::ACCOUNT_DIR);
+        if directory(&dir)? {
+            hub_bot_host::mcp::access::remove_owner_grant(&dir, account)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "gui", test))]
+pub(crate) fn has_ai_files(root: &Path) -> std::io::Result<bool> {
+    Ok(root.join(MARKER_FILE).try_exists()? || root.join(hub_bot_host::bot::ACCOUNT_DIR)
+        .join(hub_bot_host::mcp::access::DOCUMENT).try_exists()?)
 }
 
 /// Discovery is best-effort, but incomplete discovery must never produce a success toast.
@@ -486,24 +525,13 @@ pub(crate) fn stop_targets(bots_dir: &Path) -> StopInventory {
                 continue;
             }
         }
-        let root = entry.path();
-        let mut known = false;
-        for path in [
-            root.join(hub_bot_host::bot::SETTINGS_FILE),
-            root.join(MARKER_FILE),
-            root.join(hub_bot_host::bot::ACCOUNT_DIR)
-                .join(hub_bot_host::mcp::access::DOCUMENT),
-        ] {
-            match path.try_exists() {
-                Ok(exists) => known |= exists,
-                Err(_) => {
-                    found.incomplete = true;
-                    known = true;
-                }
+        match has_ai_files(&entry.path()) {
+            Ok(false) => {}
+            Ok(true) => found.names.push(name),
+            Err(_) => {
+                found.incomplete = true;
+                found.names.push(name);
             }
-        }
-        if known {
-            found.names.push(name);
         }
     }
     found
@@ -605,7 +633,7 @@ mod tests {
         assert_eq!(access.settings().history_days, None);
         assert_eq!(
             access.local_status(Some(&b)).unwrap().1,
-            OwnerPolicy::default()
+            Some(OwnerPolicy::default())
         );
         personal["ownerUpdate"]["policy"]["replyAskFirst"] = json!(false);
         personal["ownerUpdate"]["policy"]["historyDays"] = Value::Null;
@@ -616,8 +644,8 @@ mod tests {
         personal["ownerUpdate"]["account"] = json!(b);
         save_switches(&access, switches(personal.clone()), Some(&b)).unwrap();
         assert_eq!(access.owner_policy(&a, &credential), Some(policy));
-        assert!(!access.local_status(Some(&b)).unwrap().1.reply_ask_first);
-        assert_eq!(access.local_status(Some(&b)).unwrap().1.history_days, None);
+        assert!(!access.local_status(Some(&b)).unwrap().1.unwrap().reply_ask_first);
+        assert_eq!(access.local_status(Some(&b)).unwrap().1.unwrap().history_days, None);
 
         access.rotate(1).unwrap();
         assert!(save_switches(&access, switches(personal), Some(&b)).is_err());
@@ -694,17 +722,19 @@ mod tests {
         assert!(serde_json::from_value::<McpSwitches>(extra).is_err());
     }
 
-    /// Review finding 2: Stop AI everywhere reaches every bot folder, also one whose engine
-    /// never loaded and one without the MCP marker.
+    /// A marker or access record is enough. Ordinary bot settings alone are not.
     #[test]
-    fn stop_everywhere_names_every_bot_folder() {
+    fn stop_targets_only_folders_with_ai_state() {
         let dir = tempfile::tempdir().unwrap();
-        for name in ["claude", "quiet"] {
+        for name in ["claude", "quiet", "never"] {
             let root = dir.path().join(name);
             std::fs::create_dir_all(&root).unwrap();
             std::fs::write(root.join(hub_bot_host::bot::SETTINGS_FILE), b"{}").unwrap();
         }
         mark(dir.path(), "claude", true).unwrap();
+        let quiet = dir.path().join("quiet").join(hub_bot_host::bot::ACCOUNT_DIR);
+        std::fs::create_dir_all(&quiet).unwrap();
+        std::fs::write(quiet.join(hub_bot_host::mcp::access::DOCUMENT), b"TEST").unwrap();
         let inventory = stop_targets(dir.path());
         assert!(!inventory.incomplete);
         assert_eq!(

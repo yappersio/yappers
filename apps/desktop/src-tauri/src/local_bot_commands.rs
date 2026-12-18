@@ -520,10 +520,11 @@ async fn enable_local(
         return Err(BotCommandError::new("internal", error.to_string()));
     }
     drop(management);
-    engine
-        .show_enabled(&token)
-        .await
-        .map_err(|e| BotCommandError::new("invalid", e))?;
+    if let Err(error) = engine.show_enabled(&token).await {
+        local_mcp::mark(dir, name, false)
+            .map_err(|e| BotCommandError::new("internal", e.to_string()))?;
+        return Err(BotCommandError::new("invalid", error));
+    }
     mcp.follow(dir).await;
     if mcp.ticket() != Some(ticket) || !engine.access().verify(&token, 0) {
         return Err(stopped());
@@ -572,16 +573,15 @@ pub async fn local_bot_mcp_disable<R: Runtime>(
     engine.block();
     drop(management);
     mcp.follow(&dir).await;
-    engine.sessions_closed().await;
-    let result = revoke(&dir, &name, &engine).await;
+    let drained = engine.sessions_closed().await;
+    let result = revoke(&dir, &name, &engine).and(drained).and(engine.hide_badge().await);
     result.map_err(|e| BotCommandError::new("internal", e))?;
     Ok(Value::Null)
 }
 
-async fn revoke(dir: &std::path::Path, name: &str, engine: &McpEngine) -> Result<(), String> {
+fn revoke(dir: &std::path::Path, name: &str, engine: &McpEngine) -> Result<(), String> {
     let marker = local_mcp::mark(dir, name, false).map_err(|error| error.to_string());
-    let access = engine.persist_disabled().await;
-    marker.and(access)
+    marker.and(engine.persist_disabled())
 }
 
 /// Saves the page's switches; the next call of the agent follows them.
@@ -593,6 +593,10 @@ pub async fn local_bot_mcp_set<R: Runtime>(
     bots: tauri::State<'_, LocalBots>,
 ) -> BotResult<Value> {
     let (_, engine) = engine_of(&app, &bots, &name).await?;
+    // Serialize the final owner check and write with account removal. Never
+    // queue an edit from an outgoing page behind a switch.
+    let host = app.state::<AccountHost>();
+    let _slot = host.swap.try_lock().map_err(|_| BotCommandError::new("account_switching", ""))?;
     finish_save(&engine, switches)
 }
 
@@ -667,6 +671,12 @@ pub async fn local_bot_mcp_directory<R: Runtime>(
 pub struct ReplyDialogLabels {
     approve: String,
     cancel: String,
+    recipient: String,
+    draft: String,
+}
+
+fn reply_dialog_text(labels: &ReplyDialogLabels, recipient: &str, draft: &str) -> String {
+    format!("{}\n{recipient}\n\n―――― {} ――――\n{draft}", labels.recipient, labels.draft)
 }
 
 #[tauri::command]
@@ -680,10 +690,11 @@ pub async fn local_bot_mcp_decide<R: Runtime>(
 ) -> BotResult<Value> {
     let (_, engine) = engine_of(&app, &bots, &name).await?;
     if approve
-        && let Some(draft) = engine
+        && let Some((recipient, draft)) = engine
             .reply_preview(&id)
             .map_err(|e| BotCommandError::new("invalid", e))?
-        && !native_confirm(&app, name, draft, &labels.approve, &labels.cancel).await
+        && !native_confirm(&app, name, reply_dialog_text(&labels, &recipient, &draft),
+            &labels.approve, &labels.cancel).await
     {
         return Ok(json!({"approval_id": id, "state": "cancelled"}));
     }
@@ -735,14 +746,29 @@ async fn stop_everywhere(
         known.extend(mcp.block_all());
     }
     mcp.follow(dir).await;
-    for engine in known.values() {
-        engine.sessions_closed().await;
-    }
-    // Persist all registered engines before waiting on discovery or an unrelated open.
-    let mut report = StopReport::default();
+    // Each drain has its own deadline. Revoke ready engines immediately, even
+    // while another manager is still shutting down.
+    let mut drains = tokio::task::JoinSet::new();
     for (name, engine) in &known {
-        report.record(name, revoke(dir, name, engine).await);
+        let name = name.clone();
+        let engine = engine.clone();
+        drains.spawn(async move { (name, engine.sessions_closed().await) });
     }
+    let mut results = HashMap::new();
+    while let Some(joined) = drains.join_next().await {
+        if let Ok((name, drained)) = joined {
+            let result = revoke(dir, &name, &known[&name]).and(drained);
+            results.insert(name, result);
+        }
+    }
+    // A cancelled or panicking drain is also a failure, never a skipped write.
+    for (name, engine) in &known {
+        if !results.contains_key(name) {
+            let result = revoke(dir, name, engine).and(Err("MCP drain interrupted".to_owned()));
+            results.insert(name.clone(), result);
+        }
+    }
+    let mut report = StopReport::default();
     let discovered = inventory();
     let mut names: std::collections::HashSet<_> = discovered.names.into_iter().collect();
     if discovered.incomplete {
@@ -750,24 +776,43 @@ async fn stop_everywhere(
         // The bot list can have opened a bot without constructing its MCP engine.
         names.extend(bots.loaded.lock().await.keys().cloned());
     }
-    for name in names {
-        if known.contains_key(&name) {
-            continue;
-        }
+    // Remove all remaining startup markers before any unopened bot can
+    // request its vault. Admission has been closed since before discovery.
+    let pending: Vec<_> = names.into_iter()
+        .filter(|name| !known.contains_key(name))
+        .filter(|name| !matches!(local_mcp::has_ai_files(&dir.join(name)), Ok(false)))
+        .map(|name| {
+            let marker = local_mcp::mark(dir, &name, false).map_err(|e| e.to_string());
+            (name, marker)
+        }).collect();
+    for (name, marker) in pending {
         match bots.get(dir, &name).await {
             Ok(bot) => {
                 let engine = mcp.engine(dir, &name, &bot.bot);
                 engine.block();
-                engine.sessions_closed().await;
-                report.record(&name, revoke(dir, &name, &engine).await);
+                let drained = engine.sessions_closed().await;
+                results.insert(name.clone(), marker.and(engine.persist_disabled()).and(drained));
+                known.insert(name, engine);
+            }
+            Err(error) if error.code == "bot_not_found" => {
+                // A partial bot deletion can leave the account folder behind.
+                if marker.is_err() {
+                    report.record(&name, marker);
+                }
             }
             Err(error) => {
-                if let Err(error) = local_mcp::mark(dir, &name, false) {
+                if let Err(error) = marker {
                     tracing::warn!(bot = %name, %error, "local MCP marker could not be removed");
                 }
                 report.failed.push(json!({"bot": name, "code": error.code}));
             }
         }
+    }
+    // Badge changes can prompt for the keystore. All keys and startup markers
+    // have been attempted before the first such prompt.
+    for (name, result) in results {
+        let badge = known[&name].hide_badge().await;
+        report.record(&name, result.and(badge));
     }
     Ok(json!(report))
 }
@@ -811,7 +856,7 @@ pub fn start_ai_bots<R: Runtime>(app: AppHandle<R>) {
                         break;
                     }
                     let engine = mcp.engine(&dir, &name, &bot.bot);
-                    sync_started(&name, &engine).await;
+                    sync_started(&dir, &name, &engine).await;
                 }
                 Err(error) => {
                     tracing::warn!(bot = %name, code = %error.code, "a local AI bot did not open");
@@ -822,11 +867,21 @@ pub fn start_ai_bots<R: Runtime>(app: AppHandle<R>) {
     });
 }
 
-async fn sync_started(name: &str, engine: &McpEngine) {
-    // A startup read failure denies access but is never a request to revoke it.
-    if let Err(error) = engine.access().local_status(None) {
-        tracing::warn!(bot = %name, %error, "MCP settings could not be read");
-        return;
+async fn sync_started(dir: &std::path::Path, name: &str, engine: &McpEngine) {
+    {
+        let _key_change = engine.key_change().await;
+        match engine.access().recorded_enabled() {
+            Err(error) => {
+                tracing::warn!(bot = %name, %error, "MCP settings could not be read");
+                return;
+            }
+            Ok(false) => {
+                if let Err(error) = local_mcp::mark(dir, name, false) {
+                    tracing::warn!(bot = %name, %error, "stale MCP marker could not be removed");
+                }
+            }
+            Ok(true) => {}
+        }
     }
     engine.sync_badge().await;
 }
@@ -990,7 +1045,7 @@ mod tests {
         engine.access().enable(1).unwrap();
         engine.access().disable().unwrap();
         local_mcp::mark(dir, "one", true).unwrap();
-        sync_started("one", &engine).await;
+        sync_started(dir, "one", &engine).await;
         assert!(!dir.join("one").join(local_mcp::MARKER_FILE).exists());
     }
 
@@ -1227,7 +1282,7 @@ mod tests {
             std::fs::create_dir(&path).unwrap();
             let mcp = LocalMcp::new(Arc::new(|| None));
             let engine = mcp.engine(dir, "one", &bot.bot);
-            sync_started("one", &engine).await;
+            sync_started(dir, "one", &engine).await;
             assert!(!engine.access().enabled());
             std::fs::remove_dir(&path).unwrap();
             std::fs::rename(saved, &path).unwrap();
@@ -1326,6 +1381,17 @@ mod tests {
     }
 
     /// The install dialog sets the package's own words apart, labelled as the package's.
+    #[test]
+    fn fxc2_native_dialog_labels_the_recipient_before_the_agent_draft() {
+        let labels = ReplyDialogLabels {
+            approve: "Approve".into(), cancel: "Cancel".into(),
+            draft: "Draft from agent".into(), recipient: "Recipient".into(),
+        };
+        let text = reply_dialog_text(&labels, "ab12", "TEST draft");
+        assert!(text.starts_with("Recipient\nab12\n\n"));
+        assert!(text.ends_with("Draft from agent ――――\nTEST draft"));
+    }
+
     #[test]
     fn the_install_dialog_labels_the_packages_own_text() {
         let shown = json!({

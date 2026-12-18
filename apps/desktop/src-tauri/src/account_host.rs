@@ -1696,6 +1696,18 @@ impl AccountHost {
             tracing::warn!(slot = %slot.as_str(), %error, "the page storage purge marker could not be written");
             CommandError::from_code("account_remove_wipe_failed")
         })?;
+        #[cfg(desktop)]
+        {
+            let owner = self.slots.lock_unpoisoned().as_ref()
+                .and_then(|slots| slots.entry(slot)?.account_id.clone());
+            if let Some(owner) = owner.filter(|id| !self.duplicate_account(slot, id))
+                && let Err(error) = crate::local_mcp::remove_owner_grants(&self.root.join("bots"), &owner)
+            {
+                self.discard_page_storage_purge(slot);
+                tracing::warn!(%error, "personal bot permissions could not be removed");
+                return Err(CommandError::from_code("account_remove_wipe_failed"));
+            }
+        }
         if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
             if !hub_app::wipe_pending(&directory) {
                 self.discard_page_storage_purge(slot);

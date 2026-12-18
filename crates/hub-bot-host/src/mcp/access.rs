@@ -392,6 +392,12 @@ impl Access {
         !self.blocked.load(Ordering::Acquire) && self.state().enabled
     }
 
+    /// Startup only retires a marker for a successfully read, durably off bot.
+    pub fn recorded_enabled(&self) -> std::io::Result<bool> {
+        self.retry_read()?;
+        Ok(self.state().enabled)
+    }
+
     #[must_use]
     pub fn settings(&self) -> Settings {
         self.state().settings.clone()
