@@ -30,8 +30,8 @@ describe("outgoingVideoPosters", () => {
   it("sends a video without a poster when its frame cannot be drawn, its bytes are empty or the host refuses", async () => {
     source.mockResolvedValueOnce(new ArrayBuffer(0)).mockResolvedValueOnce(new ArrayBuffer(8)).mockRejectedValueOnce(new Error("gone"));
     const draw = vi.fn(async (read: () => Promise<ArrayBuffer>) => {
-      const bytes = await read();
-      return bytes.byteLength === 0 ? null : new Uint8Array([1]);
+      await read();
+      return null;
     });
     const posters = await outgoingVideoPosters(
       target, selection, [{ fileName: "a.mp4" }, { fileName: "b.mp4" }, { fileName: "c.mp4" }], draw);
