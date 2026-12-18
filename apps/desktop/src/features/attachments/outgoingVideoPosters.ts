@@ -11,7 +11,7 @@ import {
 import type { OutgoingVideoPoster } from "../../bridge/scopedAttachmentsBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { detectFileKind } from "../../shared/files/fileKind";
-import { drawSenderPosterFromSource, SENDER_POSTER_MAX_SOURCE_BYTES } from "../../shared/ui/viewer/videoPoster";
+import { drawSenderPosterFromSource } from "../../shared/ui/viewer/videoPoster";
 
 /** One queued source read plus poster decode, with the caller's selection lifetime. */
 export type DrawOutgoingPoster = (
