@@ -971,7 +971,17 @@ mod tests {
             first.used_bytes
         );
         assert!(first.evictions > 0, "reading twice the cap evicts pages");
-        fail_and_reopen(&store, &full, 2);
+        // A poisoned database may need a full repair. Join the real
+        // background reopen before checking writes, so decrypting twice
+        // the cache budget does not consume a small-write retry deadline.
+        full.store(true, Ordering::Release);
+        let error = write(&store, 2).unwrap_err();
+        assert_eq!(error.failure_kind(), crate::StoreFailureKind::DiskFull);
+        full.store(false, Ordering::Release);
+        drop(store.database());
+        store.database_handle().join_reopen();
+        assert_eq!(store.database_reopens(), 1, "{:?}", store.database_reopen_error());
+        write(&store, 2).unwrap();
         assert!(store.database_handle().get().generation() >= 1);
         let reopened = read_all(&store, rows);
         assert!(

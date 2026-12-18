@@ -64,7 +64,7 @@ mod tests {
 
     #[tokio::test]
     async fn public_urls_are_refused_before_any_request() {
-        let client = reqwest::Client::new();
+        let client = crate::scrape_client().unwrap();
         assert!(
             get(&client, "http://10.0.0.1:9090/metrics")
                 .await

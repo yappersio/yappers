@@ -11,6 +11,7 @@ clap.workspace = true
 hub-ops-stats.workspace = true
 redb.workspace = true
 reqwest = { version = "=0.13.4", default-features = false }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
 serde.workspace = true
 serde_json.workspace = true
 time = { workspace = true, features = ["std", "parsing", "formatting", "macros"] }

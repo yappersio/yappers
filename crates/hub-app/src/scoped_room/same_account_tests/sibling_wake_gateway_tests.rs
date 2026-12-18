@@ -15,6 +15,7 @@ async fn gateway() -> (
     String,
     Arc<PushGatewaySecret>,
     tokio::sync::mpsc::UnboundedReceiver<PushWakeClass>,
+    Arc<tokio::sync::Notify>,
     tokio::task::JoinHandle<()>,
 ) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -22,21 +23,26 @@ async fn gateway() -> (
     let key = Arc::new(PushGatewaySecret::generate(&mut OsEntropy).unwrap());
     let (send, receive) = tokio::sync::mpsc::unbounded_channel();
     let secret = key.clone();
+    let introduced = Arc::new(tokio::sync::Notify::new());
+    let ready = Arc::clone(&introduced);
     let task = tokio::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             let send = send.clone();
             let secret = secret.clone();
+            let ready = Arc::clone(&ready);
             tokio::spawn(async move {
                 let mut bytes = Vec::new();
                 let mut buffer = [0; 4096];
-                let (start, length) = loop {
+                let (start, length, introduction) = loop {
                     let n = stream.read(&mut buffer).await.unwrap();
                     assert_ne!(n, 0);
                     bytes.extend_from_slice(&buffer[..n]);
                     assert!(bytes.len() < 100_000);
                     if let Some(start) = bytes.windows(4).position(|p| p == b"\r\n\r\n") {
                         let headers = String::from_utf8(bytes[..start].to_vec()).unwrap();
+                        let path = headers.split_whitespace().nth(1).unwrap();
+                        assert!(matches!(path, "/v1/introduce" | "/v1/wake"));
                         let length = headers
                             .lines()
                             .find_map(|line| {
@@ -45,7 +51,7 @@ async fn gateway() -> (
                                     .map(|n| n.trim().parse::<usize>().unwrap())
                             })
                             .unwrap();
-                        break (start + 4, length);
+                        break (start + 4, length, path == "/v1/introduce");
                     }
                 };
                 while bytes.len() < start + length {
@@ -53,8 +59,14 @@ async fn gateway() -> (
                     assert_ne!(n, 0);
                     bytes.extend_from_slice(&buffer[..n]);
                 }
-                let signed: SignedPushWakeBatch =
-                    decode_canonical_body(&bytes[start..start + length]).unwrap();
+                let body = &bytes[start..start + length];
+                if introduction {
+                    hub_crypto::push::verify_push_introduction(body).unwrap();
+                    stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").await.unwrap();
+                    ready.notify_one();
+                    return;
+                }
+                let signed: SignedPushWakeBatch = decode_canonical_body(body).unwrap();
                 let batch = verify_push_wake_batch(&signed).unwrap();
                 let mut results = Vec::new();
                 for wake in batch.wakes.into_inner() {
@@ -88,7 +100,18 @@ async fn gateway() -> (
             });
         }
     });
-    (url, key, receive, task)
+    (url, key, receive, introduced, task)
+}
+
+#[tokio::test]
+async fn the_gateway_verifies_the_mailbox_introduction_before_any_wakes() {
+    let (url, _key, mut wakes, introduced, task) = gateway().await;
+    let mailbox = CurrentService::new(Some(url)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(15), introduced.notified())
+        .await.expect("the gateway accepted a signed introduction");
+    assert!(matches!(wakes.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)));
+    mailbox.shutdown().await;
+    task.abort();
 }
 
 #[tokio::test]
@@ -96,7 +119,7 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
     init_test_logging();
     let seed = fresh_seed();
     let pc = Device::open("wake-pc-net", Some(&seed)).await;
-    let (url, key, mut wakes, gateway_task) = gateway().await;
+    let (url, key, mut wakes, _, gateway_task) = gateway().await;
     let mailbox = CurrentService::new(Some(url)).await;
     let password = VaultPassword::new(&pc.password);
     let node = pc
@@ -589,7 +612,7 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
 
 #[tokio::test]
 async fn sibling_wakes_the_original_phone_without_an_activation_rule() {
-    let (url, key, mut wakes, gateway_task) = gateway().await;
+    let (url, key, mut wakes, _, gateway_task) = gateway().await;
     let mailbox = CurrentService::new(Some(url)).await;
     let (_phone_dir, phone, phone_node) = mailbox.account().await;
     let (_desktop_dir, desktop, _keys) = paired::join(
