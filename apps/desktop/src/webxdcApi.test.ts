@@ -339,6 +339,43 @@ describe("the host watchdog's heartbeat", () => {
     ]);
   });
 
+  it("keeps a joined realtime channel through a late refused resume and clears it on explicit leave", async () => {
+    const { page, posted } = load();
+    type Channel = {
+      joined: Promise<void>;
+      setListener(listener: (bytes: Uint8Array) => void): void;
+      send(bytes: Uint8Array): void;
+      leave(): void;
+    };
+    const api = page.webxdc as unknown as { joinRealtimeChannel(): Channel };
+    const host = page as unknown as {
+      __webxdcRealtimeJoined(reason: string | null): void;
+      __webxdcReceiveRealtime(data: string): void;
+    };
+    const channel = api.joinRealtimeChannel();
+    expect(posted.at(-1)).toEqual({ type: "realtime-join" });
+    host.__webxdcRealtimeJoined(null);
+    await channel.joined;
+    // A refused native resume after the promise settled keeps the joined page state; the
+    // native side keeps its paused intent and retries on the next show.
+    host.__webxdcRealtimeJoined("busy");
+    const seen: number[][] = [];
+    channel.setListener((bytes) => seen.push(Array.from(bytes)));
+    host.__webxdcReceiveRealtime(btoa("hi"));
+    expect(seen).toEqual([[104, 105]]);
+    posted.length = 0;
+    channel.send(Uint8Array.of(1));
+    expect(posted).toEqual([{ type: "realtime-send", data: "AQ==" }]);
+    channel.leave();
+    expect(posted.at(-1)).toEqual({ type: "realtime-leave" });
+    expect(() => api.joinRealtimeChannel()).not.toThrow();
+
+    const refused = api.joinRealtimeChannel();
+    host.__webxdcRealtimeJoined("busy");
+    await expect(refused.joined).rejects.toMatchObject({ reason: "busy" });
+    expect(() => api.joinRealtimeChannel()).not.toThrow();
+  });
+
   // Hostile audit YI-1: the frozen extension still lets the app hand the host its export, and
   // the host's call posts the export as `export-state` pieces.
   it("lets the app assign exportState and posts the export in pieces when the host asks", () => {
