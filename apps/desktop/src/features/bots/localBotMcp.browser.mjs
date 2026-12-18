@@ -38,6 +38,7 @@ const fixture = `
     switch (command) {
       case "local_bot_list": return {bots:[{name:"test", status:null}]};
       case "local_bot_mcp_status": {
+        if (test.unavailable) throw {code:"store_unavailable"};
         const result = structuredClone(status);
         if (test.delay) {
           test.delay = false;
@@ -47,7 +48,18 @@ const fixture = `
       }
       case "local_bot_mcp_audit": return {entries:[]};
       case "local_bot_mcp_directory": return {friends:[], spaces:[]};
-      case "local_bot_mcp_set": test.saves.push(args.switches); return null;
+      case "local_bot_mcp_set":
+        test.saves.push(args.switches);
+        if (args.switches.ownerUpdate?.replaceUnreadable) status.ownerPolicy = args.switches.ownerUpdate.policy;
+        return null;
+      case "local_bot_mcp_disable":
+        status.enabled = false;
+        return null;
+      case "local_bot_mcp_enable":
+        status.enabled = true;
+        status.tokenCreatedAtMs++;
+        test.unavailable = true;
+        return {token:"TEST-ONCE", tokenCreatedAtMs:status.tokenCreatedAtMs, listener:status.listener, url:status.url};
       case "local_bot_mcp_rotate":
         status.tokenCreatedAtMs++;
         return {token:"TEST-KEY", tokenCreatedAtMs:status.tokenCreatedAtMs, listener:status.listener, url:status.url};
@@ -130,6 +142,37 @@ try {
     await key.waitFor({state:"hidden"});
     assert.equal(await page.getByText(/Bearer TEST-KEY/).count(), 0);
     console.log(width, "rotation discarded draft and snippets");
+    const turnOff = page.getByRole("button", {name:"Turn off AI", exact:true});
+    const connect = page.getByRole("button", {name:"Connect an AI agent"});
+    await turnOff.click();
+    await connect.click();
+    const issued = page.locator('input[value="TEST-ONCE"]');
+    await issued.waitFor({timeout:2500});
+    assert.ok(await page.getByText(/Bearer TEST-ONCE/).count() > 0);
+    await page.evaluate(() => {
+      window.fxc.unavailable = false;
+      window.fxc.status.ownerPolicy = null;
+      window.fxc.status.approvals = [{
+        approval_id:"a1", tool:"delete_message", targets:{}, reason:null,
+        created_at_ms:Date.now(), expires_at_ms:Date.now()+60000,
+      }];
+      window.fxc.poll();
+    });
+    const fresh = page.getByRole("button", {name:"Set new personal permissions"});
+    await fresh.waitFor();
+    await issued.waitFor();
+    await page.getByRole("button", {name:"New key"}).waitFor();
+    await turnOff.waitFor();
+    await page.getByRole("button", {name:"Approve",exact:true}).waitFor();
+    assert.equal(await page.getByText("Read my private messages",{exact:true}).count(), 0);
+    await fresh.click();
+    await page.getByRole("switch", {name:/My Yapps/}).click();
+    await fresh.waitFor({state:"hidden"});
+    const [update] = await page.evaluate(() => window.fxc.saves);
+    assert.equal(update.ownerUpdate.replaceUnreadable, true);
+    assert.equal(update.ownerUpdate.policy.myYapps, true);
+    assert.equal(update.ownerUpdate.tokenCreatedAtMs, 4);
+    console.log(width, "key survives failed refresh and personal access can be granted again");
     await page.close();
   }
 } finally {

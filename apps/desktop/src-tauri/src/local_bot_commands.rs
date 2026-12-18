@@ -868,6 +868,174 @@ mod tests {
         assert!(!dir.join(name).join(local_mcp::MARKER_FILE).exists());
     }
 
+    struct BadgeAccount {
+        dir: PathBuf,
+        fail_enable: bool,
+        pause: Option<Arc<tokio::sync::Barrier>>,
+    }
+
+    impl hub_bot_host::account::BotAccount for BadgeAccount {
+        fn account_id(&self) -> Option<String> { Some("12".repeat(32)) }
+        fn data_dir(&self) -> PathBuf { self.dir.clone() }
+        fn call(&self, call: hub_bot_host::account::AccountCall) -> BoxFuture<'_, Result<Value, AccountError>> {
+            Box::pin(async move {
+                if let hub_bot_host::account::AccountCall::SetAiOperated { enabled } = call {
+                    if enabled && self.fail_enable {
+                        return Err(AccountError::new("store_unavailable"));
+                    }
+                    if !enabled && let Some(barrier) = &self.pause {
+                        barrier.wait().await;
+                        barrier.wait().await;
+                    }
+                }
+                Ok(json!({}))
+            })
+        }
+        fn subscribe(&self) -> tokio::sync::broadcast::Receiver<hub_app::StateInvalidation> { unreachable!() }
+        fn set_mirror_file_modes(&self, _: &std::collections::BTreeMap<String, hub_bot_host::account::MirrorFiles>) {}
+        fn subscribe_owner_packets(&self) -> tokio::sync::broadcast::Receiver<hub_app::bot_owner::BotOwnerPacket> { unreachable!() }
+        fn subscribe_bot_add_calls(&self) -> tokio::sync::mpsc::UnboundedReceiver<hub_app::BotAddCall> { unreachable!() }
+        fn subscribe_yapp_updates(&self) -> tokio::sync::broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice> { unreachable!() }
+        fn subscribe_bot_interactions(&self) -> tokio::sync::broadcast::Receiver<hub_app::BotInteractionEvent> { unreachable!() }
+        fn declare_bot_host(&self, _: hub_app::BotHostDeclarations) {}
+        fn reply_bot_interaction(&self, _: hub_core::ids::RoomId, _: hub_core::ids::AccountId,
+            _: hub_core::bot_interaction::BotCallId, _: hub_app::BotReplyAnswer) -> Result<(), AccountError> { unreachable!() }
+        fn bot_host_status(&self) -> hub_app::BotHostStatus { Default::default() }
+    }
+
+    fn badge_engine(dir: &Path, name: &str, fail_enable: bool,
+        pause: Option<Arc<tokio::sync::Barrier>>) -> Arc<McpEngine> {
+        let account = dir.join(name).join(bot::ACCOUNT_DIR);
+        std::fs::create_dir_all(&account).unwrap();
+        let host = hub_bot_host::host::BotHost::new(name,
+            Arc::new(BadgeAccount { dir:account, fail_enable, pause }), Default::default());
+        McpEngine::new(host, Arc::new(Vec::new), Arc::new(Vec::new))
+    }
+
+    #[tokio::test]
+    async fn fxc2_all_access_records_and_markers_are_off_before_the_first_badge_wait() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let bots = LocalBots::default();
+        let mcp = LocalMcp::new(Arc::new(|| None));
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let mut tokens = Vec::new();
+        for name in ["one", "two"] {
+            let engine = badge_engine(dir, name, false, Some(barrier.clone()));
+            mcp.register_test_engine(name, engine.clone());
+            let token = engine.enable().await.unwrap();
+            local_mcp::mark(dir, name, true).unwrap();
+            tokens.push((name, token));
+        }
+        let stop = stop_everywhere(dir, &mcp, &bots, || local_mcp::stop_targets(dir));
+        let inspect = async {
+            barrier.wait().await;
+            for (name, token) in tokens {
+                assert_revoked(dir, name, &token);
+            }
+            barrier.wait().await;
+            barrier.wait().await;
+            barrier.wait().await;
+        };
+        let (result, _) = tokio::time::timeout(std::time::Duration::from_secs(6),
+            async { tokio::join!(stop, inspect) }).await.unwrap();
+        assert_eq!(result.unwrap()["failed"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn fxc2_broken_non_ai_bot_and_leftover_do_not_mask_real_open_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let bots = LocalBots::default();
+        let mcp = LocalMcp::new(Arc::new(|| None));
+        for name in ["never", "leftover", "broken"] {
+            let root = dir.join(name);
+            std::fs::create_dir_all(root.join(bot::ACCOUNT_DIR)).unwrap();
+            if name != "leftover" {
+                std::fs::write(root.join(bot::SETTINGS_FILE), b"{}").unwrap();
+            }
+            if name != "never" {
+                std::fs::write(root.join(bot::ACCOUNT_DIR).join(DOCUMENT), b"TEST retained").unwrap();
+            }
+        }
+        local_mcp::mark(dir, "leftover", true).unwrap();
+        for _ in 0..2 {
+            let report = stop_everywhere(dir, &mcp, &bots, || local_mcp::stop_targets(dir)).await.unwrap();
+            assert!(!dir.join("leftover").join(local_mcp::MARKER_FILE).exists());
+            let failures = report["failed"].as_array().unwrap();
+            assert_eq!(failures.len(), 1, "{report}");
+            assert_eq!(failures[0]["bot"], "broken");
+            assert!(!report.to_string().contains("never"));
+            assert_eq!(std::fs::read(dir.join("leftover").join(bot::ACCOUNT_DIR).join(DOCUMENT)).unwrap(), b"TEST retained");
+        }
+    }
+
+    #[tokio::test]
+    async fn fxc2_failed_badge_enable_clears_the_marker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mcp = LocalMcp::new(Arc::new(|| None));
+        let engine = badge_engine(dir, "one", true, None);
+        mcp.register_test_engine("one", engine.clone());
+        assert!(enable_local(&mcp, dir, "one", &engine, 0).await.is_err());
+        assert!(!engine.access().enabled());
+        assert!(!dir.join("one").join(local_mcp::MARKER_FILE).exists());
+    }
+
+    #[tokio::test]
+    async fn fxc2_startup_cleans_a_readable_off_marker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let engine = badge_engine(dir, "one", false, None);
+        engine.access().enable(1).unwrap();
+        engine.access().disable().unwrap();
+        local_mcp::mark(dir, "one", true).unwrap();
+        sync_started("one", &engine).await;
+        assert!(!dir.join("one").join(local_mcp::MARKER_FILE).exists());
+    }
+
+    #[tokio::test]
+    async fn fxc2_permanent_grant_damage_keeps_status_disable_connect_and_fresh_consent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let account_dir = dir.join("one").join(bot::ACCOUNT_DIR);
+        let account = "ab".repeat(32);
+        let mcp = LocalMcp::new(Arc::new(|| None));
+        let first = badge_engine(dir, "one", false, None);
+        first.access().enable(1).unwrap();
+        first.access().set_owner_policy(&account, 1, OwnerPolicy::default()).unwrap();
+        let path = std::fs::read_dir(&account_dir).unwrap().flatten()
+            .find(|e| e.file_name().to_string_lossy().starts_with("mcp-owner-grant-")).unwrap().path();
+        let damaged = b"TEST permanently damaged grant";
+        std::fs::write(&path, damaged).unwrap();
+        let engine = badge_engine(dir, "one", false, None);
+        mcp.register_test_engine("one", engine.clone());
+        engine.attach_owner_dms(Arc::new(ActiveOwner(std::sync::Mutex::new(account.clone()))));
+        let status = mcp_status(&mcp, "one", &engine).unwrap();
+        assert_eq!(status["enabled"], true);
+        assert_eq!(status["ownerPolicy"], Value::Null);
+        assert!(status["approvals"].is_array() && status["settings"].is_object());
+        engine.disable().await.unwrap();
+        let answer = enable_local(&mcp, dir, "one", &engine, 0).await.unwrap();
+        let token = answer["token"].as_str().unwrap();
+        let current = mcp_status(&mcp, "one", &engine).unwrap();
+        assert_eq!(current["ownerPolicy"], Value::Null);
+        let generation = answer["tokenCreatedAtMs"].as_u64().unwrap();
+        let policy = OwnerPolicy { my_yapps:true, ..Default::default() };
+        assert!(engine.access().set_owner_policy(&account, generation, policy.clone()).is_err());
+        let switches = serde_json::from_value(json!({
+            "grants":{}, "wakeMentionsOnly":true, "historyDays":7, "allChannels":false,
+            "approvalDestructive":true, "fileFolders":[], "createYappAskFirst":true,
+            "ownerUpdate":{"account":account,"tokenCreatedAtMs":generation,"policy":policy,"replaceUnreadable":true}
+        })).unwrap();
+        finish_save(&engine, switches).unwrap();
+        let reopened = Access::open(&account_dir);
+        let key = reopened.authenticate(token, 2).unwrap();
+        assert_eq!(reopened.owner_policy(&account, &key), Some(policy));
+        assert!(std::fs::read_dir(&account_dir).unwrap().flatten().any(|entry|
+            entry.path() != path && std::fs::read(entry.path()).is_ok_and(|b| b == damaged)));
+    }
+
     #[tokio::test]
     async fn fxc_incomplete_inventory_still_revokes_loaded_then_retries_marked() {
         let tmp = tempfile::tempdir().unwrap();

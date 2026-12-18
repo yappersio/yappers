@@ -5095,6 +5095,36 @@ mod tests {
 
     /// A slot wipe records the slot in the root page-storage purge list before its directory goes.
     #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn fxc2_removing_a_slot_removes_only_that_accounts_bot_grants() {
+        use hub_bot_host::mcp::access::{Access, OwnerPolicy};
+        let (root, host, _a, b) = two_slots();
+        let owner = "22".repeat(32);
+        let other = "33".repeat(32);
+        host.record_for_test(&b, Some(&owner), Some("TEST"), None);
+        let policy = OwnerPolicy { my_yapps: true, ..Default::default() };
+        let mut accounts = Vec::new();
+        for bot in ["one", "two"] {
+            let dir = root.path().join("bots").join(bot).join(hub_bot_host::bot::ACCOUNT_DIR);
+            std::fs::create_dir_all(&dir).unwrap();
+            let access = Access::open(&dir);
+            let key = access.enable(1).unwrap();
+            for who in [&owner, &other] {
+                access.set_owner_policy(who, 1, policy.clone()).unwrap();
+            }
+            accounts.push((dir, key, access));
+        }
+        tauri::async_runtime::block_on(host.remove_inactive_slot(&b)).unwrap();
+        for (dir, key, cached) in accounts {
+            let reopened = Access::open(&dir);
+            let credential = reopened.authenticate(&key, 2).unwrap();
+            assert_eq!(reopened.owner_policy(&owner, &credential), None);
+            assert_eq!(cached.owner_policy(&owner, &credential), None);
+            assert_eq!(reopened.owner_policy(&other, &credential), Some(policy.clone()));
+        }
+    }
+
+    #[test]
     fn a_slot_wipe_marks_its_page_storage_for_purge() {
         let (root, host, _a, b) = two_slots();
         tauri::async_runtime::block_on(host.remove_inactive_slot(&b)).unwrap();

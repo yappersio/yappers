@@ -222,6 +222,12 @@ pub struct LocalMcp {
 }
 
 impl LocalMcp {
+    #[cfg(all(test, feature = "gui"))]
+    pub(crate) fn register_test_engine(&self, name: &str, engine: Arc<McpEngine>) {
+        engine.attach_owner_dms(self.owner_dms.clone());
+        lock(&self.engines).insert(name.to_owned(), engine);
+    }
+
     #[must_use]
     pub fn new(current: CurrentState) -> Self {
         Self {
