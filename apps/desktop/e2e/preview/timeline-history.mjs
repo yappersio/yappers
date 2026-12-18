@@ -1,4 +1,4 @@
-import { HISTORY_CHANNEL, HISTORY_DM_QUOTE, HISTORY_SIZE, HISTORY_SPACE } from "./timeline-history-backend.mjs";
+import { HISTORY_CHANNEL, HISTORY_DM_QUOTE, HISTORY_PEER, HISTORY_SIZE, HISTORY_SPACE } from "./timeline-history-backend.mjs";
 
 const viewport = '[data-scope="timeline"][data-part="viewport"]:visible';
 const row = '[data-scope="message-row"][data-part="row"]';
@@ -432,6 +432,22 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   await probe(() => window.__HUB_TIMELINE_TEST__.holdOlder());
   if (!await wheelUntil(page, -1, async () => (await status()).pending)) throw new Error("No held eviction page");
   const beforeReversal = await newest();
+  if (timeline === "space") {
+    await probe(() => window.__HUB_TIMELINE_TEST__.holdTail());
+    await page.evaluate(async ({ space, channel }) => {
+      const { loadScopedChannelMessages } = await import("/src/features/scopedSpaces/scopedChannelMessagesQuery.ts");
+      const { scopedSpaceQueryStore } = await import("/src/features/scopedSpaces/scopedSpaceQueryStore.ts");
+      void loadScopedChannelMessages(scopedSpaceQueryStore, space, channel);
+    }, { space: HISTORY_SPACE, channel: HISTORY_CHANNEL });
+    if (!await settle(page, async () => (await status()).tailPending)) throw new Error("The Space refresh was not held");
+    await probe(() => window.__HUB_TIMELINE_TEST__.failTail());
+    const refreshFailed = await settle(page, () => page.evaluate(async ({ space, channel }) => {
+      const { scopedSpaceQueryStore } = await import("/src/features/scopedSpaces/scopedSpaceQueryStore.ts");
+      const { scopedChannelMessagesKey } = await import("/src/features/scopedSpaces/scopedSpaceQueryRuntime.ts");
+      return scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(space, channel)]?.status === "error";
+    }, { space: HISTORY_SPACE, channel: HISTORY_CHANNEL }));
+    if (!refreshFailed) throw new Error("The Space background refresh did not record its failure");
+  }
   const manualBottom = await wheelUntil(page, 1, async () => atNewest(await newest(), seedNewest), 550);
   const readsAtBottom = (await status()).newerCompleted;
   const beforeEvictionReply = (await status()).completed;
@@ -504,6 +520,12 @@ export async function auditTimelineHistory(page, timeline, caseName) {
       const pending = await status();
       return pending.tailPending && pending.sendPending;
     })) throw new Error("The send and its initial newest read were not held");
+    const beforePress = await newest();
+    const box = await page.locator(viewport).first().boundingBox();
+    await page.mouse.click(box.x + 8, box.y + box.height / 2);
+    const pressed = await newest();
+    record("press while the send waits leaves the viewport in place", pressed.first === beforePress.first &&
+      Math.abs(pressed.top - beforePress.top) <= tolerance, beforePress, pressed);
     await probe(() => window.__HUB_TIMELINE_TEST__.failTail());
     await frames(page, 10);
     await probe(() => window.__HUB_TIMELINE_TEST__.releaseSend());
@@ -520,7 +542,28 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     }
     keyboardNewest = archivedSend;
   }
-  await jumpToNewest("keyboard jump after eviction", keyboardNewest, true);
+  if (timeline === "dm") {
+    const changeStamp = () => page.evaluate(async (peer) => {
+      const { conversationKey, conversationStore } = await import("/src/features/messages/conversationStore.ts");
+      const state = conversationStore.getState();
+      return state.accountId === null ? 0 : state.entries[conversationKey(state.accountId, peer)]?.window.changedAt ?? 0;
+    }, HISTORY_PEER);
+    const beforeJump = await newest();
+    await probe(() => window.__HUB_TIMELINE_TEST__.holdCapturedTail());
+    await jump.focus();
+    await page.keyboard.press("Enter");
+    if (!await settle(page, async () => (await status()).capturedTailPending)) {
+      throw new Error("The DM jump did not capture its newest page");
+    }
+    const capturedAt = await changeStamp();
+    const arrived = "TEST incoming after the jump captured its page";
+    await page.evaluate((text) => window.__HUB_TIMELINE_TEST__.receive("dm", text), arrived);
+    const invalidated = await settle(page, async () => await changeStamp() > capturedAt);
+    await probe(() => window.__HUB_TIMELINE_TEST__.releaseCapturedTail());
+    const caughtUp = await waitNewest(arrived);
+    record("keyboard jump catches up with an incoming DM after its captured response",
+      invalidated && caughtUp, beforeJump, await newest());
+  } else await jumpToNewest("keyboard jump after eviction", keyboardNewest, true);
 
   // Tab from the first visible row into the older mounted row, then back.
   const beforeTab = await newest();

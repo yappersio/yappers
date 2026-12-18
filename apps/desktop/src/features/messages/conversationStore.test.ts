@@ -18,6 +18,32 @@ import {
 import { directSendDependencies } from "./directSendQueue";
 
 describe("conversation query adapter", () => {
+  it("review regression catches up with an incoming DM after a captured jump response", async () => {
+    const bridge = bridgeMock();
+    const store = createConversationStore();
+    const key = conversationKey("account", "peer");
+    seedArchive(store, key);
+    const adapter = new ConversationQueryAdapter(store, bridge);
+    await adapter.open("account", "peer");
+    const snapshot = { ...page(["2050"], "2050"), revision: 2050 };
+    const reply = deferred<ConversationPageResponse>();
+    bridge.getPage.mockReturnValueOnce(reply.promise).mockResolvedValueOnce({
+      ...page(["2051", "2050"], "2050"), revision: 2051,
+    });
+
+    const jump = adapter.returnToNewest("account", "peer");
+    expect(bridge.getPage).toHaveBeenCalledTimes(1);
+    await adapter.refreshForNotice("account", "peer");
+    await adapter.invalidateNewest("account", "peer", 2051);
+    expect(bridge.getPage).toHaveBeenCalledTimes(1);
+    reply.resolve(snapshot);
+
+    expect(await jump).toBe(true);
+    await vi.waitFor(() => expect(store.getState().entries[key]?.messages[0]?.archiveSeq).toBe("2051"));
+    expect(store.getState().entries[key]?.window.mode).toBe("tail");
+    expect(bridge.getPage).toHaveBeenCalledTimes(2);
+  });
+
   it("coalesces invalidations with one trailing read of the latest revision", async () => {
     const bridge = bridgeMock(), first = deferred<ConversationPageResponse>();
     bridge.getPage.mockReturnValueOnce(first.promise).mockResolvedValue(page(["20"], null));

@@ -344,6 +344,28 @@ describe("FE-01: rows on older loaded pages see later edits and deletions", () =
 });
 
 describe("FE-04: the rows one channel keeps stay bounded", () => {
+  it("review regression ignores a held older page after a failed background refresh and Jump to newest at the retention limit", async () => {
+    const store = createScopedSpaceQueryStore();
+    const channel = fakeChannel(2050);
+    await loadPages(store, 12);
+    const before = entryOf(store);
+    expect(before.messages).toHaveLength(600);
+    const heldPage = channel.page(before.nextCursor, PAGE);
+    let release!: (page: typeof heldPage) => void;
+    vi.mocked(scopedChannelMessages).mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+    const older = messagesQuery.loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    vi.mocked(scopedChannelMessages).mockRejectedValueOnce({ code: "scoped_internal" });
+    await messagesQuery.loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    expect(entryOf(store)).toMatchObject({ status: "error", paging: "older" });
+
+    expect(await messagesQuery.attachScopedChannelNewest(store, SPACE_ID, CHANNEL_ID)).toBe(true);
+    release(heldPage);
+    expect(await older).toBe(false);
+    expect(entryOf(store).messages).toEqual(before.messages);
+    expect(entryOf(store).hasNewer).toBe(false);
+    expect(entryOf(store).messages[0]?.messageId).toBe(id(2050));
+  });
+
   it("refuses both page directions during reattachment and accepts one read on the next gesture after failure", async () => {
     const store = createScopedSpaceQueryStore();
     fakeChannel(2000);

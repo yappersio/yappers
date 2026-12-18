@@ -60,14 +60,21 @@ export function timelineHistoryProbe(direct, scoped) {
   let holdSend = false;
   let failTail = null;
   let releaseSend = null;
+  let holdCapturedTail = false;
+  let releaseCapturedTail = null;
   return {
     status: () => ({ cursor, reads, completed, newerCompleted, pending: releaseOlder !== null,
       newerPending: releaseNewer !== null, quotePending: failQuote !== null,
-      tailPending: failTail !== null, sendPending: releaseSend !== null }),
+      tailPending: failTail !== null, sendPending: releaseSend !== null, capturedTailPending: releaseCapturedTail !== null }),
     holdOlder() { holdOlder = true; },
     holdNewer() { holdNewer = true; },
     holdTail() { holdTail = true; },
     holdSend() { holdSend = true; },
+    holdCapturedTail() { holdCapturedTail = true; },
+    releaseCapturedTail() {
+      releaseCapturedTail?.();
+      releaseCapturedTail = null;
+    },
     failTail() {
       failTail?.({ code: "backend_unavailable" });
       failTail = null;
@@ -123,6 +130,13 @@ export function timelineHistoryProbe(direct, scoped) {
       reads += 1;
       if (holdOlder) await new Promise((resolve) => { releaseOlder = resolve; });
       return "older";
+    },
+    async afterRead(command, args) {
+      if (holdCapturedTail && command === "get_conversation_page" &&
+          args.peerAccountId === HISTORY_PEER && args.beforeSeq == null) {
+        holdCapturedTail = false;
+        await new Promise((resolve) => { releaseCapturedTail = resolve; });
+      }
     },
     completedRead(direction) {
       if (direction === "older") completed += 1;
