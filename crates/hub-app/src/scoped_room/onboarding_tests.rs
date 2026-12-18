@@ -1127,42 +1127,73 @@ fn a_held_members_invite_has_no_effect() {
     import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
     assert!(pending(&member, room_id, ON_AT + 200 * STEP));
     let before = governance::state(&owner.app, room_id).unwrap();
-    assert_eq!(before.membership(member.account_id()), Some(joined.unsigned.operation_id));
+    assert_eq!(
+        before.membership(member.account_id()),
+        Some(joined.unsigned.operation_id)
+    );
     assert!(before.onboarding_pending(member.account_id(), ON_AT + 200 * STEP));
-    assert!(before.permission_of(member.account_id()).unwrap().contains(RoomPermissions::INVITE));
+    assert!(
+        before
+            .permission_of(member.account_id())
+            .unwrap()
+            .contains(RoomPermissions::INVITE)
+    );
     let target = AccountId::from_bytes([0x5a; 32]);
     pacing::MODIFIED_CLIENT.with(|modified| modified.set(true));
-    let result = member
+    let result =
+        member
+            .app
+            .scoped_rooms()
+            .invite(member.device(), room_id, target, ON_AT + 200 * STEP);
+    pacing::MODIFIED_CLIENT.with(|modified| modified.set(false));
+    let signed = result
+        .expect("modified client signed the invite")
+        .invite_operation;
+    let held_id = signed.unsigned.operation_id;
+    let report = owner
         .app
         .scoped_rooms()
-        .invite(member.device(), room_id, target, ON_AT + 200 * STEP);
-    pacing::MODIFIED_CLIENT.with(|modified| modified.set(false));
-    let signed = result.expect("modified client signed the invite").invite_operation;
-    let held_id = signed.unsigned.operation_id;
-    let report = owner.app.scoped_rooms()
-        .import_operations(room_id, vec![signed], Vec::new()).unwrap();
+        .import_operations(room_id, vec![signed], Vec::new())
+        .unwrap();
     assert!(report.rejected.is_empty(), "{report:?}");
     let state = governance::state(&owner.app, room_id).unwrap();
     assert_eq!(state.open_invites_to(target, ON_AT + 300 * STEP).count(), 0);
-    assert_eq!(state.ineffective_reason(held_id), Some(ScopedRejectReason::OnboardingPending));
+    assert_eq!(
+        state.ineffective_reason(held_id),
+        Some(ScopedRejectReason::OnboardingPending)
+    );
 
     // Beyond the clock skew, accepting cannot revive the old invite.
     accept(&member, room_id, &[], ON_AT + 320 * STEP);
-    let new_id = member.app.scoped_rooms()
+    let new_id = member
+        .app
+        .scoped_rooms()
         .invite(member.device(), room_id, target, ON_AT + 330 * STEP)
-        .unwrap().invite_operation.unsigned.operation_id;
+        .unwrap()
+        .invite_operation
+        .unsigned
+        .operation_id;
     import_scope(&member, &owner, room_id, authoring::space_scope(room_id));
 
     // A second receiver learns the same chain in reverse order.
     let observer = TestAccount::create("ob-invite-observer");
     register_all(room_id, &[&owner, &member, &observer]);
-    let mut operations = authoring::fetch_scope_operations(member.app.store(), authoring::space_scope(room_id)).unwrap();
+    let mut operations =
+        authoring::fetch_scope_operations(member.app.store(), authoring::space_scope(room_id))
+            .unwrap();
     operations.reverse();
-    let report = observer.app.scoped_rooms().import_operations(room_id, operations, Vec::new()).unwrap();
+    let report = observer
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations, Vec::new())
+        .unwrap();
     assert!(report.rejected.is_empty(), "{report:?}");
     for receiver in [&owner, &observer] {
         let state = governance::state(&receiver.app, room_id).unwrap();
-        assert_eq!(state.ineffective_reason(held_id), Some(ScopedRejectReason::OnboardingPending));
+        assert_eq!(
+            state.ineffective_reason(held_id),
+            Some(ScopedRejectReason::OnboardingPending)
+        );
         assert!(state.is_effective(new_id));
         assert_eq!(state.open_invites_to(target, ON_AT + 340 * STEP).count(), 1);
     }

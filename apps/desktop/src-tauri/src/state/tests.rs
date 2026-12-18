@@ -759,9 +759,9 @@ fn every_open_error_maps_to_a_startup_failure() {
         (
             DesktopOpenError::AccountActivation(LocalAccountActivationError::Recovery(Box::new(
                 hub_app::AccountCoreRecoveryError::Store(database_open(
-                    redb::DatabaseError::Storage(redb::StorageError::Io(
-                        std::io::Error::from(std::io::ErrorKind::StorageFull),
-                    )),
+                    redb::DatabaseError::Storage(redb::StorageError::Io(std::io::Error::from(
+                        std::io::ErrorKind::StorageFull,
+                    ))),
                 )),
             ))),
             DesktopStartupFailure::StoreDiskFull,

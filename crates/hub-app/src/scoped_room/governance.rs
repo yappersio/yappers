@@ -1932,9 +1932,14 @@ fn sign_with_pending(
     // invite even when our own evaluator already knows it has no effect.
     #[cfg(test)]
     let pending_allowed = pending_allowed
-        || (matches!(action, DecodedRoomScopedControlAction::TargetInviteCreated(_))
-            && super::pacing::MODIFIED_CLIENT.with(std::cell::Cell::get)
-            && verdict == Some(&GovernanceVerdict::NoEffect(ScopedRejectReason::OnboardingPending)));
+        || (matches!(
+            action,
+            DecodedRoomScopedControlAction::TargetInviteCreated(_)
+        ) && super::pacing::MODIFIED_CLIENT.with(std::cell::Cell::get)
+            && verdict
+                == Some(&GovernanceVerdict::NoEffect(
+                    ScopedRejectReason::OnboardingPending,
+                )));
     if !report.refused.is_empty()
         || (verdict != Some(&GovernanceVerdict::Effective) && !pending_allowed)
     {

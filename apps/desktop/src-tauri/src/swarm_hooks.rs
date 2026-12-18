@@ -162,7 +162,8 @@ pub async fn show_pairing_code(
     root_password: Option<String>,
 ) -> Result<AppSnapshot, DesktopStateError> {
     let (snapshot, handle, session_id, root_opened) = state
-        .begin_pairing_invitation_with_password(root_password).await?;
+        .begin_pairing_invitation_with_password(root_password)
+        .await?;
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let driving = Arc::clone(state);
     tokio::spawn(async move {

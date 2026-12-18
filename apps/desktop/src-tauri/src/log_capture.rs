@@ -483,7 +483,10 @@ pub(crate) fn export_snapshot() -> io::Result<Vec<(String, String)>> {
     let snapshot = log_snapshot()?;
     #[cfg(target_os = "android")]
     if let Some(folder) = ANDROID_FILES.get() {
-        return Ok(snapshot.into_iter().chain(android_crashes(folder)).collect());
+        return Ok(snapshot
+            .into_iter()
+            .chain(android_crashes(folder))
+            .collect());
     }
     Ok(snapshot)
 }

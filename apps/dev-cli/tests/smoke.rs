@@ -45,7 +45,9 @@ fn store_status_opens_the_platform_default_without_hub_data_dir() {
     #[cfg(windows)]
     let expected = temp.path().join("io.yappers.app").join("store");
     #[cfg(target_os = "macos")]
-    let expected = temp.path().join("Library/Application Support/io.yappers.app");
+    let expected = temp
+        .path()
+        .join("Library/Application Support/io.yappers.app");
     #[cfg(not(any(windows, target_os = "macos")))]
     let expected = temp.path().join("xdg/yappers");
 
@@ -54,8 +56,10 @@ fn store_status_opens_the_platform_default_without_hub_data_dir() {
     // cargo test -p dev-cli --test smoke runs the ordinary CLI contract.
     if hub_store::DataDir::DEFAULT_FORBIDDEN {
         assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr)
-            .contains("test storage refuses the platform default data directory"));
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("test storage refuses the platform default data directory")
+        );
         assert!(!expected.exists());
         return;
     }
@@ -69,8 +73,10 @@ fn store_status_opens_the_platform_default_without_hub_data_dir() {
     assert!(!stdout.contains("test storage refuses"));
     assert!(expected.join("hub.redb").is_file());
     let expected = expected.canonicalize().unwrap();
-    assert!(stdout.lines().any(|line| line.strip_prefix("data_dir=")
-        .is_some_and(|path| path == expected.to_string_lossy())));
+    assert!(stdout.lines().any(|line| {
+        line.strip_prefix("data_dir=")
+            .is_some_and(|path| path == expected.to_string_lossy())
+    }));
 }
 
 #[test]

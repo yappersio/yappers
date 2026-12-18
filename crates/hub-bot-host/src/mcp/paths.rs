@@ -57,13 +57,17 @@ const RESERVED: [&str; 22] = [
 /// Whether `name` (one file name, no folder) is one every device can hold.
 #[must_use]
 pub fn portable_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or_default().to_ascii_lowercase();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     !name.is_empty()
         && !name.ends_with('.')
         && !name.ends_with(' ')
-        && !name
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
+        && !name.chars().any(|c| {
+            c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
         && !RESERVED.contains(&stem.trim_end().to_owned().as_str())
 }
 
@@ -89,10 +93,26 @@ mod tests {
     #[test]
     fn windows_folders_contain_paths_whatever_their_prefix_and_case() {
         let rows = [
-            (r"C:\Users\Ada\share\agenda.txt", r"\\?\C:\Users\Ada\share", true),
-            (r"\\?\C:\Users\Ada\share\agenda.txt", r"C:\Users\Ada\share", true),
-            (r"c:\users\ada\SHARE\Agenda.txt", r"\\?\C:\Users\Ada\share", true),
-            (r"C:/Users/Ada/share/agenda.txt", r"C:\Users\Ada\share\", true),
+            (
+                r"C:\Users\Ada\share\agenda.txt",
+                r"\\?\C:\Users\Ada\share",
+                true,
+            ),
+            (
+                r"\\?\C:\Users\Ada\share\agenda.txt",
+                r"C:\Users\Ada\share",
+                true,
+            ),
+            (
+                r"c:\users\ada\SHARE\Agenda.txt",
+                r"\\?\C:\Users\Ada\share",
+                true,
+            ),
+            (
+                r"C:/Users/Ada/share/agenda.txt",
+                r"C:\Users\Ada\share\",
+                true,
+            ),
             (r"C:\Users\Ada\share", r"C:\Users\Ada\share", true),
             (r"C:\Users\Ada\shared\x.txt", r"C:\Users\Ada\share", false),
             (r"C:\Users\Ada\x.txt", r"C:\Users\Ada\share", false),
@@ -111,19 +131,47 @@ mod tests {
         assert!(within("/home/ada/share/a.txt", "/home/ada/share", false));
         assert!(within("/home/ada/share/a.txt", "/home/ada/share/", false));
         assert!(!within("/home/ada/shared/a.txt", "/home/ada/share", false));
-        assert!(!within("/home/Ada/share/a.txt", "/home/ada/share", false), "case matters");
+        assert!(
+            !within("/home/Ada/share/a.txt", "/home/ada/share", false),
+            "case matters"
+        );
     }
 
     #[test]
     fn names_windows_cannot_hold_are_refused() {
         for bad in [
-            "CON", "con.txt", "Nul.js", "PRN", "aux.html", "COM1", "com9.log", "LPT1.txt",
-            "a<b.txt", "a>b", "a:b", "a\"b", "a|b", "a?b", "a*b", "a/b", "a\\b", "dot.",
-            "space ", "", "tab\tname",
+            "CON",
+            "con.txt",
+            "Nul.js",
+            "PRN",
+            "aux.html",
+            "COM1",
+            "com9.log",
+            "LPT1.txt",
+            "a<b.txt",
+            "a>b",
+            "a:b",
+            "a\"b",
+            "a|b",
+            "a?b",
+            "a*b",
+            "a/b",
+            "a\\b",
+            "dot.",
+            "space ",
+            "",
+            "tab\tname",
         ] {
             assert!(!portable_name(bad), "{bad:?}");
         }
-        for good in ["console.txt", "com10.txt", "lpt.txt", "agenda.txt", "Ada's notes.md", "a.b.c"] {
+        for good in [
+            "console.txt",
+            "com10.txt",
+            "lpt.txt",
+            "agenda.txt",
+            "Ada's notes.md",
+            "a.b.c",
+        ] {
             assert!(portable_name(good), "{good:?}");
         }
     }
@@ -134,6 +182,9 @@ mod tests {
             normalized(r"\\?\C:\Users\Ada\Share\", true),
             normalized(r"c:/users/ada/share", true)
         );
-        assert_eq!(normalized(r"\\?\UNC\srv\s", true), normalized(r"\\SRV\s", true));
+        assert_eq!(
+            normalized(r"\\?\UNC\srv\s", true),
+            normalized(r"\\SRV\s", true)
+        );
     }
 }

@@ -58,9 +58,8 @@ fn twitter_then_the_head_fill_what_open_graph_leaves_out() {
 
 #[test]
 fn image_urls_resolve_against_the_page_and_stay_on_the_web() {
-    let image = |value: &str| {
-        page(&format!("<meta property=\"og:image\" content=\"{value}\">")).image_url
-    };
+    let image =
+        |value: &str| page(&format!("<meta property=\"og:image\" content=\"{value}\">")).image_url;
     assert_eq!(
         image("/img/a.png").as_deref(),
         Some("https://www.example.test/img/a.png")
@@ -241,7 +240,12 @@ fn oembed_gives_title_provider_and_thumbnail_but_never_html() {
 /// bogus tags is cut short, so its cost stays small.
 #[test]
 fn junk_meta_tags_are_bounded() {
-    for junk in ["<meta '", "<metax", "<meta>", "<meta property='og:title' content='x'>"] {
+    for junk in [
+        "<meta '",
+        "<metax",
+        "<meta>",
+        "<meta property='og:title' content='x'>",
+    ] {
         let mut html = junk.repeat(100_000);
         html.push_str("<meta property='og:description' content='late'>");
         let started = std::time::Instant::now();

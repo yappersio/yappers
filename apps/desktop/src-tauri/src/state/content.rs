@@ -455,7 +455,8 @@ impl DesktopState {
             battery_signal: signals.battery.into(),
             ciphertext_bytes: evaluation.usage.ciphertext_bytes,
             free_disk_bytes: hub_store::salvage::free_space(self.app.store().data_dir())
-                .unwrap_or(0).min((1_u64 << 53) - 1),
+                .unwrap_or(0)
+                .min((1_u64 << 53) - 1),
             content_count: evaluation.usage.content_count,
             own_ciphertext_bytes: evaluation.usage.own_ciphertext_bytes,
             own_content_count: evaluation.usage.own_content_count,

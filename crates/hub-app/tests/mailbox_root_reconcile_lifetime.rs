@@ -44,13 +44,22 @@ async fn unavailable_root_reconciliation_has_a_terminal_incomplete_state() {
         }
         let delay = {
             let observed = status.borrow();
-            assert!(observed.retrying, "temporary failure {attempt}: {observed:?}");
+            assert!(
+                observed.retrying,
+                "temporary failure {attempt}: {observed:?}"
+            );
             assert_eq!(observed.phase, AccountRestorePhase::Incomplete);
             assert!(observed.reason.is_some());
-            observed.retry_at_ms.unwrap().saturating_sub(hub_core::time::unix_now_ms_saturating())
+            observed
+                .retry_at_ms
+                .unwrap()
+                .saturating_sub(hub_core::time::unix_now_ms_saturating())
         };
         if attempt >= 12 {
-            assert!((890_000..=900_000).contains(&delay), "slow retry: {delay} ms");
+            assert!(
+                (890_000..=900_000).contains(&delay),
+                "slow retry: {delay} ms"
+            );
         } else {
             assert!(delay <= 300_000);
         }

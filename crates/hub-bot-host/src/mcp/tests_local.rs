@@ -21,25 +21,45 @@ async fn the_space_switch_hides_every_space_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let (_fake, engine, _) = setup(dir.path(), true).await;
     let session = Session::new("test");
-    assert!(Settings::default().grants.read.any(), "a server bot keeps its consented Spaces");
+    assert!(
+        Settings::default().grants.read.any(),
+        "a server bot keeps its consented Spaces"
+    );
     let local = Settings::local();
-    for scope in [&local.grants.read, &local.grants.send, &local.grants.send_file,
-        &local.grants.yapps, &local.grants.create_yapp, &local.grants.owner_read,
-        &local.grants.owner_reply]
-    {
+    for scope in [
+        &local.grants.read,
+        &local.grants.send,
+        &local.grants.send_file,
+        &local.grants.yapps,
+        &local.grants.create_yapp,
+        &local.grants.owner_read,
+        &local.grants.owner_reply,
+    ] {
         assert!(!scope.any(), "a local bot starts with every permission off");
     }
-    assert_eq!(local.grants.wake, Scope::of(vec![Target::Owner]), "woken by its owner only");
+    assert_eq!(
+        local.grants.wake,
+        Scope::of(vec![Target::Owner]),
+        "woken by its owner only"
+    );
     assert!(local.file_folders.is_empty());
     let read = json!({"space": space(), "channel": public()});
-    assert!(call(&engine, &session, "read_messages", read.clone()).await.is_ok());
+    assert!(
+        call(&engine, &session, "read_messages", read.clone())
+            .await
+            .is_ok()
+    );
     set(&engine, |s| {
         s.grants.read = Scope::default();
         s.grants.send = Scope::default();
     });
-    let refused = call(&engine, &session, "read_messages", read).await.unwrap_err();
+    let refused = call(&engine, &session, "read_messages", read)
+        .await
+        .unwrap_err();
     assert_eq!(refused.code, "not_found");
-    let spaces = call(&engine, &session, "list_spaces", json!({})).await.unwrap();
+    let spaces = call(&engine, &session, "list_spaces", json!({}))
+        .await
+        .unwrap();
     assert_eq!(spaces["spaces"].as_array().unwrap().len(), 0);
     assert!(!names(&engine).await.contains(&"read_messages"));
 }
@@ -50,14 +70,23 @@ async fn bot_dms_stay_closed_until_the_owner_allows_them() {
     let (fake, engine, _) = setup(dir.path(), true).await;
     let session = Session::new("test");
     for tool in ["list_dms", "read_dm", "send_dm"] {
-        assert!(!names(&engine).await.contains(&tool), "{tool} is off by default");
+        assert!(
+            !names(&engine).await.contains(&tool),
+            "{tool} is off by default"
+        );
     }
     let send = json!({"account": member(), "text": "hello"});
     assert_eq!(
-        call(&engine, &session, "send_dm", send.clone()).await.unwrap_err().code,
+        call(&engine, &session, "send_dm", send.clone())
+            .await
+            .unwrap_err()
+            .code,
         "forbidden"
     );
-    assert_eq!(fake.called(|c| matches!(c, AccountCall::SendDirect { .. })), 0);
+    assert_eq!(
+        fake.called(|c| matches!(c, AccountCall::SendDirect { .. })),
+        0
+    );
 
     set(&engine, |s| {
         s.grants.read.include.push(Target::AllDms);
@@ -65,9 +94,14 @@ async fn bot_dms_stay_closed_until_the_owner_allows_them() {
         s.grants.send_file.include.push(Target::AllDms);
     });
     for tool in ["list_dms", "read_dm", "send_dm", "send_file"] {
-        assert!(names(&engine).await.contains(&tool), "{tool} is offered once allowed");
+        assert!(
+            names(&engine).await.contains(&tool),
+            "{tool} is offered once allowed"
+        );
     }
-    let friends = call(&engine, &session, "list_dms", json!({})).await.unwrap();
+    let friends = call(&engine, &session, "list_dms", json!({}))
+        .await
+        .unwrap();
     let friends = friends["friends"].as_array().unwrap();
     assert_eq!(friends.len(), 1, "only accepted friends");
     assert!(friends[0]["name"]["untrusted"].is_object());
@@ -79,18 +113,28 @@ async fn bot_dms_stay_closed_until_the_owner_allows_them() {
     assert!(messages[0]["text"]["untrusted"].is_object());
     assert!(messages[0]["attachments"][0]["name"]["untrusted"].is_object());
     assert_eq!(
-        call(&engine, &session, "send_dm", send.clone()).await.unwrap()["status"],
+        call(&engine, &session, "send_dm", send.clone())
+            .await
+            .unwrap()["status"],
         "sent"
     );
-    assert_eq!(fake.called(|c| matches!(c, AccountCall::SendDirect { .. })), 1);
+    assert_eq!(
+        fake.called(|c| matches!(c, AccountCall::SendDirect { .. })),
+        1
+    );
     let stranger = json!({"account": hexid("99"), "text": "hello"});
     assert_eq!(
-        call(&engine, &session, "send_dm", stranger).await.unwrap_err().code,
+        call(&engine, &session, "send_dm", stranger)
+            .await
+            .unwrap_err()
+            .code,
         "not_found",
         "a pending request is no friend"
     );
     // Switched off: the next call is refused at once.
-    set(&engine, |s| s.grants.read.include.retain(|t| *t != Target::AllDms));
+    set(&engine, |s| {
+        s.grants.read.include.retain(|t| *t != Target::AllDms)
+    });
     assert_eq!(
         call(&engine, &session, "read_dm", json!({"account": member()}))
             .await
@@ -114,15 +158,18 @@ async fn send_file_takes_a_path_only_inside_a_granted_folder() {
     let outside_file = outside.join("secret.txt");
     std::fs::write(&inside_file, b"report").unwrap();
     std::fs::write(&outside_file, b"secret").unwrap();
-    let to_channel = |path: &std::path::Path| {
-        json!({"space": space(), "channel": public(), "path": path.to_string_lossy()})
-    };
+    let to_channel = |path: &std::path::Path| json!({"space": space(), "channel": public(), "path": path.to_string_lossy()});
 
     let off = call(&engine, &session, "send_file", to_channel(&inside_file))
         .await
         .unwrap_err();
-    assert_eq!(off.code, "not_found", "send_file reaches no Space by default");
-    set(&engine, |s| s.grants.send_file = Scope::of(vec![Target::AllSpaces]));
+    assert_eq!(
+        off.code, "not_found",
+        "send_file reaches no Space by default"
+    );
+    set(&engine, |s| {
+        s.grants.send_file = Scope::of(vec![Target::AllSpaces])
+    });
     let none = call(&engine, &session, "send_file", to_channel(&inside_file))
         .await
         .unwrap_err();
@@ -137,7 +184,9 @@ async fn send_file_takes_a_path_only_inside_a_granted_folder() {
     assert_eq!(sent["message_id"], hexid("5e"));
     let canonical = inside_file.canonicalize().unwrap();
     assert_eq!(
-        fake.called(|c| matches!(c, AccountCall::Send { files, .. } if files == &vec![canonical.clone()])),
+        fake.called(
+            |c| matches!(c, AccountCall::Send { files, .. } if files == &vec![canonical.clone()])
+        ),
         1
     );
     for refused in [
@@ -162,7 +211,10 @@ async fn send_file_takes_a_path_only_inside_a_granted_folder() {
         let fail = call(&engine, &session, "send_file", to_channel(&link))
             .await
             .unwrap_err();
-        assert_eq!(fail.code, "forbidden", "a link out of the folder is refused");
+        assert_eq!(
+            fail.code, "forbidden",
+            "a link out of the folder is refused"
+        );
     }
     engine.reset_meters();
     // Bytes: written to a folder of the bot's own while sent, removed after.
@@ -184,7 +236,10 @@ async fn send_file_takes_a_path_only_inside_a_granted_folder() {
     for (name, data) in [
         ("../x.txt", data_encoding::BASE64.encode(b"x")),
         ("x.txt", "not base64!".to_owned()),
-        ("x.txt", data_encoding::BASE64.encode(&vec![0_u8; 181 * 1024])),
+        (
+            "x.txt",
+            data_encoding::BASE64.encode(&vec![0_u8; 181 * 1024]),
+        ),
     ] {
         engine.reset_meters();
         let fail = call(
@@ -199,12 +254,21 @@ async fn send_file_takes_a_path_only_inside_a_granted_folder() {
     }
     engine.reset_meters();
     // A DM target needs the DM switch, and a friend.
-    let to_dm = json!({"account": member(), "data": data_encoding::BASE64.encode(b"hi"), "name": "hi.txt"});
+    let to_dm =
+        json!({"account": member(), "data": data_encoding::BASE64.encode(b"hi"), "name": "hi.txt"});
     assert_eq!(
-        call(&engine, &session, "send_file", to_dm.clone()).await.unwrap_err().code,
+        call(&engine, &session, "send_file", to_dm.clone())
+            .await
+            .unwrap_err()
+            .code,
         "forbidden"
     );
-    set(&engine, |s| s.grants.send_file.include.push(Target::Dm { account: member() }));
+    set(&engine, |s| {
+        s.grants
+            .send_file
+            .include
+            .push(Target::Dm { account: member() })
+    });
     assert_eq!(
         call(&engine, &session, "send_file", to_dm).await.unwrap()["delivery_id"],
         hexid("dd")
@@ -1051,7 +1115,10 @@ async fn a_server_bot_has_no_owner_dm_tools() {
     });
     let listed = names(&engine).await;
     for tool in ["list_user_dms", "read_user_dm", "send_user_dm"] {
-        assert!(!listed.contains(&tool), "{tool} needs the desktop app's account");
+        assert!(
+            !listed.contains(&tool),
+            "{tool} needs the desktop app's account"
+        );
     }
 }
 
@@ -1080,9 +1147,14 @@ fn message_event(author: String, text: &str, mentions_bot: bool) -> crate::event
 }
 
 async fn events(engine: &McpEngine, session: &Session, cursor: &mut String) -> Vec<Value> {
-    let page = call(engine, session, "wait_events", json!({"cursor": cursor.clone(), "timeout_s": 0}))
-        .await
-        .unwrap();
+    let page = call(
+        engine,
+        session,
+        "wait_events",
+        json!({"cursor": cursor.clone(), "timeout_s": 0}),
+    )
+    .await
+    .unwrap();
     *cursor = page["cursor"].as_str().unwrap().to_owned();
     page["events"].as_array().unwrap().clone()
 }
@@ -1092,16 +1164,27 @@ async fn only_whitelisted_people_wake_the_agent_and_in_a_space_only_by_mention()
     let dir = tempfile::tempdir().unwrap();
     let (_fake, engine, _) = setup(dir.path(), true).await;
     let session = Session::new("test");
-    let first = call(&engine, &session, "wait_events", json!({"timeout_s": 0})).await.unwrap();
+    let first = call(&engine, &session, "wait_events", json!({"timeout_s": 0}))
+        .await
+        .unwrap();
     let mut cursor = first["cursor"].as_str().unwrap().to_owned();
     // The default: the owner only.
     engine.push_event(message_event(member(), "@bot hi", true));
     engine.push_event(message_event(super::tests::bot_owner(), "status?", false));
     let got = events(&engine, &session, &mut cursor).await;
-    assert_eq!(got.len(), 1, "a member's mention does not wake; the owner's message does");
+    assert_eq!(
+        got.len(),
+        1,
+        "a member's mention does not wake; the owner's message does"
+    );
     assert_eq!(got[0]["message"]["text"]["untrusted"]["text"], "status?");
     // The owner whitelists the member: only their mentions wake.
-    set(&engine, |s| s.grants.wake.include.push(Target::Person { account: member() }));
+    set(&engine, |s| {
+        s.grants
+            .wake
+            .include
+            .push(Target::Person { account: member() })
+    });
     engine.push_event(message_event(member(), "just chatting", false));
     engine.push_event(message_event(member(), "@bot help", true));
     let got = events(&engine, &session, &mut cursor).await;
@@ -1112,7 +1195,12 @@ async fn only_whitelisted_people_wake_the_agent_and_in_a_space_only_by_mention()
     engine.push_event(message_event(member(), "just chatting", false));
     assert_eq!(events(&engine, &session, &mut cursor).await.len(), 1);
     // Excluded again: nothing.
-    set(&engine, |s| s.grants.wake.exclude.push(Target::Person { account: member() }));
+    set(&engine, |s| {
+        s.grants
+            .wake
+            .exclude
+            .push(Target::Person { account: member() })
+    });
     engine.push_event(message_event(member(), "@bot again", true));
     assert!(events(&engine, &session, &mut cursor).await.is_empty());
     // Waking never widens reading: without read, not even the owner wakes it.
@@ -1128,9 +1216,14 @@ async fn a_dm_to_the_bot_from_someone_who_may_wake_it_is_an_event() {
     let session = Session::new("test");
     set(&engine, |s| {
         s.grants.read.include.push(Target::AllDms);
-        s.grants.wake.include.push(Target::Person { account: member() });
+        s.grants
+            .wake
+            .include
+            .push(Target::Person { account: member() });
     });
-    let first = call(&engine, &session, "wait_events", json!({"timeout_s": 0})).await.unwrap();
+    let first = call(&engine, &session, "wait_events", json!({"timeout_s": 0}))
+        .await
+        .unwrap();
     let mut cursor = first["cursor"].as_str().unwrap().to_owned();
     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
     // The scripted DM page dates its message 1 s before each read: newer than the session's
@@ -1138,7 +1231,10 @@ async fn a_dm_to_the_bot_from_someone_who_may_wake_it_is_an_event() {
     dm_arrived(&fake);
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let got = events(&engine, &session, &mut cursor).await;
-    let dm = got.iter().find(|e| e["event"] == "dm_message").expect("a dm event");
+    let dm = got
+        .iter()
+        .find(|e| e["event"] == "dm_message")
+        .expect("a dm event");
     assert_eq!(dm["account"], member());
     assert!(dm["message"]["text"]["untrusted"].is_object());
     // Not whitelisted: no DM event.
@@ -1146,7 +1242,12 @@ async fn a_dm_to_the_bot_from_someone_who_may_wake_it_is_an_event() {
     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
     dm_arrived(&fake);
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(events(&engine, &session, &mut cursor).await.iter().all(|e| e["event"] != "dm_message"));
+    assert!(
+        events(&engine, &session, &mut cursor)
+            .await
+            .iter()
+            .all(|e| e["event"] != "dm_message")
+    );
 }
 
 #[tokio::test]
@@ -1154,37 +1255,60 @@ async fn search_and_reading_around_keep_the_read_scope_and_the_window() {
     let dir = tempfile::tempdir().unwrap();
     let (_fake, engine, _) = setup(dir.path(), true).await;
     let session = Session::new("test");
-    let found = call(&engine, &session, "search_messages",
-        json!({"space": space(), "text": "chess", "channel": public()}))
-        .await
-        .unwrap();
+    let found = call(
+        &engine,
+        &session,
+        "search_messages",
+        json!({"space": space(), "text": "chess", "channel": public()}),
+    )
+    .await
+    .unwrap();
     let messages = found["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2, "the old one is outside the window");
-    let by_member = call(&engine, &session, "search_messages",
-        json!({"space": space(), "text": "chess", "author": member()}))
-        .await
-        .unwrap();
+    let by_member = call(
+        &engine,
+        &session,
+        "search_messages",
+        json!({"space": space(), "text": "chess", "author": member()}),
+    )
+    .await
+    .unwrap();
     assert_eq!(by_member["messages"].as_array().unwrap().len(), 1);
     // Read granted for one person only: the other author's messages are left out.
-    set(&engine, |s| s.grants.read = Scope::of(vec![Target::Person { account: member() }]));
-    let narrowed = call(&engine, &session, "search_messages",
-        json!({"space": space(), "text": "chess", "channel": public()}))
-        .await
-        .unwrap();
+    set(&engine, |s| {
+        s.grants.read = Scope::of(vec![Target::Person { account: member() }])
+    });
+    let narrowed = call(
+        &engine,
+        &session,
+        "search_messages",
+        json!({"space": space(), "text": "chess", "channel": public()}),
+    )
+    .await
+    .unwrap();
     assert_eq!(narrowed["messages"].as_array().unwrap().len(), 1);
     assert!(!narrowed.to_string().contains("owner on"));
-    let around = call(&engine, &session, "read_messages",
-        json!({"space": space(), "channel": public(), "around": super::tests::recent_message()}))
-        .await
-        .unwrap();
+    let around = call(
+        &engine,
+        &session,
+        "read_messages",
+        json!({"space": space(), "channel": public(), "around": super::tests::recent_message()}),
+    )
+    .await
+    .unwrap();
     assert_eq!(around["messages"].as_array().unwrap().len(), 1);
     // Nothing granted: the Space is invisible.
     set(&engine, |s| s.grants.read = Scope::default());
     assert_eq!(
-        call(&engine, &session, "search_messages", json!({"space": space(), "text": "x"}))
-            .await
-            .unwrap_err()
-            .code,
+        call(
+            &engine,
+            &session,
+            "search_messages",
+            json!({"space": space(), "text": "x"})
+        )
+        .await
+        .unwrap_err()
+        .code,
         "not_found"
     );
 }
@@ -1202,20 +1326,46 @@ async fn create_yapp_packages_checks_and_waits_for_the_owner() {
     let session = Session::new("test");
     let make = json!({"name": "Dice", "description": "Roll a die", "files": app_files(),
         "space": space(), "channel": public()});
-    assert!(!names(&engine).await.contains(&"create_yapp"), "off by default");
-    assert_eq!(call(&engine, &session, "create_yapp", make.clone()).await.unwrap_err().code, "not_found");
-    set(&engine, |s| s.grants.create_yapp = Scope::of(vec![Target::AllSpaces]));
+    assert!(
+        !names(&engine).await.contains(&"create_yapp"),
+        "off by default"
+    );
+    assert_eq!(
+        call(&engine, &session, "create_yapp", make.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "not_found"
+    );
+    set(&engine, |s| {
+        s.grants.create_yapp = Scope::of(vec![Target::AllSpaces])
+    });
     assert!(names(&engine).await.contains(&"create_yapp"));
-    let held = call(&engine, &session, "create_yapp", make.clone()).await.unwrap();
-    assert_eq!(held["status"], "pending_approval", "ask first is the default");
-    assert_eq!(fake.called(|c| matches!(c, AccountCall::SendYapp { .. })), 0);
-    let done = engine.decide(held["approval_id"].as_str().unwrap(), true).await.unwrap();
+    let held = call(&engine, &session, "create_yapp", make.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        held["status"], "pending_approval",
+        "ask first is the default"
+    );
+    assert_eq!(
+        fake.called(|c| matches!(c, AccountCall::SendYapp { .. })),
+        0
+    );
+    let done = engine
+        .decide(held["approval_id"].as_str().unwrap(), true)
+        .await
+        .unwrap();
     assert_eq!(done["state"], "done", "{done}");
     let calls = fake.calls.lock().unwrap().clone();
     let bundle = calls
         .iter()
         .find_map(|c| match c {
-            AccountCall::SendYapp { yapp: crate::account::YappSource::Bundle { bytes, file_name }, title, .. } => {
+            AccountCall::SendYapp {
+                yapp: crate::account::YappSource::Bundle { bytes, file_name },
+                title,
+                ..
+            } => {
                 assert_eq!(file_name, "dice.xdc");
                 assert_eq!(title.as_deref(), Some("Dice"));
                 Some(bytes.clone())
@@ -1225,36 +1375,75 @@ async fn create_yapp_packages_checks_and_waits_for_the_owner() {
         .expect("the Yapp was posted");
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bundle)).unwrap();
     let mut manifest = String::new();
-    std::io::Read::read_to_string(&mut zip.by_name("manifest.toml").unwrap(), &mut manifest).unwrap();
+    std::io::Read::read_to_string(&mut zip.by_name("manifest.toml").unwrap(), &mut manifest)
+        .unwrap();
     assert!(manifest.contains("name = \"Dice\"") && manifest.contains("Roll a die"));
     assert!(zip.by_name("app.js").is_ok());
     // Refused before anything is packaged or asked.
     for (files, why) in [
-        (json!({"index.html": "<script src=\"https://cdn.example/x.js\"></script>"}), "network"),
-        (json!({"index.html": "<img src=\"//tracker.example/p.png\">"}), "network"),
+        (
+            json!({"index.html": "<script src=\"https://cdn.example/x.js\"></script>"}),
+            "network",
+        ),
+        (
+            json!({"index.html": "<img src=\"//tracker.example/p.png\">"}),
+            "network",
+        ),
         (json!({"app.js": "1"}), "no index"),
-        (json!({"index.html": "x", "manifest.toml": "name = \"x\""}), "manifest"),
+        (
+            json!({"index.html": "x", "manifest.toml": "name = \"x\""}),
+            "manifest",
+        ),
         (json!({"index.html": "x", "../evil.js": "1"}), "path"),
         (json!({"index.html": "x", "run.exe": "MZ"}), "type"),
     ] {
         engine.reset_meters();
         let mut bad = make.clone();
         bad["files"] = files;
-        assert_eq!(call(&engine, &session, "create_yapp", bad).await.unwrap_err().code, "invalid", "{why}");
+        assert_eq!(
+            call(&engine, &session, "create_yapp", bad)
+                .await
+                .unwrap_err()
+                .code,
+            "invalid",
+            "{why}"
+        );
     }
     // Send directly when the owner turns ask-first off; a DM needs the scope for that DM.
     engine.reset_meters();
     set(&engine, |s| s.create_yapp_ask_first = false);
-    let sent = call(&engine, &session, "create_yapp", make.clone()).await.unwrap();
+    let sent = call(&engine, &session, "create_yapp", make.clone())
+        .await
+        .unwrap();
     assert_eq!(sent["status"], "sent");
     assert_eq!(sent["bundle_hash"], hexid("ab"));
     let to_dm = json!({"name": "Dice", "files": app_files(), "account": member()});
-    assert_eq!(call(&engine, &session, "create_yapp", to_dm.clone()).await.unwrap_err().code, "forbidden");
-    set(&engine, |s| s.grants.create_yapp.include.push(Target::Dm { account: member() }));
-    assert_eq!(call(&engine, &session, "create_yapp", to_dm).await.unwrap()["status"], "sent");
+    assert_eq!(
+        call(&engine, &session, "create_yapp", to_dm.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    set(&engine, |s| {
+        s.grants
+            .create_yapp
+            .include
+            .push(Target::Dm { account: member() })
+    });
+    assert_eq!(
+        call(&engine, &session, "create_yapp", to_dm).await.unwrap()["status"],
+        "sent"
+    );
     // Keeping it in My Yapps needs the desktop app's account.
     let save = json!({"name": "Dice", "files": app_files(), "save": true});
-    assert_eq!(call(&engine, &session, "create_yapp", save).await.unwrap_err().code, "forbidden");
+    assert_eq!(
+        call(&engine, &session, "create_yapp", save)
+            .await
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
 }
 
 #[tokio::test]
@@ -1263,17 +1452,40 @@ async fn existing_yapps_are_listed_and_posted_within_the_yapp_scope() {
     let (fake, engine, _) = setup(dir.path(), true).await;
     let session = Session::new("test");
     assert!(!names(&engine).await.contains(&"list_yapps"));
-    set(&engine, |s| s.grants.yapps = Scope::of(vec![Target::Channel { space: space(), channel: public() }]));
-    let listed = call(&engine, &session, "list_yapps", json!({})).await.unwrap();
+    set(&engine, |s| {
+        s.grants.yapps = Scope::of(vec![Target::Channel {
+            space: space(),
+            channel: public(),
+        }])
+    });
+    let listed = call(&engine, &session, "list_yapps", json!({}))
+        .await
+        .unwrap();
     assert_eq!(listed["yapps"][0]["yapp"], "official:checklist.xdc");
     assert!(listed["yapps"][0]["description"]["untrusted"].is_object());
     let send = json!({"yapp": "official:checklist.xdc", "space": space(), "channel": public()});
-    assert_eq!(call(&engine, &session, "send_yapp", send).await.unwrap()["status"], "sent");
-    assert_eq!(fake.called(|c| matches!(c, AccountCall::SendYapp { .. })), 1);
+    assert_eq!(
+        call(&engine, &session, "send_yapp", send).await.unwrap()["status"],
+        "sent"
+    );
+    assert_eq!(
+        fake.called(|c| matches!(c, AccountCall::SendYapp { .. })),
+        1
+    );
     let elsewhere = json!({"yapp": "official:checklist.xdc", "space": space(), "channel": super::tests::private()});
-    assert!(call(&engine, &session, "send_yapp", elsewhere).await.is_err());
+    assert!(
+        call(&engine, &session, "send_yapp", elsewhere)
+            .await
+            .is_err()
+    );
     let unknown = json!({"yapp": "https://x", "space": space(), "channel": public()});
-    assert_eq!(call(&engine, &session, "send_yapp", unknown).await.unwrap_err().code, "invalid");
+    assert_eq!(
+        call(&engine, &session, "send_yapp", unknown)
+            .await
+            .unwrap_err()
+            .code,
+        "invalid"
+    );
 }
 
 // Review 2026-12-13 (part 4): each test below failed before its fix.
@@ -1284,11 +1496,18 @@ async fn a_waiting_create_yapp_shows_its_name_files_target_and_hash() {
     let dir = tempfile::tempdir().unwrap();
     let (_fake, engine, _) = setup(dir.path(), true).await;
     let session = Session::new("test");
-    set(&engine, |s| s.grants.create_yapp = Scope::of(vec![Target::AllSpaces]));
-    let held = call(&engine, &session, "create_yapp", json!({"name": "Dice",
-        "description": "Roll a die", "files": app_files(), "space": space(), "channel": public()}))
-        .await
-        .unwrap();
+    set(&engine, |s| {
+        s.grants.create_yapp = Scope::of(vec![Target::AllSpaces])
+    });
+    let held = call(
+        &engine,
+        &session,
+        "create_yapp",
+        json!({"name": "Dice",
+        "description": "Roll a die", "files": app_files(), "space": space(), "channel": public()}),
+    )
+    .await
+    .unwrap();
     assert_eq!(held["status"], "pending_approval");
     let waiting = engine.approvals();
     let targets = &waiting[0]["targets"];
@@ -1299,8 +1518,15 @@ async fn a_waiting_create_yapp_shows_its_name_files_target_and_hash() {
     assert_eq!(targets["bundle_hash"], hexid("ab"));
     let files = targets["files"].as_array().expect("file list");
     assert_eq!(files.len(), 3);
-    assert!(files.iter().any(|f| f["path"] == "index.html" && f["bytes"].as_u64().unwrap() > 0));
-    assert!(!waiting[0].to_string().contains("Math.random"), "sizes, not contents");
+    assert!(
+        files
+            .iter()
+            .any(|f| f["path"] == "index.html" && f["bytes"].as_u64().unwrap() > 0)
+    );
+    assert!(
+        !waiting[0].to_string().contains("Math.random"),
+        "sizes, not contents"
+    );
 }
 
 /// Finding 5: a private channel one permission names opens it to that permission only, and
@@ -1312,19 +1538,37 @@ async fn a_private_channel_named_by_one_permission_stays_closed_to_the_others() 
     let session = Session::new("test");
     set(&engine, |s| {
         s.grants.read = Scope::of(vec![Target::Person { account: member() }]);
-        s.grants.send = Scope::of(vec![Target::Channel { space: space(), channel: super::tests::private() }]);
+        s.grants.send = Scope::of(vec![Target::Channel {
+            space: space(),
+            channel: super::tests::private(),
+        }]);
     });
-    let read = call(&engine, &session, "read_messages",
-        json!({"space": space(), "channel": super::tests::private()}))
-        .await;
-    assert!(read.is_err() || read.unwrap()["messages"].as_array().unwrap().is_empty(),
-        "naming the channel for sending does not open it for reading by person");
+    let read = call(
+        &engine,
+        &session,
+        "read_messages",
+        json!({"space": space(), "channel": super::tests::private()}),
+    )
+    .await;
+    assert!(
+        read.is_err() || read.unwrap()["messages"].as_array().unwrap().is_empty(),
+        "naming the channel for sending does not open it for reading by person"
+    );
     // Named for reading too: the person's messages show.
-    set(&engine, |s| s.grants.read.include.push(Target::Channel { space: space(), channel: super::tests::private() }));
-    let read = call(&engine, &session, "read_messages",
-        json!({"space": space(), "channel": super::tests::private()}))
-        .await
-        .unwrap();
+    set(&engine, |s| {
+        s.grants.read.include.push(Target::Channel {
+            space: space(),
+            channel: super::tests::private(),
+        })
+    });
+    let read = call(
+        &engine,
+        &session,
+        "read_messages",
+        json!({"space": space(), "channel": super::tests::private()}),
+    )
+    .await
+    .unwrap();
     assert!(!read["messages"].as_array().unwrap().is_empty());
 }
 
@@ -1334,21 +1578,31 @@ async fn turning_mcp_off_ends_a_waiting_wait_events() {
     let dir = tempfile::tempdir().unwrap();
     let (_fake, engine, _) = setup(dir.path(), true).await;
     let session = Session::new("test");
-    let first = call(&engine, &session, "wait_events", json!({"timeout_s": 0})).await.unwrap();
+    let first = call(&engine, &session, "wait_events", json!({"timeout_s": 0}))
+        .await
+        .unwrap();
     let cursor = first["cursor"].as_str().unwrap().to_owned();
     let waiting = {
         let engine = Arc::clone(&engine);
         tokio::spawn(async move {
             let started = std::time::Instant::now();
-            let answer = call(&engine, &Session::new("test"), "wait_events",
-                json!({"cursor": cursor, "timeout_s": 20})).await;
+            let answer = call(
+                &engine,
+                &Session::new("test"),
+                "wait_events",
+                json!({"cursor": cursor, "timeout_s": 20}),
+            )
+            .await;
             (answer, started.elapsed())
         })
     };
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     engine.disable().await.unwrap();
     let (answer, took) = waiting.await.unwrap();
-    assert!(took < std::time::Duration::from_secs(5), "ended after {took:?}");
+    assert!(
+        took < std::time::Duration::from_secs(5),
+        "ended after {took:?}"
+    );
     assert_eq!(answer.unwrap_err().code, "killed");
     let _ = session;
 }
@@ -1361,16 +1615,31 @@ async fn dm_wake_reads_only_the_peer_whose_conversation_changed() {
     let session = Session::new("test");
     set(&engine, |s| {
         s.grants.read.include.push(Target::AllDms);
-        s.grants.wake.include.push(Target::Person { account: member() });
+        s.grants
+            .wake
+            .include
+            .push(Target::Person { account: member() });
     });
-    let first = call(&engine, &session, "wait_events", json!({"timeout_s": 0})).await.unwrap();
+    let first = call(&engine, &session, "wait_events", json!({"timeout_s": 0}))
+        .await
+        .unwrap();
     let mut cursor = first["cursor"].as_str().unwrap().to_owned();
     let reads = || fake.called(|c| matches!(c, AccountCall::DirectMessages { .. }));
     let before = reads();
-    let quiet = call(&engine, &session, "wait_events",
-        json!({"cursor": cursor.clone(), "timeout_s": 3})).await.unwrap();
+    let quiet = call(
+        &engine,
+        &session,
+        "wait_events",
+        json!({"cursor": cursor.clone(), "timeout_s": 3}),
+    )
+    .await
+    .unwrap();
     assert!(quiet["events"].as_array().unwrap().is_empty());
-    assert_eq!(reads(), before, "no DM page is read while no conversation changed");
+    assert_eq!(
+        reads(),
+        before,
+        "no DM page is read while no conversation changed"
+    );
     cursor = quiet["cursor"].as_str().unwrap().to_owned();
     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
     fake.invalidate(hub_app::StateInvalidation {
@@ -1383,9 +1652,21 @@ async fn dm_wake_reads_only_the_peer_whose_conversation_changed() {
         ])
         .unwrap(),
     });
-    let woke = call(&engine, &session, "wait_events",
-        json!({"cursor": cursor, "timeout_s": 5})).await.unwrap();
-    assert!(woke["events"].as_array().unwrap().iter().any(|e| e["event"] == "dm_message"));
+    let woke = call(
+        &engine,
+        &session,
+        "wait_events",
+        json!({"cursor": cursor, "timeout_s": 5}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        woke["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["event"] == "dm_message")
+    );
     assert_eq!(reads(), before + 1, "one page, of the peer that changed");
 }
 
@@ -1398,17 +1679,35 @@ async fn an_unknown_role_never_slips_past_a_role_exclusion() {
     set(&engine, |s| {
         s.grants.read = Scope {
             include: vec![Target::AllSpaces],
-            exclude: vec![Target::Role { space: space(), role: hexid("7a") }],
+            exclude: vec![Target::Role {
+                space: space(),
+                role: hexid("7a"),
+            }],
         };
     });
-    fake.fail_members.store(true, std::sync::atomic::Ordering::Relaxed);
-    let read = call(&engine, &session, "read_messages",
-        json!({"space": space(), "channel": public()})).await.unwrap();
+    fake.fail_members
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let read = call(
+        &engine,
+        &session,
+        "read_messages",
+        json!({"space": space(), "channel": public()}),
+    )
+    .await
+    .unwrap();
     assert!(read["messages"].as_array().unwrap().is_empty(), "{read}");
     // Without a role exclusion, the lookup's failure costs nothing.
-    set(&engine, |s| s.grants.read = Scope::of(vec![Target::AllSpaces]));
-    let read = call(&engine, &session, "read_messages",
-        json!({"space": space(), "channel": public()})).await.unwrap();
+    set(&engine, |s| {
+        s.grants.read = Scope::of(vec![Target::AllSpaces])
+    });
+    let read = call(
+        &engine,
+        &session,
+        "read_messages",
+        json!({"space": space(), "channel": public()}),
+    )
+    .await
+    .unwrap();
     assert!(!read["messages"].as_array().unwrap().is_empty());
 }
 
@@ -1426,25 +1725,40 @@ async fn names_windows_cannot_hold_are_refused_for_files_and_yapps() {
     });
     for name in ["CON.txt", "nul", "a?b.txt", "x:y.txt", "trail."] {
         engine.reset_meters();
-        let sent = call(&engine, &session, "send_file", json!({"space": space(), "channel": public(),
-            "data": data_encoding::BASE64.encode(b"x"), "name": name}))
-            .await
-            .unwrap_err();
+        let sent = call(
+            &engine,
+            &session,
+            "send_file",
+            json!({"space": space(), "channel": public(),
+            "data": data_encoding::BASE64.encode(b"x"), "name": name}),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(sent.code, "invalid", "{name}");
     }
     engine.reset_meters();
     let mut files = app_files();
     files["com1.js"] = json!("1");
-    let refused = call(&engine, &session, "create_yapp", json!({"name": "Dice", "files": files,
-        "space": space(), "channel": public()}))
-        .await
-        .unwrap_err();
+    let refused = call(
+        &engine,
+        &session,
+        "create_yapp",
+        json!({"name": "Dice", "files": files,
+        "space": space(), "channel": public()}),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(refused.code, "invalid");
     engine.reset_meters();
-    call(&engine, &session, "create_yapp", json!({"name": "Con", "files": app_files(),
-        "space": space(), "channel": public()}))
-        .await
-        .unwrap();
+    call(
+        &engine,
+        &session,
+        "create_yapp",
+        json!({"name": "Con", "files": app_files(),
+        "space": space(), "channel": public()}),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         fake.called(|c| matches!(c, AccountCall::SendYapp {
             yapp: crate::account::YappSource::Bundle { file_name, .. }, .. } if file_name == "yapp-con.xdc")),

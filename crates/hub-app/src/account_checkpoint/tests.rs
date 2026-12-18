@@ -2714,10 +2714,7 @@ fn a_verified_contact_clearing_a_warning_notifies_the_account_projection() {
         local_device_id: identity.device_id(),
         local_device_generation: identity.device_generation(),
     };
-    let _actor = fixture
-        .app()
-        .device_connection_observations
-        .activate(owner);
+    let _actor = fixture.app().device_connection_observations.activate(owner);
     let later = NOW + 15 * 24 * 60 * 60 * 1_000;
     let active = crate::DeviceAuthorityStatus::Active;
     let _ = fixture.app().own_device_review(later).unwrap();

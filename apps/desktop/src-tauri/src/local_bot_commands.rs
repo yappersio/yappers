@@ -14,12 +14,8 @@ use crate::bot_commands::{BotCommandError, BotResult, parse_command};
 use crate::headless_account::{LoadedBot, Protector};
 use crate::local_mcp::{self, LocalMcp};
 use hub_bot_host::bot::{self, LocalController};
-use hub_bot_host::mcp::{
-    access::Settings,
-    engine::McpEngine,
-    server::ListenerStatus,
-};
 use hub_bot_host::control::{BotController, ControlCommand};
+use hub_bot_host::mcp::{access::Settings, engine::McpEngine, server::ListenerStatus};
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Manager, Runtime};
@@ -146,10 +142,9 @@ impl LocalBots {
     /// lets go), then each bot's account keys are destroyed and its folder goes. A bot is a Space
     /// member that holds the Space's history, so a wipe that left it would leave the Space.
     pub(crate) async fn wipe_all(&self, bots_dir: &std::path::Path) {
-        let loaded: Vec<(String, Arc<LoadedBot>)> =
-            std::mem::take(&mut *self.loaded.lock().await)
-                .into_iter()
-                .collect();
+        let loaded: Vec<(String, Arc<LoadedBot>)> = std::mem::take(&mut *self.loaded.lock().await)
+            .into_iter()
+            .collect();
         if let Some(mcp) = self.mcp.get() {
             for (name, _) in &loaded {
                 mcp.forget(name);
@@ -856,7 +851,10 @@ impl StopReport {
 
 /// Resume marked bots once the account opens. The runtime drains this
 /// startup task on a switch, including an in-flight keystore open.
-pub(crate) fn start_ai_bots<R: Runtime>(app: AppHandle<R>, runtime: &crate::account_host::AccountRuntime) {
+pub(crate) fn start_ai_bots<R: Runtime>(
+    app: AppHandle<R>,
+    runtime: &crate::account_host::AccountRuntime,
+) {
     runtime.spawn("local-ai-bots", async move {
         let Some(bots) = app.try_state::<LocalBots>() else {
             return;

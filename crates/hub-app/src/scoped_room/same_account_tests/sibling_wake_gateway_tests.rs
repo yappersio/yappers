@@ -62,7 +62,10 @@ async fn gateway() -> (
                 let body = &bytes[start..start + length];
                 if introduction {
                     hub_crypto::push::verify_push_introduction(body).unwrap();
-                    stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").await.unwrap();
+                    stream
+                        .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                        .await
+                        .unwrap();
                     ready.notify_one();
                     return;
                 }
@@ -108,8 +111,12 @@ async fn the_gateway_verifies_the_mailbox_introduction_before_any_wakes() {
     let (url, _key, mut wakes, introduced, task) = gateway().await;
     let mailbox = CurrentService::new(Some(url)).await;
     tokio::time::timeout(std::time::Duration::from_secs(15), introduced.notified())
-        .await.expect("the gateway accepted a signed introduction");
-    assert!(matches!(wakes.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)));
+        .await
+        .expect("the gateway accepted a signed introduction");
+    assert!(matches!(
+        wakes.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
     mailbox.shutdown().await;
     task.abort();
 }

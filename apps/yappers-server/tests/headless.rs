@@ -10,8 +10,16 @@ fn server_links_no_audio_or_gui_libraries() {
     assert!(linked.status.success(), "{linked:?}");
     let libraries = String::from_utf8_lossy(&linked.stdout);
     for name in [
-        "not found", "libasound", "libpulse", "libpipewire", "libjack", "libgtk", "libgdk",
-        "libwebkit", "libX11", "libwayland",
+        "not found",
+        "libasound",
+        "libpulse",
+        "libpipewire",
+        "libjack",
+        "libgtk",
+        "libgdk",
+        "libwebkit",
+        "libX11",
+        "libwayland",
     ] {
         assert!(!libraries.contains(name), "found {name} in {libraries}");
     }

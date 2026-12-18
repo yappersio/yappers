@@ -292,7 +292,8 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "keystore_probe" => keystore_probe().await,
         "start_pairing" => start_pairing(bot).await,
         "show_pairing_code" => {
-            let snapshot = to_json(&swarm_hooks::show_pairing_code(&bot.state, root_password()).await?)?;
+            let snapshot =
+                to_json(&swarm_hooks::show_pairing_code(&bot.state, root_password()).await?)?;
             Ok(json!({ "pairingInvitation": snapshot["account"]["pairingInvitation"] }))
         }
         "start_device_pairing_from_code" => {
@@ -879,7 +880,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         // Owner request 2026-11-06: merge a friend's copy into a working device.
         "merge_friend_backup" => {
             merge_friend_backup(a.str("offerId")?, async {
-                bot.state.merge_friend_backup().await.map_err(CmdError::from)
+                bot.state
+                    .merge_friend_backup()
+                    .await
+                    .map_err(CmdError::from)
             })
             .await
         }
@@ -3318,13 +3322,15 @@ mod restore_offer_tests {
         );
         assert_eq!(
             merge_friend_backup(b_id, merge()).await.unwrap(),
-            json!(data_encoding::HEXLOWER.encode(
-                &hub_core::account_backup::decode_account_backup(b.bytes())
-                    .unwrap()
-                    .envelope
-                    .unsigned
-                    .ciphertext_hash
-            ))
+            json!(
+                data_encoding::HEXLOWER.encode(
+                    &hub_core::account_backup::decode_account_backup(b.bytes())
+                        .unwrap()
+                        .envelope
+                        .unsigned
+                        .ciphertext_hash
+                )
+            )
         );
     }
 }

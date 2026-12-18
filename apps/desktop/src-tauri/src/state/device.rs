@@ -126,7 +126,10 @@ impl DesktopState {
 
     /// Renames this device and publishes the declaration at once; blank resets to the machine's
     /// default name and forgets the explicit override. Returns the refreshed snapshot.
-    pub async fn rename_local_device(&self, name: String) -> Result<AppSnapshot, DesktopStateError> {
+    pub async fn rename_local_device(
+        &self,
+        name: String,
+    ) -> Result<AppSnapshot, DesktopStateError> {
         let (default_name, platform) = super::device_book::local_label();
         let trimmed = name.trim();
         let reset = trimmed.is_empty();
@@ -155,11 +158,8 @@ impl DesktopState {
                 self.local_device_labels
                     .forget(&device_id, identity.device_generation())
             } else {
-                self.local_device_labels.remember(
-                    &device_id,
-                    identity.device_generation(),
-                    &chosen,
-                )
+                self.local_device_labels
+                    .remember(&device_id, identity.device_generation(), &chosen)
             }
         });
         if persisted.is_err() {

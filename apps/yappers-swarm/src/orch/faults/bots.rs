@@ -393,7 +393,8 @@ impl Faults {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
-            let words = crate::orch::exec::Exec::answer_pairing_words(&self.fleet, joiner, approver);
+            let words =
+                crate::orch::exec::Exec::answer_pairing_words(&self.fleet, joiner, approver);
             let approved = self
                 .call_device(
                     approver,
@@ -518,7 +519,10 @@ impl Faults {
                     match self.pairing_code(joiner).await {
                         Ok(code) => {
                             proposed_device = pairing_device_id(&code);
-                            if !self.approve(joiner, approver, &code, "a fresh code", steps).await {
+                            if !self
+                                .approve(joiner, approver, &code, "a fresh code", steps)
+                                .await
+                            {
                                 continue;
                             }
                         }
@@ -530,8 +534,9 @@ impl Faults {
                     }
                 }
             }
-            let words = matches!(state.as_str(), "connecting" | "comparing")
-                .then(|| crate::orch::exec::Exec::answer_pairing_words(&self.fleet, joiner, approver));
+            let words = matches!(state.as_str(), "connecting" | "comparing").then(|| {
+                crate::orch::exec::Exec::answer_pairing_words(&self.fleet, joiner, approver)
+            });
             let ready = self
                 .call_device(
                     joiner,

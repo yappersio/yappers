@@ -1129,8 +1129,10 @@ async fn fetch_from_late_holder() {
 
     for empty in [&b, &c] {
         let sources = empty.app.scoped_room_runtime.bundle_sources();
-        assert!(sources.prepare(&empty.app, room_id).unwrap().is_none(),
-            "an empty room has no bundle sources to discover");
+        assert!(
+            sources.prepare(&empty.app, room_id).unwrap().is_none(),
+            "an empty room has no bundle sources to discover"
+        );
     }
     let network = MemoryNetwork::new();
     let b_runtime = spawn_runtime(&b, &network);

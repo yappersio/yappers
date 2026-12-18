@@ -167,9 +167,11 @@ fn save_logs_includes_the_current_and_rotated_log_files_in_order() {
     assert!(file.contains(
         "--- app.1.log (2026-09-30T09:00:00.000000Z .. 2026-09-30T09:30:00.000000Z) ---"
     ));
-    assert!(file.contains(
-        "--- app.log (2026-09-30T10:00:00.000000Z .. 2026-09-30T10:00:00.000000Z) ---"
-    ));
+    assert!(
+        file.contains(
+            "--- app.log (2026-09-30T10:00:00.000000Z .. 2026-09-30T10:00:00.000000Z) ---"
+        )
+    );
     let oldest_at = file.find("oldest session").expect("oldest line kept");
     let previous_at = file.find("previous session").expect("previous line kept");
     let current_at = file.find("current session").expect("current line kept");

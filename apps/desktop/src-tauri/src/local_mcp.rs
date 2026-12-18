@@ -47,8 +47,7 @@ fn refused(code: &str) -> AccountError {
 
 /// The accepted friends of the account in `state`: `{"friends": [{"account", "name"}]}`.
 pub fn accepted_friends(state: &DesktopState) -> Result<Value, AccountError> {
-    let snapshot =
-        serde_json::to_value(state.snapshot()?).map_err(|_| refused("internal"))?;
+    let snapshot = serde_json::to_value(state.snapshot()?).map_err(|_| refused("internal"))?;
     let friends: Vec<Value> = snapshot["account"]["contacts"]
         .as_array()
         .into_iter()
@@ -352,9 +351,7 @@ impl LocalMcp {
     #[must_use]
     pub fn url(&self, name: &str) -> Option<String> {
         match self.listener.status() {
-            ListenerStatus::Listening(address) => {
-                Some(format!("http://{address}/bots/{name}/mcp"))
-            }
+            ListenerStatus::Listening(address) => Some(format!("http://{address}/bots/{name}/mcp")),
             _ => None,
         }
     }

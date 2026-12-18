@@ -392,11 +392,10 @@ async fn export_data_folder_inner(
     use tauri_plugin_dialog::DialogExt;
 
     let picker = app.clone();
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        picker.dialog().file().blocking_pick_folder()
-    })
-    .await
-    .map_err(|_| StartupCommandError::new("data_export_unavailable"))?;
+    let picked =
+        tauri::async_runtime::spawn_blocking(move || picker.dialog().file().blocking_pick_folder())
+            .await
+            .map_err(|_| StartupCommandError::new("data_export_unavailable"))?;
     let Some(picked) = picked else {
         return Ok(None);
     };

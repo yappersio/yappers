@@ -1316,8 +1316,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn updates_arriving_while_minimized_wait_and_catch_up_on_show() {
         let directory = tempfile::tempdir().unwrap();
-        let state =
-            Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
+        let state = Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
         let account = AccountId::from_bytes([7; 32]);
         let peer = AccountId::from_bytes([8; 32]);
         let salt = [9_u8; 32];
@@ -1452,7 +1451,10 @@ mod tests {
         {
             let host = lock_host(&slot.host);
             let meta = host.meta.as_ref().unwrap();
-            assert_eq!(meta.last_serial, 1, "the caught-up update advances the cursor once");
+            assert_eq!(
+                meta.last_serial, 1,
+                "the caught-up update advances the cursor once"
+            );
             assert_eq!(lock_bridge(&host.bridge).delivered, 1);
         }
     }
@@ -1462,8 +1464,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn delivery_stops_when_hidden_or_locked_mid_backlog() {
         let directory = tempfile::tempdir().unwrap();
-        let state =
-            Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
+        let state = Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
         state.create_account().await.unwrap();
         let account = state.event_account_id().unwrap();
         let peer = AccountId::from_bytes([8; 32]);
@@ -1660,7 +1661,11 @@ mod tests {
         };
         let (result, ()) = tokio::join!(delivery, lock);
         result.unwrap();
-        assert_eq!(scripts.lock().unwrap().len(), 1, "no script ran after the lock");
+        assert_eq!(
+            scripts.lock().unwrap().len(),
+            1,
+            "no script ran after the lock"
+        );
         {
             let host = lock_host(&slot.host);
             let meta = host.meta.as_ref().unwrap();

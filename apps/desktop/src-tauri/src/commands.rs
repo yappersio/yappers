@@ -2126,7 +2126,12 @@ pub async fn merge_friend_backup(
 ) -> Result<crate::state::BackupMergeResponse, CommandError> {
     let result = hub_app::HubApp::act_on_backup_merge_offer(
         offer_id,
-        async { state.merge_friend_backup().await.map_err(CommandError::from) },
+        async {
+            state
+                .merge_friend_backup()
+                .await
+                .map_err(CommandError::from)
+        },
         CommandError::from_code,
     )
     .await;

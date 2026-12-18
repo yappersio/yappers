@@ -980,7 +980,12 @@ mod tests {
         full.store(false, Ordering::Release);
         drop(store.database());
         store.database_handle().join_reopen();
-        assert_eq!(store.database_reopens(), 1, "{:?}", store.database_reopen_error());
+        assert_eq!(
+            store.database_reopens(),
+            1,
+            "{:?}",
+            store.database_reopen_error()
+        );
         write(&store, 2).unwrap();
         assert!(store.database_handle().get().generation() >= 1);
         let reopened = read_all(&store, rows);

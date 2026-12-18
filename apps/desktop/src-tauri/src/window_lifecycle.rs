@@ -754,7 +754,10 @@ mod tests {
         );
         assert!(!opening.inner().is_finished());
         release.send(()).unwrap();
-        opening.await.unwrap().expect("released startup store opens");
+        opening
+            .await
+            .unwrap()
+            .expect("released startup store opens");
     }
 
     #[test]

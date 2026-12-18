@@ -551,7 +551,9 @@ async fn a_nearly_full_disk_pauses_mirror_fetching_with_one_notice_until_space_r
     let book = fixture.owner.app.scoped_room_runtime.cached_mirrors();
     let pauses = book.disk_pauses();
     use crate::scoped_room::mirror_files::{DISK_FLOOR_BYTES, DISK_RESUME_MARGIN_BYTES};
-    fixture.free_bytes.store(DISK_FLOOR_BYTES - 1, Ordering::Release);
+    fixture
+        .free_bytes
+        .store(DISK_FLOOR_BYTES - 1, Ordering::Release);
     fixture.mirror(true);
     let runtime = fixture.spawn(&source);
     wait_until(|| book.disk_paused()).await;
@@ -569,9 +571,10 @@ async fn a_nearly_full_disk_pauses_mirror_fetching_with_one_notice_until_space_r
             .paused_for_disk
     );
     // Above the floor but below its margin: still paused, still one notice.
-    fixture
-        .free_bytes
-        .store(DISK_FLOOR_BYTES + DISK_RESUME_MARGIN_BYTES / 2, Ordering::Release);
+    fixture.free_bytes.store(
+        DISK_FLOOR_BYTES + DISK_RESUME_MARGIN_BYTES / 2,
+        Ordering::Release,
+    );
     for _ in 0..4 {
         fixture
             .owner
@@ -583,7 +586,10 @@ async fn a_nearly_full_disk_pauses_mirror_fetching_with_one_notice_until_space_r
     assert!(book.disk_paused());
     assert_eq!(source.started(), 0, "nothing is fetched while paused");
     assert_eq!(book.disk_pauses(), pauses + 1, "one notice for the pause");
-    fixture.free_bytes.store(DISK_FLOOR_BYTES + DISK_RESUME_MARGIN_BYTES, Ordering::Release);
+    fixture.free_bytes.store(
+        DISK_FLOOR_BYTES + DISK_RESUME_MARGIN_BYTES,
+        Ordering::Release,
+    );
     wait_until(|| fixture.all_mirror_owned()).await;
     runtime.shutdown().await.unwrap();
     assert!(!book.disk_paused());

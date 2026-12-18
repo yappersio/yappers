@@ -877,7 +877,12 @@ fn p8_a_retained_denial_rejects_fresh_signed_times_and_missing_pending_since() {
         .unwrap()
         .room_id;
     rooms
-        .set_join_policy(owner.device(), room, RoomScopedJoinPolicy::APPROVAL, base + 10)
+        .set_join_policy(
+            owner.device(),
+            room,
+            RoomScopedJoinPolicy::APPROVAL,
+            base + 10,
+        )
         .unwrap();
     let link = super::join_request::test_link();
     let sign = |at| {
@@ -914,13 +919,23 @@ fn p8_a_retained_denial_rejects_fresh_signed_times_and_missing_pending_since() {
     for since in [None, Some(base + 10), Some(base + 20), Some(base + 60)] {
         assert!(matches!(
             rooms.record_signed_join_request(room, &sign(base + 60), &link, base + 60, since),
-            Err(ScopedJoinRequestError::Store(hub_store::RoomScopedJoinRequestError::Denied))
+            Err(ScopedJoinRequestError::Store(
+                hub_store::RoomScopedJoinRequestError::Denied
+            ))
         ));
     }
-    assert!(rooms.pending_join_requests(room, base + 60).unwrap().is_empty());
-    let denial = owner.app.store()
+    assert!(
+        rooms
+            .pending_join_requests(room, base + 60)
+            .unwrap()
+            .is_empty()
+    );
+    let denial = owner
+        .app
+        .store()
         .room_scoped_join_denial_of_link(room, requester.account_id(), Some(link.operation_id))
-        .unwrap().expect("still retained");
+        .unwrap()
+        .expect("still retained");
     assert_eq!(denial.denied_through_ms, base + 20);
     let last = denial.denied_through_ms + 30 * 24 * 60 * 60 * 1_000;
     assert!(!denial.expired(last));

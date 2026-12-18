@@ -1089,7 +1089,10 @@ mod contact_observation_tests {
             (contact(false, false, true), true, Some(900)),
         ] {
             let shown = contact_presence_row(&row, partial, direct, None);
-            assert_eq!(shown.dto.state == "online", row.visibly_online(partial, direct));
+            assert_eq!(
+                shown.dto.state == "online",
+                row.visibly_online(partial, direct)
+            );
         }
     }
 

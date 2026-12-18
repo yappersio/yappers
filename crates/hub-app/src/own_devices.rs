@@ -109,11 +109,7 @@ pub(crate) struct OwnDevicesRefreshState {
 impl OwnDevicesRefreshState {
     pub(crate) fn note_changed(&self, account: AccountId) {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let next = pending
-            .get(&account)
-            .copied()
-            .unwrap_or(0)
-            .wrapping_add(1);
+        let next = pending.get(&account).copied().unwrap_or(0).wrapping_add(1);
         pending.insert(account, if next == 0 { 1 } else { next });
     }
 

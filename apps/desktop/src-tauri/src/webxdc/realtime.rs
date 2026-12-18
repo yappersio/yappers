@@ -90,7 +90,10 @@ enum Channel {
     Idle,
     /// A join runs; a leave meanwhile makes it leave as it lands, and a pause makes the
     /// landed session suspend while keeping the page's join intent.
-    Joining { intent: Box<Intent>, paused: bool },
+    Joining {
+        intent: Box<Intent>,
+        paused: bool,
+    },
     Live(Box<Live>),
     /// The page joined, but a temporary hide tore the network session down. Showing the
     /// page again rejoins for the same intent; an explicit leave clears it.
@@ -753,7 +756,9 @@ mod tests {
         link.pause();
         assert!(!link.is_live());
         assert_eq!(link.send(vec![2]), Err(RealtimeDrop::NotJoined));
-        assert!(matches!(&*link.lock(), Channel::Paused(intent) if intent.account == account && intent.instance == instance));
+        assert!(
+            matches!(&*link.lock(), Channel::Paused(intent) if intent.account == account && intent.instance == instance)
+        );
         // The old receive pump ending must not clear the suspended intent.
         link.ended(1);
         assert!(matches!(&*link.lock(), Channel::Paused(_)));
@@ -764,7 +769,10 @@ mod tests {
             _ => panic!("paused intent"),
         };
         assert!(link.resume_intent(intent).is_some());
-        assert!(matches!(&*link.lock(), Channel::Joining { paused: false, .. }));
+        assert!(matches!(
+            &*link.lock(),
+            Channel::Joining { paused: false, .. }
+        ));
 
         // The resumed join installs a fresh live channel: outgoing and incoming frames flow
         // again for the same intent.
@@ -814,9 +822,15 @@ mod tests {
             paused: false,
         };
         link.pause();
-        assert!(matches!(&*link.lock(), Channel::Joining { paused: true, .. }));
+        assert!(matches!(
+            &*link.lock(),
+            Channel::Joining { paused: true, .. }
+        ));
         link.resume();
-        assert!(matches!(&*link.lock(), Channel::Joining { paused: false, .. }));
+        assert!(matches!(
+            &*link.lock(),
+            Channel::Joining { paused: false, .. }
+        ));
         link.leave();
         assert!(matches!(&*link.lock(), Channel::Idle));
     }
@@ -901,7 +915,10 @@ mod tests {
             _ => panic!("paused retry intent"),
         };
         assert!(link.resume_intent(intent).is_some());
-        assert!(matches!(&*link.lock(), Channel::Joining { paused: false, .. }));
+        assert!(matches!(
+            &*link.lock(),
+            Channel::Joining { paused: false, .. }
+        ));
 
         // Explicit leave clears even a retrying paused intent.
         link.leave();
@@ -931,7 +948,10 @@ mod tests {
             chat_lock,
             RealtimeRefusal::Full,
         );
-        assert!(matches!(outcome, JoinSettled::Refused(RealtimeRefusal::Full)));
+        assert!(matches!(
+            outcome,
+            JoinSettled::Refused(RealtimeRefusal::Full)
+        ));
         assert!(matches!(channel, Channel::Idle));
     }
 }

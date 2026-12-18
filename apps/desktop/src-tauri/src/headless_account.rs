@@ -12,7 +12,8 @@
 //! - **Errors** are the desktop's stable command codes.
 use crate::headless_runtime;
 use crate::state::{
-    DesktopState, DesktopStateError, DmAttachmentSelectionRef, ScopedAttachmentSelectionRef, StickerSendInput,
+    DesktopState, DesktopStateError, DmAttachmentSelectionRef, ScopedAttachmentSelectionRef,
+    StickerSendInput,
 };
 use hub_app::{ScopedBotRich, StateInvalidation};
 use hub_bot_host::account::{
@@ -1375,7 +1376,10 @@ impl HeadlessAccount {
             let prefixed = |rows: Vec<Value>, prefix: &str| -> Vec<Value> {
                 rows.into_iter()
                     .map(|mut row| {
-                        row["id"] = json!(format!("{prefix}:{}", row["id"].as_str().unwrap_or_default()));
+                        row["id"] = json!(format!(
+                            "{prefix}:{}",
+                            row["id"].as_str().unwrap_or_default()
+                        ));
                         row
                     })
                     .collect()

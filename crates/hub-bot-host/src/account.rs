@@ -37,10 +37,17 @@ impl std::error::Error for AccountError {}
 /// file the host already resolved inside the bot's package folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum YappSource {
-    Catalog { id: String },
-    Package { path: PathBuf },
+    Catalog {
+        id: String,
+    },
+    Package {
+        path: PathBuf,
+    },
     /// A bundle the caller holds and already checked ([`AccountCall::CheckYapp`]).
-    Bundle { file_name: String, bytes: Vec<u8> },
+    Bundle {
+        file_name: String,
+        bytes: Vec<u8>,
+    },
 }
 
 /// Which files a mirror fetches; history is kept in every mode.

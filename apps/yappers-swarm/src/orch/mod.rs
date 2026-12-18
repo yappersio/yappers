@@ -2357,10 +2357,13 @@ async fn fetch_on_device(
             let mut request = item.clone();
             let budget = timeout.saturating_sub((timeout / 10).min(Duration::from_secs(5)));
             request["timeoutMs"] = json!(budget.as_millis().min(180_000));
-            run.fleet.call(&slot, "fetch_verify", json!({"items": [request]}), timeout)
-                .await.map(|answer| answer.result)
+            run.fleet
+                .call(&slot, "fetch_verify", json!({"items": [request]}), timeout)
+                .await
+                .map(|answer| answer.result)
                 .map_err(|error| format!("fetch_verify: {}", error.code()))
-        }).await;
+        })
+        .await;
         results.extend(chunk_keys.iter().cloned().zip(outcomes));
     }
     results
@@ -2380,8 +2383,11 @@ async fn verify_chunk(
             return Err("fetch_verify: missing or mismatched key".to_owned());
         }
         if result["ok"] != true {
-            return Err(format!("{} {}", result["error"].as_str().unwrap_or_default(),
-                result["detail"].as_str().unwrap_or_default()));
+            return Err(format!(
+                "{} {}",
+                result["error"].as_str().unwrap_or_default(),
+                result["detail"].as_str().unwrap_or_default()
+            ));
         }
         match (result["sha256"].as_str(), result["size"].as_u64()) {
             (Some(hash), Some(size)) => Ok((hash.to_owned(), size)),
@@ -2391,12 +2397,12 @@ async fn verify_chunk(
     match items.len() {
         1 => vec![one(0).await],
         2 => {
-            let (a,b) = tokio::join!(one(0), one(1));
-            vec![a,b]
+            let (a, b) = tokio::join!(one(0), one(1));
+            vec![a, b]
         }
         3 => {
-            let (a,b,c) = tokio::join!(one(0), one(1), one(2));
-            vec![a,b,c]
+            let (a, b, c) = tokio::join!(one(0), one(1), one(2));
+            vec![a, b, c]
         }
         _ => unreachable!("nonempty chunks of at most three files"),
     }
@@ -2984,12 +2990,17 @@ mod tests {
             }
             Ok(json!({"results": [{"key": item["key"], "ok": true,
                 "sha256": format!("hash-{}", item["key"].as_str().unwrap()), "size": 12}]}))
-        }).await;
-        assert_eq!(results, [
-            Ok(("hash-a".into(), 12)), Err("timeout".into()), Ok(("hash-c".into(), 12)),
-        ]);
+        })
+        .await;
+        assert_eq!(
+            results,
+            [
+                Ok(("hash-a".into(), 12)),
+                Err("timeout".into()),
+                Ok(("hash-c".into(), 12)),
+            ]
+        );
     }
-
 
     fn parse(flags: &[&str]) -> Result<SwarmArgs, clap::Error> {
         SwarmArgs::try_parse_from(std::iter::once("yappers-swarm").chain(flags.iter().copied()))

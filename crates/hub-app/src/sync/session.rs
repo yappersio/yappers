@@ -635,8 +635,7 @@ impl OwnedDocumentSyncSession {
                 (summary, committed, update)
             }
         };
-        if applied_changes > 0 && self.descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
-        {
+        if applied_changes > 0 && self.descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE {
             self.app
                 .own_devices_refresh
                 .note_changed(self.descriptor.account_id);
@@ -1064,10 +1063,7 @@ static COMMIT_ADMITTED_HOOKS: std::sync::OnceLock<
 /// Test-only: runs `hook` inside the document-sync worker after a write commit is admitted,
 /// before the write proceeds.
 #[cfg(test)]
-pub(crate) fn set_commit_admitted_hook_for_app(
-    app: &HubApp,
-    hook: impl FnOnce() + Send + 'static,
-) {
+pub(crate) fn set_commit_admitted_hook_for_app(app: &HubApp, hook: impl FnOnce() + Send + 'static) {
     let key = app.store() as *const hub_store::Store as usize;
     COMMIT_ADMITTED_HOOKS
         .get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))

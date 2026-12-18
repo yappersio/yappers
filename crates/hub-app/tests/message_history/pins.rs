@@ -203,9 +203,18 @@ async fn a_pin_that_arrives_before_its_message_shows_once_the_message_does() {
     peer_pin(&fixture, target, true, 110, 2_000).await;
     // R9 keeps early records outside the live register. An older unpin
     // cannot displace the waiting pin, even before the message arrives.
-    let register = || fixture.app.store().message_archive().pin(
-        fixture.local_account_id(), fixture.peer_account_id(), target,
-    ).unwrap();
+    let register = || {
+        fixture
+            .app
+            .store()
+            .message_archive()
+            .pin(
+                fixture.local_account_id(),
+                fixture.peer_account_id(),
+                target,
+            )
+            .unwrap()
+    };
     assert!(register().is_none());
     peer_pin(&fixture, target, false, 111, 1_999).await;
     assert!(register().is_none());

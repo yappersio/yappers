@@ -7,7 +7,9 @@ const MARKER: &[u8] = b"SECRET-METADATA-MARKER";
 
 fn encoded(image: DynamicImage, format: ImageFormat) -> Vec<u8> {
     let mut bytes = Vec::new();
-    image.write_to(&mut Cursor::new(&mut bytes), format).unwrap();
+    image
+        .write_to(&mut Cursor::new(&mut bytes), format)
+        .unwrap();
     bytes
 }
 
@@ -77,12 +79,18 @@ fn jpeg_with_exif(jpeg: &[u8]) -> Vec<u8> {
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
 }
 
 fn assert_thumbnail(bytes: &[u8]) -> DynamicImage {
     assert!(bytes.starts_with(&[0xFF, 0xD8, 0xFF]));
-    assert!(bytes.len() <= LINK_PREVIEW_THUMBNAIL_BYTES, "{}", bytes.len());
+    assert!(
+        bytes.len() <= LINK_PREVIEW_THUMBNAIL_BYTES,
+        "{}",
+        bytes.len()
+    );
     let image = image::load_from_memory_with_format(bytes, ImageFormat::Jpeg).unwrap();
     assert!(image.width().max(image.height()) <= LINK_PREVIEW_THUMBNAIL_EDGE);
     image
@@ -118,7 +126,10 @@ fn a_small_image_keeps_its_size_and_its_transparency_turns_light_grey() {
         let thumbnail = encode_thumbnail(&encoded(source, ImageFormat::Png)).unwrap();
         let rgb = assert_thumbnail(&thumbnail).to_rgb8();
         for channel in rgb.get_pixel(16, 16).0 {
-            assert!((i16::from(channel) - grey).abs() <= 8, "{channel} vs {grey}");
+            assert!(
+                (i16::from(channel) - grey).abs() <= 8,
+                "{channel} vs {grey}"
+            );
         }
     }
 }

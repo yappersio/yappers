@@ -229,8 +229,7 @@ impl StoreFailureKind {
         {
             return Some(storage_failure_kind(storage));
         }
-        if let Some(redb::TableError::Storage(storage)) = error.downcast_ref::<redb::TableError>()
-        {
+        if let Some(redb::TableError::Storage(storage)) = error.downcast_ref::<redb::TableError>() {
             return Some(storage_failure_kind(storage));
         }
         error.downcast_ref::<io::Error>().map(io_failure_kind)
@@ -339,7 +338,10 @@ mod tests {
         let full = Outer(Middle(database_open(std::io::Error::from(
             std::io::ErrorKind::StorageFull,
         ))));
-        assert_eq!(StoreFailureKind::of_chain(&full), Some(StoreFailureKind::DiskFull));
+        assert_eq!(
+            StoreFailureKind::of_chain(&full),
+            Some(StoreFailureKind::DiskFull)
+        );
         let io = Outer(Middle(StoreError::DataDir(std::io::Error::from(
             std::io::ErrorKind::PermissionDenied,
         ))));
@@ -353,7 +355,10 @@ mod tests {
         let hidden = Hidden(redb::DatabaseError::Storage(redb::StorageError::Io(
             std::io::Error::from(std::io::ErrorKind::StorageFull),
         )));
-        assert_eq!(StoreFailureKind::of_chain(&hidden), Some(StoreFailureKind::DiskFull));
+        assert_eq!(
+            StoreFailureKind::of_chain(&hidden),
+            Some(StoreFailureKind::DiskFull)
+        );
         assert_eq!(
             StoreFailureKind::of_chain(&std::io::Error::from(std::io::ErrorKind::StorageFull)),
             Some(StoreFailureKind::DiskFull)
