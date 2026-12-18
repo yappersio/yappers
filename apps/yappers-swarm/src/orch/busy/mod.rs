@@ -148,6 +148,9 @@ struct VoiceNow {
     deafened: bool,
 }
 
+/// A restarted device, its previous voice channel and the streamer it watched.
+type RestartedMedia = (String, Option<(String, u32)>, Option<String>);
+
 #[derive(Default)]
 struct State {
     ids: BTreeMap<String, (String, String)>,
@@ -170,9 +173,7 @@ struct State {
     /// Census differences seen once, by key: a second sighting is a finding.
     pending: BTreeMap<String, String>,
     incidents_seen: usize,
-    /// Devices the chaos restarted, with the voice stay and the watch they lost,
-    /// for the run to put back: `(device, (space, channel), streamer)`.
-    reissue: Vec<(String, Option<(String, u32)>, Option<String>)>,
+    reissue: Vec<RestartedMedia>,
     /// `(viewer, streamer)` pairs already reported as missing from a relay tree.
     unplaced_reported: BTreeSet<(String, String)>,
 }
