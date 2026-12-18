@@ -205,7 +205,8 @@ async fn fxa_after_skip_a_direct_ask_reviews_bobs_eight_instead_of_alices_five()
     let bob = friend_with_copy(owner, local, false);
     let a = bounded(super::BuddyServer::start(alice.friend.clone())).await;
     let b = bounded(super::BuddyServer::start(bob.friend.clone())).await;
-    let target = bounded(super::BuddyServer::start(app.clone())).await;
+    let target = app.unlock_local_device_password(&VaultPassword::new(PASSWORD), now_ms())
+        .unwrap().bind(EndpointMode::LocalOnly).await.unwrap();
     crate::friend_test_support::know_peer(app, &alice.friend);
     crate::friend_test_support::know_peer(app, &bob.friend);
     let mut copies = (0..8).map(|_| seal(owner));
@@ -221,7 +222,7 @@ async fn fxa_after_skip_a_direct_ask_reviews_bobs_eight_instead_of_alices_five()
     let mut previous = None;
     for (holder, expected) in [(alice.account, five_key), (bob.account, eight_key)] {
         assert_eq!(
-            bounded(app.ask_friend_for_restore_backup(target.node.endpoint(), holder, None)).await,
+            bounded(app.ask_friend_for_restore_backup(target.endpoint(), holder, None)).await,
             crate::RestoreBackupAskOutcome::NeedsConfirm
         );
         let Some(crate::RestoreBackupSearchStatus::ConfirmInstall {
@@ -240,7 +241,7 @@ async fn fxa_after_skip_a_direct_ask_reviews_bobs_eight_instead_of_alices_five()
     }
     assert!(app.install_reviewed_restore_backup(&root(app), previous.unwrap()).unwrap());
     assert_eq!(app.installed_restore_backup().unwrap().key, eight_key);
-    bounded(target.shutdown()).await;
+    target.shutdown().await;
     bounded(b.shutdown()).await;
     bounded(a.shutdown()).await;
     service.shutdown().await;
