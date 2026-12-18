@@ -583,6 +583,7 @@ async fn an_interrupted_pulled_declaration_refreshes_the_initiators_device_cache
                 device,
                 inner,
                 connections: std::sync::atomic::AtomicUsize::new(0),
+                committed: None,
             }
         },
     ))
@@ -670,11 +671,129 @@ async fn an_interrupted_pulled_declaration_refreshes_the_initiators_device_cache
     bounded(first_server.shutdown()).await;
 }
 
+/// #76/#81: cancelling a background pull after the core commit (as a route change or idle
+/// timeout does) must still refresh declarations on the next equal-head pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_background_pull_refreshes_on_the_next_equal_head_pass() {
+    use crate::account_sync::PassProgress;
+    use crate::sync::DeviceSyncRuntimeConfig;
+
+    let (first, _first_dir) = account();
+    let (second, _second_dir) = fresh_sibling(&first);
+    let first_server = bounded(BuddyServer::start(first.clone())).await;
+    let committed = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let script_committed = Arc::clone(&committed);
+    let script_release = Arc::clone(&release);
+    let second_server = bounded(BuddyServer::start_with_device_sync(
+        second.clone(),
+        move |app, device| {
+            let inner = crate::sync::DeviceSyncHandler::new(
+                app.clone(),
+                device.clone(),
+                DeviceSyncRuntimeConfig::production(),
+            );
+            InterruptingOncePullResponder {
+                app,
+                device,
+                inner,
+                connections: std::sync::atomic::AtomicUsize::new(0),
+                committed: Some((script_committed, script_release)),
+            }
+        },
+    ))
+    .await;
+    let now = hub_core::time::unix_now_ms_saturating();
+    let second_device = second_server.node.signing_device();
+    let key = (
+        second_server.node.identity().device_id(),
+        second_server.node.identity().device_generation(),
+    );
+    let active = crate::DeviceAuthorityStatus::Active;
+    second.set_local_device_label("Work phone", "android");
+    assert!(
+        second
+            .account_checkpoints()
+            .declare_device(second_device, now)
+            .unwrap()
+            .is_some()
+    );
+    let mut invalidations = first.subscribe_state_invalidations();
+    {
+        let progress = PassProgress::default();
+        let mut entropy = OsEntropy;
+        let sync = first.account_sync();
+        let attempt = sync.sync_peer_background(
+            &first_server.node,
+            second_server.node.endpoint().addr(),
+            second_server.node.identity().device_id(),
+            second_server.node.identity().device_generation(),
+            &mut entropy,
+            &progress,
+        );
+        tokio::pin!(attempt);
+        tokio::select! {
+            result = &mut attempt => {
+                panic!("the scripted pull should still be in flight: {result:?}")
+            }
+            _ = committed.notified() => {}
+        }
+        // Leaving this scope drops the in-flight pull after the commit.
+    }
+    assert_eq!(
+        first.own_device_seen(key, active, now).unwrap().name,
+        None,
+        "the cancelled task did not refresh the cache before it was dropped"
+    );
+    release.notify_one();
+
+    let progress = PassProgress::default();
+    let retry = bounded(first.account_sync().sync_peer_background(
+        &first_server.node,
+        second_server.node.endpoint().addr(),
+        second_server.node.identity().device_id(),
+        second_server.node.identity().device_generation(),
+        &mut OsEntropy,
+        &progress,
+    ))
+    .await
+    .unwrap();
+    assert!(
+        retry
+            .documents
+            .iter()
+            .all(|document| document.sync.applied_changes == 0),
+        "the retry after cancellation has equal heads"
+    );
+    assert_eq!(
+        first
+            .own_device_seen(key, active, now)
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Work phone"),
+        "the pending declaration refresh runs on the next pass"
+    );
+    assert!(
+        std::iter::from_fn(|| invalidations.try_recv().ok()).any(|event| {
+            event.account_id == second_server.node.identity().account_id()
+                && event
+                    .scopes
+                    .as_slice()
+                    .contains(&crate::StateInvalidationScope::AccountProjection)
+        }),
+        "the next pass invalidates the projection after consuming the pending refresh"
+    );
+    bounded(second_server.shutdown()).await;
+    bounded(first_server.shutdown()).await;
+}
+
 struct InterruptingOncePullResponder {
     app: Arc<crate::HubApp>,
     device: Arc<hub_crypto::DeviceKeyBundle>,
     inner: crate::sync::DeviceSyncHandler,
     connections: std::sync::atomic::AtomicUsize,
+    committed: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 
 impl std::fmt::Debug for InterruptingOncePullResponder {
@@ -797,6 +916,10 @@ impl hub_net::HubProtocolHandler for InterruptingOncePullResponder {
         )
         .await;
         let _ = read_record(&mut stream).await;
+        if let Some((committed, release)) = &self.committed {
+            committed.notify_one();
+            release.notified().await;
+        }
         drop(stream);
         connection.close(0u8.into(), b"dropped after pull commit");
         Ok(())

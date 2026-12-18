@@ -1020,6 +1020,9 @@ pub struct HubApp {
     /// (`HubApp::wake_authority_refresh`); route publication re-reads the account authority
     /// record instead of waiting for its refresh horizon.
     authority_refresh_wakes: tokio::sync::watch::Sender<u64>,
+    /// Accounts whose committed account-core sync changed device declarations; the next sync
+    /// pass refreshes them even if the network task was cancelled before refreshing.
+    own_devices_refresh_needed: Mutex<std::collections::BTreeSet<hub_core::ids::AccountId>>,
     /// T13: screen sharing in the call this device is in
     /// (`docs/design/screen-share.md`).
     screen_share_runtime: audio_runtime::ScreenShareRuntime,
@@ -1316,6 +1319,7 @@ impl HubApp {
             dm_sibling_confirmations: dm_history::SiblingConfirmations::default(),
             account_sync_wakes: tokio::sync::watch::Sender::new(0),
             authority_refresh_wakes: tokio::sync::watch::Sender::new(0),
+            own_devices_refresh_needed: Mutex::new(std::collections::BTreeSet::new()),
             screen_share_runtime: audio_runtime::ScreenShareRuntime::default(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
             account_maintenance_idle: Mutex::new(BTreeMap::new()),

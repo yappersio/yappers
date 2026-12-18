@@ -335,7 +335,9 @@ impl AccountSyncUseCases {
                 Err(error) => match error.retry_delay(retries) {
                     Some(delay) => delay,
                     None => {
-                        if committed_core_changes > 0 {
+                        if committed_core_changes > 0
+                            || self.app.own_devices_refresh_needed(account_id)
+                        {
                             self.app.refresh_own_devices(account_id);
                         }
                         return Err(error);
@@ -352,7 +354,8 @@ impl AccountSyncUseCases {
             retries,
             report.manifest_refreshed,
             committed_core_changes,
-        ) {
+        ) || self.app.own_devices_refresh_needed(report.account_id)
+        {
             self.app.refresh_own_devices(report.account_id);
         }
         if node.identity().kind() == hub_store::LocalIdentityKind::Restored {

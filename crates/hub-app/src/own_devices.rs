@@ -337,18 +337,42 @@ impl HubApp {
         self.own_devices.observe(account, features);
     }
 
+    /// Marks `account` as having committed core changes that changed device declarations, so a
+    /// later sync pass refreshes the cache even if this network task is cancelled.
+    pub(crate) fn note_own_devices_refresh_needed(&self, account: AccountId) {
+        self.own_devices_refresh_needed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(account);
+    }
+
+    pub(crate) fn own_devices_refresh_needed(&self, account: AccountId) -> bool {
+        self.own_devices_refresh_needed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&account)
+    }
+
     /// Refresh the local label cache from signed declarations after account sync brings in a
     /// sibling's declaration (and before the Devices page re-reads the device list).
     pub(crate) fn refresh_own_devices(&self, account: AccountId) {
-        crate::run_store_work(|| {
-            if let Ok(prepared) = self.prepare_rebuilt_account_view(account) {
-                self.observe_own_device_declarations(account, prepared.base.device_features());
-                let _ = self.publish_state_invalidation(
-                    account,
-                    [crate::StateInvalidationScope::AccountProjection],
-                );
-            }
+        let refreshed = crate::run_store_work(|| {
+            let Ok(prepared) = self.prepare_rebuilt_account_view(account) else {
+                return false;
+            };
+            self.observe_own_device_declarations(account, prepared.base.device_features());
+            self.publish_state_invalidation(
+                account,
+                [crate::StateInvalidationScope::AccountProjection],
+            )
+            .is_ok()
         });
+        if refreshed {
+            self.own_devices_refresh_needed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&account);
+        }
     }
 
     fn own_device_last_seen(
