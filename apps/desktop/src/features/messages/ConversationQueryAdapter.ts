@@ -446,7 +446,7 @@ export class ConversationQueryAdapter {
     });
     const request = { generation, supersede };
     this.replacements.set(key, request);
-    const result = Promise.race([this.readReplacement(key, peerAccountId, generation), replacement])
+    const result = Promise.race([this.readReplacement(key, accountId, peerAccountId, generation), replacement])
       .then((outcome) => typeof outcome === "boolean" ? outcome : outcome.result);
     if (current.newestStrategy === "replace" && previous?.generation === current.newestGeneration) {
       previous.supersede(result);
@@ -458,12 +458,24 @@ export class ConversationQueryAdapter {
     }
   }
 
-  private async readReplacement(key: string, peerAccountId: string, generation: number): Promise<boolean> {
+  private async readReplacement(
+    key: string,
+    accountId: string,
+    peerAccountId: string,
+    generation: number,
+  ): Promise<boolean> {
     try {
       const page = await this.bridge.getPage(peerAccountId, null);
-      return this.store
+      const applied = this.store
         .getState()
         .applyNewest(key, generation, page, "replace");
+      // An invalidation while the archive was displayed could not read its live tail.
+      // Only the replacement that actually attached it should schedule the catch-up.
+      const latest = this.store.getState().entries[key];
+      if (applied && latest?.newestGeneration === generation && (latest.window.changedAt ?? 0) > generation) {
+        void this.refreshNewest(accountId, peerAccountId);
+      }
+      return applied;
     } catch (error) {
       return this.store
         .getState()

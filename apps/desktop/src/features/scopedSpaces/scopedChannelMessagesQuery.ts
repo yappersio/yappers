@@ -610,9 +610,13 @@ export async function attachScopedChannelNewest(
   const generation = nextRequestGeneration();
   setReaderNote(store, key, { ...readerNote(store, key), newestRequest: generation });
   if (current.hasNewer !== true) {
-    if (current.paging === "older" && current.status === "loadingMore") {
-      store.getState().replace(key, { ...current, status: "ready", paging: undefined, requestGeneration: generation });
-    }
+    // A concurrent refresh can change the status without retiring an older read.
+    store.getState().replace(key, {
+      ...current,
+      status: current.status === "loadingMore" && current.paging === "older" ? "ready" : current.status,
+      paging: current.paging === "older" ? undefined : current.paging,
+      requestGeneration: generation,
+    });
     return true;
   }
   store.getState().replace(key, {

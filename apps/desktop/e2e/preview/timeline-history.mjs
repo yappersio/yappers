@@ -449,6 +449,7 @@ export async function auditTimelineHistory(page, timeline, caseName) {
     if (!refreshFailed) throw new Error("The Space background refresh did not record its failure");
   }
   const manualBottom = await wheelUntil(page, 1, async () => atNewest(await newest(), seedNewest), 550);
+  const beforeEvictionRelease = await newest();
   const readsAtBottom = (await status()).newerCompleted;
   const beforeEvictionReply = (await status()).completed;
   await probe(() => window.__HUB_TIMELINE_TEST__.releaseOlder());
@@ -456,7 +457,7 @@ export async function auditTimelineHistory(page, timeline, caseName) {
   await frames(page, 12);
   const afterReversal = await newest();
   record("manual return cancels the pending eviction page", manualBottom && replied &&
-    atNewest(afterReversal, seedNewest) && (await newerBand.count()) === 0 &&
+    afterReversal.count === beforeEvictionRelease.count && atNewest(afterReversal, seedNewest) && (await newerBand.count()) === 0 &&
     (await status()).newerCompleted === readsAtBottom, beforeReversal, afterReversal);
   // Reset the original run if the regression displaced it.
   if (!atNewest(afterReversal, seedNewest)) await jumpToNewest("recover after reversal", seedNewest);

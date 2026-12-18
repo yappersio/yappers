@@ -24,6 +24,7 @@ import { announceMessage } from "../primitive/liveAnnouncer";
 import { TimelinePosition, type NewestAction, type ReaderIntent } from "./timeline/TimelinePosition";
 import { readingPosition, rememberPosition } from "./timeline/readingPosition";
 import {
+  bottomTop,
   distanceFromBottom,
   tailGrowth,
   tailMark,
@@ -521,6 +522,12 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     anchorContentTop.current = viewport.scrollTop + found.offset;
   }, [clearAnchor]);
 
+  const leaveNewest = useCallback(() => {
+    if (!position.awaitingNewest && !position.followingWriter) return;
+    position.release();
+    pendingFocus.current = false;
+  }, [position]);
+
   // The saved row is a measurement from before the change. Compare it once
   // against layout after the commit, then remember the resulting offset.
   const reconcile = useCallback((scrollEvent = false) => {
@@ -531,6 +538,11 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const wasPinned = position.atNewest;
     const previous = position.stick.lastTop;
     const rawTop = viewport.scrollTop;
+    // Pressing the scrollbar may start a drag. A press alone leaves follow active.
+    if (scrollEvent && readerInput.current === "either" &&
+        Math.abs(rawTop - Math.min(previous, bottomTop(viewport))) >= 0.5) {
+      leaveNewest();
+    }
     const hold = held.current;
     const row = anchor.current && findRow(list, anchor.current.row);
     const olderPage = olderRequest.current;
@@ -601,7 +613,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       requestOlder(metrics);
       requestNewer(metrics);
     }
-  }, [position, saved, clearAnchor, captureAnchor, remember, syncPill, reportReader, markScrolling, requestOlder, requestNewer]);
+  }, [position, saved, leaveNewest, clearAnchor, captureAnchor, remember, syncPill, reportReader, markScrolling, requestOlder, requestNewer]);
 
   // A collapsed run can keep its control in place up to the real end of
   // the list. Never manufacture scrollable space below the final message.
@@ -651,11 +663,6 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     geometryObserver.current = observer;
     let touchY: number | undefined;
     const intent = (event: Event) => {
-      if (position.awaitingNewest ||
-          (position.followingWriter && event.type !== "pointerdown" && event.type !== "touchstart")) {
-        position.release();
-        pendingFocus.current = false;
-      }
       const now = performance.now();
       gestureAt.current = event.type === "pointerdown" ? Number.NEGATIVE_INFINITY : now;
       stopJump();
@@ -682,6 +689,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       }
       position.noteWheel(wheelDelta, viewport.scrollTop);
       readerInput.current = direction;
+      if (direction !== "either") leaveNewest();
       if (direction === "up" && !olderRequest.current) olderIntent.current = true;
       else if (direction !== "up") olderIntent.current = false;
       newerIntent.current = direction === "down";
@@ -711,7 +719,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       window.removeEventListener("keydown", navigation, true);
       endScrolling();
     };
-  }, [position, reconcile, requestOlder, requestNewer, stopJump, endScrolling]);
+  }, [position, leaveNewest, reconcile, requestOlder, requestNewer, stopJump, endScrolling]);
 
   // A reveal or the first windowed commit can reuse existing item nodes.
   useLayoutEffect(() => {
