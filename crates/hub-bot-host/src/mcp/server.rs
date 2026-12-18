@@ -47,6 +47,9 @@ pub type Lookup = Arc<dyn Fn(&str) -> Option<Arc<McpEngine>> + Send + Sync>;
 pub struct BotMcp {
     engine: Arc<McpEngine>,
     session: Session,
+    // The manager may remove a handle before the SDK drops its live handler.
+    // Keep the drain outstanding for the lifetime of the handler as well.
+    _http_handler: Option<tokio::sync::watch::Receiver<()>>,
 }
 
 impl BotMcp {
@@ -55,6 +58,7 @@ impl BotMcp {
         Self {
             engine,
             session: Session::new(transport),
+            _http_handler: None,
         }
     }
 }
@@ -88,7 +92,7 @@ impl ServerHandler for BotMcp {
     ) -> Result<ListToolsResult, McpError> {
         let tools = self
             .engine
-            .list_tools()
+            .list_tools_for(&self.session)
             .await
             .into_iter()
             .map(|offered| {
@@ -160,9 +164,11 @@ type HttpService = StreamableHttpService<BotMcp, LocalSessionManager>;
 struct BotService {
     /// The engine it serves (a reopened bot gets a new service).
     engine: usize,
+    credential: Option<super::access::Credential>,
     service: HttpService,
     sessions: Arc<LocalSessionManager>,
     admission: Arc<tokio::sync::Mutex<()>>,
+    retired: tokio::sync::watch::Receiver<u64>,
 }
 
 #[derive(Clone)]
@@ -216,51 +222,89 @@ async fn handle(
     let Some(engine) = (state.lookup)(&bot) else {
         return unauthorized();
     };
-    if !engine.access().verify(&token, crate::events::now_ms()) {
+    let Some(credential) = engine
+        .access()
+        .authenticate(&token, crate::events::now_ms())
+    else {
         return unauthorized();
-    }
-    // One service per engine (a reopened bot gets a new one, with new sessions).
+    };
+    let credential = engine.is_local().then_some(credential);
+    let authorized = || {
+        engine.access().enabled()
+            && credential
+                .as_ref()
+                .is_none_or(|key| engine.access().is_current(key))
+    };
+    // A local HTTP session belongs to the key that opened it.
     let key = Arc::as_ptr(&engine) as usize;
     let held = {
         let mut services = state
             .services
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if !authorized() {
+            return unauthorized();
+        }
         match services.get(&bot) {
-            Some(held) if held.engine == key => held.clone(),
+            Some(held)
+                if held.engine == key
+                    && held.credential == credential
+                    && matches!(held.retired.has_changed(), Ok(false)) =>
+            {
+                held.clone()
+            }
             _ => {
                 let factory_engine = Arc::clone(&engine);
                 let mut manager = LocalSessionManager::default();
                 manager.session_config.keep_alive = Some(SESSION_IDLE);
                 let sessions = Arc::new(manager);
-                // Turning MCP off ends every open session of the bot at once (review finding 6):
-                // a client that held one starts over, with a key that works.
+                // Subscribe before rechecking access. Stop either observes this
+                // manager or prevents it from opening its first session.
+                let drained = engine.track_http_manager();
                 let mut turned_off = engine.turned_off();
-                let closing = Arc::downgrade(&sessions);
+                if !authorized() {
+                    return unauthorized();
+                }
+                let retired = turned_off.clone();
+                let admission = Arc::new(tokio::sync::Mutex::new(()));
+                let closing_gate = admission.clone();
+                let closing = sessions.clone();
+                let config = if state.loopback {
+                    StreamableHttpServerConfig::default()
+                } else {
+                    StreamableHttpServerConfig::default().disable_allowed_hosts()
+                };
+                let cancel = config.cancellation_token.clone();
                 tokio::spawn(async move {
-                    while turned_off.changed().await.is_ok() {
-                        let Some(sessions) = closing.upgrade() else {
-                            return;
-                        };
-                        let open: Vec<_> = sessions.sessions.write().await.drain().collect();
-                        for (_, handle) in open {
-                            let _ = handle.close().await;
-                        }
+                    let _ = turned_off.changed().await;
+                    // End the SDK workers and their response streams too.
+                    cancel.cancel();
+                    let _guard = closing_gate.lock().await;
+                    let open: Vec<_> = closing.sessions.write().await.drain().collect();
+                    for (_, handle) in open {
+                        let _ = handle.close().await;
                     }
+                    drop(drained);
                 });
+                let factory_key = credential.clone();
                 let held = BotService {
                     engine: key,
+                    credential: credential.clone(),
                     service: StreamableHttpService::new(
-                        move || Ok(BotMcp::new(Arc::clone(&factory_engine), "http")),
-                        Arc::clone(&sessions),
-                        if state.loopback {
-                            StreamableHttpServerConfig::default()
-                        } else {
-                            StreamableHttpServerConfig::default().disable_allowed_hosts()
+                        move || {
+                            let mut mcp = BotMcp::new(Arc::clone(&factory_engine), "http");
+                            mcp._http_handler = Some(factory_engine.track_http_manager());
+                            if let Some(key) = factory_key.clone() {
+                                mcp.session = mcp.session.authenticated(key);
+                            }
+                            Ok(mcp)
                         },
+                        Arc::clone(&sessions),
+                        config,
                     ),
                     sessions,
-                    admission: Arc::default(),
+                    admission,
+                    retired,
                 };
                 services.insert(bot.clone(), held.clone());
                 held
@@ -280,6 +324,10 @@ async fn handle(
             .into_response();
     }
     let _admission = held.admission.lock().await;
+    let mut retired = held.retired.clone();
+    if !authorized() || !matches!(retired.has_changed(), Ok(false)) {
+        return unauthorized();
+    }
     if held.sessions.sessions.read().await.len() >= MAX_SESSIONS {
         return (
             StatusCode::CONFLICT,
@@ -291,11 +339,13 @@ async fn handle(
         )
             .into_response();
     }
-    held.service
-        .handle(request)
-        .await
-        .map(Body::new)
-        .into_response()
+    // A client can stop in the middle of the request body. Cancel its
+    // initialization before releasing admission to the drain task.
+    tokio::select! {
+        biased;
+        _ = retired.changed() => unauthorized(),
+        response = held.service.handle(request) => response.map(Body::new).into_response(),
+    }
 }
 
 /// Serves MCP over HTTP on `listener` until the task is dropped.
@@ -546,6 +596,118 @@ mod tests {
         )
         .await;
         assert_eq!(status, 404, "the old session is closed");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn fxc_stop_drains_live_and_initializing_sessions_before_persistence() {
+        use std::time::Duration;
+        use tokio::time::timeout;
+        let dir = tempfile::tempdir().unwrap();
+        let (_, engine, token) = setup(dir.path(), true).await;
+        engine.attach_owner_dms(super::super::tests_local::FakeOwner::new());
+        let held = engine.clone();
+        let state = HttpState {
+            lookup: Arc::new(move |_| Some(held.clone())),
+            loopback: true,
+            services: Arc::default(),
+        };
+        let app = axum::Router::new()
+            .route("/bots/{bot}/mcp", any(handle))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let auth = format!("Bearer {token}");
+        let (code, session) = exchange(address, INITIALIZE, &[("Authorization", &auth)]).await;
+        assert_eq!(code, 200);
+        assert!(session.is_some());
+        let service = state.services.lock().unwrap()["helper"].clone();
+        let mut pending = tokio::net::TcpStream::connect(address).await.unwrap();
+        let headers = format!(
+            "POST /bots/helper/mcp HTTP/1.1\r\nHost: {address}\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            INITIALIZE.len()
+        );
+        pending.write_all(headers.as_bytes()).await.unwrap();
+        timeout(Duration::from_secs(3), async {
+            while service.admission.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let live = service.sessions.sessions.read().await;
+        assert!(!live.is_empty());
+        let handle = live.values().next().unwrap().clone();
+        let disabling = engine.disable();
+        tokio::pin!(disabling);
+        assert!(
+            timeout(Duration::from_millis(50), &mut disabling)
+                .await
+                .is_err(),
+            "persistence must wait for the session manager"
+        );
+        assert!(!engine.access().verify(&token, crate::events::now_ms()));
+        assert!(super::super::access::Access::open(dir.path()).enabled());
+        drop(live);
+        timeout(Duration::from_secs(3), disabling)
+            .await
+            .expect("a stalled body cannot hold Stop")
+            .unwrap();
+        let _ = pending.write_all(INITIALIZE.as_bytes()).await;
+        let mut response = Vec::new();
+        timeout(Duration::from_secs(3), pending.read_to_end(&mut response))
+            .await
+            .unwrap()
+            .ok();
+        assert!(!response.starts_with(b"HTTP/1.1 200"));
+        assert!(service.sessions.sessions.read().await.is_empty());
+        assert!(
+            handle.establish_common_channel().await.is_err(),
+            "the live session worker ended"
+        );
+        assert!(!super::super::access::Access::open(dir.path()).enabled());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn fxc_rotating_a_local_key_rejects_the_old_http_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_fake, engine, token) = setup(dir.path(), true).await;
+        let owner = super::super::tests_local::FakeOwner::new();
+        let original_account = super::super::owner_dms::OwnerDms::owner(&*owner).unwrap();
+        engine.attach_owner_dms(owner.clone());
+        let held = Arc::clone(&engine);
+        let lookup: Lookup =
+            Arc::new(move |name: &str| (name == "helper").then(|| Arc::clone(&held)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(serve_http(listener, lookup));
+        let auth = format!("Bearer {token}");
+        let (status, session) = exchange(address, INITIALIZE, &[("Authorization", &auth)]).await;
+        assert_eq!(status, 200);
+        let session = session.unwrap();
+
+        owner.switch("0b".repeat(32));
+        let fresh = format!("Bearer {}", engine.rotate().unwrap());
+        owner.switch(original_account);
+        let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+        let (status, _) = exchange(
+            address,
+            list,
+            &[("Authorization", &auth), ("mcp-session-id", &session)],
+        )
+        .await;
+        assert_eq!(status, 401);
+        let (status, _) = exchange(
+            address,
+            list,
+            &[("Authorization", &fresh), ("mcp-session-id", &session)],
+        )
+        .await;
+        assert_eq!(status, 404);
+        let (status, _) = exchange(address, INITIALIZE, &[("Authorization", &fresh)]).await;
+        assert_eq!(status, 200);
         server.abort();
     }
 

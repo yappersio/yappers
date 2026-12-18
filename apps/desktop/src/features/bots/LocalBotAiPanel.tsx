@@ -3,8 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import {
   localBotMcpAudit, localBotMcpDecide, localBotMcpDisable, localBotMcpEnable,
-  localBotMcpRotate, localBotMcpSet, localBotMcpStatus, parseAuditLine,
-  type McpKey, type McpStatus, type McpSwitches,
+  localBotMcpRotate, localBotMcpSet, localBotMcpStatus,
+  type AuditEntry, type McpKey, type McpStatus, type McpSwitches,
 } from "../../bridge/localBotMcpBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { formatDateTime } from "../../i18n/format";
@@ -17,6 +17,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { ApprovalCard } from "./ApprovalCard";
+import { localBotMcpMessages } from "./localBotMcpMessages";
 import { PermissionsSection } from "./PermissionsSection";
 import { toSwitches, type ScopePerson } from "./scopeModel";
 
@@ -46,14 +47,23 @@ export function snippets(name: string, key: McpKey & { url: string }) {
  * the owner controls. The key shown after connecting lives only in this panel's state.
  */
 export function LocalBotAiPanel({ name }: { name: string }) {
+  const account = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.accountId : null);
+  return <AgentSettings key={`${name}:${account}`} name={name} account={account} />;
+}
+
+function AgentSettings({ name, account }: { name: string; account: string | null }) {
   const { messages, locale, localeTag } = useI18n();
   const text = messages.bots.ai;
   const [status, setStatus] = useState<McpStatus | null>(null);
-  const [audit, setAudit] = useState<string[]>([]);
+  const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [key, setKey] = useState<McpKey | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const working = useRef(false);
+  const revision = useRef(0);
   const contacts = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.contacts : null);
@@ -64,19 +74,30 @@ export function LocalBotAiPanel({ name }: { name: string }) {
       name: contact.profile?.displayName || shortId(contact.accountId),
     })), [contacts]);
 
-  const load = useCallback(async () => {
-    const [next, lines] = await Promise.all([
-      localBotMcpStatus(name), localBotMcpAudit(name, AUDIT_LINES),
-    ]);
-    // A save started while this read ran has the newer answer.
-    if (working.current) return;
-    setStatus(next);
-    setAudit(lines);
-  }, [name]);
+  const refresh = useCallback(async () => {
+    const request = ++revision.current;
+    try {
+      const [next, lines] = await Promise.all([
+        localBotMcpStatus(name, account), localBotMcpAudit(name, AUDIT_LINES, account),
+      ]);
+      if (request !== revision.current || next.account !== account) return;
+      setStatus(next);
+      setReadError(null);
+      setAudit(lines);
+      setKey((held) => next.enabled && held?.tokenCreatedAtMs === next.tokenCreatedAtMs ? held : null);
+    } catch (failure) {
+      if (request !== revision.current) return;
+      // No personal edits until we have read the saved policy successfully.
+      setStatus(null);
+      setAudit([]);
+      setReadError(commandErrorMessage(locale, commandErrorCode(failure)));
+    }
+  }, [account, locale, name]);
 
   async function run(action: () => Promise<void>) {
     if (working.current) return;
     working.current = true;
+    revision.current++;
     setBusy(true);
     setError(null);
     try {
@@ -90,43 +111,48 @@ export function LocalBotAiPanel({ name }: { name: string }) {
   }
 
   useEffect(() => {
-    const read = () => void load().catch((failure) => {
-      setError(commandErrorMessage(locale, commandErrorCode(failure)));
-    });
+    const read = () => { if (!working.current) void refresh(); };
     read();
     const timer = window.setInterval(read, POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [load, locale]);
+    return () => {
+      window.clearInterval(timer);
+      revision.current++;
+    };
+  }, [refresh]);
 
   async function copy(value: string) {
     await writeClipboardText(value);
     toast.show({ tone: "positive", title: messages.bots.mine.done });
   }
 
-  async function refresh() {
-    setStatus(await localBotMcpStatus(name));
-  }
-
   async function decide(id: string, approve: boolean) {
-    const result = await localBotMcpDecide(name, id, approve);
+    const { recipient, draft } = localBotMcpMessages[locale];
+    const result = await localBotMcpDecide(name, id, approve, {
+      approve: text.approve, cancel: messages.common.cancel, recipient, draft,
+    });
     if (result.state === "failed") setError(messages.bots.mine.error);
     await refresh();
   }
 
   async function save(change: Partial<McpSwitches>) {
     if (!status) return;
-    setStatus(await localBotMcpSet(name, toSwitches(status, change)));
+    await localBotMcpSet(name, toSwitches(status, change));
+    await refresh();
   }
 
-  const feedback = error && <HubCallout tone="danger">{error}</HubCallout>;
-  if (!status) return <div className="my-bots-room">{feedback}</div>;
+  const feedback = (readError || error) && <HubCallout tone="danger">{readError || error}</HubCallout>;
+  // The only copy of the key comes from the mutation. Keep showing it even if
+  // the next status or audit read fails. Never pair it with the previous form.
+  const current = status?.account === account && (!key || key.tokenCreatedAtMs === status.tokenCreatedAtMs)
+    ? status : null;
+  if (!current && !key) return <div className="my-bots-room">{feedback}</div>;
   const snippetList = key?.url ? snippets(name, { ...key, url: key.url }) : [];
-  const listener = key?.listener ?? status.listener;
-  const url = key?.url ?? status.url;
+  const listener = key?.listener ?? current?.listener;
+  const url = key?.url ?? current?.url;
   return (
     <div className="my-bots-room">
       {feedback}
-      {!status.enabled && !key && (
+      {!current?.enabled && !key && (
         <>
           <p data-type="body">{text.privacy}</p>
           <HubButton type="button" variant="primary" disabled={busy}
@@ -136,11 +162,11 @@ export function LocalBotAiPanel({ name }: { name: string }) {
             })}>{text.connect}</HubButton>
         </>
       )}
-      {(status.enabled || key) && (
+      {(current?.enabled || key) && (
         <>
-          {url && listener.state === "listening"
+          {url && listener?.state === "listening"
             ? <p data-type="caption">{text.addressLabel}: <code>{url}</code></p>
-            : <p data-type="caption">{text.notRunning}{listener.state === "down" && listener.error
+            : <p data-type="caption">{text.notRunning}{listener?.state === "down" && listener.error
               ? `: ${listener.error}` : ""}</p>}
           {key && (
             <>
@@ -175,19 +201,20 @@ export function LocalBotAiPanel({ name }: { name: string }) {
               })}>{text.newKey}</HubButton>
             <HubButton type="button" variant="ghost" disabled={busy}
               onClick={() => void run(async () => {
+                await localBotMcpDisable(name);
                 setKey(null);
-                setStatus(await localBotMcpDisable(name));
+                await refresh();
               })}>{text.turnOff}</HubButton>
           </div>
         </>
       )}
-      {status.enabled && (
+      {current?.enabled && (
         <>
-          <PermissionsSection name={name} status={status} friends={friends} busy={busy}
-            run={run} save={save} onStatus={setStatus} />
+          <PermissionsSection key={`${current.tokenCreatedAtMs}:${current.ownerPolicy === null}`} name={name} status={current}
+            friends={friends} busy={busy} run={run} save={save} refresh={refresh} />
           <strong data-type="row-title">{text.waiting}</strong>
-          {status.approvals.length === 0 && <p data-type="caption">{text.noWaiting}</p>}
-          {status.approvals.map((approval) => (
+          {current.approvals.length === 0 && <p data-type="caption">{text.noWaiting}</p>}
+          {current.approvals.map((approval) => (
             <ApprovalCard key={approval.approval_id} approval={approval} friends={friends}
               busy={busy} onDecide={(approve) => void run(() => decide(approval.approval_id, approve))} />
           ))}
@@ -198,7 +225,7 @@ export function LocalBotAiPanel({ name }: { name: string }) {
         ? <p data-type="caption">{text.noActivity}</p>
         : (
           <pre className="my-bots-output" tabIndex={0}>
-            {audit.flatMap((line) => parseAuditLine(line) ?? []).reverse()
+            {audit.slice().reverse()
               .map((entry) => [formatDateTime(entry.timeMs, localeTag), entry.what, entry.result]
                 .filter(Boolean).join("  ")).join("\n")}
           </pre>

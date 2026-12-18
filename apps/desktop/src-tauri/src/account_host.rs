@@ -1696,6 +1696,22 @@ impl AccountHost {
             tracing::warn!(slot = %slot.as_str(), %error, "the page storage purge marker could not be written");
             CommandError::from_code("account_remove_wipe_failed")
         })?;
+        #[cfg(desktop)]
+        {
+            let owner = self
+                .slots
+                .lock_unpoisoned()
+                .as_ref()
+                .and_then(|slots| slots.entry(slot)?.account_id.clone());
+            if let Some(owner) = owner.filter(|id| !self.duplicate_account(slot, id))
+                && let Err(error) =
+                    crate::local_mcp::remove_owner_grants(&self.root.join("bots"), &owner)
+            {
+                self.discard_page_storage_purge(slot);
+                tracing::warn!(%error, "personal bot permissions could not be removed");
+                return Err(CommandError::from_code("account_remove_wipe_failed"));
+            }
+        }
         if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
             if !hub_app::wipe_pending(&directory) {
                 self.discard_page_storage_purge(slot);
@@ -5094,6 +5110,46 @@ mod tests {
     }
 
     /// A slot wipe records the slot in the root page-storage purge list before its directory goes.
+    #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn fxc2_removing_a_slot_removes_only_that_accounts_bot_grants() {
+        use hub_bot_host::mcp::access::{Access, OwnerPolicy};
+        let (root, host, _a, b) = two_slots();
+        let owner = "22".repeat(32);
+        let other = "33".repeat(32);
+        host.record_for_test(&b, Some(&owner), Some("TEST"), None);
+        let policy = OwnerPolicy {
+            my_yapps: true,
+            ..Default::default()
+        };
+        let mut accounts = Vec::new();
+        for bot in ["one", "two"] {
+            let dir = root
+                .path()
+                .join("bots")
+                .join(bot)
+                .join(hub_bot_host::bot::ACCOUNT_DIR);
+            std::fs::create_dir_all(&dir).unwrap();
+            let access = Access::open(&dir);
+            let key = access.enable(1).unwrap();
+            for who in [&owner, &other] {
+                access.set_owner_policy(who, 1, policy.clone()).unwrap();
+            }
+            accounts.push((dir, key, access));
+        }
+        tauri::async_runtime::block_on(host.remove_inactive_slot(&b)).unwrap();
+        for (dir, key, cached) in accounts {
+            let reopened = Access::open(&dir);
+            let credential = reopened.authenticate(&key, 2).unwrap();
+            assert_eq!(reopened.owner_policy(&owner, &credential), None);
+            assert_eq!(cached.owner_policy(&owner, &credential), None);
+            assert_eq!(
+                reopened.owner_policy(&other, &credential),
+                Some(policy.clone())
+            );
+        }
+    }
+
     #[test]
     fn a_slot_wipe_marks_its_page_storage_for_purge() {
         let (root, host, _a, b) = two_slots();

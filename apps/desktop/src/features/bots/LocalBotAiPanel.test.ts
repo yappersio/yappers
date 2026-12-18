@@ -7,7 +7,7 @@ const TOKEN = "ymcp_abc";
 
 describe("the snippets shown with a new key", () => {
   it("give Claude Code, Claude Desktop and any HTTP client the address and the key", () => {
-    const shown = Object.fromEntries(snippets("claude", { token: TOKEN, url: URL, listener: { state: "listening", port: 45123 } }));
+    const shown = Object.fromEntries(snippets("claude", { token: TOKEN, tokenCreatedAtMs: 1, url: URL, listener: { state: "listening", port: 45123 } }));
     expect(shown.claudeCode).toBe(
       `claude mcp add --transport http yappers-claude ${URL} --header "Authorization: Bearer ${TOKEN}"`,
     );

@@ -26,6 +26,7 @@ describe("device bots in Settings", () => {
     expect(html).toContain("Run a bot on this device");
     expect(html).toContain("Only run code you trust.");
     expect(byRole(html, "button", "Create bot")).not.toBeNull();
+    expect(byRole(html, "button", "Stop AI everywhere")).not.toBeNull();
     expect(html).not.toContain('type="file"');
   });
 

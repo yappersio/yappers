@@ -18,6 +18,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { LocalBotAiPanel } from "./LocalBotAiPanel";
+import { localBotMcpMessages } from "./localBotMcpMessages";
 import { SettingsGroup, SettingsLoading, SettingsRow } from "../settings/SettingsPage";
 
 interface LocalProps {
@@ -145,7 +146,13 @@ function DeviceBots({ hasRooms, onJoin }: LocalProps) {
       tone: "danger",
       action: async () => {
         try {
-          await aiStopEverywhere();
+          const { failed } = await aiStopEverywhere();
+          if (failed.some(({ code }) => code === "inventory")) {
+            return { ok: false, message: localBotMcpMessages[locale].inventoryFailed };
+          }
+          if (failed.length > 0) {
+            return { ok: false, message: localBotMcpMessages[locale].stopFailed(failed.map(({ bot }) => bot).join(", ")) };
+          }
           return { ok: true };
         } catch (failure) {
           return { ok: false, message: commandErrorMessage(locale, commandErrorCode(failure)) };
@@ -200,16 +207,14 @@ function DeviceBots({ hasRooms, onJoin }: LocalProps) {
         </SettingsRow>
       ))}
       {!hasRooms && !!bots?.length && <p data-type="caption">{messages.bots.mine.noRooms}</p>}
-      {(!!bots?.length || error) && (
-        <div className="my-bots-actions">
+      <div className="my-bots-actions">
+        {(!!bots?.length || error) && (
           <HubButton type="button" variant="ghost" size="sm" disabled={busy}
             onClick={() => void run(refresh)}>{text.refresh}</HubButton>
-          {!!bots?.length && (
-            <HubButton type="button" variant="danger" size="sm" disabled={busy}
-              onClick={() => void run(stopEverywhere)}>{messages.bots.ai.stopAll}</HubButton>
-          )}
-        </div>
-      )}
+        )}
+        <HubButton type="button" variant="danger" size="sm"
+          onClick={() => void stopEverywhere()}>{messages.bots.ai.stopAll}</HubButton>
+      </div>
       {current && (
         <HubDialog open title={current.name} closeLabel={messages.common.close}
           description={panel.kind === "setup" ? text[localBotState(current.status)] : text[panel.kind]}

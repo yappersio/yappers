@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { McpStatus, McpTarget } from "../../bridge/localBotMcpBridge";
 import {
-  addTargets, chipLabel, directoryFor, fixedTarget, kindsFor, pickGroups, removeTarget, sameScope, toSwitches,
+  addTargets, chipLabel, directoryFor, fixedTarget, indexDirectory, kindsFor, pickGroups, removeTarget, sameScope, toSwitches,
   withScope, type ChipWords, type ScopeDirectory,
 } from "./scopeModel";
 
@@ -28,8 +28,9 @@ const space: McpTarget = { kind: "space", space: "aa" };
 const hidden: McpTarget = { kind: "channel", space: "aa", channel: "c2" };
 
 describe("chip labels", () => {
+  const index = indexDirectory(directory);
   it("name each kind of target", () => {
-    const label = (target: McpTarget) => chipLabel(target, directory, words);
+    const label = (target: McpTarget) => chipLabel(target, index, words);
     expect(label({ kind: "all_spaces" })).toBe("All Spaces");
     expect(label({ kind: "all_dms" })).toBe("All DMs");
     expect(label({ kind: "owner" })).toBe("The owner (you)");
@@ -42,9 +43,9 @@ describe("chip labels", () => {
 
   it("fall back to a short id for a name the app does not know", () => {
     const long = "f".repeat(64);
-    expect(chipLabel({ kind: "space", space: long }, directory, words)).toBe("fffffff…fffff");
-    expect(chipLabel({ kind: "person", account: "zz" }, directory, words)).toBe("zz");
-    expect(chipLabel({ kind: "channel", space: "aa", channel: "zz" }, directory, words))
+    expect(chipLabel({ kind: "space", space: long }, index, words)).toBe("fffffff…fffff");
+    expect(chipLabel({ kind: "person", account: "zz" }, index, words)).toBe("zz");
+    expect(chipLabel({ kind: "channel", space: "aa", channel: "zz" }, index, words))
       .toBe("#zz in Garden");
   });
 });
@@ -92,16 +93,14 @@ describe("the switches sent to save", () => {
         read: { include: [space], exclude: [hidden] }, wake: empty, send: empty, send_file: empty,
         yapps: empty, create_yapp: empty, owner_read: empty, owner_reply: empty,
       },
-      wake_mentions_only: true, file_folders: ["/a"], owner_account: "o",
-      owner_reply_ask_first: true, create_yapp_ask_first: false,
+      wake_mentions_only: true, file_folders: ["/a"], create_yapp_ask_first: false,
     },
   } as unknown as McpStatus;
 
   it("carry every setting as it is, with one change on top", () => {
     expect(toSwitches(status, {})).toEqual({
       grants: status.settings.grants, wakeMentionsOnly: true, historyDays: 7, allChannels: true,
-      approvalDestructive: true, fileFolders: ["/a"], ownerReplyAskFirst: true,
-      createYappAskFirst: false, ownerAccount: "o",
+      approvalDestructive: true, fileFolders: ["/a"], createYappAskFirst: false,
     });
     expect(toSwitches(status, { historyDays: null }).historyDays).toBeNull();
   });

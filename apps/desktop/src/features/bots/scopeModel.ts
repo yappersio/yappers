@@ -74,11 +74,20 @@ export function targetKey(target: McpTarget): string {
   }
 }
 
-export function chipLabel(target: McpTarget, directory: ScopeDirectory, words: ChipWords): string {
-  const person = (account: string) =>
-    directory.people.find((item) => item.account === account)?.name ?? shortId(account);
-  const spaceOf = (id: string) => directory.spaces.find((item) => item.id === id);
-  const spaceName = (id: string) => spaceOf(id)?.name ?? shortId(id);
+/** One lookup table for all chips in this directory, including excluded targets. */
+export function indexDirectory(directory: ScopeDirectory) {
+  const people = new Map(directory.people.map(({account, name}) => [account, name]));
+  const spaces = new Map(directory.spaces.map((space) => [space.id, {
+    name: space.name,
+    channels: new Map(space.channels.map(({id, name}) => [id, name])),
+    roles: new Map(space.roles.map(({id, name}) => [id, name])),
+  }]));
+  return { people, spaces };
+}
+
+export function chipLabel(target: McpTarget, directory: ReturnType<typeof indexDirectory>, words: ChipWords): string {
+  const person = (account: string) => directory.people.get(account) ?? shortId(account);
+  const spaceName = (id: string) => directory.spaces.get(id)?.name ?? shortId(id);
   switch (target.kind) {
     case "all_dms": return words.allDms;
     case "all_spaces": return words.allSpaces;
@@ -87,11 +96,11 @@ export function chipLabel(target: McpTarget, directory: ScopeDirectory, words: C
     case "person": return person(target.account);
     case "space": return spaceName(target.space);
     case "channel": {
-      const name = spaceOf(target.space)?.channels.find((item) => item.id === target.channel)?.name;
+      const name = directory.spaces.get(target.space)?.channels.get(target.channel);
       return words.channelIn(name ?? shortId(target.channel), spaceName(target.space));
     }
     case "role": {
-      const name = spaceOf(target.space)?.roles.find((item) => item.id === target.role)?.name;
+      const name = directory.spaces.get(target.space)?.roles.get(target.role);
       return words.roleIn(name ?? shortId(target.role), spaceName(target.space));
     }
   }
@@ -134,9 +143,7 @@ export function toSwitches(status: McpStatus, change: Partial<McpSwitches>): Mcp
     allChannels: settings.all_channels,
     approvalDestructive: settings.approval_destructive,
     fileFolders: settings.file_folders,
-    ownerReplyAskFirst: settings.owner_reply_ask_first,
     createYappAskFirst: settings.create_yapp_ask_first,
-    ownerAccount: settings.owner_account,
     ...change,
   };
 }

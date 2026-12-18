@@ -5,7 +5,7 @@
 //! official Rust SDK (`rmcp`) connects to it with the key A's app showed once.
 //!
 //! - **Key and transport.** A wrong key and a browser `Origin` are refused; a rotated key
-//!   works with the old one in its grace; after "Turn off AI" every key is refused.
+//!   ends the old session and needs fresh personal consent. Turning AI off voids every key.
 //! - **Defaults off.** Right after connecting the agent sees no Space, no DM tool and no owner
 //!   DM tool.
 //! - **Space.** With Spaces on and A's Allow AI, `wait_events` shows B's message and the
@@ -367,9 +367,35 @@ impl Page {
     fn switches(&self) -> Value {
         json!({"grants": self.grants, "wakeMentionsOnly": self.mentions_only, "historyDays": 7,
             "allChannels": false, "approvalDestructive": true, "fileFolders": self.folders,
-            "ownerReplyAskFirst": self.reply_ask_first, "createYappAskFirst": self.yapp_ask_first,
-            "ownerAccount": ""})
+            "createYappAskFirst": self.yapp_ask_first})
     }
+
+    fn personal(&self, status: &Value, peer: &str) -> Value {
+        let dm = json!({"include":[{"kind":"dm", "account":peer}], "exclude":[]});
+        let mut switches = self.switches();
+        switches["ownerUpdate"] = json!({
+            "account":status["account"], "tokenCreatedAtMs":status["tokenCreatedAtMs"],
+            "policy":{"read":dm, "reply":dm, "historyDays":7,
+                      "replyAskFirst":self.reply_ask_first, "myYapps":false}
+        });
+        switches
+    }
+}
+
+#[test]
+fn fxc_probe_switches_match_desktop_settings() {
+    let page = Page::new();
+    let update = page.switches();
+    assert!(update.get("ownerUpdate").is_none());
+    serde_json::from_value::<hub_desktop_lib::local_mcp::McpSwitches>(update).unwrap();
+    let account = "ab".repeat(32);
+    let peer = "cd".repeat(32);
+    let status = json!({"account":account, "tokenCreatedAtMs":123});
+    let personal = page.personal(&status, &peer);
+    assert_eq!(personal["ownerUpdate"]["account"], account);
+    assert_eq!(personal["ownerUpdate"]["tokenCreatedAtMs"], 123);
+    assert!(personal["grants"].get("owner_read").is_none());
+    serde_json::from_value::<hub_desktop_lib::local_mcp::McpSwitches>(personal).unwrap();
 }
 
 /// A `send_space` mention of `account` at the start of `text` (`@name ...`): its reference.
@@ -570,6 +596,9 @@ async fn probe(
         return Err(format!("unexpected key or url: {url}"));
     }
     let shown_again = call(exec, &a, "local_ai_status", named(json!({}))).await?;
+    if shown_again["account"] != owner_id || !shown_again["tokenCreatedAtMs"].is_u64() {
+        return Err("the agent key is missing its owner or generation".into());
+    }
     if shown_again.to_string().contains(&token) {
         return Err("the status shows the key again".into());
     }
@@ -777,6 +806,10 @@ async fn probe(
         named(json!({"folder": share.to_string_lossy()})),
     )
     .await?;
+    if granted["added"] != true {
+        return Err("the native folder grant failed".into());
+    }
+    let granted = call(exec, &a, "local_ai_status", named(json!({}))).await?;
     page.folders = granted["settings"]["file_folders"]
         .as_array()
         .into_iter()
@@ -895,11 +928,7 @@ async fn probe(
         exec,
         &a,
         "local_ai_set",
-        named(json!({"switches": ({
-            page.include("owner_read", json!({"kind": "dm", "account": member_id}));
-            page.include("owner_reply", json!({"kind": "dm", "account": member_id}));
-            page.switches()
-        })})),
+        named(json!({"switches": page.personal(&shown_again, &member_id)})),
     )
     .await?;
     let tools_now = client.tools().await?;
@@ -967,7 +996,7 @@ async fn probe(
         "local_ai_set",
         named(json!({"switches": ({
             page.reply_ask_first = false;
-            page.switches()
+            page.personal(&waiting, &member_id)
         })})),
     )
     .await?;
@@ -1094,27 +1123,70 @@ async fn probe(
     // Rotate, then turn off.
     let rotated = call(exec, &a, "local_ai_rotate", named(json!({}))).await?;
     let new_token = rotated["token"].as_str().ok_or("new token")?.to_owned();
-    let old_in_grace = client.status(&url, json!({"Authorization": bearer})).await?;
-    let new_works = client
-        .status(&url, json!({"Authorization": format!("Bearer {new_token}")}))
+    let old_status = client
+        .status(&url, json!({"Authorization": bearer}))
         .await?;
-    transcripts.push(std::mem::replace(&mut client, Client::spawn()?).close().await);
+    let new_works = client
+        .status(
+            &url,
+            json!({"Authorization": format!("Bearer {new_token}")}),
+        )
+        .await?;
+    transcripts.push(
+        std::mem::replace(&mut client, Client::spawn()?)
+            .close()
+            .await,
+    );
     let tools_new = client.connect(&url, &new_token).await?;
+    let denied = client
+        .call("read_user_dm", json!({"account":member_id}))
+        .await?;
+    if tools_new
+        .iter()
+        .any(|tool| tool == "read_user_dm" || tool == "send_user_dm")
+        || denied.is_ok()
+    {
+        return Err("the new key inherited personal access".into());
+    }
+    let fresh = call(exec, &a, "local_ai_status", named(json!({}))).await?;
+    page.reply_ask_first = true;
+    call(
+        exec,
+        &a,
+        "local_ai_set",
+        named(json!({"switches":page.personal(&fresh, &member_id)})),
+    )
+    .await?;
+    read_until(&mut client, "read_user_dm", &member_id, &private_marker).await?;
     call(exec, &a, "local_ai_disable", named(json!({}))).await?;
     let after_off = client
-        .status(&url, json!({"Authorization": format!("Bearer {new_token}")}))
+        .status(
+            &url,
+            json!({"Authorization": format!("Bearer {new_token}")}),
+        )
         .await;
     let after_off_call = client.call("whoami", json!({})).await;
     let audit = call(exec, &a, "local_ai_audit", named(json!({"lines": 200}))).await?;
     evidence.step(
-        "rotate: old key in its grace and the new key work; turned off: refused",
-        json!({"old_in_grace": old_in_grace, "new_key": new_works, "tools_new": tools_new.len(),
+        "Rotation revoked the old key and required fresh personal consent",
+        json!({"old_status": old_status, "new_key": new_works, "tools_new": tools_new.len(),
             "after_off_status": after_off.as_ref().map_err(String::clone),
-            "after_off_call": format!("{after_off_call:?}"), "audit": audit["lines"]}),
+            "after_off_call": format!("{after_off_call:?}"), "audit": audit["entries"]}),
     );
     transcripts.push(client.close().await);
-    if (old_in_grace, new_works) != (200, 200) {
-        return Err("a key in its grace or the new key was refused".into());
+    if (old_status, new_works) != (401, 200) {
+        return Err("rotation failed to replace the desktop key immediately".into());
+    }
+    if audit["entries"].as_array().is_none_or(|entries| {
+        entries.is_empty()
+            || entries.iter().any(|entry| {
+                !entry["timeMs"].is_number()
+                    || !entry["what"].is_string()
+                    || !entry["result"].is_string()
+                    || entry.as_object().is_none_or(|row| row.len() != 3)
+            })
+    }) {
+        return Err("expected structured activity without message content".into());
     }
     match after_off {
         // The listener closed with the last bot: nothing answers.

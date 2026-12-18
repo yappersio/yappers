@@ -18,6 +18,7 @@ export function ScopeAdder({ kinds, directory, onAdd }: {
   const text = useI18n().messages.bots.ai;
   const [kind, setKind] = useState<TargetKind | null>(null);
   const [picked, setPicked] = useState<McpTarget[]>([]);
+  const selected = useMemo(() => new Set(picked.map(targetKey)), [picked]);
   const groups = useMemo(() => (kind ? pickGroups(kind, directory) : []), [kind, directory]);
   const empty = groups.every((group) => group.options.length === 0);
   const fixed = kind ? fixedTarget(kind) : null;
@@ -42,7 +43,7 @@ export function ScopeAdder({ kinds, directory, onAdd }: {
           <HubCheckboxGroup key={group.space ?? kind} legend={group.space ?? text.kinds[kind]}>
             {group.options.map(({ label, target }) => (
               <HubCheckbox key={targetKey(target)} label={label}
-                checked={picked.some((item) => targetKey(item) === targetKey(target))}
+                checked={selected.has(targetKey(target))}
                 onCheckedChange={(checked) => setPicked(checked
                   ? [...picked, target]
                   : picked.filter((item) => targetKey(item) !== targetKey(target)))} />

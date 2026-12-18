@@ -106,6 +106,7 @@ pub struct Fake {
     pub ghost_file: std::sync::atomic::AtomicBool,
     /// The member lookup fails (the account cannot say who holds which role).
     pub fail_members: std::sync::atomic::AtomicBool,
+    pub stall_spaces: std::sync::atomic::AtomicBool,
     changes: tokio::sync::broadcast::Sender<hub_app::StateInvalidation>,
     packets: tokio::sync::broadcast::Sender<hub_app::bot_owner::BotOwnerPacket>,
     yapps: tokio::sync::broadcast::Sender<hub_app::webxdc::WebxdcUpdateNotice>,
@@ -161,6 +162,7 @@ impl Fake {
             calls: Mutex::new(Vec::new()),
             ghost_file: std::sync::atomic::AtomicBool::new(true),
             fail_members: std::sync::atomic::AtomicBool::new(false),
+            stall_spaces: std::sync::atomic::AtomicBool::new(false),
             changes: tokio::sync::broadcast::channel(4).0,
             packets: tokio::sync::broadcast::channel(4).0,
             yapps: tokio::sync::broadcast::channel(4).0,
@@ -395,6 +397,12 @@ impl BotAccount for Fake {
         self.dir.clone()
     }
     fn call(&self, call: AccountCall) -> BoxFuture<'_, Result<Value, AccountError>> {
+        if matches!(call, AccountCall::Spaces)
+            && self.stall_spaces.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            self.calls.lock().unwrap().push(call);
+            return Box::pin(std::future::pending());
+        }
         let answer = self.answer(&call);
         self.calls.lock().unwrap().push(call);
         Box::pin(async move { answer })
