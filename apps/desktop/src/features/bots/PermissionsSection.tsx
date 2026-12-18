@@ -7,6 +7,7 @@ import {
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubRadioGroup } from "../../shared/ui/primitive/HubRadioGroup";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
@@ -15,6 +16,14 @@ import { directoryFor, targetKey, withScope, type ScopePerson } from "./scopeMod
 import { useBotDirectory } from "./useBotDirectory";
 import { useChipLabel } from "./useChipLabel";
 import { localBotMcpMessages } from "./localBotMcpMessages";
+
+const FRESH_POLICY: McpOwnerPolicy = {
+  read: { include: [], exclude: [] },
+  reply: { include: [], exclude: [] },
+  historyDays: 7,
+  replyAskFirst: true,
+  myYapps: false,
+};
 
 /** "What this bot may do": one row per permission with its scope, and the settings beside them. */
 export function PermissionsSection({ name, status, friends, busy, run, save, refresh }: {
@@ -28,7 +37,11 @@ export function PermissionsSection({ name, status, friends, busy, run, save, ref
 }) {
   const { messages, locale } = useI18n();
   const text = messages.bots.ai;
-  const { settings, ownerPolicy } = status;
+  const { settings } = status;
+  const [replacing, setReplacing] = useState(false);
+  const unreadable = status.ownerPolicy === null;
+  const showPersonal = status.account && (!unreadable || replacing);
+  const ownerPolicy = status.ownerPolicy ?? FRESH_POLICY;
   // Bot permissions name the bot's own Spaces and friends; the person's own DMs name theirs.
   const bot = useBotDirectory(name);
   const owner = useMemo(() => directoryFor("owner_read", bot, friends), [bot, friends]);
@@ -37,10 +50,11 @@ export function PermissionsSection({ name, status, friends, busy, run, save, ref
   const [editing, setEditing] = useState<McpGrantKey | null>(null);
 
   function saveOwner(change: Partial<McpOwnerPolicy>) {
-    if (!status.account) return Promise.resolve();
+    if (!status.account || !showPersonal) return Promise.resolve();
     return save({ ownerUpdate: {
       account: status.account,
       tokenCreatedAtMs: status.tokenCreatedAtMs,
+      ...(unreadable && { replaceUnreadable: true }),
       policy: { ...ownerPolicy, ...change },
     } });
   }
@@ -137,8 +151,19 @@ export function PermissionsSection({ name, status, friends, busy, run, save, ref
   return (
     <>
       <strong data-type="row-title">{text.permissions}</strong>
+      {status.account && unreadable && (
+        <>
+          <HubCallout tone="danger">{localBotMcpMessages[locale].unreadable}</HubCallout>
+          <div className="my-bots-actions">
+            <HubButton type="button" variant="secondary" size="sm" disabled={busy}
+              onClick={() => setReplacing(!replacing)}>
+              {replacing ? messages.common.cancel : localBotMcpMessages[locale].fresh}
+            </HubButton>
+          </div>
+        </>
+      )}
       {MCP_GRANT_KEYS.filter((grant) =>
-        status.account || (grant !== "owner_read" && grant !== "owner_reply")).map((grant) => (
+        showPersonal || (grant !== "owner_read" && grant !== "owner_reply")).map((grant) => (
         <div key={grant} className="my-bots-room">
           <strong data-type="row-title">{text.grants[grant].label}</strong>
           <p data-type="caption">{grant === "yapps" ? localBotMcpMessages[locale].postYapps : text.grants[grant].hint}</p>
@@ -150,7 +175,7 @@ export function PermissionsSection({ name, status, friends, busy, run, save, ref
           {extras(grant)}
         </div>
       ))}
-      {status.account && (
+      {showPersonal && (
         <HubSwitch checked={ownerPolicy.myYapps} disabled={busy}
           label={messages.webxdc.pickerMine} description={localBotMcpMessages[locale].libraryAccess}
           onCheckedChange={(myYapps) => void run(() => saveOwner({ myYapps }))} />

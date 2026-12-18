@@ -63,7 +63,8 @@ export interface McpStatus {
   tokenCreatedAtMs: number;
   settings: McpSettings;
   account: string | null;
-  ownerPolicy: McpOwnerPolicy;
+  /** null means the personal grant could not be read. Never edit it as an empty grant. */
+  ownerPolicy: McpOwnerPolicy | null;
   badge: boolean;
   url: string | null;
   listener: McpListener;
@@ -87,7 +88,12 @@ export interface McpSwitches {
   approvalDestructive: boolean;
   fileFolders: string[];
   createYappAskFirst: boolean;
-  ownerUpdate?: { account: string; tokenCreatedAtMs: number; policy: McpOwnerPolicy };
+  ownerUpdate?: {
+    account: string;
+    tokenCreatedAtMs: number;
+    policy: McpOwnerPolicy;
+    replaceUnreadable?: boolean;
+  };
 }
 
 /** What the bot itself has, for naming its permissions: its Spaces and its friends. */
@@ -219,7 +225,7 @@ function parseStatus(value: unknown): McpStatus {
     tokenCreatedAtMs: count(status.tokenCreatedAtMs, "AI key time"),
     settings: parseSettings(status.settings),
     account: nullableText(status.account, "AI account"),
-    ownerPolicy: parseOwnerPolicy(status.ownerPolicy),
+    ownerPolicy: status.ownerPolicy === null ? null : parseOwnerPolicy(status.ownerPolicy),
     badge: flag(status.badge, "AI badge"),
     url: nullableText(status.url, "AI url"),
     listener: parseListener(status.listener),
@@ -265,7 +271,7 @@ export async function localBotMcpFolderPick(name: string): Promise<boolean> {
 
 export async function localBotMcpDecide(
   name: string, id: string, approve: boolean,
-  labels: { approve: string; cancel: string },
+  labels: { approve: string; cancel: string; recipient: string; draft: string },
 ): Promise<McpDecision> {
   const result = record(await invoke("local_bot_mcp_decide", { name, id, approve, labels }), "AI decision");
   const state = result.state;

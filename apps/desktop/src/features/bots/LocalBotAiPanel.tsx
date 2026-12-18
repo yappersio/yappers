@@ -17,6 +17,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { ApprovalCard } from "./ApprovalCard";
+import { localBotMcpMessages } from "./localBotMcpMessages";
 import { PermissionsSection } from "./PermissionsSection";
 import { toSwitches, type ScopePerson } from "./scopeModel";
 
@@ -127,8 +128,9 @@ function AgentSettings({ name, account }: { name: string; account: string | null
   }
 
   async function decide(id: string, approve: boolean) {
+    const { recipient, draft } = localBotMcpMessages[locale];
     const result = await localBotMcpDecide(name, id, approve, {
-      approve: text.approve, cancel: messages.common.cancel,
+      approve: text.approve, cancel: messages.common.cancel, recipient, draft,
     });
     if (result.state === "failed") setError(messages.bots.mine.error);
     await refresh();
@@ -141,14 +143,18 @@ function AgentSettings({ name, account }: { name: string; account: string | null
   }
 
   const feedback = (readError || error) && <HubCallout tone="danger">{readError || error}</HubCallout>;
-  if (!status || status.account !== account) return <div className="my-bots-room">{feedback}</div>;
+  // The only copy of the key comes from the mutation. Keep showing it even if
+  // the next status or audit read fails. Never pair it with the previous form.
+  const current = status?.account === account && (!key || key.tokenCreatedAtMs === status.tokenCreatedAtMs)
+    ? status : null;
+  if (!current && !key) return <div className="my-bots-room">{feedback}</div>;
   const snippetList = key?.url ? snippets(name, { ...key, url: key.url }) : [];
-  const listener = key?.listener ?? status.listener;
-  const url = key?.url ?? status.url;
+  const listener = key?.listener ?? current?.listener;
+  const url = key?.url ?? current?.url;
   return (
     <div className="my-bots-room">
       {feedback}
-      {!status.enabled && !key && (
+      {!current?.enabled && !key && (
         <>
           <p data-type="body">{text.privacy}</p>
           <HubButton type="button" variant="primary" disabled={busy}
@@ -158,11 +164,11 @@ function AgentSettings({ name, account }: { name: string; account: string | null
             })}>{text.connect}</HubButton>
         </>
       )}
-      {(status.enabled || key) && (
+      {(current?.enabled || key) && (
         <>
-          {url && listener.state === "listening"
+          {url && listener?.state === "listening"
             ? <p data-type="caption">{text.addressLabel}: <code>{url}</code></p>
-            : <p data-type="caption">{text.notRunning}{listener.state === "down" && listener.error
+            : <p data-type="caption">{text.notRunning}{listener?.state === "down" && listener.error
               ? `: ${listener.error}` : ""}</p>}
           {key && (
             <>
@@ -197,20 +203,20 @@ function AgentSettings({ name, account }: { name: string; account: string | null
               })}>{text.newKey}</HubButton>
             <HubButton type="button" variant="ghost" disabled={busy}
               onClick={() => void run(async () => {
-                setKey(null);
                 await localBotMcpDisable(name);
+                setKey(null);
                 await refresh();
               })}>{text.turnOff}</HubButton>
           </div>
         </>
       )}
-      {status.enabled && (
+      {current?.enabled && (
         <>
-          <PermissionsSection key={status.tokenCreatedAtMs} name={name} status={status}
+          <PermissionsSection key={`${current.tokenCreatedAtMs}:${current.ownerPolicy === null}`} name={name} status={current}
             friends={friends} busy={busy} run={run} save={save} refresh={refresh} />
           <strong data-type="row-title">{text.waiting}</strong>
-          {status.approvals.length === 0 && <p data-type="caption">{text.noWaiting}</p>}
-          {status.approvals.map((approval) => (
+          {current.approvals.length === 0 && <p data-type="caption">{text.noWaiting}</p>}
+          {current.approvals.map((approval) => (
             <ApprovalCard key={approval.approval_id} approval={approval} friends={friends}
               busy={busy} onDecide={(approve) => void run(() => decide(approval.approval_id, approve))} />
           ))}

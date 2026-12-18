@@ -66,11 +66,21 @@ describe("local bot AI connection", () => {
     expect(read.approvals[0].targets).toEqual({ account: "b" });
     expect(read.settings.grants.read.exclude).toEqual([{ kind: "channel", space: "ab", channel: "cd" }]);
     expect(read.settings.grants.wake.exclude).toEqual([]);
-    expect(read.ownerPolicy.read.include).toEqual([{ kind: "dm", account: "b" }]);
+    expect(read.ownerPolicy?.read.include).toEqual([{ kind: "dm", account: "b" }]);
     expect(call).toHaveBeenCalledWith("local_bot_mcp_status", { name, account });
     call.mockResolvedValueOnce(status({ enabled: "yes" }));
     await expect(localBotMcpStatus(name, account)).rejects.toBeInstanceOf(TypeError);
     call.mockResolvedValueOnce(status({ listener: { state: "weird" } }));
+    await expect(localBotMcpStatus(name, account)).rejects.toBeInstanceOf(TypeError);
+  });
+
+  it("keeps approvals and bot status when the personal document is unreadable", async () => {
+    call.mockResolvedValueOnce(status({ ownerPolicy: null }));
+    const read = await localBotMcpStatus(name, account);
+    expect(read.ownerPolicy).toBeNull();
+    expect(read.enabled).toBe(true);
+    expect(read.approvals[0].approval_id).toBe("x1");
+    call.mockResolvedValueOnce(status({ ownerPolicy: undefined }));
     await expect(localBotMcpStatus(name, account)).rejects.toBeInstanceOf(TypeError);
   });
 
@@ -101,7 +111,7 @@ describe("local bot AI connection", () => {
     expect(await localBotMcpFolderPick(name)).toBe(false);
     call.mockResolvedValueOnce({ added: true });
     expect(await localBotMcpFolderPick(name)).toBe(true);
-    const labels = { approve: "Approve", cancel: "Cancel" };
+    const labels = { approve: "Approve", cancel: "Cancel", recipient: "Recipient", draft: "Agent draft" };
     call.mockResolvedValueOnce({ approval_id: "x1", state: "done" });
     expect(await localBotMcpDecide(name, "x1", true, labels)).toEqual({ approval_id: "x1", state: "done" });
     expect(call).toHaveBeenLastCalledWith("local_bot_mcp_decide", { name, id: "x1", approve: true, labels });
