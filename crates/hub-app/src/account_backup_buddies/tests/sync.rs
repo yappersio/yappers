@@ -683,6 +683,7 @@ impl hub_net::HubProtocolHandler for InterruptingOncePullResponder {
         connection: hub_net::HubConnection,
     ) -> Result<(), hub_net::ProtocolAcceptError> {
         use crate::sync::{AccountDocumentDescriptor, DocumentActor, DocumentLimits};
+
         use hub_core::device_sync::{DeviceSyncBody, DeviceSyncRecord, SyncBudget};
         use hub_core::message::MessageType;
         use hub_net::{

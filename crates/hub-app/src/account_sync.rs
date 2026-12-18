@@ -362,7 +362,6 @@ impl AccountSyncUseCases {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     async fn sync_peer_attempt<E: EntropySource>(
         &self,
         node: &LocalDeviceNode,
