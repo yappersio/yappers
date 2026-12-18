@@ -352,6 +352,7 @@ describe("FE-04: the rows one channel keeps stay bounded", () => {
       await loadPages(store, 13);
       expect(entryOf(store).messages[0].messageId).toBe(id(2000));
       readerAt(store, 1988);
+      await vi.advanceTimersByTimeAsync(0);
       const snapshot = channel.around(id(2000), messagesQuery.SCOPED_NEWER_READ_LIMIT);
       let release!: (page: typeof snapshot) => void;
       vi.mocked(scopedChannelMessagesAround).mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
