@@ -91,7 +91,9 @@ fn listener(status: &ListenerStatus) -> Value {
 
 fn status(local: &Local, name: &str, engine: &McpEngine) -> CmdResult {
     let account = engine.active_account();
-    let (access, policy) = engine.access().local_status(account.as_deref())
+    let (access, policy) = engine
+        .access()
+        .local_status(account.as_deref())
         .map_err(|error| CmdError::new("local_ai_status", error.to_string()))?;
     Ok(json!({
         "enabled": access.enabled,
@@ -234,8 +236,12 @@ async fn run(bot: &Arc<Bot>, cmd: &str, args: &Value) -> CmdResult {
             let (_, engine) = engine(local, &name)?;
             let switches: McpSwitches = serde_json::from_value(args["switches"].clone())
                 .map_err(|error| CmdError::bad_args(error.to_string()))?;
-            local_mcp::save_switches(engine.access(), switches, engine.active_account().as_deref())
-                .map_err(|(code, message)| CmdError::new(code, message.to_owned()))?;
+            local_mcp::save_switches(
+                engine.access(),
+                switches,
+                engine.active_account().as_deref(),
+            )
+            .map_err(|(code, message)| CmdError::new(code, message.to_owned()))?;
             Ok(Value::Null)
         }
         "local_ai_folder" => {

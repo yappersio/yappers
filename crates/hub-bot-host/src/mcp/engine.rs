@@ -863,12 +863,18 @@ fn activity(line: &str, account: &str) -> Option<Activity> {
     if fields.next()?.strip_prefix("owner=")? != account {
         return None;
     }
-    let what = find_tool(fields.next()?.strip_prefix("tool=")?)?.name.to_owned();
+    let what = find_tool(fields.next()?.strip_prefix("tool=")?)?
+        .name
+        .to_owned();
     let result = fields.find_map(|field| field.strip_prefix("result="))?;
     if result.is_empty() || !result.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
         return None;
     }
-    Some(Activity { time_ms, what, result: result.to_owned() })
+    Some(Activity {
+        time_ms,
+        what,
+        result: result.to_owned(),
+    })
 }
 
 /// One routed event in the ring.
@@ -1129,10 +1135,12 @@ fn friends_of(listed: &Value) -> Vec<(String, String)> {
         .filter(|friend| friend["state"].is_null() || friend["state"] == "accepted")
         .filter_map(|friend| {
             let account = friend["account"].as_str()?;
-            seen.insert(account).then(|| (
-                account.to_owned(),
-                friend["name"].as_str().unwrap_or_default().to_owned(),
-            ))
+            seen.insert(account).then(|| {
+                (
+                    account.to_owned(),
+                    friend["name"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
         })
         .collect()
 }
@@ -1155,7 +1163,10 @@ impl<'a> DmTargets<'a> {
                 Target::Dm { account } | Target::Person { account } => {
                     index.peers.insert(account);
                 }
-                Target::AllSpaces | Target::Space { .. } | Target::Channel { .. } | Target::Role { .. } => {}
+                Target::AllSpaces
+                | Target::Space { .. }
+                | Target::Channel { .. }
+                | Target::Role { .. } => {}
             }
         }
         index
@@ -1179,16 +1190,22 @@ fn space_filter(scope: &super::scope::Scope) -> impl Fn(&str) -> bool + '_ {
     for target in &scope.include {
         match target {
             Target::AllSpaces | Target::Owner | Target::Person { .. } => all = true,
-            Target::Space { space } | Target::Channel { space, .. } | Target::Role { space, .. } => {
+            Target::Space { space }
+            | Target::Channel { space, .. }
+            | Target::Role { space, .. } => {
                 include.insert(space.as_str());
             }
             Target::AllDms | Target::Dm { .. } => {}
         }
     }
-    let exclude: HashSet<_> = scope.exclude.iter().filter_map(|t| match t {
-        Target::Space { space } => Some(space.as_str()),
-        _ => None,
-    }).collect();
+    let exclude: HashSet<_> = scope
+        .exclude
+        .iter()
+        .filter_map(|t| match t {
+            Target::Space { space } => Some(space.as_str()),
+            _ => None,
+        })
+        .collect();
     move |space| (all || include.contains(space)) && !exclude.contains(space)
 }
 
@@ -1198,7 +1215,10 @@ fn app_refused(error: crate::account::AccountError) -> Fail {
 }
 
 fn owner_refused() -> Fail {
-    Fail::new("forbidden", "the active account has not granted this access to this key")
+    Fail::new(
+        "forbidden",
+        "the active account has not granted this access to this key",
+    )
 }
 
 /// Where a Yapp tool posts.
@@ -1987,7 +2007,10 @@ impl McpEngine {
 
     fn session_live(&self, session: &Session) -> bool {
         if self.is_local() {
-            return session.credential.as_ref().is_some_and(|key| self.access.is_current(key));
+            return session
+                .credential
+                .as_ref()
+                .is_some_and(|key| self.access.is_current(key));
         }
         self.access.enabled()
     }
@@ -1997,7 +2020,8 @@ impl McpEngine {
         if self.active_account().as_deref() != Some(account) {
             return None;
         }
-        self.access.owner_policy(account, session.credential.as_ref()?)
+        self.access
+            .owner_policy(account, session.credential.as_ref()?)
     }
 
     /// The bot's owners and, on the desktop, the account open in the app: the `Owner` target.
@@ -2361,14 +2385,19 @@ impl McpEngine {
     }
 
     pub fn activity_for(&self, account: Option<&str>, count: usize) -> Vec<Activity> {
-        let Some(account) = account.filter(|account| self.active_account().as_deref() == Some(*account)) else {
+        let Some(account) =
+            account.filter(|account| self.active_account().as_deref() == Some(*account))
+        else {
             return Vec::new();
         };
         let entries = self.audit.tail(count);
         if self.active_account().as_deref() != Some(account) {
             return Vec::new();
         }
-        entries.iter().filter_map(|line| activity(line, account)).collect()
+        entries
+            .iter()
+            .filter_map(|line| activity(line, account))
+            .collect()
     }
 
     /// Turns MCP on, with a new token answered once, and shows the AI badge. When the badge
@@ -2427,7 +2456,10 @@ impl McpEngine {
         self.sessions_closed().await;
         let persisted = self.access.persist_off().map_err(|error| error.to_string());
         let badge = if self.host.ai_badge() {
-            self.host.set_ai_badge(false).await.map_err(|refusal| refusal.message)
+            self.host
+                .set_ai_badge(false)
+                .await
+                .map_err(|refusal| refusal.message)
         } else {
             Ok(())
         };
@@ -2460,8 +2492,14 @@ impl McpEngine {
     /// The Spaces the bot is in, each with its consent checked now: only consented ones.
     async fn consented_spaces(&self) -> Vec<SpaceView> {
         let settings = self.access.settings();
-        let reach = [Perm::Read, Perm::Send, Perm::SendFile, Perm::Yapps, Perm::CreateYapp]
-            .map(|perm| space_filter(settings.grants.get(perm)));
+        let reach = [
+            Perm::Read,
+            Perm::Send,
+            Perm::SendFile,
+            Perm::Yapps,
+            Perm::CreateYapp,
+        ]
+        .map(|perm| space_filter(settings.grants.get(perm)));
         let Ok(listed) = self.host.call(crate::account::AccountCall::Spaces).await else {
             return Vec::new();
         };
@@ -2639,7 +2677,9 @@ impl McpEngine {
                 return false;
             }
             let granted = space_filter(settings.grants.get(tool.perm));
-            spaces.iter().any(|space| space.usable(tool) && granted(&space.id))
+            spaces
+                .iter()
+                .any(|space| space.usable(tool) && granted(&space.id))
         };
         let in_dms = |tool: &Tool| {
             self.offered(&settings, tool.perm) && settings.grants.get(tool.perm).reaches_dms()
@@ -2647,9 +2687,7 @@ impl McpEngine {
         let reply_waits = owner.reply.any() && owner.reply_ask_first;
         let create_waits =
             self.offered(&settings, Perm::CreateYapp) && settings.create_yapp_ask_first;
-        let any_destructive = TOOLS
-            .iter()
-            .any(|tool| tool.approval && in_space(tool))
+        let any_destructive = TOOLS.iter().any(|tool| tool.approval && in_space(tool))
             || (!spaces.is_empty() && commands.iter().any(|command| command.destructive))
             || reply_waits
             || create_waits
@@ -2858,7 +2896,8 @@ impl McpEngine {
         let fingerprint = |result: &Value| {
             let personal = tool.name == "send_user_dm"
                 || (tool.name == "create_yapp" && args["save"] == true)
-                || (tool.name == "send_yapp" && optional(args, "yapp").is_some_and(|id| id.starts_with("mine:")))
+                || (tool.name == "send_yapp"
+                    && optional(args, "yapp").is_some_and(|id| id.starts_with("mine:")))
                 || result.get("approval_id").is_some();
             let owner = personal.then_some(session.account.as_deref()).flatten();
             args_hash(&json!([tool.name, stripped, owner]))
@@ -2893,15 +2932,20 @@ impl McpEngine {
             self.library_owner(session)?;
             return Ok(());
         }
-        if tool.name == "send_yapp" && optional(args, "yapp").is_some_and(|id| id.starts_with("mine:")) {
+        if tool.name == "send_yapp"
+            && optional(args, "yapp").is_some_and(|id| id.starts_with("mine:"))
+        {
             self.library_owner(session)?;
         }
         if args.get("space").is_none() && args.get("account").is_some() {
-            return self.bot_dm(&settings, tool.perm, id(args, "account")?).await;
+            return self
+                .bot_dm(&settings, tool.perm, id(args, "account")?)
+                .await;
         }
         let space = self.space_as(tool.perm, id(args, "space")?).await?;
         if let Some(channel) = optional(args, "channel") {
-            self.channel_as(tool.perm, &space.id, channel, &settings).await?;
+            self.channel_as(tool.perm, &space.id, channel, &settings)
+                .await?;
             if let Some(message) = optional(args, "message_id") {
                 let dto = self.message_dto(&space.id, channel, message).await?;
                 if dto["createdAtMs"].as_u64().unwrap_or(0) < Self::window_start(&settings) {
@@ -2992,7 +3036,13 @@ impl McpEngine {
     }
 
     /// Holds a destructive call for approval when the settings ask for it; `None` lets it run.
-    fn hold(&self, session: &Session, tool: &Tool, args: &Value, approved: bool) -> Result<Option<Value>, Fail> {
+    fn hold(
+        &self,
+        session: &Session,
+        tool: &Tool,
+        args: &Value,
+        approved: bool,
+    ) -> Result<Option<Value>, Fail> {
         self.hold_if(session, tool, args, approved, tool.approval)
     }
 
@@ -3200,8 +3250,12 @@ impl McpEngine {
 
     fn approval_visible(&self, approval: &Approval, account: Option<&str>) -> bool {
         if self.is_local() {
-            return account.is_some() && approval.account.as_deref() == account
-                && approval.credential.as_ref().is_some_and(|key| self.access.is_current(key));
+            return account.is_some()
+                && approval.account.as_deref() == account
+                && approval
+                    .credential
+                    .as_ref()
+                    .is_some_and(|key| self.access.is_current(key));
         }
         true
     }
@@ -3210,12 +3264,19 @@ impl McpEngine {
     pub fn reply_preview(&self, id: &str) -> Result<Option<String>, String> {
         let account = self.active_account();
         let approvals = lock(&self.approvals);
-        let approval = approvals.get(id)
+        let approval = approvals
+            .get(id)
             .filter(|approval| self.approval_visible(approval, account.as_deref()))
-            .filter(|approval| approval.state == ApprovalState::Pending && approval.expires_ms > now_ms())
+            .filter(|approval| {
+                approval.state == ApprovalState::Pending && approval.expires_ms > now_ms()
+            })
             .ok_or_else(|| "no such pending approval".to_owned())?;
-        Ok((approval.tool == "send_user_dm")
-            .then(|| approval.args["text"].as_str().unwrap_or_default().to_owned()))
+        Ok((approval.tool == "send_user_dm").then(|| {
+            approval.args["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        }))
     }
 
     /// The owner's or operator's decision: approve runs the stored arguments once, with every
@@ -3242,9 +3303,13 @@ impl McpEngine {
             if !approve {
                 approval.state = ApprovalState::Refused;
                 if let Some(account) = &approval.account {
-                    self.audit.append(&format!("{now} owner={account} tool={} result=refused", approval.tool));
+                    self.audit.append(&format!(
+                        "{now} owner={account} tool={} result=refused",
+                        approval.tool
+                    ));
                 } else {
-                    self.audit.append(&format!("{now} operator approval={id} decision=refused"));
+                    self.audit
+                        .append(&format!("{now} operator approval={id} decision=refused"));
                 }
                 return Ok(json!({"approval_id": id, "state": "refused"}));
             }
@@ -4218,7 +4283,10 @@ impl McpEngine {
             "search_messages" => self.search_messages(session, tool, args, &settings).await,
             "list_yapps" => self.list_yapps(session).await,
             "send_yapp" => self.send_yapp(session, args, &settings).await,
-            "create_yapp" => self.create_yapp(session, tool, args, approved, &settings).await,
+            "create_yapp" => {
+                self.create_yapp(session, tool, args, approved, &settings)
+                    .await
+            }
             "approval_status" => self.approval_status(session, id(args, "approval_id")?),
             other => Err(Fail::invalid(format!("unknown tool {other}"))),
         }
@@ -4243,7 +4311,12 @@ impl McpEngine {
                 "the bot's owner has not allowed this in this DM",
             ));
         }
-        if self.bot_friends().await?.iter().any(|(peer, _)| peer == account) {
+        if self
+            .bot_friends()
+            .await?
+            .iter()
+            .any(|(peer, _)| peer == account)
+        {
             Ok(())
         } else {
             Err(Fail::new("not_found", "no such friend of the bot"))
@@ -4257,30 +4330,40 @@ impl McpEngine {
     }
 
     fn library_owner(&self, session: &Session) -> Result<(String, Arc<dyn OwnerDms>), Fail> {
-        if !self.owner_policy(session).is_some_and(|policy| policy.my_yapps) {
+        if !self
+            .owner_policy(session)
+            .is_some_and(|policy| policy.my_yapps)
+        {
             return Err(owner_refused());
         }
         self.personal_account(session)
     }
 
     /// The owner's scope must cover the DM with `peer`.
-    fn owner_access(
-        &self,
-        scope: &super::scope::Scope,
-        peer: &str,
-    ) -> Result<(), Fail> {
+    fn owner_access(&self, scope: &super::scope::Scope, peer: &str) -> Result<(), Fail> {
         super::scope::allows(
             scope,
             &Place::Dm(peer.to_owned()),
             &Actor::account(peer),
             &self.owners_now(),
             super::scope::Private::default(),
-        ).then_some(()).ok_or_else(owner_refused)
+        )
+        .then_some(())
+        .ok_or_else(owner_refused)
     }
 
     /// `account` is one of the owner's accepted friends.
-    async fn owner_friend(owner_dms: &dyn OwnerDms, owner: &str, account: &str) -> Result<(), Fail> {
-        let friends = friends_of(&owner_dms.friends(owner.to_owned()).await.map_err(app_refused)?);
+    async fn owner_friend(
+        owner_dms: &dyn OwnerDms,
+        owner: &str,
+        account: &str,
+    ) -> Result<(), Fail> {
+        let friends = friends_of(
+            &owner_dms
+                .friends(owner.to_owned())
+                .await
+                .map_err(app_refused)?,
+        );
         if friends.iter().any(|(peer, _)| peer == account) {
             Ok(())
         } else {
@@ -4290,7 +4373,8 @@ impl McpEngine {
 
     /// One DM page for the AI: within the history window, member text untrusted.
     fn dm_page(session: &Session, page: &Value, history_days: Option<u32>) -> Value {
-        let start = history_days.map_or(0, |days| now_ms().saturating_sub(u64::from(days) * DAY_MS));
+        let start =
+            history_days.map_or(0, |days| now_ms().saturating_sub(u64::from(days) * DAY_MS));
         let messages: Vec<Value> = page["messages"]
             .as_array()
             .into_iter()
@@ -4541,7 +4625,12 @@ impl McpEngine {
     }
 
     /// `send_yapp`: a fresh copy of a listed Yapp into a channel or DM.
-    async fn send_yapp(&self, session: &Session, args: &Value, settings: &Settings) -> Result<Value, Fail> {
+    async fn send_yapp(
+        &self,
+        session: &Session,
+        args: &Value,
+        settings: &Settings,
+    ) -> Result<Value, Fail> {
         let yapp = string(args, "yapp")?;
         let target = self.yapp_target(args, settings, Perm::Yapps).await?;
         let (file_name, bytes) = if let Some(id) = yapp.strip_prefix("mine:") {
@@ -4624,9 +4713,13 @@ impl McpEngine {
         if save {
             self.library_owner(session)?;
         }
-        if let Some(pending) =
-            self.hold_when(session, tool, &held, approved, save || settings.create_yapp_ask_first)?
-        {
+        if let Some(pending) = self.hold_when(
+            session,
+            tool,
+            &held,
+            approved,
+            save || settings.create_yapp_ask_first,
+        )? {
             return Ok(pending);
         }
         let mut done = match target {
@@ -5006,8 +5099,13 @@ impl McpEngine {
         if changed.is_empty() {
             return Vec::new();
         }
-        let friends: HashSet<_> = self.bot_friends().await.unwrap_or_default()
-            .into_iter().map(|(account, _)| account).collect();
+        let friends: HashSet<_> = self
+            .bot_friends()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(account, _)| account)
+            .collect();
         let owners: HashSet<_> = self.owners_now().into_iter().collect();
         let read = dm_filter(&settings.grants.read);
         let wake = dm_filter(&settings.grants.wake);
@@ -5024,10 +5122,7 @@ impl McpEngine {
                 since
             };
             let owner = owners.contains(&account);
-            if !friends.contains(&account)
-                || !read(&account, owner)
-                || !wake(&account, owner)
-            {
+            if !friends.contains(&account) || !read(&account, owner) || !wake(&account, owner) {
                 continue;
             }
             let Ok(page) = self

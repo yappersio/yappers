@@ -2,9 +2,9 @@
 //! switch, the bot's DMs, `send_file` and its folder scope, and the owner's own DMs per friend
 //! with the signed AI mark and "ask me first".
 use super::access::{OwnerPolicy, Settings};
-use super::scope::{Scope, Target};
 use super::engine::{McpEngine, Session};
 use super::owner_dms::OwnerDms;
+use super::scope::{Scope, Target};
 use super::tests::{Fake, INJECTION, bot_id, call, hexid, member, names, public, setup, space};
 use crate::account::{AccountCall, AccountError, BoxFuture};
 use serde_json::{Value, json};
@@ -230,8 +230,12 @@ pub(super) struct FakeOwner {
 
 impl FakeOwner {
     pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self { account: Mutex::new(owner_id()), sent: Mutex::new(Vec::new()),
-            friend_count: 0, lookups: Default::default() })
+        Arc::new(Self {
+            account: Mutex::new(owner_id()),
+            sent: Mutex::new(Vec::new()),
+            friend_count: 0,
+            lookups: Default::default(),
+        })
     }
 
     pub(super) fn switch(&self, account: String) {
@@ -251,7 +255,8 @@ fn friend_b() -> String {
 
 impl OwnerDms for FakeOwner {
     fn owner(&self) -> Option<String> {
-        self.lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.lookups
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Some(self.account.lock().unwrap().clone()).filter(|account| !account.is_empty())
     }
     fn friends(&self, owner: String) -> BoxFuture<'_, Result<Value, AccountError>> {
@@ -259,7 +264,8 @@ impl OwnerDms for FakeOwner {
             assert_eq!(self.owner().as_deref(), Some(owner.as_str()));
             if self.friend_count > 0 {
                 let friends: Vec<_> = (0..self.friend_count)
-                    .map(|i| json!({"account":format!("{i:064x}"),"name":"TEST"})).collect();
+                    .map(|i| json!({"account":format!("{i:064x}"),"name":"TEST"}))
+                    .collect();
                 return Ok(json!({"friends":friends}));
             }
             Ok(json!({"friends": [
@@ -268,7 +274,12 @@ impl OwnerDms for FakeOwner {
             ]}))
         })
     }
-    fn messages(&self, owner: String, _peer: String, _limit: usize) -> BoxFuture<'_, Result<Value, AccountError>> {
+    fn messages(
+        &self,
+        owner: String,
+        _peer: String,
+        _limit: usize,
+    ) -> BoxFuture<'_, Result<Value, AccountError>> {
         let now = crate::events::now_ms();
         Box::pin(async move {
             assert_eq!(self.owner().as_deref(), Some(owner.as_str()));
@@ -302,14 +313,23 @@ impl OwnerDms for FakeOwner {
         })
     }
 
-    fn my_yapp_bundle(&self, owner: String, _id: String) -> BoxFuture<'_, Result<(String, Vec<u8>), AccountError>> {
+    fn my_yapp_bundle(
+        &self,
+        owner: String,
+        _id: String,
+    ) -> BoxFuture<'_, Result<(String, Vec<u8>), AccountError>> {
         Box::pin(async move {
             assert_eq!(self.owner().as_deref(), Some(owner.as_str()));
             Ok(("test.xdc".to_owned(), vec![1]))
         })
     }
 
-    fn save_yapp(&self, owner: String, _name: String, _bytes: Vec<u8>) -> BoxFuture<'_, Result<Value, AccountError>> {
+    fn save_yapp(
+        &self,
+        owner: String,
+        _name: String,
+        _bytes: Vec<u8>,
+    ) -> BoxFuture<'_, Result<Value, AccountError>> {
         Box::pin(async move {
             assert_eq!(self.owner().as_deref(), Some(owner.as_str()));
             Ok(json!({"id": self.owner()}))
@@ -318,17 +338,30 @@ impl OwnerDms for FakeOwner {
 }
 
 fn authorized(engine: &McpEngine, token: &str) -> Session {
-    Session::new("test").authenticated(engine.access().authenticate(token, crate::events::now_ms()).unwrap())
+    Session::new("test").authenticated(
+        engine
+            .access()
+            .authenticate(token, crate::events::now_ms())
+            .unwrap(),
+    )
 }
 
 fn grant(engine: &McpEngine, change: impl FnOnce(&mut OwnerPolicy)) {
     let (status, mut policy) = engine.access().local_status(Some(&owner_id())).unwrap();
     change(&mut policy);
-    engine.access().set_owner_policy(&owner_id(), status.token_created_at_ms, policy).unwrap();
+    engine
+        .access()
+        .set_owner_policy(&owner_id(), status.token_created_at_ms, policy)
+        .unwrap();
 }
 
 async fn local_names(engine: &McpEngine, session: &Session) -> Vec<&'static str> {
-    engine.list_tools_for(session).await.into_iter().map(|tool| tool.name).collect()
+    engine
+        .list_tools_for(session)
+        .await
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect()
 }
 
 async fn local(dir: &std::path::Path) -> (Arc<Fake>, Arc<McpEngine>, Arc<FakeOwner>, Session) {
@@ -343,33 +376,80 @@ async fn local(dir: &std::path::Path) -> (Arc<Fake>, Arc<McpEngine>, Arc<FakeOwn
 async fn fxc_a_key_rotated_by_another_account_has_no_owner_access() {
     let dir = tempfile::tempdir().unwrap();
     let (_fake, engine, owner, old_session) = local(dir.path()).await;
-    grant(&engine, |policy| policy.read = Scope::of(vec![Target::AllDms]));
+    grant(&engine, |policy| {
+        policy.read = Scope::of(vec![Target::AllDms])
+    });
     let read = json!({"account": friend_a()});
-    assert!(call(&engine, &old_session, "read_user_dm", read.clone()).await.is_ok());
+    assert!(
+        call(&engine, &old_session, "read_user_dm", read.clone())
+            .await
+            .is_ok()
+    );
     *owner.account.lock().unwrap() = hexid("0b");
     let token = engine.rotate().unwrap();
     *owner.account.lock().unwrap() = owner_id();
     let session = authorized(&engine, &token);
-    assert_eq!(call(&engine, &session, "read_user_dm", read.clone()).await.unwrap_err().code, "forbidden");
-    grant(&engine, |policy| policy.read = Scope::of(vec![Target::AllDms]));
-    assert!(call(&engine, &session, "read_user_dm", read.clone()).await.is_ok());
-    assert_eq!(call(&engine, &old_session, "read_user_dm", read.clone()).await.unwrap_err().code, "killed");
+    assert_eq!(
+        call(&engine, &session, "read_user_dm", read.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    grant(&engine, |policy| {
+        policy.read = Scope::of(vec![Target::AllDms])
+    });
+    assert!(
+        call(&engine, &session, "read_user_dm", read.clone())
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        call(&engine, &old_session, "read_user_dm", read.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "killed"
+    );
     engine.disable().await.unwrap();
     let reenabled = authorized(&engine, &engine.enable().await.unwrap());
-    assert_eq!(call(&engine, &reenabled, "read_user_dm", read).await.unwrap_err().code, "forbidden");
+    assert_eq!(
+        call(&engine, &reenabled, "read_user_dm", read)
+            .await
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
 }
 
 #[tokio::test]
 async fn fxc_a_foreign_account_cannot_view_or_decide_a_reply() {
     let dir = tempfile::tempdir().unwrap();
     let (_fake, engine, owner, session) = local(dir.path()).await;
-    grant(&engine, |policy| policy.reply = Scope::of(vec![Target::AllDms]));
-    engine.audit().append("1 http tool=send_user_dm own_text=\"TEST legacy draft\" result=ok");
-    let held = call(&engine, &session, "send_user_dm",
-        json!({"account": friend_a(), "text": "TEST private draft"})).await.unwrap();
+    grant(&engine, |policy| {
+        policy.reply = Scope::of(vec![Target::AllDms])
+    });
+    engine
+        .audit()
+        .append("1 http tool=send_user_dm own_text=\"TEST legacy draft\" result=ok");
+    let held = call(
+        &engine,
+        &session,
+        "send_user_dm",
+        json!({"account": friend_a(), "text": "TEST private draft"}),
+    )
+    .await
+    .unwrap();
     let id = held["approval_id"].as_str().unwrap();
-    assert!(!engine.approvals()[0].to_string().contains("TEST private draft"));
-    assert_eq!(engine.reply_preview(id).unwrap().as_deref(), Some("TEST private draft"));
+    assert!(
+        !engine.approvals()[0]
+            .to_string()
+            .contains("TEST private draft")
+    );
+    assert_eq!(
+        engine.reply_preview(id).unwrap().as_deref(),
+        Some("TEST private draft")
+    );
     *owner.account.lock().unwrap() = hexid("0b");
     assert!(engine.approvals().is_empty());
     assert!(engine.activity(50).is_empty());
@@ -377,8 +457,25 @@ async fn fxc_a_foreign_account_cannot_view_or_decide_a_reply() {
     assert!(engine.reply_preview(id).is_err());
     assert!(engine.decide(id, true).await.is_err());
     assert!(engine.decide(id, false).await.is_err());
-    assert_eq!(call(&engine, &session, "approval_status", json!({"approval_id": id})).await.unwrap_err().code, "not_found");
-    assert!(!engine.audit().tail(50).join("\n").contains("TEST private draft"));
+    assert_eq!(
+        call(
+            &engine,
+            &session,
+            "approval_status",
+            json!({"approval_id": id})
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "not_found"
+    );
+    assert!(
+        !engine
+            .audit()
+            .tail(50)
+            .join("\n")
+            .contains("TEST private draft")
+    );
     *owner.account.lock().unwrap() = owner_id();
     let activity = serde_json::to_value(engine.activity(50)).unwrap();
     assert_eq!(activity.as_array().unwrap().len(), 1);
@@ -397,28 +494,63 @@ async fn fxc_my_yapps_cannot_be_listed_read_or_saved_for_another_account() {
         settings.create_yapp_ask_first = false;
     });
     let make = json!({"name": "TEST", "files": app_files(), "save": true});
-    let send = json!({"yapp": format!("mine:{}", owner_id()), "space": space(), "channel": public()});
-    let listed = call(&engine, &session, "list_yapps", json!({})).await.unwrap();
+    let send =
+        json!({"yapp": format!("mine:{}", owner_id()), "space": space(), "channel": public()});
+    let listed = call(&engine, &session, "list_yapps", json!({}))
+        .await
+        .unwrap();
     assert!(!listed.to_string().contains("mine:"));
-    assert!(call(&engine, &session, "send_yapp", send.clone()).await.is_err());
-    assert!(call(&engine, &session, "create_yapp", make.clone()).await.is_err());
+    assert!(
+        call(&engine, &session, "send_yapp", send.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        call(&engine, &session, "create_yapp", make.clone())
+            .await
+            .is_err()
+    );
     grant(&engine, |policy| policy.my_yapps = true);
-    let listed = call(&engine, &session, "list_yapps", json!({})).await.unwrap();
+    let listed = call(&engine, &session, "list_yapps", json!({}))
+        .await
+        .unwrap();
     assert!(listed.to_string().contains(&format!("mine:{}", owner_id())));
-    assert_eq!(call(&engine, &session, "send_yapp", send).await.unwrap()["status"], "sent");
-    let held = call(&engine, &session, "create_yapp", make.clone()).await.unwrap();
+    assert_eq!(
+        call(&engine, &session, "send_yapp", send).await.unwrap()["status"],
+        "sent"
+    );
+    let held = call(&engine, &session, "create_yapp", make.clone())
+        .await
+        .unwrap();
     let id = held["approval_id"].as_str().unwrap();
     let foreign = hexid("0b");
     *owner.account.lock().unwrap() = foreign.clone();
-    let listed = call(&engine, &session, "list_yapps", json!({})).await.unwrap();
+    let listed = call(&engine, &session, "list_yapps", json!({}))
+        .await
+        .unwrap();
     assert!(!listed.to_string().contains("mine:"));
-    assert!(call(&engine, &session, "send_yapp", json!({"yapp": format!("mine:{foreign}"),
-        "space": space(), "channel": public()})).await.is_err());
+    assert!(
+        call(
+            &engine,
+            &session,
+            "send_yapp",
+            json!({"yapp": format!("mine:{foreign}"),
+        "space": space(), "channel": public()})
+        )
+        .await
+        .is_err()
+    );
     assert!(call(&engine, &session, "create_yapp", make).await.is_err());
     assert!(engine.decide(id, true).await.is_err());
-    assert_eq!(fake.called(|c| matches!(c, AccountCall::SendYapp { .. })), 1);
+    assert_eq!(
+        fake.called(|c| matches!(c, AccountCall::SendYapp { .. })),
+        1
+    );
     *owner.account.lock().unwrap() = owner_id();
-    assert_eq!(engine.decide(id, true).await.unwrap()["result"]["status"], "saved");
+    assert_eq!(
+        engine.decide(id, true).await.unwrap()["result"]["status"],
+        "saved"
+    );
 }
 
 #[tokio::test]
@@ -450,10 +582,17 @@ async fn fxc_space_retries_survive_a_switch_and_lock() {
     let dir = tempfile::tempdir().unwrap();
     let (fake, engine, owner, session) = local(dir.path()).await;
     let send = json!({"space":space(), "channel":public(), "text":"hi", "idempotency_key":"retry"});
-    let first = call(&engine, &session, "send_message", send.clone()).await.unwrap();
+    let first = call(&engine, &session, "send_message", send.clone())
+        .await
+        .unwrap();
     for account in [hexid("0b"), String::new(), owner_id()] {
         owner.switch(account);
-        assert_eq!(call(&engine, &session, "send_message", send.clone()).await.unwrap(), first);
+        assert_eq!(
+            call(&engine, &session, "send_message", send.clone())
+                .await
+                .unwrap(),
+            first
+        );
     }
     assert_eq!(fake.called(|c| matches!(c, AccountCall::Send { .. })), 1);
 }
@@ -462,17 +601,38 @@ async fn fxc_space_retries_survive_a_switch_and_lock() {
 async fn fxc_private_retry_is_not_a_second_owners_send_or_approval() {
     let dir = tempfile::tempdir().unwrap();
     let (_, engine, owner, session) = local(dir.path()).await;
-    let policy = OwnerPolicy { reply: Scope::of(vec![Target::AllDms]), ..OwnerPolicy::default() };
+    let policy = OwnerPolicy {
+        reply: Scope::of(vec![Target::AllDms]),
+        ..OwnerPolicy::default()
+    };
     for account in [owner_id(), hexid("0b")] {
-        engine.access().set_owner_policy(&account, engine.access().status().token_created_at_ms, policy.clone()).unwrap();
+        engine
+            .access()
+            .set_owner_policy(
+                &account,
+                engine.access().status().token_created_at_ms,
+                policy.clone(),
+            )
+            .unwrap();
     }
     let reply = json!({"account":friend_a(), "text":"TEST private", "idempotency_key":"reply"});
-    let held = call(&engine, &session, "send_user_dm", reply.clone()).await.unwrap();
+    let held = call(&engine, &session, "send_user_dm", reply.clone())
+        .await
+        .unwrap();
     owner.switch(hexid("0b"));
-    assert!(call(&engine, &session, "send_user_dm", reply.clone()).await.is_err());
+    assert!(
+        call(&engine, &session, "send_user_dm", reply.clone())
+            .await
+            .is_err()
+    );
     assert!(engine.approvals().is_empty());
     owner.switch(owner_id());
-    assert_eq!(call(&engine, &session, "send_user_dm", reply).await.unwrap()["approval_id"], held["approval_id"]);
+    assert_eq!(
+        call(&engine, &session, "send_user_dm", reply)
+            .await
+            .unwrap()["approval_id"],
+        held["approval_id"]
+    );
 }
 
 #[tokio::test]
@@ -481,13 +641,21 @@ async fn fxc_reopened_personal_person_never_reaches_a_space() {
     let (_, engine, _, _) = local(dir.path()).await;
     let mut legacy = Settings::local();
     legacy.owner_account = owner_id();
-    legacy.grants.owner_read = Scope::of(vec![Target::Person { account: friend_a() }]);
+    legacy.grants.owner_read = Scope::of(vec![Target::Person {
+        account: friend_a(),
+    }]);
     engine.access().set_settings(legacy.clone()).unwrap();
-    let reopened = McpEngine::new(engine.host().clone(), Arc::new(Vec::new), Arc::new(Vec::new));
+    let reopened = McpEngine::new(
+        engine.host().clone(),
+        Arc::new(Vec::new),
+        Arc::new(Vec::new),
+    );
     reopened.attach_owner_dms(FakeOwner::new());
     let session = authorized(&reopened, &reopened.rotate().unwrap());
     assert_eq!(super::access::Access::open(dir.path()).settings(), legacy);
-    let list = call(&reopened, &session, "list_spaces", json!({})).await.unwrap();
+    let list = call(&reopened, &session, "list_spaces", json!({}))
+        .await
+        .unwrap();
     assert_eq!(list["spaces"], json!([]));
 }
 
@@ -501,16 +669,36 @@ async fn fxc_personal_listing_resolves_owners_once_at_n_and_twice_n() {
         engine.attach_owner_dms(owner.clone());
         grant(&engine, |policy| {
             policy.read = Scope::of(vec![Target::AllDms]);
-            policy.read.exclude = (0..n).step_by(2).map(|i| Target::Person { account: format!("{i:064x}") }).collect();
-            policy.reply = Scope::of(vec![Target::Dm { account: format!("{:064x}", 500) }]);
+            policy.read.exclude = (0..n)
+                .step_by(2)
+                .map(|i| Target::Person {
+                    account: format!("{i:064x}"),
+                })
+                .collect();
+            policy.reply = Scope::of(vec![Target::Dm {
+                account: format!("{:064x}", 500),
+            }]);
         });
-        let listed = call(&engine, &authorized(&engine, &token), "list_user_dms", json!({})).await.unwrap();
+        let listed = call(
+            &engine,
+            &authorized(&engine, &token),
+            "list_user_dms",
+            json!({}),
+        )
+        .await
+        .unwrap();
         let rows = listed["friends"].as_array().unwrap();
         assert_eq!(rows.len(), n / 2 + 1);
-        let excluded = rows.iter().find(|row| row["account"] == format!("{:064x}", 500)).unwrap();
+        let excluded = rows
+            .iter()
+            .find(|row| row["account"] == format!("{:064x}", 500))
+            .unwrap();
         assert_eq!(excluded["can_read"], false);
         assert_eq!(excluded["can_reply"], true);
-        assert!(owner.lookups.load(std::sync::atomic::Ordering::Relaxed) <= 8, "owner resolved per friend");
+        assert!(
+            owner.lookups.load(std::sync::atomic::Ordering::Relaxed) <= 8,
+            "owner resolved per friend"
+        );
     }
 }
 
@@ -519,50 +707,85 @@ async fn the_owners_dms_open_per_friend_and_only_for_the_account_that_granted_th
     let dir = tempfile::tempdir().unwrap();
     let (_fake, engine, owner, session) = local(dir.path()).await;
     for tool in ["list_user_dms", "read_user_dm", "send_user_dm"] {
-        assert!(!local_names(&engine, &session).await.contains(&tool), "{tool} is off by default");
+        assert!(
+            !local_names(&engine, &session).await.contains(&tool),
+            "{tool} is off by default"
+        );
     }
     let read_a = json!({"account": friend_a()});
     assert_eq!(
-        call(&engine, &session, "read_user_dm", read_a.clone()).await.unwrap_err().code,
+        call(&engine, &session, "read_user_dm", read_a.clone())
+            .await
+            .unwrap_err()
+            .code,
         "forbidden"
     );
     set(&engine, |settings| settings.history_days = None);
     grant(&engine, |policy| {
-        policy.read = Scope::of(vec![Target::Dm { account: friend_a() }]);
+        policy.read = Scope::of(vec![Target::Dm {
+            account: friend_a(),
+        }]);
     });
     let listed = local_names(&engine, &session).await;
     assert!(listed.contains(&"list_user_dms") && listed.contains(&"read_user_dm"));
     assert!(!listed.contains(&"send_user_dm"), "reading is not replying");
-    let friends = call(&engine, &session, "list_user_dms", json!({})).await.unwrap();
+    let friends = call(&engine, &session, "list_user_dms", json!({}))
+        .await
+        .unwrap();
     let friends = friends["friends"].as_array().unwrap();
     assert_eq!(friends.len(), 1, "only the friend the owner picked");
     assert_eq!(friends[0]["account"], friend_a());
     assert_eq!(friends[0]["can_reply"], false);
-    let page = call(&engine, &session, "read_user_dm", read_a.clone()).await.unwrap();
-    assert_eq!(page["messages"].as_array().unwrap().len(), 2, "the personal history stays at seven days");
+    let page = call(&engine, &session, "read_user_dm", read_a.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        page["messages"].as_array().unwrap().len(),
+        2,
+        "the personal history stays at seven days"
+    );
     assert!(page["messages"][0]["text"]["untrusted"].is_object());
     assert!(page["messages"][1]["ai_sent_by"]["untrusted"].is_object());
     assert_eq!(
-        call(&engine, &session, "read_user_dm", json!({"account": friend_b()}))
-            .await
-            .unwrap_err()
-            .code,
+        call(
+            &engine,
+            &session,
+            "read_user_dm",
+            json!({"account": friend_b()})
+        )
+        .await
+        .unwrap_err()
+        .code,
         "forbidden",
         "a friend the owner did not pick"
     );
     // Another account opened in the app: the grant does not carry over.
     *owner.account.lock().unwrap() = hexid("0b");
     assert_eq!(
-        call(&engine, &session, "read_user_dm", read_a.clone()).await.unwrap_err().code,
+        call(&engine, &session, "read_user_dm", read_a.clone())
+            .await
+            .unwrap_err()
+            .code,
         "forbidden"
     );
-    assert!(!local_names(&engine, &session).await.contains(&"read_user_dm"));
+    assert!(
+        !local_names(&engine, &session)
+            .await
+            .contains(&"read_user_dm")
+    );
     *owner.account.lock().unwrap() = owner_id();
-    assert!(call(&engine, &session, "read_user_dm", read_a).await.is_ok());
+    assert!(
+        call(&engine, &session, "read_user_dm", read_a)
+            .await
+            .is_ok()
+    );
     // Reading never sends.
     let reply = json!({"account": friend_a(), "text": "on my way"});
     assert_eq!(
-        call(&engine, &session, "send_user_dm", reply).await.unwrap_err().code,
+        call(&engine, &session, "send_user_dm", reply)
+            .await
+            .unwrap_err()
+            .code,
         "forbidden"
     );
     assert!(owner.sent.lock().unwrap().is_empty());
@@ -573,21 +796,41 @@ async fn a_reply_for_the_owner_waits_when_asked_and_always_carries_the_mark() {
     let dir = tempfile::tempdir().unwrap();
     let (fake, engine, owner, session) = local(dir.path()).await;
     grant(&engine, |policy| {
-        policy.reply = Scope::of(vec![Target::Person { account: friend_a() }]);
+        policy.reply = Scope::of(vec![Target::Person {
+            account: friend_a(),
+        }]);
         // "Ask me first" is the default.
     });
-    assert!(engine.access().local_status(Some(&owner_id())).unwrap().1.reply_ask_first);
+    assert!(
+        engine
+            .access()
+            .local_status(Some(&owner_id()))
+            .unwrap()
+            .1
+            .reply_ask_first
+    );
     let listed = local_names(&engine, &session).await;
     assert!(listed.contains(&"send_user_dm") && listed.contains(&"approval_status"));
     let reply = json!({"account": friend_a(), "text": "on my way"});
-    let held = call(&engine, &session, "send_user_dm", reply.clone()).await.unwrap();
+    let held = call(&engine, &session, "send_user_dm", reply.clone())
+        .await
+        .unwrap();
     assert_eq!(held["status"], "pending_approval");
-    assert!(owner.sent.lock().unwrap().is_empty(), "nothing sent before the owner decides");
+    assert!(
+        owner.sent.lock().unwrap().is_empty(),
+        "nothing sent before the owner decides"
+    );
     let waiting = engine.approvals();
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0]["tool"], "send_user_dm");
     assert!(waiting[0]["targets"].get("text").is_none());
-    assert_eq!(engine.reply_preview(held["approval_id"].as_str().unwrap()).unwrap().as_deref(), Some("on my way"));
+    assert_eq!(
+        engine
+            .reply_preview(held["approval_id"].as_str().unwrap())
+            .unwrap()
+            .as_deref(),
+        Some("on my way")
+    );
     // The notice goes to the app's own account and points at My bots.
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     assert_eq!(
@@ -601,18 +844,27 @@ async fn a_reply_for_the_owner_waits_when_asked_and_always_carries_the_mark() {
     let sent = owner.sent.lock().unwrap().clone();
     assert_eq!(
         sent,
-        vec![(friend_a(), "on my way".to_owned(), bot_id(), "Claude".to_owned())],
+        vec![(
+            friend_a(),
+            "on my way".to_owned(),
+            bot_id(),
+            "Claude".to_owned()
+        )],
         "sent once, as the owner, with the bot's id and name for the mark"
     );
     // Refused: nothing goes.
-    let held = call(&engine, &session, "send_user_dm", reply.clone()).await.unwrap();
+    let held = call(&engine, &session, "send_user_dm", reply.clone())
+        .await
+        .unwrap();
     engine
         .decide(held["approval_id"].as_str().unwrap(), false)
         .await
         .unwrap();
     assert_eq!(owner.sent.lock().unwrap().len(), 1);
     // A reply approved after the switch went off is not sent.
-    let held = call(&engine, &session, "send_user_dm", reply.clone()).await.unwrap();
+    let held = call(&engine, &session, "send_user_dm", reply.clone())
+        .await
+        .unwrap();
     grant(&engine, |policy| policy.reply = Scope::default());
     let late = engine
         .decide(held["approval_id"].as_str().unwrap(), true)
@@ -625,21 +877,32 @@ async fn a_reply_for_the_owner_waits_when_asked_and_always_carries_the_mark() {
         policy.reply = Scope::of(vec![Target::AllDms]);
         policy.reply_ask_first = false;
     });
-    let direct = call(&engine, &session, "send_user_dm", json!({"account": friend_b(), "text": "hi"}))
-        .await
-        .unwrap();
+    let direct = call(
+        &engine,
+        &session,
+        "send_user_dm",
+        json!({"account": friend_b(), "text": "hi"}),
+    )
+    .await
+    .unwrap();
     assert_eq!(direct["status"], "sent");
     assert_eq!(owner.sent.lock().unwrap().last().unwrap().3, "Claude");
     // Only friends, even with "all".
     let stranger = json!({"account": hexid("99"), "text": "hi"});
     assert_eq!(
-        call(&engine, &session, "send_user_dm", stranger).await.unwrap_err().code,
+        call(&engine, &session, "send_user_dm", stranger)
+            .await
+            .unwrap_err()
+            .code,
         "not_found"
     );
     // MCP off stops it all.
     engine.disable().await.unwrap();
     assert_eq!(
-        call(&engine, &session, "send_user_dm", reply).await.unwrap_err().code,
+        call(&engine, &session, "send_user_dm", reply)
+            .await
+            .unwrap_err()
+            .code,
         "killed"
     );
 }

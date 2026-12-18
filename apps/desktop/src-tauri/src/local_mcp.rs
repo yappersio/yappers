@@ -17,9 +17,9 @@ use crate::state::{DesktopState, encode_id, parse_account_id};
 use hub_bot_host::account::{AccountError, BoxFuture};
 use hub_bot_host::mcp::{
     access::{Grants, OwnerPolicy, Settings},
-    scope::{Perm, Scope, Target},
     engine::McpEngine,
     owner_dms::OwnerDms,
+    scope::{Perm, Scope, Target},
     server::{Listener, ListenerStatus, Lookup},
 };
 use serde_json::{Value, json};
@@ -27,7 +27,10 @@ use std::{
     collections::{HashMap, HashSet},
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError, atomic::{AtomicU64, AtomicUsize, Ordering}},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
 };
 
 /// The account open in the app, read at call time (it may change, or lock).
@@ -80,7 +83,10 @@ impl DesktopOwnerDms {
 
     fn state_for(&self, owner: &str) -> Result<Arc<DesktopState>, AccountError> {
         let state = self.state()?;
-        if !state.event_account_id().is_some_and(|account| encode_id(account.as_bytes()) == owner) {
+        if !state
+            .event_account_id()
+            .is_some_and(|account| encode_id(account.as_bytes()) == owner)
+        {
             return Err(refused("account_unavailable"));
         }
         Ok(state)
@@ -112,7 +118,12 @@ impl OwnerDms for DesktopOwnerDms {
         })
     }
 
-    fn messages(&self, owner: String, peer: String, limit: usize) -> BoxFuture<'_, Result<Value, AccountError>> {
+    fn messages(
+        &self,
+        owner: String,
+        peer: String,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Value, AccountError>> {
         Box::pin(async move {
             let state = self.unlocked(&owner, &peer)?;
             let page = serde_json::to_value(state.conversation_page(peer, None).await?)
@@ -154,7 +165,11 @@ impl OwnerDms for DesktopOwnerDms {
     }
 
     #[cfg(feature = "gui")]
-    fn my_yapp_bundle(&self, owner: String, id: String) -> BoxFuture<'_, Result<(String, Vec<u8>), AccountError>> {
+    fn my_yapp_bundle(
+        &self,
+        owner: String,
+        id: String,
+    ) -> BoxFuture<'_, Result<(String, Vec<u8>), AccountError>> {
         Box::pin(async move {
             let state = self.state_for(&owner)?;
             crate::my_yapps::named_bundle(&state, &id).ok_or_else(|| refused("not_found"))
@@ -219,7 +234,12 @@ impl LocalMcp {
 
     /// The engine of the open local bot `name` (made on first use, reaching the app's own
     /// account through [`DesktopOwnerDms`]); a reopened bot gets a new one.
-    pub fn engine(&self, dir: &Path, name: &str, bot: &Arc<hub_bot_host::bot::Bot>) -> Arc<McpEngine> {
+    pub fn engine(
+        &self,
+        dir: &Path,
+        name: &str,
+        bot: &Arc<hub_bot_host::bot::Bot>,
+    ) -> Arc<McpEngine> {
         if let Some(engine) = lock(&self.engines).get(name)
             && Arc::ptr_eq(engine.host(), bot.host())
         {
@@ -288,7 +308,9 @@ impl LocalMcp {
             let engines = Arc::clone(&self.engines);
             let stopping = Arc::clone(&self.stopping);
             Arc::new(move |name: &str| {
-                if stopping.load(Ordering::SeqCst) != 0 { return None; }
+                if stopping.load(Ordering::SeqCst) != 0 {
+                    return None;
+                }
                 lock(&engines).get(name).cloned()
             })
         };
@@ -352,8 +374,13 @@ struct OwnerUpdate {
 
 /// Whether every id a scope names is a plain lowercase hex id.
 fn plain_ids(scope: &Scope) -> bool {
-    let hex = |id: &str| !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_hexdigit());
-    scope.include.iter().chain(&scope.exclude).all(|target| match target {
+    let hex =
+        |id: &str| !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    scope
+        .include
+        .iter()
+        .chain(&scope.exclude)
+        .all(|target| match target {
             Target::AllDms | Target::AllSpaces | Target::Owner => true,
             Target::Dm { account } | Target::Person { account } => hex(account),
             Target::Space { space } => hex(space),
@@ -373,34 +400,46 @@ pub fn save_switches(
         if Some(update.account.as_str()) != owner {
             return Err(("invalid", "another account is open now"));
         }
-        if invalid_days(update.policy.history_days) || !plain_ids(&update.policy.read) || !plain_ids(&update.policy.reply) {
+        if invalid_days(update.policy.history_days)
+            || !plain_ids(&update.policy.read)
+            || !plain_ids(&update.policy.reply)
+        {
             return Err(("invalid", "invalid personal access settings"));
         }
-        return access.set_owner_policy(&update.account, update.token_created_at_ms, update.policy)
+        return access
+            .set_owner_policy(&update.account, update.token_created_at_ms, update.policy)
             .map_err(|_| ("invalid", "personal access settings could not be saved"));
     }
     if invalid_days(switches.history_days) {
         return Err(("invalid", "history is 1-36500 days"));
     }
-    if switches.grants.owner_read.any() || switches.grants.owner_reply.any()
-        || !Perm::ALL.iter().all(|perm| plain_ids(switches.grants.get(*perm))) {
+    if switches.grants.owner_read.any()
+        || switches.grants.owner_reply.any()
+        || !Perm::ALL
+            .iter()
+            .all(|perm| plain_ids(switches.grants.get(*perm)))
+    {
         return Err(("invalid", "a scope names ids only"));
     }
     let requested: HashSet<_> = switches.file_folders.into_iter().collect();
-    access.update_settings(|settings: &mut Settings| {
-        let mut grants = switches.grants;
-        // Keep existing sealed grant data for pre-FXC records. Only the account-specific
-        // document can authorize personal access.
-        grants.owner_read = std::mem::take(&mut settings.grants.owner_read);
-        grants.owner_reply = std::mem::take(&mut settings.grants.owner_reply);
-        settings.grants = grants;
-        settings.wake_mentions_only = switches.wake_mentions_only;
-        settings.history_days = switches.history_days;
-        settings.all_channels = switches.all_channels;
-        settings.approval_destructive = switches.approval_destructive;
-        settings.file_folders.retain(|folder| requested.contains(folder));
-        settings.create_yapp_ask_first = switches.create_yapp_ask_first;
-    }).map_err(|_| ("internal", "bot access settings could not be saved"))
+    access
+        .update_settings(|settings: &mut Settings| {
+            let mut grants = switches.grants;
+            // Keep existing sealed grant data for pre-FXC records. Only the account-specific
+            // document can authorize personal access.
+            grants.owner_read = std::mem::take(&mut settings.grants.owner_read);
+            grants.owner_reply = std::mem::take(&mut settings.grants.owner_reply);
+            settings.grants = grants;
+            settings.wake_mentions_only = switches.wake_mentions_only;
+            settings.history_days = switches.history_days;
+            settings.all_channels = switches.all_channels;
+            settings.approval_destructive = switches.approval_destructive;
+            settings
+                .file_folders
+                .retain(|folder| requested.contains(folder));
+            settings.create_yapp_ask_first = switches.create_yapp_ask_first;
+        })
+        .map_err(|_| ("internal", "bot access settings could not be saved"))
 }
 
 /// Discovery is best-effort, but incomplete discovery must never produce a success toast.
@@ -438,7 +477,8 @@ pub(crate) fn stop_targets(bots_dir: &Path) -> StopInventory {
         for path in [
             root.join(hub_bot_host::bot::SETTINGS_FILE),
             root.join(MARKER_FILE),
-            root.join(hub_bot_host::bot::ACCOUNT_DIR).join(hub_bot_host::mcp::access::DOCUMENT),
+            root.join(hub_bot_host::bot::ACCOUNT_DIR)
+                .join(hub_bot_host::mcp::access::DOCUMENT),
         ] {
             match path.try_exists() {
                 Ok(exists) => known |= exists,
@@ -549,7 +589,10 @@ mod tests {
 
         save_switches(&access, switches(page(json!({}))), Some(&b)).unwrap();
         assert_eq!(access.settings().history_days, None);
-        assert_eq!(access.local_status(Some(&b)).unwrap().1, OwnerPolicy::default());
+        assert_eq!(
+            access.local_status(Some(&b)).unwrap().1,
+            OwnerPolicy::default()
+        );
         personal["ownerUpdate"]["policy"]["replyAskFirst"] = json!(false);
         personal["ownerUpdate"]["policy"]["historyDays"] = Value::Null;
         assert!(save_switches(&access, switches(personal.clone()), Some(&b)).is_err());
@@ -575,16 +618,30 @@ mod tests {
         let token = access.enable(1).unwrap();
         for n in [512, 1024] {
             let folders: Vec<_> = (0..n).map(|i| format!("/test/{i}")).collect();
-            access.update_settings(|s| s.file_folders = folders.clone()).unwrap();
+            access
+                .update_settings(|s| s.file_folders = folders.clone())
+                .unwrap();
             let mut update = page(json!({}));
             update["fileFolders"] = json!(folders.iter().rev().step_by(2).collect::<Vec<_>>());
             save_switches(&access, switches(update.clone()), None).unwrap();
-            assert_eq!(access.settings().file_folders, folders.into_iter().skip(1).step_by(2).collect::<Vec<_>>());
-            let mut policy = OwnerPolicy { read: Scope::of(vec![Target::AllDms]), ..OwnerPolicy::default() };
-            policy.read.exclude = (0..n).map(|i| Target::Dm { account: format!("{i:064x}") }).collect();
+            assert_eq!(
+                access.settings().file_folders,
+                folders.into_iter().skip(1).step_by(2).collect::<Vec<_>>()
+            );
+            let mut policy = OwnerPolicy {
+                read: Scope::of(vec![Target::AllDms]),
+                ..OwnerPolicy::default()
+            };
+            policy.read.exclude = (0..n)
+                .map(|i| Target::Dm {
+                    account: format!("{i:064x}"),
+                })
+                .collect();
             update["ownerUpdate"] = json!({"account":owner,"tokenCreatedAtMs":1,"policy":policy});
             save_switches(&access, switches(update), Some(&owner)).unwrap();
-            let saved = Access::open(dir.path()).owner_policy(&owner, &access.authenticate(&token, 2).unwrap()).unwrap();
+            let saved = Access::open(dir.path())
+                .owner_policy(&owner, &access.authenticate(&token, 2).unwrap())
+                .unwrap();
             assert_eq!(saved.read.exclude[500], policy.read.exclude[500]);
             assert_eq!(saved, policy);
         }
@@ -595,9 +652,11 @@ mod tests {
         use hub_bot_host::mcp::access::Access;
         let dir = tempfile::tempdir().unwrap();
         let access = Access::open(dir.path());
-        access.update_settings(|settings| {
-            settings.file_folders = vec!["/home/a/share".into(), "/home/a/docs".into()];
-        }).unwrap();
+        access
+            .update_settings(|settings| {
+                settings.file_folders = vec!["/home/a/share".into(), "/home/a/docs".into()];
+            })
+            .unwrap();
         let grants = json!({"read": {"include": [{"kind": "all_spaces"}],
             "exclude": [{"kind": "channel", "space": "aa", "channel": "bb"}]}});
         save_switches(&access, switches(page(grants)), None).unwrap();
@@ -610,9 +669,12 @@ mod tests {
         assert!(save_switches(&access, switches(page(detached_grant)), None).is_err());
         let bad = json!({"send": {"include": [{"kind": "person", "account": "../x"}]}});
         assert!(save_switches(&access, switches(page(bad)), None).is_err());
-        assert!(serde_json::from_value::<McpSwitches>(page(
-            json!({"send": {"include": [{"kind": "everyone"}]}})
-        )).is_err());
+        assert!(
+            serde_json::from_value::<McpSwitches>(page(
+                json!({"send": {"include": [{"kind": "everyone"}]}})
+            ))
+            .is_err()
+        );
         let mut extra = page(json!({}));
         extra["extra"] = json!(true);
         assert!(serde_json::from_value::<McpSwitches>(extra).is_err());
@@ -631,7 +693,10 @@ mod tests {
         mark(dir.path(), "claude", true).unwrap();
         let inventory = stop_targets(dir.path());
         assert!(!inventory.incomplete);
-        assert_eq!(inventory.names.into_iter().collect::<HashSet<_>>(), HashSet::from(["claude".to_owned(), "quiet".to_owned()]));
+        assert_eq!(
+            inventory.names.into_iter().collect::<HashSet<_>>(),
+            HashSet::from(["claude".to_owned(), "quiet".to_owned()])
+        );
     }
 
     #[test]

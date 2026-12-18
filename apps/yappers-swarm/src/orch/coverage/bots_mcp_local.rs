@@ -1123,23 +1123,47 @@ async fn probe(
     // Rotate, then turn off.
     let rotated = call(exec, &a, "local_ai_rotate", named(json!({}))).await?;
     let new_token = rotated["token"].as_str().ok_or("new token")?.to_owned();
-    let old_status = client.status(&url, json!({"Authorization": bearer})).await?;
-    let new_works = client
-        .status(&url, json!({"Authorization": format!("Bearer {new_token}")}))
+    let old_status = client
+        .status(&url, json!({"Authorization": bearer}))
         .await?;
-    transcripts.push(std::mem::replace(&mut client, Client::spawn()?).close().await);
+    let new_works = client
+        .status(
+            &url,
+            json!({"Authorization": format!("Bearer {new_token}")}),
+        )
+        .await?;
+    transcripts.push(
+        std::mem::replace(&mut client, Client::spawn()?)
+            .close()
+            .await,
+    );
     let tools_new = client.connect(&url, &new_token).await?;
-    let denied = client.call("read_user_dm", json!({"account":member_id})).await?;
-    if tools_new.iter().any(|tool| tool == "read_user_dm" || tool == "send_user_dm") || denied.is_ok() {
+    let denied = client
+        .call("read_user_dm", json!({"account":member_id}))
+        .await?;
+    if tools_new
+        .iter()
+        .any(|tool| tool == "read_user_dm" || tool == "send_user_dm")
+        || denied.is_ok()
+    {
         return Err("the new key inherited personal access".into());
     }
     let fresh = call(exec, &a, "local_ai_status", named(json!({}))).await?;
     page.reply_ask_first = true;
-    call(exec, &a, "local_ai_set", named(json!({"switches":page.personal(&fresh, &member_id)}))).await?;
+    call(
+        exec,
+        &a,
+        "local_ai_set",
+        named(json!({"switches":page.personal(&fresh, &member_id)})),
+    )
+    .await?;
     read_until(&mut client, "read_user_dm", &member_id, &private_marker).await?;
     call(exec, &a, "local_ai_disable", named(json!({}))).await?;
     let after_off = client
-        .status(&url, json!({"Authorization": format!("Bearer {new_token}")}))
+        .status(
+            &url,
+            json!({"Authorization": format!("Bearer {new_token}")}),
+        )
         .await;
     let after_off_call = client.call("whoami", json!({})).await;
     let audit = call(exec, &a, "local_ai_audit", named(json!({"lines": 200}))).await?;
@@ -1154,9 +1178,13 @@ async fn probe(
         return Err("rotation failed to replace the desktop key immediately".into());
     }
     if audit["entries"].as_array().is_none_or(|entries| {
-        entries.is_empty() || entries.iter().any(|entry| !entry["timeMs"].is_number()
-            || !entry["what"].is_string() || !entry["result"].is_string()
-            || entry.as_object().is_none_or(|row| row.len() != 3))
+        entries.is_empty()
+            || entries.iter().any(|entry| {
+                !entry["timeMs"].is_number()
+                    || !entry["what"].is_string()
+                    || !entry["result"].is_string()
+                    || entry.as_object().is_none_or(|row| row.len() != 3)
+            })
     }) {
         return Err("expected structured activity without message content".into());
     }

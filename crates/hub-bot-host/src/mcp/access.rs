@@ -16,7 +16,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 pub const DOCUMENT: &str = "mcp-access.json";
@@ -116,7 +119,9 @@ impl std::fmt::Debug for Credential {
 
 fn owner_document(account: &str) -> Option<String> {
     (account.len() == 64
-        && account.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        && account
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
     .then(|| format!("mcp-owner-grant-{account}.json"))
 }
 
@@ -300,12 +305,15 @@ impl Access {
         }
         let bytes = hub_store::data_key::read_document(dir, name)
             .ok_or_else(|| std::io::Error::other("MCP record could not be read"))?;
-        serde_json::from_slice(&bytes).map(Some).map_err(std::io::Error::other)
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(std::io::Error::other)
     }
 
     fn read_access(dir: &Path) -> std::io::Result<Document> {
         let doc = Self::read::<Document>(dir, DOCUMENT)?.unwrap_or(Document {
-            v: VERSION, ..Document::default()
+            v: VERSION,
+            ..Document::default()
         });
         if doc.v != VERSION || (doc.enabled && doc.token_sha256.is_empty()) {
             return Err(std::io::Error::other("invalid MCP access record"));
@@ -348,7 +356,9 @@ impl Access {
         if self.readable.load(Ordering::Acquire) {
             Ok(())
         } else {
-            Err(std::io::Error::other("the existing MCP access record could not be read"))
+            Err(std::io::Error::other(
+                "the existing MCP access record could not be read",
+            ))
         }
     }
 
@@ -403,7 +413,8 @@ impl Access {
             }
             document.enabled = true;
             document.token_sha256 = hashed;
-            document.token_created_at_ms = now_ms.max(document.token_created_at_ms.saturating_add(1));
+            document.token_created_at_ms =
+                now_ms.max(document.token_created_at_ms.saturating_add(1));
             document.previous = None;
             Ok(())
         })
@@ -458,7 +469,8 @@ impl Access {
             }
             let old = std::mem::replace(&mut document.token_sha256, hashed);
             document.previous = grace.then_some((old, now_ms.saturating_add(ROTATE_GRACE_MS)));
-            document.token_created_at_ms = now_ms.max(document.token_created_at_ms.saturating_add(1));
+            document.token_created_at_ms =
+                now_ms.max(document.token_created_at_ms.saturating_add(1));
             Ok(())
         })
         .map_err(|e| e.to_string())??;
@@ -486,39 +498,57 @@ impl Access {
             .previous
             .as_ref()
             .is_some_and(|(old, until)| now_ms < *until && same(&presented, old));
-        ((current | previous) && !self.blocked.load(Ordering::Acquire)).then_some(Credential(presented))
+        ((current | previous) && !self.blocked.load(Ordering::Acquire))
+            .then_some(Credential(presented))
     }
 
     pub(crate) fn is_current(&self, credential: &Credential) -> bool {
         let state = self.state();
-        state.enabled && !self.blocked.load(Ordering::Acquire) && same(&state.token_sha256, &credential.0)
+        state.enabled
+            && !self.blocked.load(Ordering::Acquire)
+            && same(&state.token_sha256, &credential.0)
     }
 
     #[must_use]
     pub fn owner_policy(&self, account: &str, credential: &Credential) -> Option<OwnerPolicy> {
         let state = self.state();
-        if !state.enabled || self.blocked.load(Ordering::Acquire) || !same(&state.token_sha256, &credential.0) {
+        if !state.enabled
+            || self.blocked.load(Ordering::Acquire)
+            || !same(&state.token_sha256, &credential.0)
+        {
             return None;
         }
-        self.bound_policy(account, &state.token_sha256).ok().flatten()
+        self.bound_policy(account, &state.token_sha256)
+            .ok()
+            .flatten()
     }
 
     fn read_grant(&self, name: &str) -> std::io::Result<Option<OwnerGrant>> {
         let grant = Self::read::<OwnerGrant>(&self.dir, name)?;
-        if grant.as_ref().is_some_and(|grant| grant.v != VERSION || grant.credential.0.len() != 64) {
+        if grant
+            .as_ref()
+            .is_some_and(|grant| grant.v != VERSION || grant.credential.0.len() != 64)
+        {
             return Err(std::io::Error::other("invalid owner grant"));
         }
         Ok(grant)
     }
 
     fn bound_policy(&self, account: &str, hash: &str) -> std::io::Result<Option<OwnerPolicy>> {
-        let name = owner_document(account).ok_or_else(|| std::io::Error::other("invalid owner account"))?;
-        let mut grants = self.owner_grants.lock().unwrap_or_else(PoisonError::into_inner);
+        let name = owner_document(account)
+            .ok_or_else(|| std::io::Error::other("invalid owner account"))?;
+        let mut grants = self
+            .owner_grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let grant = match grants.entry(account.to_owned()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(self.read_grant(&name)?),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(self.read_grant(&name)?)
+            }
         };
-        Ok(grant.as_ref()
+        Ok(grant
+            .as_ref()
             .filter(|grant| same(&grant.credential.0, hash))
             .map(|grant| grant.policy.clone()))
     }
@@ -531,17 +561,21 @@ impl Access {
         let grant = owner
             .filter(|_| enabled)
             .map(|account| self.bound_policy(account, &state.token_sha256))
-            .transpose()?.flatten();
+            .transpose()?
+            .flatten();
         let mut settings = state.settings.clone();
         settings.owner_account.clear();
         settings.owner_reply_ask_first = true;
         settings.grants.owner_read = Scope::default();
         settings.grants.owner_reply = Scope::default();
-        Ok((Status {
-            enabled,
-            token_created_at_ms: state.token_created_at_ms,
-            settings,
-        }, grant.unwrap_or_default()))
+        Ok((
+            Status {
+                enabled,
+                token_created_at_ms: state.token_created_at_ms,
+                settings,
+            },
+            grant.unwrap_or_default(),
+        ))
     }
 
     /// Explicit consent for the key shown by the settings page.
@@ -554,10 +588,16 @@ impl Access {
         let name = owner_document(account)
             .ok_or_else(|| std::io::Error::other("invalid owner account"))?;
         let state = self.state();
-        if !state.enabled || self.blocked.load(Ordering::Acquire) || state.token_created_at_ms != token_created_at_ms {
+        if !state.enabled
+            || self.blocked.load(Ordering::Acquire)
+            || state.token_created_at_ms != token_created_at_ms
+        {
             return Err(std::io::Error::other("the agent key changed"));
         }
-        let mut grants = self.owner_grants.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut grants = self
+            .owner_grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let grant = OwnerGrant {
             v: VERSION,
             credential: Credential(state.token_sha256.clone()),
@@ -607,7 +647,9 @@ mod tests {
             read: Scope::of(vec![Target::AllDms]),
             ..OwnerPolicy::default()
         };
-        reopened.set_owner_policy(&owner, 1, policy.clone()).unwrap();
+        reopened
+            .set_owner_policy(&owner, 1, policy.clone())
+            .unwrap();
         assert_eq!(std::fs::read(dir.path().join(DOCUMENT)).unwrap(), old);
         for _ in 0..2 {
             let reopened = Access::open(dir.path());
@@ -632,10 +674,14 @@ mod tests {
         let owner = "ab".repeat(32);
         let key = access.authenticate(&token, 2).unwrap();
         let mut policy = OwnerPolicy {
-            read: Scope::of(vec![Target::AllDms]), history_days: Some(30), reply_ask_first: false,
+            read: Scope::of(vec![Target::AllDms]),
+            history_days: Some(30),
+            reply_ask_first: false,
             ..OwnerPolicy::default()
         };
-        policy.read.exclude.push(Target::Dm { account: "cd".repeat(32) });
+        policy.read.exclude.push(Target::Dm {
+            account: "cd".repeat(32),
+        });
         access.set_owner_policy(&owner, 1, policy.clone()).unwrap();
         let path = dir.path().join(owner_document(&owner).unwrap());
         let saved = dir.path().join("saved");
@@ -646,21 +692,29 @@ mod tests {
         let failed_read = access.local_status(Some(&owner));
         std::fs::remove_dir(&path).unwrap();
         std::fs::rename(saved, &path).unwrap();
-        assert_eq!(access.owner_policy(&owner, &key), Some(policy.clone()), "read again after failure");
+        assert_eq!(
+            access.owner_policy(&owner, &key),
+            Some(policy.clone()),
+            "read again after failure"
+        );
         assert!(failed_read.is_err());
         let (_, mut draft) = access.local_status(Some(&owner)).unwrap();
         draft.my_yapps = true;
         access.set_owner_policy(&owner, 1, draft).unwrap();
         policy.my_yapps = true;
         for _ in 0..2 {
-            assert_eq!(Access::open(dir.path()).owner_policy(&owner, &key), Some(policy.clone()));
+            assert_eq!(
+                Access::open(dir.path()).owner_policy(&owner, &key),
+                Some(policy.clone())
+            );
         }
     }
 
     #[test]
     fn fxc_disabling_an_unreadable_access_record_keeps_its_bytes() {
         let dir = tempfile::tempdir().unwrap();
-        hub_store::data_key::write_document(dir.path(), DOCUMENT, b"unreadable TEST record").unwrap();
+        hub_store::data_key::write_document(dir.path(), DOCUMENT, b"unreadable TEST record")
+            .unwrap();
         let record = dir.path().join(DOCUMENT);
         let saved = std::fs::read(&record).unwrap();
         let access = Access::open(dir.path());

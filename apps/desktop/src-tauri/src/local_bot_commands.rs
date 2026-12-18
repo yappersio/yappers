@@ -423,10 +423,13 @@ fn listener_json(status: &ListenerStatus) -> Value {
 /// The device-wide settings and the active account's personal access.
 fn mcp_status(mcp: &LocalMcp, name: &str, engine: &McpEngine) -> BotResult<Value> {
     let account = engine.active_account();
-    let (access, mut policy) = engine.access().local_status(account.as_deref())
+    let (access, mut policy) = engine
+        .access()
+        .local_status(account.as_deref())
         .map_err(|_| BotCommandError::new("store_unavailable", ""))?;
     let mut approvals = engine.approvals_for(account.as_deref());
-    let account = account.filter(|account| engine.active_account().as_deref() == Some(account.as_str()));
+    let account =
+        account.filter(|account| engine.active_account().as_deref() == Some(account.as_str()));
     if account.is_none() {
         policy = Default::default();
         approvals.clear();
@@ -460,7 +463,10 @@ pub async fn local_bot_mcp_status<R: Runtime>(
     let (_, engine) = engine_of(&app, &bots, &name).await?;
     let status = mcp_status(bots.mcp(&app), &name, &engine)?;
     if status["account"].as_str() != account.as_deref() {
-        return Err(BotCommandError::new("invalid", "another account is open now"));
+        return Err(BotCommandError::new(
+            "invalid",
+            "another account is open now",
+        ));
     }
     Ok(status)
 }
@@ -484,7 +490,13 @@ fn stopped() -> BotCommandError {
     BotCommandError::new("invalid", "AI was stopped")
 }
 
-async fn enable_local(mcp: &LocalMcp, dir: &std::path::Path, name: &str, engine: &McpEngine, ticket: u64) -> BotResult<Value> {
+async fn enable_local(
+    mcp: &LocalMcp,
+    dir: &std::path::Path,
+    name: &str,
+    engine: &McpEngine,
+    ticket: u64,
+) -> BotResult<Value> {
     let _key_change = engine.key_change().await;
     let management = mcp.management.lock().await;
     if mcp.ticket() != Some(ticket) {
@@ -497,7 +509,9 @@ async fn enable_local(mcp: &LocalMcp, dir: &std::path::Path, name: &str, engine:
             .set_settings(Settings::local())
             .map_err(|e| BotCommandError::new("internal", e.to_string()))?;
     }
-    let token = engine.issue_key().map_err(|e| BotCommandError::new("invalid", e))?;
+    let token = engine
+        .issue_key()
+        .map_err(|e| BotCommandError::new("invalid", e))?;
     let generation = engine.access().status().token_created_at_ms;
     if let Err(error) = local_mcp::mark(dir, name, true) {
         engine.block();
@@ -506,7 +520,10 @@ async fn enable_local(mcp: &LocalMcp, dir: &std::path::Path, name: &str, engine:
         return Err(BotCommandError::new("internal", error.to_string()));
     }
     drop(management);
-    engine.show_enabled(&token).await.map_err(|e| BotCommandError::new("invalid", e))?;
+    engine
+        .show_enabled(&token)
+        .await
+        .map_err(|e| BotCommandError::new("invalid", e))?;
     mcp.follow(dir).await;
     if mcp.ticket() != Some(ticket) || !engine.access().verify(&token, 0) {
         return Err(stopped());
@@ -532,7 +549,12 @@ pub async fn local_bot_mcp_rotate<R: Runtime>(
     let token = engine
         .rotate()
         .map_err(|e| BotCommandError::new("invalid", e))?;
-    Ok(key_answer(mcp, &name, token, engine.access().status().token_created_at_ms))
+    Ok(key_answer(
+        mcp,
+        &name,
+        token,
+        engine.access().status().token_created_at_ms,
+    ))
 }
 
 /// Turns MCP off at once: the key stops working, waiting actions are refused, the AI badge
@@ -658,7 +680,8 @@ pub async fn local_bot_mcp_decide<R: Runtime>(
 ) -> BotResult<Value> {
     let (_, engine) = engine_of(&app, &bots, &name).await?;
     if approve
-        && let Some(draft) = engine.reply_preview(&id)
+        && let Some(draft) = engine
+            .reply_preview(&id)
             .map_err(|e| BotCommandError::new("invalid", e))?
         && !native_confirm(&app, name, draft, &labels.approve, &labels.cancel).await
     {
@@ -697,7 +720,10 @@ pub async fn ai_stop_everywhere<R: Runtime>(
 }
 
 async fn stop_everywhere(
-    dir: &std::path::Path, mcp: &LocalMcp, bots: &LocalBots, inventory: impl FnOnce() -> local_mcp::StopInventory,
+    dir: &std::path::Path,
+    mcp: &LocalMcp,
+    bots: &LocalBots,
+    inventory: impl FnOnce() -> local_mcp::StopInventory,
 ) -> BotResult<Value> {
     // Close admission and invalidate outstanding opens before the first await.
     let _stopping = mcp.begin_stop();
@@ -721,11 +747,19 @@ async fn stop_everywhere(
     // Persist loaded engines first, even if an unrelated open is stalled or
     // the scan could not see their folders.
     let mut names: Vec<_> = known.keys().cloned().collect();
-    names.extend(discovered.names.into_iter().filter(|name| !known.contains_key(name)));
+    names.extend(
+        discovered
+            .names
+            .into_iter()
+            .filter(|name| !known.contains_key(name)),
+    );
     for name in names {
         let opened = match known.remove(&name) {
             Some(engine) => Ok(engine),
-            None => bots.get(dir, &name).await.map(|bot| mcp.engine(dir, &name, &bot.bot)),
+            None => bots
+                .get(dir, &name)
+                .await
+                .map(|bot| mcp.engine(dir, &name, &bot.bot)),
         };
         match opened {
             Ok(engine) => {
@@ -798,10 +832,18 @@ mod tests {
     use std::path::Path;
 
     async fn seed(dir: &Path, bots: &LocalBots, name: &str) -> (Arc<LoadedBot>, String) {
-        let bot = Arc::new(LoadedBot::open(
-            dir, name, Protector::Password("disposable TEST bot"), true,
-            Default::default(), bots.mirrors.clone(),
-        ).await.unwrap());
+        let bot = Arc::new(
+            LoadedBot::open(
+                dir,
+                name,
+                Protector::Password("disposable TEST bot"),
+                true,
+                Default::default(),
+                bots.mirrors.clone(),
+            )
+            .await
+            .unwrap(),
+        );
         let access = Access::open(&dir.join(name).join(bot::ACCOUNT_DIR));
         access.set_settings(Settings::local()).unwrap();
         let token = access.enable(1).unwrap();
@@ -832,11 +874,19 @@ mod tests {
         // Only one engine has been registered. Simulate a failing read_dir without
         // making its known path inaccessible to the persistence phase.
         let unreadable = dir.join("one").join(bot::SETTINGS_FILE);
-        let result = stop_everywhere(dir, &mcp, &bots, || local_mcp::stop_targets(&unreadable)).await.unwrap();
+        let result = stop_everywhere(dir, &mcp, &bots, || local_mcp::stop_targets(&unreadable))
+            .await
+            .unwrap();
         assert!(!engine.access().verify(&token, 2));
-        assert_ne!(result["failed"], json!([]), "an unreadable listing is not an empty inventory");
+        assert_ne!(
+            result["failed"],
+            json!([]),
+            "an unreadable listing is not an empty inventory"
+        );
         assert_revoked(dir, "one", &token);
-        let result = stop_everywhere(dir, &mcp, &bots, || local_mcp::stop_targets(dir)).await.unwrap();
+        let result = stop_everywhere(dir, &mcp, &bots, || local_mcp::stop_targets(dir))
+            .await
+            .unwrap();
         assert_eq!(result["failed"], json!([]));
         assert_revoked(dir, "one", &token);
         assert_revoked(dir, "two", &other);
@@ -884,9 +934,15 @@ mod tests {
         let stop = stop_everywhere(dir, &mcp, &bots, || local_mcp::stop_targets(dir));
         tokio::pin!(stop);
         let early = tokio::time::timeout(std::time::Duration::from_millis(40), &mut stop).await;
-        assert!(!engine.access().verify(&token, 2), "Stop is waiting for a bot open");
+        assert!(
+            !engine.access().verify(&token, 2),
+            "Stop is waiting for a bot open"
+        );
         drop(opening);
-        let result = match early { Ok(r) => r, Err(_) => stop.await };
+        let result = match early {
+            Ok(r) => r,
+            Err(_) => stop.await,
+        };
         assert_eq!(result.unwrap()["failed"], json!([]));
         assert_revoked(dir, "one", &token);
         bot.close().await;
@@ -903,20 +959,38 @@ mod tests {
         let hold = bots.loaded.lock().await;
         let opening = bots.get(dir, "one");
         tokio::pin!(opening);
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(10), &mut opening).await.is_err());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), &mut opening)
+                .await
+                .is_err()
+        );
         let stop = stop_everywhere(dir, &mcp, &bots, || local_mcp::stop_targets(dir));
         tokio::pin!(stop);
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(10), &mut stop).await.is_err());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), &mut stop)
+                .await
+                .is_err()
+        );
         assert!(mcp.ticket().is_none());
         drop(hold);
         let opened = opening.await.unwrap();
         let engine = mcp.engine(dir, "one", &opened.bot);
         assert!(!engine.access().verify(&token, 2));
         assert_eq!(stop.await.unwrap()["failed"], json!([]));
-        assert!(enable_local(&mcp, dir, "one", &engine, ticket).await.is_err());
+        assert!(
+            enable_local(&mcp, dir, "one", &engine, ticket)
+                .await
+                .is_err()
+        );
         assert_revoked(dir, "one", &token);
-        let enabled = enable_local(&mcp, dir, "one", &engine, mcp.ticket().unwrap()).await.unwrap();
-        assert!(engine.access().verify(enabled["token"].as_str().unwrap(), 2));
+        let enabled = enable_local(&mcp, dir, "one", &engine, mcp.ticket().unwrap())
+            .await
+            .unwrap();
+        assert!(
+            engine
+                .access()
+                .verify(enabled["token"].as_str().unwrap(), 2)
+        );
         assert_ne!(enabled["tokenCreatedAtMs"], 1);
         bot.close().await;
     }
@@ -925,7 +999,11 @@ mod tests {
     fn fxc_transient_access_failure_keeps_startup_intent_across_two_reopens() {
         // Drop the runtime between launches to stop all of the bot's background services.
         fn launch<T>(run: impl std::future::Future<Output = T>) -> T {
-            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(run)
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(run)
         }
         fn copy_closed(from: &Path, to: &Path) {
             std::fs::create_dir_all(to).unwrap();
@@ -951,32 +1029,40 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         copy_closed(closed.path(), dir);
-        let reopen = || LoadedBot::open(dir, "one", Protector::Password("disposable TEST bot"),
-            false, Default::default(), Arc::default());
+        let reopen = || {
+            LoadedBot::open(
+                dir,
+                "one",
+                Protector::Password("disposable TEST bot"),
+                false,
+                Default::default(),
+                Arc::default(),
+            )
+        };
         launch(async {
-        let bot = reopen().await.unwrap();
-        let path = dir.join("one").join(bot::ACCOUNT_DIR).join(DOCUMENT);
-        let saved = path.with_extension("saved");
-        std::fs::rename(&path, &saved).unwrap();
-        std::fs::create_dir(&path).unwrap();
-        let mcp = LocalMcp::new(Arc::new(|| None));
-        let engine = mcp.engine(dir, "one", &bot.bot);
-        sync_started("one", &engine).await;
-        assert!(!engine.access().enabled());
-        std::fs::remove_dir(&path).unwrap();
-        std::fs::rename(saved, &path).unwrap();
-        drop(engine);
-        drop(mcp);
-        bot.close().await;
+            let bot = reopen().await.unwrap();
+            let path = dir.join("one").join(bot::ACCOUNT_DIR).join(DOCUMENT);
+            let saved = path.with_extension("saved");
+            std::fs::rename(&path, &saved).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            let mcp = LocalMcp::new(Arc::new(|| None));
+            let engine = mcp.engine(dir, "one", &bot.bot);
+            sync_started("one", &engine).await;
+            assert!(!engine.access().enabled());
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::rename(saved, &path).unwrap();
+            drop(engine);
+            drop(mcp);
+            bot.close().await;
         });
         for _ in 0..2 {
             assert_eq!(local_mcp::marked(dir), vec!["one"]);
             launch(async {
-            let bot = reopen().await.unwrap();
-            assert_eq!(bot.account.account_id(), Some(id.clone()));
-            let reopened = LocalMcp::new(Arc::new(|| None)).engine(dir, "one", &bot.bot);
-            assert!(reopened.access().verify(&token, 2));
-            bot.close().await;
+                let bot = reopen().await.unwrap();
+                assert_eq!(bot.account.account_id(), Some(id.clone()));
+                let reopened = LocalMcp::new(Arc::new(|| None)).engine(dir, "one", &bot.bot);
+                assert!(reopened.access().verify(&token, 2));
+                bot.close().await;
             });
         }
     }
@@ -984,10 +1070,30 @@ mod tests {
     struct ActiveOwner(std::sync::Mutex<String>);
     use hub_bot_host::account::{AccountError, BoxFuture};
     impl hub_bot_host::mcp::owner_dms::OwnerDms for ActiveOwner {
-        fn owner(&self) -> Option<String> { Some(self.0.lock().unwrap().clone()) }
-        fn friends(&self, _: String) -> BoxFuture<'_, Result<Value, AccountError>> { unreachable!() }
-        fn messages(&self, _: String, _: String, _: usize) -> BoxFuture<'_, Result<Value, AccountError>> { unreachable!() }
-        fn send(&self, _: String, _: String, _: String, _: String, _: String) -> BoxFuture<'_, Result<Value, AccountError>> { unreachable!() }
+        fn owner(&self) -> Option<String> {
+            Some(self.0.lock().unwrap().clone())
+        }
+        fn friends(&self, _: String) -> BoxFuture<'_, Result<Value, AccountError>> {
+            unreachable!()
+        }
+        fn messages(
+            &self,
+            _: String,
+            _: String,
+            _: usize,
+        ) -> BoxFuture<'_, Result<Value, AccountError>> {
+            unreachable!()
+        }
+        fn send(
+            &self,
+            _: String,
+            _: String,
+            _: String,
+            _: String,
+            _: String,
+        ) -> BoxFuture<'_, Result<Value, AccountError>> {
+            unreachable!()
+        }
     }
 
     #[tokio::test]
@@ -1001,12 +1107,23 @@ mod tests {
         let owner = Arc::new(ActiveOwner(std::sync::Mutex::new("aa".repeat(32))));
         engine.attach_owner_dms(owner.clone());
         let b = "bb".repeat(32);
-        engine.access().set_owner_policy(&b, 1, OwnerPolicy { my_yapps:true, ..Default::default() }).unwrap();
+        engine
+            .access()
+            .set_owner_policy(
+                &b,
+                1,
+                OwnerPolicy {
+                    my_yapps: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let pick = async { finish_pick(&engine, "/TEST".into()).unwrap() };
         let switches = serde_json::from_value(json!({
             "grants": {}, "wakeMentionsOnly":true, "historyDays":7, "allChannels":false,
             "approvalDestructive":true, "fileFolders":[], "createYappAskFirst":true
-        })).unwrap();
+        }))
+        .unwrap();
         let save = async { finish_save(&engine, switches).unwrap() };
         *owner.0.lock().unwrap() = b;
         let responses = serde_json::to_value((pick.await, save.await)).unwrap();

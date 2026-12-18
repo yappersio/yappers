@@ -222,12 +222,19 @@ async fn handle(
     let Some(engine) = (state.lookup)(&bot) else {
         return unauthorized();
     };
-    let Some(credential) = engine.access().authenticate(&token, crate::events::now_ms()) else {
+    let Some(credential) = engine
+        .access()
+        .authenticate(&token, crate::events::now_ms())
+    else {
         return unauthorized();
     };
     let credential = engine.is_local().then_some(credential);
-    let authorized = || engine.access().enabled()
-        && credential.as_ref().is_none_or(|key| engine.access().is_current(key));
+    let authorized = || {
+        engine.access().enabled()
+            && credential
+                .as_ref()
+                .is_none_or(|key| engine.access().is_current(key))
+    };
     // A local HTTP session belongs to the key that opened it.
     let key = Arc::as_ptr(&engine) as usize;
     let held = {
@@ -239,8 +246,13 @@ async fn handle(
             return unauthorized();
         }
         match services.get(&bot) {
-            Some(held) if held.engine == key && held.credential == credential
-                && matches!(held.retired.has_changed(), Ok(false)) => held.clone(),
+            Some(held)
+                if held.engine == key
+                    && held.credential == credential
+                    && matches!(held.retired.has_changed(), Ok(false)) =>
+            {
+                held.clone()
+            }
             _ => {
                 let factory_engine = Arc::clone(&engine);
                 let mut manager = LocalSessionManager::default();
@@ -600,7 +612,9 @@ mod tests {
             loopback: true,
             services: Arc::default(),
         };
-        let app = axum::Router::new().route("/bots/{bot}/mcp", any(handle)).with_state(state.clone());
+        let app = axum::Router::new()
+            .route("/bots/{bot}/mcp", any(handle))
+            .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -616,25 +630,42 @@ mod tests {
         );
         pending.write_all(headers.as_bytes()).await.unwrap();
         timeout(Duration::from_secs(3), async {
-            while service.admission.try_lock().is_ok() { tokio::task::yield_now().await; }
-        }).await.unwrap();
+            while service.admission.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         let live = service.sessions.sessions.read().await;
         assert!(!live.is_empty());
         let handle = live.values().next().unwrap().clone();
         let disabling = engine.disable();
         tokio::pin!(disabling);
-        assert!(timeout(Duration::from_millis(50), &mut disabling).await.is_err(),
-            "persistence must wait for the session manager");
+        assert!(
+            timeout(Duration::from_millis(50), &mut disabling)
+                .await
+                .is_err(),
+            "persistence must wait for the session manager"
+        );
         assert!(!engine.access().verify(&token, crate::events::now_ms()));
         assert!(super::super::access::Access::open(dir.path()).enabled());
         drop(live);
-        timeout(Duration::from_secs(3), disabling).await.expect("a stalled body cannot hold Stop").unwrap();
+        timeout(Duration::from_secs(3), disabling)
+            .await
+            .expect("a stalled body cannot hold Stop")
+            .unwrap();
         let _ = pending.write_all(INITIALIZE.as_bytes()).await;
         let mut response = Vec::new();
-        timeout(Duration::from_secs(3), pending.read_to_end(&mut response)).await.unwrap().ok();
+        timeout(Duration::from_secs(3), pending.read_to_end(&mut response))
+            .await
+            .unwrap()
+            .ok();
         assert!(!response.starts_with(b"HTTP/1.1 200"));
         assert!(service.sessions.sessions.read().await.is_empty());
-        assert!(handle.establish_common_channel().await.is_err(), "the live session worker ended");
+        assert!(
+            handle.establish_common_channel().await.is_err(),
+            "the live session worker ended"
+        );
         assert!(!super::super::access::Access::open(dir.path()).enabled());
         server.abort();
     }
@@ -662,12 +693,18 @@ mod tests {
         owner.switch(original_account);
         let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
         let (status, _) = exchange(
-            address, list, &[("Authorization", &auth), ("mcp-session-id", &session)],
-        ).await;
+            address,
+            list,
+            &[("Authorization", &auth), ("mcp-session-id", &session)],
+        )
+        .await;
         assert_eq!(status, 401);
         let (status, _) = exchange(
-            address, list, &[("Authorization", &fresh), ("mcp-session-id", &session)],
-        ).await;
+            address,
+            list,
+            &[("Authorization", &fresh), ("mcp-session-id", &session)],
+        )
+        .await;
         assert_eq!(status, 404);
         let (status, _) = exchange(address, INITIALIZE, &[("Authorization", &fresh)]).await;
         assert_eq!(status, 200);
