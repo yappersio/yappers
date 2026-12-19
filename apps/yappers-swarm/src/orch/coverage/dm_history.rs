@@ -591,7 +591,7 @@ async fn declined_pair(
     if !declined["incoming"].is_null() {
         return Err(format!("a declined request stayed visible: {declined}"));
     }
-    let (messages, _) = conversation(exec, c_source, &did).await?;
+    let (messages, _) = conversation(exec, c_source, did).await?;
     if messages.len() != 3 {
         return Err("a declined request changed the second pair's conversation".into());
     }
