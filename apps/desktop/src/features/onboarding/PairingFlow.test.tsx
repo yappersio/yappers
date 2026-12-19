@@ -60,10 +60,11 @@ describe("interrupted pairing", () => {
     expect(html).toMatch(/data-scope="status" data-part="stage" data-state="running"/);
   });
 
-  it("offers Resume and Cancel in recovery", () => {
+  it("offers Resume without a destructive cancel after installation", () => {
     const html = render({ session_id: "s", state: "recovery", history_unavailable: true, bootstrap_pending: false, reason: "interrupted" });
     expect(buttons(html)).toHaveLength(2);
     expect(html).toContain("Resume");
+    expect(html).not.toContain(">Cancel<");
     expect(html).toContain("Bring one of your other devices online");
   });
 });
@@ -103,6 +104,7 @@ describe("pairing progress", () => {
     // UX-2: the short code leads; the long code waits behind its disclosure.
     expect(html).toContain("4XH2K-9MQ7R");
     expect(html).toContain("Show the long code");
+    expect(html).toContain('aria-label="Back"');
     expect(html).toContain("Save logs");
   });
 
