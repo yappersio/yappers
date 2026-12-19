@@ -5544,8 +5544,12 @@ mod tests {
     /// Every account task starts through `AccountRuntime::spawn`; only app-level tasks are direct.
     #[test]
     fn account_tasks_start_through_the_runtime() {
-        const ALLOWED: [(&str, &str); 13] = [
+        const ALLOWED: [(&str, &str); 14] = [
             ("account_host.rs", "the runtime itself"),
+            (
+                "local_bot_commands.rs",
+                "marked bots belong to LocalBots for the app lifetime, across account switches",
+            ),
             (
                 "light_runtime.rs",
                 "an inactive slot's light runtime owns its two watcher tasks",

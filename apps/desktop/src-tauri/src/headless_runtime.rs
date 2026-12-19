@@ -7,6 +7,7 @@ use crate::invalidation::{
 use crate::state::{DesktopStartupFailure, DesktopState, NetworkRefreshBinding, encode_id};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
+use tokio::task::JoinSet;
 
 /// Opens the desktop state over `data_dir` as the app's startup does; the
 /// error is the startup failure's stable code with the open error's detail.
@@ -36,29 +37,42 @@ pub async fn open(
 /// Starts the app's background services for `state` (see the module doc)
 /// and returns the invalidation events the webview would receive, as JSON in
 /// the `app-state-changed` event's own shape.
+#[cfg(feature = "swarm-hooks")]
 pub fn start_services(state: &Arc<DesktopState>) -> mpsc::UnboundedReceiver<serde_json::Value> {
+    // The swarm owns one account for the lifetime of its process.
+    let mut tasks = JoinSet::new();
+    let events = start_services_in(state, &mut tasks);
+    tasks.detach_all();
+    events
+}
+
+/// A bot has a shorter lifetime than the app. Its owner must be able to
+/// stop every worker, including the refresh worker behind invalidations.
+pub(super) fn start_services_in(
+    state: &Arc<DesktopState>,
+    tasks: &mut JoinSet<()>,
+) -> mpsc::UnboundedReceiver<serde_json::Value> {
     let (sink, events) = mpsc::unbounded_channel();
-    spawn_invalidations(Arc::clone(state), sink);
-    spawn_network_start(Arc::clone(state));
-    spawn_content_storage_start(Arc::clone(state));
-    spawn_content_gc(Arc::clone(state));
-    spawn_backup_production(Arc::clone(state));
-    spawn_last_resort_rebind(Arc::clone(state));
+    spawn_invalidations(Arc::clone(state), sink, tasks);
+    tasks.spawn(keep_starting_network(Arc::clone(state)));
+    tasks.spawn(open_content_storage(Arc::clone(state)));
+    tasks.spawn(content_gc(Arc::clone(state)));
+    spawn_backup_production(Arc::clone(state), tasks);
+    let state = Arc::clone(state);
+    tasks.spawn(async move { state.run_last_resort_rebind(|_| {}).await });
     crate::heap_trim::start();
     events
 }
 
-/// `relay_commands::spawn_last_resort_rebind`, without its events.
-fn spawn_last_resort_rebind(state: Arc<DesktopState>) {
-    tokio::spawn(async move { state.run_last_resort_rebind(|_| {}).await });
-}
-
 /// `lib.rs`'s `spawn_network_start`: starts the account network and
 /// publishes the friend invite once it runs.
+#[cfg(feature = "swarm-hooks")]
 pub fn spawn_network_start(state: Arc<DesktopState>) {
-    tokio::spawn(async move {
-        state.keep_starting_network(|_| {}).await;
-    });
+    tokio::spawn(keep_starting_network(state));
+}
+
+async fn keep_starting_network(state: Arc<DesktopState>) {
+    state.keep_starting_network(|_| {}).await;
 }
 
 /// One awaited startup for fixture actions; background services retain the retry owner.
@@ -69,10 +83,14 @@ pub async fn network_start(state: &DesktopState) -> Option<u64> {
 }
 
 /// `invalidation::spawn`'s loop, with the event sent to `sink`.
-fn spawn_invalidations(state: Arc<DesktopState>, sink: mpsc::UnboundedSender<serde_json::Value>) {
+fn spawn_invalidations(
+    state: Arc<DesktopState>,
+    sink: mpsc::UnboundedSender<serde_json::Value>,
+    tasks: &mut JoinSet<()>,
+) {
     let mut invalidations = state.subscribe_state_invalidations();
-    let network_refresh = spawn_network_refresh(Arc::clone(&state), sink.clone());
-    tokio::spawn(async move {
+    let network_refresh = spawn_network_refresh(Arc::clone(&state), sink.clone(), tasks);
+    tasks.spawn(async move {
         let mut last_sequence = None;
         let mut pending_full = false;
         loop {
@@ -138,9 +156,10 @@ fn spawn_invalidations(state: Arc<DesktopState>, sink: mpsc::UnboundedSender<ser
 fn spawn_network_refresh(
     state: Arc<DesktopState>,
     sink: mpsc::UnboundedSender<serde_json::Value>,
+    tasks: &mut JoinSet<()>,
 ) -> watch::Sender<Option<NetworkRefreshBinding>> {
     let (sender, receiver) = watch::channel::<Option<NetworkRefreshBinding>>(None);
-    tokio::spawn(async move {
+    tasks.spawn(async move {
         run_network_refresh(receiver, |binding| {
             let state = Arc::clone(&state);
             let sink = sink.clone();
@@ -180,15 +199,12 @@ fn emit(sink: &mpsc::UnboundedSender<serde_json::Value>, event: &AppInvalidatedE
 }
 
 /// `lib.rs`'s `spawn_content_storage_start`.
-fn spawn_content_storage_start(state: Arc<DesktopState>) {
-    tokio::spawn(async move {
-        state.keep_opening_content_storage(|_| {}).await;
-    });
+async fn open_content_storage(state: Arc<DesktopState>) {
+    state.keep_opening_content_storage(|_| {}).await;
 }
 
 /// `lib.rs`'s `spawn_content_gc`: maintenance every 15 minutes.
-fn spawn_content_gc(state: Arc<DesktopState>) {
-    tokio::spawn(async move {
+async fn content_gc(state: Arc<DesktopState>) {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         crate::content_gc_loop(interval, crate::CONTENT_GC_TIMING, |run| {
@@ -201,16 +217,15 @@ fn spawn_content_gc(state: Arc<DesktopState>) {
             }
         })
         .await;
-    });
 }
 
 /// `lib.rs`'s `spawn_backup_production`, with its quiet period and gap.
-fn spawn_backup_production(state: Arc<DesktopState>) {
+fn spawn_backup_production(state: Arc<DesktopState>, tasks: &mut JoinSet<()>) {
     const QUIET: std::time::Duration = std::time::Duration::from_secs(30);
     const MIN_GAP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
     let mut invalidations = state.subscribe_state_invalidations();
     let wake = state.backup_production_wake();
-    tokio::spawn(async move {
+    tasks.spawn(async move {
         let mut daily = tokio::time::interval(crate::state::BACKUP_PRODUCTION_INTERVAL);
         daily.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last: Option<tokio::time::Instant> = None;

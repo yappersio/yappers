@@ -167,6 +167,7 @@ impl LocalBots {
                 continue;
             }
             let account = path.join(hub_bot_host::bot::ACCOUNT_DIR);
+            crate::headless_account::wait_for_bot_close(&account).await;
             if let Err(error) = hub_app::wipe_closed_data_dir(&account).await {
                 tracing::warn!(%error, "a local bot's account could not be wiped");
             }
@@ -849,13 +850,10 @@ impl StopReport {
     }
 }
 
-/// Resume marked bots once the account opens. The runtime drains this
-/// startup task on a switch, including an in-flight keystore open.
-pub(crate) fn start_ai_bots<R: Runtime>(
-    app: AppHandle<R>,
-    runtime: &crate::account_host::AccountRuntime,
-) {
-    runtime.spawn("local-ai-bots", async move {
+/// Resume the app's marked bots once at launch. The active account can
+/// change while this runs. LocalMcp resolves it afresh for owner actions.
+pub(crate) fn start_ai_bots<R: Runtime>(app: AppHandle<R>) {
+    tauri::async_runtime::spawn(async move {
         let Some(bots) = app.try_state::<LocalBots>() else {
             return;
         };
