@@ -1,0 +1,35 @@
+# Tests only Windows can run or prove (its DPAPI vault, cfg(windows) modules) that 0.0.3 depends
+# on. CI's Windows test job fails when one of these did not run and pass.
+
+# The OS key store and vaults sealed with it
+vault::tests::windows_user_dpapi_round_trips_without_hardware_or_biometric_claims
+vault::tests::windows_prepared_device_vault_publishes_exact_record_without_external_credential
+identity_init::pairing_attempt::refresh_tests::guarded_refresh_cannot_discard_authorization_or_another_session
+
+# Crash reports and recovery after a killed process
+crash_capture::tests::the_panic_hook_writes_a_redacted_record
+log_capture::tests::
+account_pairing_approval::approver_crash_tests::an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one_new_device
+a_panic_after_authorization_preserves_recovery_until_expiry
+a_blocking_task_panic_after_authorization_leaves_the_device_for_recovery
+an_abandoned_approval_leaves_no_device_and_consumes_the_code
+
+# Pairing: a resumed, refused or removed joiner
+activation_resume_tests::stale_catalog_then_two_recovery_refusals_resume_the_admitted_device
+activation_resume_tests::review_removed_after_install_retains_identity_until_explicit_return_to_setup
+state::joiner_pairing::tests::
+state::tests::reverse_pairing::
+
+# Restore
+the_freshest_friend_history_wins_the_grace_window
+state::restore_devices::tests::review_003_same_counter_different_author
+state::restore_devices::tests::review_003_locked_account_rejects_status_and_actions
+state::account_state_import::tests::review_003_search_apply_replays_the_selected_history_before_finish
+state::account_state_import::tests::file_003_
+state::restore_backup_selection::tests::file_003_
+
+# AI agents on the desktop: Connect, Stop, restart, account removal
+local_bot_commands::tests::fxc2_permanent_grant_damage_keeps_status_disable_connect_and_fresh_consent
+local_bot_commands::tests::fxc_stop_
+local_bot_commands::tests::fxc_transient_access_failure_keeps_startup_intent_across_two_reopens
+local_bot_commands::tests::wipe_all_
