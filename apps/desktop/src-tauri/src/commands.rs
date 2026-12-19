@@ -863,7 +863,8 @@ pub async fn cancel_device_pairing(
         state.stop_joiner_pairing(&session_id, true).await
     } else {
         state.cancel_joiner_pairing(&session_id).await
-    }.map_err(CommandError::from)?;
+    }
+    .map_err(CommandError::from)?;
     Ok(finish_pairing_action(app, state.runtime(), action))
 }
 
@@ -2128,7 +2129,12 @@ pub async fn merge_friend_backup(
 ) -> Result<crate::state::BackupMergeResponse, CommandError> {
     let result = hub_app::HubApp::act_on_backup_merge_offer(
         offer_id,
-        async { state.merge_friend_backup().await.map_err(CommandError::from) },
+        async {
+            state
+                .merge_friend_backup()
+                .await
+                .map_err(CommandError::from)
+        },
         CommandError::from_code,
     )
     .await;

@@ -201,7 +201,12 @@ impl<'app> DeviceManagementUseCases<'app> {
         target_device_generation: u32,
     ) -> Result<PreparedDeviceRevoke, DeviceManagementError> {
         #[cfg(test)]
-        if self.app.store().data_dir().join("test-stale-withdrawal").exists()
+        if self
+            .app
+            .store()
+            .data_dir()
+            .join("test-stale-withdrawal")
+            .exists()
             || std::fs::remove_file(self.app.store().data_dir().join("test-stale-once")).is_ok()
         {
             return Err(DeviceManagementError::StaleAccountView);
@@ -345,13 +350,23 @@ impl<'app> DeviceManagementUseCases<'app> {
     /// Automatic cleanup may only commit a ceremony prepared while the
     /// exact generation was pending. The commit also fences its frontier.
     pub(crate) fn withdraw_pending(
-        &self, root: &RootVaultSession, device: DeviceId, generation: u32,
+        &self,
+        root: &RootVaultSession,
+        device: DeviceId,
+        generation: u32,
     ) -> Result<DeviceRevokeReport, DeviceManagementError> {
         let prepared = self.prepare_revoke(device, generation)?;
-        let pending = prepared.governance.complete().reduction().devices.iter()
+        let pending = prepared
+            .governance
+            .complete()
+            .reduction()
+            .devices
+            .iter()
             .find(|entry| entry.device_id == device)
             .and_then(|entry| entry.generations.last())
-            .is_some_and(|entry| entry.device_generation == generation && entry.pending && !entry.active);
+            .is_some_and(|entry| {
+                entry.device_generation == generation && entry.pending && !entry.active
+            });
         if !pending {
             return Err(DeviceManagementError::DeviceGenerationNotActive);
         }

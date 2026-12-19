@@ -23,7 +23,10 @@ pub(super) fn parse_session_id(value: &str) -> Result<PairingSessionId, DesktopS
     Ok(PairingSessionId::from_bytes(bytes))
 }
 
-fn allow_dormant_discard(status: &hub_app::PairingRecoveryStatus, confirmed_installed: bool) -> bool {
+fn allow_dormant_discard(
+    status: &hub_app::PairingRecoveryStatus,
+    confirmed_installed: bool,
+) -> bool {
     use hub_store::PairingBootstrapStage;
     match (status.kind, status.stage) {
         (_, Some(PairingBootstrapStage::Ready)) => false,
@@ -41,7 +44,10 @@ fn review_installed_recovery_requires_explicit_return_and_protects_ready() {
         kind: hub_app::PairingRecoveryKind::Resumable,
         stage: None,
     };
-    for stage in [PairingBootstrapStage::CatchingUp, PairingBootstrapStage::HistoryUnavailable] {
+    for stage in [
+        PairingBootstrapStage::CatchingUp,
+        PairingBootstrapStage::HistoryUnavailable,
+    ] {
         status.stage = Some(stage);
         assert!(!allow_dormant_discard(&status, false));
         assert!(allow_dormant_discard(&status, true));
@@ -61,7 +67,9 @@ impl DesktopState {
     }
 
     pub(crate) async fn stop_joiner_pairing(
-        &self, expected_session_id: &str, confirmed_installed: bool,
+        &self,
+        expected_session_id: &str,
+        confirmed_installed: bool,
     ) -> Result<JoinerPairingAction, DesktopStateError> {
         let expected = parse_session_id(expected_session_id)?;
         if self.shutting_down.load(Ordering::Acquire) {
@@ -82,7 +90,12 @@ impl DesktopState {
             }
             // A confirmation belongs only to the installed, stopped session
             // that asked for it. It cannot cancel a concurrent resume.
-            if confirmed_installed && !matches!(&*pairing, JoinerPairingState::Recovery { stage: Some(_), .. }) {
+            if confirmed_installed
+                && !matches!(
+                    &*pairing,
+                    JoinerPairingState::Recovery { stage: Some(_), .. }
+                )
+            {
                 return Err(DesktopStateError::PairingNotActive);
             }
             if let JoinerPairingState::Active(active) = &mut *pairing {

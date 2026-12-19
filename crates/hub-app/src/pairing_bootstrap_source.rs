@@ -179,20 +179,32 @@ impl PairingBootstrapSource {
         // Only an authenticated proposal whose exact keys, endpoint and
         // generation appear in signed, revoked governance gets this notice.
         // Missing and conflicting authorizations remain indistinguishable.
-        let removed = complete.reduction().devices.iter()
+        let removed = complete
+            .reduction()
+            .devices
+            .iter()
             .find(|device| device.device_id == proposal.initiator_device_id)
-            .and_then(|device| device.generations.iter()
-                .find(|generation| generation.device_generation == proposal.proposed_device_generation))
-            .is_some_and(|generation| !generation.freezes.is_empty()
-                && !generation.conflicting_authorizations
-                && generation.authorization.as_ref().is_some_and(|entry|
-                    entry.signing_public_key == proposal.signing_public_key
-                    && entry.encryption_public_key == proposal.encryption_public_key
-                    && entry.iroh_endpoint_id == proposal.stable_device_proof.unsigned.iroh_endpoint_id));
+            .and_then(|device| {
+                device.generations.iter().find(|generation| {
+                    generation.device_generation == proposal.proposed_device_generation
+                })
+            })
+            .is_some_and(|generation| {
+                !generation.freezes.is_empty()
+                    && !generation.conflicting_authorizations
+                    && generation.authorization.as_ref().is_some_and(|entry| {
+                        entry.signing_public_key == proposal.signing_public_key
+                            && entry.encryption_public_key == proposal.encryption_public_key
+                            && entry.iroh_endpoint_id
+                                == proposal.stable_device_proof.unsigned.iroh_endpoint_id
+                    })
+            });
         if removed {
             validate_active_source(
-                complete.authority_snapshot()?.manifest(), &source,
-                request.unsigned.source, request.unsigned.source_endpoint_id,
+                complete.authority_snapshot()?.manifest(),
+                &source,
+                request.unsigned.source,
+                request.unsigned.source_endpoint_id,
             )?;
             return Err(PairingBootstrapSourceError::Withdrawn);
         }

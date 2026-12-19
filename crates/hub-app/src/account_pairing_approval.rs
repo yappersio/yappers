@@ -222,9 +222,15 @@ impl AccountNetworkSupervisor {
         let check = Arc::clone(&app);
         let offer = qr.offer.clone();
         let used = tokio::task::spawn_blocking(move || {
-            check.pairing_approval().offer_was_approved(identity.account_id(), &offer)
-        }).await.map_err(|task| AccountPairingApprovalError::BlockingTask {
-            stage: PairingBlockingStage::Preparation, task, reconciled: false,
+            check
+                .pairing_approval()
+                .offer_was_approved(identity.account_id(), &offer)
+        })
+        .await
+        .map_err(|task| AccountPairingApprovalError::BlockingTask {
+            stage: PairingBlockingStage::Preparation,
+            task,
+            reconciled: false,
         })??;
         if used {
             return Err(PairingApprovalError::CodeAlreadyUsed.into());

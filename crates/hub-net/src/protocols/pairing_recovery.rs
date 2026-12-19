@@ -136,7 +136,9 @@ pub(super) async fn handle_recovery_from_first<S: PairingRecoveryService>(
             connection.close(WITHDRAWN_CLOSE_CODE.into(), b"pairing approval withdrawn");
             return Ok(());
         }
-        Err(PairingRecoveryServiceError::Unavailable) => return Err(PairingRecoveryProtocolError::Unavailable),
+        Err(PairingRecoveryServiceError::Unavailable) => {
+            return Err(PairingRecoveryProtocolError::Unavailable);
+        }
     };
     let (bootstrap, bundle, mut pending) = prepared.into_parts();
     validate_prepared_recovery(&request, &bootstrap, &bundle)?;
@@ -359,9 +361,11 @@ async fn begin_exchange(
     .map_err(|error| {
         use iroh::endpoint::{ConnectionError, ReadError, ReadExactError};
         match &error {
-            FrameIoError::ReadHeader(ReadExactError::ReadError(
-                ReadError::ConnectionLost(ConnectionError::ApplicationClosed(close)),
-            )) if close.error_code.into_inner() == u64::from(WITHDRAWN_CLOSE_CODE) => PairingRecoveryClientError::Withdrawn,
+            FrameIoError::ReadHeader(ReadExactError::ReadError(ReadError::ConnectionLost(
+                ConnectionError::ApplicationClosed(close),
+            ))) if close.error_code.into_inner() == u64::from(WITHDRAWN_CLOSE_CODE) => {
+                PairingRecoveryClientError::Withdrawn
+            }
             _ => PairingRecoveryClientError::Frame(error),
         }
     })?

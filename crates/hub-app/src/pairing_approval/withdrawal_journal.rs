@@ -1,11 +1,20 @@
 //! A failed approval retains one record per exact device generation. The
 //! joiner may still be recovering after a restart or a lost acknowledgement.
 
-use std::{fs, io::Write, path::{Path,PathBuf}, time::Duration};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use hub_core::{ids::{AccountId, DeviceId}, limits::{
-    ALLOWED_CLOCK_SKEW_MS, PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS, PAIRING_SESSION_CONTROL_TTL_MS,
-}};
+use hub_core::{
+    ids::{AccountId, DeviceId},
+    limits::{
+        ALLOWED_CLOCK_SKEW_MS, PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS,
+        PAIRING_SESSION_CONTROL_TTL_MS,
+    },
+};
 
 use super::{AuthorizedPairingDevice, PairingApprovalError};
 use crate::HubApp;
@@ -15,7 +24,9 @@ const JOURNAL_DIR: &str = "pairing-withdrawals";
 // Measure from the local commit, never the remote QR's clock. This covers
 // the joiner's whole control and bootstrap window plus a clock correction.
 const RECOVERY_WINDOW: Duration = Duration::from_millis(
-    PAIRING_SESSION_CONTROL_TTL_MS + PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS + ALLOWED_CLOCK_SKEW_MS,
+    PAIRING_SESSION_CONTROL_TTL_MS
+        + PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS
+        + ALLOWED_CLOCK_SKEW_MS,
 );
 const RECORD_BYTES: usize = 32 + 32 + 4;
 
@@ -59,7 +70,10 @@ impl PendingWithdrawal {
 impl HubApp {
     fn withdrawal_path(&self, record: PendingWithdrawal) -> PathBuf {
         let key = blake3::hash(&record.encode()).to_hex();
-        self.store().data_dir().join(JOURNAL_DIR).join(format!("{key}.journal"))
+        self.store()
+            .data_dir()
+            .join(JOURNAL_DIR)
+            .join(format!("{key}.journal"))
     }
 
     pub(crate) fn record_pairing_withdrawal(&self, authorized: &AuthorizedPairingDevice) {
@@ -97,7 +111,12 @@ impl HubApp {
     pub(crate) fn expire_pairing_withdrawals_for_test(&self) {
         let expired = std::time::SystemTime::now() - RECOVERY_WINDOW - Duration::from_secs(1);
         for path in self.withdrawal_records() {
-            fs::File::options().write(true).open(path).unwrap().set_modified(expired).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(expired)
+                .unwrap();
         }
     }
 
@@ -105,11 +124,18 @@ impl HubApp {
         let directory = self.store().data_dir();
         // Account for an interrupted 0.0.3 approval in the original slot.
         let single = directory.join(JOURNAL_FILE);
-        let records = fs::read_dir(directory.join(JOURNAL_DIR)).ok().into_iter().flatten()
+        let records = fs::read_dir(directory.join(JOURNAL_DIR))
+            .ok()
+            .into_iter()
+            .flatten()
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .filter(|path| path.extension().is_some_and(|ext| ext == "journal"));
-        single.is_file().then_some(single).into_iter().chain(records)
+        single
+            .is_file()
+            .then_some(single)
+            .into_iter()
+            .chain(records)
     }
 
     /// Cleanup never owns another approval's record. Missing clocks, damaged
@@ -119,25 +145,46 @@ impl HubApp {
         if records.is_empty() {
             return Ok(false);
         }
-        let devices = self.devices().list_readonly().map_err(PairingApprovalError::Withdraw)?;
-        let pending = devices.devices.iter().filter(|d| d.status == crate::DeviceAuthorityStatus::Pending)
-            .map(|d| (d.device_id, d.device_generation)).collect::<std::collections::HashSet<_>>();
+        let devices = self
+            .devices()
+            .list_readonly()
+            .map_err(PairingApprovalError::Withdraw)?;
+        let pending = devices
+            .devices
+            .iter()
+            .filter(|d| d.status == crate::DeviceAuthorityStatus::Pending)
+            .map(|d| (d.device_id, d.device_generation))
+            .collect::<std::collections::HashSet<_>>();
         let mut settled = false;
         let mut failure = None;
         for path in records {
-            let Ok(metadata) = fs::symlink_metadata(&path) else {continue};
-            if !metadata.is_file() || metadata.len() != RECORD_BYTES as u64 {continue}
-            let Some(record) = fs::read(&path).ok().and_then(|bytes| PendingWithdrawal::decode(&bytes)) else {continue};
-            if record.account_id != devices.account_id
-                || (path != self.store().data_dir().join(JOURNAL_FILE) && path != self.withdrawal_path(record)) {
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !metadata.is_file() || metadata.len() != RECORD_BYTES as u64 {
                 continue;
             }
-            if !pending.contains(&(record.device_id,record.device_generation)) {
+            let Some(record) = fs::read(&path)
+                .ok()
+                .and_then(|bytes| PendingWithdrawal::decode(&bytes))
+            else {
+                continue;
+            };
+            if record.account_id != devices.account_id
+                || (path != self.store().data_dir().join(JOURNAL_FILE)
+                    && path != self.withdrawal_path(record))
+            {
+                continue;
+            }
+            if !pending.contains(&(record.device_id, record.device_generation)) {
                 clear_record(&path);
                 settled = true;
                 continue;
             }
-            let age = metadata.modified().ok().and_then(|modified| modified.elapsed().ok());
+            let age = metadata
+                .modified()
+                .ok()
+                .and_then(|modified| modified.elapsed().ok());
             if age.is_none_or(|age| age < RECOVERY_WINDOW) {
                 continue;
             }
@@ -149,17 +196,24 @@ impl HubApp {
         failure.map_or(Ok(settled), Err)
     }
 
-    async fn finish_pairing_withdrawal(&self, path: &Path, record: PendingWithdrawal) -> Result<bool, PairingApprovalError> {
-            let Ok(root) = self.unlock_local_root_platform_user().await else {
-                return Ok(false);
-            };
-            if root.root().account_id() != record.account_id {
-                root.lock();
-                return Ok(false);
-            }
-            self.pairing_approval().withdraw_pending_generation(
-                root, record.account_id, record.device_id, record.device_generation,
-            )?;
+    async fn finish_pairing_withdrawal(
+        &self,
+        path: &Path,
+        record: PendingWithdrawal,
+    ) -> Result<bool, PairingApprovalError> {
+        let Ok(root) = self.unlock_local_root_platform_user().await else {
+            return Ok(false);
+        };
+        if root.root().account_id() != record.account_id {
+            root.lock();
+            return Ok(false);
+        }
+        self.pairing_approval().withdraw_pending_generation(
+            root,
+            record.account_id,
+            record.device_id,
+            record.device_generation,
+        )?;
         clear_record(path);
         Ok(true)
     }

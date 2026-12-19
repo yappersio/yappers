@@ -1244,7 +1244,10 @@ impl JoinerPairingAttemptError {
             }
             Self::Recovery(PairingRecoveryError::Withdrawn) => PairingFailureSnapshot::Withdrawn,
             Self::Fresh(DevicePairingError::Recovery(error))
-                if matches!(**error, PairingRecoveryError::Withdrawn) => PairingFailureSnapshot::Withdrawn,
+                if matches!(**error, PairingRecoveryError::Withdrawn) =>
+            {
+                PairingFailureSnapshot::Withdrawn
+            }
             Self::Fresh(DevicePairingError::Timeout) => PairingFailureSnapshot::TimedOut,
             Self::Fresh(DevicePairingError::DeviceLimitReached) => {
                 PairingFailureSnapshot::DeviceLimit

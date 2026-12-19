@@ -1049,7 +1049,9 @@ impl PendingDevicePairing {
 /// Asks the account for this attempt's bootstrap until one is installed, by this ask or by the
 /// approver's own delivery. Without a staged identity to ask with, it never resolves and the
 /// wait is the approver's delivery alone.
-async fn ask_for_bootstrap(recovery: Option<PendingPairingRecovery>) -> Result<PendingPairingRecovery, PairingRecoveryError> {
+async fn ask_for_bootstrap(
+    recovery: Option<PendingPairingRecovery>,
+) -> Result<PendingPairingRecovery, PairingRecoveryError> {
     let Some(mut recovery) = recovery else {
         return pending().await;
     };

@@ -397,13 +397,19 @@ impl<'app> PairingApprovalUseCases<'app> {
             root.lock();
             return Ok(AbandonedPairingWithdrawal::AlreadyRevoked);
         }
-        self.withdraw_pending_generation(root,account_id,device_id,device_generation)
+        self.withdraw_pending_generation(root, account_id, device_id, device_generation)
     }
 
     fn withdraw_pending_generation(
-        &self, root: RootVaultSession, account_id: AccountId, device_id: DeviceId, device_generation: u32,
-    ) -> Result<AbandonedPairingWithdrawal,PairingApprovalError> {
-        use crate::DeviceManagementError::{StaleAccountView,StaleRevokeCeremony,DeviceGenerationNotActive};
+        &self,
+        root: RootVaultSession,
+        account_id: AccountId,
+        device_id: DeviceId,
+        device_generation: u32,
+    ) -> Result<AbandonedPairingWithdrawal, PairingApprovalError> {
+        use crate::DeviceManagementError::{
+            DeviceGenerationNotActive, StaleAccountView, StaleRevokeCeremony,
+        };
         let devices = self.app.devices();
         // A retry prepares against a fresh snapshot. Check pending membership
         // in that very snapshot so an intervening activation always wins.
@@ -412,12 +418,25 @@ impl<'app> PairingApprovalUseCases<'app> {
             attempt += 1;
             match devices.withdraw_pending(&root, device_id, device_generation) {
                 Ok(_) => break Ok(AbandonedPairingWithdrawal::Withdrawn),
-                Err(error @ (StaleAccountView | StaleRevokeCeremony | DeviceGenerationNotActive)) => {
-                    match pairing_generation_state(self.app.store(), account_id, device_id, device_generation)? {
-                        PairingGenerationState::Active => break Ok(AbandonedPairingWithdrawal::Activated),
-                        PairingGenerationState::Revoked => break Ok(AbandonedPairingWithdrawal::AlreadyRevoked),
+                Err(
+                    error @ (StaleAccountView | StaleRevokeCeremony | DeviceGenerationNotActive),
+                ) => {
+                    match pairing_generation_state(
+                        self.app.store(),
+                        account_id,
+                        device_id,
+                        device_generation,
+                    )? {
+                        PairingGenerationState::Active => {
+                            break Ok(AbandonedPairingWithdrawal::Activated);
+                        }
+                        PairingGenerationState::Revoked => {
+                            break Ok(AbandonedPairingWithdrawal::AlreadyRevoked);
+                        }
                         PairingGenerationState::Pending if attempt < 4 => continue,
-                        PairingGenerationState::Pending => break Err(PairingApprovalError::Withdraw(error)),
+                        PairingGenerationState::Pending => {
+                            break Err(PairingApprovalError::Withdraw(error));
+                        }
                     }
                 }
                 Err(error) => break Err(PairingApprovalError::Withdraw(error)),
