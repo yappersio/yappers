@@ -559,6 +559,36 @@ async fn stale_catalog_then_two_recovery_refusals_resume_the_admitted_device() {
     .expect("a completed admission must not depend on the recovery budget");
 }
 
+#[tokio::test]
+async fn review_removed_after_install_retains_identity_until_explicit_return_to_setup() {
+    let fixture = staged_target(true).await;
+    let session = fixture.qr.offer.session_id;
+    let recovery = PendingPairingRecovery::start(
+        Arc::clone(&fixture.target), EndpointMode::LocalOnly, session, &hub_net::RelayChoice::Default,
+    ).await.unwrap();
+    recovery.recover_bootstrap().await.unwrap();
+    let target = fixture.target.store();
+    let installed = target.pending_paired_identity().unwrap().unwrap();
+    let removal = fixture.source.devices().prepare_revoke(
+        installed.device_id(), installed.device_generation(),
+    ).unwrap();
+    fixture.source.devices().commit_revoke(
+        fixture.source.unlock_local_root_windows().unwrap(), removal,
+    ).unwrap();
+    let error = recovery.complete_until(std::future::pending(), |_| {}).await.unwrap_err();
+    assert_eq!(error.to_string(), "pairing approval withdrawn");
+    assert_eq!(target.bound_pairing_identity(session).unwrap().unwrap().device_id(), installed.device_id());
+    assert!(!target.current_pairing_attempt().unwrap().unwrap().discarding);
+    target.request_pairing_discard(session).unwrap();
+    target.finish_pairing_discard(session).await.unwrap();
+    let next = PendingDevicePairing::start(Arc::clone(&fixture.target), EndpointMode::LocalOnly,
+        &hub_net::RelayChoice::Default).await.unwrap();
+    assert_ne!(next.session_id(), session);
+    assert!(next.complete_until(std::future::ready(()), |_| {}).await.is_err());
+    fixture.server.shutdown().await.unwrap();
+    fixture.mailbox.close().await;
+}
+
 /// The kill can land after durable staging but before the root ever sees the
 /// proposal. A generic recovery refusal must preserve that identity; only the
 /// user's explicit cancellation may return the joiner to setup.

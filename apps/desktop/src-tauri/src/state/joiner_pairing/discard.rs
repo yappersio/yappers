@@ -23,6 +23,30 @@ pub(super) fn parse_session_id(value: &str) -> Result<PairingSessionId, DesktopS
     Ok(PairingSessionId::from_bytes(bytes))
 }
 
+fn allow_dormant_discard(status: &hub_app::PairingRecoveryStatus, _confirmed_installed: bool) -> bool {
+    !(status.kind == hub_app::PairingRecoveryKind::Resumable && status.stage.is_some())
+}
+
+#[test]
+fn review_installed_recovery_requires_explicit_return_and_protects_ready() {
+    use hub_store::PairingBootstrapStage;
+    let mut status = hub_app::PairingRecoveryStatus {
+        session_id: PairingSessionId::from_bytes([17; 16]),
+        account_id: Some(hub_core::ids::AccountId::from_bytes([8; 32])),
+        kind: hub_app::PairingRecoveryKind::Resumable,
+        stage: None,
+    };
+    for stage in [PairingBootstrapStage::CatchingUp, PairingBootstrapStage::HistoryUnavailable] {
+        status.stage = Some(stage);
+        assert!(!allow_dormant_discard(&status, false));
+        assert!(allow_dormant_discard(&status, true));
+    }
+    status.stage = Some(PairingBootstrapStage::Ready);
+    assert!(!allow_dormant_discard(&status, true));
+    status.stage = None;
+    assert!(!allow_dormant_discard(&status, true));
+}
+
 impl DesktopState {
     pub async fn cancel_joiner_pairing(
         &self,
@@ -93,7 +117,7 @@ impl DesktopState {
             if status.session_id != expected {
                 return Err(DesktopStateError::PairingNotActive);
             }
-            if status.kind == hub_app::PairingRecoveryKind::Resumable && status.stage.is_some() {
+            if !allow_dormant_discard(&status, false) {
                 return Err(DesktopStateError::PairingRecovery);
             }
             self.app
