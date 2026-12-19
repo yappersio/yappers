@@ -4968,11 +4968,16 @@ async fn an_off_lock_rotation_never_commits_over_a_device_revoked_while_it_seale
 #[test]
 fn off_lock_rotation_checks_revocation_with_a_password_vault() {
     let bob = TestAccount::create("rot-revoke-bob");
-    let root = bob.app.store().vault().unlock_root_password(
-        hub_store::VaultKey::new(bob.account_id(), hub_crypto::VaultRecordKind::Root),
-        &VaultPassword::new(&bob.password),
-        1_000,
-    ).unwrap();
+    let root = bob
+        .app
+        .store()
+        .vault()
+        .unlock_root_password(
+            hub_store::VaultKey::new(bob.account_id(), hub_crypto::VaultRecordKind::Root),
+            &VaultPassword::new(&bob.password),
+            1_000,
+        )
+        .unwrap();
     check_revocation_during_rotation(bob, &root.backup_words());
 }
 

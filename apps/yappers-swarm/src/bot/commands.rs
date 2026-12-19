@@ -254,7 +254,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             Ok(to_json(&bot.state.set_mailbox_settings(setting).await?)?)
         }
         "dm_page" => Ok(to_json(
-            &bot.state.conversation_page(a.str("peer")?, a.opt_str("beforeSeq")).await?,
+            &bot.state
+                .conversation_page(a.str("peer")?, a.opt_str("beforeSeq"))
+                .await?,
         )?),
         "dm_count" => view::count_dm(bot, &a.str("peer")?, &a.str("nonce")?).await,
         "dm_history_share_state" => Ok(to_json(

@@ -205,18 +205,18 @@ async fn open_content_storage(state: Arc<DesktopState>) {
 
 /// `lib.rs`'s `spawn_content_gc`: maintenance every 15 minutes.
 async fn content_gc(state: Arc<DesktopState>) {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        crate::content_gc_loop(interval, crate::CONTENT_GC_TIMING, |run| {
-            let state = Arc::clone(&state);
-            async move {
-                match run {
-                    crate::ContentGcRun::Maintenance => state.run_content_gc_maintenance().await,
-                    crate::ContentGcRun::Retry => state.retry_content_gc_collection().await,
-                }
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    crate::content_gc_loop(interval, crate::CONTENT_GC_TIMING, |run| {
+        let state = Arc::clone(&state);
+        async move {
+            match run {
+                crate::ContentGcRun::Maintenance => state.run_content_gc_maintenance().await,
+                crate::ContentGcRun::Retry => state.retry_content_gc_collection().await,
             }
-        })
-        .await;
+        }
+    })
+    .await;
 }
 
 /// `lib.rs`'s `spawn_backup_production`, with its quiet period and gap.

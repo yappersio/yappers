@@ -52,7 +52,9 @@ fn interrupted_comparison(pairing: &Value, killed_session: Option<&str>) -> bool
     let Some(session) = killed_session.filter(|id| !id.is_empty()) else {
         return false;
     };
-    let current = pairing["session_id"].as_str().or_else(|| pairing["sessionId"].as_str());
+    let current = pairing["session_id"]
+        .as_str()
+        .or_else(|| pairing["sessionId"].as_str());
     current == Some(session)
         && (pairing["state"] == "connecting"
             || (pairing["state"] == "comparing" && pairing["confirmed"] == false))
@@ -60,8 +62,19 @@ fn interrupted_comparison(pairing: &Value, killed_session: Option<&str>) -> bool
 
 #[test]
 fn pairing_restart_requires_the_old_session_to_be_gone() {
-    for state in ["connecting", "comparing", "catching_up", "installing", "cancelling", "recovery", "unknown"] {
-        assert!(!may_start_fresh(&json!({"state":state, "sessionId":"held"})), "{state}");
+    for state in [
+        "connecting",
+        "comparing",
+        "catching_up",
+        "installing",
+        "cancelling",
+        "recovery",
+        "unknown",
+    ] {
+        assert!(
+            !may_start_fresh(&json!({"state":state, "sessionId":"held"})),
+            "{state}"
+        );
     }
     assert!(!may_start_fresh(&json!({"session_id":"held"})));
     assert!(may_start_fresh(&Value::Null));
@@ -413,7 +426,9 @@ impl Faults {
         let code = answer.result["pairingCode"]
             .as_str()
             .ok_or("no pairing code")?;
-        let session = answer.result["sessionId"].as_str().ok_or("no pairing session")?;
+        let session = answer.result["sessionId"]
+            .as_str()
+            .ok_or("no pairing session")?;
         Ok((code.to_owned(), session.to_owned()))
     }
 
@@ -500,9 +515,13 @@ impl Faults {
                 ));
             };
             if interrupted_comparison(pairing, killed_session)
-                && self.approver_has_no_device(approver, proposed_device.as_deref()).await
+                && self
+                    .approver_has_no_device(approver, proposed_device.as_deref())
+                    .await
             {
-                let cancelled = self.call(joiner, "pairing_cancel", json!({"sessionId": session})).await;
+                let cancelled = self
+                    .call(joiner, "pairing_cancel", json!({"sessionId": session}))
+                    .await;
                 cancel(steps, cancelled.map(|_| ()).map_err(|error| error.code()));
                 // Cancellation is asynchronous. Re-read the native state
                 // before deciding whether another code can be started.
@@ -623,10 +642,12 @@ impl Faults {
             return false;
         };
         info["accountReady"] == true
-            && info["devices"]
-                .as_array()
-                .is_some_and(|devices| !devices.is_empty() && devices.iter().all(|device|
-                    device["deviceId"].as_str().is_some_and(|id| id != proposed)))
+            && info["devices"].as_array().is_some_and(|devices| {
+                !devices.is_empty()
+                    && devices
+                        .iter()
+                        .all(|device| device["deviceId"].as_str().is_some_and(|id| id != proposed))
+            })
     }
 
     /// Three pairings of the pairing subject, each with a kill: the joiner
@@ -676,7 +697,11 @@ impl Faults {
                     steps.push("joiner killed before the approval".to_owned());
                 }
                 Some(after) => {
-                    let words = crate::orch::exec::Exec::answer_pairing_words(&self.fleet, &joiner, &approver);
+                    let words = crate::orch::exec::Exec::answer_pairing_words(
+                        &self.fleet,
+                        &joiner,
+                        &approver,
+                    );
                     let approval = {
                         let fleet = Arc::clone(&self.fleet);
                         let approver = approver.clone();
@@ -716,7 +741,13 @@ impl Faults {
             );
             let proposed_device = pairing_device_id(&code);
             let ready = self
-                .finish_pairing(&joiner, &approver, proposed_device.as_deref(), (killed == approver).then_some(session.as_str()), &mut steps)
+                .finish_pairing(
+                    &joiner,
+                    &approver,
+                    proposed_device.as_deref(),
+                    (killed == approver).then_some(session.as_str()),
+                    &mut steps,
+                )
                 .await;
             let joined = self
                 .info(&joiner)

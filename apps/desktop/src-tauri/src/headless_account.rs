@@ -24,8 +24,15 @@ use hub_core::sync::LockExt;
 use hub_crypto::{VaultPassword, WebxdcAddressKey};
 use hub_store::WebxdcPlace;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf, sync::{Arc, Mutex}};
-use tokio::{sync::{broadcast, watch}, task::JoinSet};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tokio::{
+    sync::{broadcast, watch},
+    task::JoinSet,
+};
 
 impl From<DesktopStateError> for AccountError {
     fn from(error: DesktopStateError) -> Self {
@@ -67,7 +74,10 @@ impl Drop for Closing {
 
 pub(crate) async fn wait_for_bot_close(dir: &std::path::Path) {
     let key = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
-    let waiting = CLOSING.lock_unpoisoned().get(&key).map(watch::Sender::subscribe);
+    let waiting = CLOSING
+        .lock_unpoisoned()
+        .get(&key)
+        .map(watch::Sender::subscribe);
     if let Some(mut done) = waiting {
         // Removing the sender signals all waiters, including late polls.
         let _ = done.changed().await;
@@ -81,9 +91,13 @@ struct BotStartup {
 
 impl Drop for BotStartup {
     fn drop(&mut self) {
-        let Some(account) = self.account.take() else { return };
+        let Some(account) = self.account.take() else {
+            return;
+        };
         let key = account.state.app().store().data_dir().to_owned();
-        CLOSING.lock_unpoisoned().insert(key.clone(), watch::channel(()).0);
+        CLOSING
+            .lock_unpoisoned()
+            .insert(key.clone(), watch::channel(()).0);
         let closing = Closing(key);
         self.runtime.spawn(async move {
             account.shutdown().await;
@@ -268,7 +282,11 @@ impl HeadlessAccount {
         if let Some(password) = password {
             state.app_unlock(password).await?;
         }
-        Ok(Self { state, data_dir, workers: Mutex::default() })
+        Ok(Self {
+            state,
+            data_dir,
+            workers: Mutex::default(),
+        })
     }
 
     /// Flags the account as a bot (a BOT badge by its name everywhere), giving it the profile
