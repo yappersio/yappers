@@ -209,6 +209,7 @@ export const onboardingMessages = {
   pauseSync: "Pause sync",
   resumeSync: "Resume sync",
   historyUnavailable: "Bring one of your other devices online to retrieve account history.",
+  pairingApprovalReceived: "Approval received. Keep your other device open and resume sync here.",
   pairingApprovalUnconfirmed: "This device has not received the approval yet. Resume if the other device approved, or return to setup and pair again.",
   pairingReturnToSetup: "Return to setup",
   syncCanResume: "The sync can pick up where it left off.",

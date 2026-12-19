@@ -214,6 +214,7 @@ export const onboardingMessages = {
   pauseSync: "Suspendre la synchro",
   resumeSync: "Reprendre la synchro",
   historyUnavailable: "Mets un de tes autres appareils en ligne pour récupérer l'historique du compte.",
+  pairingApprovalReceived: "Approbation reçue. Garde ton autre appareil ouvert et reprends la synchronisation ici.",
   pairingApprovalUnconfirmed: "Cet appareil n'a pas encore reçu l'approbation. Reprends si l'autre appareil a approuvé, ou reviens à la configuration et associe à nouveau.",
   pairingReturnToSetup: "Revenir à la configuration",
   syncCanResume: "La synchro peut reprendre là où elle s'est arrêtée.",

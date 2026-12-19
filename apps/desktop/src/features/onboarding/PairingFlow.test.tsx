@@ -30,7 +30,7 @@ function buttons(html: string): string[] {
 
 describe("interrupted pairing", () => {
   for (const discard_started of [false, true]) {
-    it(`offers only discard with prior cleanup ${discard_started}`, () => {
+    it(`offers discard and log export with prior cleanup ${discard_started}`, () => {
       const html = render({ session_id: "orphan", state: "discard_required", discard_started, reason: "interrupted" });
       expect(buttons(html)).toHaveLength(2);
       expect(html).toContain('data-variant="danger"');
@@ -55,7 +55,8 @@ describe("interrupted pairing", () => {
     const html = render({ session_id: "orphan", state: "cancelling" });
     const all = buttons(html);
     expect(all).toHaveLength(2);
-    expect(all[0]).toContain('aria-busy="true"');
+    expect(all[0]).not.toContain("disabled");
+    expect(all[1]).toContain('aria-busy="true"');
     expect(html).toContain("Cancelling pairing");
     expect(html).toMatch(/data-scope="status" data-part="stage" data-state="running"/);
   });

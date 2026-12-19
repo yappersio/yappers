@@ -211,6 +211,7 @@ export const onboardingMessages = {
   pauseSync: "Sync pausieren",
   resumeSync: "Sync fortsetzen",
   historyUnavailable: "Bring eines deiner anderen Geräte online, um den Kontoverlauf abzurufen.",
+  pairingApprovalReceived: "Bestätigung erhalten. Lass das andere Gerät eingeschaltet und setze den Sync hier fort.",
   pairingApprovalUnconfirmed: "Dieses Gerät hat die Bestätigung noch nicht erhalten. Setze fort, wenn das andere Gerät bestätigt hat, oder kehre zur Einrichtung zurück und koppele erneut.",
   pairingReturnToSetup: "Zurück zur Einrichtung",
   syncCanResume: "Der Sync kann dort fortsetzen, wo er aufgehört hat.",

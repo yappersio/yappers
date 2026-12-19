@@ -3,12 +3,11 @@
 // countdown ("Expires in 4:32", paused while the window is hidden, with
 // announcements at one minute, 30 and 10 seconds), the code to copy and
 // Cancel; an expired code says so until the backend reports the new state.
-// During catch-up a pause keeps the installed device for Resume. Recovery and failure show their result in the same
-// fixed stage. The pre-product card supplies the title and actions, so the flow keeps its frame
-// (a modal would replace it and add a close the flow must not have).
+// Pausing catch-up keeps the installed device for Resume. Recovery and
+// failure use the same card and status stage.
 // Only unconfirmed recovery offers a return to setup. Every stage can export diagnostics.
 
-import { RefreshCw } from "lucide-react";
+import { Pause, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { JoinerPairingSnapshot } from "../../bridge/backend";
@@ -67,14 +66,16 @@ export function PairingFlow({
     }
   }, [pairing, copy.pairingRefreshed, copy.pairingOldCodeEnded]);
   const back = { label: messages.common.back, onBack: onCancel, disabled: pending };
+  const pausing = pairing.state === "catching_up" || pairing.state === "installing";
+  const ActionIcon = pausing ? Pause : CloseIcon;
   const cancel = (busy: boolean) => (
     <HubButton
-      icon={<CloseIcon aria-hidden="true" size={18} />}
+      icon={<ActionIcon aria-hidden="true" size={18} />}
       state={Boolean(busy) ? "busy" : "idle"}
       disabled={pending}
       onClick={onCancel}
     >
-      {pairing.state === "catching_up" || pairing.state === "installing" ? copy.pauseSync : messages.common.cancel}
+      {pausing ? copy.pauseSync : messages.common.cancel}
     </HubButton>
   );
   switch (pairing.state) {
@@ -104,7 +105,7 @@ export function PairingFlow({
           title={copy.comparisonTitle}
           feedback={<ErrorLine error={error} />}
           feedbackLines={error ? 1 : 0}
-          actions={<>{cancel(false)}<SaveLogsButton /></>}
+          actions={<><SaveLogsButton />{cancel(false)}</>}
         >
           {nameField}
           <ComparisonWords
@@ -179,9 +180,11 @@ export function PairingFlow({
               ? copy.pairingApprovalUnconfirmed
               : pairing.history_unavailable
                 ? copy.historyUnavailable
-                : pairing.reason === "interrupted"
-                  ? copy.syncCanResume
-                  : copy.failureDetail(pairing.reason)
+                : pairing.reason === "source_unavailable"
+                  ? copy.pairingApprovalReceived
+                  : pairing.reason === "interrupted"
+                    ? copy.syncCanResume
+                    : copy.failureDetail(pairing.reason)
           }
           error={error}
           actions={
@@ -293,7 +296,7 @@ function WaitingPairing({
       lead={<p>{copy.pairDeviceDetail}</p>}
       feedback={<ErrorLine error={error} />}
       feedbackLines={error ? 1 : 0}
-      actions={<>{refresh}{cancel}<SaveLogsButton /></>}
+      actions={<><SaveLogsButton />{cancel}{refresh}</>}
     >
       {nameField}
       <PairingCodeDisplay
@@ -357,7 +360,7 @@ function PairingProgress({
       back={back}
       status
       feedback={<ErrorLine error={error} />}
-      actions={<>{cancel}<SaveLogsButton /></>}
+      actions={<><SaveLogsButton />{cancel}</>}
     >
       {nameField}
       <HubStatusStage step={detail} />
@@ -383,7 +386,7 @@ function PairingResult({
       title={title}
       feedback={<ErrorLine error={error} />}
       feedbackLines={2}
-      actions={<>{actions}<SaveLogsButton /></>}
+      actions={<><SaveLogsButton />{actions}</>}
     >
       <HubStatusStage step="" result={detail} />
     </OnboardingCard>
