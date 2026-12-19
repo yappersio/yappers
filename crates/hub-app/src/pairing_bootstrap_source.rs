@@ -176,6 +176,26 @@ impl PairingBootstrapSource {
         let account_id = proposal.requested_account_id;
         let governance = load_current_governance(store, account_id)?;
         let complete = governance.complete();
+        // Only an authenticated proposal whose exact keys, endpoint and
+        // generation appear in signed, revoked governance gets this notice.
+        // Missing and conflicting authorizations remain indistinguishable.
+        let removed = complete.reduction().devices.iter()
+            .find(|device| device.device_id == proposal.initiator_device_id)
+            .and_then(|device| device.generations.iter()
+                .find(|generation| generation.device_generation == proposal.proposed_device_generation))
+            .is_some_and(|generation| !generation.freezes.is_empty()
+                && !generation.conflicting_authorizations
+                && generation.authorization.as_ref().is_some_and(|entry|
+                    entry.signing_public_key == proposal.signing_public_key
+                    && entry.encryption_public_key == proposal.encryption_public_key
+                    && entry.iroh_endpoint_id == proposal.stable_device_proof.unsigned.iroh_endpoint_id));
+        if removed {
+            validate_active_source(
+                complete.authority_snapshot()?.manifest(), &source,
+                request.unsigned.source, request.unsigned.source_endpoint_id,
+            )?;
+            return Err(PairingBootstrapSourceError::Withdrawn);
+        }
         let authorization = selected_authorization_for_proposal(
             complete.reduction(),
             proposal,
@@ -726,6 +746,8 @@ fn exact_ancestor_closure(
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairingBootstrapSourceError {
+    #[error("pairing approval withdrawn")]
+    Withdrawn,
     #[error("pairing authorization does not match the transcript or durable governance")]
     AuthorizationMismatch,
     #[error("pairing authorization manifest does not match complete governance")]

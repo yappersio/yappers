@@ -4,7 +4,6 @@ use crate::{AccountNetworkSupervisor, PairingOrigin, AccountPairingApprovalError
 use hub_crypto::{DeviceKeyBundle, OsEntropy, prepare_pairing_recovery_request};
 use hub_core::pairing_recovery::PairingRecoveryDeviceSelector;
 use hub_net::PairingRecoveryClient;
-use std::time::{SystemTime, Duration};
 
 struct Owner {
     app: Arc<HubApp>,
@@ -75,22 +74,6 @@ impl Owner {
         Pending {device, transport, authorized, proposal, qr}
     }
 
-    fn expire_records(&self) {
-        let old = SystemTime::now() - Duration::from_secs(3600);
-        for entry in std::fs::read_dir(self.directory.path()).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_name().to_string_lossy().starts_with("pairing-withdrawal") {
-                if entry.path().is_dir() {
-                    for record in std::fs::read_dir(entry.path()).unwrap() {
-                        std::fs::File::options().write(true).open(record.unwrap().path()).unwrap().set_modified(old).unwrap();
-                    }
-                } else {
-                    std::fs::File::options().write(true).open(entry.path()).unwrap().set_modified(old).unwrap();
-                }
-            }
-        }
-    }
-
     fn status(&self, pending: &Pending) -> crate::DeviceAuthorityStatus {
         self.app.devices().list().unwrap().devices.into_iter()
             .find(|entry| entry.device_id == pending.device.device_id()).unwrap().status
@@ -128,7 +111,7 @@ async fn review_same_code_after_interrupted_refresh_keeps_resume_working() {
     let pending = owner.approve().await;
     // The route refresh did not run after the committed approval. Even if
     // cleanup is due, the same code must not trigger its own withdrawal.
-    owner.expire_records();
+    owner.app.expire_pairing_withdrawals_for_test();
     assert!(matches!(owner.network.begin_pairing_approval(&pending.qr,PairingOrigin::ScannedOffer).await,
         Err(AccountPairingApprovalError::Approval(error)) if matches!(*error,PairingApprovalError::CodeAlreadyUsed)));
     assert_eq!(owner.status(&pending), crate::DeviceAuthorityStatus::Pending);
@@ -140,7 +123,7 @@ async fn review_same_code_after_interrupted_refresh_keeps_resume_working() {
 async fn review_failed_withdrawal_neither_blocks_new_pairing_nor_loses_old_record() {
     let mut owner = Owner::new().await;
     let old = owner.approve().await;
-    owner.expire_records();
+    owner.app.expire_pairing_withdrawals_for_test();
     let fail = owner.directory.path().join("test-stale-withdrawal");
     std::fs::write(&fail, []).unwrap();
     let directory = tempfile::tempdir().unwrap();
@@ -152,6 +135,7 @@ async fn review_failed_withdrawal_neither_blocks_new_pairing_nor_loses_old_recor
     drop(joiner);
     let fresh = owner.approve().await;
     std::fs::remove_file(fail).unwrap();
+    std::fs::write(owner.directory.path().join("test-stale-once"), []).unwrap();
     assert!(owner.app.finish_pairing_withdrawals().await.unwrap());
     assert_eq!(owner.status(&old), crate::DeviceAuthorityStatus::Revoked);
     assert_eq!(owner.status(&fresh), crate::DeviceAuthorityStatus::Pending);
@@ -162,7 +146,7 @@ async fn review_failed_withdrawal_neither_blocks_new_pairing_nor_loses_old_recor
 async fn review_withdrawn_joiner_gets_a_specific_response_without_bootstrap() {
     let owner = Owner::new().await;
     let pending = owner.approve().await;
-    owner.expire_records();
+    owner.app.expire_pairing_withdrawals_for_test();
     assert!(owner.app.finish_pairing_withdrawals().await.unwrap());
     assert_eq!(owner.status(&pending), crate::DeviceAuthorityStatus::Revoked);
     let error = owner.recover(&pending).await.unwrap_err();

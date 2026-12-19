@@ -213,6 +213,8 @@ export const onboardingMessages = {
   historyUnavailable: "Bring eines deiner anderen Geräte online, um den Kontoverlauf abzurufen.",
   pairingApprovalReceived: "Bestätigung erhalten. Lass das andere Gerät eingeschaltet und setze den Sync hier fort.",
   pairingApprovalUnconfirmed: "Dieses Gerät hat die Bestätigung noch nicht erhalten. Setze fort, wenn das andere Gerät bestätigt hat, oder kehre zur Einrichtung zurück und koppele erneut.",
+  pairingReturnTitle: "Zur Einrichtung zurückkehren?",
+  pairingReturnDetail: "Die unvollständige Kopplung und ihre Schlüssel werden von diesem Gerät entfernt. Die Daten auf deinen anderen Geräten bleiben erhalten. Falls dieses Gerät dort noch aufgeführt ist, entferne es vor der erneuten Kopplung.",
   pairingReturnToSetup: "Zurück zur Einrichtung",
   syncCanResume: "Der Sync kann dort fortsetzen, wo er aufgehört hat.",
   resume: "Fortsetzen",
@@ -237,6 +239,8 @@ export const onboardingMessages = {
         return "Dieses Gerät kann seine Schlüssel nicht speichern";
       case "interrupted":
         return "Kopplung wurde unterbrochen";
+      case "withdrawn":
+        return "Kopplung widerrufen";
       case "sync_refused":
         return "Sync nicht abgeschlossen";
       case "failed":
@@ -244,7 +248,9 @@ export const onboardingMessages = {
     }
   },
   failureDetail: (reason: PairingFailure): string =>
-    reason === "sync_refused"
+    reason === "withdrawn"
+      ? "Das andere Gerät meldet, dass dieses Gerät entfernt oder die Kopplung widerrufen wurde. Kehre zur Einrichtung zurück, um es erneut zu koppeln."
+      : reason === "sync_refused"
       ? "Ein Teil deines Kontos wurde nicht synchronisiert. Halte beide Geräte mit dem neuesten Yappers geöffnet und setze dann fort."
       : commandErrorMessage("de", "pairing_" + reason, "onboarding.failureDetail"),
   error: (code: string): string => commandErrorMessage("de", code, "onboarding.error"),

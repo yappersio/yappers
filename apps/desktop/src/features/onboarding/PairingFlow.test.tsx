@@ -89,7 +89,7 @@ describe("pairing progress", () => {
   });
 
   it("shows the reported removal and a way back when a device was withdrawn", () => {
-    const html = render({ session_id: "s", state: "recovery", history_unavailable: true, bootstrap_pending: false, reason: "withdrawn" } as JoinerPairingSnapshot);
+    const html = render({ session_id: "s", state: "recovery", history_unavailable: true, bootstrap_pending: false, reason: "withdrawn" });
     expect(html).toContain("Pairing approval withdrawn");
     expect(html).toContain("Return to setup");
     expect(html).not.toContain("Approval received");

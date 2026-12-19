@@ -855,13 +855,15 @@ pub async fn resume_device_pairing(
 #[tauri::command]
 pub async fn cancel_device_pairing(
     session_id: String,
+    confirmed_installed: Option<bool>,
     app: AppHandle,
     state: Active,
 ) -> Result<AppSnapshot, CommandError> {
-    let action = state
-        .cancel_joiner_pairing(&session_id)
-        .await
-        .map_err(CommandError::from)?;
+    let action = if confirmed_installed == Some(true) {
+        state.stop_joiner_pairing(&session_id, true).await
+    } else {
+        state.cancel_joiner_pairing(&session_id).await
+    }.map_err(CommandError::from)?;
     Ok(finish_pairing_action(app, state.runtime(), action))
 }
 

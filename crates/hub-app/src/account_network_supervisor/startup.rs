@@ -76,8 +76,8 @@ impl AccountNetworkSupervisor {
         };
         let runtime = supervisor.start_stable_runtime().await?;
         supervisor.runtime = Some(runtime);
-        // M21: a pairing approval a previous run could not finish withdraws the device it
-        // added, if that device never activated.
+        // An interrupted approval can still serve recovery. Only expired,
+        // still-pending generations are eligible for cleanup.
         if let Err(error) = supervisor.app.finish_pairing_withdrawals().await {
             tracing::warn!(
                 ?error,

@@ -23,8 +23,13 @@ pub(super) fn parse_session_id(value: &str) -> Result<PairingSessionId, DesktopS
     Ok(PairingSessionId::from_bytes(bytes))
 }
 
-fn allow_dormant_discard(status: &hub_app::PairingRecoveryStatus, _confirmed_installed: bool) -> bool {
-    !(status.kind == hub_app::PairingRecoveryKind::Resumable && status.stage.is_some())
+fn allow_dormant_discard(status: &hub_app::PairingRecoveryStatus, confirmed_installed: bool) -> bool {
+    use hub_store::PairingBootstrapStage;
+    match (status.kind, status.stage) {
+        (_, Some(PairingBootstrapStage::Ready)) => false,
+        (hub_app::PairingRecoveryKind::Resumable, Some(_)) => confirmed_installed,
+        _ => !confirmed_installed,
+    }
 }
 
 #[test]
@@ -52,6 +57,12 @@ impl DesktopState {
         &self,
         expected_session_id: &str,
     ) -> Result<JoinerPairingAction, DesktopStateError> {
+        self.stop_joiner_pairing(expected_session_id, false).await
+    }
+
+    pub(crate) async fn stop_joiner_pairing(
+        &self, expected_session_id: &str, confirmed_installed: bool,
+    ) -> Result<JoinerPairingAction, DesktopStateError> {
         let expected = parse_session_id(expected_session_id)?;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingNotActive);
@@ -67,6 +78,11 @@ impl DesktopState {
                 .lock()
                 .map_err(|_| DesktopStateError::StateUnavailable)?;
             if pairing.session_id() != Some(expected) {
+                return Err(DesktopStateError::PairingNotActive);
+            }
+            // A confirmation belongs only to the installed, stopped session
+            // that asked for it. It cannot cancel a concurrent resume.
+            if confirmed_installed && !matches!(&*pairing, JoinerPairingState::Recovery { stage: Some(_), .. }) {
                 return Err(DesktopStateError::PairingNotActive);
             }
             if let JoinerPairingState::Active(active) = &mut *pairing {
@@ -117,7 +133,7 @@ impl DesktopState {
             if status.session_id != expected {
                 return Err(DesktopStateError::PairingNotActive);
             }
-            if !allow_dormant_discard(&status, false) {
+            if !allow_dormant_discard(&status, confirmed_installed) {
                 return Err(DesktopStateError::PairingRecovery);
             }
             self.app

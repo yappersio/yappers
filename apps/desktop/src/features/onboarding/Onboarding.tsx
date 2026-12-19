@@ -28,6 +28,7 @@ import { IOSQrScanButton } from "../../shared/platform/IOSQrScanButton";
 import { canScanQr } from "../../shared/platform/canScanQr";
 import { classifyScannedQr } from "../../mobile/qrScanModel";
 import { SaveLogsButton } from "../settings/SaveLogsButton";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { runOnce } from "../../shared/hooks/singleFlight";
 import { ImportFlow } from "./import/ImportFlow";
 import type { UninitializedOnboardingStage } from "./model/deriveStage";
@@ -63,6 +64,7 @@ export function Onboarding({
 }: OnboardingProps) {
   const { messages } = useI18n();
   const copy = messages.onboarding;
+  const confirm = useConfirm();
   const [pending, setPending] = useState<Pending>(null);
   const [error, setError] = useState<string | null>(null);
   const [reverse, setReverse] = useState<"scan" | "manual" | null>(null);
@@ -155,6 +157,7 @@ export function Onboarding({
   async function onSession(
     command: (session: string) => Promise<AppSnapshot>,
     after?: () => void,
+    confirmReturn = false,
   ) {
     if (sessionId === null) return;
     const targetSession = sessionId;
@@ -165,6 +168,16 @@ export function Onboarding({
     setPending("session");
     setError(null);
     try {
+      if (confirmReturn) {
+        const answer = await confirm({
+          title: copy.pairingReturnTitle,
+          description: copy.pairingReturnDetail,
+          confirmLabel: copy.pairingReturnToSetup,
+          tone: "danger",
+          target: { key: targetSession, isCurrent: current },
+        });
+        if (answer.status !== "confirmed" || !current()) return;
+      }
       const snapshot = await command(targetSession);
       if (current()) {
         onImported(snapshot);
@@ -257,7 +270,14 @@ export function Onboarding({
         error={error}
         deviceName={deviceName}
         onDeviceNameChange={setPairingDeviceNameDraft}
-        onCancel={() => void runOnce(pairingCommand, () => onSession(cancelDevicePairing, onReturnToEntry))}
+        onCancel={() => void runOnce(pairingCommand, () => {
+          const recovery = stage.pairing.state === "recovery" ? stage.pairing : null;
+          return onSession(
+            (id) => cancelDevicePairing(id, recovery !== null && !recovery.bootstrap_pending),
+            onReturnToEntry,
+            recovery !== null,
+          );
+        })}
         onRetry={() => void startPairing()}
         onResume={() => void runOnce(pairingCommand, () => onSession(resumeDevicePairing))}
         onAnswerWords={(pairingSession, matches) => {

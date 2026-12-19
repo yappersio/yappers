@@ -238,6 +238,7 @@ pub(crate) enum PairingFailureSnapshot {
     Interrupted,
     /// 0.0.1 test #80: a device refused part of the catch-up; resuming retries it.
     SyncRefused,
+    Withdrawn,
     Failed,
 }
 

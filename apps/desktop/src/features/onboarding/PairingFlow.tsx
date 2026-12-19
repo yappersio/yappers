@@ -171,12 +171,13 @@ export function PairingFlow({
           cancel={cancel(true)}
         />
       );
-    case "recovery":
+    case "recovery": {
+      const withdrawn = pairing.reason === "withdrawn";
       return (
         <PairingResult
-          title={pairing.bootstrap_pending ? copy.pairingInterrupted : copy.resumeSync}
+          title={withdrawn ? copy.failureTitle(pairing.reason) : pairing.bootstrap_pending ? copy.pairingInterrupted : copy.resumeSync}
           detail={
-            pairing.bootstrap_pending
+            withdrawn ? copy.failureDetail(pairing.reason) : pairing.bootstrap_pending
               ? copy.pairingApprovalUnconfirmed
               : pairing.history_unavailable
                 ? copy.historyUnavailable
@@ -189,11 +190,9 @@ export function PairingFlow({
           error={error}
           actions={
             <>
-              {pairing.bootstrap_pending ? (
-                <HubButton disabled={pending} state={Boolean(pending) ? "busy" : "idle"} onClick={onCancel}>
-                  {copy.pairingReturnToSetup}
-                </HubButton>
-              ) : null}
+              <HubButton disabled={pending} state={pending ? "busy" : "idle"} onClick={onCancel}>
+                {copy.pairingReturnToSetup}
+              </HubButton>
               <HubButton
                 variant="primary"
                 size="lg"
@@ -207,6 +206,7 @@ export function PairingFlow({
           }
         />
       );
+    }
     case "discard_required":
       return (
         <PairingResult

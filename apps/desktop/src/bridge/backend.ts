@@ -215,6 +215,7 @@ export type PairingFailure =
   | "invitation_expired"
   | "invitation_unreachable"
   | "interrupted"
+  | "withdrawn"
   | "sync_refused"
   | "failed";
 
@@ -822,8 +823,9 @@ export function resumeDevicePairing(sessionId: string): Promise<AppSnapshot> {
   return invoke<unknown>("resume_device_pairing", { sessionId }).then(parseAppSnapshot);
 }
 
-export function cancelDevicePairing(sessionId: string): Promise<AppSnapshot> {
-  return invoke<unknown>("cancel_device_pairing", { sessionId }).then(parseAppSnapshot);
+export function cancelDevicePairing(sessionId: string, confirmedInstalled = false): Promise<AppSnapshot> {
+  const args = confirmedInstalled ? { sessionId, confirmedInstalled } : { sessionId };
+  return invoke<unknown>("cancel_device_pairing", args).then(parseAppSnapshot);
 }
 
 /** Answers the words; a picker sends the four words it picked for the host to compare. */

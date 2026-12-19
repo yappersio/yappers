@@ -204,6 +204,8 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   historyUnavailable: "Hesap geçmişini almak için diğer cihazlarından birini çevrimiçi yap.",
   pairingApprovalReceived: "Onay alındı. Diğer cihazını açık tut ve eşitlemeye buradan devam et.",
   pairingApprovalUnconfirmed: "Onay bu cihaza henüz ulaşmadı. Diğer cihaz onayladıysa devam et, onaylamadıysa kuruluma dönüp yeniden eşleştir.",
+  pairingReturnTitle: "Kuruluma dönülsün mü?",
+  pairingReturnDetail: "Bu cihazdaki tamamlanmamış eşleştirme ve anahtarları silinecek. Diğer cihazlarındaki veriler korunacak. Bu cihaz hâlâ listede görünüyorsa tekrar eşleştirmeden önce listeden kaldır.",
   pairingReturnToSetup: "Kuruluma dön",
   syncCanResume: "Yarım kalan eşitleme kaldığı yerden devam edebilir.",
   resume: "Devam et",
@@ -228,6 +230,8 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
         return "Bu cihaz anahtarlarını saklayamıyor";
       case "interrupted":
         return "Eşleştirme yarıda kaldı";
+      case "withdrawn":
+        return "Eşleştirme onayı geri çekildi";
       case "sync_refused":
         return "Eşitleme tamamlanmadı";
       case "failed":
@@ -235,7 +239,9 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
     }
   },
   failureDetail: (reason: PairingFailure): string =>
-    reason === "sync_refused"
+    reason === "withdrawn"
+      ? "Diğer cihazın, bu cihazın kaldırıldığını veya eşleştirme onayının geri çekildiğini bildiriyor. Yeniden eşleştirmek için kuruluma dön."
+      : reason === "sync_refused"
       ? "Hesabının bir kısmı eşitlenmedi. İki cihazda da Yappers'ın son sürümü açıkken devam et."
       : commandErrorMessage("tr", "pairing_" + reason, "onboarding.failureDetail"),
   error: (code: string): string => commandErrorMessage("tr", code, "onboarding.error"),

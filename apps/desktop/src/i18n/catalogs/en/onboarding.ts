@@ -211,6 +211,8 @@ export const onboardingMessages = {
   historyUnavailable: "Bring one of your other devices online to retrieve account history.",
   pairingApprovalReceived: "Approval received. Keep your other device open and resume sync here.",
   pairingApprovalUnconfirmed: "This device has not received the approval yet. Resume if the other device approved, or return to setup and pair again.",
+  pairingReturnTitle: "Return to setup?",
+  pairingReturnDetail: "This removes the unfinished pairing and its keys from this device. Your other devices keep their data. If this device is still listed there, remove it before pairing again.",
   pairingReturnToSetup: "Return to setup",
   syncCanResume: "The sync can pick up where it left off.",
   resume: "Resume",
@@ -235,6 +237,8 @@ export const onboardingMessages = {
         return "This device can't keep its keys";
       case "interrupted":
         return "Pairing was interrupted";
+      case "withdrawn":
+        return "Pairing approval withdrawn";
       case "sync_refused":
         return "Sync didn't finish";
       case "failed":
@@ -242,7 +246,9 @@ export const onboardingMessages = {
     }
   },
   failureDetail: (reason: PairingFailure): string =>
-    reason === "sync_refused"
+    reason === "withdrawn"
+      ? "Your other device reports that this device was removed or its approval was withdrawn. Return to setup to pair again."
+      : reason === "sync_refused"
       ? "Part of your account didn't sync. Keep both devices open on the latest Yappers, then resume."
       : commandErrorMessage("en", "pairing_" + reason, "onboarding.failureDetail"),
   error: (code: string): string => commandErrorMessage("en", code, "onboarding.error"),

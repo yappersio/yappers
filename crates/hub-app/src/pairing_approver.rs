@@ -30,10 +30,6 @@ impl PairingApproverServer {
         relays: &RelayChoice,
         gate: &dyn crate::PairingComparisonGate,
     ) -> Result<Self, PairingApproverError> {
-        // M21: an approval a previous run could not finish withdraws its device first.
-        if let Err(error) = app.finish_pairing_withdrawals().await {
-            tracing::warn!(?error, "pairing: an unfinished approval was not withdrawn");
-        }
         let node = app
             .unlock_local_device_platform_user()
             .await?
@@ -58,6 +54,9 @@ impl PairingApproverServer {
         if already_approved {
             node.shutdown().await;
             return Err(PairingApprovalError::CodeAlreadyUsed.into());
+        }
+        if let Err(error) = app.finish_pairing_withdrawals().await {
+            tracing::warn!(?error, "pairing: older pending approval cleanup deferred");
         }
         // #12: every failure from the bind on shuts the node down; it has no Drop that would.
         let mut entropy = OsEntropy;
@@ -333,6 +332,11 @@ impl PairingApproverServer {
             });
         let report = match report_result {
             Ok(report) => report,
+            Err(error @ PairingApproverError::BootstrapRetriesExhausted(_)) => {
+                root.lock();
+                let _ = router.shutdown().await;
+                return Err(error);
+            }
             Err(error) => {
                 return match withdraw_after_pairing_error(&app, root, &authorized, error).await {
                     Ok(report) => Ok(Self { router, report }),
@@ -344,7 +348,7 @@ impl PairingApproverServer {
             }
         };
         root.lock();
-        app.clear_pairing_withdrawal();
+        app.clear_pairing_withdrawal(&authorized);
         Ok(Self { router, report })
     }
 
@@ -440,7 +444,7 @@ async fn withdraw_after_failed_activation(
         .await
     {
         Ok(_) => {
-            app.clear_pairing_withdrawal();
+            app.clear_pairing_withdrawal(authorized);
             activation
         }
         Err(withdrawal) => PairingApproverError::PairingAndWithdrawal {
@@ -462,14 +466,14 @@ async fn withdraw_after_pairing_error(
         .await
     {
         Ok(crate::pairing_approval::AbandonedPairingWithdrawal::Activated) => {
-            app.clear_pairing_withdrawal();
+            app.clear_pairing_withdrawal(authorized);
             Ok(authorized.bootstrap_report())
         }
         Ok(
             crate::pairing_approval::AbandonedPairingWithdrawal::Withdrawn
             | crate::pairing_approval::AbandonedPairingWithdrawal::AlreadyRevoked,
         ) => {
-            app.clear_pairing_withdrawal();
+            app.clear_pairing_withdrawal(authorized);
             Err(pairing)
         }
         Err(withdrawal) => Err(PairingApproverError::PairingAndWithdrawal {
@@ -721,9 +725,9 @@ mod tests {
 
     /// M21: a panic after the authorization committed loses the authorization, so the
     /// approval leaves a durable record instead of ending the joiner (which could still finish
-    /// through pairing recovery); the next start withdraws the device that never activated.
+    /// through pairing recovery); only an expired, still-pending authorization can be withdrawn.
     #[tokio::test]
-    async fn a_panic_after_authorization_leaves_a_record_the_next_start_finishes() {
+    async fn a_panic_after_authorization_preserves_recovery_until_expiry() {
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             let (approver, joiner_task, approved, _directories) =
                 approve_failing(ApproverAuthorizationFailure::Panic).await;
@@ -732,6 +736,9 @@ mod tests {
             let _ = joiner_task.await;
             assert!(approver.pairing_withdrawal_pending());
             assert!(has_pending_device(&approver));
+            assert!(!approver.finish_pairing_withdrawals().await.unwrap());
+            assert!(has_pending_device(&approver));
+            approver.expire_pairing_withdrawals_for_test();
             assert!(approver.finish_pairing_withdrawals().await.unwrap());
             assert!(!approver.pairing_withdrawal_pending());
             assert!(!has_pending_device(&approver));

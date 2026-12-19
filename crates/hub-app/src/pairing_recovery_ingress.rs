@@ -43,6 +43,7 @@ fn source_unavailable(
     error: PairingBootstrapSourceError,
 ) -> PairingRecoveryServiceError {
     let code = match error {
+        PairingBootstrapSourceError::Withdrawn => return PairingRecoveryServiceError::Withdrawn,
         PairingBootstrapSourceError::AuthorizationMismatch => "AuthorizationMismatch",
         PairingBootstrapSourceError::ManifestMismatch => "ManifestMismatch",
         PairingBootstrapSourceError::TrustedManifestMismatch => "TrustedManifestMismatch",

@@ -280,7 +280,7 @@ impl PendingPairingRecovery {
             .clone()
             .filter(|device| is_source(device))
             .chain(active.filter(|d| !is_source(d)));
-        for source in sources {
+        'sources: for source in sources {
             if source.device_id == self.device.device_id()
                 && source.device_generation == self.device.generation()
             {
@@ -297,8 +297,13 @@ impl PendingPairingRecovery {
             } else {
                 None
             };
-            let destination =
-                endpoint_addr_from_device_route(source.iroh_endpoint_id, source_route)?;
+            let destination = match endpoint_addr_from_device_route(source.iroh_endpoint_id, source_route) {
+                Ok(destination) => destination,
+                Err(error) => {
+                    unavailable = Some(PairingRecoverySourceError::EndpointHint(error));
+                    continue;
+                }
+            };
             let fetched = loop {
                 let result = self
                     .app
@@ -314,27 +319,23 @@ impl PendingPairingRecovery {
                         &mut entropy,
                     )
                     .await;
-                if !refreshed
-                    && result.as_ref().is_err_and(|error| error.source_declined())
-                    && let Some(authority) = refresh_for_catalog(self
-                        .refresh_installed_authority(destination.clone(), source)
-                        .await)?
-                {
-                    local_authority = authority;
-                    refreshed = true;
-                    continue;
+                match result {
+                    Ok(fetched) => break fetched,
+                    Err(error) if !refreshed && error.source_declined() => {
+                        unavailable = Some(PairingRecoverySourceError::Catalog(Box::new(error)));
+                        let outcome = self.refresh_installed_authority(destination.clone(), source).await;
+                        let Some(authority) = refresh_for_catalog(outcome, &mut unavailable)? else {
+                            continue 'sources;
+                        };
+                        local_authority = authority;
+                        refreshed = true;
+                    }
+                    Err(error) if error.source_is_unavailable() || error.source_declined() => {
+                        unavailable = Some(PairingRecoverySourceError::Catalog(Box::new(error)));
+                        continue 'sources;
+                    }
+                    Err(error) => return Err(PairingRecoveryError::DeviceCatalog(Box::new(error))),
                 }
-                break result;
-            };
-            let fetched = match fetched {
-                Ok(fetched) => fetched,
-                // A source that is away, or that declines because it holds other current
-                // governance than this device, leaves the next source to try.
-                Err(error) if error.source_is_unavailable() || error.source_declined() => {
-                    unavailable = Some(PairingRecoverySourceError::Catalog(Box::new(error)));
-                    continue;
-                }
-                Err(error) => return Err(PairingRecoveryError::DeviceCatalog(Box::new(error))),
             };
             match self
                 .app
@@ -513,6 +514,7 @@ impl PendingPairingRecovery {
                 .await
             {
                 Ok(session) => session,
+                Err(PairingRecoveryClientError::Withdrawn) => return Err(PairingRecoveryError::Withdrawn),
                 Err(PairingRecoveryClientError::Entropy(error)) => return Err(error.into()),
                 Err(error) => {
                     note_failure(&mut unavailable, PairingRecoverySourceError::Recovery(Box::new(error)));
@@ -630,6 +632,9 @@ fn require_resumable_attempt(
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairingRecoveryError {
+    /// The authenticated source reports a revocation of this exact proposal.
+    #[error("pairing approval withdrawn")]
+    Withdrawn,
     /// Explicit local service trust could not be captured for this recovery.
     #[error(transparent)]
     Mailbox(Box<hub_store::mailbox::MailboxError>),
@@ -700,12 +705,23 @@ pub enum PairingRecoverySourceError {
 // Keep failures local to the source that produced them.
 fn refresh_for_catalog(
     result: Result<Option<crate::CurrentManifestAuthority>, PairingRecoveryError>,
+    unavailable: &mut Option<PairingRecoverySourceError>,
 ) -> Result<Option<crate::CurrentManifestAuthority>, PairingRecoveryError> {
-    result
+    match result {
+        Err(PairingRecoveryError::SourceUnavailable(reason)) => {
+            *unavailable = Some(*reason);
+            Ok(None)
+        }
+        other => other,
+    }
 }
 
 fn note_failure(last: &mut Option<PairingRecoverySourceError>, error: PairingRecoverySourceError) {
-    *last = Some(error);
+    // A failed exchange lets an installed joiner ask for an exact catalog.
+    // A later sibling's unrelated failure must not erase that opportunity.
+    if !matches!(last, Some(PairingRecoverySourceError::Recovery(_))) {
+        *last = Some(error);
+    }
 }
 
 #[cfg(test)]
@@ -727,13 +743,15 @@ mod source_tests {
             Ok(Some(next)),
         ];
         let mut accepted = None;
+        let mut unavailable = None;
         for (index, result) in choices.into_iter().enumerate() {
-            if refresh_for_catalog(result).expect("one declined catalog cannot end resume").is_some() {
+            if refresh_for_catalog(result, &mut unavailable).expect("one declined catalog cannot end resume").is_some() {
                 accepted = Some(index);
                 break;
             }
         }
         assert_eq!(accepted, Some(1));
+        assert!(matches!(unavailable, Some(PairingRecoverySourceError::Adoption(_))));
     }
 
     #[test]
