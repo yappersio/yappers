@@ -42,6 +42,22 @@ fn pairing_device_id(code: &str) -> Option<String> {
         .map(|qr| data_encoding::HEXLOWER.encode(qr.offer.initiator_device_id.as_bytes()))
 }
 
+fn may_start_fresh(pairing: &Value) -> bool {
+    !matches!(pairing["state"].as_str(), Some(
+        "waiting" | "connecting" | "comparing" | "catching_up" | "installing"
+        | "recovery" | "failed" | "discard_required" | "cancelling"
+    ))
+}
+
+#[test]
+fn pairing_restart_requires_the_old_session_to_be_gone() {
+    for state in ["connecting", "comparing", "catching_up", "installing", "cancelling", "recovery", "unknown"] {
+        assert!(!may_start_fresh(&json!({"state":state, "sessionId":"held"})), "{state}");
+    }
+    assert!(!may_start_fresh(&json!({"session_id":"held"})));
+    assert!(may_start_fresh(&Value::Null));
+}
+
 /// The half-written fault's rounds, each a check of that name.
 pub(super) fn half_written_rounds() -> Vec<String> {
     [
@@ -514,7 +530,7 @@ impl Faults {
                         continue;
                     }
                 }
-                _ => {
+                _ if may_start_fresh(pairing) => {
                     // Nothing left to resume: pair afresh.
                     match self.pairing_code(joiner).await {
                         Ok(code) => {
@@ -533,6 +549,7 @@ impl Faults {
                         }
                     }
                 }
+                _ => {}
             }
             let words = matches!(state.as_str(), "connecting" | "comparing").then(|| {
                 crate::orch::exec::Exec::answer_pairing_words(&self.fleet, joiner, approver)
