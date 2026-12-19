@@ -119,7 +119,10 @@ static STALE_WITHDRAWALS: std::sync::Mutex<Vec<DeviceId>> = std::sync::Mutex::ne
 
 #[cfg(test)]
 pub(crate) fn fail_next_withdrawals(device: DeviceId, attempts: usize) {
-    STALE_WITHDRAWALS.lock().unwrap().extend(std::iter::repeat_n(device, attempts));
+    STALE_WITHDRAWALS
+        .lock()
+        .unwrap()
+        .extend(std::iter::repeat_n(device, attempts));
 }
 
 impl<'app> DeviceManagementUseCases<'app> {

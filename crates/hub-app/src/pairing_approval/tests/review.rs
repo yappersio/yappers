@@ -155,7 +155,8 @@ impl Owner {
             identity.iroh_endpoint_id(),
             &mut OsEntropy,
         )
-        .unwrap().with_activation(activation);
+        .unwrap()
+        .with_activation(activation);
         PairingRecoveryClient::new()
             .begin(
                 &client,
@@ -200,7 +201,10 @@ async fn review_same_code_after_interrupted_refresh_keeps_resume_working() {
     // The route refresh did not run after the committed approval. Even if
     // cleanup is due, the same code must not trigger its own withdrawal.
     owner.app.expire_pairing_withdrawals_for_test();
-    let retried = owner.network.begin_pairing_approval(&pending.qr, PairingOrigin::ScannedOffer).await;
+    let retried = owner
+        .network
+        .begin_pairing_approval(&pending.qr, PairingOrigin::ScannedOffer)
+        .await;
     assert!(matches!(
         retried,
         Err(AccountPairingApprovalError::Approval(error))
@@ -252,34 +256,71 @@ async fn review_removed_after_activation_gets_a_specific_response_on_resume() {
     let owner = Owner::new().await;
     let pending = owner.approve().await;
     let runtime = owner.network.active_runtime().unwrap();
-    let delivery = owner.app.pairing_approval().prepare_bootstrap(
-        runtime.signing_device(), &pending.authorized,
-    ).unwrap();
+    let delivery = owner
+        .app
+        .pairing_approval()
+        .prepare_bootstrap(runtime.signing_device(), &pending.authorized)
+        .unwrap();
     let bundle = delivery.source.bundle();
     let account_id = pending.authorized.account_id();
     let device_id = pending.device.device_id();
     let generation = pending.device.generation();
-    let activation = pending.device.signing_key().activate_device(
-        hub_core::governance::DeviceActivatedPayload {
-            ext: Default::default(), version: WireVersion::new(), account_id, device_id,
-            device_generation: generation, authorization_op_id: bundle.authorization_operation_id,
-            bootstrap_hash: delivery.source.bootstrap_hash(),
-        },
-        GovernanceRefs::new(vec![bundle.authorization_operation_id]).unwrap(),
-        bundle.authorization_operation.unsigned.id_body.logical_height + 1,
-    ).unwrap();
-    let authority = crate::pairing_activation::accept_pairing_activation(owner.app.store(), &activation).unwrap();
+    let activation = pending
+        .device
+        .signing_key()
+        .activate_device(
+            hub_core::governance::DeviceActivatedPayload {
+                ext: Default::default(),
+                version: WireVersion::new(),
+                account_id,
+                device_id,
+                device_generation: generation,
+                authorization_op_id: bundle.authorization_operation_id,
+                bootstrap_hash: delivery.source.bootstrap_hash(),
+            },
+            GovernanceRefs::new(vec![bundle.authorization_operation_id]).unwrap(),
+            bundle
+                .authorization_operation
+                .unsigned
+                .id_body
+                .logical_height
+                + 1,
+        )
+        .unwrap();
+    let authority =
+        crate::pairing_activation::accept_pairing_activation(owner.app.store(), &activation)
+            .unwrap();
     owner.app.install_current_authority(&authority).unwrap();
     owner.app.expire_pairing_withdrawals_for_test();
     assert!(owner.app.finish_pairing_withdrawals().await.unwrap());
     assert_eq!(owner.status(&pending), crate::DeviceAuthorityStatus::Active);
-    let removal = owner.app.devices().prepare_revoke(device_id, generation).unwrap();
-    owner.app.devices().commit_revoke(owner.app.unlock_local_root_platform_user().await.unwrap(), removal).unwrap();
+    let removal = owner
+        .app
+        .devices()
+        .prepare_revoke(device_id, generation)
+        .unwrap();
+    owner
+        .app
+        .devices()
+        .commit_revoke(
+            owner.app.unlock_local_root_platform_user().await.unwrap(),
+            removal,
+        )
+        .unwrap();
     let before = owner.app.store().governance().frontier(account_id).unwrap();
     let error = owner.recover(&pending, Some(activation)).await.unwrap_err();
-    assert!(matches!(error,hub_net::PairingRecoveryClientError::Withdrawn));
-    assert_eq!(owner.app.store().governance().frontier(account_id).unwrap(), before);
-    assert_eq!(owner.status(&pending), crate::DeviceAuthorityStatus::Revoked);
+    assert!(matches!(
+        error,
+        hub_net::PairingRecoveryClientError::Withdrawn
+    ));
+    assert_eq!(
+        owner.app.store().governance().frontier(account_id).unwrap(),
+        before
+    );
+    assert_eq!(
+        owner.status(&pending),
+        crate::DeviceAuthorityStatus::Revoked
+    );
     owner.network.shutdown().await.unwrap();
 }
 
