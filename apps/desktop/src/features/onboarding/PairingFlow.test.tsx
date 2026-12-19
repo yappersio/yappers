@@ -78,6 +78,13 @@ describe("pairing progress", () => {
       history_unavailable: false, reason: "source_unavailable" })).toContain("Save logs");
   });
 
+  it("distinguishes a received approval from a new pairing after a lost connection", () => {
+    const html = render({ session_id: "s", state: "recovery", history_unavailable: false, bootstrap_pending: false, reason: "source_unavailable" });
+    expect(html).toContain("Approval received");
+    expect(html).toContain("Resume");
+    expect(html).not.toContain("Return to setup");
+  });
+
   it("shows the reverse join connecting before the words", () => {
     const html = render({ session_id: "s", state: "connecting" });
     expect(html).toContain("Reaching your other device");

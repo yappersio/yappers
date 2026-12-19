@@ -48,7 +48,10 @@ impl DesktopState {
             if let JoinerPairingState::Active(active) = &mut *pairing {
                 if active.stage != ActivePairingStage::Cancelling {
                     if active.stage == ActivePairingStage::Comparing
-                        && !active.comparing.as_ref().is_some_and(|words| words.confirmed)
+                        && !active
+                            .comparing
+                            .as_ref()
+                            .is_some_and(|words| words.confirmed)
                         && let Some(comparison) = active.comparison.as_ref()
                     {
                         let _ = comparison.answer(hub_app::PairingComparisonDecision::Mismatch);

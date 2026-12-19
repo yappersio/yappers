@@ -32,9 +32,13 @@ pub(super) use snapshot::{JoinerPairingSnapshot, PairingFailureSnapshot};
 #[tokio::test]
 async fn back_then_immediate_refresh_drains_the_old_joiner() {
     let directory = tempfile::tempdir().unwrap();
-    let state = Arc::new(DesktopState::open_with_network(
-        Some(directory.path()), Some(super::DesktopNetworkConfig::local())
-    ).unwrap());
+    let state = Arc::new(
+        DesktopState::open_with_network(
+            Some(directory.path()),
+            Some(super::DesktopNetworkConfig::local()),
+        )
+        .unwrap(),
+    );
     let old = state.prepare_joiner_pairing().await.unwrap();
     let session = old.attempt.session_id();
     let (done, completed) = oneshot::channel();
@@ -45,11 +49,21 @@ async fn back_then_immediate_refresh_drains_the_old_joiner() {
         worker.finish_joiner_pairing(old.attempt_id, result).await;
         let _ = done.send(());
     });
-    state.cancel_joiner_pairing(&super::encode_id(session.as_bytes())).await.unwrap();
+    state
+        .cancel_joiner_pairing(&super::encode_id(session.as_bytes()))
+        .await
+        .unwrap();
     let fresh = tokio::time::timeout(Duration::from_secs(10), state.prepare_joiner_pairing())
-        .await.unwrap().unwrap();
+        .await
+        .unwrap()
+        .unwrap();
     assert_ne!(fresh.attempt.session_id(), session);
-    assert!(state.cancel_joiner_pairing(&super::encode_id(session.as_bytes())).await.is_err());
+    assert!(
+        state
+            .cancel_joiner_pairing(&super::encode_id(session.as_bytes()))
+            .await
+            .is_err()
+    );
     state.discard_pairing_attempt(fresh.attempt).await;
     drop(fresh.task_registration);
     state.shutdown_network().await;
@@ -482,7 +496,12 @@ impl DesktopState {
                 return Ok(false);
             };
             let draining = active.stage == ActivePairingStage::Cancelling;
-            if !draining && !matches!(active.stage, ActivePairingStage::Waiting | ActivePairingStage::Connecting) {
+            if !draining
+                && !matches!(
+                    active.stage,
+                    ActivePairingStage::Waiting | ActivePairingStage::Connecting
+                )
+            {
                 return Err(DesktopStateError::PairingInProgress);
             }
             let mut slot = self
@@ -498,11 +517,12 @@ impl DesktopState {
             if !matches!(*slot, Some(JoinerPairingTaskSlot::Running(_))) {
                 return Err(DesktopStateError::PairingRecovery);
             }
-            if !draining && !self
-                .app
-                .store()
-                .discard_unbound_pairing(active.session_id)
-                .map_err(|_| DesktopStateError::PairingRecovery)?
+            if !draining
+                && !self
+                    .app
+                    .store()
+                    .discard_unbound_pairing(active.session_id)
+                    .map_err(|_| DesktopStateError::PairingRecovery)?
             {
                 return Err(DesktopStateError::PairingRecovery);
             }
@@ -763,15 +783,19 @@ impl DesktopState {
                 return PairingStartOutcome::Stale {
                     error: DesktopStateError::StateUnavailable,
                     done: None,
-                    destroy: matches!(stage, ActivePairingStage::Waiting | ActivePairingStage::Connecting),
+                    destroy: matches!(
+                        stage,
+                        ActivePairingStage::Waiting | ActivePairingStage::Connecting
+                    ),
                 };
             }
         };
         let (done, is_reservation_stale, destroy, restore, stale_error) = match &*pairing {
             JoinerPairingState::Starting(starting) if starting.attempt_id == attempt_id => {
                 let is_fresh = matches!(starting.kind, StartingKind::Fresh);
-                let destroy = is_fresh || (starting.cancelled == Some(CancelReason::User)
-                    && matches!(starting.kind, StartingKind::Recovery { stage: None, .. }));
+                let destroy = is_fresh
+                    || (starting.cancelled == Some(CancelReason::User)
+                        && matches!(starting.kind, StartingKind::Recovery { stage: None, .. }));
                 (
                     Arc::clone(&starting.done),
                     starting.cancelled.is_some(),
@@ -788,7 +812,10 @@ impl DesktopState {
                 return PairingStartOutcome::Stale {
                     error: DesktopStateError::StateUnavailable,
                     done: None,
-                    destroy: matches!(stage, ActivePairingStage::Waiting | ActivePairingStage::Connecting),
+                    destroy: matches!(
+                        stage,
+                        ActivePairingStage::Waiting | ActivePairingStage::Connecting
+                    ),
                 };
             }
         };
@@ -892,9 +919,13 @@ impl DesktopState {
         if let JoinerPairingAttempt::Recovery(recovery) = attempt {
             let session = recovery.session_id();
             drop(recovery);
-            if self.app.pairing_recovery_status().is_ok_and(|status| status.is_some_and(|s| {
-                s.session_id == session && s.stage.is_none() && s.kind == hub_app::PairingRecoveryKind::Resumable
-            })) && self.app.store().request_pairing_discard(session).is_ok()
+            if self.app.pairing_recovery_status().is_ok_and(|status| {
+                status.is_some_and(|s| {
+                    s.session_id == session
+                        && s.stage.is_none()
+                        && s.kind == hub_app::PairingRecoveryKind::Resumable
+                })
+            }) && self.app.store().request_pairing_discard(session).is_ok()
             {
                 let _ = self.app.store().finish_pairing_discard(session).await;
             }
@@ -1171,7 +1202,6 @@ impl DesktopState {
             Err(DesktopStateError::AccountExists)
         }
     }
-
 }
 
 /// What a fresh pairing start that failed in `PendingDevicePairing::start`
@@ -1208,7 +1238,10 @@ impl JoinerPairingAttemptError {
 
     fn failure(&self) -> PairingFailureSnapshot {
         match self {
-            Self::Fresh(DevicePairingError::RecoveryRequired) | Self::Recovery(PairingRecoveryError::Cancelled) => PairingFailureSnapshot::Interrupted,
+            Self::Fresh(DevicePairingError::RecoveryRequired)
+            | Self::Recovery(PairingRecoveryError::Cancelled) => {
+                PairingFailureSnapshot::Interrupted
+            }
             Self::Fresh(DevicePairingError::Timeout) => PairingFailureSnapshot::TimedOut,
             Self::Fresh(DevicePairingError::DeviceLimitReached) => {
                 PairingFailureSnapshot::DeviceLimit
