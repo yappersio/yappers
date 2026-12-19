@@ -8837,9 +8837,9 @@ impl<'a> Ctx<'a> {
     /// Space onboarding: whether the onboarding gate holds `node`'s author
     /// at `node`, as the content gate holds its posts: the version in force
     /// for `node` ([`Ctx::guard_in_force`]: signed by its time plus the skew,
-    /// or in its causal past) is on and asks the incarnation named by its
-    /// authority, joined at the later of its acceptance's and its invite's
-    /// signed times, and no effective acceptance of that
+    /// or in its causal past) is on and asks the author's incarnation -- its
+    /// latest one `node` had seen, joined at the later of its acceptance's
+    /// and its invite's signed times -- and no effective acceptance of that
     /// incarnation signed by `node`'s time plus the skew, or in its causal
     /// past, names its required version or a later one; and the author
     /// holds no `manage_space` there (the owner and Admins never are held).
@@ -8854,11 +8854,23 @@ impl<'a> Ctx<'a> {
         if !set.enabled {
             return Ok(false);
         }
-        // An invite reads the target's membership. Its issuer's membership
-        // is an authority reference, so there need not be a subject clock
-        // for the issuer at all. Use the incarnation that supplied standing
-        // for this invite or link, even after the issuer rejoins.
-        let Some(incarnation) = self.issued_under(node) else {
+        let author = self.record(node).author();
+        // GOV-09: only an incarnation `node` had seen is the one it was
+        // signed under; a later rejoin never re-judges what an earlier
+        // incarnation signed (the genesis every record has seen).
+        let member = SubjectId::Member(author);
+        let Some(incarnation) = self
+            .incarnations_seen_by(node, author)
+            .into_iter()
+            .filter(|incarnation| {
+                !self.is_acceptance_of(*incarnation, author)
+                    || self.dominates(node, member, *incarnation)
+            })
+            .max_by_key(|incarnation| {
+                let record = self.record(*incarnation);
+                (record.body().created_at_ms, record.id())
+            })
+        else {
             return Ok(false);
         };
         let incarnation_record = self.record(incarnation);
