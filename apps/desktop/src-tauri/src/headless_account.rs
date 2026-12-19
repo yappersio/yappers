@@ -284,7 +284,10 @@ impl HeadlessAccount {
         let open = async {
             if WORKER_START.try_with(|_| ()).is_ok() {
                 return DesktopState::open_runtime_with_options(
-                    Some(&data_dir), false, hub_net::EndpointMode::LocalOnly, Default::default(),
+                    Some(&data_dir),
+                    false,
+                    hub_net::EndpointMode::LocalOnly,
+                    Default::default(),
                 )
                 .await
                 .map(Arc::new)
@@ -292,11 +295,9 @@ impl HeadlessAccount {
             }
             open.await
         };
-        let state = open
-            .await
-            .map_err(|error| {
-                AccountError::new(error.split(':').next().unwrap_or("store_open_failed"))
-            })?;
+        let state = open.await.map_err(|error| {
+            AccountError::new(error.split(':').next().unwrap_or("store_open_failed"))
+        })?;
         if let Some(password) = password {
             state.app_unlock(password).await?;
         }
@@ -330,9 +331,12 @@ impl HeadlessAccount {
         if let Ok(gate) = WORKER_START.try_with(Clone::clone) {
             let state = self.state.clone();
             self.workers.lock_unpoisoned().spawn(
-                hub_app::AccountNetworkRuntime::with_session_start_gate_for_test(gate, async move {
-                    state.keep_starting_network(|_| {}).await;
-                }),
+                hub_app::AccountNetworkRuntime::with_session_start_gate_for_test(
+                    gate,
+                    async move {
+                        state.keep_starting_network(|_| {}).await;
+                    },
+                ),
             );
             return;
         }
@@ -2011,13 +2015,22 @@ mod tests {
     async fn close_during_worker_network_start_releases_the_bot_store() {
         use std::time::Duration;
         let dir = tempfile::tempdir().unwrap();
-        let open = |create| LoadedBot::open(
-            dir.path(), "worker", Protector::Password("worker bot password"), create,
-            Default::default(), Default::default(),
-        );
+        let open = |create| {
+            LoadedBot::open(
+                dir.path(),
+                "worker",
+                Protector::Password("worker bot password"),
+                create,
+                Default::default(),
+                Default::default(),
+            )
+        };
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
-        let bot = WORKER_START.scope((entered.clone(), release.clone()), open(true)).await.unwrap();
+        let bot = WORKER_START
+            .scope((entered.clone(), release.clone()), open(true))
+            .await
+            .unwrap();
         let id = bot.account.account_id().unwrap();
         let state = &bot.account.state;
         let account = state.event_account_id().unwrap();
@@ -2033,9 +2046,13 @@ mod tests {
                 release.notify_one();
             };
             tokio::join!(bot.close(), unblock);
-        }).await.expect("the session start and close must finish");
+        })
+        .await
+        .expect("the session start and close must finish");
         drop(bot);
-        let reopened = open(false).await.expect("the first reopen must acquire the store");
+        let reopened = open(false)
+            .await
+            .expect("the first reopen must acquire the store");
         assert_eq!(reopened.account.account_id(), Some(id));
         reopened.close().await;
     }

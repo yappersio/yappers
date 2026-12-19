@@ -17,8 +17,8 @@ use hub_bot_host::bot::{self, LocalController};
 use hub_bot_host::control::{BotController, ControlCommand};
 use hub_bot_host::mcp::{access::Settings, engine::McpEngine, server::ListenerStatus};
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Manager, Runtime};
 
 /// Asks the user in a system dialog over the main window, which no page input can answer.
@@ -115,7 +115,8 @@ impl LocalBots {
 
     /// The bot `name`, opened (and its script started when it was running) on first use.
     async fn get(&self, bots_dir: &std::path::Path, name: &str) -> BotResult<Arc<LoadedBot>> {
-        self.get_with_protector(bots_dir, name, Protector::Platform).await
+        self.get_with_protector(bots_dir, name, Protector::Platform)
+            .await
     }
 
     async fn get_with_protector(
@@ -985,8 +986,12 @@ mod tests {
         let root = bot::create_root(&dir, "second").unwrap();
         let password = "disposable second bot";
         let second = crate::headless_account::HeadlessAccount::open(
-            root.join(bot::ACCOUNT_DIR), Protector::Password(password), true,
-        ).await.unwrap();
+            root.join(bot::ACCOUNT_DIR),
+            Protector::Password(password),
+            true,
+        )
+        .await
+        .unwrap();
         second.shutdown().await;
         drop(second);
         local_mcp::mark(&dir, "second", true).unwrap();
@@ -1033,17 +1038,30 @@ mod tests {
         let path = dir.clone();
         let mirrors = bots.mirrors.clone();
         let opening = tokio::spawn(HOLD_NETWORK_START.scope(entered.clone(), async move {
-            LoadedBot::open(&path, "interrupted", Protector::Password("temporary password"),
-                true, Default::default(), mirrors).await
+            LoadedBot::open(
+                &path,
+                "interrupted",
+                Protector::Password("temporary password"),
+                true,
+                Default::default(),
+                mirrors,
+            )
+            .await
         }));
-        tokio::time::timeout(Duration::from_secs(30), entered.notified()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(30), entered.notified())
+            .await
+            .unwrap();
         opening.abort();
         assert!(opening.await.err().unwrap().is_cancelled());
         assert_eq!(bots.loaded.lock().await.len(), 1);
         for name in ["open", "interrupted"] {
-            assert!(crate::headless_account::is_initialized(&dir.join(name).join(bot::ACCOUNT_DIR)));
+            assert!(crate::headless_account::is_initialized(
+                &dir.join(name).join(bot::ACCOUNT_DIR)
+            ));
         }
-        let wiped = tokio::time::timeout(Duration::from_secs(30), bots.wipe_all(&dir)).await.unwrap();
+        let wiped = tokio::time::timeout(Duration::from_secs(30), bots.wipe_all(&dir))
+            .await
+            .unwrap();
         assert_eq!(wiped, 2, "both accounts must release their instance locks");
         assert!(mcp.enabled().is_empty());
         assert!(live.upgrade().is_none());
