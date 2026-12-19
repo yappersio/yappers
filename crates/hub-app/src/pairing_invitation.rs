@@ -545,7 +545,8 @@ impl PairingInvitationRegistry {
             );
             return Err(PairingInvitationServiceFailure::Ended);
         }
-        let within_offer_window = offer.offer.expires_at_ms > now_wall_ms.saturating_sub(ALLOWED_CLOCK_SKEW_MS)
+        let within_offer_window = offer.offer.expires_at_ms
+            > now_wall_ms.saturating_sub(ALLOWED_CLOCK_SKEW_MS)
             && offer.offer.expires_at_ms
                 <= now_wall_ms
                     .saturating_add(PAIRING_SESSION_CONTROL_TTL_MS)
@@ -1256,10 +1257,14 @@ mod tests {
         let now = ALLOWED_CLOCK_SKEW_MS + 1_000;
         let mut code = invitation(None);
         code.expires_at_ms = now + PAIRING_SESSION_CONTROL_TTL_MS;
-        let _opened = registry.open(code, Zeroizing::new("hubjoin:test".to_owned())).unwrap();
+        let _opened = registry
+            .open(code, Zeroizing::new("hubjoin:test".to_owned()))
+            .unwrap();
         let mut skewed = offer(PEER[0], 1, PairingMode::INVITATION, None);
         skewed.offer.expires_at_ms = now - 1;
-        registry.deliver_offer_at(IrohEndpointId::from_bytes(PEER), skewed, now, 0).unwrap();
+        registry
+            .deliver_offer_at(IrohEndpointId::from_bytes(PEER), skewed, now, 0)
+            .unwrap();
     }
 
     /// UX-3: an offer from a device whose clock is more than the allowed skew away ends the

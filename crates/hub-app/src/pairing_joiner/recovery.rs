@@ -199,8 +199,13 @@ impl PendingPairingRecovery {
     }
 
     pub(super) fn has_installed_bootstrap(&self) -> bool {
-        self.app.store().pairing_bootstraps().get(self.account_id)
-            .is_ok_and(|installed| installed.is_some_and(|entry| entry.bundle.session_id == self.session_id()))
+        self.app
+            .store()
+            .pairing_bootstraps()
+            .get(self.account_id)
+            .is_ok_and(|installed| {
+                installed.is_some_and(|entry| entry.bundle.session_id == self.session_id())
+            })
     }
 
     pub(super) fn note_recovery_acknowledged(&mut self) {
@@ -251,7 +256,11 @@ impl PendingPairingRecovery {
                 Err(error) => return Err(error),
             }
         }
-        let bootstrap = self.app.store().pairing_bootstraps().get(self.account_id)?
+        let bootstrap = self
+            .app
+            .store()
+            .pairing_bootstraps()
+            .get(self.account_id)?
             .ok_or(PairingRecoveryError::BootstrapMissing)?;
         let mut local_authority = self.app.current_manifest_authority(self.account_id)?;
         let mut entropy = OsEntropy;
@@ -266,7 +275,10 @@ impl PendingPairingRecovery {
                 && device.device_generation == bootstrap.bundle.source_device_generation
         };
         let active = devices.as_slice().iter();
-        let sources = active.clone().filter(is_source).chain(active.filter(|d| !is_source(d)));
+        let sources = active
+            .clone()
+            .filter(is_source)
+            .chain(active.filter(|d| !is_source(d)));
         for source in sources {
             if source.device_id == self.device.device_id()
                 && source.device_generation == self.device.generation()
@@ -284,17 +296,29 @@ impl PendingPairingRecovery {
             } else {
                 None
             };
-            let destination = endpoint_addr_from_device_route(source.iroh_endpoint_id, source_route)?;
+            let destination =
+                endpoint_addr_from_device_route(source.iroh_endpoint_id, source_route)?;
             let mut refreshed = false;
             let fetched = loop {
-                let result = self.app.device_catalog().fetch_with_authority(
-                    &self.endpoint, destination.clone(), &self.device, &local_authority,
-                    source.device_id, source.device_generation, None, &mut entropy,
-                ).await;
-                if !refreshed && result.as_ref().is_err_and(|error| error.source_declined())
-                    && let Some(authority) = self.refresh_installed_authority(
-                        destination.clone(), source,
-                    ).await?
+                let result = self
+                    .app
+                    .device_catalog()
+                    .fetch_with_authority(
+                        &self.endpoint,
+                        destination.clone(),
+                        &self.device,
+                        &local_authority,
+                        source.device_id,
+                        source.device_generation,
+                        None,
+                        &mut entropy,
+                    )
+                    .await;
+                if !refreshed
+                    && result.as_ref().is_err_and(|error| error.source_declined())
+                    && let Some(authority) = self
+                        .refresh_installed_authority(destination.clone(), source)
+                        .await?
                 {
                     local_authority = authority;
                     refreshed = true;
@@ -364,22 +388,42 @@ impl PendingPairingRecovery {
         destination: hub_net::IrohEndpointAddr,
         source: &hub_core::manifest::ActiveDeviceEntry,
     ) -> Result<Option<crate::CurrentManifestAuthority>, PairingRecoveryError> {
-        let Ok((connection, request, pages)) = self.app.manifest_refresh().fetch_same_account(
-            &self.endpoint, destination, self.account_id, &self.device,
-            source.device_id, source.device_generation, &mut OsEntropy,
-        ).await else {
+        let Ok((connection, request, pages)) = self
+            .app
+            .manifest_refresh()
+            .fetch_same_account(
+                &self.endpoint,
+                destination,
+                self.account_id,
+                &self.device,
+                source.device_id,
+                source.device_generation,
+                &mut OsEntropy,
+            )
+            .await
+        else {
             return Ok(None);
         };
-        let Ok(verified) = self.app.verify_same_account_manifest_refresh(connection, &request, &pages) else {
+        let Ok(verified) = self
+            .app
+            .verify_same_account_manifest_refresh(connection, &request, &pages)
+        else {
             return Ok(None);
         };
         let authority = crate::pairing_activation::adopt_recovered_governance(
-            self.app.store(), self.account_id, &self.device, verified.envelopes.as_slice(),
-        ).map_err(|error| PairingRecoveryError::SourceUnavailable(Box::new(
-            PairingRecoverySourceError::Adoption(Box::new(error))
-        )))?;
+            self.app.store(),
+            self.account_id,
+            &self.device,
+            verified.envelopes.as_slice(),
+        )
+        .map_err(|error| {
+            PairingRecoveryError::SourceUnavailable(Box::new(PairingRecoverySourceError::Adoption(
+                Box::new(error),
+            )))
+        })?;
         if let Some(authority) = &authority {
-            self.app.install_current_authority(authority)
+            self.app
+                .install_current_authority(authority)
                 .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
         }
         Ok(authority)

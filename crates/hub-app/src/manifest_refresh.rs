@@ -222,7 +222,10 @@ impl HubApp {
         connection: ManifestRefreshConnection,
         request: &ManifestRefreshRequest,
         pages: &[ManifestRefreshPage],
-    ) -> Result<hub_core::manifest_refresh::AssembledManifestRefreshClosure, SameAccountManifestRefreshError> {
+    ) -> Result<
+        hub_core::manifest_refresh::AssembledManifestRefreshClosure,
+        SameAccountManifestRefreshError,
+    > {
         request.validate_shape()?;
         let unsigned = &request.unsigned;
         if unsigned.requester_account != unsigned.responder_account {

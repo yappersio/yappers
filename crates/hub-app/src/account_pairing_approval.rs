@@ -14,9 +14,9 @@ use hub_store::LocalIdentity;
 use crate::{
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
     AuthorizedPairingDevice, HubApp, LocalAccountActivationError, LocalHubCardError,
-    LocalRootUnlockError, PairingApprovalError, PairingBootstrapReport,
-    PairingComparisonDecision, PairingInvitationEnd, PairingInvitationHandle, PairingOrigin,
-    PairingRootAuthorizationError, PairingRuntimeError,
+    LocalRootUnlockError, PairingApprovalError, PairingBootstrapReport, PairingComparisonDecision,
+    PairingInvitationEnd, PairingInvitationHandle, PairingOrigin, PairingRootAuthorizationError,
+    PairingRuntimeError,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,7 +204,9 @@ impl AccountNetworkSupervisor {
         let invitation = origin.invitation().cloned();
         // The account runtime already owns relay fallback. Await its readiness
         // events before freezing the route in a transcript, within the QR's life.
-        let remaining = qr.offer.expires_at_ms.saturating_sub(wall_time_ms()?.saturating_sub(hub_core::limits::ALLOWED_CLOCK_SKEW_MS));
+        let remaining = qr.offer.expires_at_ms.saturating_sub(
+            wall_time_ms()?.saturating_sub(hub_core::limits::ALLOWED_CLOCK_SKEW_MS),
+        );
         if remaining > 0 {
             self.wait_transport_ready(std::time::Duration::from_millis(remaining.min(40_000)))
                 .await?;
@@ -540,8 +542,7 @@ impl AccountNetworkSupervisor {
             Ok(prepared) => prepared,
             Err(error) => {
                 let error = AccountPairingApprovalError::from(error);
-                return match withdraw_after_pairing_error(&app, root, &authorized, error).await
-                {
+                return match withdraw_after_pairing_error(&app, root, &authorized, error).await {
                     Ok(report) => {
                         self.finish_activated_pairing(identity, endpoint, report)
                             .await
@@ -565,8 +566,7 @@ impl AccountNetworkSupervisor {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
                 let error = AccountPairingApprovalError::from(error);
-                return match withdraw_after_pairing_error(&app, root, &authorized, error).await
-                {
+                return match withdraw_after_pairing_error(&app, root, &authorized, error).await {
                     Ok(report) => {
                         self.finish_activated_pairing(identity, endpoint, report)
                             .await
@@ -774,7 +774,10 @@ async fn withdraw_after_pairing_error(
     authorized: &AuthorizedPairingDevice,
     pairing: AccountPairingApprovalError,
 ) -> Result<PairingBootstrapReport, AccountPairingApprovalError> {
-    let outcome = app.pairing_approval().withdraw_abandoned_pairing(root, authorized).await;
+    let outcome = app
+        .pairing_approval()
+        .withdraw_abandoned_pairing(root, authorized)
+        .await;
     if outcome.is_ok() {
         app.clear_pairing_withdrawal();
     }

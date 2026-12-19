@@ -262,7 +262,10 @@ pub async fn resolve_pairing_short_code(
     budget.spend(Instant::now())?;
     let code = ShortCode::parse(input.trim())
         .map_err(|error| PairingShortCodeError::from(ShortCodeUseError::from(error)))?;
-    let opened = resolve_ticket_for_days(registry, code, now_ms, |records| ShortCodeLookup::Pairing(records)).await?;
+    let opened = resolve_ticket_for_days(registry, code, now_ms, |records| {
+        ShortCodeLookup::Pairing(records)
+    })
+    .await?;
     if opened.kind != ShortTicketKind::Pairing || opened.subject != CodeSubject::None {
         return Err(PairingShortCodeError::NotFound);
     }
@@ -394,7 +397,10 @@ mod tests {
         let end = expires + ALLOWED_CLOCK_SKEW_MS;
         assert_eq!(
             resolve_pairing_short_code(registry.as_ref(), &shown, end - 1, &budget)
-                .await.unwrap().as_str(), long
+                .await
+                .unwrap()
+                .as_str(),
+            long
         );
         assert_eq!(
             resolve_pairing_short_code(registry.as_ref(), &shown, end, &budget).await,

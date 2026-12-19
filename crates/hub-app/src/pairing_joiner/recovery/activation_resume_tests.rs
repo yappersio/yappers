@@ -465,42 +465,98 @@ async fn stale_catalog_then_two_recovery_refusals_resume_the_admitted_device() {
         let account = fixture.account_id;
         let session = fixture.qr.offer.session_id;
         let recovery = PendingPairingRecovery::start(
-            Arc::clone(target), EndpointMode::LocalOnly, session, &hub_net::RelayChoice::Default,
-        ).await.unwrap();
+            Arc::clone(target),
+            EndpointMode::LocalOnly,
+            session,
+            &hub_net::RelayChoice::Default,
+        )
+        .await
+        .unwrap();
         recovery.recover_bootstrap().await.unwrap();
         // The first two exchanges consume the per-peer admission window.
         recovery.recover_bootstrap().await.unwrap();
         let stale = target.current_manifest_authority(account).unwrap();
         authorize_another_pending_device(source, account);
         let owner = fixture.server.identity();
-        let declined = target.device_catalog().fetch_with_authority(
-            &recovery.endpoint, fixture.server.endpoint_addr(), &recovery.device, &stale,
-            owner.device_id(), owner.device_generation(), None, &mut OsEntropy,
-        ).await;
+        let declined = target
+            .device_catalog()
+            .fetch_with_authority(
+                &recovery.endpoint,
+                fixture.server.endpoint_addr(),
+                &recovery.device,
+                &stale,
+                owner.device_id(),
+                owner.device_generation(),
+                None,
+                &mut OsEntropy,
+            )
+            .await;
         assert!(declined.is_err_and(|error| error.source_declined()));
         for _ in 0..2 {
-            assert!(matches!(recovery.recover_bootstrap().await,
-                Err(super::PairingRecoveryError::SourceUnavailable(_))));
+            assert!(matches!(
+                recovery.recover_bootstrap().await,
+                Err(super::PairingRecoveryError::SourceUnavailable(_))
+            ));
         }
         let frontier = source.store().governance().frontier(account).unwrap();
-        assert!(matches!(recovery.complete_until(std::future::ready(()), |_| {}).await,
-            Err(super::PairingRecoveryError::Cancelled)));
-        assert!(target.store().bound_pairing_identity(session).unwrap().is_some());
-        assert!(PendingDevicePairing::start(
-            Arc::clone(target), EndpointMode::LocalOnly, &hub_net::RelayChoice::Default,
-        ).await.is_err());
+        assert!(matches!(
+            recovery
+                .complete_until(std::future::ready(()), |_| {})
+                .await,
+            Err(super::PairingRecoveryError::Cancelled)
+        ));
+        assert!(
+            target
+                .store()
+                .bound_pairing_identity(session)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            PendingDevicePairing::start(
+                Arc::clone(target),
+                EndpointMode::LocalOnly,
+                &hub_net::RelayChoice::Default,
+            )
+            .await
+            .is_err()
+        );
         let resumed = PendingPairingRecovery::start(
-            Arc::clone(target), EndpointMode::LocalOnly, session, &hub_net::RelayChoice::Default,
-        ).await.unwrap();
-        let report = resumed.complete_until(std::future::pending(), |_| {}).await.unwrap();
-        assert_eq!(report.identity.device_id(), fixture.qr.offer.initiator_device_id);
-        assert_eq!(source.store().governance().frontier(account).unwrap(), frontier);
-        assert_eq!(source.current_manifest_authority(account).unwrap().manifest().id_body
-            .active_devices.len(), 2);
+            Arc::clone(target),
+            EndpointMode::LocalOnly,
+            session,
+            &hub_net::RelayChoice::Default,
+        )
+        .await
+        .unwrap();
+        let report = resumed
+            .complete_until(std::future::pending(), |_| {})
+            .await
+            .unwrap();
+        assert_eq!(
+            report.identity.device_id(),
+            fixture.qr.offer.initiator_device_id
+        );
+        assert_eq!(
+            source.store().governance().frontier(account).unwrap(),
+            frontier
+        );
+        assert_eq!(
+            source
+                .current_manifest_authority(account)
+                .unwrap()
+                .manifest()
+                .id_body
+                .active_devices
+                .len(),
+            2
+        );
         assert!(target.pairing_recovery_status().unwrap().is_none());
         fixture.server.shutdown().await.unwrap();
         fixture.mailbox.close().await;
-    }).await.expect("a completed admission must not depend on the recovery budget");
+    })
+    .await
+    .expect("a completed admission must not depend on the recovery budget");
 }
 
 /// The kill can land after durable staging but before the root ever sees the

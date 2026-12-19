@@ -41,9 +41,14 @@ impl ShortCodeLookup<'_> {
                 // packet timestamps and record days. Apply it to retirements too so a
                 // replica still holding the old code cannot outrank a retirement.
                 let ticket = open_short_ticket(
-                    code, chunks, now.saturating_sub(hub_core::limits::ALLOWED_CLOCK_SKEW_MS),
+                    code,
+                    chunks,
+                    now.saturating_sub(hub_core::limits::ALLOWED_CLOCK_SKEW_MS),
                 )?;
-                if !matches!(ticket.kind, ShortTicketKind::Pairing | ShortTicketKind::Retired) {
+                if !matches!(
+                    ticket.kind,
+                    ShortTicketKind::Pairing | ShortTicketKind::Retired
+                ) {
                     return Err(ShortCodeLookupError::NotFound);
                 }
                 ticket
@@ -97,7 +102,9 @@ fn settle(
 ) -> Result<OpenedShortTicket, ShortCodeLookupError> {
     match ticket {
         Ok(opened) if opened.kind == ShortTicketKind::Retired => Err(match code {
-            ShortCodeLookup::Short(_) | ShortCodeLookup::Pairing(_) => ShortCodeLookupError::RetiredShortCode,
+            ShortCodeLookup::Short(_) | ShortCodeLookup::Pairing(_) => {
+                ShortCodeLookupError::RetiredShortCode
+            }
             ShortCodeLookup::Permanent(_) => ShortCodeLookupError::NotFound,
         }),
         other => other,

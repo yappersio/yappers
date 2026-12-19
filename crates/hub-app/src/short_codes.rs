@@ -2685,7 +2685,10 @@ async fn resolve_short_ticket(
     code: ShortCode,
     now_ms: u64,
 ) -> Result<hub_crypto::OpenedShortTicket, ShortCodeUseError> {
-    resolve_ticket_for_days(registry, code, now_ms, |records| ShortCodeLookup::Short(records)).await
+    resolve_ticket_for_days(registry, code, now_ms, |records| {
+        ShortCodeLookup::Short(records)
+    })
+    .await
 }
 
 pub(crate) async fn resolve_ticket_for_days(
@@ -2696,9 +2699,7 @@ pub(crate) async fn resolve_ticket_for_days(
 ) -> Result<hub_crypto::OpenedShortTicket, ShortCodeUseError> {
     let today = short_code_record_day(now_ms);
     let records = short_records_for_day(code.clone(), today).await?;
-    let first = registry
-        .resolve_ticket(lookup(&records), now_ms)
-        .await;
+    let first = registry.resolve_ticket(lookup(&records), now_ms).await;
     if !matches!(first, Err(ShortCodeLookupError::NotFound)) || today == 0 {
         return first.map_err(ShortCodeUseError::from);
     }

@@ -285,7 +285,9 @@ impl PairingRecoveryIngress {
                 })?;
             // A lost response can replay an activation that is already in this
             // verified bundle. No publication or second bootstrap build is needed.
-            if source.manifest().map_err(|error| source_unavailable("recovery manifest", error))?
+            if source
+                .manifest()
+                .map_err(|error| source_unavailable("recovery manifest", error))?
                 != *authority.manifest()
             {
                 self.refresh_source_publication(request.unsigned.source.account_id)?;
@@ -389,7 +391,10 @@ impl PairingRecoveryService for PairingRecoveryIngress {
                     "AuthorityRejected",
                 )
             })?;
-        if pending.source.manifest().map_err(|error| source_unavailable("recovery final manifest", error))?
+        if pending
+            .source
+            .manifest()
+            .map_err(|error| source_unavailable("recovery final manifest", error))?
             != *authority.manifest()
         {
             self.refresh_source_publication(authority.manifest().id_body.account_id)?;

@@ -44,10 +44,17 @@ impl ManifestRefreshUseCases {
         responder_device_generation: u32,
         entropy: &mut E,
     ) -> Result<SameAccountManifestRefreshReport, ManifestRefreshNetworkError> {
-        let (connection, request, pages) = self.fetch_same_account(
-            endpoint, destination, account_id, local_device,
-            responder_device_id, responder_device_generation, entropy,
-        ).await?;
+        let (connection, request, pages) = self
+            .fetch_same_account(
+                endpoint,
+                destination,
+                account_id,
+                local_device,
+                responder_device_id,
+                responder_device_generation,
+                entropy,
+            )
+            .await?;
         let app = Arc::clone(&self.app);
         let permit = acquire_manifest_refresh_blocking_permit().await?;
         let now_ms = unix_now_ms_saturating();
@@ -70,7 +77,14 @@ impl ManifestRefreshUseCases {
         responder_device_id: DeviceId,
         responder_device_generation: u32,
         entropy: &mut E,
-    ) -> Result<(ManifestRefreshConnection, hub_core::manifest_refresh::ManifestRefreshRequest, Vec<hub_core::manifest_refresh::ManifestRefreshPage>), ManifestRefreshNetworkError> {
+    ) -> Result<
+        (
+            ManifestRefreshConnection,
+            hub_core::manifest_refresh::ManifestRefreshRequest,
+            Vec<hub_core::manifest_refresh::ManifestRefreshPage>,
+        ),
+        ManifestRefreshNetworkError,
+    > {
         let local_endpoint_id = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
         let destination_id = IrohEndpointId::from_bytes(*destination.id.as_bytes());
         let requester_device_id = local_device.device_id();

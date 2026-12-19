@@ -1672,7 +1672,10 @@ fn append_target_revoke(app: &HubApp, fixture: &Fixture) {
 async fn recovery_after_activation_does_not_require_republishing_the_approver() {
     use hub_core::governance::DeviceActivatedPayload;
     use hub_core::pairing_recovery::PairingRecoveryDeviceSelector;
-    use hub_crypto::{PairingRecoveryExporterSecret, create_pairing_recovery_request, prepare_pairing_recovery_request};
+    use hub_crypto::{
+        PairingRecoveryExporterSecret, create_pairing_recovery_request,
+        prepare_pairing_recovery_request,
+    };
     use hub_net::{AuthenticatedTransportPeer, PairingRecoveryService};
 
     let fixture = Fixture::new();
@@ -1680,9 +1683,9 @@ async fn recovery_after_activation_does_not_require_republishing_the_approver() 
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     install_initial_governance(&app, &fixture);
     let account_id = fixture.root.account_id();
-    let proposal = create_pairing_authorization_proposal(
-        &fixture.initiator, &fixture.transcript, None,
-    ).unwrap();
+    let proposal =
+        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, None)
+            .unwrap();
     let clock = FixedClock::new(PairingNow::new(2, 0));
     let approval = PairingApprovalUseCases::with_clock(&app, clock.clone());
     let received = ReceivedPairingAuthorization {
@@ -1692,29 +1695,60 @@ async fn recovery_after_activation_does_not_require_republishing_the_approver() 
         confirmed: crate::pairing_comparison::confirmed_for_test(),
     };
     let ceremony = approval.prepare_root_authorization(received).unwrap();
-    let (authorized, root) = approval.authorize_with_root(unlock_root_session(), ceremony).unwrap();
+    let (authorized, root) = approval
+        .authorize_with_root(unlock_root_session(), ceremony)
+        .unwrap();
     assert_pending_authorization(&app, &fixture, &authorized);
-    let delivery = approval.prepare_bootstrap(Arc::clone(&fixture.approver), &authorized).unwrap();
+    let delivery = approval
+        .prepare_bootstrap(Arc::clone(&fixture.approver), &authorized)
+        .unwrap();
     let bundle = delivery.source.bundle();
-    let activation = fixture.initiator.signing_key().activate_device(DeviceActivatedPayload {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        account_id,
-        device_id: fixture.initiator.device_id(),
-        device_generation: fixture.initiator.generation(),
-        authorization_op_id: bundle.authorization_operation_id,
-        bootstrap_hash: delivery.source.bootstrap_hash(),
-    }, GovernanceRefs::new(vec![bundle.authorization_operation_id]).unwrap(),
-    bundle.authorization_operation.unsigned.id_body.logical_height + 1).unwrap();
-    let active = crate::pairing_activation::accept_pairing_activation(app.store(), &activation).unwrap();
+    let activation = fixture
+        .initiator
+        .signing_key()
+        .activate_device(
+            DeviceActivatedPayload {
+                ext: Default::default(),
+                version: WireVersion::new(),
+                account_id,
+                device_id: fixture.initiator.device_id(),
+                device_generation: fixture.initiator.generation(),
+                authorization_op_id: bundle.authorization_operation_id,
+                bootstrap_hash: delivery.source.bootstrap_hash(),
+            },
+            GovernanceRefs::new(vec![bundle.authorization_operation_id]).unwrap(),
+            bundle
+                .authorization_operation
+                .unsigned
+                .id_body
+                .logical_height
+                + 1,
+        )
+        .unwrap();
+    let active =
+        crate::pairing_activation::accept_pairing_activation(app.store(), &activation).unwrap();
     app.install_current_authority(&active).unwrap();
-    assert_ne!(active.manifest().manifest_id, authorized.manifest().manifest_id);
-    assert!(matches!(approval.withdraw_abandoned_pairing(root, &authorized).await.unwrap(),
-        super::AbandonedPairingWithdrawal::Activated));
+    assert_ne!(
+        active.manifest().manifest_id,
+        authorized.manifest().manifest_id
+    );
+    assert!(matches!(
+        approval
+            .withdraw_abandoned_pairing(root, &authorized)
+            .await
+            .unwrap(),
+        super::AbandonedPairingWithdrawal::Activated
+    ));
     let endpoint = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
-        .bind().await.unwrap();
+        .bind()
+        .await
+        .unwrap();
     // This source has current governance and keys, but no local publication.
-    let ingress = crate::PairingRecoveryIngress::new(Arc::clone(&app), Arc::clone(&fixture.approver), endpoint.clone());
+    let ingress = crate::PairingRecoveryIngress::new(
+        Arc::clone(&app),
+        Arc::clone(&fixture.approver),
+        endpoint.clone(),
+    );
     let source = PairingRecoveryDeviceSelector {
         account_id,
         device_id: fixture.approver.device_id(),
@@ -1724,13 +1758,25 @@ async fn recovery_after_activation_does_not_require_republishing_the_approver() 
     for seed in [151, 152] {
         let exporter = PairingRecoveryExporterSecret::try_from_bytes([seed; 32]).unwrap();
         let prepared = prepare_pairing_recovery_request(
-            &fixture.initiator, &fixture.transcript, &proposal, source,
-            fixture.transcript.challenge.approver_endpoint_id, &mut PatternEntropy(seed),
-        ).unwrap().with_activation(Some(activation.clone()));
-        let request = create_pairing_recovery_request(&fixture.initiator, prepared, &exporter).unwrap();
-        let peer = AuthenticatedTransportPeer::from_endpoint_id(fixture.transcript.offer.initiator_endpoint_id);
+            &fixture.initiator,
+            &fixture.transcript,
+            &proposal,
+            source,
+            fixture.transcript.challenge.approver_endpoint_id,
+            &mut PatternEntropy(seed),
+        )
+        .unwrap()
+        .with_activation(Some(activation.clone()));
+        let request =
+            create_pairing_recovery_request(&fixture.initiator, prepared, &exporter).unwrap();
+        let peer = AuthenticatedTransportPeer::from_endpoint_id(
+            fixture.transcript.offer.initiator_endpoint_id,
+        );
         ingress.prepare(peer, request, exporter).await.unwrap();
-        assert_eq!(app.store().governance().frontier(account_id).unwrap(), before);
+        assert_eq!(
+            app.store().governance().frontier(account_id).unwrap(),
+            before
+        );
     }
     assert_eq!(active.manifest().id_body.active_devices.len(), 2);
     endpoint.close().await;

@@ -79,7 +79,8 @@ impl HubApp {
         if !matches!(qr.offer.mode, PairingMode::QR | PairingMode::INVITATION) {
             return Err(PairingRuntimeError::InvalidPairingMode);
         }
-        if now_ms.saturating_sub(hub_core::limits::ALLOWED_CLOCK_SKEW_MS) >= qr.offer.expires_at_ms {
+        if now_ms.saturating_sub(hub_core::limits::ALLOWED_CLOCK_SKEW_MS) >= qr.offer.expires_at_ms
+        {
             return Err(PairingRuntimeError::ExpiredOffer);
         }
         // The new device stamps its offer at its own clock plus the code's life; an expiry
