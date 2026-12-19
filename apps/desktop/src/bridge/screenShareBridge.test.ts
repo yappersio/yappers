@@ -600,6 +600,38 @@ describe("subscribing", () => {
     expect(asked.sort()).toEqual([3, 4]);
   });
 
+  it("tells a subscription whose frames it cannot read, beside asking for a keyframe", async () => {
+    invokeMock.mockResolvedValueOnce({ subscription: 3 }).mockResolvedValueOnce({ subscription: 4 });
+    const handlers = () => ({ onInfo: vi.fn(), onFrame: vi.fn(), onNotice: vi.fn(),
+      onEnded: vi.fn(), onUnreadable: vi.fn() });
+    const a = handlers(), b = handlers();
+    await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, a);
+    await subscribe(SHARER, "camera", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, b);
+    const broken = encodeFrameMessage(frameHeader(1), new Uint8Array([1]));
+    new DataView(broken).setUint8(0, 9);
+    openFrames!.send(encodeFrameBatch(1, [{ subscription: 3, message: broken }]));
+    expect(a.onUnreadable).toHaveBeenCalledOnce();
+    expect(b.onUnreadable).not.toHaveBeenCalled();
+    expect(invokeMock).toHaveBeenCalledWith("screen_share_request_keyframe", { subscription: 3 });
+  });
+
+  it("reads whether a watch is behind its sharer, and refuses a status without it", async () => {
+    invokeMock.mockResolvedValueOnce({ subscription: 3 });
+    const handle = await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, {
+      onInfo: vi.fn(), onFrame: vi.fn(), onNotice: vi.fn(), onEnded: vi.fn(),
+    });
+    const status = {
+      sharer: SHARER, track: "screen", generation: GENERATION, parent: null, depth: 1,
+      path: "relay", parentRttMs: 310, measuredBps: 2_000_000, behind: true,
+      totals: { receivedFrames: 9, receivedBytes: 9_000, skippedFrames: 1, lateFrames: 0,
+        reparents: 0, relayedFrames: 0, relayDropped: 0, relaySkips: 0 },
+    };
+    invokeMock.mockResolvedValueOnce(status);
+    await expect(handle.status()).resolves.toEqual(status);
+    invokeMock.mockResolvedValueOnce({ ...status, behind: 1 });
+    await expect(handle.status()).rejects.toThrow();
+  });
+
   it("caps the messages it holds for a subscription it has not registered", async () => {
     closeScreenShareFrames();
     invokeMock

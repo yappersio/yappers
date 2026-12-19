@@ -778,6 +778,7 @@ export function screenShareBackend(context, options = {}) {
         path: "direct",
         parentRttMs: 12,
         measuredBps: 2_500_000,
+        behind: false,
         totals: {
           receivedFrames: watch.sequence, receivedBytes: watch.sequence * 1_000,
           skippedFrames: 0, lateFrames: 0, reparents: 0, relayedFrames: 0,

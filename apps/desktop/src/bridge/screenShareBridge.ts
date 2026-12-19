@@ -365,6 +365,9 @@ export interface SubscriptionStatus {
   path: "direct" | "relay" | "unknown" | null;
   parentRttMs: number | null;
   measuredBps: number | null;
+  /** The sharer sent a frame newer than the last one this page was handed. A still screen sends
+   * none, so this tells a stuck picture from a still one. */
+  behind: boolean;
   totals: {
     receivedFrames: number;
     receivedBytes: number;
@@ -405,9 +408,6 @@ export interface MediaStats {
   frozenMs: number;
   frozenCount: number;
   path: "direct" | "relay" | "unknown" | null;
-}
-
-// -- Validation --
   /** What a watch did about a picture that stood still; a publisher has none of these. */
   keyframesAsked?: number;
   keyframesAnswered?: number;
@@ -420,6 +420,9 @@ export interface MediaStats {
   droppedBatches?: number;
   /** Watches made again because the picture stood still. */
   rewatches?: number;
+}
+
+// -- Validation --
 
 const GENERATION_PATTERN = /^[0-9]{1,20}$/u;
 const U64_MAX = (1n << 64n) - 1n;
@@ -1394,9 +1397,6 @@ function bounded(value: number, max: number, min = 0): number {
  */
 export async function reportMediaStats(stats: MediaStats): Promise<void> {
   const { track, encoding, path } = stats;
-  await invoke("screen_share_report_stats", {
-    stats: {
-      track,
   const count = (value: number | undefined) => bounded(value ?? 0, 1_000_000);
   const fps = (value: number) => bounded(value, 240);
   const ms = (value: number | undefined) => bounded(value ?? 0, 3_600_000);
@@ -1404,6 +1404,9 @@ export async function reportMediaStats(stats: MediaStats): Promise<void> {
   const { deliveredWidth, deliveredHeight } = stats;
   const delivered = deliveredWidth === null || deliveredHeight === null
     ? null : { width: size(deliveredWidth), height: size(deliveredHeight) };
+  await invoke("screen_share_report_stats", {
+    stats: {
+      track,
       encoding,
       captureFps: fps(stats.captureFps),
       encodeFps: fps(stats.encodeFps),
@@ -1964,6 +1967,8 @@ export interface WatchHandlers {
     controller: StreamPeer | null,
     allowShortcuts: boolean,
   ): void;
+  /** Frames of this subscription came that this page cannot read; a keyframe was asked for. */
+  onUnreadable?(): void;
   /** The subscription is over, whichever way; no other handler is called after it. */
   onEnded(reason: WatchEndReason): void;
 }
@@ -2084,8 +2089,10 @@ function acknowledge(batch: number, subscriptionsInBatch: readonly number[]): vo
   );
 }
 
-/** Asks the host for a keyframe of `subscription`: its decoder lost the chain. */
+/** Frames of `subscription` could not be read: asks the host for a keyframe, and tells it. */
 function requestSubscriptionKeyframe(subscription: number): void {
+  const entry = subscriptions.get(subscription);
+  if (entry?.over === false) entry.handlers.onUnreadable?.();
   void invoke<unknown>("screen_share_request_keyframe", { subscription }).catch(
     () => undefined,
   );
@@ -2211,10 +2218,14 @@ function parseStatus(value: unknown): SubscriptionStatus {
       "path",
       "parentRttMs",
       "measuredBps",
+      "behind",
       "totals",
     ],
     "Subscription status",
   );
+  if (typeof status.behind !== "boolean") {
+    throw new BridgeValidationError("Subscription status behind is invalid");
+  }
   const totals = record(status.totals, "Subscription totals");
   exactKeys(
     totals,
@@ -2256,6 +2267,7 @@ function parseStatus(value: unknown): SubscriptionStatus {
           })(),
     parentRttMs: status.parentRttMs === null ? null : count(status.parentRttMs, "Parent RTT"),
     measuredBps: status.measuredBps === null ? null : count(status.measuredBps, "Measured bps"),
+    behind: status.behind,
     totals: {
       receivedFrames: count(totals.receivedFrames, "Totals receivedFrames"),
       receivedBytes: count(totals.receivedBytes, "Totals receivedBytes"),
