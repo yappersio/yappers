@@ -1,0 +1,140 @@
+#requires -Version 5.1
+<#
+Sets the GitHub Actions secrets of the Release workflow from a folder of plain files, or lists
+which of them GitHub already has.
+
+    powershell -File scripts\set-release-secrets.ps1 -From <folder>
+    powershell -File scripts\set-release-secrets.ps1 -Check
+
+Files still holding their REPLACE_ME line are skipped. Values go to `gh` over stdin only: they are
+never an argument, never printed and never written anywhere. Only secret names are printed.
+Every file is checked before the first secret is set.
+#>
+[CmdletBinding(DefaultParameterSetName = "Set")]
+param(
+    [Parameter(Mandatory = $true, ParameterSetName = "Set")]
+    [string]$From,
+    [Parameter(Mandatory = $true, ParameterSetName = "Check")]
+    [switch]$Check
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+$repository = "executionreverted/the-web"
+$latin1 = [System.Text.Encoding]::GetEncoding(28591)
+
+# Text: NAME.txt, one line, sent trimmed. KeyFile: one line of text in a named file. Binary: the
+# one file with that extension, whatever its name, sent as base64. Looks: a cheap test that the
+# right kind of file was dropped in.
+$isDer = { param($bytes) $bytes[0] -eq 0x30 }
+$secrets = @(
+    @{ Name = "APPLE_CERTIFICATE"; Binary = "*.p12"; Looks = $isDer }
+    @{ Name = "APPLE_CERTIFICATE_PASSWORD" }
+    @{ Name = "APPLE_PROVISIONING_PROFILE"; Binary = "*.provisionprofile"
+        Looks = { param($bytes) $latin1.GetString($bytes).Contains("P2U76XY7TY.io.yappers.app.beta") } }
+    @{ Name = "APPLE_API_KEY_P8"; Binary = "*.p8"; Group = "key"
+        Looks = { param($bytes) $latin1.GetString($bytes).TrimStart().StartsWith("-----BEGIN PRIVATE KEY-----") } }
+    @{ Name = "APPLE_API_KEY_ID"; Group = "key" }
+    @{ Name = "APPLE_API_ISSUER"; Group = "key" }
+    @{ Name = "APPLE_ID"; Group = "login" }
+    @{ Name = "APPLE_APP_PASSWORD"; Group = "login" }
+    @{ Name = "TAURI_SIGNING_PRIVATE_KEY"; KeyFile = @("TAURI_SIGNING_PRIVATE_KEY.key", "updater.key") }
+    @{ Name = "TAURI_SIGNING_PRIVATE_KEY_PASSWORD" }
+    @{ Name = "ANDROID_KEYSTORE"; Binary = "*.jks"
+        Looks = { param($bytes) (& $isDer $bytes) -or ($bytes[0] -eq 0xFE -and $bytes[1] -eq 0xED) } }
+    @{ Name = "ANDROID_KEYSTORE_PASSWORD" }
+    @{ Name = "ANDROID_KEY_ALIAS" }
+    @{ Name = "ANDROID_KEY_PASSWORD" }
+    @{ Name = "GOOGLE_SERVICES_JSON"; Binary = "*.json"
+        Looks = { param($bytes) $latin1.GetString($bytes).Contains('"io.yappers.app"') } }
+    @{ Name = "RELEASES_TOKEN" }
+)
+
+function Invoke-Gh([string]$Arguments, [byte[]]$InputBytes) {
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = (Get-Command gh -CommandType Application | Select-Object -First 1).Source
+    $start.Arguments = $Arguments
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    # .NET Framework writes the console encoding's BOM to a child's stdin (code page 65001), which
+    # would become part of the secret. An encoding without a preamble prevents it.
+    $previous = [Console]::InputEncoding
+    [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
+    try { $process = [System.Diagnostics.Process]::Start($start) }
+    finally { [Console]::InputEncoding = $previous }
+    $errors = $process.StandardError.ReadToEndAsync()
+    if ($InputBytes) { $process.StandardInput.BaseStream.Write($InputBytes, 0, $InputBytes.Length) }
+    $process.StandardInput.Close()
+    $output = $process.StandardOutput.ReadToEnd()
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) { throw "gh failed: $($errors.Result.Trim())" }
+    return $output
+}
+
+function Test-Placeholder([string]$Path) {
+    return ([System.IO.File]::ReadAllText($Path)).TrimStart().StartsWith("REPLACE_ME")
+}
+
+# The bytes to send for one secret, or $null when its file is missing or still a placeholder.
+function Read-Secret($Secret) {
+    $name = $Secret.Name
+    $patterns = if ($Secret.ContainsKey("Binary")) { @($Secret.Binary) }
+        elseif ($Secret.ContainsKey("KeyFile")) { $Secret.KeyFile }
+        else { @("$name.txt") }
+    $files = @($patterns | ForEach-Object { Get-ChildItem -LiteralPath $From -File -Filter $_ } |
+        Where-Object { -not (Test-Placeholder $_.FullName) })
+    if ($files.Count -eq 0) { return $null }
+    if ($files.Count -gt 1) { throw "${name}: keep only one of $(($files | ForEach-Object Name) -join ', ')" }
+    $file = $files[0]
+    if ($Secret.ContainsKey("Binary")) {
+        $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
+        if ($bytes.Length -lt 64 -or -not (& $Secret.Looks $bytes)) {
+            throw "${name}: $($file.Name) is not the expected kind of file"
+        }
+        return [System.Text.Encoding]::ASCII.GetBytes([Convert]::ToBase64String($bytes))
+    }
+    $text = [System.IO.File]::ReadAllText($file.FullName).Trim()
+    if ($text.Length -eq 0) { throw "${name}: $($file.Name) is empty" }
+    if ($text -match "[\r\n]") { throw "${name}: $($file.Name) must hold one line" }
+    if ($text.Contains([string][char]0xFFFD)) { throw "${name}: save $($file.Name) as UTF-8" }
+    if ($Secret.ContainsKey("KeyFile")) {
+        $decoded = try { $latin1.GetString([Convert]::FromBase64String($text)) } catch { "" }
+        if (-not $decoded.StartsWith("untrusted comment:") -or -not $decoded.Contains("secret key")) {
+            throw "${name}: $($file.Name) is not a Tauri updater private key file"
+        }
+    }
+    return [System.Text.Encoding]::UTF8.GetBytes($text)
+}
+
+if ($Check) {
+    $present = @(Invoke-Gh "secret list -R $repository --json name" | ConvertFrom-Json | ForEach-Object { $_ } |
+        ForEach-Object { $_.name })
+    $missing = @($secrets | Where-Object { $present -notcontains $_.Name })
+    foreach ($secret in $secrets) {
+        $state = if ($present -contains $secret.Name) { "present" } else { "missing" }
+        $note = if ($secret.ContainsKey("Group")) { "  (notarization: APPLE_API_* or APPLE_ID + APPLE_APP_PASSWORD)" } else { "" }
+        Write-Host ("{0}  {1}{2}" -f $state, $secret.Name, $note)
+    }
+    $groups = @($missing | Where-Object { $_.ContainsKey("Group") } | ForEach-Object { $_.Group } | Select-Object -Unique)
+    $required = @($missing | Where-Object { -not $_.ContainsKey("Group") })
+    if ($required.Count -gt 0 -or $groups.Count -eq 2) {
+        Write-Host "Not ready: a release needs the missing secrets."
+        exit 1
+    }
+    Write-Host "Ready: every required secret is set."
+    exit 0
+}
+
+$From = (Resolve-Path -LiteralPath $From).ProviderPath
+$values = @{}
+foreach ($secret in $secrets) { $values[$secret.Name] = Read-Secret $secret }
+foreach ($secret in $secrets) {
+    if ($null -eq $values[$secret.Name]) {
+        Write-Host "skipped  $($secret.Name)"
+        continue
+    }
+    Invoke-Gh "secret set $($secret.Name) -R $repository" $values[$secret.Name] | Out-Null
+    Write-Host "set      $($secret.Name)"
+}
