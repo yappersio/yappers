@@ -198,6 +198,16 @@ impl PendingPairingRecovery {
         })
     }
 
+    pub(super) fn has_installed_bootstrap(&self) -> bool {
+        self.app
+            .store()
+            .pairing_bootstraps()
+            .get(self.account_id)
+            .is_ok_and(|installed| {
+                installed.is_some_and(|entry| entry.bundle.session_id == self.session_id())
+            })
+    }
+
     pub(super) fn note_recovery_acknowledged(&mut self) {
         self.activation_acknowledged = true;
     }
@@ -212,20 +222,15 @@ impl PendingPairingRecovery {
         F: FnMut(DevicePairingProgress) + Send,
     {
         tokio::pin!(cancel);
-        let session_id = self.transcript.offer.session_id;
+        // Cancelling an active sync or shutting down only stops the transport.
+        // Discard of an unconfirmed attempt is an explicit, separate action.
         let result = tokio::select! {
             biased;
             result = self.complete_inner(&mut on_progress) => result,
-            () = &mut cancel => match self.app.store().request_pairing_discard(session_id) {
-                Ok(()) => Err(PairingRecoveryError::Cancelled),
-                Err(error) => Err(error.into()),
-            },
+            () = &mut cancel => Err(PairingRecoveryError::Cancelled),
         };
         self.app.mailbox_resources.close_from(self.endpoint.id());
         self.endpoint.close().await;
-        if matches!(&result, Err(PairingRecoveryError::Cancelled)) {
-            self.app.store().finish_pairing_discard(session_id).await?;
-        }
         result
     }
 
@@ -236,14 +241,20 @@ impl PendingPairingRecovery {
     where
         F: FnMut(DevicePairingProgress),
     {
-        let was_installed = self
-            .app
-            .store()
-            .pairing_bootstraps()
-            .get(self.account_id)?
-            .is_some();
-        if !was_installed {
-            self.recover_bootstrap().await?;
+        if !self.activation_acknowledged {
+            // Re-send a possibly lost activation. A source may already have
+            // accepted it and declined another recovery. Only a durable local
+            // install can continue, and it still needs an exact signed catalog.
+            match self.recover_bootstrap().await {
+                Ok(()) => {}
+                Err(PairingRecoveryError::SourceUnavailable(source))
+                    if matches!(*source, PairingRecoverySourceError::Recovery(_))
+                        && self.has_installed_bootstrap() =>
+                {
+                    tracing::info!("pairing: checking installed device admission with the catalog");
+                }
+                Err(error) => return Err(error),
+            }
         }
         let bootstrap = self
             .app
@@ -251,66 +262,84 @@ impl PendingPairingRecovery {
             .pairing_bootstraps()
             .get(self.account_id)?
             .ok_or(PairingRecoveryError::BootstrapMissing)?;
-        if was_installed && !self.activation_acknowledged {
-            // Also resumes the crash window after local activation but before its
-            // delivery. A sibling accepts the durable operation without root unlock.
-            self.recover_bootstrap().await?;
-        }
-        let local_authority = self.app.current_manifest_authority(self.account_id)?;
+        let mut local_authority = self.app.current_manifest_authority(self.account_id)?;
         let mut entropy = OsEntropy;
         let mut unavailable = None;
         on_progress(DevicePairingProgress::CatchingUp);
 
-        let bootstrap_manifest = bootstrap
-            .bundle
-            .manifest
-            .decode()
-            .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
-        let mut sources = bootstrap_manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .filter(|source| {
-                source.device_id != self.device.device_id()
-                    || source.device_generation != self.device.generation()
-            })
-            .collect::<Vec<_>>();
-        sources.sort_by_key(|source| {
-            source.device_id != bootstrap.bundle.source_device_id
-                || source.device_generation != bootstrap.bundle.source_device_generation
-        });
-
-        for source in sources {
-            let source_route = (bootstrap.bundle.source_device_id == source.device_id
-                && bootstrap.bundle.source_device_generation == source.device_generation)
-                .then_some(bootstrap.bundle.source_route.as_ref())
-                .flatten();
-            let destination =
-                endpoint_addr_from_device_route(source.iroh_endpoint_id, source_route)?;
-            let fetched = match self
-                .app
-                .device_catalog()
-                .fetch_with_authority(
-                    &self.endpoint,
-                    destination.clone(),
-                    &self.device,
-                    &local_authority,
-                    source.device_id,
-                    source.device_generation,
-                    None,
-                    &mut entropy,
-                )
-                .await
+        // Prefer the device that supplied the installation. Include only
+        // current sources, even if the original bundle names a removed one.
+        let devices = local_authority.manifest().id_body.active_devices.clone();
+        let is_source = |device: &hub_core::manifest::ActiveDeviceEntry| {
+            device.device_id == bootstrap.bundle.source_device_id
+                && device.device_generation == bootstrap.bundle.source_device_generation
+        };
+        let active = devices.as_slice().iter();
+        let mut refreshed = false;
+        let sources = active
+            .clone()
+            .filter(|device| is_source(device))
+            .chain(active.filter(|d| !is_source(d)));
+        'sources: for source in sources {
+            if source.device_id == self.device.device_id()
+                && source.device_generation == self.device.generation()
             {
-                Ok(fetched) => fetched,
-                // A source that is away, or that declines because it holds other current
-                // governance than this device, leaves the next source to try.
-                Err(error) if error.source_is_unavailable() || error.source_declined() => {
-                    unavailable = Some(PairingRecoverySourceError::Catalog(Box::new(error)));
-                    continue;
+                continue;
+            }
+            let approver = &self.transcript.challenge;
+            let source_route = if is_source(source) && bootstrap.bundle.source_route.is_some() {
+                bootstrap.bundle.source_route.as_ref()
+            } else if source.device_id == approver.approver_device_id
+                && source.device_generation == approver.approver_device_generation
+                && source.iroh_endpoint_id == approver.approver_endpoint_id
+            {
+                approver.approver_route.as_ref()
+            } else {
+                None
+            };
+            let destination =
+                match endpoint_addr_from_device_route(source.iroh_endpoint_id, source_route) {
+                    Ok(destination) => destination,
+                    Err(error) => {
+                        unavailable = Some(PairingRecoverySourceError::EndpointHint(error));
+                        continue;
+                    }
+                };
+            let fetched = loop {
+                let result = self
+                    .app
+                    .device_catalog()
+                    .fetch_with_authority(
+                        &self.endpoint,
+                        destination.clone(),
+                        &self.device,
+                        &local_authority,
+                        source.device_id,
+                        source.device_generation,
+                        None,
+                        &mut entropy,
+                    )
+                    .await;
+                match result {
+                    Ok(fetched) => break fetched,
+                    Err(error) if !refreshed && error.source_declined() => {
+                        unavailable = Some(PairingRecoverySourceError::Catalog(Box::new(error)));
+                        let outcome = self
+                            .refresh_installed_authority(destination.clone(), source)
+                            .await;
+                        let Some(authority) = refresh_for_catalog(outcome, &mut unavailable)?
+                        else {
+                            continue 'sources;
+                        };
+                        local_authority = authority;
+                        refreshed = true;
+                    }
+                    Err(error) if error.source_is_unavailable() || error.source_declined() => {
+                        unavailable = Some(PairingRecoverySourceError::Catalog(Box::new(error)));
+                        continue 'sources;
+                    }
+                    Err(error) => return Err(PairingRecoveryError::DeviceCatalog(Box::new(error))),
                 }
-                Err(error) => return Err(PairingRecoveryError::DeviceCatalog(Box::new(error))),
             };
             match self
                 .app
@@ -355,6 +384,54 @@ impl PendingPairingRecovery {
         } else {
             Err(PairingRecoveryError::NoSource)
         }
+    }
+
+    /// Fetch verified governance without opening the normal Ready writer.
+    /// The pairing merge checks the activation against the original install.
+    async fn refresh_installed_authority(
+        &self,
+        destination: hub_net::IrohEndpointAddr,
+        source: &hub_core::manifest::ActiveDeviceEntry,
+    ) -> Result<Option<crate::CurrentManifestAuthority>, PairingRecoveryError> {
+        let Ok((connection, request, pages)) = self
+            .app
+            .manifest_refresh()
+            .fetch_same_account(
+                &self.endpoint,
+                destination,
+                self.account_id,
+                &self.device,
+                source.device_id,
+                source.device_generation,
+                &mut OsEntropy,
+            )
+            .await
+        else {
+            return Ok(None);
+        };
+        let Ok(verified) = self
+            .app
+            .verify_same_account_manifest_refresh(connection, &request, &pages)
+        else {
+            return Ok(None);
+        };
+        let authority = crate::pairing_activation::adopt_recovered_governance(
+            self.app.store(),
+            self.account_id,
+            &self.device,
+            verified.envelopes.as_slice(),
+        )
+        .map_err(|error| {
+            PairingRecoveryError::SourceUnavailable(Box::new(PairingRecoverySourceError::Adoption(
+                Box::new(error),
+            )))
+        })?;
+        if let Some(authority) = &authority {
+            self.app
+                .install_current_authority(authority)
+                .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
+        }
+        Ok(authority)
     }
 
     pub(super) async fn recover_bootstrap(&self) -> Result<(), PairingRecoveryError> {
@@ -410,7 +487,10 @@ impl PendingPairingRecovery {
                 match endpoint_addr_from_device_route(source.iroh_endpoint_id, source_route) {
                     Ok(destination) => destination,
                     Err(error) => {
-                        unavailable = Some(PairingRecoverySourceError::EndpointHint(error));
+                        note_failure(
+                            &mut unavailable,
+                            PairingRecoverySourceError::EndpointHint(error),
+                        );
                         continue;
                     }
                 };
@@ -441,9 +521,15 @@ impl PendingPairingRecovery {
                 .await
             {
                 Ok(session) => session,
+                Err(PairingRecoveryClientError::Withdrawn) => {
+                    return Err(PairingRecoveryError::Withdrawn);
+                }
                 Err(PairingRecoveryClientError::Entropy(error)) => return Err(error.into()),
                 Err(error) => {
-                    unavailable = Some(PairingRecoverySourceError::Recovery(Box::new(error)));
+                    note_failure(
+                        &mut unavailable,
+                        PairingRecoverySourceError::Recovery(Box::new(error)),
+                    );
                     continue;
                 }
             };
@@ -455,7 +541,10 @@ impl PendingPairingRecovery {
             ) {
                 Ok(verified) => verified,
                 Err(error) => {
-                    unavailable = Some(PairingRecoverySourceError::Governance(error));
+                    note_failure(
+                        &mut unavailable,
+                        PairingRecoverySourceError::Governance(error),
+                    );
                     continue;
                 }
             };
@@ -470,7 +559,10 @@ impl PendingPairingRecovery {
                     &self.device,
                     governance.as_slice(),
                 ) {
-                    unavailable = Some(PairingRecoverySourceError::Adoption(Box::new(error)));
+                    note_failure(
+                        &mut unavailable,
+                        PairingRecoverySourceError::Adoption(Box::new(error)),
+                    );
                     continue;
                 }
                 PairingBootstrapInstallOutcome::AlreadyInstalled
@@ -506,8 +598,10 @@ impl PendingPairingRecovery {
                     match session.acknowledge(&self.device, accepted_activation).await {
                         Ok(_) => return Ok(()),
                         Err(error) => {
-                            unavailable =
-                                Some(PairingRecoverySourceError::Recovery(Box::new(error)));
+                            note_failure(
+                                &mut unavailable,
+                                PairingRecoverySourceError::Recovery(Box::new(error)),
+                            );
                             continue;
                         }
                     }
@@ -559,6 +653,9 @@ fn require_resumable_attempt(
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairingRecoveryError {
+    /// The authenticated source reports a revocation of this exact proposal.
+    #[error("pairing approval withdrawn")]
+    Withdrawn,
     /// Explicit local service trust could not be captured for this recovery.
     #[error(transparent)]
     Mailbox(Box<hub_store::mailbox::MailboxError>),
@@ -624,6 +721,93 @@ pub enum PairingRecoverySourceError {
     Catalog(Box<DeviceCatalogError>),
     #[error(transparent)]
     CatchUp(Box<PairingCatchUpError>),
+}
+
+// Keep failures local to the source that produced them.
+fn refresh_for_catalog(
+    result: Result<Option<crate::CurrentManifestAuthority>, PairingRecoveryError>,
+    unavailable: &mut Option<PairingRecoverySourceError>,
+) -> Result<Option<crate::CurrentManifestAuthority>, PairingRecoveryError> {
+    match result {
+        Err(PairingRecoveryError::SourceUnavailable(reason)) => {
+            *unavailable = Some(*reason);
+            Ok(None)
+        }
+        other => other,
+    }
+}
+
+fn note_failure(last: &mut Option<PairingRecoverySourceError>, error: PairingRecoverySourceError) {
+    // A failed exchange lets an installed joiner ask for an exact catalog.
+    // A later sibling's unrelated failure must not erase that opportunity.
+    if !matches!(last, Some(PairingRecoverySourceError::Recovery(_))) {
+        *last = Some(error);
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    fn invalid_governance() -> PairingRecoverySourceError {
+        PairingRecoverySourceError::Adoption(Box::new(
+            crate::PairingRootAuthorizationError::AuthorizationRejected,
+        ))
+    }
+
+    #[test]
+    fn review_unmergeable_first_sibling_leaves_the_second_available() {
+        let fixture = crate::pairing_authorization::tests::Fixture::new();
+        let (_dir, store) = fixture.store();
+        let app = HubApp::from_shared_store(Arc::new(store));
+        let next = app
+            .current_manifest_authority(fixture.root().account_id())
+            .unwrap();
+        let choices = [
+            Err(PairingRecoveryError::SourceUnavailable(Box::new(
+                invalid_governance(),
+            ))),
+            Ok(Some(next)),
+        ];
+        let mut accepted = None;
+        let mut unavailable = None;
+        for (index, result) in choices.into_iter().enumerate() {
+            if refresh_for_catalog(result, &mut unavailable)
+                .expect("one declined catalog cannot end resume")
+                .is_some()
+            {
+                accepted = Some(index);
+                break;
+            }
+        }
+        assert_eq!(accepted, Some(1));
+        assert!(matches!(
+            unavailable,
+            Some(PairingRecoverySourceError::Adoption(_))
+        ));
+    }
+
+    #[test]
+    fn review_later_adoption_failure_cannot_hide_the_approvers_catalog_fallback() {
+        for first in [false, true] {
+            let mut unavailable = None;
+            let refused = PairingRecoverySourceError::Recovery(Box::new(
+                PairingRecoveryClientError::Unavailable,
+            ));
+            let bad = invalid_governance();
+            for failure in if first {
+                [refused, bad]
+            } else {
+                [bad, refused]
+            } {
+                note_failure(&mut unavailable, failure);
+            }
+            assert!(matches!(
+                unavailable,
+                Some(PairingRecoverySourceError::Recovery(_))
+            ));
+        }
+    }
 }
 
 #[cfg(all(test, windows))]

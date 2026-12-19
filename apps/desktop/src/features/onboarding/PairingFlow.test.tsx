@@ -30,9 +30,9 @@ function buttons(html: string): string[] {
 
 describe("interrupted pairing", () => {
   for (const discard_started of [false, true]) {
-    it(`offers only discard with prior cleanup ${discard_started}`, () => {
+    it(`offers discard and log export with prior cleanup ${discard_started}`, () => {
       const html = render({ session_id: "orphan", state: "discard_required", discard_started, reason: "interrupted" });
-      expect(buttons(html)).toHaveLength(1);
+      expect(buttons(html)).toHaveLength(2);
       expect(html).toContain('data-variant="danger"');
       expect(html).toContain(discard_started ? "Retry cleanup" : "Discard pairing");
       expect(html).toContain("Pairing was interrupted");
@@ -44,7 +44,7 @@ describe("interrupted pairing", () => {
 
   it("explains unconfirmed approval and offers an explicit return to setup", () => {
     const html = render({ session_id: "s", state: "recovery", history_unavailable: false, bootstrap_pending: true, reason: "source_unavailable" });
-    expect(buttons(html)).toHaveLength(2);
+    expect(buttons(html)).toHaveLength(3);
     expect(html).toContain("has not received the approval");
     expect(html).toContain("Return to setup");
     expect(html).toContain("Resume");
@@ -54,32 +54,61 @@ describe("interrupted pairing", () => {
   it("keeps Cancel busy while cancelling, with the shared status stage", () => {
     const html = render({ session_id: "orphan", state: "cancelling" });
     const all = buttons(html);
-    expect(all).toHaveLength(1);
-    expect(all[0]).toContain('aria-busy="true"');
+    expect(all).toHaveLength(2);
+    expect(all[0]).not.toContain("disabled");
+    expect(all[1]).toContain('aria-busy="true"');
     expect(html).toContain("Cancelling pairing");
     expect(html).toMatch(/data-scope="status" data-part="stage" data-state="running"/);
   });
 
-  it("offers Resume and Cancel in recovery", () => {
+  it("offers Resume without a destructive cancel after installation", () => {
     const html = render({ session_id: "s", state: "recovery", history_unavailable: true, bootstrap_pending: false, reason: "interrupted" });
-    expect(buttons(html)).toHaveLength(2);
+    expect(buttons(html)).toHaveLength(3);
+    expect(html).toContain("Return to setup");
     expect(html).toContain("Resume");
+    expect(html).not.toContain(">Cancel<");
     expect(html).toContain("Bring one of your other devices online");
   });
 });
 
 describe("pairing progress", () => {
+  it("keeps Save logs available during a stalled join or retry", () => {
+    for (const state of ["connecting", "catching_up", "installing", "cancelling"] as const) {
+      expect(render({ state, session_id: "s" }, true)).toContain("Save logs");
+    }
+    expect(render({ state: "recovery", session_id: "s", bootstrap_pending: false,
+      history_unavailable: false, reason: "source_unavailable" })).toContain("Save logs");
+  });
+
+  it("distinguishes a received approval from a new pairing after a lost connection", () => {
+    const html = render({ session_id: "s", state: "recovery", history_unavailable: false, bootstrap_pending: false, reason: "source_unavailable" });
+    expect(html).toContain("Approval received");
+    expect(html).toContain("Resume");
+    expect(html).toContain("Return to setup");
+    expect(html).not.toContain(">Cancel<");
+  });
+
+  it("shows the reported removal and a way back when a device was withdrawn", () => {
+    const html = render({ session_id: "s", state: "recovery", history_unavailable: true, bootstrap_pending: false, reason: "withdrawn" });
+    expect(html).toContain("Pairing approval withdrawn");
+    expect(html).toContain("Return to setup");
+    expect(html).not.toContain("Approval received");
+    expect(html).toContain("Save logs");
+  });
+
   it("shows the reverse join connecting before the words", () => {
     const html = render({ session_id: "s", state: "connecting" });
     expect(html).toContain("Reaching your other device");
-    expect(buttons(html)).toHaveLength(1);
+    expect(html).toContain('aria-label="Back"');
+    expect(buttons(html)).toHaveLength(3);
   });
 
-  it("plays the shared status animation with Cancel while catching up", () => {
+  it("plays the shared status animation with Pause while catching up", () => {
     const html = render({ session_id: "s", state: "catching_up" });
     expect(html).toMatch(/data-scope="status" data-part="stage" data-state="running"/);
     expect(html).toContain("Catching up with your device");
-    expect(buttons(html)).toHaveLength(1);
+    expect(html).toContain("Pause sync");
+    expect(buttons(html)).toHaveLength(2);
   });
 
   it("shows the code, its countdown and a copy action while waiting", () => {
@@ -95,6 +124,8 @@ describe("pairing progress", () => {
     // UX-2: the short code leads; the long code waits behind its disclosure.
     expect(html).toContain("4XH2K-9MQ7R");
     expect(html).toContain("Show the long code");
+    expect(html).toContain('aria-label="Back"');
+    expect(html).toContain("Save logs");
   });
 
   it("says an expired code expired and offers no copy", () => {

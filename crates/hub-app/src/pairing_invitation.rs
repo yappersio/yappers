@@ -545,7 +545,8 @@ impl PairingInvitationRegistry {
             );
             return Err(PairingInvitationServiceFailure::Ended);
         }
-        let within_offer_window = offer.offer.expires_at_ms > now_wall_ms
+        let within_offer_window = offer.offer.expires_at_ms
+            > now_wall_ms.saturating_sub(ALLOWED_CLOCK_SKEW_MS)
             && offer.offer.expires_at_ms
                 <= now_wall_ms
                     .saturating_add(PAIRING_SESSION_CONTROL_TTL_MS)
@@ -1250,24 +1251,41 @@ mod tests {
         assert_eq!(opened.handle.ended().await, PairingInvitationEnd::Rejected);
     }
 
+    #[tokio::test]
+    async fn live_invitation_accepts_a_slow_joiner_within_clock_skew() {
+        let (registry, _) = registry(EndpointMode::LocalOnly);
+        let now = ALLOWED_CLOCK_SKEW_MS + 1_000;
+        let mut code = invitation(None);
+        code.expires_at_ms = now + PAIRING_SESSION_CONTROL_TTL_MS;
+        let _opened = registry
+            .open(code, Zeroizing::new("hubjoin:test".to_owned()))
+            .unwrap();
+        let mut skewed = offer(PEER[0], 1, PairingMode::INVITATION, None);
+        skewed.offer.expires_at_ms = now - 1;
+        registry
+            .deliver_offer_at(IrohEndpointId::from_bytes(PEER), skewed, now, 0)
+            .unwrap();
+    }
+
     /// UX-3: an offer from a device whose clock is more than the allowed skew away ends the
     /// live code as `ClockSkew` at once, in either direction, so the approver can say so.
     #[tokio::test]
     async fn an_offer_outside_the_clock_skew_ends_the_code_as_clock_skew() {
+        let now = 1_000 + ALLOWED_CLOCK_SKEW_MS;
         for expires_at_ms in [
-            1_000,
-            1_000 + PAIRING_SESSION_CONTROL_TTL_MS + ALLOWED_CLOCK_SKEW_MS + 1,
+            now - ALLOWED_CLOCK_SKEW_MS,
+            now + PAIRING_SESSION_CONTROL_TTL_MS + ALLOWED_CLOCK_SKEW_MS + 1,
         ] {
             let (registry, _clock) = registry(EndpointMode::LocalOnly);
             let mut opened_invitation = invitation(None);
-            opened_invitation.expires_at_ms = 1_000 + PAIRING_SESSION_CONTROL_TTL_MS;
+            opened_invitation.expires_at_ms = now + PAIRING_SESSION_CONTROL_TTL_MS;
             let opened = registry
                 .open(opened_invitation, Zeroizing::new("hubjoin:test".to_owned()))
                 .unwrap();
             let mut skewed = offer(PEER[0], 1, PairingMode::INVITATION, None);
             skewed.offer.expires_at_ms = expires_at_ms;
             assert_eq!(
-                registry.deliver_offer_at(IrohEndpointId::from_bytes(PEER), skewed, 1_000, 0),
+                registry.deliver_offer_at(IrohEndpointId::from_bytes(PEER), skewed, now, 0),
                 Err(PairingInvitationServiceFailure::Ended)
             );
             assert_eq!(opened.handle.ended().await, PairingInvitationEnd::ClockSkew);
@@ -1377,7 +1395,8 @@ mod tests {
                 }
                 PairingInvitationEnd::ClockSkew => {
                     let mut skewed = offer(PEER[0], 1, PairingMode::INVITATION, None);
-                    skewed.offer.expires_at_ms = 1_000;
+                    skewed.offer.expires_at_ms =
+                        1_000 + PAIRING_SESSION_CONTROL_TTL_MS + ALLOWED_CLOCK_SKEW_MS + 1;
                     let _ = registry.deliver_offer_at(
                         IrohEndpointId::from_bytes(PEER),
                         skewed,
@@ -1386,8 +1405,8 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(opened.handle.ended().await, end);
             assert_eq!(opened.handle.end_reason(), Some(end));
+            assert_eq!(opened.handle.ended().await, end);
             assert!(
                 !registry.holds_a_nonzero_secret(PairingSessionId::from_bytes([7; 16])),
                 "the registry still holds a secret after {end:?}"

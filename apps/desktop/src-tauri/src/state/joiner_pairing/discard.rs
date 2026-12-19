@@ -23,10 +23,53 @@ pub(super) fn parse_session_id(value: &str) -> Result<PairingSessionId, DesktopS
     Ok(PairingSessionId::from_bytes(bytes))
 }
 
+fn allow_dormant_discard(
+    status: &hub_app::PairingRecoveryStatus,
+    confirmed_installed: bool,
+) -> bool {
+    use hub_store::PairingBootstrapStage;
+    match (status.kind, status.stage) {
+        (_, Some(PairingBootstrapStage::Ready)) => false,
+        (hub_app::PairingRecoveryKind::Resumable, Some(_)) => confirmed_installed,
+        _ => !confirmed_installed,
+    }
+}
+
+#[test]
+fn review_installed_recovery_requires_explicit_return_and_protects_ready() {
+    use hub_store::PairingBootstrapStage;
+    let mut status = hub_app::PairingRecoveryStatus {
+        session_id: PairingSessionId::from_bytes([17; 16]),
+        account_id: Some(hub_core::ids::AccountId::from_bytes([8; 32])),
+        kind: hub_app::PairingRecoveryKind::Resumable,
+        stage: None,
+    };
+    for stage in [
+        PairingBootstrapStage::CatchingUp,
+        PairingBootstrapStage::HistoryUnavailable,
+    ] {
+        status.stage = Some(stage);
+        assert!(!allow_dormant_discard(&status, false));
+        assert!(allow_dormant_discard(&status, true));
+    }
+    status.stage = Some(PairingBootstrapStage::Ready);
+    assert!(!allow_dormant_discard(&status, true));
+    status.stage = None;
+    assert!(!allow_dormant_discard(&status, true));
+}
+
 impl DesktopState {
     pub async fn cancel_joiner_pairing(
         &self,
         expected_session_id: &str,
+    ) -> Result<JoinerPairingAction, DesktopStateError> {
+        self.stop_joiner_pairing(expected_session_id, false).await
+    }
+
+    pub(crate) async fn stop_joiner_pairing(
+        &self,
+        expected_session_id: &str,
+        confirmed_installed: bool,
     ) -> Result<JoinerPairingAction, DesktopStateError> {
         let expected = parse_session_id(expected_session_id)?;
         if self.shutting_down.load(Ordering::Acquire) {
@@ -45,9 +88,23 @@ impl DesktopState {
             if pairing.session_id() != Some(expected) {
                 return Err(DesktopStateError::PairingNotActive);
             }
+            // A confirmation belongs only to the installed, stopped session
+            // that asked for it. It cannot cancel a concurrent resume.
+            if confirmed_installed
+                && !matches!(
+                    &*pairing,
+                    JoinerPairingState::Recovery { stage: Some(_), .. }
+                )
+            {
+                return Err(DesktopStateError::PairingNotActive);
+            }
             if let JoinerPairingState::Active(active) = &mut *pairing {
                 if active.stage != ActivePairingStage::Cancelling {
                     if active.stage == ActivePairingStage::Comparing
+                        && !active
+                            .comparing
+                            .as_ref()
+                            .is_some_and(|words| words.confirmed)
                         && let Some(comparison) = active.comparison.as_ref()
                     {
                         let _ = comparison.answer(hub_app::PairingComparisonDecision::Mismatch);
@@ -67,14 +124,8 @@ impl DesktopState {
                     }
                 });
             }
-            // A starting recovery already has a known session id (it is
-            // seeded from the prior `Recovery` state at reservation time).
-            // Marking this a `User` cancel makes the in-flight `start()`
-            // call, once it reaches its final revalidation, destructively
-            // discard itself through the normal cancel path — matching
-            // cancelling an `Active` recovery today — rather than the
-            // resumability-preserving path shutdown uses. The rendered
-            // snapshot keeps showing the same recovery fields until then.
+            // A return to setup during recovery start is explicit. Resolution
+            // must still preserve a bootstrap installed before the request.
             if let JoinerPairingState::Starting(starting) = &mut *pairing {
                 starting.cancelled = Some(CancelReason::User);
                 drop(pairing);
@@ -87,7 +138,6 @@ impl DesktopState {
                 });
             }
         }
-        self.reap_pairing_task().await?;
         let persisted = self
             .app
             .pairing_recovery_status()
@@ -95,6 +145,9 @@ impl DesktopState {
         if let Some(status) = persisted {
             if status.session_id != expected {
                 return Err(DesktopStateError::PairingNotActive);
+            }
+            if !allow_dormant_discard(&status, confirmed_installed) {
+                return Err(DesktopStateError::PairingRecovery);
             }
             self.app
                 .store()

@@ -2680,22 +2680,32 @@ async fn short_records_for_day(
 /// root, for yesterday. Its ticket can still be live if the publisher went
 /// offline before writing the other days. Validate both against the same
 /// current clock, so an expired ticket stays expired.
-pub(crate) async fn resolve_short_ticket(
+async fn resolve_short_ticket(
     registry: &dyn ShortCodeRegistry,
     code: ShortCode,
     now_ms: u64,
 ) -> Result<hub_crypto::OpenedShortTicket, ShortCodeUseError> {
+    resolve_ticket_for_days(registry, code, now_ms, |records| {
+        ShortCodeLookup::Short(records)
+    })
+    .await
+}
+
+pub(crate) async fn resolve_ticket_for_days(
+    registry: &dyn ShortCodeRegistry,
+    code: ShortCode,
+    now_ms: u64,
+    lookup: impl Fn(&ShortCodeRecords) -> ShortCodeLookup<'_>,
+) -> Result<hub_crypto::OpenedShortTicket, ShortCodeUseError> {
     let today = short_code_record_day(now_ms);
     let records = short_records_for_day(code.clone(), today).await?;
-    let first = registry
-        .resolve_ticket(ShortCodeLookup::Short(&records), now_ms)
-        .await;
+    let first = registry.resolve_ticket(lookup(&records), now_ms).await;
     if !matches!(first, Err(ShortCodeLookupError::NotFound)) || today == 0 {
         return first.map_err(ShortCodeUseError::from);
     }
     let yesterday = short_records_for_day(code, today - 1).await?;
     registry
-        .resolve_ticket(ShortCodeLookup::Short(&yesterday), now_ms)
+        .resolve_ticket(lookup(&yesterday), now_ms)
         .await
         .map_err(ShortCodeUseError::from)
 }

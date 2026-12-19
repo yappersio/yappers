@@ -114,6 +114,17 @@ pub struct DeviceManagementUseCases<'app> {
     app: &'app HubApp,
 }
 
+#[cfg(test)]
+static STALE_WITHDRAWALS: std::sync::Mutex<Vec<DeviceId>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn fail_next_withdrawals(device: DeviceId, attempts: usize) {
+    STALE_WITHDRAWALS
+        .lock()
+        .unwrap()
+        .extend(std::iter::repeat_n(device, attempts));
+}
+
 impl<'app> DeviceManagementUseCases<'app> {
     pub(crate) const fn new(app: &'app HubApp) -> Self {
         Self { app }
@@ -334,6 +345,40 @@ impl<'app> DeviceManagementUseCases<'app> {
         }
         root.lock();
         (reports, failure)
+    }
+
+    /// Automatic cleanup may only commit a ceremony prepared while the
+    /// exact generation was pending. The commit also fences its frontier.
+    pub(crate) fn withdraw_pending(
+        &self,
+        root: &RootVaultSession,
+        device: DeviceId,
+        generation: u32,
+    ) -> Result<DeviceRevokeReport, DeviceManagementError> {
+        #[cfg(test)]
+        {
+            let mut failures = STALE_WITHDRAWALS.lock().unwrap();
+            if let Some(index) = failures.iter().position(|target| *target == device) {
+                failures.swap_remove(index);
+                return Err(DeviceManagementError::StaleAccountView);
+            }
+        }
+        let prepared = self.prepare_revoke(device, generation)?;
+        let pending = prepared
+            .governance
+            .complete()
+            .reduction()
+            .devices
+            .iter()
+            .find(|entry| entry.device_id == device)
+            .and_then(|entry| entry.generations.last())
+            .is_some_and(|entry| {
+                entry.device_generation == generation && entry.pending && !entry.active
+            });
+        if !pending {
+            return Err(DeviceManagementError::DeviceGenerationNotActive);
+        }
+        self.commit_revoke_with(root, prepared)
     }
 
     fn commit_revoke_with(

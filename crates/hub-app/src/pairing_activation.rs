@@ -1,7 +1,5 @@
 //! Root-free activation after the exact credentials and bootstrap are durable.
 
-use std::collections::BTreeSet;
-
 use hub_core::{
     codec::decode_canonical_body,
     governance::{DeviceActivatedPayload, GovernanceEnvelope, GovernanceRefs},
@@ -176,24 +174,10 @@ pub(crate) fn adopt_recovered_governance(
         .map_err(|_| PairingRootAuthorizationError::AuthorizationRejected)?
         .ok_or(PairingRootAuthorizationError::AuthorizationRejected)?;
     let current = load_current_governance(store, account_id)?;
-    let held = current
-        .operations()
-        .iter()
-        .map(|operation| operation.unsigned.governance_op_id)
-        .collect::<BTreeSet<_>>();
-    let mut operations = current.operations().to_vec();
-    for operation in incoming {
-        if operation.unsigned.id_body.account_id != account_id {
-            return Err(PairingRootAuthorizationError::AuthorizationRejected);
-        }
-        if !held.contains(&operation.unsigned.governance_op_id) {
-            operations.push(operation.clone());
-        }
-    }
-    if operations.len() == held.len() {
+    let operations = merge_recovery_operations(account_id, current.operations(), incoming)?;
+    if operations.len() == current.operations().len() {
         return Ok(None);
     }
-    operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
     let complete = hub_viewbase::validate_complete_governance(account_id, &operations)?;
     if !complete.reduction().rejected.is_empty()
         || complete.reduction().accepted.len() != operations.len()
@@ -231,6 +215,64 @@ pub(crate) fn adopt_recovered_governance(
     Ok(Some(authority))
 }
 
+/// Store pages and both verified page protocols are ordered by operation ID.
+/// Merge in one pass, retaining the held signature for a repeated operation.
+fn merge_recovery_operations(
+    account_id: AccountId,
+    held: &[GovernanceEnvelope],
+    incoming: &[GovernanceEnvelope],
+) -> Result<Vec<GovernanceEnvelope>, PairingRootAuthorizationError> {
+    let mut merged = Vec::with_capacity(held.len().max(incoming.len()));
+    let mut local = held.iter().peekable();
+    let mut previous = None;
+    for operation in incoming {
+        let id = operation.unsigned.governance_op_id;
+        if operation.unsigned.id_body.account_id != account_id
+            || previous.is_some_and(|last| last >= id)
+        {
+            return Err(PairingRootAuthorizationError::AuthorizationRejected);
+        }
+        previous = Some(id);
+        while let Some(earlier) = local.next_if(|entry| entry.unsigned.governance_op_id < id) {
+            merged.push(earlier.clone());
+        }
+        if let Some(existing) = local.next_if(|entry| entry.unsigned.governance_op_id == id) {
+            if !hub_viewbase::same_governance_operation(existing, operation) {
+                return Err(PairingRootAuthorizationError::AuthorizationRejected);
+            }
+            merged.push(existing.clone());
+        } else {
+            merged.push(operation.clone());
+        }
+    }
+    merged.extend(local.cloned());
+    Ok(merged)
+}
+
+#[cfg(test)]
+#[test]
+fn recovery_merge_preserves_canonical_order_and_rejects_duplicate_input() {
+    let fixture = crate::pairing_authorization::tests::Fixture::new();
+    let (_directory, store) = fixture.store();
+    let account = fixture.root().account_id();
+    let current = load_current_governance(&store, account).unwrap();
+    let all = current.operations();
+    assert!(all.len() >= 2);
+    let (first, rest) = all.split_at(1);
+    assert_eq!(
+        merge_recovery_operations(account, rest, first).unwrap(),
+        all
+    );
+    assert_eq!(
+        merge_recovery_operations(account, first, rest).unwrap(),
+        all
+    );
+    assert_eq!(merge_recovery_operations(account, all, all).unwrap(), all);
+    assert!(
+        merge_recovery_operations(account, all, &[first[0].clone(), first[0].clone()]).is_err()
+    );
+}
+
 pub(crate) fn accept_pairing_activation(
     store: &Store,
     activation: &GovernanceEnvelope,
@@ -258,9 +300,11 @@ pub(crate) fn accept_pairing_activation(
         ensure_active_pairing_authorization(&authority, &payload)?;
         return Ok(authority);
     }
-    let mut candidate = snapshot.operations().to_vec();
-    candidate.push(activation.clone());
-    candidate.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    let candidate = merge_recovery_operations(
+        payload.account_id,
+        snapshot.operations(),
+        std::slice::from_ref(activation),
+    )?;
     let complete = hub_viewbase::validate_complete_governance(payload.account_id, &candidate)?;
     if !complete.reduction().rejected.is_empty()
         || !complete

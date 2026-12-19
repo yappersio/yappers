@@ -41,6 +41,9 @@ use super::pairing::{
 
 use crate::resources::STREAM_FINISH_TIMEOUT as FINISH_TIMEOUT;
 const EXPORTER_BYTES: usize = 32;
+// Pairing close codes 2–6 are assigned in pairing.rs. This is an advisory
+// from the authenticated source. It never authorizes a local discard.
+const WITHDRAWN_CLOSE_CODE: u32 = 7;
 
 /// App boundary for authorized recovery preparation and governance serving.
 pub trait PairingRecoveryService: Send + Sync + fmt::Debug + 'static {
@@ -127,10 +130,16 @@ pub(super) async fn handle_recovery_from_first<S: PairingRecoveryService>(
     }
 
     let exporter = export_recovery_secret_for_request(connection, &request)?;
-    let prepared = service
-        .prepare(peer, request.clone(), exporter)
-        .await
-        .map_err(|_| PairingRecoveryProtocolError::Unavailable)?;
+    let prepared = match service.prepare(peer, request.clone(), exporter).await {
+        Ok(prepared) => prepared,
+        Err(PairingRecoveryServiceError::Withdrawn) => {
+            connection.close(WITHDRAWN_CLOSE_CODE.into(), b"pairing approval withdrawn");
+            return Ok(());
+        }
+        Err(PairingRecoveryServiceError::Unavailable) => {
+            return Err(PairingRecoveryProtocolError::Unavailable);
+        }
+    };
     let (bootstrap, bundle, mut pending) = prepared.into_parts();
     validate_prepared_recovery(&request, &bootstrap, &bundle)?;
 
@@ -348,7 +357,18 @@ async fn begin_exchange(
         &mut stream,
         AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE.saturating_add(limits.frame_read_timeout),
     )
-    .await?
+    .await
+    .map_err(|error| {
+        use iroh::endpoint::{ConnectionError, ReadError, ReadExactError};
+        match &error {
+            FrameIoError::ReadHeader(ReadExactError::ReadError(ReadError::ConnectionLost(
+                ConnectionError::ApplicationClosed(close),
+            ))) if close.error_code.into_inner() == u64::from(WITHDRAWN_CLOSE_CODE) => {
+                PairingRecoveryClientError::Withdrawn
+            }
+            _ => PairingRecoveryClientError::Frame(error),
+        }
+    })?
     .decode_recovery_bootstrap_for(&request)?;
     let opened = open_pairing_recovery_bootstrap(
         requester.encryption_key(),
@@ -647,6 +667,8 @@ impl Drop for PairingRecoveryInstallSession {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PairingRecoveryServiceError {
+    #[error("pairing approval withdrawn")]
+    Withdrawn,
     #[error("pairing recovery unavailable")]
     Unavailable,
 }
@@ -665,6 +687,8 @@ pub(super) enum PairingRecoveryProtocolError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairingRecoveryClientError {
+    #[error("pairing approval withdrawn")]
+    Withdrawn,
     #[error(transparent)]
     Connect(#[from] HubConnectError),
     #[error(transparent)]

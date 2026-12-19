@@ -14,9 +14,9 @@ use hub_store::LocalIdentity;
 use crate::{
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
     AuthorizedPairingDevice, HubApp, LocalAccountActivationError, LocalHubCardError,
-    LocalRootUnlockError, PairingApprovalError, PairingApprovalUseCases, PairingBootstrapReport,
-    PairingComparisonDecision, PairingInvitationEnd, PairingInvitationHandle, PairingOrigin,
-    PairingRootAuthorizationError, PairingRuntimeError,
+    LocalRootUnlockError, PairingApprovalError, PairingBootstrapReport, PairingComparisonDecision,
+    PairingInvitationEnd, PairingInvitationHandle, PairingOrigin, PairingRootAuthorizationError,
+    PairingRuntimeError,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,7 +201,9 @@ impl AccountNetworkSupervisor {
         let invitation = origin.invitation().cloned();
         // The account runtime already owns relay fallback. Await its readiness
         // events before freezing the route in a transcript, within the QR's life.
-        let remaining = qr.offer.expires_at_ms.saturating_sub(wall_time_ms()?);
+        let remaining = qr.offer.expires_at_ms.saturating_sub(
+            wall_time_ms()?.saturating_sub(hub_core::limits::ALLOWED_CLOCK_SKEW_MS),
+        );
         if remaining > 0 {
             self.wait_transport_ready(std::time::Duration::from_millis(remaining.min(40_000)))
                 .await?;
@@ -215,6 +217,27 @@ impl AccountNetworkSupervisor {
                 runtime.signing_device(),
             )
         };
+        // A repeated code asks the joiner to resume. It must never cause
+        // the pending approval it names to be withdrawn, even after expiry.
+        let check = Arc::clone(&app);
+        let offer = qr.offer.clone();
+        let used = tokio::task::spawn_blocking(move || {
+            check
+                .pairing_approval()
+                .offer_was_approved(identity.account_id(), &offer)
+        })
+        .await
+        .map_err(|task| AccountPairingApprovalError::BlockingTask {
+            stage: PairingBlockingStage::Preparation,
+            task,
+            reconciled: false,
+        })??;
+        if used {
+            return Err(PairingApprovalError::CodeAlreadyUsed.into());
+        }
+        if let Err(error) = app.finish_pairing_withdrawals().await {
+            tracing::warn!(?error, "pairing: older pending approval cleanup deferred");
+        }
         // Finish a reachable creation signup before authorizing another device. Otherwise
         // creation would need that device's enrollment proof after it has gone offline.
         if let Err(error) = crate::mailbox::enrollment::resume_foreground(
@@ -244,15 +267,6 @@ impl AccountNetworkSupervisor {
             preparing_qr
                 .validate_offer_shape()
                 .map_err(PairingRuntimeError::from)?;
-            // A pairing code is single-use. A joiner whose approval already exists -- completed,
-            // still pending after a crash, or rolled back as abandoned -- finishes through
-            // pairing recovery, never by re-approving the same code.
-            if preparing_app
-                .pairing_approval()
-                .offer_was_approved(identity.account_id(), &preparing_qr.offer)?
-            {
-                return Err(PairingApprovalError::CodeAlreadyUsed.into());
-            }
             let mut entropy = OsEntropy;
             preparing_app.prepare_local_hub_card_for_active_device(
                 identity,
@@ -452,6 +466,9 @@ impl AccountNetworkSupervisor {
                 .pairing_approval()
                 .authorize_with_root(root, prepared_authorization)
                 .map_err(|error| PairingAuthorizationStageError::Authorization(Box::new(error)))?;
+            // Keep the same crash fence as the standalone approver. A failure
+            // during activation or route refresh must leave a recoverable record.
+            authorizing_app.record_pairing_withdrawal(&authorized);
             #[cfg(test)]
             if crate::pairing_approval::take_failed_activation_for_test(
                 authorized.device_session_id(),
@@ -534,8 +551,7 @@ impl AccountNetworkSupervisor {
             Ok(prepared) => prepared,
             Err(error) => {
                 let error = AccountPairingApprovalError::from(error);
-                return match withdraw_after_pairing_error(&approval, root, &authorized, error).await
-                {
+                return match withdraw_after_pairing_error(&app, root, &authorized, error).await {
                     Ok(report) => {
                         self.finish_activated_pairing(identity, endpoint, report)
                             .await
@@ -557,10 +573,14 @@ impl AccountNetworkSupervisor {
             .await
         {
             Ok(bootstrap) => bootstrap,
+            // A lost delivery or acknowledgement does not establish abandonment.
+            Err(error) if crate::pairing_approval::retryable_bootstrap_error(&error) => {
+                root.lock();
+                return Err(error.into());
+            }
             Err(error) => {
                 let error = AccountPairingApprovalError::from(error);
-                return match withdraw_after_pairing_error(&approval, root, &authorized, error).await
-                {
+                return match withdraw_after_pairing_error(&app, root, &authorized, error).await {
                     Ok(report) => {
                         self.finish_activated_pairing(identity, endpoint, report)
                             .await
@@ -572,6 +592,7 @@ impl AccountNetworkSupervisor {
         // The joiner acknowledged its installed bootstrap: nothing is left to withdraw, so the
         // approval's root does not outlive this call.
         root.lock();
+        app.clear_pairing_withdrawal(&authorized);
         // SW-17: the joiner acknowledged its installed bootstrap: it holds its credentials.
         app.note_sibling_contact(
             bootstrap.account_id,
@@ -762,12 +783,19 @@ pub(crate) async fn end_joiner_comparison(
 /// approval's pending device could not be removed. `Ok` means the joiner's activation won and
 /// the approval is a success with the report this authorization would have produced.
 async fn withdraw_after_pairing_error(
-    approval: &PairingApprovalUseCases<'_>,
+    app: &HubApp,
     root: hub_crypto::RootVaultSession,
     authorized: &AuthorizedPairingDevice,
     pairing: AccountPairingApprovalError,
 ) -> Result<PairingBootstrapReport, AccountPairingApprovalError> {
-    match approval.withdraw_abandoned_pairing(root, authorized).await {
+    let outcome = app
+        .pairing_approval()
+        .withdraw_abandoned_pairing(root, authorized)
+        .await;
+    if outcome.is_ok() {
+        app.clear_pairing_withdrawal(authorized);
+    }
+    match outcome {
         Ok(crate::pairing_approval::AbandonedPairingWithdrawal::Activated) => {
             Ok(authorized.bootstrap_report())
         }
@@ -1410,8 +1438,12 @@ mod tests {
                     ..
                 })
             ));
+            assert!(approver.pairing_withdrawal_pending());
             let joined = joiner_task.await.unwrap().unwrap();
             assert_eq!(joined.identity.device_id(), joined_device);
+            wait_for_device_status(&approver, joined_device, DeviceAuthorityStatus::Active).await;
+            assert!(approver.finish_pairing_withdrawals().await.unwrap());
+            assert!(!approver.pairing_withdrawal_pending());
             wait_for_device_status(&approver, joined_device, DeviceAuthorityStatus::Active).await;
             supervisor.shutdown().await.unwrap();
             mailbox.close().await;

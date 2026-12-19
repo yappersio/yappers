@@ -34,7 +34,7 @@ const RECOVERY_ADMISSION_SUBJECT_LIMIT: usize = 64;
 // Emit only checked, static error categories. Nested store errors can contain
 // paths and protocol errors can contain selectors, so never format them here.
 fn recovery_unavailable(stage: &'static str, code: &'static str) -> PairingRecoveryServiceError {
-    crate::pairing_approval::trace_pairing_activation(stage, code);
+    tracing::info!(stage, code, "pairing recovery refused");
     PairingRecoveryServiceError::Unavailable
 }
 
@@ -43,6 +43,7 @@ fn source_unavailable(
     error: PairingBootstrapSourceError,
 ) -> PairingRecoveryServiceError {
     let code = match error {
+        PairingBootstrapSourceError::Withdrawn => return PairingRecoveryServiceError::Withdrawn,
         PairingBootstrapSourceError::AuthorizationMismatch => "AuthorizationMismatch",
         PairingBootstrapSourceError::ManifestMismatch => "ManifestMismatch",
         PairingBootstrapSourceError::TrustedManifestMismatch => "TrustedManifestMismatch",
@@ -283,15 +284,23 @@ impl PairingRecoveryIngress {
                         "AuthorityRejected",
                     )
                 })?;
-            self.refresh_source_publication(request.unsigned.source.account_id)?;
-            source = PairingBootstrapSource::prepare_recovery(
-                &request,
-                Arc::clone(&self.local_device),
-                self.app.store(),
-            )
-            .map_err(|error| {
-                source_unavailable("recovery post-activation source preparation", error)
-            })?;
+            // A lost response can replay an activation that is already in this
+            // verified bundle. No publication or second bootstrap build is needed.
+            if source
+                .manifest()
+                .map_err(|error| source_unavailable("recovery manifest", error))?
+                != *authority.manifest()
+            {
+                self.refresh_source_publication(request.unsigned.source.account_id)?;
+                source = PairingBootstrapSource::prepare_recovery(
+                    &request,
+                    Arc::clone(&self.local_device),
+                    self.app.store(),
+                )
+                .map_err(|error| {
+                    source_unavailable("recovery post-activation source preparation", error)
+                })?;
+            }
         }
         let bootstrap = seal_pairing_recovery_bootstrap(
             &self.local_device,
@@ -383,7 +392,14 @@ impl PairingRecoveryService for PairingRecoveryIngress {
                     "AuthorityRejected",
                 )
             })?;
-        self.refresh_source_publication(authority.manifest().id_body.account_id)?;
+        if pending
+            .source
+            .manifest()
+            .map_err(|error| source_unavailable("recovery final manifest", error))?
+            != *authority.manifest()
+        {
+            self.refresh_source_publication(authority.manifest().id_body.account_id)?;
+        }
         // SW-17: the new device acknowledged its installed recovery: it holds its credentials.
         let offer = &pending.source.transcript().offer;
         self.app.note_sibling_contact(

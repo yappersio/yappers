@@ -83,6 +83,10 @@ it("targets pairing resume and discard at the captured persistent session", asyn
   expect(invoke).toHaveBeenLastCalledWith("resume_device_pairing", { sessionId: "session-a" });
   await cancelDevicePairing("session-b");
   expect(invoke).toHaveBeenLastCalledWith("cancel_device_pairing", { sessionId: "session-b" });
+  await cancelDevicePairing("session-c", true);
+  expect(invoke).toHaveBeenLastCalledWith("cancel_device_pairing", {
+    sessionId: "session-c", confirmedInstalled: true,
+  });
 });
 
 vi.mock("@tauri-apps/api/core", () => ({

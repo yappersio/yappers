@@ -27,10 +27,14 @@ import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
 import { IOSQrScanButton } from "../../shared/platform/IOSQrScanButton";
 import { canScanQr } from "../../shared/platform/canScanQr";
 import { classifyScannedQr } from "../../mobile/qrScanModel";
+import { SaveLogsButton } from "../settings/SaveLogsButton";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { runOnce } from "../../shared/hooks/singleFlight";
 import { ImportFlow } from "./import/ImportFlow";
 import type { UninitializedOnboardingStage } from "./model/deriveStage";
 import { OnboardingCard, setOnboardingPath } from "./OnboardingCard";
 import { PairingDeviceNameField } from "./PairingDeviceNameField";
+import { confirmPairingReturn } from "./pairing/model";
 import { PairingFlow } from "./PairingFlow";
 import {
   loadDefaultPairingDeviceName,
@@ -61,6 +65,7 @@ export function Onboarding({
 }: OnboardingProps) {
   const { messages } = useI18n();
   const copy = messages.onboarding;
+  const confirm = useConfirm();
   const [pending, setPending] = useState<Pending>(null);
   const [error, setError] = useState<string | null>(null);
   const [reverse, setReverse] = useState<"scan" | "manual" | null>(null);
@@ -70,10 +75,15 @@ export function Onboarding({
   const existingTitleId = useId();
   const mounted = useRef(true);
   const requestToken = useRef(0);
+  const pairingCommand = useRef(false);
   const sessionId = isPairingStage(stage) ? stage.pairing.session_id : null;
   const currentSession = useRef(sessionId);
   useLayoutEffect(() => {
     currentSession.current = sessionId;
+    if (sessionId !== null) {
+      setReverse(null);
+      setOtherCode("");
+    }
     requestToken.current += 1;
     setPending(null);
     setError(null);
@@ -101,15 +111,21 @@ export function Onboarding({
     onCreate();
   }
 
-  async function startPairing() {
+  function startPairing() {
+    return runOnce(pairingCommand, () => beginPairing());
+  }
+
+  async function beginPairing(code?: string) {
     setOnboardingPath("pair");
     const token = requestToken.current + 1;
     requestToken.current = token;
     setPending("pair");
     setError(null);
     try {
-      const snapshot = await startDevicePairing();
+      const snapshot = await (code === undefined ? startDevicePairing() : startDevicePairingFromCode(code));
       if (mounted.current && token === requestToken.current) {
+        setReverse(null);
+        setOtherCode("");
         onImported(snapshot);
         onReturnToEntry();
       }
@@ -134,35 +150,15 @@ export function Onboarding({
     void startPairing();
   }
 
-  async function startPairingFromCode(code: string) {
-    setOnboardingPath("pair");
-    const token = requestToken.current + 1;
-    requestToken.current = token;
-    setPending("pair");
-    setError(null);
-    try {
-      const snapshot = await startDevicePairingFromCode(code);
-      if (mounted.current && token === requestToken.current) {
-        setReverse(null);
-        setOtherCode("");
-        onImported(snapshot);
-        onReturnToEntry();
-      }
-    } catch (cause) {
-      if (mounted.current && token === requestToken.current) {
-        setError(copy.error(commandErrorCode(cause)));
-      }
-    } finally {
-      if (mounted.current && token === requestToken.current) {
-        setPending(null);
-      }
-    }
+  function startPairingFromCode(code: string) {
+    return runOnce(pairingCommand, () => beginPairing(code));
   }
 
   /** Runs a command on the current pairing session; its answer counts only for that session. */
   async function onSession(
     command: (session: string) => Promise<AppSnapshot>,
     after?: () => void,
+    confirmReturn = false,
   ) {
     if (sessionId === null) return;
     const targetSession = sessionId;
@@ -173,6 +169,7 @@ export function Onboarding({
     setPending("session");
     setError(null);
     try {
+      if (confirmReturn && !(await confirmPairingReturn(confirm, copy, targetSession, current))) return;
       const snapshot = await command(targetSession);
       if (current()) {
         onImported(snapshot);
@@ -185,13 +182,14 @@ export function Onboarding({
     }
   }
 
-  if (reverse !== null) {
+  if (reverse !== null && sessionId === null) {
     const busy = pending !== null;
     return (
       <OnboardingCard
         step="account"
         path="pair"
         title={copy.pairDeviceHeading}
+        actions={<SaveLogsButton />}
         lead={<p>{copy.scanCodeStep}</p>}
         back={{
           label: copy.backToExperience,
@@ -264,9 +262,16 @@ export function Onboarding({
         error={error}
         deviceName={deviceName}
         onDeviceNameChange={setPairingDeviceNameDraft}
-        onCancel={() => void onSession(cancelDevicePairing, onReturnToEntry)}
+        onCancel={() => void runOnce(pairingCommand, () => {
+          const recovery = stage.pairing.state === "recovery" ? stage.pairing : null;
+          return onSession(
+            (id) => cancelDevicePairing(id, recovery !== null && !recovery.bootstrap_pending),
+            onReturnToEntry,
+            recovery !== null,
+          );
+        })}
         onRetry={() => void startPairing()}
-        onResume={() => void onSession(resumeDevicePairing)}
+        onResume={() => void runOnce(pairingCommand, () => onSession(resumeDevicePairing))}
         onAnswerWords={(pairingSession, matches) => {
           void answerPairingWords(pairingSession, matches)
             .then(onImported)

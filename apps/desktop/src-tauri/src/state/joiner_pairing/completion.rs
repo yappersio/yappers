@@ -108,6 +108,10 @@ impl DesktopState {
         if active.attempt_id != attempt_id {
             return None;
         }
+        // The owner has stopped and no longer accesses the store. Release
+        // its slot under the state lock before publishing Idle or Recovery.
+        // A refresh or shutdown that already took it still awaits task_done.
+        self.joiner_pairing_task.lock_unpoisoned().take();
         let session_id = active.session_id;
 
         let discard_started = active.stage == ActivePairingStage::Cancelling;

@@ -397,34 +397,53 @@ impl<'app> PairingApprovalUseCases<'app> {
             root.lock();
             return Ok(AbandonedPairingWithdrawal::AlreadyRevoked);
         }
-        let prepared = self
-            .app
-            .devices()
-            .prepare_revoke(device_id, device_generation)
-            .map_err(PairingApprovalError::Withdraw)?;
-        match self.app.devices().commit_revoke(root, prepared) {
-            Ok(_) => Ok(AbandonedPairingWithdrawal::Withdrawn),
-            // The joiner's activation committed while the removal was prepared: it completed
-            // the handover and the removal no longer applies.
-            Err(crate::DeviceManagementError::StaleRevokeCeremony) => {
-                let state = pairing_generation_state(
-                    self.app.store(),
-                    account_id,
-                    device_id,
-                    device_generation,
-                )?;
-                match state {
-                    PairingGenerationState::Active => Ok(AbandonedPairingWithdrawal::Activated),
-                    PairingGenerationState::Revoked => {
-                        Ok(AbandonedPairingWithdrawal::AlreadyRevoked)
+        self.withdraw_pending_generation(root, account_id, device_id, device_generation)
+    }
+
+    fn withdraw_pending_generation(
+        &self,
+        root: RootVaultSession,
+        account_id: AccountId,
+        device_id: DeviceId,
+        device_generation: u32,
+    ) -> Result<AbandonedPairingWithdrawal, PairingApprovalError> {
+        use crate::DeviceManagementError::{
+            DeviceGenerationNotActive, StaleAccountView, StaleRevokeCeremony,
+        };
+        let devices = self.app.devices();
+        // A retry prepares against a fresh snapshot. Check pending membership
+        // in that very snapshot so an intervening activation always wins.
+        let mut attempt = 0;
+        let result = loop {
+            attempt += 1;
+            match devices.withdraw_pending(&root, device_id, device_generation) {
+                Ok(_) => break Ok(AbandonedPairingWithdrawal::Withdrawn),
+                Err(
+                    error @ (StaleAccountView | StaleRevokeCeremony | DeviceGenerationNotActive),
+                ) => {
+                    match pairing_generation_state(
+                        self.app.store(),
+                        account_id,
+                        device_id,
+                        device_generation,
+                    )? {
+                        PairingGenerationState::Active => {
+                            break Ok(AbandonedPairingWithdrawal::Activated);
+                        }
+                        PairingGenerationState::Revoked => {
+                            break Ok(AbandonedPairingWithdrawal::AlreadyRevoked);
+                        }
+                        PairingGenerationState::Pending if attempt < 4 => continue,
+                        PairingGenerationState::Pending => {
+                            break Err(PairingApprovalError::Withdraw(error));
+                        }
                     }
-                    PairingGenerationState::Pending => Err(PairingApprovalError::Withdraw(
-                        crate::DeviceManagementError::StaleRevokeCeremony,
-                    )),
                 }
+                Err(error) => break Err(PairingApprovalError::Withdraw(error)),
             }
-            Err(error) => Err(PairingApprovalError::Withdraw(error)),
-        }
+        };
+        root.lock();
+        result
     }
 
     /// Freezes one exact root-free source before the first delivery attempt.

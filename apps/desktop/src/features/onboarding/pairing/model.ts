@@ -1,3 +1,23 @@
+import type { Confirm } from "../../../shared/ui/overlay/useConfirm";
+import type { MessageCatalog } from "../../../i18n/types";
+
+/** Only the recovery session that opened the dialog can consume its answer. */
+export async function confirmPairingReturn(
+  confirm: Confirm,
+  copy: MessageCatalog["onboarding"],
+  sessionId: string,
+  isCurrent: () => boolean,
+): Promise<boolean> {
+  const answer = await confirm({
+    title: copy.pairingReturnTitle,
+    description: copy.pairingReturnDetail,
+    confirmLabel: copy.pairingReturnToSetup,
+    tone: "danger",
+    target: { key: sessionId, isCurrent },
+  });
+  return answer.status === "confirmed" && isCurrent();
+}
+
 export function pairingSecondsLeft(
   expiresAtMs: number,
   nowMs: number,

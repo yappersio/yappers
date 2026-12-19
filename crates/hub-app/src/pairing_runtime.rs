@@ -79,7 +79,8 @@ impl HubApp {
         if !matches!(qr.offer.mode, PairingMode::QR | PairingMode::INVITATION) {
             return Err(PairingRuntimeError::InvalidPairingMode);
         }
-        if now_ms >= qr.offer.expires_at_ms {
+        if now_ms.saturating_sub(hub_core::limits::ALLOWED_CLOCK_SKEW_MS) >= qr.offer.expires_at_ms
+        {
             return Err(PairingRuntimeError::ExpiredOffer);
         }
         // The new device stamps its offer at its own clock plus the code's life; an expiry
@@ -232,9 +233,7 @@ mod clock_tests {
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
         abandon abandon abandon about";
 
-    /// UX-3: the approver tells a stale code from clocks that disagree. An offer past its
-    /// expiry is `ExpiredOffer`; one stamped further ahead than its life plus the allowed skew
-    /// is `ClockSkew`; one inside the skew is accepted.
+    /// The long offer must use the same skew bound as the short code wrapping it.
     #[tokio::test]
     async fn the_approver_tells_an_expired_code_from_a_skewed_clock() {
         let approver_directory = tempfile::tempdir().unwrap();
@@ -262,16 +261,17 @@ mod clock_tests {
         let expires = qr.offer.expires_at_ms;
         let prepare =
             |now_ms: u64| approver.prepare_pairing_transcript(&node, &qr, now_ms, &mut OsEntropy);
-        assert!(matches!(
-            prepare(expires),
-            Err(PairingRuntimeError::ExpiredOffer)
-        ));
         let behind = expires - PAIRING_SESSION_CONTROL_TTL_MS - ALLOWED_CLOCK_SKEW_MS - 1;
         assert!(matches!(
             prepare(behind),
             Err(PairingRuntimeError::ClockSkew)
         ));
         assert!(prepare(behind + 2).is_ok());
+        assert!(prepare(expires + ALLOWED_CLOCK_SKEW_MS - 1).is_ok());
+        assert!(matches!(
+            prepare(expires + ALLOWED_CLOCK_SKEW_MS),
+            Err(PairingRuntimeError::ExpiredOffer)
+        ));
         node.endpoint().close().await;
         drop(pending);
     }

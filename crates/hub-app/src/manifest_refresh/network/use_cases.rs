@@ -44,6 +44,47 @@ impl ManifestRefreshUseCases {
         responder_device_generation: u32,
         entropy: &mut E,
     ) -> Result<SameAccountManifestRefreshReport, ManifestRefreshNetworkError> {
+        let (connection, request, pages) = self
+            .fetch_same_account(
+                endpoint,
+                destination,
+                account_id,
+                local_device,
+                responder_device_id,
+                responder_device_generation,
+                entropy,
+            )
+            .await?;
+        let app = Arc::clone(&self.app);
+        let permit = acquire_manifest_refresh_blocking_permit().await?;
+        let now_ms = unix_now_ms_saturating();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            app.adopt_same_account_manifest_refresh(connection, &request, &pages, now_ms)
+                .map_err(ManifestRefreshNetworkError::from)
+        })
+        .await
+        .map_err(|_| ManifestRefreshNetworkError::Unavailable)?
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn fetch_same_account<E: EntropySource>(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        account_id: AccountId,
+        local_device: &DeviceKeyBundle,
+        responder_device_id: DeviceId,
+        responder_device_generation: u32,
+        entropy: &mut E,
+    ) -> Result<
+        (
+            ManifestRefreshConnection,
+            hub_core::manifest_refresh::ManifestRefreshRequest,
+            Vec<hub_core::manifest_refresh::ManifestRefreshPage>,
+        ),
+        ManifestRefreshNetworkError,
+    > {
         let local_endpoint_id = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
         let destination_id = IrohEndpointId::from_bytes(*destination.id.as_bytes());
         let requester_device_id = local_device.device_id();
@@ -96,16 +137,7 @@ impl ManifestRefreshUseCases {
         let response = self.client.fetch(endpoint, destination, &request).await?;
         let (authenticated_peer, pages) = response.into_parts();
         let connection = ManifestRefreshConnection::new(local_endpoint_id, authenticated_peer);
-        let app = Arc::clone(&self.app);
-        let permit = acquire_manifest_refresh_blocking_permit().await?;
-        let now_ms = unix_now_ms_saturating();
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            app.adopt_same_account_manifest_refresh(connection, &request, &pages, now_ms)
-                .map_err(ManifestRefreshNetworkError::from)
-        })
-        .await
-        .map_err(|_| ManifestRefreshNetworkError::Unavailable)?
+        Ok((connection, request, pages))
     }
 
     #[allow(clippy::too_many_arguments)]

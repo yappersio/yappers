@@ -211,9 +211,13 @@ export const onboardingMessages = {
   pairingDiscardDetail: "Abandonne cette association inachevée avant de recommencer.",
   discardPairing: "Abandonner l'association",
   retryPairingDiscard: "Réessayer le nettoyage",
+  pauseSync: "Suspendre la synchro",
   resumeSync: "Reprendre la synchro",
   historyUnavailable: "Mets un de tes autres appareils en ligne pour récupérer l'historique du compte.",
+  pairingApprovalReceived: "Approbation reçue. Garde ton autre appareil ouvert et reprends la synchronisation ici.",
   pairingApprovalUnconfirmed: "Cet appareil n'a pas encore reçu l'approbation. Reprends si l'autre appareil a approuvé, ou reviens à la configuration et associe à nouveau.",
+  pairingReturnTitle: "Revenir à la configuration ?",
+  pairingReturnDetail: "Le jumelage inachevé et ses clés seront supprimés de cet appareil. Tes autres appareils garderont leurs données. Si cet appareil figure encore dans leur liste, retire-le avant de le jumeler à nouveau.",
   pairingReturnToSetup: "Revenir à la configuration",
   syncCanResume: "La synchro peut reprendre là où elle s'est arrêtée.",
   resume: "Reprendre",
@@ -238,6 +242,8 @@ export const onboardingMessages = {
         return "Cet appareil ne peut pas garder ses clés";
       case "interrupted":
         return "L'association a été interrompue";
+      case "withdrawn":
+        return "Autorisation de jumelage retirée";
       case "sync_refused":
         return "La synchro n'a pas abouti";
       case "failed":
@@ -245,8 +251,10 @@ export const onboardingMessages = {
     }
   },
   failureDetail: (reason: PairingFailure): string =>
-    reason === "sync_refused"
-      ? "Une partie de ton compte ne s'est pas synchronisée. Garde les deux appareils ouverts sur la dernière version de Yappers, puis reprends."
-      : commandErrorMessage("fr", "pairing_" + reason, "onboarding.failureDetail"),
+    reason === "withdrawn"
+      ? "Ton autre appareil indique que cet appareil a été retiré ou que son autorisation a été annulée. Reviens à la configuration pour le jumeler à nouveau."
+      : reason === "sync_refused"
+        ? "Une partie de ton compte ne s'est pas synchronisée. Garde les deux appareils ouverts sur la dernière version de Yappers, puis reprends."
+        : commandErrorMessage("fr", "pairing_" + reason, "onboarding.failureDetail"),
   error: (code: string): string => commandErrorMessage("fr", code, "onboarding.error"),
 } as const;

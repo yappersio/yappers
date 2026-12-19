@@ -1,20 +1,33 @@
-//! M21: the device an approval authorized, kept on disk until that approval either finished
-//! or withdrew it. An approval that stops in between (a panic after the authorization
-//! committed) leaves the record, and the next start withdraws the device if it never
-//! activated, so a pending device never stays behind counting against the device cap.
-//!
-//! One approval runs at a time, so the record is one small file: the account, the device and
-//! its generation.
+//! A failed approval retains one record per exact device generation. The
+//! joiner may still be recovering after a restart or a lost acknowledgement.
 
-use std::{fs, io::Write, path::PathBuf};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use hub_core::ids::{AccountId, DeviceId};
+use hub_core::{
+    ids::{AccountId, DeviceId},
+    limits::{
+        ALLOWED_CLOCK_SKEW_MS, PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS,
+        PAIRING_SESSION_CONTROL_TTL_MS,
+    },
+};
 
-use super::{AuthorizedPairingDevice, PairingApprovalError, PairingGenerationState};
+use super::{AuthorizedPairingDevice, PairingApprovalError};
 use crate::HubApp;
 
 const JOURNAL_FILE: &str = "pairing-withdrawal.journal";
-const JOURNAL_TEMP: &str = "pairing-withdrawal.journal.tmp";
+const JOURNAL_DIR: &str = "pairing-withdrawals";
+// Measure from the local commit, never the remote QR's clock. This covers
+// the joiner's whole control and bootstrap window plus a clock correction.
+const RECOVERY_WINDOW: Duration = Duration::from_millis(
+    PAIRING_SESSION_CONTROL_TTL_MS
+        + PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS
+        + ALLOWED_CLOCK_SKEW_MS,
+);
 const RECORD_BYTES: usize = 32 + 32 + 4;
 
 /// The device generation one unfinished approval authorized.
@@ -55,89 +68,162 @@ impl PendingWithdrawal {
 }
 
 impl HubApp {
-    fn pairing_withdrawal_path(&self, name: &str) -> PathBuf {
-        self.store().data_dir().join(name)
+    fn withdrawal_path(&self, record: PendingWithdrawal) -> PathBuf {
+        let key = blake3::hash(&record.encode()).to_hex();
+        self.store()
+            .data_dir()
+            .join(JOURNAL_DIR)
+            .join(format!("{key}.journal"))
     }
 
-    /// Records the device `authorized` added before anything that may stop the approval runs.
-    /// An approval that found the device already authorized added nothing and records nothing.
     pub(crate) fn record_pairing_withdrawal(&self, authorized: &AuthorizedPairingDevice) {
         if !authorized.created() {
             return;
         }
-        let record = PendingWithdrawal::of(authorized).encode();
-        let temp = self.pairing_withdrawal_path(JOURNAL_TEMP);
-        let written = (|| {
+        let record = PendingWithdrawal::of(authorized);
+        let path = self.withdrawal_path(record);
+        let written = (|| -> std::io::Result<()> {
+            fs::create_dir_all(self.store().data_dir().join(JOURNAL_DIR))?;
+            let temp = path.with_extension("tmp");
             let mut file = fs::File::create(&temp)?;
-            file.write_all(&record)?;
+            file.write_all(&record.encode())?;
             file.sync_all()?;
-            fs::rename(&temp, self.pairing_withdrawal_path(JOURNAL_FILE))
+            drop(file);
+            fs::rename(temp, path)
         })();
         if let Err(error) = written {
             tracing::warn!(%error, "pairing: the withdrawal record was not written");
         }
     }
 
-    /// The approval finished or withdrew the device itself: the record is no longer needed.
-    pub(crate) fn clear_pairing_withdrawal(&self) {
-        match fs::remove_file(self.pairing_withdrawal_path(JOURNAL_FILE)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                tracing::warn!(%error, "pairing: the withdrawal record was not removed");
-            }
+    pub(crate) fn clear_pairing_withdrawal(&self, authorized: &AuthorizedPairingDevice) {
+        if authorized.created() {
+            clear_record(&self.withdrawal_path(PendingWithdrawal::of(authorized)));
         }
     }
 
-    /// Test-only: whether an unfinished approval's record waits.
     #[cfg(all(test, windows))]
     pub(crate) fn pairing_withdrawal_pending(&self) -> bool {
-        self.pairing_withdrawal_path(JOURNAL_FILE).exists()
+        self.withdrawal_records().next().is_some()
     }
 
-    /// Finishes an approval a previous run left unfinished: a device it authorized that never
-    /// activated is withdrawn under the root. `true` when a record was settled; a root that
-    /// does not open without the person (an app password) keeps the record for a later start.
-    pub async fn finish_pairing_withdrawals(&self) -> Result<bool, PairingApprovalError> {
-        let path = self.pairing_withdrawal_path(JOURNAL_FILE);
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => {
-                tracing::warn!(%error, "pairing: the withdrawal record was not read");
-                return Ok(false);
-            }
-        };
-        // A record this build cannot read names nothing it could withdraw.
-        let Some(pending) = PendingWithdrawal::decode(&bytes) else {
-            self.clear_pairing_withdrawal();
-            return Ok(true);
-        };
-        let state = super::pairing_generation_state(
-            self.store(),
-            pending.account_id,
-            pending.device_id,
-            pending.device_generation,
-        )?;
-        if state == PairingGenerationState::Pending {
-            let Ok(root) = self.unlock_local_root_platform_user().await else {
-                return Ok(false);
-            };
-            if root.root().account_id() != pending.account_id {
-                root.lock();
-                self.clear_pairing_withdrawal();
-                return Ok(true);
-            }
-            let prepared = self
-                .devices()
-                .prepare_revoke(pending.device_id, pending.device_generation)
-                .map_err(PairingApprovalError::Withdraw)?;
-            self.devices()
-                .commit_revoke(root, prepared)
-                .map_err(PairingApprovalError::Withdraw)?;
+    #[cfg(test)]
+    pub(crate) fn expire_pairing_withdrawals_for_test(&self) {
+        let expired = std::time::SystemTime::now() - RECOVERY_WINDOW - Duration::from_secs(1);
+        for path in self.withdrawal_records() {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(expired)
+                .unwrap();
         }
-        self.clear_pairing_withdrawal();
+    }
+
+    fn withdrawal_records(&self) -> impl Iterator<Item = PathBuf> {
+        let directory = self.store().data_dir();
+        // Account for an interrupted 0.0.3 approval in the original slot.
+        let single = directory.join(JOURNAL_FILE);
+        let records = fs::read_dir(directory.join(JOURNAL_DIR))
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "journal"));
+        single
+            .is_file()
+            .then_some(single)
+            .into_iter()
+            .chain(records)
+    }
+
+    /// Cleanup never owns another approval's record. Missing clocks, damaged
+    /// records and unavailable roots leave the pending work intact.
+    pub async fn finish_pairing_withdrawals(&self) -> Result<bool, PairingApprovalError> {
+        let records = self.withdrawal_records().collect::<Vec<_>>();
+        if records.is_empty() {
+            return Ok(false);
+        }
+        let devices = self
+            .devices()
+            .list_readonly()
+            .map_err(PairingApprovalError::Withdraw)?;
+        let pending = devices
+            .devices
+            .iter()
+            .filter(|d| d.status == crate::DeviceAuthorityStatus::Pending)
+            .map(|d| (d.device_id, d.device_generation))
+            .collect::<std::collections::HashSet<_>>();
+        let mut settled = false;
+        let mut failure = None;
+        for path in records {
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !metadata.is_file() || metadata.len() != RECORD_BYTES as u64 {
+                continue;
+            }
+            let Some(record) = fs::read(&path)
+                .ok()
+                .and_then(|bytes| PendingWithdrawal::decode(&bytes))
+            else {
+                continue;
+            };
+            if record.account_id != devices.account_id
+                || (path != self.store().data_dir().join(JOURNAL_FILE)
+                    && path != self.withdrawal_path(record))
+            {
+                continue;
+            }
+            if !pending.contains(&(record.device_id, record.device_generation)) {
+                clear_record(&path);
+                settled = true;
+                continue;
+            }
+            let age = metadata
+                .modified()
+                .ok()
+                .and_then(|modified| modified.elapsed().ok());
+            if age.is_none_or(|age| age < RECOVERY_WINDOW) {
+                continue;
+            }
+            match self.finish_pairing_withdrawal(&path, record).await {
+                Ok(done) => settled |= done,
+                Err(error) => failure = Some(error),
+            }
+        }
+        failure.map_or(Ok(settled), Err)
+    }
+
+    async fn finish_pairing_withdrawal(
+        &self,
+        path: &Path,
+        record: PendingWithdrawal,
+    ) -> Result<bool, PairingApprovalError> {
+        let Ok(root) = self.unlock_local_root_platform_user().await else {
+            return Ok(false);
+        };
+        if root.root().account_id() != record.account_id {
+            root.lock();
+            return Ok(false);
+        }
+        self.pairing_approval().withdraw_pending_generation(
+            root,
+            record.account_id,
+            record.device_id,
+            record.device_generation,
+        )?;
+        clear_record(path);
         Ok(true)
+    }
+}
+
+fn clear_record(path: &Path) {
+    if let Err(error) = fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "pairing: the withdrawal record was not removed");
     }
 }
 

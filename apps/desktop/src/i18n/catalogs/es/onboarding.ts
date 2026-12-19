@@ -210,9 +210,13 @@ export const onboardingMessages = {
   pairingDiscardDetail: "Descarta este emparejamiento sin terminar antes de empezar de nuevo.",
   discardPairing: "Descartar emparejamiento",
   retryPairingDiscard: "Reintentar la limpieza",
+  pauseSync: "Pausar sincronización",
   resumeSync: "Reanudar sincronización",
   historyUnavailable: "Conecta uno de tus otros dispositivos para recuperar el historial de la cuenta.",
+  pairingApprovalReceived: "Aprobación recibida. Mantén abierto el otro dispositivo y reanuda la sincronización aquí.",
   pairingApprovalUnconfirmed: "Este dispositivo aún no ha recibido la aprobación. Reanuda si el otro dispositivo aprobó, o vuelve a la configuración y empareja de nuevo.",
+  pairingReturnTitle: "¿Volver a la configuración?",
+  pairingReturnDetail: "Se eliminarán el emparejamiento incompleto y sus claves de este dispositivo. Tus otros dispositivos conservarán sus datos. Si este dispositivo aún figura en la lista, elimínalo antes de volver a emparejarlo.",
   pairingReturnToSetup: "Volver a la configuración",
   syncCanResume: "La sincronización puede continuar donde se quedó.",
   resume: "Reanudar",
@@ -237,6 +241,8 @@ export const onboardingMessages = {
         return "Este dispositivo no puede guardar sus claves";
       case "interrupted":
         return "El emparejamiento se interrumpió";
+      case "withdrawn":
+        return "Aprobación de emparejamiento retirada";
       case "sync_refused":
         return "La sincronización no terminó";
       case "failed":
@@ -244,8 +250,10 @@ export const onboardingMessages = {
     }
   },
   failureDetail: (reason: PairingFailure): string =>
-    reason === "sync_refused"
-      ? "Parte de tu cuenta no se sincronizó. Mantén ambos dispositivos abiertos con la última versión de Yappers y luego reanuda."
-      : commandErrorMessage("en", "pairing_" + reason, "onboarding.failureDetail"),
-  error: (code: string): string => commandErrorMessage("en", code, "onboarding.error"),
+    reason === "withdrawn"
+      ? "Tu otro dispositivo indica que se eliminó este dispositivo o se retiró la aprobación. Vuelve a la configuración para emparejarlo de nuevo."
+      : reason === "sync_refused"
+        ? "Parte de tu cuenta no se sincronizó. Mantén ambos dispositivos abiertos con la última versión de Yappers y luego reanuda."
+        : commandErrorMessage("es", "pairing_" + reason, "onboarding.failureDetail"),
+  error: (code: string): string => commandErrorMessage("es", code, "onboarding.error"),
 } as const;

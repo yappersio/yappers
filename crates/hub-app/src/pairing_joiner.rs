@@ -640,8 +640,18 @@ impl PendingDevicePairing {
                 },
                 result => result,
             },
-            () = &mut cancel => match store.request_pairing_discard(session_id) {
-                Ok(()) => Err(DevicePairingError::Cancelled),
+            // Back, pause and shutdown may race proposal staging. Only the store
+            // can atomically decide whether this attempt is still unbound.
+            () = &mut cancel => match store.discard_unbound_pairing(session_id) {
+                Ok(true) => Err(DevicePairingError::Cancelled),
+                Ok(false) => match store.current_pairing_attempt() {
+                    // Refresh may already have claimed this exact discard.
+                    Ok(Some(attempt)) if attempt.session_id == session_id
+                        && attempt.discarding && !attempt.authorization_bound =>
+                        Err(DevicePairingError::Cancelled),
+                    Ok(_) => Err(DevicePairingError::RecoveryRequired),
+                    Err(error) => Err(error.into()),
+                },
                 Err(error) => Err(error.into()),
             },
         };
@@ -842,7 +852,8 @@ impl PendingDevicePairing {
                         }
                     }
                 }
-                recovery = asks => Ok(AuthorizedBootstrap::Recovered(Box::new(recovery))),
+                recovery = asks => recovery.map(|pending| AuthorizedBootstrap::Recovered(Box::new(pending)))
+                    .map_err(|error| DevicePairingError::Recovery(Box::new(error))),
             }
         };
         tokio::time::timeout_at(deadline, wait)
@@ -1038,7 +1049,9 @@ impl PendingDevicePairing {
 /// Asks the account for this attempt's bootstrap until one is installed, by this ask or by the
 /// approver's own delivery. Without a staged identity to ask with, it never resolves and the
 /// wait is the approver's delivery alone.
-async fn ask_for_bootstrap(recovery: Option<PendingPairingRecovery>) -> PendingPairingRecovery {
+async fn ask_for_bootstrap(
+    recovery: Option<PendingPairingRecovery>,
+) -> Result<PendingPairingRecovery, PairingRecoveryError> {
     let Some(mut recovery) = recovery else {
         return pending().await;
     };
@@ -1055,15 +1068,16 @@ async fn ask_for_bootstrap(recovery: Option<PendingPairingRecovery>) -> PendingP
                     session_id = ?recovery.session_id(),
                     "pairing: the bootstrap the approver did not send came through recovery"
                 );
-                return recovery;
+                return Ok(recovery);
             }
-            // A failed ask while the approver's own delivery installed the bootstrap is not a
-            // recovery: that delivery's install event finishes the session through its own
-            // catch-up, and the recovery's acknowledgement would dial an approver that serves
-            // no pairing any more. A bootstrap only this ask installed is acknowledged by the
-            // next ask.
+            Ok(Err(error @ PairingRecoveryError::Withdrawn)) => return Err(error),
             Ok(Err(error)) => tracing::debug!(%error, "pairing: bootstrap recovery ask failed"),
             Err(_) => tracing::debug!("pairing: bootstrap recovery ask timed out"),
+        }
+        // The last response can be lost after the install and activation
+        // committed on both sides. Continue via verified catch-up.
+        if recovery.has_installed_bootstrap() {
+            return Ok(recovery);
         }
     }
 }
