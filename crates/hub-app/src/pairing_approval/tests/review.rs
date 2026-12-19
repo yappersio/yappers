@@ -38,7 +38,20 @@ impl Owner {
         self.network.shutdown().await.unwrap();
         drop(self.app);
         let directory = self.directory;
-        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        // As in the crash fixture, wait only for shutdown's last store handle.
+        let app = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                match HubApp::open(Some(directory.path())) {
+                    Ok(app) => break Arc::new(app),
+                    Err(hub_store::StoreError::DataDirLocked(_)) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                    Err(error) => panic!("the approver must reopen: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("the stopped approver releases its store");
         let identity = app.store().local_identity().unwrap().unwrap();
         let device = app
             .store()
