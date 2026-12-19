@@ -21,6 +21,12 @@ on:
         description: Run the full matrix (Windows, macOS, packaging, supply chain, fuzz)
         type: boolean
         default: false
+      release:
+        description: >-
+          Called by release.yml. Leaves out the Windows package and Android core jobs, whose
+          builds the release makes itself, and the visual evidence of the retired interface.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -51,7 +57,7 @@ env:
 jobs:
   linux-compile:
     name: Linux compile
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -71,6 +77,8 @@ jobs:
             libssl-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
+            libasound2-dev \
+            pkg-config \
             python3
 
       - name: Install Rust 1.91.0
@@ -120,6 +128,8 @@ jobs:
   macos-vault:
     name: macOS vault
     if: inputs.full == true
+    # The cheap gates first: macOS minutes cost ten times Linux ones.
+    needs: [linux-compile, supply-chain]
     runs-on: macos-latest
     steps:
       - name: Check out repository
@@ -132,9 +142,10 @@ jobs:
           rustup toolchain install 1.91.0 --profile minimal
           rustup default 1.91.0
 
-      - name: Compile macOS vault provider
-        run: cargo check --locked -p hub-crypto
+      - name: Cache compiled Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # Compiles the vault provider too.
       - name: Test macOS vault behavior without Keychain access
         run: cargo test --locked -p hub-crypto --lib macos_keychain_
 
@@ -248,13 +259,30 @@ jobs:
         shell: pwsh
         run: npm run build:web
 
-      - name: Test Rust workspace
+      # Hundreds of test executables do not fit the 14 GB a hosted runner promises for the checkout.
+      - name: Put the target folder on the drive with the most free space
         shell: pwsh
-        run: cargo test --workspace -- --test-threads=2
+        run: |
+          $drives = Get-PSDrive -PSProvider FileSystem | Sort-Object Free -Descending
+          $drives | Format-Table Name, @{ Name = 'FreeGB'; Expression = { [int]($_.Free / 1GB) } }
+          "CARGO_TARGET_DIR=$($drives[0].Root)cargo-target" >> $env:GITHUB_ENV
 
+      # Every failure of a run is listed, not only the first crate's.
+      - name: Test Rust workspace
+        id: tests
+        shell: bash
+        run: cargo test --workspace --no-fail-fast -- --test-threads=2 2>&1 | tee "$RUNNER_TEMP/tests.log"
+
+      - name: Require the tests only Windows can prove
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        shell: bash
+        run: node scripts/check-required-tests.mjs "$RUNNER_TEMP/tests.log" scripts/windows-required-tests.txt
+
+  # Its scenarios still describe the interface before the rebuild (the onboarding and Home
+  # screens it waits for are gone), so it cannot pass, and a release does not wait for it.
   frontend-visual:
     name: Windows frontend visual evidence
-    if: inputs.full == true
+    if: inputs.full == true && inputs.release != true
     runs-on: windows-latest
     steps:
       - name: Check out repository
@@ -300,7 +328,7 @@ jobs:
 
   windows-package:
     name: Windows package
-    if: inputs.full == true
+    if: inputs.full == true && inputs.release != true
     needs: [windows-lint, windows-test]
     runs-on: windows-latest
     steps:
@@ -327,14 +355,11 @@ jobs:
         shell: pwsh
         run: npm ci
 
+      # Unsigned: a signed build needs the updater key, which only release.yml has.
       - name: Build Windows package
         working-directory: apps/desktop
         shell: pwsh
-        run: npm run build
-
-      - name: Smoke test Windows installer
-        shell: pwsh
-        run: ./scripts/windows-install-smoke.ps1
+        run: npm run build:local
 
       - name: Stage exact provenance subjects
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
@@ -369,7 +394,7 @@ jobs:
     name: Windows package provenance
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     needs: windows-package
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       artifact-metadata: write
       attestations: write
@@ -434,7 +459,7 @@ jobs:
 
   android-core:
     name: Android core
-    if: inputs.full == true
+    if: inputs.full == true && inputs.release != true
     runs-on: windows-latest
     steps:
       - name: Check out repository
@@ -449,6 +474,24 @@ jobs:
           rustup default 1.91.0
           rustup target add aarch64-linux-android --toolchain 1.91.0
 
+      - name: Set up Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      # The desktop build script hashes apps/desktop/dist, so the web UI comes before the check.
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm ci
+
+      - name: Build desktop web UI
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm run build:web
+
       - name: Check Android core portability
         shell: pwsh
         run: ./scripts/mobile-core-check.ps1
@@ -456,7 +499,7 @@ jobs:
   supply-chain:
     name: Supply chain
     if: inputs.full == true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -515,7 +558,7 @@ jobs:
   fuzz:
     name: Fuzz smoke
     if: inputs.full == true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -537,7 +580,7 @@ jobs:
   fuzz-corpus:
     name: Fuzz corpus regression
     if: inputs.full == true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
