@@ -18,6 +18,7 @@
 
 mod control;
 mod draw;
+mod freeze;
 mod upload_capacity;
 
 use std::{

@@ -273,6 +273,22 @@ impl Sharer {
             .max(MIN_QUEUE_BYTES)
     }
 
+    /// Asks the encoder for a keyframe of `encoding`, at once or once that
+    /// encoding's limit allows; `cause` is counted for the report.
+    fn ask_keyframe(&mut self, encoding: u8, cause: KeyframeCause) {
+        self.counters.keyframe_asked(cause);
+        let audience = self.tree.viewers().len();
+        let limiter = self.keyframes.entry(encoding).or_default();
+        limiter.set_interval(if audience <= 4 {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_secs(2)
+        });
+        if limiter.request(Instant::now()) {
+            self.emit(SharerEvent::KeyframeWanted { encoding });
+        }
+    }
+
     pub(super) fn keyframes_due(&self) -> Option<Instant> {
         self.keyframes
             .values()
@@ -766,7 +782,10 @@ impl ShareHub {
             }
         }
         if lagging {
-            self.request_keyframe(track, encoding, KeyframeCause::Lane);
+            // Asked on the publication in hand: `with_publication` has it out
+            // of the map here, where `request_keyframe` would not find it. A
+            // skipped lane sends nothing until this keyframe comes.
+            sharer.ask_keyframe(encoding, KeyframeCause::Lane);
         }
     }
 
@@ -816,18 +835,7 @@ impl ShareHub {
         cause: KeyframeCause,
     ) {
         let _ = self.with_publication(track, |_, sharer| {
-            sharer.counters.keyframe_asked(cause);
-            let now = Instant::now();
-            let audience = sharer.tree.viewers().len();
-            let limiter = sharer.keyframes.entry(encoding).or_default();
-            limiter.set_interval(if audience <= 4 {
-                Duration::from_secs(1)
-            } else {
-                Duration::from_secs(2)
-            });
-            if limiter.request(now) {
-                sharer.emit(SharerEvent::KeyframeWanted { encoding });
-            }
+            sharer.ask_keyframe(encoding, cause);
         });
     }
 
