@@ -1395,7 +1395,8 @@ mod tests {
                 }
                 PairingInvitationEnd::ClockSkew => {
                     let mut skewed = offer(PEER[0], 1, PairingMode::INVITATION, None);
-                    skewed.offer.expires_at_ms = 1_000;
+                    skewed.offer.expires_at_ms =
+                        1_000 + PAIRING_SESSION_CONTROL_TTL_MS + ALLOWED_CLOCK_SKEW_MS + 1;
                     let _ = registry.deliver_offer_at(
                         IrohEndpointId::from_bytes(PEER),
                         skewed,
@@ -1404,8 +1405,8 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(opened.handle.ended().await, end);
             assert_eq!(opened.handle.end_reason(), Some(end));
+            assert_eq!(opened.handle.ended().await, end);
             assert!(
                 !registry.holds_a_nonzero_secret(PairingSessionId::from_bytes([7; 16])),
                 "the registry still holds a secret after {end:?}"

@@ -227,7 +227,9 @@ fn merge_recovery_operations(
     let mut previous = None;
     for operation in incoming {
         let id = operation.unsigned.governance_op_id;
-        if operation.unsigned.id_body.account_id != account_id || previous.is_some_and(|last| last >= id) {
+        if operation.unsigned.id_body.account_id != account_id
+            || previous.is_some_and(|last| last >= id)
+        {
             return Err(PairingRootAuthorizationError::AuthorizationRejected);
         }
         previous = Some(id);
@@ -257,10 +259,18 @@ fn recovery_merge_preserves_canonical_order_and_rejects_duplicate_input() {
     let all = current.operations();
     assert!(all.len() >= 2);
     let (first, rest) = all.split_at(1);
-    assert_eq!(merge_recovery_operations(account, rest, first).unwrap(), all);
-    assert_eq!(merge_recovery_operations(account, first, rest).unwrap(), all);
+    assert_eq!(
+        merge_recovery_operations(account, rest, first).unwrap(),
+        all
+    );
+    assert_eq!(
+        merge_recovery_operations(account, first, rest).unwrap(),
+        all
+    );
     assert_eq!(merge_recovery_operations(account, all, all).unwrap(), all);
-    assert!(merge_recovery_operations(account, all, &[first[0].clone(), first[0].clone()]).is_err());
+    assert!(
+        merge_recovery_operations(account, all, &[first[0].clone(), first[0].clone()]).is_err()
+    );
 }
 
 pub(crate) fn accept_pairing_activation(
@@ -291,7 +301,9 @@ pub(crate) fn accept_pairing_activation(
         return Ok(authority);
     }
     let candidate = merge_recovery_operations(
-        payload.account_id, snapshot.operations(), std::slice::from_ref(activation),
+        payload.account_id,
+        snapshot.operations(),
+        std::slice::from_ref(activation),
     )?;
     let complete = hub_viewbase::validate_complete_governance(payload.account_id, &candidate)?;
     if !complete.reduction().rejected.is_empty()
