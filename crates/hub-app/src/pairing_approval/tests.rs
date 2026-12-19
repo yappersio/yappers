@@ -43,6 +43,7 @@ use crate::{
     },
 };
 
+mod review;
 mod three_device_pairing_revoke;
 
 const MNEMONIC: &str =

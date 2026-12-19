@@ -125,6 +125,7 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
                 .authorize_with_root(approver.unlock_local_root_windows().unwrap(), ceremony)
                 .unwrap()
                 .0;
+            approver.record_pairing_withdrawal(&authorized);
             approver.activate_local_account().unwrap().unwrap();
             let authority = approver.current_manifest_authority(account_id).unwrap();
             let operation_id = authority

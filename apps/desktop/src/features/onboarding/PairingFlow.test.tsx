@@ -63,7 +63,8 @@ describe("interrupted pairing", () => {
 
   it("offers Resume without a destructive cancel after installation", () => {
     const html = render({ session_id: "s", state: "recovery", history_unavailable: true, bootstrap_pending: false, reason: "interrupted" });
-    expect(buttons(html)).toHaveLength(2);
+    expect(buttons(html)).toHaveLength(3);
+    expect(html).toContain("Return to setup");
     expect(html).toContain("Resume");
     expect(html).not.toContain(">Cancel<");
     expect(html).toContain("Bring one of your other devices online");
@@ -83,7 +84,16 @@ describe("pairing progress", () => {
     const html = render({ session_id: "s", state: "recovery", history_unavailable: false, bootstrap_pending: false, reason: "source_unavailable" });
     expect(html).toContain("Approval received");
     expect(html).toContain("Resume");
-    expect(html).not.toContain("Return to setup");
+    expect(html).toContain("Return to setup");
+    expect(html).not.toContain(">Cancel<");
+  });
+
+  it("shows the reported removal and a way back when a device was withdrawn", () => {
+    const html = render({ session_id: "s", state: "recovery", history_unavailable: true, bootstrap_pending: false, reason: "withdrawn" } as JoinerPairingSnapshot);
+    expect(html).toContain("Pairing approval withdrawn");
+    expect(html).toContain("Return to setup");
+    expect(html).not.toContain("Approval received");
+    expect(html).toContain("Save logs");
   });
 
   it("shows the reverse join connecting before the words", () => {

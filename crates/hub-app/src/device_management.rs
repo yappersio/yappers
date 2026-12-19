@@ -200,6 +200,10 @@ impl<'app> DeviceManagementUseCases<'app> {
         target_device_id: DeviceId,
         target_device_generation: u32,
     ) -> Result<PreparedDeviceRevoke, DeviceManagementError> {
+        #[cfg(test)]
+        if self.app.store().data_dir().join("test-stale-withdrawal").exists() {
+            return Err(DeviceManagementError::StaleAccountView);
+        }
         let identity = self
             .app
             .activate_local_account()?

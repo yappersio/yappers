@@ -316,9 +316,9 @@ impl PendingPairingRecovery {
                     .await;
                 if !refreshed
                     && result.as_ref().is_err_and(|error| error.source_declined())
-                    && let Some(authority) = self
+                    && let Some(authority) = refresh_for_catalog(self
                         .refresh_installed_authority(destination.clone(), source)
-                        .await?
+                        .await)?
                 {
                     local_authority = authority;
                     refreshed = true;
@@ -482,7 +482,7 @@ impl PendingPairingRecovery {
                 match endpoint_addr_from_device_route(source.iroh_endpoint_id, source_route) {
                     Ok(destination) => destination,
                     Err(error) => {
-                        unavailable = Some(PairingRecoverySourceError::EndpointHint(error));
+                        note_failure(&mut unavailable, PairingRecoverySourceError::EndpointHint(error));
                         continue;
                     }
                 };
@@ -515,7 +515,7 @@ impl PendingPairingRecovery {
                 Ok(session) => session,
                 Err(PairingRecoveryClientError::Entropy(error)) => return Err(error.into()),
                 Err(error) => {
-                    unavailable = Some(PairingRecoverySourceError::Recovery(Box::new(error)));
+                    note_failure(&mut unavailable, PairingRecoverySourceError::Recovery(Box::new(error)));
                     continue;
                 }
             };
@@ -527,7 +527,7 @@ impl PendingPairingRecovery {
             ) {
                 Ok(verified) => verified,
                 Err(error) => {
-                    unavailable = Some(PairingRecoverySourceError::Governance(error));
+                    note_failure(&mut unavailable, PairingRecoverySourceError::Governance(error));
                     continue;
                 }
             };
@@ -542,7 +542,7 @@ impl PendingPairingRecovery {
                     &self.device,
                     governance.as_slice(),
                 ) {
-                    unavailable = Some(PairingRecoverySourceError::Adoption(Box::new(error)));
+                    note_failure(&mut unavailable, PairingRecoverySourceError::Adoption(Box::new(error)));
                     continue;
                 }
                 PairingBootstrapInstallOutcome::AlreadyInstalled
@@ -578,8 +578,7 @@ impl PendingPairingRecovery {
                     match session.acknowledge(&self.device, accepted_activation).await {
                         Ok(_) => return Ok(()),
                         Err(error) => {
-                            unavailable =
-                                Some(PairingRecoverySourceError::Recovery(Box::new(error)));
+                            note_failure(&mut unavailable, PairingRecoverySourceError::Recovery(Box::new(error)));
                             continue;
                         }
                     }
@@ -696,6 +695,59 @@ pub enum PairingRecoverySourceError {
     Catalog(Box<DeviceCatalogError>),
     #[error(transparent)]
     CatchUp(Box<PairingCatchUpError>),
+}
+
+// Keep failures local to the source that produced them.
+fn refresh_for_catalog(
+    result: Result<Option<crate::CurrentManifestAuthority>, PairingRecoveryError>,
+) -> Result<Option<crate::CurrentManifestAuthority>, PairingRecoveryError> {
+    result
+}
+
+fn note_failure(last: &mut Option<PairingRecoverySourceError>, error: PairingRecoverySourceError) {
+    *last = Some(error);
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    fn invalid_governance() -> PairingRecoverySourceError {
+        PairingRecoverySourceError::Adoption(Box::new(crate::PairingRootAuthorizationError::AuthorizationRejected))
+    }
+
+    #[test]
+    fn review_unmergeable_first_sibling_leaves_the_second_available() {
+        let fixture = crate::pairing_authorization::tests::Fixture::new();
+        let (_dir, store) = fixture.store();
+        let app = HubApp::from_shared_store(Arc::new(store));
+        let next = app.current_manifest_authority(fixture.root().account_id()).unwrap();
+        let choices = [
+            Err(PairingRecoveryError::SourceUnavailable(Box::new(invalid_governance()))),
+            Ok(Some(next)),
+        ];
+        let mut accepted = None;
+        for (index, result) in choices.into_iter().enumerate() {
+            if refresh_for_catalog(result).expect("one declined catalog cannot end resume").is_some() {
+                accepted = Some(index);
+                break;
+            }
+        }
+        assert_eq!(accepted, Some(1));
+    }
+
+    #[test]
+    fn review_later_adoption_failure_cannot_hide_the_approvers_catalog_fallback() {
+        for first in [false, true] {
+            let mut unavailable = None;
+            let refused = PairingRecoverySourceError::Recovery(Box::new(PairingRecoveryClientError::Unavailable));
+            let bad = invalid_governance();
+            for failure in if first { [refused, bad] } else { [bad, refused] } {
+                note_failure(&mut unavailable, failure);
+            }
+            assert!(matches!(unavailable, Some(PairingRecoverySourceError::Recovery(_))));
+        }
+    }
 }
 
 #[cfg(all(test, windows))]
