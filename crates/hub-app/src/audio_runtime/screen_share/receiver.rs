@@ -16,7 +16,9 @@
 //! jitter buffer. It starts at a keyframe. A later keyframe jumps over
 //! whatever is missing before it. A gap not filled within 300 ms skips to
 //! the next keyframe, and the viewer asks the sharer for one; so does a
-//! reorder buffer past its 8 MB bound.
+//! reorder buffer past its 8 MB bound. Frames that overtook a keyframe are
+//! kept for it: a lost packet holds the keyframe's own stream back a round
+//! trip, not the small frames sent after it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -67,6 +69,9 @@ pub(super) const GAP_WAIT_MAX: Duration = Duration::from_secs(1);
 const GAP_WAIT_ROUND_TRIPS: u32 = 2;
 /// The most a viewer's reorder buffer holds.
 const REORDER_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// How many of the newest frames are kept while a keyframe is awaited: what
+/// can overtake it within [`GAP_WAIT_MAX`] at 60 frames a second.
+const EARLY_FRAMES: usize = 64;
 /// Frames one link may have waiting for the hub at once. Each link has its
 /// own share, so a link that floods never takes the room another link's
 /// frames need, and the hub's queue holds at most this many per link.
@@ -290,6 +295,8 @@ impl OriginWindow {
 pub(super) struct ReorderBuffer {
     max_bytes: usize,
     waiting_keyframe: bool,
+    /// Frames behind a gap; while a keyframe is awaited, the newest
+    /// [`EARLY_FRAMES`], counted as skipped when they came.
     buffered: BTreeMap<u64, Arc<ShareFrame>>,
     bytes: usize,
     gap_since: Option<Instant>,
@@ -301,11 +308,12 @@ pub(super) struct ReorderBuffer {
 }
 
 impl ReorderBuffer {
+    /// Whether `sequence` is new here. However far ahead of the last decoded
+    /// frame it is: a stream goes on numbering while this watch is hidden,
+    /// skipped or cut off, and the keyframe that ends such a pause comes
+    /// hundreds of frames later. What waits is bounded by bytes and by time.
     pub(super) fn admits(&self, sequence: u64) -> bool {
         !self.buffered.contains_key(&sequence)
-            && self
-                .newest
-                .is_none_or(|newest| sequence <= newest.saturating_add(256))
     }
     pub(super) fn new() -> Self {
         Self {
@@ -369,6 +377,7 @@ impl ReorderBuffer {
         if self.waiting_keyframe {
             if !frame.is_keyframe() {
                 step.skipped = 1;
+                self.hold_early(frame);
                 return step;
             }
             self.jump_to_keyframe(&frame, &mut step);
@@ -418,7 +427,6 @@ impl ReorderBuffer {
                 let frame = self.buffered.remove(&sequence).expect("the keyframe waits");
                 self.bytes = self.buffered.values().map(|frame| frame.len()).sum();
                 self.jump_to_keyframe(&frame, &mut step);
-                self.drain(&mut step);
                 if !self.buffered.is_empty() {
                     self.gap_since = Some(Instant::now());
                 }
@@ -431,9 +439,8 @@ impl ReorderBuffer {
     /// Drops everything waiting and waits for the next keyframe, as when the
     /// decoder could not take a frame.
     pub(super) fn skip_to_keyframe(&mut self, step: &mut Reordered) {
-        let dropped = u16::try_from(self.buffered.len()).unwrap_or(u16::MAX);
-        step.skipped = step.skipped.saturating_add(dropped);
         let already_waiting = self.waiting_keyframe;
+        self.count_given_up(step);
         self.buffered.clear();
         self.bytes = 0;
         self.gap_since = None;
@@ -441,14 +448,40 @@ impl ReorderBuffer {
         step.wants_keyframe |= !already_waiting;
     }
 
+    /// Starts again at `frame`: what waited before it is given up, and what
+    /// overtook it decodes from it.
     fn jump_to_keyframe(&mut self, frame: &Arc<ShareFrame>, step: &mut Reordered) {
-        let dropped = u16::try_from(self.buffered.len()).unwrap_or(u16::MAX);
-        step.skipped = step.skipped.saturating_add(dropped);
-        self.buffered.clear();
-        self.bytes = 0;
+        let overtook = self.buffered.split_off(&frame.sequence());
+        self.count_given_up(step);
+        self.buffered = overtook;
+        self.bytes = self.buffered.values().map(|frame| frame.len()).sum();
+        self.gap_since = None;
         self.decoded.clear();
         self.waiting_keyframe = false;
         self.deliver(Arc::clone(frame), step);
+        self.drain(step);
+    }
+
+    /// Counts what `buffered` holds now as skipped, unless each was counted
+    /// as it came.
+    fn count_given_up(&self, step: &mut Reordered) {
+        if !self.waiting_keyframe {
+            let dropped = u16::try_from(self.buffered.len()).unwrap_or(u16::MAX);
+            step.skipped = step.skipped.saturating_add(dropped);
+        }
+    }
+
+    /// Keeps a frame that came while a keyframe is awaited, the oldest giving
+    /// way: the keyframe may still be on its way behind it.
+    fn hold_early(&mut self, frame: Arc<ShareFrame>) {
+        self.bytes = self.bytes.saturating_add(frame.len());
+        self.buffered.insert(frame.sequence(), frame);
+        while self.buffered.len() > EARLY_FRAMES || self.bytes > self.max_bytes {
+            let Some((_, oldest)) = self.buffered.pop_first() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(oldest.len());
+        }
     }
 
     fn deliver(&mut self, frame: Arc<ShareFrame>, step: &mut Reordered) {
@@ -742,6 +775,75 @@ mod tests {
         assert_eq!(ready(&step), [5]);
         assert_eq!(step.skipped, 1);
         assert_eq!(buffer.gap_deadline(), None);
+    }
+
+    /// The small frames behind a large keyframe can finish before it. They
+    /// need it and nothing else, so none of them is lost to it.
+    #[test]
+    fn frames_that_overtook_a_keyframe_decode_from_it() {
+        let now = Instant::now();
+        let mut buffer = ReorderBuffer::new();
+        assert_eq!(ready(&buffer.push(small(1, true), now)), [1]);
+        // Frame 5 is the keyframe still on its way; 3 is left of what it
+        // supersedes.
+        for sequence in [3, 6, 7] {
+            assert!(ready(&buffer.push(small(sequence, false), now)).is_empty());
+        }
+        let step = buffer.push(small(5, true), now);
+        assert_eq!(ready(&step), [5, 6, 7]);
+        assert_eq!(step.skipped, 1, "only what came before the keyframe");
+        assert_eq!(buffer.gap_deadline(), None);
+        assert_eq!(ready(&buffer.push(small(8, false), now)), [8]);
+    }
+
+    /// The same while the viewer waits for the keyframe it asked for, where
+    /// losing them opened the next gap and asked for the next keyframe.
+    #[test]
+    fn frames_that_overtook_an_awaited_keyframe_decode_from_it() {
+        let now = Instant::now();
+        let mut buffer = ReorderBuffer::new();
+        assert_eq!(ready(&buffer.push(small(1, true), now)), [1]);
+        assert!(ready(&buffer.push(small(3, false), now)).is_empty());
+        assert!(buffer.expire_gap().wants_keyframe);
+        for sequence in [4, 6, 7, 9] {
+            let step = buffer.push(small(sequence, false), now);
+            assert!(step.ready.is_empty());
+            assert_eq!(step.skipped, 1);
+        }
+        assert_eq!(buffer.gap_deadline(), None, "no gap runs while it waits");
+        let later = now + Duration::from_millis(50);
+        assert_eq!(ready(&buffer.push(small(5, true), later)), [5, 6, 7]);
+        // 9 waits for 8 as behind any gap, from now on.
+        assert_eq!(buffer.gap_deadline(), Some(later + GAP_WAIT));
+        assert_eq!(ready(&buffer.push(small(8, false), later)), [8, 9]);
+    }
+
+    #[test]
+    fn what_waits_for_a_keyframe_stays_bounded() {
+        let now = Instant::now();
+        let mut buffer = ReorderBuffer::new();
+        for sequence in 0..1_000 {
+            buffer.push(small(sequence, false), now);
+        }
+        assert_eq!(buffer.buffered.len(), super::EARLY_FRAMES);
+        buffer.set_limit(2 * 1024 * 1024);
+        for sequence in 1_000..1_010 {
+            buffer.push(frame(sequence, false, 1024 * 1024), now);
+            assert!(buffer.bytes <= 2 * 1024 * 1024);
+        }
+    }
+
+    /// A stream goes on numbering its frames while a watch gets none of them.
+    #[test]
+    fn a_frame_far_ahead_of_the_last_decoded_one_is_let_in() {
+        let now = Instant::now();
+        let mut buffer = ReorderBuffer::new();
+        assert_eq!(ready(&buffer.push(small(1, true), now)), [1]);
+        buffer.skip_to_keyframe(&mut Reordered::default());
+        assert!(buffer.admits(258));
+        assert!(buffer.admits(100_000));
+        assert_eq!(ready(&buffer.push(small(100_000, true), now)), [100_000]);
+        assert_eq!(ready(&buffer.push(small(100_001, false), now)), [100_001]);
     }
 
     #[test]

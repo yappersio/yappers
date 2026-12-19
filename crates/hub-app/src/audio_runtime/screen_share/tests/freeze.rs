@@ -77,3 +77,58 @@ async fn a_lane_that_skips_gets_its_keyframe_without_the_viewer_asking() {
     );
     in_order(&mut watch, 10).await;
 }
+
+/// The sharer numbers its frames on while a watch gets none. An outage of
+/// more than 256 of them left the watch refusing every later frame, the
+/// keyframes it asked for among them.
+#[tokio::test(start_paused = true)]
+async fn a_watch_comes_back_after_a_long_outage() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let (_, _encoder) = go_live(&sharer, 1_000).await;
+    let mut watch = keeping_up(viewer.watch(&sharer).await);
+    next_frame(&mut watch).await;
+
+    sharer.end_to(&viewer).set_flow(Flow::Stalled);
+    sleep(Duration::from_secs(12)).await;
+    let last = newest_waiting(&mut watch).unwrap_or(0);
+    sharer.end_to(&viewer).set_flow(Flow::Open);
+
+    let back = timeout(Duration::from_secs(5), keyframe_after(&mut watch, last))
+        .await
+        .expect("the picture is back soon after the path is");
+    assert!(back.sequence > last + 256, "a long outage");
+    in_order(&mut watch, 10).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stage_hidden_for_long_shows_again_from_a_keyframe() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let (_, _encoder) = go_live(&sharer, 1_000).await;
+    let mut watch = keeping_up(viewer.watch(&sharer).await);
+    next_frame(&mut watch).await;
+    let ask = |encoding| WatchAsk {
+        encoding,
+        ..WatchAsk::MAIN
+    };
+    viewer
+        .runtime
+        .set_watch_ask(watch.id, ask(None))
+        .await
+        .expect("the video pauses");
+    sleep(Duration::from_secs(12)).await;
+    let last = newest_waiting(&mut watch).unwrap_or(0);
+    viewer
+        .runtime
+        .set_watch_ask(watch.id, WatchAsk::MAIN)
+        .await
+        .expect("the video resumes");
+    let back = timeout(Duration::from_secs(2), next_frame(&mut watch))
+        .await
+        .expect("the stage shows the stream again");
+    assert!(back.keyframe && back.sequence > last + 256);
+    in_order(&mut watch, 10).await;
+}
