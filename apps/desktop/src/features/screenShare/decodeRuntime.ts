@@ -5,16 +5,21 @@
 //
 //   - A decoder is configured from its stream's info, and again whenever the info changes the codec
 //     or the size; until it is ready, and after any trouble, it waits for a keyframe and asks for
-//     one (at most once a second, per decoder).
-//   - At most `MAX_DECODE_QUEUE` frames wait in a decoder. A delta frame that finds it fuller waits
-//     for the next keyframe; a keyframe that finds it fuller starts the decoder over.
+//     one (at most once a second, per decoder). The keyframe behind a new info comes before the
+//     support check answered: it and what follows are kept and decoded once the decoder is open.
+//   - A decoder that keeps up has at most `MAX_DECODE_QUEUE` frames waiting. A burst -- the frames
+//     a late one held back, let go at once -- goes past that and drains in a moment, so it is
+//     decoded; only a decoder that stays fuller for `DECODE_LAG_MS`, or fuller than
+//     `MAX_DECODE_BURST`, is behind, and a delta frame that finds it so waits for the next
+//     keyframe. A keyframe that finds it fuller starts the decoder over.
 //   - A gap in the sequence (a frame that never came) breaks the chain: the frames after it wait
 //     for a keyframe. The sequence jumps where the sharer skipped frames on purpose, but only ever
 //     up to a keyframe, so a gap before a delta frame is a real loss.
 //   - A decoder that fails is made anew and waits for a keyframe; three failures in ten seconds
 //     end that stream as not playable. Other decoders in the runtime are untouched.
 //   - The queue, the drawn count and the last drawn moment are reported every half second while a
-//     decoder runs, which the page turns into received/decoded fps and freeze time.
+//     decoder runs, which the page turns into received/decoded fps and freeze time. Decoder
+//     failures and frames turned back are told as `trouble`, for the page's stats.
 //   - A decoded picture is shown on the sharer's clock, a short adaptive moment (40-120 ms, see
 //     `playoutDelay.ts`) after it could be, so uneven arrivals play evenly. At most
 //     `MAX_HELD_PICTURES` wait; past that the oldest shows at once.
@@ -64,6 +69,8 @@ export type DecodeResponse =
   /** How many frames wait in the decoder, how many pictures it drew, and when it last drew one. */
   | { type: "queue"; decoder: number; frames: number; drawn: number; lastDrawnAt: number | null }
   | { type: "keyframe-needed"; decoder: number }
+  /** Decoder failures and frames turned back since the last such message. */
+  | { type: "trouble"; decoder: number; errors: number; dropped: number }
   /** The size of the picture: sent with the first frame drawn, and whenever it changes. */
   | { type: "size"; decoder: number; width: number; height: number }
   /** The stream cannot be played; this decoder decodes no more until it is configured again. */
@@ -90,8 +97,12 @@ export interface DecodeRuntime {
   handle(request: DecodeRequest): void;
 }
 
-/** The most frames that may wait in the decoder. */
+/** The most frames that wait in a decoder that keeps up. */
 export const MAX_DECODE_QUEUE = 3;
+/** How long a decoder may stay fuller than that before it counts as behind. */
+export const DECODE_LAG_MS = 500;
+/** The most frames that may wait in any decoder: more than a second's burst at 30 fps. */
+export const MAX_DECODE_BURST = 48;
 /** The least time between two requests for a keyframe. */
 export const KEYFRAME_REQUEST_INTERVAL_MS = 1_000;
 /** How often the queue size is reported. */
@@ -110,8 +121,13 @@ interface DecoderState {
   stream: DecodeConfigure | null;
   config: VideoDecoderConfig | null;
   decoder: VideoDecoder | null;
+  /** The support check runs: the frames from its first keyframe on wait in `early`. */
+  opening: boolean;
+  early: DecodeFrame[];
   epoch: number;
   awaitingKeyframe: boolean;
+  /** Since when the decoder has been fuller than `MAX_DECODE_QUEUE`. */
+  fullSince: number | null;
   lastSequence: number | null;
   lastKeyframeRequest: number | null;
   failures: number[];
@@ -122,6 +138,8 @@ interface DecoderState {
   showTimer: number | null;
   drawnFrames: number;
   lastDrawnAt: number | null;
+  /** Frames turned back since the last `trouble`. */
+  dropped: number;
 }
 
 export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
@@ -137,6 +155,13 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
     }
     state.lastKeyframeRequest = now;
     scope.postMessage({ type: "keyframe-needed", decoder: state.id });
+  };
+
+  const tellTrouble = (state: DecoderState, errors: number) => {
+    const dropped = state.dropped;
+    if (errors === 0 && dropped === 0) return;
+    state.dropped = 0;
+    scope.postMessage({ type: "trouble", decoder: state.id, errors, dropped });
   };
 
   const draw = (state: DecoderState, frame: VideoFrame) => {
@@ -209,6 +234,7 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
 
   const onDecoderError = (state: DecoderState) => {
     if (state.failed) return;
+    tellTrouble(state, 1);
     const now = scope.now();
     state.failures = [...state.failures.filter((at) => now - at < FAILURE_WINDOW_MS), now];
     if (state.failures.length >= MAX_DECODER_FAILURES) {
@@ -222,6 +248,7 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
     if (state.config === null) return;
     closeDecoder(state);
     state.awaitingKeyframe = true;
+    state.fullSince = null;
     state.lastSequence = null;
     try {
       state.decoder = new scope.VideoDecoder({
@@ -241,8 +268,9 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
         drawn: state.drawnFrames,
         lastDrawnAt: state.lastDrawnAt,
       });
+      tellTrouble(state, 0);
     }, QUEUE_REPORT_INTERVAL_MS);
-    requestKeyframe(state);
+    if (state.early.length === 0) requestKeyframe(state);
   };
 
   const configure = (state: DecoderState, next: DecodeConfigure) => {
@@ -263,6 +291,8 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
     state.failures = [];
     state.lastKeyframeRequest = null;
     closeDecoder(state);
+    state.opening = false;
+    state.early = [];
     state.awaitingKeyframe = true;
     state.lastSequence = null;
     const base = decoderConfig(next.codec, { width: next.width, height: next.height }, next.fps);
@@ -275,21 +305,51 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
       : base;
     const mine = state.epoch;
     const wanted = state.config;
+    state.opening = true;
+    const opened = (supported: boolean) => {
+      if (mine !== state.epoch) return;
+      state.opening = false;
+      if (!supported) {
+        state.early = [];
+        fail(state, "unsupported");
+        return;
+      }
+      openDecoder(state);
+      const early = state.early;
+      state.early = [];
+      for (const frame of early) decode(state, frame);
+    };
     scope.VideoDecoder.isConfigSupported(wanted).then(
-      (support) => {
-        if (mine !== state.epoch) return;
-        if (support.supported === true) openDecoder(state);
-        else fail(state, "unsupported");
-      },
-      () => {
-        if (mine === state.epoch) fail(state, "unsupported");
-      },
+      (support) => opened(support.supported === true),
+      () => opened(false),
     );
+  };
+
+  /** Keeps a frame that came before the decoder was ready, from a keyframe on. */
+  const keepEarly = (state: DecoderState, frame: DecodeFrame): boolean => {
+    if (!state.opening) return false;
+    if (frame.keyframe) state.early = [frame];
+    else if (state.early.length === 0 || state.early.length >= MAX_DECODE_BURST) return false;
+    else state.early.push(frame);
+    return true;
+  };
+
+  /** Whether the decoder is behind for good, not only taking a burst. */
+  const behind = (state: DecoderState, queued: number): boolean => {
+    if (queued <= MAX_DECODE_QUEUE) {
+      state.fullSince = null;
+      return false;
+    }
+    const now = scope.now();
+    state.fullSince ??= now;
+    return queued > MAX_DECODE_BURST || now - state.fullSince >= DECODE_LAG_MS;
   };
 
   const decode = (state: DecoderState, frame: DecodeFrame) => {
     if (state.failed) return;
     if (state.decoder === null || state.decoder.state !== "configured") {
+      if (keepEarly(state, frame)) return;
+      state.dropped += 1;
       requestKeyframe(state);
       return;
     }
@@ -299,21 +359,24 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
       state.awaitingKeyframe = true;
     }
     if (state.awaitingKeyframe && !frame.keyframe) {
+      state.dropped += 1;
       requestKeyframe(state);
       return;
     }
-    if (state.decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
-      if (!frame.keyframe) {
-        state.awaitingKeyframe = true;
-        requestKeyframe(state);
-        return;
-      }
-      // Behind at a keyframe: start over from it rather than wait for the queue.
-      if (state.config !== null) {
-        state.decoder.reset();
-        state.decoder.configure(state.config);
-        dropHeld(state);
-      }
+    const queued = state.decoder.decodeQueueSize;
+    const lagging = behind(state, queued);
+    if (!frame.keyframe && lagging) {
+      state.awaitingKeyframe = true;
+      state.dropped += 1;
+      requestKeyframe(state);
+      return;
+    }
+    // Full at a keyframe: start over from it rather than wait for the queue.
+    if (frame.keyframe && queued > MAX_DECODE_QUEUE && state.config !== null) {
+      state.decoder.reset();
+      state.decoder.configure(state.config);
+      state.fullSince = null;
+      dropHeld(state);
     }
     try {
       state.decoder.decode(
@@ -353,8 +416,11 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
     stream: null,
     config: null,
     decoder: null,
+    opening: false,
+    early: [],
     epoch: 0,
     awaitingKeyframe: true,
+    fullSince: null,
     lastSequence: null,
     lastKeyframeRequest: null,
     failures: [],
@@ -365,6 +431,7 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
     showTimer: null,
     drawnFrames: 0,
     lastDrawnAt: null,
+    dropped: 0,
   });
 
   const detach = (id: number) => {

@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   createDecodeRuntime,
+  DECODE_LAG_MS,
   FAILURE_WINDOW_MS,
   KEYFRAME_REQUEST_INTERVAL_MS,
+  MAX_DECODE_BURST,
   MAX_DECODE_QUEUE,
   QUEUE_REPORT_INTERVAL_MS,
   type DecodeConfigure,
@@ -192,6 +194,33 @@ describe("configuring", () => {
     expect(h.decoder(1).decoded).toHaveLength(2);
   });
 
+  it("decodes the keyframe that came behind a new size, before its decoder was ready", async () => {
+    const h = harness();
+    await h.configure();
+    h.frame(1, true);
+    const asked = h.keyframeRequests();
+    // The sharer lowered its size: the info, and at once the first frames at that size.
+    h.runtime.handle({ type: "configure", decoder: 1, ...H264, width: 1_280, height: 720 });
+    h.frame(2, true, [2]);
+    h.frame(3, false, [3]);
+    h.frame(4, false, [4]);
+    await settle();
+    expect(FakeDecoder.instances).toHaveLength(2);
+    expect(h.decoder().decoded.map((chunk) => chunk.bytes)).toEqual([[2], [3], [4]]);
+    expect(h.keyframeRequests()).toBe(asked);
+    h.frame(5, false);
+    expect(h.decoder().decoded).toHaveLength(4);
+  });
+
+  it("asks for a keyframe when only delta frames came before its decoder was ready", async () => {
+    const h = harness();
+    h.runtime.handle({ type: "configure", decoder: 1, ...H264 });
+    h.frame(7, false);
+    await settle();
+    expect(h.decoder().decoded).toHaveLength(0);
+    expect(h.keyframeRequests()).toBe(1);
+  });
+
   it("starts a new share's frames from sequence zero again", async () => {
     const h = harness();
     await h.configure();
@@ -283,13 +312,14 @@ describe("decoding", () => {
     expect(h.keyframeRequests()).toBe(before + 1);
   });
 
-  it("skips to the next keyframe when the decoder is full", async () => {
+  it("skips to the next keyframe when the decoder stays full", async () => {
     const h = harness();
     await h.configure();
     h.frame(1, true);
-    h.frame(2, false);
-    h.decoder().decodeQueueSize = MAX_DECODE_QUEUE + 1;
     h.advance(KEYFRAME_REQUEST_INTERVAL_MS);
+    h.decoder().decodeQueueSize = MAX_DECODE_QUEUE + 1;
+    h.frame(2, false);
+    h.advance(DECODE_LAG_MS);
     h.frame(3, false);
     h.decoder().decodeQueueSize = 0;
     h.frame(4, false);
@@ -297,6 +327,37 @@ describe("decoding", () => {
     expect(h.keyframeRequests()).toBe(2);
     h.frame(5, true);
     expect(h.decoder().decoded).toHaveLength(3);
+  });
+
+  it("decodes the burst a late frame let go, without a keyframe", async () => {
+    const h = harness();
+    await h.configure();
+    h.frame(1, true);
+    const asked = h.keyframeRequests();
+    h.advance(KEYFRAME_REQUEST_INTERVAL_MS);
+    // Two thirds of a second at 30 fps, at once: the decoder takes them slower than they come.
+    for (let sequence = 2; sequence <= 21; sequence += 1) {
+      h.decoder().decodeQueueSize = sequence - 1;
+      h.frame(sequence, false);
+    }
+    expect(h.decoder().decoded).toHaveLength(21);
+    // It drains, and the next second starts from a decoder that keeps up.
+    h.advance(DECODE_LAG_MS);
+    h.decoder().decodeQueueSize = 1;
+    h.frame(22, false);
+    h.decoder().decodeQueueSize = MAX_DECODE_QUEUE + 1;
+    h.frame(23, false);
+    expect(h.decoder().decoded).toHaveLength(23);
+    expect(h.keyframeRequests()).toBe(asked);
+  });
+
+  it("never lets more than the burst wait in the decoder", async () => {
+    const h = harness();
+    await h.configure();
+    h.frame(1, true);
+    h.decoder().decodeQueueSize = MAX_DECODE_BURST + 1;
+    h.frame(2, false);
+    expect(h.decoder().decoded).toHaveLength(1);
   });
 
   it("starts the decoder over at a keyframe that finds it full", async () => {
@@ -455,6 +516,31 @@ describe("a decoder that fails", () => {
       h.advance(FAILURE_WINDOW_MS);
     }
     expect(h.failures()).toEqual([]);
+  });
+});
+
+describe("the trouble reports", () => {
+  const told = (h: ReturnType<typeof harness>) =>
+    h.posted.filter((response) => response.type === "trouble");
+
+  it("tell frames turned back with the next queue report, and nothing when there are none", async () => {
+    const h = harness();
+    await h.configure();
+    h.tick();
+    expect(told(h)).toEqual([]);
+    h.frame(1, false);
+    h.frame(2, false);
+    h.tick();
+    h.tick();
+    expect(told(h)).toEqual([{ type: "trouble", decoder: 1, errors: 0, dropped: 2 }]);
+  });
+
+  it("tell a decoder failure at once", async () => {
+    const h = harness();
+    await h.configure();
+    h.frame(1, true);
+    h.decoder().fail();
+    expect(told(h)).toEqual([{ type: "trouble", decoder: 1, errors: 1, dropped: 0 }]);
   });
 });
 

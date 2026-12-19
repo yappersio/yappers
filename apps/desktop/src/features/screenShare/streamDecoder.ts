@@ -22,10 +22,14 @@
 //     which the decoder asks for by `onKeyframeNeeded` (at most once a second).
 //   - A worker that dies is made anew: every decoder of the old worker is attached to a fresh
 //     canvas (`freshCanvas`), configured again and asked for a keyframe. One decoder's failure
-//     only tells its own hooks.
+//     only tells its own hooks. What the old worker had not consumed is forgotten with it.
+//   - The worker's inbox is bounded by messages and bytes. Both bounds hold a whole batch of the
+//     host's: the frames a late one held back come as one, and dropping any of them would cost a
+//     keyframe.
 //   - `close` is final; calls after it do nothing.
 
 import { mainEncoding, type StreamInfo, type ViewerFrame } from "../../bridge/screenShareBridge";
+import { MAX_FRAME_BATCH_RECORDS } from "../../bridge/screenShareFrame";
 
 import { KEYFRAME_REQUEST_INTERVAL_MS } from "./decodeRuntime";
 import type { DecodeFailure, DecodeRequest, DecodeResponse } from "./decodeRuntime";
@@ -44,6 +48,8 @@ export interface StreamDecoderHooks {
   onFailed(reason: DecodeFailure): void;
   /** Sustained worker-inbox pressure, independently of the native decoder queue. */
   onOverload?(): void;
+  /** Frames turned back before or in the worker, and decoder or worker failures, for the stats. */
+  onTrouble?(trouble: { errors: number; dropped: number }): void;
   /** A restarted worker draws to a fresh element; the host must show this one instead. */
   onCanvasReplaced?(canvas: HTMLCanvasElement): void;
 }
@@ -94,8 +100,8 @@ export function browserDecodeWorker(name = "hub-screen-decode"): DecodeWorkerLik
   });
 }
 
-export const MAX_DECODE_MESSAGES = 4;
-export const MAX_DECODE_BYTES = 2 * 1024 * 1024;
+export const MAX_DECODE_MESSAGES = MAX_FRAME_BATCH_RECORDS;
+export const MAX_DECODE_BYTES = 4 * 1024 * 1024;
 const OVERLOAD_DROPS = 8;
 
 interface Client {
@@ -145,6 +151,10 @@ export function createDecodeHost(
     worker.onerror = onError;
     for (const client of clients.values()) {
       if (client.closed) continue;
+      // The dead worker consumes nothing more: what it held must not fill the new one's inbox.
+      client.pending.clear();
+      client.bytes = 0;
+      client.hooks.onTrouble?.({ errors: 1, dropped: 0 });
       const fresh = client.options.freshCanvas?.();
       if (fresh === undefined) {
         handleFailure(client, "decode_error");
@@ -187,6 +197,9 @@ export function createDecodeHost(
         return;
       case "keyframe-needed":
         client.hooks.onKeyframeNeeded();
+        return;
+      case "trouble":
+        client.hooks.onTrouble?.({ errors: response.errors, dropped: response.dropped });
         return;
       case "size":
         client.hooks.onSize({ width: response.width, height: response.height });
@@ -237,6 +250,12 @@ export function createDecodeHost(
         fps: encoding.fps,
         software: client.options.software === true,
       };
+      // An info that changes nothing for the decoder (sound turned on, another bitrate) comes with
+      // no keyframe: the picture goes on, and the worker would ignore it too.
+      const before = client.configure;
+      if (before !== null && before.generation === configure.generation &&
+        before.codec === configure.codec && before.width === configure.width &&
+        before.height === configure.height && before.fps === configure.fps) return;
       client.configure = configure;
       client.awaitingKeyframe = true;
       worker.postMessage(configure);
@@ -246,10 +265,15 @@ export function createDecodeHost(
       const full = client.bytes + frame.message.byteLength > MAX_DECODE_BYTES;
       if (client.pending.size >= MAX_DECODE_MESSAGES || full) {
         client.awaitingKeyframe = true;
+        client.hooks.onTrouble?.({ errors: 0, dropped: 1 });
         if (++client.dropped === OVERLOAD_DROPS) client.hooks.onOverload?.();
         return;
       }
-      if (client.awaitingKeyframe && !frame.keyframe) { requestKeyframe(client); return; }
+      if (client.awaitingKeyframe && !frame.keyframe) {
+        client.hooks.onTrouble?.({ errors: 0, dropped: 1 });
+        requestKeyframe(client);
+        return;
+      }
       client.awaitingKeyframe = false;
       const id = ++client.nextId;
       client.pending.set(id, frame.message.byteLength);
