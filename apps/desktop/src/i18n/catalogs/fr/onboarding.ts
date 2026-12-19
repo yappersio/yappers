@@ -254,7 +254,7 @@ export const onboardingMessages = {
     reason === "withdrawn"
       ? "Ton autre appareil indique que cet appareil a été retiré ou que son autorisation a été annulée. Reviens à la configuration pour le jumeler à nouveau."
       : reason === "sync_refused"
-      ? "Une partie de ton compte ne s'est pas synchronisée. Garde les deux appareils ouverts sur la dernière version de Yappers, puis reprends."
-      : commandErrorMessage("fr", "pairing_" + reason, "onboarding.failureDetail"),
+        ? "Une partie de ton compte ne s'est pas synchronisée. Garde les deux appareils ouverts sur la dernière version de Yappers, puis reprends."
+        : commandErrorMessage("fr", "pairing_" + reason, "onboarding.failureDetail"),
   error: (code: string): string => commandErrorMessage("fr", code, "onboarding.error"),
 } as const;

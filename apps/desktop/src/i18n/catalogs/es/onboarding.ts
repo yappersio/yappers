@@ -253,7 +253,7 @@ export const onboardingMessages = {
     reason === "withdrawn"
       ? "Tu otro dispositivo indica que se eliminó este dispositivo o se retiró la aprobación. Vuelve a la configuración para emparejarlo de nuevo."
       : reason === "sync_refused"
-      ? "Parte de tu cuenta no se sincronizó. Mantén ambos dispositivos abiertos con la última versión de Yappers y luego reanuda."
-      : commandErrorMessage("es", "pairing_" + reason, "onboarding.failureDetail"),
+        ? "Parte de tu cuenta no se sincronizó. Mantén ambos dispositivos abiertos con la última versión de Yappers y luego reanuda."
+        : commandErrorMessage("es", "pairing_" + reason, "onboarding.failureDetail"),
   error: (code: string): string => commandErrorMessage("es", code, "onboarding.error"),
 } as const;

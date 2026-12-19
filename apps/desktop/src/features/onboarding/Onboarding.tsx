@@ -34,6 +34,7 @@ import { ImportFlow } from "./import/ImportFlow";
 import type { UninitializedOnboardingStage } from "./model/deriveStage";
 import { OnboardingCard, setOnboardingPath } from "./OnboardingCard";
 import { PairingDeviceNameField } from "./PairingDeviceNameField";
+import { confirmPairingReturn } from "./pairing/model";
 import { PairingFlow } from "./PairingFlow";
 import {
   loadDefaultPairingDeviceName,
@@ -168,16 +169,7 @@ export function Onboarding({
     setPending("session");
     setError(null);
     try {
-      if (confirmReturn) {
-        const answer = await confirm({
-          title: copy.pairingReturnTitle,
-          description: copy.pairingReturnDetail,
-          confirmLabel: copy.pairingReturnToSetup,
-          tone: "danger",
-          target: { key: targetSession, isCurrent: current },
-        });
-        if (answer.status !== "confirmed" || !current()) return;
-      }
+      if (confirmReturn && !(await confirmPairingReturn(confirm, copy, targetSession, current))) return;
       const snapshot = await command(targetSession);
       if (current()) {
         onImported(snapshot);

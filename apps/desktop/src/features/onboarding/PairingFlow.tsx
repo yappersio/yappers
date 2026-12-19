@@ -173,20 +173,20 @@ export function PairingFlow({
       );
     case "recovery": {
       const withdrawn = pairing.reason === "withdrawn";
+      const title = withdrawn
+        ? copy.failureTitle(pairing.reason)
+        : pairing.bootstrap_pending ? copy.pairingInterrupted : copy.resumeSync;
+      let detail = copy.failureDetail(pairing.reason);
+      if (!withdrawn) {
+        if (pairing.bootstrap_pending) detail = copy.pairingApprovalUnconfirmed;
+        else if (pairing.history_unavailable) detail = copy.historyUnavailable;
+        else if (pairing.reason === "source_unavailable") detail = copy.pairingApprovalReceived;
+        else if (pairing.reason === "interrupted") detail = copy.syncCanResume;
+      }
       return (
         <PairingResult
-          title={withdrawn ? copy.failureTitle(pairing.reason) : pairing.bootstrap_pending ? copy.pairingInterrupted : copy.resumeSync}
-          detail={
-            withdrawn ? copy.failureDetail(pairing.reason) : pairing.bootstrap_pending
-              ? copy.pairingApprovalUnconfirmed
-              : pairing.history_unavailable
-                ? copy.historyUnavailable
-                : pairing.reason === "source_unavailable"
-                  ? copy.pairingApprovalReceived
-                  : pairing.reason === "interrupted"
-                    ? copy.syncCanResume
-                    : copy.failureDetail(pairing.reason)
-          }
+          title={title}
+          detail={detail}
           error={error}
           actions={
             <>

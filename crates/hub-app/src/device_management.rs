@@ -114,6 +114,14 @@ pub struct DeviceManagementUseCases<'app> {
     app: &'app HubApp,
 }
 
+#[cfg(test)]
+static STALE_WITHDRAWALS: std::sync::Mutex<Vec<DeviceId>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn fail_next_withdrawals(device: DeviceId, attempts: usize) {
+    STALE_WITHDRAWALS.lock().unwrap().extend(std::iter::repeat_n(device, attempts));
+}
+
 impl<'app> DeviceManagementUseCases<'app> {
     pub(crate) const fn new(app: &'app HubApp) -> Self {
         Self { app }
@@ -200,17 +208,6 @@ impl<'app> DeviceManagementUseCases<'app> {
         target_device_id: DeviceId,
         target_device_generation: u32,
     ) -> Result<PreparedDeviceRevoke, DeviceManagementError> {
-        #[cfg(test)]
-        if self
-            .app
-            .store()
-            .data_dir()
-            .join("test-stale-withdrawal")
-            .exists()
-            || std::fs::remove_file(self.app.store().data_dir().join("test-stale-once")).is_ok()
-        {
-            return Err(DeviceManagementError::StaleAccountView);
-        }
         let identity = self
             .app
             .activate_local_account()?
@@ -355,6 +352,14 @@ impl<'app> DeviceManagementUseCases<'app> {
         device: DeviceId,
         generation: u32,
     ) -> Result<DeviceRevokeReport, DeviceManagementError> {
+        #[cfg(test)]
+        {
+            let mut failures = STALE_WITHDRAWALS.lock().unwrap();
+            if let Some(index) = failures.iter().position(|target| *target == device) {
+                failures.swap_remove(index);
+                return Err(DeviceManagementError::StaleAccountView);
+            }
+        }
         let prepared = self.prepare_revoke(device, generation)?;
         let pending = prepared
             .governance

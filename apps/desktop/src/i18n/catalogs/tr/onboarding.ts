@@ -242,7 +242,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
     reason === "withdrawn"
       ? "Diğer cihazın, bu cihazın kaldırıldığını veya eşleştirme onayının geri çekildiğini bildiriyor. Yeniden eşleştirmek için kuruluma dön."
       : reason === "sync_refused"
-      ? "Hesabının bir kısmı eşitlenmedi. İki cihazda da Yappers'ın son sürümü açıkken devam et."
-      : commandErrorMessage("tr", "pairing_" + reason, "onboarding.failureDetail"),
+        ? "Hesabının bir kısmı eşitlenmedi. İki cihazda da Yappers'ın son sürümü açıkken devam et."
+        : commandErrorMessage("tr", "pairing_" + reason, "onboarding.failureDetail"),
   error: (code: string): string => commandErrorMessage("tr", code, "onboarding.error"),
 };
