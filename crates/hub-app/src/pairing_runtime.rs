@@ -261,17 +261,17 @@ mod clock_tests {
         let expires = qr.offer.expires_at_ms;
         let prepare =
             |now_ms: u64| approver.prepare_pairing_transcript(&node, &qr, now_ms, &mut OsEntropy);
-        assert!(prepare(expires + ALLOWED_CLOCK_SKEW_MS - 1).is_ok());
-        assert!(matches!(
-            prepare(expires + ALLOWED_CLOCK_SKEW_MS),
-            Err(PairingRuntimeError::ExpiredOffer)
-        ));
         let behind = expires - PAIRING_SESSION_CONTROL_TTL_MS - ALLOWED_CLOCK_SKEW_MS - 1;
         assert!(matches!(
             prepare(behind),
             Err(PairingRuntimeError::ClockSkew)
         ));
         assert!(prepare(behind + 2).is_ok());
+        assert!(prepare(expires + ALLOWED_CLOCK_SKEW_MS - 1).is_ok());
+        assert!(matches!(
+            prepare(expires + ALLOWED_CLOCK_SKEW_MS),
+            Err(PairingRuntimeError::ExpiredOffer)
+        ));
         node.endpoint().close().await;
         drop(pending);
     }

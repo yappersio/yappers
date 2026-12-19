@@ -247,10 +247,10 @@ impl PendingPairingRecovery {
             // install can continue, and it still needs an exact signed catalog.
             match self.recover_bootstrap().await {
                 Ok(()) => {}
-                Err(error @ PairingRecoveryError::SourceUnavailable(_)) => {
-                    if !self.has_installed_bootstrap() {
-                        return Err(error);
-                    }
+                Err(PairingRecoveryError::SourceUnavailable(source))
+                    if matches!(*source, PairingRecoverySourceError::Recovery(_))
+                        && self.has_installed_bootstrap() =>
+                {
                     tracing::info!("pairing: checking installed device admission with the catalog");
                 }
                 Err(error) => return Err(error),
@@ -270,14 +270,15 @@ impl PendingPairingRecovery {
         // Prefer the device that supplied the installation. Include only
         // current sources, even if the original bundle names a removed one.
         let devices = local_authority.manifest().id_body.active_devices.clone();
-        let is_source = |device: &&hub_core::manifest::ActiveDeviceEntry| {
+        let is_source = |device: &hub_core::manifest::ActiveDeviceEntry| {
             device.device_id == bootstrap.bundle.source_device_id
                 && device.device_generation == bootstrap.bundle.source_device_generation
         };
         let active = devices.as_slice().iter();
+        let mut refreshed = false;
         let sources = active
             .clone()
-            .filter(is_source)
+            .filter(|device| is_source(device))
             .chain(active.filter(|d| !is_source(d)));
         for source in sources {
             if source.device_id == self.device.device_id()
@@ -286,7 +287,7 @@ impl PendingPairingRecovery {
                 continue;
             }
             let approver = &self.transcript.challenge;
-            let source_route = if is_source(&source) && bootstrap.bundle.source_route.is_some() {
+            let source_route = if is_source(source) && bootstrap.bundle.source_route.is_some() {
                 bootstrap.bundle.source_route.as_ref()
             } else if source.device_id == approver.approver_device_id
                 && source.device_generation == approver.approver_device_generation
@@ -298,7 +299,6 @@ impl PendingPairingRecovery {
             };
             let destination =
                 endpoint_addr_from_device_route(source.iroh_endpoint_id, source_route)?;
-            let mut refreshed = false;
             let fetched = loop {
                 let result = self
                     .app
