@@ -199,6 +199,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   pairingDiscardDetail: "Baştan başlamadan önce yarım kalan eşleştirmeyi sil.",
   discardPairing: "Eşleştirmeyi sil",
   retryPairingDiscard: "Tekrar dene",
+  pauseSync: "Eşitlemeyi duraklat",
   resumeSync: "Eşitlemeye devam et",
   historyUnavailable: "Hesap geçmişini almak için diğer cihazlarından birini çevrimiçi yap.",
   pairingApprovalUnconfirmed: "Onay bu cihaza henüz ulaşmadı. Diğer cihaz onayladıysa devam et, onaylamadıysa kuruluma dönüp yeniden eşleştir.",

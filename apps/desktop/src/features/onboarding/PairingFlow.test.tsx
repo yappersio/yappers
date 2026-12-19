@@ -32,7 +32,7 @@ describe("interrupted pairing", () => {
   for (const discard_started of [false, true]) {
     it(`offers only discard with prior cleanup ${discard_started}`, () => {
       const html = render({ session_id: "orphan", state: "discard_required", discard_started, reason: "interrupted" });
-      expect(buttons(html)).toHaveLength(1);
+      expect(buttons(html)).toHaveLength(2);
       expect(html).toContain('data-variant="danger"');
       expect(html).toContain(discard_started ? "Retry cleanup" : "Discard pairing");
       expect(html).toContain("Pairing was interrupted");
@@ -44,7 +44,7 @@ describe("interrupted pairing", () => {
 
   it("explains unconfirmed approval and offers an explicit return to setup", () => {
     const html = render({ session_id: "s", state: "recovery", history_unavailable: false, bootstrap_pending: true, reason: "source_unavailable" });
-    expect(buttons(html)).toHaveLength(2);
+    expect(buttons(html)).toHaveLength(3);
     expect(html).toContain("has not received the approval");
     expect(html).toContain("Return to setup");
     expect(html).toContain("Resume");
@@ -54,7 +54,7 @@ describe("interrupted pairing", () => {
   it("keeps Cancel busy while cancelling, with the shared status stage", () => {
     const html = render({ session_id: "orphan", state: "cancelling" });
     const all = buttons(html);
-    expect(all).toHaveLength(1);
+    expect(all).toHaveLength(2);
     expect(all[0]).toContain('aria-busy="true"');
     expect(html).toContain("Cancelling pairing");
     expect(html).toMatch(/data-scope="status" data-part="stage" data-state="running"/);
@@ -81,14 +81,16 @@ describe("pairing progress", () => {
   it("shows the reverse join connecting before the words", () => {
     const html = render({ session_id: "s", state: "connecting" });
     expect(html).toContain("Reaching your other device");
-    expect(buttons(html)).toHaveLength(1);
+    expect(html).toContain('aria-label="Back"');
+    expect(buttons(html)).toHaveLength(3);
   });
 
-  it("plays the shared status animation with Cancel while catching up", () => {
+  it("plays the shared status animation with Pause while catching up", () => {
     const html = render({ session_id: "s", state: "catching_up" });
     expect(html).toMatch(/data-scope="status" data-part="stage" data-state="running"/);
     expect(html).toContain("Catching up with your device");
-    expect(buttons(html)).toHaveLength(1);
+    expect(html).toContain("Pause sync");
+    expect(buttons(html)).toHaveLength(2);
   });
 
   it("shows the code, its countdown and a copy action while waiting", () => {

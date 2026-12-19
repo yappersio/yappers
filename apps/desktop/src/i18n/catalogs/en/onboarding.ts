@@ -206,6 +206,7 @@ export const onboardingMessages = {
   pairingDiscardDetail: "Discard this unfinished pairing before starting again.",
   discardPairing: "Discard pairing",
   retryPairingDiscard: "Retry cleanup",
+  pauseSync: "Pause sync",
   resumeSync: "Resume sync",
   historyUnavailable: "Bring one of your other devices online to retrieve account history.",
   pairingApprovalUnconfirmed: "This device has not received the approval yet. Resume if the other device approved, or return to setup and pair again.",

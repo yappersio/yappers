@@ -210,6 +210,7 @@ export const onboardingMessages = {
   pairingDiscardDetail: "Descarta este emparejamiento sin terminar antes de empezar de nuevo.",
   discardPairing: "Descartar emparejamiento",
   retryPairingDiscard: "Reintentar la limpieza",
+  pauseSync: "Pausar sincronización",
   resumeSync: "Reanudar sincronización",
   historyUnavailable: "Conecta uno de tus otros dispositivos para recuperar el historial de la cuenta.",
   pairingApprovalUnconfirmed: "Este dispositivo aún no ha recibido la aprobación. Reanuda si el otro dispositivo aprobó, o vuelve a la configuración y empareja de nuevo.",

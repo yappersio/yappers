@@ -211,6 +211,7 @@ export const onboardingMessages = {
   pairingDiscardDetail: "Abandonne cette association inachevée avant de recommencer.",
   discardPairing: "Abandonner l'association",
   retryPairingDiscard: "Réessayer le nettoyage",
+  pauseSync: "Suspendre la synchro",
   resumeSync: "Reprendre la synchro",
   historyUnavailable: "Mets un de tes autres appareils en ligne pour récupérer l'historique du compte.",
   pairingApprovalUnconfirmed: "Cet appareil n'a pas encore reçu l'approbation. Reprends si l'autre appareil a approuvé, ou reviens à la configuration et associe à nouveau.",

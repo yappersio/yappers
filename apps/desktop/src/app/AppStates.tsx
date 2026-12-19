@@ -26,8 +26,7 @@ import type { OnboardingStage } from "../features/onboarding/model/deriveStage";
 import { OnboardingCard } from "../features/onboarding/OnboardingCard";
 import { AccountRecoveryGate } from "../features/recovery/AccountRecoveryGate";
 import { DATA_EXPORT_CODES, dataExportNotice, runDataExport } from "../features/recovery/dataExport";
-import { diagnosticsReport, readDiagnostics } from "../features/settings/diagnosticsModel";
-import { runSaveLogs, saveLogsNotice } from "../features/settings/saveLogs";
+import { SaveLogsButton } from "../features/settings/SaveLogsButton";
 import { useI18n } from "../i18n/I18nProvider";
 import type { MessageCatalog } from "../i18n/types";
 import { presentCommandError } from "../i18n/commandErrors";
@@ -176,7 +175,6 @@ export function ErrorState({ code, onRetry, accounts: given }: {
   const confirm = useConfirm();
   const [retrying, setRetrying] = useState(false);
   const [recovering, setRecovering] = useState(false);
-  const [saveState, setSaveState] = useState<HubButtonState>("idle");
   const [exportState, setExportState] = useState<HubButtonState>("idle");
   // Any new startup answer (the same failure again included) ends the busy state.
   const load = useCanonicalStore((state) => state.loadState);
@@ -221,20 +219,6 @@ export function ErrorState({ code, onRetry, accounts: given }: {
         title: messages.app.startupFailureTitle,
         detail: presentCommandError(locale, code).message,
       };
-  // The logs hold the full open error (`startup_recovery.rs`); the parts of the report that need
-  // the open state say they could not be read.
-  const saveLogs = useSingleFlight(
-    useCallback(async () => {
-      setSaveState("busy");
-      try {
-        const result = await runSaveLogs(async () => diagnosticsReport(await readDiagnostics([])), messages.common.fileFilters.text);
-        const notice = saveLogsNotice(result, messages.diagnostics);
-        if (notice !== null) toast.show(notice);
-      } finally {
-        setSaveState("idle");
-      }
-    }, [messages.diagnostics]),
-  );
   const text = messages.recovery;
   const exportData = useSingleFlight(
     useCallback(async () => {
@@ -394,14 +378,7 @@ export function ErrorState({ code, onRetry, accounts: given }: {
               onSelect={(entry) => void switchToAccount(entry, confirm, accountText, locale)}
             />
           )}
-          <HubButton
-            variant="secondary"
-            size="lg"
-            state={saveState}
-            onClick={() => void saveLogs()}
-          >
-            {messages.diagnostics.saveLogs}
-          </HubButton>
+          <SaveLogsButton />
           {canMoveAside && (
             <HubButton variant="danger" size="lg" disabled={recovering} onClick={startFresh}>
               {messages.recovery.freshStart}

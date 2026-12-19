@@ -3,12 +3,10 @@
 // countdown ("Expires in 4:32", paused while the window is hidden, with
 // announcements at one minute, 30 and 10 seconds), the code to copy and
 // Cancel; an expired code says so until the backend reports the new state.
-// Catching up and installing: the shared status stage's large look animation, one step line
-// and Cancel; cancelling keeps Cancel busy. Recovery and failure show their result in the same
+// During catch-up a pause keeps the installed device for Resume. Recovery and failure show their result in the same
 // fixed stage. The pre-product card supplies the title and actions, so the flow keeps its frame
 // (a modal would replace it and add a close the flow must not have).
-// Recovery offers Resume and Cancel, a required discard only Discard, and a
-// failure Retry and Cancel, each with its diagnostic code.
+// Only unconfirmed recovery offers a return to setup. Every stage can export diagnostics.
 
 import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -26,6 +24,7 @@ import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
 import { IOSQrScanButton } from "../../shared/platform/IOSQrScanButton";
 import { ComparisonWords } from "../../shared/ui/pairing/ComparisonWords";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
+import { SaveLogsButton } from "../settings/SaveLogsButton";
 import { OnboardingCard } from "./OnboardingCard";
 import { PairingDeviceNameField } from "./PairingDeviceNameField";
 import { toast } from "../../shared/ui/overlay/toast";
@@ -67,6 +66,7 @@ export function PairingFlow({
       toast.show({ tone: "positive", title: copy.pairingRefreshed, description: copy.pairingOldCodeEnded });
     }
   }, [pairing, copy.pairingRefreshed, copy.pairingOldCodeEnded]);
+  const back = { label: messages.common.back, onBack: onCancel, disabled: pending };
   const cancel = (busy: boolean) => (
     <HubButton
       icon={<CloseIcon aria-hidden="true" size={18} />}
@@ -74,13 +74,15 @@ export function PairingFlow({
       disabled={pending}
       onClick={onCancel}
     >
-      {messages.common.cancel}
+      {pairing.state === "catching_up" || pairing.state === "installing" ? copy.pauseSync : messages.common.cancel}
     </HubButton>
   );
   switch (pairing.state) {
     case "waiting":
       return (
         <WaitingPairing
+          key={pairing.session_id}
+          back={back}
           sessionId={pairing.session_id}
           code={pairing.pairing_code}
           shortCode={pairing.short_code}
@@ -98,10 +100,11 @@ export function PairingFlow({
         <OnboardingCard
           step="pair"
           path="pair"
+          back={pairing.confirmed ? undefined : back}
           title={copy.comparisonTitle}
           feedback={<ErrorLine error={error} />}
           feedbackLines={error ? 1 : 0}
-          actions={<>{cancel(false)}</>}
+          actions={<>{cancel(false)}<SaveLogsButton /></>}
         >
           {nameField}
           <ComparisonWords
@@ -130,6 +133,7 @@ export function PairingFlow({
     case "connecting":
       return (
         <PairingProgress
+          back={back}
           title={copy.reachingOtherDevice}
           detail={copy.codeConnectingStep}
           error={error}
@@ -186,7 +190,7 @@ export function PairingFlow({
                 <HubButton disabled={pending} state={Boolean(pending) ? "busy" : "idle"} onClick={onCancel}>
                   {copy.pairingReturnToSetup}
                 </HubButton>
-              ) : cancel(false)}
+              ) : null}
               <HubButton
                 variant="primary"
                 size="lg"
@@ -251,6 +255,7 @@ function ErrorLine({ error }: { error: string | null }) {
 }
 
 function WaitingPairing({
+  back,
   sessionId,
   code,
   shortCode,
@@ -262,6 +267,7 @@ function WaitingPairing({
   onStartFromCode,
   onNewCode,
 }: {
+  back: { label: string; onBack(): void; disabled: boolean };
   sessionId: string;
   code: string;
   shortCode: string | null;
@@ -282,11 +288,12 @@ function WaitingPairing({
     <OnboardingCard
       step="pair"
       path="pair"
+      back={back}
       title={copy.pairDeviceHeading}
       lead={<p>{copy.pairDeviceDetail}</p>}
       feedback={<ErrorLine error={error} />}
       feedbackLines={error ? 1 : 0}
-      actions={<>{refresh}{cancel}</>}
+      actions={<>{refresh}{cancel}<SaveLogsButton /></>}
     >
       {nameField}
       <PairingCodeDisplay
@@ -297,9 +304,9 @@ function WaitingPairing({
         onNewCode={onNewCode}
       />
       {/* UX-1: a new phone scans the other device's QR instead of typing its code. */}
-      <MobileQrScanButton kind="join" targetKey={`join:${sessionId}`}
+      <MobileQrScanButton kind="join" disabled={back.disabled} targetKey={`join:${sessionId}`}
         onValue={(value) => onStartFromCode(value)} />
-      <IOSQrScanButton kind="join" targetKey={`join:${sessionId}`}
+      <IOSQrScanButton kind="join" disabled={back.disabled} targetKey={`join:${sessionId}`}
         onValue={(value) => onStartFromCode(value)} />
       <HubDisclosure
         open={otherCodeOpen}
@@ -308,6 +315,7 @@ function WaitingPairing({
       >
         <HubField label={copy.enterOtherCode} description={copy.enterOtherCodeHint}>
           <HubTextArea
+            readOnly={back.disabled}
             value={otherCode}
             rowsMin={2}
             rowsMax={4}
@@ -327,6 +335,7 @@ function WaitingPairing({
 }
 
 function PairingProgress({
+  back,
   title,
   detail,
   error,
@@ -336,6 +345,7 @@ function PairingProgress({
   title: string;
   detail: string;
   error: string | null;
+  back?: { label: string; onBack(): void; disabled: boolean };
   nameField?: ReactNode;
   cancel: ReactNode;
 }) {
@@ -344,9 +354,10 @@ function PairingProgress({
       step="pair"
       path="pair"
       title={title}
+      back={back}
       status
       feedback={<ErrorLine error={error} />}
-      actions={cancel}
+      actions={<>{cancel}<SaveLogsButton /></>}
     >
       {nameField}
       <HubStatusStage step={detail} />
@@ -372,7 +383,7 @@ function PairingResult({
       title={title}
       feedback={<ErrorLine error={error} />}
       feedbackLines={2}
-      actions={actions}
+      actions={<>{actions}<SaveLogsButton /></>}
     >
       <HubStatusStage step="" result={detail} />
     </OnboardingCard>

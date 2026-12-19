@@ -208,6 +208,7 @@ export const onboardingMessages = {
   pairingDiscardDetail: "Verwirf diese unvollendete Kopplung, bevor du neu beginnst.",
   discardPairing: "Kopplung verwerfen",
   retryPairingDiscard: "Bereinigung erneut versuchen",
+  pauseSync: "Sync pausieren",
   resumeSync: "Sync fortsetzen",
   historyUnavailable: "Bring eines deiner anderen Geräte online, um den Kontoverlauf abzurufen.",
   pairingApprovalUnconfirmed: "Dieses Gerät hat die Bestätigung noch nicht erhalten. Setze fort, wenn das andere Gerät bestätigt hat, oder kehre zur Einrichtung zurück und koppele erneut.",
