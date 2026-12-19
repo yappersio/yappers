@@ -3,7 +3,7 @@
 //! stream froze when the shared screen changed a lot, and only watching
 //! again brought it back).
 
-use super::*;
+use super::{super::ShareSession, *};
 
 /// How many keyframes `viewer` asked `sharer` for.
 fn keyframe_requests(viewer: &Node, sharer: &Node) -> usize {
@@ -131,4 +131,238 @@ async fn a_stage_hidden_for_long_shows_again_from_a_keyframe() {
         .expect("the stage shows the stream again");
     assert!(back.keyframe && back.sequence > last + 256);
     in_order(&mut watch, 10).await;
+}
+
+/// A late frame lets every frame that waited for it go at once, up to a
+/// second of them. The application's queue has room for them all, so a frame
+/// that was only late never costs the viewer a keyframe.
+#[tokio::test(start_paused = true)]
+async fn a_second_of_frames_at_once_fits_the_applications_queue() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let (share, mut watch) = watched_by_hand(&sharer, &viewer).await;
+    push_screen(&sharer, 0, true).await;
+    for index in 1..60 {
+        push_screen(&sharer, index, false).await;
+    }
+    sleep(Duration::from_millis(100)).await;
+    let mut read = 0;
+    while let Ok(event) = watch.events.try_recv() {
+        if matches!(event, ViewerEvent::Frame(_)) {
+            read += 1;
+        }
+    }
+    assert_eq!(read, 60, "none of them was skipped");
+    assert_eq!(keyframe_requests(&viewer, &sharer), 0);
+    drop(share);
+}
+
+/// `sharer` is live with no encoder behind it and `viewer` watches it,
+/// reading only when the test does.
+async fn watched_by_hand(sharer: &Node, viewer: &Node) -> (ShareSession, WatchSession) {
+    let share = sharer
+        .runtime
+        .start(settings(AudioCodecProfile::H264_ANNEXB))
+        .await
+        .expect("the share starts");
+    let watch = viewer.watch(sharer).await;
+    until_state(sharer, |state| placed_in(state, viewer, None, 1)).await;
+    // The placement reaches the viewer before the first frame does.
+    sleep(Duration::from_millis(50)).await;
+    (share, watch)
+}
+
+/// One small screen frame, pushed by hand, and a moment for the hub.
+async fn push_screen(sharer: &Node, index: u64, keyframe: bool) {
+    let pushed = sharer.runtime.push_frame(EncodedVideoFrame {
+        track: TRACK,
+        encoding: 0,
+        temporal: 0,
+        keyframe,
+        capture_timestamp_us: 1 + index * 10_000,
+        capture_unix_us: 0,
+        codec: AudioCodecProfile::H264_ANNEXB,
+        payload: vec![0x5a; 500],
+    });
+    assert!(matches!(pushed, Ok(PushOutcome::Accepted)));
+    sleep(Duration::from_millis(10)).await;
+}
+
+/// The application stops reading while the screen moves, then catches up on
+/// a screen that stands still. No frame comes to notice it by, and the last
+/// picture is the one it missed.
+#[tokio::test(start_paused = true)]
+async fn an_application_that_catches_up_on_a_still_screen_gets_the_last_picture() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let (share, mut watch) = watched_by_hand(&sharer, &viewer).await;
+    push_screen(&sharer, 0, true).await;
+    for index in 1..200 {
+        push_screen(&sharer, index, false).await;
+    }
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        keyframe_requests(&viewer, &sharer),
+        0,
+        "an application that is stuck costs the publisher no keyframes"
+    );
+
+    newest_waiting(&mut watch);
+    timeout(Duration::from_secs(3), async {
+        while keyframe_requests(&viewer, &sharer) == 0 {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the application reads again: the watch asks for the picture");
+    push_screen(&sharer, 200, true).await;
+    assert!(next_frame(&mut watch).await.keyframe);
+    drop(share);
+}
+
+/// A relay that passes frames on is not stalled, so the watch keeps it. The
+/// keyframe the watch asked for was lost: it asks again.
+#[tokio::test(start_paused = true)]
+async fn a_relay_fed_watch_asks_again_while_no_keyframe_comes() {
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    let sharer = RawPeer::new(0);
+    let parent = RawPeer::new(2);
+    let mut to_sharer = connect_raw(&viewer, &sharer);
+    let to_parent = connect_raw(&viewer, &parent);
+    let mut watch = keeping_up(
+        viewer
+            .runtime
+            .watch(sharer.peer, TRACK, both(), WatchAsk::MAIN)
+            .await
+            .unwrap(),
+    );
+    assert!(matches!(
+        to_sharer.next_control().await,
+        StreamControl::Subscribe { .. }
+    ));
+    let generation = 79;
+    to_sharer
+        .inbox
+        .deliver(info_control(TRACK, stream_info(generation, false)));
+    to_sharer.inbox.deliver(parent_control(
+        TRACK,
+        StreamParent {
+            generation,
+            parent: Some(parent.peer),
+            depth: 2,
+        },
+    ));
+    let keys = LinkKeys {
+        local_device: Arc::clone(&parent.device),
+        local_account_id: parent.peer.account_id,
+        peer: viewer.carrier_peer(),
+        session_id: to_parent.end.session,
+        room_id: ROOM,
+        channel_id: CHANNEL,
+    };
+    let (mut sealer, grant) = VideoSealer::new(keys, 1, runtime_time_ms().unwrap()).unwrap();
+    to_parent.inbox.deliver_video_key(grant);
+    let video = |sequence: u64, keyframe: bool| {
+        ShareFrame::sign(
+            &sharer.device,
+            (ROOM, CHANNEL),
+            TRACK,
+            generation,
+            0,
+            0,
+            sequence,
+            if keyframe { sequence } else { sequence - 1 },
+            EncodedVideoFrame {
+                track: TRACK,
+                encoding: 0,
+                temporal: 0,
+                keyframe,
+                capture_timestamp_us: 1 + sequence * 33_333,
+                capture_unix_us: 0,
+                codec: AudioCodecProfile::H264_ANNEXB,
+                payload: vec![0x33; 100],
+            },
+        )
+        .unwrap()
+    };
+    to_parent
+        .send_frame(&sealer.seal(&video(0, true), Instant::now()).unwrap())
+        .await;
+    assert_eq!(next_frame(&mut watch).await.sequence, 0);
+
+    // Frame 1 never comes, and neither does the keyframe asked for it.
+    for sequence in 2..62 {
+        to_parent
+            .send_frame(&sealer.seal(&video(sequence, false), Instant::now()).unwrap())
+            .await;
+        if sequence % 10 == 0 {
+            to_sharer.inbox.deliver(progress_control(
+                TRACK,
+                StreamProgress {
+                    generation,
+                    encoding: 0,
+                    // One the viewer has: the relay is not behind.
+                    sequence: sequence - 1,
+                },
+            ));
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    let status = viewer.runtime.watch_status(watch.id).await.unwrap();
+    assert_eq!(status.parent, Some(WatchParent::Relay(parent.peer)));
+    let mut requests = 0;
+    while let Ok(control) = to_sharer.controls.try_recv() {
+        match control {
+            StreamControl::KeyframeRequest { .. } => requests += 1,
+            StreamControl::Reparent { .. } => panic!("a relay that passes frames on stays"),
+            _ => {}
+        }
+    }
+    assert!(
+        (2..=4).contains(&requests),
+        "{requests} requests in six seconds"
+    );
+
+    to_parent
+        .send_frame(&sealer.seal(&video(62, true), Instant::now()).unwrap())
+        .await;
+    assert_eq!(next_frame(&mut watch).await.sequence, 62);
+}
+
+/// What the page's watchdog asks the host: a picture that stands still with
+/// the screen is no freeze, one the sharer went past is.
+#[tokio::test(start_paused = true)]
+async fn a_watch_is_behind_only_while_the_sharer_went_past_it() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let (share, mut watch) = watched_by_hand(&sharer, &viewer).await;
+    let id = watch.id;
+    let behind = || async { viewer.runtime.watch_status(id).await.unwrap().behind };
+    assert!(!behind().await, "nothing was sent yet");
+    push_screen(&sharer, 0, true).await;
+    push_screen(&sharer, 1, false).await;
+    newest_waiting(&mut watch);
+    sleep(Duration::from_secs(3)).await;
+    assert!(!behind().await, "a still screen");
+
+    sharer.end_to(&viewer).set_flow(Flow::Stalled);
+    push_screen(&sharer, 2, false).await;
+    sleep(Duration::from_millis(1_500)).await;
+    assert!(behind().await, "the sharer sent a frame that never came");
+    viewer
+        .runtime
+        .set_watch_ask(
+            id,
+            WatchAsk {
+                encoding: None,
+                ..WatchAsk::MAIN
+            },
+        )
+        .await
+        .expect("the video pauses");
+    assert!(!behind().await, "a hidden stage waits for nothing");
+    drop(share);
 }

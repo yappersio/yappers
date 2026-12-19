@@ -33,7 +33,7 @@ use super::{
     frame::ShareFrame,
     hub::ShareHub,
     receiver::{InboundFrame, OriginWindow, ReorderBuffer, Reordered},
-    report::{ViewerCounters, ViewerShape},
+    report::{ViewerCounters, ViewerShape, WatchKeyframeCause},
     sender::{LaneKey, Pushed},
     sharer::MAX_TEMPORAL,
     tree::Capacity,
@@ -149,8 +149,13 @@ pub(super) struct Viewer {
     awaiting_children: BTreeMap<StreamPeer, (u64, Instant)>,
     last_frame: Option<Instant>,
     highest_received: Option<u64>,
-    /// The publisher's newest frame, as its progress says.
+    /// The publisher's newest frame, as its progress says; taken when a
+    /// keyframe is asked on it, so the next request needs fresh progress.
     progress: Option<u64>,
+    /// The publisher's newest frame and the newest one handed to the
+    /// application, kept for the watch's status.
+    announced: Option<u64>,
+    delivered: Option<u64>,
     repair_asked: Option<Instant>,
     /// A progress notice cannot extend an outage. Only a picture can.
     repair_until: Option<Instant>,
@@ -219,6 +224,8 @@ impl Viewer {
             last_frame: None,
             highest_received: None,
             progress: None,
+            announced: None,
+            delivered: None,
             repair_asked: None,
             repair_until: None,
             full_retries: 0,
@@ -291,6 +298,8 @@ impl Viewer {
         self.origins.clear();
         self.highest_received = None;
         self.progress = None;
+        self.announced = None;
+        self.delivered = None;
         self.reorder.reset();
         self.emit(ViewerEvent::Notice(ViewerNotice::CatchingUp));
     }
@@ -317,6 +326,8 @@ impl Viewer {
         self.reorder.reset();
         self.highest_received = None;
         self.progress = None;
+        self.announced = None;
+        self.delivered = None;
         self.last_frame = None;
         self.app_behind = false;
         self.seconds.clear();
@@ -328,6 +339,16 @@ impl Viewer {
             .get_or_insert_with(|| Instant::now() + WATCH_RETRY * u32::from(WATCH_ATTEMPTS));
         self.emit(ViewerEvent::Notice(ViewerNotice::Reconnecting));
         true
+    }
+
+    /// Whether the publisher sent a frame newer than the last one handed to
+    /// the application: what tells a picture that stands still because the
+    /// screen does from one that is stuck.
+    fn behind(&self) -> bool {
+        self.video
+            && self
+                .announced
+                .is_some_and(|announced| self.delivered.is_none_or(|got| got < announced))
     }
 
     fn reset_interval(&mut self) {
@@ -586,6 +607,7 @@ impl ShareHub {
             depth: viewer.depth,
             children: viewer.children.iter().copied().collect(),
             measured_bps: viewer.measured_bps(),
+            behind: viewer.behind(),
             totals: viewer.totals,
             parent_path: stats.map(|stats| stats.path),
             parent_rtt: stats.and_then(|stats| stats.rtt),
@@ -612,19 +634,33 @@ impl ShareHub {
         viewer.counters.take(Instant::now(), shape).log();
     }
 
+    /// The application asks for a keyframe: its decoder lost the chain, or
+    /// its picture stands still.
     pub(super) fn viewer_wants_keyframe(&mut self) -> Result<(), ScreenShareError> {
-        let viewer = self.focus.as_ref().ok_or(ScreenShareError::NotWatching)?;
-        if let Some(generation) = viewer.generation() {
-            self.send_to(
-                viewer.sharer,
-                StreamControl::KeyframeRequest {
-                    track: viewer.track,
-                    generation,
-                    encoding: viewer.encoding,
-                },
-            );
+        if self.focus.is_none() {
+            return Err(ScreenShareError::NotWatching);
         }
+        self.ask_keyframe(WatchKeyframeCause::Page);
         Ok(())
+    }
+
+    /// Asks the publisher for a keyframe of the focused watch; `cause` is
+    /// counted for the report.
+    fn ask_keyframe(&mut self, cause: WatchKeyframeCause) {
+        let Some(viewer) = self.focus.as_mut() else {
+            return;
+        };
+        let Some(generation) = viewer.generation() else {
+            return;
+        };
+        viewer.counters.keyframe_asked(Instant::now(), cause);
+        let sharer = viewer.sharer;
+        let control = StreamControl::KeyframeRequest {
+            track: viewer.track,
+            generation,
+            encoding: viewer.encoding,
+        };
+        self.send_to(sharer, control);
     }
 
     /// Asks the publisher for another parent than `parent`, saying why.
@@ -811,12 +847,14 @@ impl ShareHub {
             return;
         }
         let mut step = viewer.reorder.push(Arc::clone(&frame), now);
+        let mut cause = WatchKeyframeCause::Gap;
         if viewer.app_behind && viewer.events.capacity() > EVENT_HEADROOM {
             // Room again: the keyframe to resume at, unless this is one.
             viewer.app_behind = false;
+            cause = WatchKeyframeCause::App;
             step.wants_keyframe |= step.ready.is_empty();
         }
-        self.deliver(step);
+        self.deliver(step, cause);
     }
 
     /// One checked frame of a screen's sound: relayed to this device's
@@ -849,8 +887,9 @@ impl ShareHub {
 
     /// Hands the frames `step` made ready to the application, in order; one
     /// the application cannot take now skips to the next keyframe, asked for
-    /// once the application has room again.
-    fn deliver(&mut self, step: Reordered) {
+    /// once the application has room again. `cause` is why a step that wants
+    /// a keyframe wants it.
+    fn deliver(&mut self, step: Reordered, cause: WatchKeyframeCause) {
         let Some(viewer) = self.focus.as_mut() else {
             return;
         };
@@ -865,6 +904,7 @@ impl ShareHub {
                 let mut skipped = Reordered::default();
                 viewer.reorder.skip_to_keyframe(&mut skipped);
                 viewer.count_skipped(&skipped);
+                viewer.counters.app_skipped();
                 viewer.app_behind = true;
                 break;
             }
@@ -876,6 +916,7 @@ impl ShareHub {
                 origin.capture_unix_us,
                 now_unix_us,
             );
+            viewer.delivered = viewer.delivered.max(Some(origin.sequence));
             viewer.emit(ViewerEvent::Frame(ViewerFrame {
                 sequence: origin.sequence,
                 keyframe: origin.flags.is_keyframe(),
@@ -888,22 +929,9 @@ impl ShareHub {
                 payload: frame.payload().to_vec(),
             }));
         }
-        if wants_keyframe
-            && !viewer.app_behind
-            && let Some(generation) = viewer.generation()
-        {
+        if wants_keyframe && !viewer.app_behind && viewer.generation().is_some() {
             viewer.emit(ViewerEvent::Notice(ViewerNotice::CatchingUp));
-            let sharer = viewer.sharer;
-            let track = viewer.track;
-            let encoding = viewer.encoding;
-            self.send_to(
-                sharer,
-                StreamControl::KeyframeRequest {
-                    track,
-                    generation,
-                    encoding,
-                },
-            );
+            self.ask_keyframe(cause);
         }
     }
 
@@ -930,7 +958,7 @@ impl ShareHub {
             return;
         }
         let step = viewer.reorder.expire_gap();
-        self.deliver(step);
+        self.deliver(step, WatchKeyframeCause::Gap);
     }
 
     /// A lost relay triggers repair. A direct publisher watch may wait
@@ -1311,6 +1339,7 @@ impl ShareHub {
             && viewer.encoding == progress.encoding
         {
             viewer.progress = viewer.progress.max(Some(progress.sequence));
+            viewer.announced = viewer.announced.max(Some(progress.sequence));
         }
     }
 
@@ -1653,14 +1682,22 @@ impl ShareHub {
         let capacity_changed = viewer.capacity_sent != Some(capacity);
         viewer.capacity_sent = Some(capacity);
 
+        // An application that caught up on a still screen: no frame comes to
+        // notice it by, and the last picture is the one it missed.
+        let caught_up =
+            viewer.video && viewer.app_behind && viewer.events.capacity() > EVENT_HEADROOM;
+        if caught_up {
+            viewer.app_behind = false;
+        }
         // Progress travels on the control stream even when every video
         // frame is lost. In that case reorder never sees a gap to repair.
-        let behind = viewer.progress.is_some_and(|progress| {
-            viewer.highest_received.is_none_or(|got| got < progress)
-                || (viewer.video
-                    && viewer.parent == Some(None)
-                    && viewer.reorder.waiting_for_keyframe())
-        });
+        let lost = viewer
+            .progress
+            .is_some_and(|progress| viewer.highest_received.is_none_or(|got| got < progress));
+        let waiting = viewer.video
+            && viewer.progress.is_some()
+            && viewer.reorder.waiting_for_keyframe();
+        let behind = lost || (waiting && viewer.parent == Some(None));
         let silent = viewer
             .last_frame
             .is_none_or(|last| now.duration_since(last) >= STALL);
@@ -1677,7 +1714,18 @@ impl ShareHub {
             .parent
             .filter(|_| behind && silent && fed && !asked_lately);
         let direct = stalled == Some(None) && !viewer.app_behind && viewer.track.is_screen();
-        if direct || matches!(stalled, Some(Some(_))) {
+        // A relay that passes frames on is not stalled, but it cannot make
+        // the keyframe this watch waits for: the request for it, or the
+        // keyframe itself, was lost.
+        let relayed = waiting
+            && !lost
+            && silent
+            && !asked_lately
+            && !viewer.app_behind
+            && viewer.parent.flatten().is_some()
+            && viewer.track.is_screen();
+        let wants_keyframe = direct || relayed;
+        if wants_keyframe || matches!(stalled, Some(Some(_))) {
             // One maximum admission window for this continuous stall.
             // Paused watches and quiet publishers do not initiate repairs.
             let until = viewer.repair_until.get_or_insert_with(|| {
@@ -1688,7 +1736,7 @@ impl ShareHub {
                 return;
             }
         }
-        if direct {
+        if wants_keyframe || caught_up {
             // Require fresh publisher progress before another request.
             viewer.progress = None;
             viewer.repair_asked = Some(now);
@@ -1727,8 +1775,10 @@ impl ShareHub {
         }
         if let Some(Some(parent)) = stalled {
             self.ask_reparent(parent, ReparentReason::STALLED);
-        } else if direct {
-            let _ = self.viewer_wants_keyframe();
+        } else if wants_keyframe {
+            self.ask_keyframe(WatchKeyframeCause::Stall);
+        } else if caught_up {
+            self.ask_keyframe(WatchKeyframeCause::App);
         }
     }
 }

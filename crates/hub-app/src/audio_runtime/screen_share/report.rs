@@ -10,7 +10,9 @@
 //!   trip, congestion window, path).
 //! - `video: viewer report` (this crate, every watch): frames delivered to
 //!   the app, the capture-to-arrival delay on the two devices' clocks, the
-//!   longest gap between two delivered frames, skips and late frames.
+//!   longest gap between two delivered frames, skips and late frames, why
+//!   this device asked for keyframes, how many requests one answered and how
+//!   long each waited, and how often the app's queue was full.
 //!
 //! The desktop adds its capture's `video: pipeline report` (Windows native
 //! capture) and the page's decode numbers (`media: stats`).
@@ -99,6 +101,29 @@ impl KeyframeCauses {
         };
         *slot = slot.saturating_add(1);
     }
+}
+
+/// Why a watch asked its publisher for a keyframe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WatchKeyframeCause {
+    /// A gap was not filled in time, or the reorder buffer was full.
+    Gap,
+    /// The application has room again after its queue was full.
+    App,
+    /// The publisher goes on, and nothing to show came for a while.
+    Stall,
+    /// The page asked: its decoder lost the chain, or its picture stands
+    /// still.
+    Page,
+}
+
+/// The keyframe requests of one watch's window, by cause.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+struct WatchKeyframeCauses {
+    gap: u32,
+    app: u32,
+    stall: u32,
+    page: u32,
 }
 
 /// One own child's link as the report shows it.
@@ -246,6 +271,12 @@ pub(super) struct ViewerCounters {
     arrival_ms: Vec<u32>,
     last_at: Option<Instant>,
     longest_gap: Duration,
+    requests: WatchKeyframeCauses,
+    /// The first request no keyframe answered yet.
+    asked_at: Option<Instant>,
+    /// How long each answered request waited.
+    keyframe_wait_ms: Vec<u32>,
+    app_skips: u32,
 }
 
 impl ViewerCounters {
@@ -258,7 +289,28 @@ impl ViewerCounters {
             arrival_ms: Vec::new(),
             last_at: None,
             longest_gap: Duration::ZERO,
+            requests: WatchKeyframeCauses::default(),
+            asked_at: None,
+            keyframe_wait_ms: Vec::new(),
+            app_skips: 0,
         }
+    }
+
+    /// The watch asked for a keyframe at `now`.
+    pub(super) fn keyframe_asked(&mut self, now: Instant, cause: WatchKeyframeCause) {
+        let slot = match cause {
+            WatchKeyframeCause::Gap => &mut self.requests.gap,
+            WatchKeyframeCause::App => &mut self.requests.app,
+            WatchKeyframeCause::Stall => &mut self.requests.stall,
+            WatchKeyframeCause::Page => &mut self.requests.page,
+        };
+        *slot = slot.saturating_add(1);
+        self.asked_at.get_or_insert(now);
+    }
+
+    /// The application's queue was full: its watch skips to a keyframe.
+    pub(super) fn app_skipped(&mut self) {
+        self.app_skips = self.app_skips.saturating_add(1);
     }
 
     /// A frame handed to the app at `now`, captured at `capture_unix_us` on
@@ -275,6 +327,13 @@ impl ViewerCounters {
         self.bytes = self.bytes.saturating_add(bytes as u64);
         if keyframe {
             self.keyframes += 1;
+            if let Some(asked) = self.asked_at.take() {
+                let waited = now.duration_since(asked).as_millis();
+                keep_sample(
+                    &mut self.keyframe_wait_ms,
+                    u32::try_from(waited).unwrap_or(u32::MAX),
+                );
+            }
         }
         if let Some(delay) = now_unix_us
             .and_then(|now_us| now_us.checked_sub(capture_unix_us))
@@ -296,7 +355,8 @@ impl ViewerCounters {
     }
 
     /// The report of this window at `now`; the counters start again, the
-    /// last delivery kept so the next window's first gap counts.
+    /// last delivery and the unanswered request kept so the next window's
+    /// first gap and its keyframe count.
     pub(super) fn take(&mut self, now: Instant, shape: ViewerShape) -> ViewerReport {
         let window_ms = u32::try_from(now.duration_since(self.started).as_millis())
             .unwrap_or(u32::MAX)
@@ -317,15 +377,20 @@ impl ViewerCounters {
             arrival_ms: VideoSummary::of(&mut self.arrival_ms),
             longest_gap_ms: u32::try_from(self.longest_gap.max(open_gap).as_millis())
                 .unwrap_or(u32::MAX),
+            keyframe_requests: self.requests,
+            keyframe_wait_ms: VideoSummary::of(&mut self.keyframe_wait_ms),
+            keyframe_owed: self.asked_at.is_some(),
+            app_skips: self.app_skips,
             skipped_frames: shape.skipped_frames,
             late_frames: shape.late_frames,
             parent_rtt_ms: shape.parent_rtt_ms,
             relayed: shape.relayed,
             depth: shape.depth,
         };
-        let last_at = self.last_at;
+        let (last_at, asked_at) = (self.last_at, self.asked_at);
         *self = Self::new(now);
         self.last_at = last_at;
+        self.asked_at = asked_at;
         report
     }
 }
@@ -357,6 +422,15 @@ pub(super) struct ViewerReport {
     /// offset is in it.
     arrival_ms: VideoSummary,
     longest_gap_ms: u32,
+    /// The keyframes this device asked for, by cause.
+    keyframe_requests: WatchKeyframeCauses,
+    /// From the first unanswered request to the keyframe that answered it;
+    /// its count is how many keyframes answered one.
+    keyframe_wait_ms: VideoSummary,
+    /// A request still waits for its keyframe.
+    keyframe_owed: bool,
+    /// How often the application's queue was full.
+    app_skips: u32,
     skipped_frames: u64,
     late_frames: u64,
     parent_rtt_ms: Option<u32>,
@@ -523,5 +597,48 @@ mod tests {
         );
         assert_eq!(quiet.frames, 0);
         assert_eq!(quiet.longest_gap_ms, 2_440);
+    }
+
+    /// A freeze reads from one line: what asked, what was answered and how
+    /// long it took, and a request that still waits.
+    #[tokio::test(start_paused = true)]
+    async fn a_viewer_report_tells_each_keyframe_asked_and_how_long_it_waited() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let shape = || ViewerShape {
+            final_report: false,
+            track: "screen",
+            skipped_frames: 0,
+            late_frames: 0,
+            parent_rtt_ms: None,
+            relayed: true,
+            depth: 1,
+        };
+        let mut counters = ViewerCounters::new(start);
+        // A keyframe nobody asked for answers nothing.
+        counters.delivered(at(0), 1, true, 0, None);
+        counters.keyframe_asked(at(100), WatchKeyframeCause::Gap);
+        counters.keyframe_asked(at(400), WatchKeyframeCause::Page);
+        counters.delivered(at(450), 1, false, 0, None);
+        counters.delivered(at(700), 1, true, 0, None);
+        counters.app_skipped();
+        counters.keyframe_asked(at(9_900), WatchKeyframeCause::Stall);
+        let report = counters.take(at(10_000), shape());
+        let json: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
+        assert_eq!(
+            json["keyframe_requests"],
+            serde_json::json!({"gap": 1, "app": 0, "stall": 1, "page": 1})
+        );
+        assert_eq!(json["keyframe_wait_ms"]["count"], 1);
+        assert_eq!(json["keyframe_wait_ms"]["max"], 600, "from the first ask");
+        assert_eq!(json["keyframe_owed"], true);
+        assert_eq!(json["app_skips"], 1);
+        // The request left open is answered in the next window.
+        counters.delivered(at(12_400), 1, true, 0, None);
+        let next = counters.take(at(20_000), shape());
+        assert_eq!(next.keyframe_wait_ms.max, 2_500);
+        assert!(!next.keyframe_owed);
+        assert_eq!(next.keyframe_requests, WatchKeyframeCauses::default());
     }
 }

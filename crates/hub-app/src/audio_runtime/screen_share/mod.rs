@@ -127,7 +127,10 @@ use crate::HubApp;
 const SHARER_EVENT_CAPACITY: usize = 256;
 /// How many viewer events wait for the application. A frame is only queued
 /// while a few places stay free for the events that are not frames.
-const VIEWER_EVENT_CAPACITY: usize = 32;
+/// It holds what a filled gap lets go at once: a second of a 60 frames a
+/// second stream, the longest a gap waits (`receiver::GAP_WAIT_MAX`). With
+/// fewer places a frame that was only late cost the viewer a keyframe.
+const VIEWER_EVENT_CAPACITY: usize = 96;
 
 /// What the encoder produces now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -430,6 +433,9 @@ pub struct WatchStatus {
     /// The stream's bitrate as received: the busiest of the last whole
     /// seconds.
     pub measured_bps: Option<u64>,
+    /// The sharer sent a frame newer than the last one handed to the
+    /// application. A still screen sends none, so its watch is not behind.
+    pub behind: bool,
     pub totals: WatchTotals,
     /// The path of the link to the parent and its round-trip time, read
     /// now.
