@@ -994,6 +994,24 @@ pub struct MediaStatsInput {
 
 impl MediaStatsInput {
     pub(crate) fn validate(&self) -> Result<(), DesktopStateError> {
+    /// What a watch's page did about a picture that stood still: keyframes
+    /// it asked for, how many came and the longest wait for one, decoder
+    /// failures, frames the decode side turned back, batches it could not
+    /// read and watches made again. A publisher has none of them.
+    #[serde(default)]
+    keyframes_asked: u32,
+    #[serde(default)]
+    keyframes_answered: u32,
+    #[serde(default)]
+    keyframe_wait_ms: u32,
+    #[serde(default)]
+    decoder_errors: u32,
+    #[serde(default)]
+    dropped_decode: u32,
+    #[serde(default)]
+    dropped_batches: u32,
+    #[serde(default)]
+    rewatches: u32,
         let delivered = match (self.delivered_width, self.delivered_height) {
             (Some(width), Some(height)) => {
                 (1..=4_096).contains(&width) && (1..=4_096).contains(&height)
@@ -1022,6 +1040,17 @@ impl MediaStatsInput {
             && (0.0..=100.0).contains(&self.bits_per_pixel);
         if bounded {
             Ok(())
+            && self.keyframe_wait_ms <= 3_600_000
+            && [
+                self.keyframes_asked,
+                self.keyframes_answered,
+                self.decoder_errors,
+                self.dropped_decode,
+                self.dropped_batches,
+                self.rewatches,
+            ]
+            .into_iter()
+            .all(|count| count <= 1_000_000)
         } else {
             Err(DesktopStateError::ScreenShare(
                 ScreenShareErrorKind::InvalidStats,
@@ -1057,6 +1086,13 @@ impl MediaStatsInput {
             "media: stats"
         );
     }
+            keyframes_asked = self.keyframes_asked,
+            keyframes_answered = self.keyframes_answered,
+            keyframe_wait_ms = self.keyframe_wait_ms,
+            decoder_errors = self.decoder_errors,
+            dropped_decode = self.dropped_decode,
+            dropped_batches = self.dropped_batches,
+            rewatches = self.rewatches,
 }
 
 /// Who shares their screen in one voice channel.

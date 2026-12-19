@@ -408,6 +408,18 @@ export interface MediaStats {
 }
 
 // -- Validation --
+  /** What a watch did about a picture that stood still; a publisher has none of these. */
+  keyframesAsked?: number;
+  keyframesAnswered?: number;
+  /** The longest wait for a keyframe that was asked for. */
+  keyframeWaitMs?: number;
+  decoderErrors?: number;
+  /** Frames the decode side turned back. */
+  droppedDecode?: number;
+  /** Batches or records of the frames channel this page could not read. */
+  droppedBatches?: number;
+  /** Watches made again because the picture stood still. */
+  rewatches?: number;
 
 const GENERATION_PATTERN = /^[0-9]{1,20}$/u;
 const U64_MAX = (1n << 64n) - 1n;
@@ -1371,24 +1383,55 @@ export async function reportMediaError(input: {
   await invoke("screen_share_report_media_error", { error: input });
 }
 
-/** Writes one 10 s lifecycle line: numbers and closed words, never text. */
+/** A whole number within the host's bound: it refuses a line with a fraction or past a bound. */
+function bounded(value: number, max: number, min = 0): number {
+  return Number.isFinite(value) ? Math.min(Math.max(Math.round(value), min), max) : min;
+}
+
+/**
+ * Writes one 10 s lifecycle line: numbers and closed words, never text. Every field the host's
+ * `MediaStatsInput` takes is sent, whole and within its bounds: it refuses a line that is not.
+ */
 export async function reportMediaStats(stats: MediaStats): Promise<void> {
   const { track, encoding, path } = stats;
   await invoke("screen_share_report_stats", {
     stats: {
       track,
+  const count = (value: number | undefined) => bounded(value ?? 0, 1_000_000);
+  const fps = (value: number) => bounded(value, 240);
+  const ms = (value: number | undefined) => bounded(value ?? 0, 3_600_000);
+  const size = (value: number) => bounded(value, MAX_DIMENSION, 1);
+  const { deliveredWidth, deliveredHeight } = stats;
+  const delivered = deliveredWidth === null || deliveredHeight === null
+    ? null : { width: size(deliveredWidth), height: size(deliveredHeight) };
       encoding,
-      captureFps: stats.captureFps,
-      encodeFps: stats.encodeFps,
-      encodeMs: stats.encodeMs,
-      bitrateBps: stats.bitrateBps,
-      keyframes: stats.keyframes,
-      droppedFrames: stats.droppedFrames,
-      receivedFps: stats.receivedFps,
-      decodedFps: stats.decodedFps,
-      delayMs: stats.delayMs,
-      frozenMs: stats.frozenMs,
-      frozenCount: stats.frozenCount,
+      captureFps: fps(stats.captureFps),
+      encodeFps: fps(stats.encodeFps),
+      encodeMs: bounded(stats.encodeMs, 60_000),
+      bitrateBps: bounded(stats.bitrateBps, 100_000_000),
+      keyframes: count(stats.keyframes),
+      droppedFrames: count(stats.droppedFrames),
+      deliveredWidth: delivered?.width ?? null,
+      deliveredHeight: delivered?.height ?? null,
+      askedWidth: size(stats.askedWidth),
+      askedHeight: size(stats.askedHeight),
+      droppedEncoderQueue: count(stats.droppedEncoderQueue),
+      droppedPipeline: count(stats.droppedPipeline),
+      droppedHost: count(stats.droppedHost),
+      bitsPerPixel: Number.isFinite(stats.bitsPerPixel)
+        ? Math.min(Math.max(stats.bitsPerPixel, 0), 100) : 0,
+      receivedFps: fps(stats.receivedFps),
+      decodedFps: fps(stats.decodedFps),
+      delayMs: ms(stats.delayMs),
+      frozenMs: ms(stats.frozenMs),
+      frozenCount: bounded(stats.frozenCount, 65_535),
+      keyframesAsked: count(stats.keyframesAsked),
+      keyframesAnswered: count(stats.keyframesAnswered),
+      keyframeWaitMs: ms(stats.keyframeWaitMs),
+      decoderErrors: count(stats.decoderErrors),
+      droppedDecode: count(stats.droppedDecode),
+      droppedBatches: count(stats.droppedBatches),
+      rewatches: count(stats.rewatches),
       path,
     },
   });
