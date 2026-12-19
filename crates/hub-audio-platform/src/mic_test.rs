@@ -143,8 +143,12 @@ impl MicTestBridge {
                 self.controls.discarded.fetch_add(1, Ordering::Relaxed);
             }
             // Count open-gate frames losing over 30 dB between input and monitor.
-            let energy = |samples: &[i16]| samples.iter()
-                .map(|&sample| i64::from(sample) * i64::from(sample)).sum::<i64>();
+            let energy = |samples: &[i16]| {
+                samples
+                    .iter()
+                    .map(|&sample| i64::from(sample) * i64::from(sample))
+                    .sum::<i64>()
+            };
             if processed.open && energy(&pcm) > 1000 * energy(&processed.pcm) {
                 self.controls.attenuated.fetch_add(1, Ordering::Relaxed);
             }
@@ -240,7 +244,8 @@ mod tests {
         let mut reference = CaptureChain::new(VoiceProcessingConfig {
             ai_noise_suppression: false,
             ..VoiceProcessingConfig::default()
-        }).unwrap();
+        })
+        .unwrap();
         reference.set_tuning(plain_tuning(0)).unwrap();
         let frame = loud();
         let mut peak_error = 0;

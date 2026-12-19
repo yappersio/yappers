@@ -97,16 +97,12 @@ mod group_commands;
 #[cfg(desktop)]
 pub mod headless_account;
 #[cfg(desktop)]
-pub mod local_mcp;
-#[cfg(desktop)]
 mod headless_runtime;
 mod heap_trim;
 #[cfg(windows)]
 #[cfg(feature = "gui")]
 mod installer_splash;
 mod invalidation;
-#[cfg(feature = "gui")]
-mod ipc_binary;
 #[cfg(target_os = "ios")]
 mod ios_audio;
 #[cfg(any(target_os = "ios", test))]
@@ -120,6 +116,8 @@ mod ios_biometric;
 mod ios_callkit;
 #[cfg(target_os = "ios")]
 mod ios_push;
+#[cfg(feature = "gui")]
+mod ipc_binary;
 mod latency_trace;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[cfg(feature = "gui")]
@@ -130,6 +128,8 @@ mod link_preview_commands;
 mod link_video_window;
 #[cfg(all(desktop, feature = "gui"))]
 mod local_bot_commands;
+#[cfg(desktop)]
+pub mod local_mcp;
 #[cfg(feature = "gui")]
 mod lock_settings_commands;
 mod log_archive;
@@ -285,9 +285,9 @@ use tauri::{AppHandle, Manager};
 #[cfg(feature = "gui")]
 pub use webview_environment::clear_webview_runtime_overrides;
 #[cfg(all(feature = "gui", target_os = "linux"))]
-pub use webview_environment::prefer_x11_backend;
-#[cfg(all(feature = "gui", target_os = "linux"))]
 pub use webview_environment::disable_dmabuf_renderer;
+#[cfg(all(feature = "gui", target_os = "linux"))]
+pub use webview_environment::prefer_x11_backend;
 
 #[cfg(target_os = "ios")]
 struct IosNativeHooks {
@@ -694,7 +694,7 @@ pub fn run() {
                 &root,
                 hub_core::time::unix_now_ms_saturating(),
             ));
-            // Local bots with MCP on serve their AI agents while the app runs.
+            // Local bots have their own stores and run even at the account picker.
             #[cfg(desktop)]
             local_bot_commands::start_ai_bots(app.handle().clone());
             #[cfg(target_os = "ios")]

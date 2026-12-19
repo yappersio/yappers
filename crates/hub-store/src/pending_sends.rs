@@ -33,6 +33,7 @@ use crate::{Store, StoreError, schema};
 pub const MAX_PENDING_SENDS_PER_OWNER: usize = 256;
 // Keep up to one previous queue of unreadable intents sealed for recovery
 // without exhausting the slots for new sends. No row format change.
+/// bound: live -- sending or settling an intent frees its slot, with space reserved for recovery.
 const MAX_STORED_SENDS: usize = 2 * MAX_PENDING_SENDS_PER_OWNER;
 /// The most bytes one sealed send intent may take.
 ///

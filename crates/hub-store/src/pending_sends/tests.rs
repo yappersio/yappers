@@ -316,7 +316,12 @@ fn unreadable_sends_keep_their_bytes_without_using_the_active_quota() {
     for index in 0..MAX_PENDING_SENDS_PER_OWNER {
         store.put_pending_send(mine, id(index), 1, &[42]).unwrap();
         store
-            .mark_pending_send(mine, id(index), PendingSendState::Failed, Some("send_unreadable"))
+            .mark_pending_send(
+                mine,
+                id(index),
+                PendingSendState::Failed,
+                Some("send_unreadable"),
+            )
             .unwrap();
     }
     store.put_pending_send(mine, id(999), 2, &[7]).unwrap();

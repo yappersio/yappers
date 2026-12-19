@@ -311,7 +311,23 @@ pub struct AccountNetworkRuntime {
     scoped_join_previews: Arc<ScopedJoinPreviewCache>,
 }
 
+#[cfg(feature = "test-hooks")]
+tokio::task_local! {
+    static SESSION_START_GATE: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+}
+
 impl AccountNetworkRuntime {
+    /// Hold just this worker after session and publication tasks have started,
+    /// before their handles can be handed to the network owner.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub async fn with_session_start_gate_for_test(
+        gate: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>),
+        worker: impl std::future::Future<Output = ()>,
+    ) {
+        SESSION_START_GATE.scope(gate, worker).await;
+    }
+
     pub async fn start(
         app: Arc<HubApp>,
         mode: EndpointMode,
@@ -896,6 +912,11 @@ impl AccountNetworkRuntime {
             Err(error) => return Err(backgrounds.fail(error.into()).await),
         };
         if let Some(mut route_publication) = publication {
+            #[cfg(feature = "test-hooks")]
+            if let Ok((entered, release)) = SESSION_START_GATE.try_with(Clone::clone) {
+                entered.notify_one();
+                release.notified().await;
+            }
             match route_publication.wait_startup().await {
                 Ok(_) => {
                     // A restored device knows its siblings only by what the account authority

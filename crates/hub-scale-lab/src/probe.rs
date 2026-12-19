@@ -81,8 +81,7 @@ pub fn probe(database_path: &Path) -> LabResult<StoreProbe> {
     let file_bytes = std::fs::metadata(database_path)
         .lab("read the database file size")?
         .len();
-    let database = redb::Builder::new()
-        .open_read_only(database_path)
+    let database = hub_store::open_database_file(database_path, true)
         .lab("open the database read-only (is its app still open?)")?;
     let read = database.begin_read().lab("begin a probe read")?;
     let handles: Vec<redb::UntypedTableHandle> =

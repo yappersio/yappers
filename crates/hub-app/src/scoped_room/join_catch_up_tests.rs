@@ -1497,6 +1497,10 @@ async fn a_banned_accounts_operations_keep_no_slot() {
 /// and anyone else at any time -- naming a head gets WantOps, never a Heads frame, then BUSY 5000.
 #[tokio::test(start_paused = true)]
 async fn a_fresh_join_waives_the_proof_for_its_issuer_alone_and_only_while_empty() {
+    crate::scoped_room::test_support::bounded_session(check_issuer_proof()).await;
+}
+
+async fn check_issuer_proof() {
     for holds_genesis in [true, false] {
         let owner = TestAccount::create("sf1-fresh-owner").await;
         let fresh = TestAccount::create("sf1-fresh-device").await;
@@ -1534,15 +1538,17 @@ async fn a_fresh_join_waives_the_proof_for_its_issuer_alone_and_only_while_empty
         write(&mut send, voice(room)).await.unwrap();
         let head = RoomOperationId::from_bytes([0x72; 32]);
         write(&mut send, heads(room, vec![head])).await.unwrap();
+        let mut requested = false;
         let end = loop {
             match read(&mut recv).await {
-                RoomScopedFrameKind::WantOps { .. } => {}
+                RoomScopedFrameKind::WantOps { .. } => requested = true,
                 RoomScopedFrameKind::Heads { .. } => {
                     panic!("X waived the proof (holds genesis: {holds_genesis})")
                 }
                 other => break other,
             }
         };
+        assert!(requested, "the stranger must first be asked for proof");
         assert!(
             matches!(
                 end,

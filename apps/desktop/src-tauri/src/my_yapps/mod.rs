@@ -520,7 +520,9 @@ pub(crate) fn bundle(
 
 /// For a bot's AI agent (`local_mcp.rs`, `headless_account.rs`): the official Yapps and the
 /// ones this account kept, as `{"id", "name", "description", "fileName"}` rows.
-pub(crate) fn library(state: &crate::state::DesktopState) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+pub(crate) fn library(
+    state: &crate::state::DesktopState,
+) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
     let official = official()
         .iter()
         .map(|(yapp, _)| {
@@ -540,7 +542,10 @@ pub(crate) fn library(state: &crate::state::DesktopState) -> (Vec<serde_json::Va
 }
 
 /// The file name and bytes of an official or kept Yapp by its id (bundle hash).
-pub(crate) fn named_bundle(state: &crate::state::DesktopState, id: &str) -> Option<(String, Vec<u8>)> {
+pub(crate) fn named_bundle(
+    state: &crate::state::DesktopState,
+    id: &str,
+) -> Option<(String, Vec<u8>)> {
     if let Some((yapp, bytes)) = official().iter().find(|(yapp, _)| yapp.id == id) {
         return Some((yapp.file_name.clone(), bytes.to_vec()));
     }

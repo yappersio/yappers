@@ -42,6 +42,27 @@ fn store_status_opens_the_platform_default_without_hub_data_dir() {
         .output()
         .expect("dev-cli must run");
 
+    #[cfg(windows)]
+    let expected = temp.path().join("io.yappers.app").join("store");
+    #[cfg(target_os = "macos")]
+    let expected = temp
+        .path()
+        .join("Library/Application Support/io.yappers.app");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let expected = temp.path().join("xdg/yappers");
+
+    // The workspace builds the child with hub-store/test-support via
+    // feature unification. That build must refuse *any* implicit open.
+    // cargo test -p dev-cli --test smoke runs the ordinary CLI contract.
+    if hub_store::DataDir::DEFAULT_FORBIDDEN {
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("test storage refuses the platform default data directory")
+        );
+        assert!(!expected.exists());
+        return;
+    }
     assert!(
         output.status.success(),
         "store status failed: {}",
@@ -50,6 +71,12 @@ fn store_status_opens_the_platform_default_without_hub_data_dir() {
     let stdout = String::from_utf8(output.stdout).expect("stdout must be UTF-8");
     assert!(stdout.lines().any(|line| line == "store_open=true"));
     assert!(!stdout.contains("test storage refuses"));
+    assert!(expected.join("hub.redb").is_file());
+    let expected = expected.canonicalize().unwrap();
+    assert!(stdout.lines().any(|line| {
+        line.strip_prefix("data_dir=")
+            .is_some_and(|path| path == expected.to_string_lossy())
+    }));
 }
 
 #[test]
@@ -79,11 +106,12 @@ fn direct_friend_packet() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).expect("stdout must be UTF-8");
+    // The byte-stream spike was retired with that protocol. Check every
+    // success marker still emitted by the friendship and packet spike.
     for status in [
         "friend_request_durable_custody=true",
         "friend_decision_receipt_verified=true",
         "generic_packet_receipt_verified=true",
-        "reliable_stream_exact_bytes=true",
         "routers_shutdown=true",
     ] {
         assert!(

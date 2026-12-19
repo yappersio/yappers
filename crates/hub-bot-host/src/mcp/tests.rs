@@ -308,11 +308,16 @@ impl Fake {
                     "createdAtMs": now - 30 * 86_400_000, "attachments": [], "aiSent": null},
             ]}),
             AccountCall::SendDirectFiles { files, .. } => {
-                assert!(files.iter().all(|file| file.is_file()), "the file exists while it is sent");
+                assert!(
+                    files.iter().all(|file| file.is_file()),
+                    "the file exists while it is sent"
+                );
                 json!({"delivery_id": hexid("dd")})
             }
             AccountCall::BotCard => json!({"name": "Claude"}),
-            AccountCall::Roles { .. } => json!({"roles": [{"roleId": hexid("7a"), "name": "Mods"}]}),
+            AccountCall::Roles { .. } => {
+                json!({"roles": [{"roleId": hexid("7a"), "name": "Mods"}]})
+            }
             AccountCall::Search { query, .. } => json!({"results": [
                 message_dto(&recent_message(), &member(), &format!("about {query}"), now - 2_000),
                 message_dto(&own_message(), &space_owner(), &format!("owner on {query}"), now - 3_000),
@@ -331,15 +336,23 @@ impl Fake {
                 let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone()))
                     .map_err(|_| AccountError::new("webxdc_invalid_bundle"))?;
                 let names: Vec<String> = (0..zip.len())
-                    .filter_map(|i| zip.by_index(i).ok().and_then(|f| f.name().ok().map(|n| n.into_owned())))
+                    .filter_map(|i| {
+                        zip.by_index(i)
+                            .ok()
+                            .and_then(|f| f.name().ok().map(|n| n.into_owned()))
+                    })
                     .collect();
-                if !names.iter().any(|n| n == "manifest.toml") || !names.iter().any(|n| n == "index.html") {
+                if !names.iter().any(|n| n == "manifest.toml")
+                    || !names.iter().any(|n| n == "index.html")
+                {
                     return Err(AccountError::new("webxdc_invalid_bundle"));
                 }
                 json!({"id": hexid("ab"), "name": "made"})
             }
             AccountCall::SendYapp { .. } => json!({"instance": hexid("1a")}),
-            AccountCall::SendDirectYapp { .. } => json!({"instance": hexid("1b"), "delivery_id": hexid("1c")}),
+            AccountCall::SendDirectYapp { .. } => {
+                json!({"instance": hexid("1b"), "delivery_id": hexid("1c")})
+            }
             // Files of the consented Space, of a Space the AI may not see, and of a DM.
             AccountCall::StorageSnapshot => {
                 json!({"partial": false, "files": self.snapshot_files()})

@@ -12,18 +12,27 @@
 //! - **Errors** are the desktop's stable command codes.
 use crate::headless_runtime;
 use crate::state::{
-    DesktopState, DesktopStateError, DmAttachmentSelectionRef, ScopedAttachmentSelectionRef, StickerSendInput,
+    DesktopState, DesktopStateError, DmAttachmentSelectionRef, ScopedAttachmentSelectionRef,
+    StickerSendInput,
 };
 use hub_app::{ScopedBotRich, StateInvalidation};
 use hub_bot_host::account::{
     AccountCall, AccountError, BotAccount, BoxFuture, MirrorFiles, YappSource,
 };
 use hub_core::ids::RoomId;
+use hub_core::sync::LockExt;
 use hub_crypto::{VaultPassword, WebxdcAddressKey};
 use hub_store::WebxdcPlace;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
-use tokio::sync::broadcast;
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tokio::{
+    sync::{broadcast, watch},
+    task::JoinSet,
+};
 
 impl From<DesktopStateError> for AccountError {
     fn from(error: DesktopStateError) -> Self {
@@ -48,6 +57,54 @@ pub struct LoadedBot {
     pub bot: Arc<hub_bot_host::bot::Bot>,
     pub owner: Arc<hub_bot_host::owner::OwnerService>,
     pub add: Arc<hub_bot_host::add::AddService>,
+}
+
+// Only interrupted opens are registered here. A second open of that
+// directory can arrive as soon as the first future is dropped, before
+// the runtime has polled its asynchronous shutdown even once.
+static CLOSING: Mutex<BTreeMap<PathBuf, watch::Sender<()>>> = Mutex::new(BTreeMap::new());
+
+struct Closing(PathBuf);
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        CLOSING.lock_unpoisoned().remove(&self.0);
+    }
+}
+
+pub(crate) async fn wait_for_bot_close(dir: &std::path::Path) {
+    let key = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
+    let waiting = CLOSING
+        .lock_unpoisoned()
+        .get(&key)
+        .map(watch::Sender::subscribe);
+    if let Some(mut done) = waiting {
+        // Removing the sender signals all waiters, including late polls.
+        let _ = done.changed().await;
+    }
+}
+
+struct BotStartup {
+    account: Option<Arc<HeadlessAccount>>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl Drop for BotStartup {
+    fn drop(&mut self) {
+        let Some(account) = self.account.take() else {
+            return;
+        };
+        let key = account.state.app().store().data_dir().to_owned();
+        CLOSING
+            .lock_unpoisoned()
+            .insert(key.clone(), watch::channel(()).0);
+        let closing = Closing(key);
+        self.runtime.spawn(async move {
+            account.shutdown().await;
+            drop(account);
+            drop(closing);
+        });
+    }
 }
 
 impl LoadedBot {
@@ -94,6 +151,10 @@ impl LoadedBot {
             }
             return Err(error);
         }
+        let mut starting = BotStartup {
+            account: Some(account.clone()),
+            runtime: tokio::runtime::Handle::current(),
+        };
         account.start().await;
         let bot = bot::Bot::open(
             name,
@@ -107,6 +168,7 @@ impl LoadedBot {
         .map_err(AccountError::new)?;
         let owner = hub_bot_host::owner::OwnerService::start(account.clone(), Arc::clone(&bot));
         let add = hub_bot_host::add::AddService::start(account.clone(), Arc::clone(&bot));
+        starting.account = None;
         Ok(Self {
             account,
             bot,
@@ -139,6 +201,17 @@ pub enum Protector<'a> {
 pub struct HeadlessAccount {
     state: Arc<DesktopState>,
     data_dir: PathBuf,
+    workers: Mutex<JoinSet<()>>,
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static HOLD_NETWORK_START: Arc<tokio::sync::Notify>;
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static WORKER_START: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 }
 
 impl HeadlessAccount {
@@ -150,6 +223,7 @@ impl HeadlessAccount {
         protector: Protector<'_>,
         create: bool,
     ) -> Result<Self, AccountError> {
+        wait_for_bot_close(&data_dir).await;
         if !create && !is_initialized(&data_dir) {
             return Err(AccountError::new("bot_not_initialized"));
         }
@@ -205,15 +279,33 @@ impl HeadlessAccount {
                 .await
                 .map_err(|_| AccountError::new("account_initialization_failed"))?;
         }
-        let state = headless_runtime::open(data_dir.clone(), None)
-            .await
-            .map_err(|error| {
-                AccountError::new(error.split(':').next().unwrap_or("store_open_failed"))
-            })?;
+        let open = headless_runtime::open(data_dir.clone(), None);
+        #[cfg(test)]
+        let open = async {
+            if WORKER_START.try_with(|_| ()).is_ok() {
+                return DesktopState::open_runtime_with_options(
+                    Some(&data_dir),
+                    false,
+                    hub_net::EndpointMode::LocalOnly,
+                    Default::default(),
+                )
+                .await
+                .map(Arc::new)
+                .map_err(|error| error.to_string());
+            }
+            open.await
+        };
+        let state = open.await.map_err(|error| {
+            AccountError::new(error.split(':').next().unwrap_or("store_open_failed"))
+        })?;
         if let Some(password) = password {
             state.app_unlock(password).await?;
         }
-        Ok(Self { state, data_dir })
+        Ok(Self {
+            state,
+            data_dir,
+            workers: Mutex::default(),
+        })
     }
 
     /// Flags the account as a bot (a BOT badge by its name everywhere), giving it the profile
@@ -233,9 +325,35 @@ impl HeadlessAccount {
     /// Starts the account's background services, the network and the mirror revocation
     /// follower, as the desktop app does after an unlock.
     pub async fn start(&self) {
+        // Reproduce the worker winning the generation race while the
+        // foreground start has already returned to the bot host.
+        #[cfg(test)]
+        if let Ok(gate) = WORKER_START.try_with(Clone::clone) {
+            let state = self.state.clone();
+            self.workers.lock_unpoisoned().spawn(
+                hub_app::AccountNetworkRuntime::with_session_start_gate_for_test(
+                    gate,
+                    async move {
+                        state.keep_starting_network(|_| {}).await;
+                    },
+                ),
+            );
+            return;
+        }
+        self.start_workers();
+        #[cfg(test)]
+        if let Ok(entered) = HOLD_NETWORK_START.try_with(Arc::clone) {
+            entered.notify_one();
+            std::future::pending::<()>().await;
+        }
+        headless_runtime::network_start(&self.state).await;
+    }
+
+    fn start_workers(&self) {
+        let mut workers = self.workers.lock_unpoisoned();
         let mut revocations = self.state.headless_subscribe_mirror_revocations();
         let state = Arc::clone(&self.state);
-        tokio::spawn(async move {
+        workers.spawn(async move {
             loop {
                 state.take_mirror_revocations().await;
                 if revocations.changed().await.is_err() {
@@ -243,14 +361,14 @@ impl HeadlessAccount {
                 }
             }
         });
-        tokio::spawn(resync_channel_yapps(Arc::clone(&self.state)));
-        let mut events = headless_runtime::start_services(&self.state);
-        tokio::spawn(async move { while events.recv().await.is_some() {} });
+        workers.spawn(resync_channel_yapps(Arc::clone(&self.state)));
+        let mut events = headless_runtime::start_services_in(&self.state, &mut workers);
+        workers.spawn(async move { while events.recv().await.is_some() {} });
         // Space onboarding: a bot is never held; its host accepts for it in
         // every Space whose governance changed (docs/design/space-onboarding.md).
         let mut changes = self.state.subscribe_state_invalidations();
         let state = Arc::clone(&self.state);
-        tokio::spawn(async move {
+        workers.spawn(async move {
             loop {
                 let invalidation = match changes.recv().await {
                     Ok(invalidation) => invalidation,
@@ -283,11 +401,15 @@ impl HeadlessAccount {
                 }
             }
         });
-        headless_runtime::network_start(&self.state).await;
     }
 
     pub async fn shutdown(&self) {
+        // A worker can hold the network transition with newly spawned
+        // sessions that it has not yet handed to the supervisor. Let that
+        // transition settle and shut down its owner before aborting workers.
         self.state.shutdown_network().await;
+        let mut workers = std::mem::take(&mut *self.workers.lock_unpoisoned());
+        workers.shutdown().await;
     }
 
     /// The account id, lowercase hex.
@@ -1375,7 +1497,10 @@ impl HeadlessAccount {
             let prefixed = |rows: Vec<Value>, prefix: &str| -> Vec<Value> {
                 rows.into_iter()
                     .map(|mut row| {
-                        row["id"] = json!(format!("{prefix}:{}", row["id"].as_str().unwrap_or_default()));
+                        row["id"] = json!(format!(
+                            "{prefix}:{}",
+                            row["id"].as_str().unwrap_or_default()
+                        ));
                         row
                     })
                     .collect()
@@ -1885,6 +2010,99 @@ fn yapp_place(record: &hub_store::WebxdcInstance) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn close_during_worker_network_start_releases_the_bot_store() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let open = |create| {
+            LoadedBot::open(
+                dir.path(),
+                "worker",
+                Protector::Password("worker bot password"),
+                create,
+                Default::default(),
+                Default::default(),
+            )
+        };
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let bot = WORKER_START
+            .scope((entered.clone(), release.clone()), open(true))
+            .await
+            .unwrap();
+        let id = bot.account.account_id().unwrap();
+        let state = &bot.account.state;
+        let account = state.event_account_id().unwrap();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            entered.notified().await;
+            let binding = state.network_refresh_binding(account).unwrap();
+            let unblock = async {
+                // Shutdown advances the generation before it waits on
+                // the worker's network transition.
+                while state.network_refresh_binding_is_current(binding) {
+                    tokio::task::yield_now().await;
+                }
+                release.notify_one();
+            };
+            tokio::join!(bot.close(), unblock);
+        })
+        .await
+        .expect("the session start and close must finish");
+        drop(bot);
+        let reopened = open(false)
+            .await
+            .expect("the first reopen must acquire the store");
+        assert_eq!(reopened.account.account_id(), Some(id));
+        reopened.close().await;
+    }
+
+    #[tokio::test]
+    async fn aborting_a_bot_open_during_network_start_releases_its_store() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let root = hub_bot_host::bot::create_root(dir.path(), "reopen").unwrap();
+        let password = "temporary bot password";
+        let seed = HeadlessAccount::open(
+            root.join(hub_bot_host::bot::ACCOUNT_DIR),
+            Protector::Password(password),
+            true,
+        )
+        .await
+        .unwrap();
+        let id = seed.account_id().unwrap();
+        seed.shutdown().await;
+        drop(seed);
+
+        let open = || {
+            let path = dir.path().to_owned();
+            async move {
+                LoadedBot::open(
+                    &path,
+                    "reopen",
+                    Protector::Password(password),
+                    false,
+                    Default::default(),
+                    Default::default(),
+                )
+                .await
+            }
+        };
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let opening = tokio::spawn(HOLD_NETWORK_START.scope(entered.clone(), open()));
+        tokio::time::timeout(Duration::from_secs(30), entered.notified())
+            .await
+            .expect("the bot reached network start with its services running");
+        opening.abort();
+        assert!(opening.await.err().unwrap().is_cancelled());
+
+        let reopened = tokio::time::timeout(Duration::from_secs(30), open())
+            .await
+            .expect("the interrupted start must finish cleaning up")
+            .expect("the same bot must reopen without retrying");
+        assert_eq!(reopened.account.account_id(), Some(id));
+        reopened.close().await;
+    }
 
     #[tokio::test]
     async fn the_server_account_reopens_with_its_password_and_only_with_it() {

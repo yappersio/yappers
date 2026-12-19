@@ -5,13 +5,17 @@ use super::{call, online, pair, poll, wait_dm};
 use crate::nonce::{edit_marker, edit_nonce, item_marker, item_nonce};
 use crate::orch::{exec::Exec, plan::PlanAccount};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
-/// The messages the pair exchanges before the requester is wiped.
-const HISTORY_MESSAGES: usize = 30;
+/// Fill two transfer pages with messages alone. A reactor's latest set
+/// uses only one record, regardless of how many emoji it contains.
+const HISTORY_MESSAGES: usize = 2 * hub_core::limits::DM_HISTORY_PAGE_ENTRIES;
 /// Messages edited by their author, one each.
 const EDITED: [usize; 10] = [1, 4, 7, 10, 13, 16, 19, 22, 25, 28];
-/// Messages both accounts react to with a full set each, so one page cannot carry the history.
+/// Messages both accounts react to with a full set each.
 const REACTED: [usize; 4] = [2, 9, 16, 23];
 
 const A_REACTIONS: [&str; 20] = [
@@ -184,16 +188,10 @@ pub(super) async fn dm_history_rerequest(exec: &Exec) -> Result<(), String> {
     })
     .await?;
 
-    let page = call(exec, source, "dm_page", json!({"peer": bid})).await?;
-    if page["messages"]
-        .as_array()
-        .is_none_or(|messages| !messages.is_empty())
-    {
-        return Err(format!(
-            "restored device already holds DMs with the friend: {page}"
-        ));
+    let (messages, unread_before) = conversation(exec, source, &bid).await?;
+    if !messages.is_empty() {
+        return Err("restored device already holds DMs with the friend".into());
     }
-    let unread_before = unread_incoming(exec, source, &bid).await?;
     if unread_before != 0 {
         return Err(format!(
             "restored device starts with {unread_before} unread DMs from the friend"
@@ -287,17 +285,16 @@ pub(super) async fn dm_history_rerequest(exec: &Exec) -> Result<(), String> {
         |v| v["outgoing"]["state"] == "done",
     )
     .await?;
-    // Since 49ce48395 each reactor's reaction set is one latest-state record, so the entry
-    // count no longer equals one per reaction; what came back is judged by its content below.
-    if done["outgoing"]["imported"]
-        .as_u64()
-        .is_none_or(|imported| imported == 0)
+    if done["outgoing"]["requestId"] != request_id
+        || done["outgoing"]["imported"]
+            .as_u64()
+            .is_none_or(|n| n < HISTORY_MESSAGES as u64)
     {
-        return Err(format!("the resumed transfer imported nothing: {done}"));
+        return Err("the original request did not finish importing its history".into());
     }
 
-    check_imported(exec, source, &bid, &nonces, &edits).await?;
-    let unread_after = unread_incoming(exec, source, &bid).await?;
+    let (messages, unread_after) = conversation(exec, source, &bid).await?;
+    check_imported(&messages, &nonces, &edits)?;
     if unread_after != 0 {
         return Err(format!(
             "{unread_after} imported DMs count as unread and would notify"
@@ -396,19 +393,13 @@ async fn exchange_history(
     Ok((nonces, edits))
 }
 
-/// The restored conversation: exactly one of each message, with its edit and reactions.
-async fn check_imported(
-    exec: &Exec,
-    source: &str,
-    peer: &str,
+/// Verify every copy against the sender's original marker and direction.
+fn check_imported(
+    messages: &[Value],
     nonces: &[String],
     edits: &[(usize, String)],
 ) -> Result<(), String> {
-    let page = call(exec, source, "dm_page", json!({"peer": peer})).await?;
-    let messages = page["messages"]
-        .as_array()
-        .ok_or("restored conversation page missing")?;
-    if messages.len() != HISTORY_MESSAGES {
+    if messages.len() != HISTORY_MESSAGES || nonces.len() != HISTORY_MESSAGES {
         return Err(format!(
             "restored conversation holds {} messages, not {HISTORY_MESSAGES}",
             messages.len()
@@ -417,51 +408,27 @@ async fn check_imported(
     if messages.iter().any(|message| message["friendCopy"] != true) {
         return Err("an imported message is not marked as a friend copy".into());
     }
-    let incoming = messages
-        .iter()
-        .filter(|message| message["direction"] == "incoming")
-        .count();
-    if incoming != HISTORY_MESSAGES / 2 || messages.len() - incoming != HISTORY_MESSAGES / 2 {
-        return Err(format!(
-            "restored direction split is wrong: {incoming} incoming of {}",
-            messages.len()
-        ));
+    // Index this one complete traversal. Each nonce must occur exactly
+    // once, even if a duplicate straddles a page boundary.
+    let mut by_nonce = HashMap::with_capacity(messages.len());
+    for message in messages {
+        let nonce = message["text"]
+            .as_str()
+            .and_then(crate::nonce::item_of)
+            .ok_or("an imported message has no item marker")?;
+        if by_nonce.insert(nonce, message).is_some() {
+            return Err("a message was imported more than once".into());
+        }
     }
-
+    let edits: HashMap<_, _> = edits
+        .iter()
+        .map(|(index, edit)| (*index, edit.as_str()))
+        .collect();
     for (index, nonce) in nonces.iter().enumerate() {
-        let found = call(
-            exec,
-            source,
-            "dm_find",
-            json!({"peer": peer, "nonce": nonce}),
-        )
-        .await?;
-        let count = call(
-            exec,
-            source,
-            "dm_count",
-            json!({"peer": peer, "nonce": nonce}),
-        )
-        .await?;
-        if count["count"].as_u64() != Some(1) || count["complete"] != true {
-            return Err(format!(
-                "message {index} was imported more than once or not at all: {count}"
-            ));
-        }
-        if let Some((_, edit)) = edits.iter().find(|(edited, _)| *edited == index) {
-            if found["editedAtMs"].as_u64().is_none() {
-                return Err(format!("message {index} lost its edit: {found}"));
-            }
-            let marker = edit_marker(edit);
-            if !found["text"]
-                .as_str()
-                .is_some_and(|text| text.contains(&marker))
-            {
-                return Err(format!("message {index} carries no edit marker: {found}"));
-            }
-        } else if !found["editedAtMs"].is_null() {
-            return Err(format!("message {index} gained an edit: {found}"));
-        }
+        let found = by_nonce
+            .remove(nonce)
+            .ok_or_else(|| format!("missing message {index}"))?;
+        check_edit(index, nonce, edits.get(&index).copied(), found)?;
         if REACTED.contains(&index) {
             let reactions = found["reactions"]
                 .as_array()
@@ -472,14 +439,39 @@ async fn check_imported(
                     reactions.len()
                 ));
             }
+            let seen: HashSet<_> = reactions
+                .iter()
+                .filter_map(|row| row["emoji"].as_str())
+                .collect();
             for emoji in A_REACTIONS.iter().chain(B_REACTIONS.iter()) {
-                if !reactions.iter().any(|row| row["emoji"] == *emoji) {
-                    return Err(format!(
-                        "message {index} lost the reaction {emoji}: {found}"
-                    ));
+                if !seen.contains(emoji) {
+                    return Err(format!("message {index} lost the reaction {emoji}"));
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn check_edit(index: usize, nonce: &str, edit: Option<&str>, found: &Value) -> Result<(), String> {
+    // A friend can supply edits to its own messages only. Even-numbered
+    // messages came from the requester and must retain the original text.
+    let incoming = index % 2 == 1;
+    let direction = if incoming { "incoming" } else { "outgoing" };
+    if found["direction"] != direction {
+        return Err(format!("message {index} has the wrong direction"));
+    }
+    let original = item_marker(nonce);
+    if let Some(tag) = edit.filter(|_| incoming) {
+        if !found["editedAtMs"].is_u64()
+            || found["text"] != format!("{original} edited {}", edit_marker(tag))
+        {
+            return Err(format!("message {index} lost the friend's edit"));
+        }
+    } else if found.get("editedAtMs") != Some(&Value::Null) || found["text"] != original {
+        return Err(format!(
+            "message {index} must retain the original text without an edit"
+        ));
     }
     Ok(())
 }
@@ -599,14 +591,9 @@ async fn declined_pair(
     if !declined["incoming"].is_null() {
         return Err(format!("a declined request stayed visible: {declined}"));
     }
-    let page = call(exec, c_source, "dm_page", json!({"peer": did})).await?;
-    if page["messages"]
-        .as_array()
-        .is_none_or(|messages| messages.len() != 3)
-    {
-        return Err(format!(
-            "a declined request changed the second pair's conversation: {page}"
-        ));
+    let (messages, _) = conversation(exec, c_source, did).await?;
+    if messages.len() != 3 {
+        return Err("a declined request changed the second pair's conversation".into());
     }
     match call(
         exec,
@@ -702,9 +689,48 @@ async fn wait_reactions(
     .map(|_| ())
 }
 
-/// Unread incoming DMs of the newest conversation page, as the notification pass counts them.
-async fn unread_incoming(exec: &Exec, device: &str, peer: &str) -> Result<usize, String> {
-    let page = call(exec, device, "dm_page", json!({"peer": peer})).await?;
+async fn conversation(
+    exec: &Exec,
+    device: &str,
+    peer: &str,
+) -> Result<(Vec<Value>, usize), String> {
+    read_pages(|before| {
+        call(
+            exec,
+            device,
+            "dm_page",
+            json!({"peer": peer, "beforeSeq": before}),
+        )
+    })
+    .await
+}
+
+async fn read_pages<F: Future<Output = Result<Value, String>>>(
+    mut fetch: impl FnMut(Option<String>) -> F,
+) -> Result<(Vec<Value>, usize), String> {
+    let mut before = None;
+    let mut seen = HashSet::new();
+    let mut messages = Vec::new();
+    let mut unread = 0;
+    loop {
+        let mut page = fetch(before).await?;
+        unread += unread_incoming(&page)?;
+        messages.append(
+            page["messages"]
+                .as_array_mut()
+                .ok_or("DM page has no messages")?,
+        );
+        match page.get("nextBeforeSeq") {
+            Some(Value::Null) => return Ok((messages, unread)),
+            Some(Value::String(cursor)) if !cursor.is_empty() && seen.insert(cursor.clone()) => {
+                before = Some(cursor.clone());
+            }
+            _ => return Err("DM page has an invalid or repeated cursor".into()),
+        }
+    }
+}
+
+fn unread_incoming(page: &Value) -> Result<usize, String> {
     let read_seq = page["readThroughSeq"]
         .as_str()
         .and_then(|seq| seq.parse::<u64>().ok());
@@ -752,3 +778,88 @@ async fn foreign_activity_count(exec: &Exec, device: &str, peer: &str) -> Result
 /// also write packet activity (profile cards, the re-sync acceptance), which is ordinary traffic,
 /// not a page; only a DM content row would be a history page written as activity.
 const DM_CONTENT_TYPE_FAMILY: &str = "application/vnd.hub.direct-message";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rank_38_needs_multiple_transfers_even_with_compact_reactions() {
+        let nonces: Vec<_> = (0..HISTORY_MESSAGES)
+            .map(|i| item_nonce(34, &i.to_string()))
+            .collect();
+        assert!(nonces.len() > hub_core::limits::DM_HISTORY_PAGE_ENTRIES);
+        let mut messages: Vec<_> = nonces
+            .iter()
+            .enumerate()
+            .map(|(i, nonce)| {
+                let mut row = json!({
+                    "friendCopy":true, "text":item_marker(nonce), "editedAtMs":null,
+                    "direction":if i % 2 == 0 { "outgoing" } else { "incoming" }
+                });
+                if REACTED.contains(&i) {
+                    row["reactions"] = Value::Array(
+                        A_REACTIONS
+                            .iter()
+                            .chain(&B_REACTIONS)
+                            .map(|emoji| json!({"emoji":emoji}))
+                            .collect(),
+                    );
+                }
+                row
+            })
+            .collect();
+        check_imported(&messages, &nonces, &[]).unwrap();
+        messages[0] = messages.last().unwrap().clone();
+        assert!(check_imported(&messages, &nonces, &[]).is_err());
+    }
+
+    #[tokio::test]
+    async fn rank_38_rejects_a_repeating_cursor() {
+        let mut calls = 0;
+        let result = read_pages(|_| {
+            calls += 1;
+            assert!(calls <= 2);
+            std::future::ready(Ok(json!({"messages":[], "nextBeforeSeq":"same"})))
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn rank_38_distinguishes_the_requesters_original_from_the_friends_edit() {
+        let nonce = item_nonce(34, "message");
+        let edit = edit_nonce(34, "edit");
+        let original =
+            json!({"direction":"outgoing", "text":item_marker(&nonce), "editedAtMs":null});
+        let mut edited = json!({"direction":"incoming", "editedAtMs":123,
+            "text":format!("{} edited {}", item_marker(&nonce), edit_marker(&edit))});
+        check_edit(4, &nonce, Some(&edit), &original).unwrap();
+        check_edit(1, &nonce, Some(&edit), &edited).unwrap();
+        let mut missing = original.clone();
+        missing["direction"] = json!("incoming");
+        assert!(check_edit(1, &nonce, Some(&edit), &missing).is_err());
+        assert!(check_edit(4, &nonce, Some(&edit), &missing).is_err());
+        edited["direction"] = json!("outgoing");
+        assert!(check_edit(4, &nonce, Some(&edit), &edited).is_err());
+        edited["editedAtMs"] = Value::Null;
+        assert!(check_edit(4, &nonce, Some(&edit), &edited).is_err());
+    }
+
+    #[tokio::test]
+    async fn rank_38_follows_the_opaque_cursor_and_checks_unread_across_pages() {
+        let older = "33160223154820026154364014952474";
+        let (rows, unread) = read_pages(|before| {
+            std::future::ready(Ok(match before.as_deref() {
+                None => json!({"messages":[{"friendCopy":true,"direction":"incoming"}], "nextBeforeSeq":older}),
+                Some(cursor) => {
+                    assert_eq!(cursor, older);
+                    json!({"messages":[{"friendCopy":false,"direction":"incoming"}], "nextBeforeSeq":null})
+                }
+            }))
+        }).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(unread, 1);
+    }
+}

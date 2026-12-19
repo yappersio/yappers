@@ -189,9 +189,9 @@ fn is_credential(path: &Path, credentials: Option<&Path>, file: &std::fs::Metada
         && file.mode() & 0o7777 == 0o440
         && trusted(file.uid())
         && dir.canonicalize().is_ok_and(|resolved| resolved == dir)
-        && dir.symlink_metadata().is_ok_and(|meta| {
-            meta.is_dir() && trusted(meta.uid()) && meta.mode() & 0o027 == 0
-        })
+        && dir
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_dir() && trusted(meta.uid()) && meta.mode() & 0o027 == 0)
 }
 
 /// Docker and Kubernetes mount secrets through symlinks under `/run/secrets`.

@@ -159,14 +159,23 @@ pub async fn start_device_pairing(
 /// #79: opens this device's `hubjoin:` code and drives the claimed approval.
 pub async fn show_pairing_code(
     state: &Arc<DesktopState>,
+    root_password: Option<String>,
 ) -> Result<AppSnapshot, DesktopStateError> {
-    let (snapshot, handle, session_id) = state.begin_pairing_invitation().await?;
+    let (snapshot, handle, session_id, root_opened) = state
+        .begin_pairing_invitation_with_password(root_password)
+        .await?;
+    let (stop, stopped) = tokio::sync::oneshot::channel();
     let driving = Arc::clone(state);
     tokio::spawn(async move {
-        let _ = driving
-            .drive_pairing_invitation(handle, session_id, |_| {})
-            .await;
+        tokio::select! {
+            _ = driving.drive_pairing_invitation(handle, session_id, |_| {}) => {},
+            _ = stopped => {},
+        }
+        if root_opened {
+            driving.close_root_action();
+        }
     });
+    state.set_pairing_invitation_task(stop);
     Ok(snapshot)
 }
 

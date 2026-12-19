@@ -122,7 +122,13 @@ mod tests {
         let dir = fixture();
         let target = export_target(&dir.path().join("out"), "20261210-0100");
         let counts = copy_data_folder(&dir.path().join("data"), &target).expect("copy");
-        assert_eq!(counts, CopyCounts { copied: 2, failed: 0 });
+        assert_eq!(
+            counts,
+            CopyCounts {
+                copied: 2,
+                failed: 0
+            }
+        );
         assert_eq!(fs::read(target.join("hub.redb")).expect("store"), b"store");
         assert_eq!(
             fs::read(target.join("accounts/a/vault")).expect("vault"),

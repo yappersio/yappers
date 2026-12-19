@@ -1013,7 +1013,10 @@ impl DesktopState {
                 else {
                     return Err(DesktopStateError::CodeWrongKind);
                 };
-                Ok((friend_invite_account(&invite)?, (invite, request_work_bits, display_name)))
+                Ok((
+                    friend_invite_account(&invite)?,
+                    (invite, request_work_bits, display_name),
+                ))
             },
         )
         .await?;
@@ -1185,9 +1188,14 @@ mod member_and_preview_tests {
     async fn a_preview_keeps_the_name_bound_to_the_expected_account() {
         let previews = Mutex::new(FriendCodePreviews::default());
         let now = Instant::now();
-        previews.lock().unwrap().remember("4XH2K-9MQ7R", account(1), (3_u8, "Aiko"), now);
-        let result = previewed_or_resolved(&previews, "4XH2K-9MQ7R", account(1), now,
-            async { Err(DesktopStateError::CodeWrongKind) }).await;
+        previews
+            .lock()
+            .unwrap()
+            .remember("4XH2K-9MQ7R", account(1), (3_u8, "Aiko"), now);
+        let result = previewed_or_resolved(&previews, "4XH2K-9MQ7R", account(1), now, async {
+            Err(DesktopStateError::CodeWrongKind)
+        })
+        .await;
         assert_eq!(result.unwrap(), (3, "Aiko"));
     }
 

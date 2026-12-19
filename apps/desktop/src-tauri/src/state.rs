@@ -259,12 +259,12 @@ pub use attachment_selections::{
     DiscardSpaceAttachmentSelectionResponse, PickSpaceAttachmentsResponse,
 };
 mod composer_attachments;
-pub use composer_attachments::{
-    AttachmentSelectionBase, PASTED_HEADER, PasteProgress, PastedPiece, PastedTarget, pasted_header,
-};
 pub(crate) use composer_attachments::PASTED_PIECE_MAX_BYTES;
 #[cfg(all(windows, feature = "gui"))]
 pub(crate) use composer_attachments::valid_drop_id;
+pub use composer_attachments::{
+    AttachmentSelectionBase, PASTED_HEADER, PasteProgress, PastedPiece, PastedTarget, pasted_header,
+};
 mod connected_peers;
 mod device;
 // ADR 0062: the removal's cleanup of a removed device's recent messages.
@@ -274,13 +274,13 @@ pub use device::{DeviceRevokeResponse, DevicesRemoveResponse};
 mod device_book;
 pub(crate) use device_book::{DeviceBook, DeviceDetails, DeviceRemoval};
 mod local_device_label;
-use local_device_label::LocalDeviceLabelOverrides;
 use dm_calls::DesktopDmCalls;
 pub(crate) use dm_calls::incoming_ring;
 pub use dm_calls::{
     DmCallLogResponse, DmCallOwnerDto, DmCallSpeakersResponse, DmCallStartResponse,
     DmCallStateResponse,
 };
+use local_device_label::LocalDeviceLabelOverrides;
 pub(crate) mod account_backup_buddies;
 pub(crate) mod account_state_export;
 pub(crate) mod account_state_import;
@@ -389,9 +389,9 @@ mod scoped_bot_interactions;
 mod scoped_roles;
 mod scoped_space_templates;
 pub use scoped_space_templates::{SpaceTemplateCreated, SpaceTemplatePlan};
+mod personal_sounds;
 mod scoped_covers;
 mod scoped_space_settings;
-mod personal_sounds;
 mod scoped_space_sounds;
 mod scoped_threads;
 pub use scoped_bot_commands::{ScopedBotCommandsResponse, ScopedBotOptionInput};
@@ -424,6 +424,7 @@ mod webxdc_durability;
 use push_settings::DesktopPushSettings;
 pub use push_settings::PushSettingsResponse;
 mod short_codes;
+pub use personal_sounds::{PersonalClipEvent, PersonalSoundDto};
 pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedCancelAttachmentResponse, ScopedExportAttachmentResponse,
     ScopedFetchAttachmentResponse, ScopedRetryAttachmentResponse, ScopedSendAttachmentsResponse,
@@ -457,7 +458,6 @@ pub use scoped_space_settings::{
     ScopedOperationResponse, ScopedPendingJoinRequestsResponse, ScopedPendingJoinsResponse,
     ScopedRedeemJoinLinkResponse, ScopedSpaceAvatarImageResponse, ScopedSpaceRelaysResponse,
 };
-pub use personal_sounds::{PersonalClipEvent, PersonalSoundDto};
 pub use scoped_space_sounds::{SoundboardAddResultDto, SpaceSoundDto};
 pub(crate) use scoped_spaces::ScopedErrorKind;
 pub use scoped_spaces::{
@@ -756,8 +756,13 @@ pub struct DesktopState {
     friend_invite: Mutex<Option<String>>,
     /// Report B: the latest friend code preview, which a request by that
     /// code reuses (see `state/short_codes.rs`).
-    friend_code_previews:
-        Mutex<short_codes::FriendCodePreviews<(hub_core::friend_invite::FriendInvite, u8, Option<String>)>>,
+    friend_code_previews: Mutex<
+        short_codes::FriendCodePreviews<(
+            hub_core::friend_invite::FriendInvite,
+            u8,
+            Option<String>,
+        )>,
+    >,
     /// "Add a bot": the latest resolved card, which the confirmed add reuses.
     bot_add_preview: Mutex<Option<short_codes::BotAddPreview>>,
     #[cfg(test)]
@@ -1815,12 +1820,10 @@ impl DesktopStartupFailure {
             // A disk that fails during activation (account-core recovery, the view rebuild, the
             // runtime rebuild) is the disk's failure: the first store-level error in the chain
             // decides, so a full disk or an I/O error is Retry and export, never Start fresh.
-            DesktopOpenError::AccountActivation(error) => {
-                match activation_failure_kind(error) {
-                    Some(kind) => Self::from_failure_kind(kind),
-                    None => Self::StoreCorrupt,
-                }
-            }
+            DesktopOpenError::AccountActivation(error) => match activation_failure_kind(error) {
+                Some(kind) => Self::from_failure_kind(kind),
+                None => Self::StoreCorrupt,
+            },
             DesktopOpenError::DataKeyRefused(_) => Self::KeystoreUnavailablePersistent,
             DesktopOpenError::NetworkConfig(_) | DesktopOpenError::ContentStorage(_) => {
                 Self::StoreOpen
@@ -2458,10 +2461,14 @@ impl DesktopState {
         let explicit_name = if overrides_unreadable {
             None
         } else {
-            app.store().local_identity().ok().flatten().and_then(|identity| {
-                let device_id = encode_id(identity.device_id().as_bytes());
-                local_device_labels.name(&device_id, identity.device_generation())
-            })
+            app.store()
+                .local_identity()
+                .ok()
+                .flatten()
+                .and_then(|identity| {
+                    let device_id = encode_id(identity.device_id().as_bytes());
+                    local_device_labels.name(&device_id, identity.device_generation())
+                })
         };
         if let Some(name) = explicit_name {
             app.set_local_device_label(&name, platform);

@@ -912,10 +912,9 @@ pub(crate) async fn webxdc_send_channel_instance(
     request: tauri::ipc::Request<'_>,
     state: Active,
 ) -> Result<crate::state::ScopedSendAttachmentsResponse, CommandError> {
-    let (request, bundle) = crate::ipc_binary::parse_binary_request::<WebxdcSendChannelInstanceRequest>(
-        &request,
-        MAX_BUNDLE_BYTES,
-    )
+    let (request, bundle) = crate::ipc_binary::parse_binary_request::<
+        WebxdcSendChannelInstanceRequest,
+    >(&request, MAX_BUNDLE_BYTES)
     .ok_or_else(|| CommandError::from_code("webxdc_invalid_bundle"))?;
     let summary = archive::XdcArchive::summary(&bundle)
         .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;

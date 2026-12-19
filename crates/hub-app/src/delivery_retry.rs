@@ -691,9 +691,10 @@ impl<'app> DeliveryRetry<'app> {
         FanOutTails<'attempt>,
     ) {
         let mut tails = FanOutTails::default();
-        let result = self
-            .flush_route_batch(endpoint, target, refresh, batch, &mut tails)
-            .await;
+        // A batch holds the complete delivery attempt across awaits. Keep
+        // that state off the stack of every enclosing retry and restart.
+        let result =
+            Box::pin(self.flush_route_batch(endpoint, target, refresh, batch, &mut tails)).await;
         (result, tails)
     }
 

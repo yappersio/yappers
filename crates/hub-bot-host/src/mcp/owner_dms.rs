@@ -18,7 +18,12 @@ pub trait OwnerDms: Send + Sync + 'static {
     /// The newest `limit` messages of the DM with `peer`, in the shape of
     /// [`crate::account::AccountCall::DirectMessages`]; a locked chat is refused
     /// (`chat_locked`).
-    fn messages(&self, owner: String, peer: String, limit: usize) -> BoxFuture<'_, Result<Value, AccountError>>;
+    fn messages(
+        &self,
+        owner: String,
+        peer: String,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Value, AccountError>>;
     /// Sends `text` to `peer` as the account, marked "sent by `bot_name` for the owner" with
     /// the bot's account id `bot`; answers `{"delivery_id": ...}`. A locked chat is refused.
     fn send(
@@ -34,7 +39,11 @@ pub trait OwnerDms: Send + Sync + 'static {
         Box::pin(async { Err(AccountError::new("unavailable")) })
     }
     /// One of the account's My Yapps by id: its file name and bytes.
-    fn my_yapp_bundle(&self, _owner: String, _id: String) -> BoxFuture<'_, Result<(String, Vec<u8>), AccountError>> {
+    fn my_yapp_bundle(
+        &self,
+        _owner: String,
+        _id: String,
+    ) -> BoxFuture<'_, Result<(String, Vec<u8>), AccountError>> {
         Box::pin(async { Err(AccountError::new("unavailable")) })
     }
     /// Keeps a checked Yapp in the account's My Yapps: `{"id", "name"}`.

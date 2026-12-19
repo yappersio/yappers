@@ -12,7 +12,8 @@ use super::{
     history::LogSubject,
     keys::{
         conversation_index_range, conversation_key, decode_conversation_index_key,
-        decode_delivery_marker, decode_sequence, decode_timeline_key, delivery_index_key, record_key, timeline_key, timeline_range, validate_conversation,
+        decode_delivery_marker, decode_sequence, decode_timeline_key, delivery_index_key,
+        record_key, timeline_key, timeline_range, validate_conversation,
     },
     model::{
         ArchivedMessage, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,

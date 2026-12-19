@@ -84,8 +84,16 @@ fn incoming_attachment_bytes_count_only_what_was_admitted_in_the_window() {
     };
     // Each incoming message declares one 400-byte file; the account's own file never counts.
     assert_eq!(since(0), 1_200);
-    assert_eq!(since(30_000), 800, "the message admitted exactly at the edge counts");
-    assert_eq!(since(30_001), 400, "an older one leaves as the window moves on");
+    assert_eq!(
+        since(30_000),
+        800,
+        "the message admitted exactly at the edge counts"
+    );
+    assert_eq!(
+        since(30_001),
+        400,
+        "an older one leaves as the window moves on"
+    );
     assert_eq!(since(40_001), 0);
 }
 

@@ -78,15 +78,21 @@ async fn main() -> ExitCode {
     }
 }
 
+fn scrape_client() -> Result<reqwest::Client, String> {
+    // Workspace feature unification can enable more than one TLS provider.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| error.to_string())
+}
+
 async fn run(cli: Cli) -> Result<(), String> {
     match cli.command {
         Command::Run { config, once } => {
             let config = Config::load(&config)?;
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(10))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .map_err(|error| error.to_string())?;
+            let client = scrape_client()?;
             let mut host = host::HostState::default();
             let interval = std::time::Duration::from_secs(config.interval_seconds.max(1));
             loop {

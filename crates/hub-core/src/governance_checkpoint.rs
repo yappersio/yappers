@@ -1319,8 +1319,13 @@ mod tests {
         odd.ext.unknown.push(7, vec![1]);
         assert!(CheckpointStubCommitment::from_entry(&odd.to_entry()).is_none());
 
+        // Field 8 is now a known bool. A malformed value must still fail.
+        let mut malformed = stub_commitment_sample();
+        malformed.ext.unknown.push(8, vec![2, 3]);
+        assert!(CheckpointStubCommitment::from_entry(&malformed.to_entry()).is_none());
+
         let mut even = stub_commitment_sample();
-        even.ext.unknown.push(8, vec![2, 3]);
+        even.ext.unknown.push(10, vec![2, 3]);
         let entry = even.to_entry();
         assert_eq!(CheckpointStubCommitment::from_entry(&entry), Some(even));
     }

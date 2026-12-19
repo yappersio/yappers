@@ -871,12 +871,18 @@ fn p8_a_retained_denial_rejects_fresh_signed_times_and_missing_pending_since() {
     let owner = TestAccount::create("p8-denial-owner");
     let requester = TestAccount::create("p8-denial-requester");
     let rooms = owner.app.scoped_rooms();
+    let base = hub_core::time::unix_now_ms_saturating();
     let room = rooms
-        .create_space(owner.device(), "denial", 1000)
+        .create_space(owner.device(), "denial", base)
         .unwrap()
         .room_id;
     rooms
-        .set_join_policy(owner.device(), room, RoomScopedJoinPolicy::APPROVAL, 1010)
+        .set_join_policy(
+            owner.device(),
+            room,
+            RoomScopedJoinPolicy::APPROVAL,
+            base + 10,
+        )
         .unwrap();
     let link = super::join_request::test_link();
     let sign = |at| {
@@ -892,29 +898,46 @@ fn p8_a_retained_denial_rejects_fresh_signed_times_and_missing_pending_since() {
         .unwrap()
     };
     rooms
-        .record_signed_join_request(room, &sign(1020), &link, 1020, None)
+        .record_signed_join_request(room, &sign(base + 20), &link, base + 20, None)
         .unwrap();
     assert!(
         rooms
             .deny_join_request(room, requester.account_id())
             .unwrap()
     );
-    for since in [None, Some(1020), Some(1040)] {
+    for since in [None, Some(base + 10), Some(base + 20), Some(base + 40)] {
         assert!(matches!(
-            rooms.record_signed_join_request(room, &sign(1040), &link, 1040, since),
+            rooms.record_signed_join_request(room, &sign(base + 40), &link, base + 40, since),
             Err(ScopedJoinRequestError::Store(
                 hub_store::RoomScopedJoinRequestError::Denied
             ))
         ));
     }
     rooms
-        .set_join_policy(owner.device(), room, RoomScopedJoinPolicy::OPEN, 1050)
+        .set_join_policy(owner.device(), room, RoomScopedJoinPolicy::OPEN, base + 50)
         .unwrap();
-    assert!(matches!(
-        rooms.record_signed_join_request(room, &sign(1060), &link, 1060, None),
-        Err(ScopedJoinRequestError::Store(
-            hub_store::RoomScopedJoinRequestError::Denied
-        ))
-    ));
-    assert!(rooms.pending_join_requests(room, 1060).unwrap().is_empty());
+    for since in [None, Some(base + 10), Some(base + 20), Some(base + 60)] {
+        assert!(matches!(
+            rooms.record_signed_join_request(room, &sign(base + 60), &link, base + 60, since),
+            Err(ScopedJoinRequestError::Store(
+                hub_store::RoomScopedJoinRequestError::Denied
+            ))
+        ));
+    }
+    assert!(
+        rooms
+            .pending_join_requests(room, base + 60)
+            .unwrap()
+            .is_empty()
+    );
+    let denial = owner
+        .app
+        .store()
+        .room_scoped_join_denial_of_link(room, requester.account_id(), Some(link.operation_id))
+        .unwrap()
+        .expect("still retained");
+    assert_eq!(denial.denied_through_ms, base + 20);
+    let last = denial.denied_through_ms + 30 * 24 * 60 * 60 * 1_000;
+    assert!(!denial.expired(last));
+    assert!(denial.expired(last + 1));
 }

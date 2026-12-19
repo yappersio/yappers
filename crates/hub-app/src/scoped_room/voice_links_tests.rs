@@ -1309,11 +1309,8 @@ fn speakers(account: &TestAccount) -> Vec<(AccountId, DeviceId)> {
     account.app.scoped_rooms().voice_speakers()
 }
 
-/// Plan slice V8: a device saying tone counts as speaking at every device of
-/// the channel, itself included, within one frame interval of its first
-/// voiced frame -- the second of its speech -- and stops counting 300 ms
-/// after its last one; a self-muted device saying the same never counts
-/// anywhere.
+/// The indicator follows gated local speech and audible remote playout
+/// within one frame. Silence and muted capture never count as speech.
 #[tokio::test(start_paused = true)]
 async fn speaking_follows_voiced_frames_and_never_a_muted_device() {
     let a = TestAccount::create("v8-speak-a").await;
@@ -1348,32 +1345,67 @@ async fn speaking_follows_voiced_frames_and_never_a_muted_device() {
         assert!(speakers(account).is_empty(), "somebody speaks in silence");
     }
 
-    // A's first frame after the quiet may be a lone comfort noise refresh;
-    // speech counts from the frame that continues it.
-    let tone_frame = || {
-        AudioCaptureFrame::new(tone(), presence_now_ms() * 1_000)
-            .expect("a well-formed capture frame")
+    // Use the capture sample clock, just like the desktop audio worker.
+    // Give the queued media work a turn at the instant of each capture.
+    // The first packet may be comfort noise, so judge the second frame.
+    let submit_tone = || {
+        let frame = AudioCaptureFrame::new(tone(), a_media.next_capture_timestamp_us())
+            .expect("a well-formed capture frame");
+        assert_eq!(a_media.submit_capture(frame), crate::MediaQueuePush::Queued);
     };
     let frame_interval = Duration::from_millis(u64::from(hub_audio::FRAME_DURATION_MS));
     let first_frame = Instant::now();
-    let _ = a_media.submit_capture(tone_frame());
-    tokio::time::sleep_until(first_frame + frame_interval).await;
-    let _ = a_media.submit_capture(tone_frame());
-    let heard_everywhere = || {
+    // A receiver starts its hold in SessionCore::playout. The jitter
+    // buffer can still be silent when the sender's second packet arrives.
+    let check_listener = async |listener: &TestAccount, media: &LiveAudioMediaHandle| {
+        let mut changes = listener.app.scoped_rooms().subscribe_voice_speakers();
+        let decoded = || {
+            if media.speaking().remote {
+                return true;
+            }
+            assert!(speakers(listener).is_empty(), "lit before audible playout");
+            false
+        };
+        assert!(eventually(HEAR_BOUND, &sessions, decoded).await);
+        let audible_at = media.speaking().stops_at.unwrap() - Duration::from_millis(300);
+        let deadline = audible_at + frame_interval;
+        let _shown = tokio::time::timeout_at(
+            deadline,
+            changes.wait_for(|active| active.as_slice() == [a.key()]),
+        )
+        .await
+        .expect("the receiver shows A within one frame of audible playout")
+        .expect("the speaker publisher is live");
+        assert!(Instant::now() <= deadline);
+    };
+    let capture = async {
+        submit_tone();
+        settle().await;
+        assert_eq!(Instant::now(), first_frame);
+        tokio::time::sleep_until(first_frame + frame_interval).await;
+        let second_frame = Instant::now();
+        submit_tone();
+        settle().await;
+        assert_eq!(Instant::now(), second_frame);
+        assert!(
+            eventually(frame_interval, &sessions, || speakers(&a) == [a.key()]).await,
+            "A was not speaking locally within one frame of its second capture"
+        );
+        for frame in 2..5_u32 {
+            tokio::time::sleep_until(first_frame + frame_interval * frame).await;
+            submit_tone();
+        }
+    };
+    tokio::join!(
+        capture,
+        check_listener(&b, &b_media),
+        check_listener(&c, &c_media)
+    );
+    assert!(
         everyone
             .iter()
             .all(|account| speakers(account) == [a.key()])
-    };
-    assert!(
-        eventually(frame_interval, &sessions, heard_everywhere).await,
-        "A was not speaking everywhere within one frame interval of its second frame"
     );
-
-    // A few frames more on the same cadence, then silence.
-    for frame in 2..5_u32 {
-        tokio::time::sleep_until(first_frame + frame_interval * frame).await;
-        let _ = a_media.submit_capture(tone_frame());
-    }
     let last_frame = first_frame + frame_interval * 4;
     tokio::time::sleep_until(last_frame + Duration::from_millis(250)).await;
     assert!(

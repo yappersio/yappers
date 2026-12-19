@@ -347,10 +347,7 @@ async fn a_pushed_label_only_declaration_refreshes_the_receivers_device_cache() 
     );
     let active = crate::DeviceAuthorityStatus::Active;
     assert_eq!(
-        first
-            .own_device_seen(key, active, now)
-            .unwrap()
-            .name,
+        first.own_device_seen(key, active, now).unwrap().name,
         None,
         "the receiver has not learned the shifted declaration yet"
     );

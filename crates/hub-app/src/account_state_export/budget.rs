@@ -111,7 +111,9 @@ pub(crate) fn fit(
         let mut routes = std::mem::take(&mut snapshot.contact_reachability).into_inner();
         for route in &mut routes {
             let mut endpoints = std::mem::take(&mut route.endpoints).into_inner();
-            snapshot.omitted.metadata = snapshot.omitted.metadata
+            snapshot.omitted.metadata = snapshot
+                .omitted
+                .metadata
                 .checked_add(endpoints.len().saturating_sub(2) as u32)
                 .ok_or(AccountStateExportError::Incomplete)?;
             endpoints.truncate(2);
@@ -379,7 +381,10 @@ mod tests {
                 (value % 8).to_be_bytes()
             });
             assert_eq!(visits.get(), n);
-            assert!(rows.windows(2).all(|w| (w[0] % 8, w[1]) <= (w[1] % 8, w[0])));
+            assert!(
+                rows.windows(2)
+                    .all(|w| (w[0] % 8, w[1]) <= (w[1] % 8, w[0]))
+            );
         }
     }
     use hub_core::{

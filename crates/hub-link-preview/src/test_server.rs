@@ -182,7 +182,10 @@ pub(crate) async fn start() -> TestServer {
             "/text",
             get(|| async { typed("text/plain", b"plain words".to_vec()) }),
         )
-        .route("/image.png", get(|| async { typed("image/png", png(64, 48)) }))
+        .route(
+            "/image.png",
+            get(|| async { typed("image/png", png(64, 48)) }),
+        )
         .route(
             "/page-with-image",
             get(|| async {

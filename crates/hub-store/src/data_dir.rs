@@ -16,6 +16,11 @@ const LOCK_FILE: &str = ".hub.lock";
 pub struct DataDir(PathBuf);
 
 impl DataDir {
+    /// Whether this build forbids implicit storage. Cargo can enable test
+    /// support through a different package in a workspace test build.
+    #[doc(hidden)]
+    pub const DEFAULT_FORBIDDEN: bool = cfg!(any(test, feature = "test-support"));
+
     /// `override_path`, else [`HUB_DATA_DIR_ENV`], else the platform's default, created and
     /// canonical.
     pub fn resolve(override_path: Option<&Path>) -> StoreResult<Self> {

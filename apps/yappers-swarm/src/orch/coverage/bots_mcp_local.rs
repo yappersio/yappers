@@ -103,7 +103,9 @@ impl Client {
                     .list_all_tools()
                     .await
                     .map_err(|error| error.to_string())?;
-                Ok(json!({"tools": tools.iter().map(|tool| tool.name.to_string()).collect::<Vec<_>>()}))
+                Ok(
+                    json!({"tools": tools.iter().map(|tool| tool.name.to_string()).collect::<Vec<_>>()}),
+                )
             }
             "call" => {
                 let service = self.service.as_ref().ok_or("not connected")?;
@@ -157,12 +159,12 @@ impl Client {
     }
 
     async fn send(&mut self, request: Value) -> Result<Value, String> {
-        let answer = match tokio::time::timeout(Duration::from_secs(60), self.handle(&request)).await
-        {
-            Ok(Ok(answer)) => answer,
-            Ok(Err(error)) => json!({ "clientError": error }),
-            Err(_) => json!({ "clientError": "no answer within 60 s" }),
-        };
+        let answer =
+            match tokio::time::timeout(Duration::from_secs(60), self.handle(&request)).await {
+                Ok(Ok(answer)) => answer,
+                Ok(Err(error)) => json!({ "clientError": error }),
+                Err(_) => json!({ "clientError": "no answer within 60 s" }),
+            };
         // The key never goes into the transcript.
         let mut shown = request.clone();
         if shown.get("token").is_some() {
@@ -187,7 +189,10 @@ impl Client {
         }
         self.transcript.push(entry);
         if let Some(error) = answer.get("clientError") {
-            return Err(format!("the MCP client failed {}: {error}", entry_request(&self.transcript)));
+            return Err(format!(
+                "the MCP client failed {}: {error}",
+                entry_request(&self.transcript)
+            ));
         }
 
         Ok(answer)
@@ -229,14 +234,15 @@ impl Client {
         let answer = self
             .send(json!({"op": "status", "url": url, "headers": headers}))
             .await?;
-        answer["status"].as_u64().ok_or_else(|| "no status".to_owned())
+        answer["status"]
+            .as_u64()
+            .ok_or_else(|| "no status".to_owned())
     }
 
     async fn close(mut self) -> Vec<Value> {
         let _ = self.send(json!({"op": "close"})).await;
         self.transcript
     }
-
 }
 
 /// The newest request of a transcript, as kept (no key).
@@ -295,11 +301,16 @@ async fn dm_until(exec: &Exec, device: &str, peer: &str, nonce: &str) -> Result<
     let deadline = Instant::now() + WAIT;
     loop {
         let page = call(exec, device, "dm_page", json!({"peer": peer})).await?;
-        if let Some(found) = page["messages"].as_array().into_iter().flatten().find(|message| {
-            message["text"]
-                .as_str()
-                .is_some_and(|text| text.contains(nonce))
-        }) {
+        if let Some(found) = page["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|message| {
+                message["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(nonce))
+            })
+        {
             return Ok(found.clone());
         }
         if Instant::now() > deadline {
@@ -412,7 +423,9 @@ struct Woken {
 
 impl Woken {
     fn woke_also(&self, nonce: &str) -> bool {
-        self.seen.iter().any(|event| event.to_string().contains(nonce))
+        self.seen
+            .iter()
+            .any(|event| event.to_string().contains(nonce))
     }
 }
 
@@ -426,9 +439,15 @@ async fn wait_for(
     let deadline = Instant::now() + within;
     let mut seen = Vec::new();
     while Instant::now() < deadline {
-        let left = deadline.saturating_duration_since(Instant::now()).as_secs().clamp(1, 20);
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_secs()
+            .clamp(1, 20);
         let page = client
-            .call("wait_events", json!({"cursor": cursor.clone(), "timeout_s": left}))
+            .call(
+                "wait_events",
+                json!({"cursor": cursor.clone(), "timeout_s": left}),
+            )
             .await?
             .map_err(|code| format!("wait_events refused: {code}"))?;
         if let Some(next) = page["cursor"].as_str() {
@@ -673,8 +692,7 @@ async fn probe(
     let card = asked["card"].as_str().ok_or("consent card")?.to_owned();
     wait_press(exec, &a, &space, &channel, &card, ALLOW).await?;
     let deadline = Instant::now() + WAIT;
-    while call(exec, &a, "local_ai_consent", named(json!({"space": space})))
-        .await?["allowed"]
+    while call(exec, &a, "local_ai_consent", named(json!({"space": space}))).await?["allowed"]
         != true
     {
         if Instant::now() > deadline {
@@ -789,9 +807,13 @@ async fn probe(
     // send_file: only inside the folder A granted.
     let share = std::env::temp_dir().join(format!("cov94-share-{}", crate::now_ms()));
     std::fs::create_dir_all(&share).map_err(|error| error.to_string())?;
+    let share = share.canonicalize().map_err(|error| error.to_string())?;
     let file = share.join("agenda.txt");
     std::fs::write(&file, b"1. intro\n2. demo\n").map_err(|error| error.to_string())?;
-    let outside = std::env::temp_dir().join(format!("cov94-outside-{}.txt", crate::now_ms()));
+    let outside = share
+        .parent()
+        .ok_or("missing temp directory")?
+        .join(format!("cov94-outside-{}.txt", crate::now_ms()));
     std::fs::write(&outside, b"not for the agent").map_err(|error| error.to_string())?;
     let before_folder = client
         .call(
@@ -874,9 +896,15 @@ async fn probe(
         )
         .await?
         .map_err(|code| format!("send_dm refused: {code}"))?;
-    let b_dm = poll(exec, &b, "dm_find", json!({"peer": bot_id, "nonce": dm_nonce}), |_| true)
-        .await
-        .map_err(|error| format!("B never got the bot's DM: {error}"))?;
+    let b_dm = poll(
+        exec,
+        &b,
+        "dm_find",
+        json!({"peer": bot_id, "nonce": dm_nonce}),
+        |_| true,
+    )
+    .await
+    .map_err(|error| format!("B never got the bot's DM: {error}"))?;
     let back = crate::nonce::item_nonce(exec.config.seed, "cov94-bot-dm-back");
     let back_marker = crate::nonce::item_marker(&back);
     call(
@@ -900,7 +928,10 @@ async fn probe(
     )
     .await?;
     let switched_off = client
-        .call("send_dm", json!({"account": member_id, "text": "still here?"}))
+        .call(
+            "send_dm",
+            json!({"account": member_id, "text": "still here?"}),
+        )
         .await?;
     evidence.step(
         "bot DMs: refused while off, DM reached B, B's answer read, refused once off again",
@@ -932,8 +963,7 @@ async fn probe(
     )
     .await?;
     let tools_now = client.tools().await?;
-    let read_private =
-        read_until(&mut client, "read_user_dm", &member_id, &private_marker).await?;
+    let read_private = read_until(&mut client, "read_user_dm", &member_id, &private_marker).await?;
     let reply_nonce = crate::nonce::item_nonce(exec.config.seed, "cov94-for-a");
     let held = client
         .call(
@@ -947,9 +977,14 @@ async fn probe(
         return Err(format!("a reply for A went without asking: {held}"));
     }
     tokio::time::sleep(Duration::from_secs(3)).await;
-    if call(exec, &b, "dm_find", json!({"peer": owner_id, "nonce": reply_nonce}))
-        .await
-        .is_ok()
+    if call(
+        exec,
+        &b,
+        "dm_find",
+        json!({"peer": owner_id, "nonce": reply_nonce}),
+    )
+    .await
+    .is_ok()
     {
         return Err("B got the reply before A approved it".into());
     }
@@ -973,11 +1008,15 @@ async fn probe(
         )
         .await?;
     let b_marked = dm_until(exec, &b, &owner_id, &reply_nonce).await?;
-    if b_marked["aiSentBy"]["botName"].as_str().is_none_or(str::is_empty)
+    if b_marked["aiSentBy"]["botName"]
+        .as_str()
+        .is_none_or(str::is_empty)
         || b_marked["aiSentBy"]["bot"] != bot_id.as_str()
         || b_marked["direction"] != "incoming"
     {
-        return Err(format!("B's view of A's reply lacks the AI mark: {b_marked}"));
+        return Err(format!(
+            "B's view of A's reply lacks the AI mark: {b_marked}"
+        ));
     }
     evidence.step(
         "A's DMs: refused before the grant; B's DM to A read; reply waited for A's approval; B sees it from A with the signed AI mark",

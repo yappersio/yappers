@@ -4936,18 +4936,13 @@ fn authority_from_governance(
 /// lock finds the member's authority changed since the sealing and commits
 /// nothing, and the rotation that follows seals to the member's remaining
 /// devices only.
-#[test]
-fn an_off_lock_rotation_never_commits_over_a_device_revoked_while_it_sealed() {
-    use hub_core::{governance::GovernanceRefs, ids::IrohEndpointId};
-    use hub_crypto::{AccountMnemonic, OsEntropy};
-
-    let owner = TestAccount::create("rot-revoke-owner");
+#[tokio::test]
+async fn an_off_lock_rotation_never_commits_over_a_device_revoked_while_it_sealed() {
     let bob_dir = tempfile::tempdir().expect("bob's data directory");
     let bob_app = Arc::new(HubApp::open(Some(bob_dir.path())).expect("open bob's app"));
-    // A Windows-protected account hands back its recovery words at creation,
-    // which this test needs to sign bob's device changes with his root key.
     let created = bob_app
-        .create_account(InitialVaultProtector::WindowsUser)
+        .create_account_platform_user(None)
+        .await
         .expect("create bob's account");
     let words = created
         .account()
@@ -4956,7 +4951,8 @@ fn an_off_lock_rotation_never_commits_over_a_device_revoked_while_it_sealed() {
         .to_owned();
     let bob_identity = created.account().identity();
     let bob_unlocked = bob_app
-        .unlock_local_device_windows()
+        .unlock_local_device_platform_user()
+        .await
         .expect("unlock bob's device");
     let bob = TestAccount {
         dir: bob_dir,
@@ -4965,6 +4961,31 @@ fn an_off_lock_rotation_never_commits_over_a_device_revoked_while_it_sealed() {
         unlocked: bob_unlocked,
         password: "rot-revoke-bob".to_owned(),
     };
+    check_revocation_during_rotation(bob, &words);
+}
+
+/// Exercise the same race on builders without a platform keychain.
+#[test]
+fn off_lock_rotation_checks_revocation_with_a_password_vault() {
+    let bob = TestAccount::create("rot-revoke-bob");
+    let root = bob
+        .app
+        .store()
+        .vault()
+        .unlock_root_password(
+            hub_store::VaultKey::new(bob.account_id(), hub_crypto::VaultRecordKind::Root),
+            &VaultPassword::new(&bob.password),
+            1_000,
+        )
+        .unwrap();
+    check_revocation_during_rotation(bob, &root.backup_words());
+}
+
+fn check_revocation_during_rotation(bob: TestAccount, words: &str) {
+    use hub_core::{governance::GovernanceRefs, ids::IrohEndpointId};
+    use hub_crypto::{AccountMnemonic, OsEntropy};
+
+    let owner = TestAccount::create("rot-revoke-owner");
     let carol = TestAccount::create("rot-revoke-carol");
     let (room_id, _) = room_with_members(&owner, &[&bob, &carol], 1_000);
     let scoped = owner.app.scoped_rooms();
@@ -4977,7 +4998,7 @@ fn an_off_lock_rotation_never_commits_over_a_device_revoked_while_it_sealed() {
     let before = current_epoch(&owner, room_id, channel);
 
     // Bob adds a second device D, and the owner learns of it.
-    let root = AccountMnemonic::import(&words)
+    let root = AccountMnemonic::import(words)
         .expect("bob's mnemonic")
         .derive_root_signing_key()
         .expect("bob's root key");

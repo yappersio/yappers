@@ -2346,47 +2346,69 @@ async fn fetch_on_device(
         return results;
     };
     let timeout = Duration::from_secs(run.config.timeouts.attachment_s);
-    for (chunk, chunk_keys) in items.chunks(8).zip(keys.chunks(8)) {
+    for (chunk, chunk_keys) in items.chunks(3).zip(keys.chunks(3)) {
         if !run.fleet.wait_online(&slot, Duration::from_secs(90)).await {
             for key in chunk_keys {
                 results.push((key.clone(), Err("bot offline".to_owned())));
             }
             continue;
         }
-        match run
-            .fleet
-            .call(&slot, "fetch_verify", json!({ "items": chunk }), timeout)
-            .await
-        {
-            Ok(answer) => {
-                let answered = answer.result["results"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                for (key, result) in chunk_keys.iter().zip(answered.iter()) {
-                    let outcome = if result["ok"] == true {
-                        Ok((
-                            result["sha256"].as_str().unwrap_or_default().to_owned(),
-                            result["size"].as_u64().unwrap_or(0),
-                        ))
-                    } else {
-                        Err(format!(
-                            "{} {}",
-                            result["error"].as_str().unwrap_or_default(),
-                            result["detail"].as_str().unwrap_or_default()
-                        ))
-                    };
-                    results.push((key.clone(), outcome));
-                }
-            }
-            Err(error) => {
-                for key in chunk_keys {
-                    results.push((key.clone(), Err(format!("fetch_verify: {}", error.code()))));
-                }
-            }
-        }
+        let bot = slot.as_ref();
+        let outcomes = verify_chunk(chunk, |mut request| async move {
+            let budget = timeout.saturating_sub((timeout / 10).min(Duration::from_secs(5)));
+            request["timeoutMs"] = json!(budget.as_millis().min(180_000));
+            run.fleet
+                .call(bot, "fetch_verify", json!({"items": [request]}), timeout)
+                .await
+                .map(|answer| answer.result)
+                .map_err(|error| format!("fetch_verify: {}", error.code()))
+        })
+        .await;
+        results.extend(chunk_keys.iter().cloned().zip(outcomes));
     }
     results
+}
+
+// Keep the bot's three-worker concurrency, with an independent reply and
+// deadline for each file. A late export can only put its own key on retry.
+async fn verify_chunk<F: Future<Output = Result<Value, String>>>(
+    items: &[Value],
+    fetch: impl Fn(Value) -> F,
+) -> Vec<Result<(String, u64), String>> {
+    let one = |index: usize| check_file(&items[index], fetch(items[index].clone()));
+    async fn check_file(
+        item: &Value,
+        reply: impl Future<Output = Result<Value, String>>,
+    ) -> Result<(String, u64), String> {
+        let answer = reply.await?;
+        let result = &answer["results"][0];
+        if result["key"] != item["key"] {
+            return Err("fetch_verify: missing or mismatched key".to_owned());
+        }
+        if result["ok"] != true {
+            return Err(format!(
+                "{} {}",
+                result["error"].as_str().unwrap_or_default(),
+                result["detail"].as_str().unwrap_or_default()
+            ));
+        }
+        match (result["sha256"].as_str(), result["size"].as_u64()) {
+            (Some(hash), Some(size)) => Ok((hash.to_owned(), size)),
+            _ => Err("fetch_verify: incomplete hash result".to_owned()),
+        }
+    }
+    match items.len() {
+        1 => vec![one(0).await],
+        2 => {
+            let (a, b) = tokio::join!(one(0), one(1));
+            vec![a, b]
+        }
+        3 => {
+            let (a, b, c) = tokio::join!(one(0), one(1), one(2));
+            vec![a, b, c]
+        }
+        _ => unreachable!("nonempty chunks of at most three files"),
+    }
 }
 
 /// A collected remote bot log (`hosts/<host>/<device>/bot.log`), when the
@@ -2961,6 +2983,27 @@ mod tests {
         SwarmArgs, bloat_preset_config, parse_bot_exe_map, remote_unsupported, validate_coverage,
     };
     use crate::config::Config;
+    #[tokio::test]
+    async fn a_pending_export_does_not_discard_other_hashes() {
+        use serde_json::json;
+        let items = ["a", "b", "c"].map(|key| json!({"key": key}));
+        let results = super::verify_chunk(&items, |item| async move {
+            if item["key"] == "b" {
+                return Err("timeout".to_owned());
+            }
+            Ok(json!({"results": [{"key": item["key"], "ok": true,
+                "sha256": format!("hash-{}", item["key"].as_str().unwrap()), "size": 12}]}))
+        })
+        .await;
+        assert_eq!(
+            results,
+            [
+                Ok(("hash-a".into(), 12)),
+                Err("timeout".into()),
+                Ok(("hash-c".into(), 12)),
+            ]
+        );
+    }
 
     fn parse(flags: &[&str]) -> Result<SwarmArgs, clap::Error> {
         SwarmArgs::try_parse_from(std::iter::once("yappers-swarm").chain(flags.iter().copied()))

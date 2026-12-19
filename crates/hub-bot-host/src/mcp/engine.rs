@@ -398,16 +398,19 @@ stay; a removed file is fetched again when needed. Needs the owner's approval by
 `file` from storage_list) or of all the Space's files on to members who ask for it. Nothing is \
 deleted and it can be undone. Needs the owner's approval by default.",
     ))),
-    granted_by(tool(
-        "send_file",
-        Class::Write,
-        Needs::Reach,
-        "Send one file as the bot into a channel (`space`, `channel`, optional `thread`) or into \
+    granted_by(
+        tool(
+            "send_file",
+            Class::Write,
+            Needs::Reach,
+            "Send one file as the bot into a channel (`space`, `channel`, optional `thread`) or into \
 the bot's DM with one of its friends (`account`, while the owner allows DMs), with an optional \
 caption `text`. The file is `path`, an absolute path on the bot's machine inside a folder the \
 owner picked for this bot, or `data` (base64, at most 180 KiB) with a file `name`. The app's \
 attachment limits apply.",
-    ), Perm::SendFile),
+        ),
+        Perm::SendFile,
+    ),
     tool(
         "list_dms",
         Class::Read,
@@ -428,54 +431,72 @@ the history window; `outgoing` ones are the bot's.",
         "Send a text DM as the bot to one of its friends (`account`). The friend sees the bot's \
 BOT and AI badges.",
     ),
-    granted_by(tool(
-        "list_user_dms",
-        Class::Read,
-        Needs::Owner,
-        "The bot owner's own friends whose DMs the owner lets you read (`can_read`) or answer \
+    granted_by(
+        tool(
+            "list_user_dms",
+            Class::Read,
+            Needs::Owner,
+            "The bot owner's own friends whose DMs the owner lets you read (`can_read`) or answer \
 for them (`can_reply`).",
-    ), Perm::OwnerRead),
-    granted_by(tool(
-        "read_user_dm",
-        Class::Read,
-        Needs::Owner,
-        "Read only: the newest messages of the bot owner's own DM with one friend they allowed \
+        ),
+        Perm::OwnerRead,
+    ),
+    granted_by(
+        tool(
+            "read_user_dm",
+            Class::Read,
+            Needs::Owner,
+            "Read only: the newest messages of the bot owner's own DM with one friend they allowed \
 (`account`), newest first, within the history window; `outgoing` ones are the owner's.",
-    ), Perm::OwnerRead),
-    granted_by(tool(
-        "send_user_dm",
-        Class::Write,
-        Needs::Owner,
-        "Reply for the bot owner: send a text DM as the owner to one friend they allowed \
+        ),
+        Perm::OwnerRead,
+    ),
+    granted_by(
+        tool(
+            "send_user_dm",
+            Class::Write,
+            Needs::Owner,
+            "Reply for the bot owner: send a text DM as the owner to one friend they allowed \
 (`account`). It is never silent: the friend sees it marked \"sent by <bot> for <owner>\" with \
 the AI badge. When the owner asks to approve each reply, it answers `pending_approval`; check \
 `approval_status` later and do not send it again.",
-    ), Perm::OwnerReply),
-    granted_by(tool(
-        "list_yapps",
-        Class::Read,
-        Needs::YappList,
-        "The Yapps you may post: the official ones shipped with the app (`official:<file>`), the \
+        ),
+        Perm::OwnerReply,
+    ),
+    granted_by(
+        tool(
+            "list_yapps",
+            Class::Read,
+            Needs::YappList,
+            "The Yapps you may post: the official ones shipped with the app (`official:<file>`), the \
 bot's own kept ones (`bot:<id>`) and, on the desktop app, the owner's My Yapps (`mine:<id>`).",
-    ), Perm::Yapps),
-    granted_by(tool(
-        "send_yapp",
-        Class::Write,
-        Needs::Reach,
-        "Post a Yapp from list_yapps (`yapp`) into a channel (`space`, `channel`) or a DM with one \
+        ),
+        Perm::Yapps,
+    ),
+    granted_by(
+        tool(
+            "send_yapp",
+            Class::Write,
+            Needs::Reach,
+            "Post a Yapp from list_yapps (`yapp`) into a channel (`space`, `channel`) or a DM with one \
 of the bot's friends (`account`): a fresh copy, its own session.",
-    ), Perm::Yapps),
-    granted_by(tool(
-        "create_yapp",
-        Class::Write,
-        Needs::Reach,
-        "Make a small web app into a Yapp: `name`, optional `description`, and `files` (path -> \
+        ),
+        Perm::Yapps,
+    ),
+    granted_by(
+        tool(
+            "create_yapp",
+            Class::Write,
+            Needs::Reach,
+            "Make a small web app into a Yapp: `name`, optional `description`, and `files` (path -> \
 text; `index.html` required; html, js, css, json, svg, txt, md; at most 24 files and 192 KiB). \
 The host writes manifest.toml, packages the .xdc and checks it as an imported Yapp; a Yapp \
 runs offline (no network). Then it posts it into `space`/`channel` or the DM `account`, or with \
 `save: true` keeps it in the owner's My Yapps. Waits for the owner's approval by default \
 (`pending_approval`).",
-    ), Perm::CreateYapp),
+        ),
+        Perm::CreateYapp,
+    ),
     tool(
         "run_command",
         Class::Write,
@@ -1250,7 +1271,13 @@ enum YappTarget {
 fn yapp_stem(name: &str) -> String {
     let stem: String = name
         .chars()
-        .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect::<String>()
         .split('-')
         .filter(|part| !part.is_empty())
@@ -1278,7 +1305,9 @@ fn yapp_files(value: &Value) -> Result<BTreeMap<String, String>, Fail> {
         .as_object()
         .ok_or_else(|| Fail::invalid("files is an object: path -> text"))?;
     if files.is_empty() || files.len() > MAX_YAPP_FILES {
-        return Err(Fail::invalid(format!("files holds 1 to {MAX_YAPP_FILES} files")));
+        return Err(Fail::invalid(format!(
+            "files holds 1 to {MAX_YAPP_FILES} files"
+        )));
     }
     let mut out = BTreeMap::new();
     let mut total = 0;
@@ -1297,7 +1326,9 @@ fn yapp_files(value: &Value) -> Result<BTreeMap<String, String>, Fail> {
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
             });
-        let extension = path.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+        let extension = path
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase());
         if !plain
             || !extension
                 .as_deref()
@@ -1312,9 +1343,11 @@ fn yapp_files(value: &Value) -> Result<BTreeMap<String, String>, Fail> {
             return Err(Fail::invalid("the host writes manifest.toml"));
         }
         let lower = text.to_ascii_lowercase();
-        if let Some(found) = ["http://", "https://", "ws://", "wss://", "=\"//", "='//", "url(//"]
-            .iter()
-            .find(|needle| lower.contains(*needle))
+        if let Some(found) = [
+            "http://", "https://", "ws://", "wss://", "=\"//", "='//", "url(//",
+        ]
+        .iter()
+        .find(|needle| lower.contains(*needle))
         {
             return Err(Fail::invalid(format!(
                 "{path}: a Yapp runs offline, so it names no network address ({found})"
@@ -1344,10 +1377,7 @@ pub fn package_yapp(
     use std::io::Write;
     let quoted = |text: &str| {
         let cleaned: String = text.chars().filter(|c| !c.is_control()).collect();
-        format!(
-            "\"{}\"",
-            cleaned.replace('\\', "\\\\").replace('"', "\\\"")
-        )
+        format!("\"{}\"", cleaned.replace('\\', "\\\\").replace('"', "\\\""))
     };
     let mut manifest = format!("name = {}\n", quoted(name));
     if let Some(description) = description.filter(|text| !text.is_empty()) {
@@ -1357,7 +1387,9 @@ pub fn package_yapp(
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
-    writer.start_file("manifest.toml", options).map_err(failed)?;
+    writer
+        .start_file("manifest.toml", options)
+        .map_err(failed)?;
     writer
         .write_all(manifest.as_bytes())
         .map_err(|e| Fail::new("internal", e.to_string()))?;
@@ -1418,9 +1450,7 @@ pub fn granted_file(path: &str, folders: &[String]) -> Result<std::path::PathBuf
             .components()
             .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
     {
-        return Err(Fail::invalid(
-            "path is absolute, without . or .. parts",
-        ));
+        return Err(Fail::invalid("path is absolute, without . or .. parts"));
     }
     let bases: Vec<(std::path::PathBuf, Option<std::path::PathBuf>)> = folders
         .iter()
@@ -1851,7 +1881,10 @@ pub fn input_schema(name: &str) -> Value {
                 ("space", hex("The Space id (with `channel`).")),
                 ("channel", hex("The channel id (with `space`).")),
                 ("thread", hex("Optional: the thread's anchor message id.")),
-                ("account", hex("Or: the friend whose DM with the bot gets the file.")),
+                (
+                    "account",
+                    hex("Or: the friend whose DM with the bot gets the file."),
+                ),
                 (
                     "path",
                     text_field(
@@ -1863,7 +1896,10 @@ pub fn input_schema(name: &str) -> Value {
                     "data",
                     json!({"type": "string", "description": "Or: the file's bytes, base64 (at most 180 KiB).", "maxLength": MAX_FILE_DATA_B64}),
                 ),
-                ("name", text_field("The file name, with `data` (at most 255 bytes).", 255)),
+                (
+                    "name",
+                    text_field("The file name, with `data` (at most 255 bytes).", 255),
+                ),
                 ("text", text_field("An optional caption.", MAX_TEXT_CHARS)),
                 key(),
             ],
@@ -1878,24 +1914,42 @@ pub fn input_schema(name: &str) -> Value {
                 ("author", hex("Optional: only this author's messages.")),
                 ("after_ms", json!({"type": "integer", "minimum": 0})),
                 ("before_ms", json!({"type": "integer", "minimum": 0})),
-                ("limit", json!({"type": "integer", "minimum": 1, "maximum": 50})),
+                (
+                    "limit",
+                    json!({"type": "integer", "minimum": 1, "maximum": 50}),
+                ),
             ],
             &["space", "text"],
         ),
         "send_yapp" => properties(
             &[
-                ("yapp", text_field("A Yapp from list_yapps: official:<file>, bot:<id> or mine:<id>.", 200)),
+                (
+                    "yapp",
+                    text_field(
+                        "A Yapp from list_yapps: official:<file>, bot:<id> or mine:<id>.",
+                        200,
+                    ),
+                ),
                 ("space", hex("The Space id (with `channel`).")),
                 ("channel", hex("The channel id (with `space`).")),
-                ("account", hex("Or: the friend whose DM with the bot gets it.")),
+                (
+                    "account",
+                    hex("Or: the friend whose DM with the bot gets it."),
+                ),
                 key(),
             ],
             &["yapp"],
         ),
         "create_yapp" => properties(
             &[
-                ("name", text_field("The Yapp's name (at most 80 characters).", 80)),
-                ("description", text_field("Optional: one line about it.", 500)),
+                (
+                    "name",
+                    text_field("The Yapp's name (at most 80 characters).", 80),
+                ),
+                (
+                    "description",
+                    text_field("Optional: one line about it.", 500),
+                ),
                 (
                     "files",
                     json!({"type": "object", "description": "File path -> text content. index.html is required.",
@@ -1903,8 +1957,14 @@ pub fn input_schema(name: &str) -> Value {
                 ),
                 ("space", hex("Post into this Space (with `channel`).")),
                 ("channel", hex("The channel id (with `space`).")),
-                ("account", hex("Or: the friend whose DM with the bot gets it.")),
-                ("save", json!({"type": "boolean", "description": "Keep it in the owner's My Yapps instead of posting."})),
+                (
+                    "account",
+                    hex("Or: the friend whose DM with the bot gets it."),
+                ),
+                (
+                    "save",
+                    json!({"type": "boolean", "description": "Keep it in the owner's My Yapps instead of posting."}),
+                ),
             ],
             &["name", "files"],
         ),
@@ -2075,14 +2135,22 @@ impl McpEngine {
     async fn space_as(&self, perm: Perm, space: &str) -> Result<SpaceView, Fail> {
         let view = self.space(space).await?;
         if !self.access.settings().grants.get(perm).reaches_space(space) {
-            return Err(Fail::new("not_found", "no such Space in this bot's AI access"));
+            return Err(Fail::new(
+                "not_found",
+                "no such Space in this bot's AI access",
+            ));
         }
         Ok(view)
     }
 
     /// A Space-wide action (members, moderation, storage) under `perm`.
     fn space_wide(&self, settings: &Settings, perm: Perm, space: &str) -> Result<(), Fail> {
-        if self.allow(settings, perm, &Place::Space(space.to_owned()), &Actor::none()) {
+        if self.allow(
+            settings,
+            perm,
+            &Place::Space(space.to_owned()),
+            &Actor::none(),
+        ) {
             Ok(())
         } else {
             Err(Fail::new(
@@ -2341,8 +2409,10 @@ impl McpEngine {
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .map(|c| json!({"channel": c["channelId"], "name": c["name"],
-                            "private": c["isPrivate"] == true}))
+                        .map(|c| {
+                            json!({"channel": c["channelId"], "name": c["name"],
+                            "private": c["isPrivate"] == true})
+                        })
                         .collect()
                 })
                 .unwrap_or_default();
@@ -2597,15 +2667,13 @@ impl McpEngine {
             .filter_map(|row| {
                 let id = row["channelId"].as_str()?.to_owned();
                 let private = row["isPrivate"] == true;
-                (!private || private_granted(settings, perm, space, &id)).then(
-                    || {
-                        (
-                            id,
-                            row["name"].as_str().unwrap_or_default().to_owned(),
-                            private,
-                        )
-                    },
-                )
+                (!private || private_granted(settings, perm, space, &id)).then(|| {
+                    (
+                        id,
+                        row["name"].as_str().unwrap_or_default().to_owned(),
+                        private,
+                    )
+                })
             })
             .collect())
     }
@@ -2878,7 +2946,9 @@ impl McpEngine {
                     files.len() <= MAX_YAPP_FILES
                         && files.iter().all(|(path, text)| {
                             path.len() <= 100
-                                && text.as_str().is_some_and(|text| text.len() <= MAX_YAPP_FILE_BYTES)
+                                && text
+                                    .as_str()
+                                    .is_some_and(|text| text.len() <= MAX_YAPP_FILE_BYTES)
                         })
                 }
                 Some(_) => false,
@@ -2887,15 +2957,16 @@ impl McpEngine {
         } else {
             true
         };
-        let data_fits = files_fit && if tool.name == "send_file" {
-            match rest.as_object_mut().and_then(|map| map.remove("data")) {
-                Some(Value::String(data)) => data.len() <= MAX_FILE_DATA_B64,
-                Some(_) => false,
-                None => true,
-            }
-        } else {
-            true
-        };
+        let data_fits = files_fit
+            && if tool.name == "send_file" {
+                match rest.as_object_mut().and_then(|map| map.remove("data")) {
+                    Some(Value::String(data)) => data.len() <= MAX_FILE_DATA_B64,
+                    Some(_) => false,
+                    None => true,
+                }
+            } else {
+                true
+            };
         if serde_json::to_vec(args).map_or(true, |bytes| bytes.len() > MAX_ARGS_BYTES)
             || !data_fits
             || !bounded(&rest)
@@ -3501,7 +3572,8 @@ impl McpEngine {
     ) -> Result<Value, Fail> {
         let space = self.space_as(tool.perm, id(args, "space")?).await?;
         let channel = id(args, "channel")?;
-        self.channel_as(tool.perm, &space.id, channel, settings).await?;
+        self.channel_as(tool.perm, &space.id, channel, settings)
+            .await?;
         let asked = id(args, "message_id")?;
         let command = string(args, "command")?;
         if command.chars().count() > MAX_COMMAND_CHARS {
@@ -3876,7 +3948,8 @@ impl McpEngine {
             "send_message" | "reply" => {
                 let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channel = id(args, "channel")?;
-                self.channel_as(tool.perm, &space.id, channel, &settings).await?;
+                self.channel_as(tool.perm, &space.id, channel, &settings)
+                    .await?;
                 let text = message_text(args, "text")?;
                 let mut body = json!({"space": space.id, "channel": channel, "text": text});
                 if tool.name == "reply" {
@@ -3908,7 +3981,8 @@ impl McpEngine {
             "edit_own_message" | "delete_own_message" => {
                 let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channel = id(args, "channel")?;
-                self.channel_as(tool.perm, &space.id, channel, &settings).await?;
+                self.channel_as(tool.perm, &space.id, channel, &settings)
+                    .await?;
                 let message = id(args, "message_id")?;
                 let dto = self.message_dto(&space.id, channel, message).await?;
                 if dto["authorAccountId"].as_str() != Some(self.own_id().await?.as_str()) {
@@ -3939,7 +4013,8 @@ impl McpEngine {
             "react" | "unreact" => {
                 let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channel = id(args, "channel")?;
-                self.channel_as(tool.perm, &space.id, channel, &settings).await?;
+                self.channel_as(tool.perm, &space.id, channel, &settings)
+                    .await?;
                 Self::need(&space, "add_reactions")?;
                 let emoji = string(args, "emoji")?;
                 if emoji.chars().count() > 64 {
@@ -3956,7 +4031,8 @@ impl McpEngine {
             "create_thread" => {
                 let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channel = id(args, "channel")?;
-                self.channel_as(tool.perm, &space.id, channel, &settings).await?;
+                self.channel_as(tool.perm, &space.id, channel, &settings)
+                    .await?;
                 Self::need(&space, "create_threads")?;
                 let title = string(args, "title")?;
                 if title.chars().count() > 100 {
@@ -3972,7 +4048,8 @@ impl McpEngine {
             "send_poll" => {
                 let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channel = id(args, "channel")?;
-                self.channel_as(tool.perm, &space.id, channel, &settings).await?;
+                self.channel_as(tool.perm, &space.id, channel, &settings)
+                    .await?;
                 Self::need(&space, "send_message")?;
                 let answer = self
                     .host
@@ -3992,7 +4069,8 @@ impl McpEngine {
             "delete_message" => {
                 let space = self.space_as(tool.perm, id(args, "space")?).await?;
                 let channel = id(args, "channel")?;
-                self.channel_as(tool.perm, &space.id, channel, &settings).await?;
+                self.channel_as(tool.perm, &space.id, channel, &settings)
+                    .await?;
                 let message = id(args, "message_id")?;
                 reason(args)?;
                 let dto = self.message_dto(&space.id, channel, message).await?;
@@ -4549,14 +4627,12 @@ impl McpEngine {
                         MAX_FILE_DATA / 1024
                     )));
                 }
-                let folder = self
-                    .host
-                    .account()
-                    .data_dir()
-                    .join("mcp-outbox")
-                    .join(data_encoding::HEXLOWER.encode(
-                        &super::access::random(8).map_err(|e| Fail::new("internal", e.to_string()))?,
-                    ));
+                let folder = self.host.account().data_dir().join("mcp-outbox").join(
+                    data_encoding::HEXLOWER.encode(
+                        &super::access::random(8)
+                            .map_err(|e| Fail::new("internal", e.to_string()))?,
+                    ),
+                );
                 std::fs::create_dir_all(&folder)
                     .map_err(|e| Fail::new("internal", e.to_string()))?;
                 let outbox = Outbox(folder.clone());
@@ -5138,7 +5214,10 @@ impl McpEngine {
                 .1
                 .iter()
                 .filter(|(peer, number)| {
-                    cursor.peers.get(*peer).is_none_or(|(seen, _)| seen < *number)
+                    cursor
+                        .peers
+                        .get(*peer)
+                        .is_none_or(|(seen, _)| seen < *number)
                 })
                 .map(|(peer, number)| (peer.clone(), *number))
                 .collect()

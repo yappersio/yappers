@@ -786,7 +786,7 @@ impl QueueTestKnobs {
 #[cfg(test)]
 impl AdmissionQueues {
     /// Holds every drainer before it takes its next group while `held`.
-    pub(super) fn hold(&self, held: bool) {
+    pub(in crate::scoped_room) fn hold(&self, held: bool) {
         self.knobs.hold.send_replace(held);
     }
 

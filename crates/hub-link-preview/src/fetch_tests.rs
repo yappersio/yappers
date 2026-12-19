@@ -219,10 +219,7 @@ async fn only_html_and_real_images_are_taken() {
         .await
         .unwrap();
     assert!(image.starts_with(PNG_MAGIC));
-    let page = fetcher
-        .fetch_page(&server.url("/image.png"))
-        .await
-        .unwrap();
+    let page = fetcher.fetch_page(&server.url("/image.png")).await.unwrap();
     assert_eq!(page.body, PageBody::Image(image));
     assert_eq!(
         fetcher

@@ -134,6 +134,7 @@ struct Promotion<'a> {
     evidence: &'a [u8],
     backup: Option<AccountBackupVersion>,
 }
+/// bound: object -- one verified head's bootstrap proof, bounded by the wire closure.
 const MAX_WITNESS_BYTES: usize =
     hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES;
 

@@ -736,6 +736,9 @@ mod tests {
         let coordinator = QuitCoordinator::default();
         let latch = RevealLatch::default();
         let root = tempfile::tempdir().unwrap();
+        // Use the store fixture's in-memory data key, independent of an
+        // interactive keychain session. The gated open still runs in full.
+        hub_store::data_key::for_data_dir(root.path()).unwrap();
         let startup = std::sync::Arc::new(crate::startup_recovery::DesktopStartup::new(
             Some(root.path().to_owned()),
             None,
@@ -751,7 +754,10 @@ mod tests {
         );
         assert!(!opening.inner().is_finished());
         release.send(()).unwrap();
-        assert!(opening.await.unwrap().is_ok());
+        opening
+            .await
+            .unwrap()
+            .expect("released startup store opens");
     }
 
     #[test]

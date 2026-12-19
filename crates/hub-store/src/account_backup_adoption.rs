@@ -894,9 +894,9 @@ impl AccountBackupAdoptionRepository<'_> {
                     context.identity,
                     copy.backup_version,
                 )?
-                || !search
+                || search
                     .get(found.as_slice())?
-                    .is_some_and(|row| row.value() == blob)
+                    .is_none_or(|row| row.value() != blob)
             {
                 return Err(AccountBackupAdoptionError::Changed);
             }

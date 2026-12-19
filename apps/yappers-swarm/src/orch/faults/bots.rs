@@ -42,6 +42,58 @@ fn pairing_device_id(code: &str) -> Option<String> {
         .map(|qr| data_encoding::HEXLOWER.encode(qr.offer.initiator_device_id.as_bytes()))
 }
 
+fn may_start_fresh(pairing: &Value) -> bool {
+    pairing.is_null()
+}
+
+// Only the unconfirmed exchange with the killed approver can be stranded.
+// Never cancel a later proposal, installation or recoverable authorization.
+fn interrupted_comparison(pairing: &Value, killed_session: Option<&str>) -> bool {
+    let Some(session) = killed_session.filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    let current = pairing["session_id"]
+        .as_str()
+        .or_else(|| pairing["sessionId"].as_str());
+    current == Some(session)
+        && (pairing["state"] == "connecting"
+            || (pairing["state"] == "comparing" && pairing["confirmed"] == false))
+}
+
+#[test]
+fn pairing_restart_requires_the_old_session_to_be_gone() {
+    for state in [
+        "connecting",
+        "comparing",
+        "catching_up",
+        "installing",
+        "cancelling",
+        "recovery",
+        "unknown",
+    ] {
+        assert!(
+            !may_start_fresh(&json!({"state":state, "sessionId":"held"})),
+            "{state}"
+        );
+    }
+    assert!(!may_start_fresh(&json!({"session_id":"held"})));
+    assert!(may_start_fresh(&Value::Null));
+}
+
+#[test]
+fn pairing_restart_only_cancels_the_interrupted_unconfirmed_exchange() {
+    let mut pairing = json!({"state": "comparing", "sessionId": "old", "confirmed": false});
+    assert!(interrupted_comparison(&pairing, Some("old")));
+    assert!(!interrupted_comparison(&pairing, None));
+    assert!(!interrupted_comparison(&pairing, Some("other")));
+    pairing["confirmed"] = json!(true);
+    assert!(!interrupted_comparison(&pairing, Some("old")));
+    for state in ["installing", "catching_up", "recovery"] {
+        let pairing = json!({"state": state, "session_id": "old"});
+        assert!(!interrupted_comparison(&pairing, Some("old")));
+    }
+}
+
 /// The half-written fault's rounds, each a check of that name.
 pub(super) fn half_written_rounds() -> Vec<String> {
     [
@@ -359,7 +411,7 @@ impl Faults {
     /// Starts pairing on `joiner`; answers its code. A start refused because
     /// the joiner's network had no route for a code yet is started again a
     /// few seconds later, as a person would.
-    async fn pairing_code(&self, joiner: &str) -> Result<String, String> {
+    async fn pairing_code(&self, joiner: &str) -> Result<(String, String), String> {
         let mut attempts = 0;
         let answer = loop {
             attempts += 1;
@@ -371,10 +423,13 @@ impl Faults {
                 Err(error) => return Err(format!("start_pairing {}", error.code())),
             }
         };
-        answer.result["pairingCode"]
+        let code = answer.result["pairingCode"]
             .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| "no pairing code".to_owned())
+            .ok_or("no pairing code")?;
+        let session = answer.result["sessionId"]
+            .as_str()
+            .ok_or("no pairing session")?;
+        Ok((code.to_owned(), session.to_owned()))
     }
 
     /// `approver` approves `code`, as a person would: again a few seconds
@@ -382,6 +437,7 @@ impl Faults {
     /// network yet). Answers whether it did.
     async fn approve(
         &self,
+        joiner: &str,
         approver: &str,
         code: &str,
         label: &str,
@@ -392,6 +448,8 @@ impl Faults {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
+            let words =
+                crate::orch::exec::Exec::answer_pairing_words(&self.fleet, joiner, approver);
             let approved = self
                 .call_device(
                     approver,
@@ -401,6 +459,7 @@ impl Faults {
                     Duration::from_secs(60),
                 )
                 .await;
+            words.abort();
             match approved {
                 Ok(_) => {
                     steps.push(format!("{label} approved"));
@@ -425,6 +484,7 @@ impl Faults {
         joiner: &str,
         approver: &str,
         proposed_device: Option<&str>,
+        killed_session: Option<&str>,
         steps: &mut Vec<String>,
     ) -> bool {
         let wait = Duration::from_secs(self.config.timeouts.pairing_s);
@@ -437,7 +497,10 @@ impl Faults {
             if info["accountReady"] == true {
                 return true;
             }
-            let pairing = &info["pairing"];
+            let Some(pairing) = info.get("pairing") else {
+                steps.push("pairing status missing".to_owned());
+                return false;
+            };
             let state = pairing["state"].as_str().unwrap_or("none").to_owned();
             let session = pairing["session_id"]
                 .as_str()
@@ -451,6 +514,20 @@ impl Faults {
                     outcome.map_or_else(|code| code, |()| "ok".to_owned())
                 ));
             };
+            if interrupted_comparison(pairing, killed_session)
+                && self
+                    .approver_has_no_device(approver, proposed_device.as_deref())
+                    .await
+            {
+                let cancelled = self
+                    .call(joiner, "pairing_cancel", json!({"sessionId": session}))
+                    .await;
+                cancel(steps, cancelled.map(|_| ()).map_err(|error| error.code()));
+                // Cancellation is asynchronous. Re-read the native state
+                // before deciding whether another code can be started.
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                continue;
+            }
             match state.as_str() {
                 "recovery" => {
                     // A previous resume completed without a bootstrap. The
@@ -488,7 +565,7 @@ impl Faults {
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     continue;
                 }
-                "catching_up" | "installing" => {}
+                "connecting" | "comparing" | "catching_up" | "installing" => {}
                 "waiting" => {
                     // The approval never reached it: approve its code again;
                     // a code that no longer works is cancelled.
@@ -499,7 +576,7 @@ impl Faults {
                         .to_owned();
                     proposed_device = pairing_device_id(&code);
                     if !self
-                        .approve(approver, &code, "the waiting code", steps)
+                        .approve(joiner, approver, &code, "the waiting code", steps)
                         .await
                     {
                         let cancelled = self
@@ -510,12 +587,15 @@ impl Faults {
                         continue;
                     }
                 }
-                _ => {
+                _ if may_start_fresh(pairing) => {
                     // Nothing left to resume: pair afresh.
                     match self.pairing_code(joiner).await {
-                        Ok(code) => {
+                        Ok((code, _)) => {
                             proposed_device = pairing_device_id(&code);
-                            if !self.approve(approver, &code, "a fresh code", steps).await {
+                            if !self
+                                .approve(joiner, approver, &code, "a fresh code", steps)
+                                .await
+                            {
                                 continue;
                             }
                         }
@@ -526,7 +606,11 @@ impl Faults {
                         }
                     }
                 }
+                _ => {}
             }
+            let words = matches!(state.as_str(), "connecting" | "comparing").then(|| {
+                crate::orch::exec::Exec::answer_pairing_words(&self.fleet, joiner, approver)
+            });
             let ready = self
                 .call_device(
                     joiner,
@@ -536,6 +620,9 @@ impl Faults {
                     Duration::from_secs(30),
                 )
                 .await;
+            if let Some(words) = words {
+                words.abort();
+            }
             if ready.is_ok() {
                 return true;
             }
@@ -555,9 +642,12 @@ impl Faults {
             return false;
         };
         info["accountReady"] == true
-            && info["devices"]
-                .as_array()
-                .is_some_and(|devices| devices.iter().all(|device| device["deviceId"] != proposed))
+            && info["devices"].as_array().is_some_and(|devices| {
+                !devices.is_empty()
+                    && devices
+                        .iter()
+                        .all(|device| device["deviceId"].as_str().is_some_and(|id| id != proposed))
+            })
     }
 
     /// Three pairings of the pairing subject, each with a kill: the joiner
@@ -589,7 +679,7 @@ impl Faults {
                 continue;
             };
             let mut steps = Vec::new();
-            let code = match self.pairing_code(&joiner).await {
+            let (code, session) = match self.pairing_code(&joiner).await {
                 Ok(code) => code,
                 Err(error) => {
                     record.check(round, false, error);
@@ -607,6 +697,11 @@ impl Faults {
                     steps.push("joiner killed before the approval".to_owned());
                 }
                 Some(after) => {
+                    let words = crate::orch::exec::Exec::answer_pairing_words(
+                        &self.fleet,
+                        &joiner,
+                        &approver,
+                    );
                     let approval = {
                         let fleet = Arc::clone(&self.fleet);
                         let approver = approver.clone();
@@ -622,6 +717,7 @@ impl Faults {
                     };
                     tokio::time::sleep(Duration::from_millis(after)).await;
                     self.kill(&killed).await;
+                    words.abort();
                     steps.push(format!("{killed} killed {after} ms into the approval"));
                     let outcome = approval.await.ok().flatten();
                     steps.push(format!(
@@ -645,7 +741,13 @@ impl Faults {
             );
             let proposed_device = pairing_device_id(&code);
             let ready = self
-                .finish_pairing(&joiner, &approver, proposed_device.as_deref(), &mut steps)
+                .finish_pairing(
+                    &joiner,
+                    &approver,
+                    proposed_device.as_deref(),
+                    (killed == approver).then_some(session.as_str()),
+                    &mut steps,
+                )
                 .await;
             let joined = self
                 .info(&joiner)

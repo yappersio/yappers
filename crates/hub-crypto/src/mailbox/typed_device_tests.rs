@@ -118,8 +118,19 @@ fn request_and_exchange_issuance_match_independent_vectors() {
     wrong_exchange.recipient = hub_core::ids::AccountId::from_bytes([0x32; 32]);
     assert!(device.sign_mailbox_ticket_exchange(wrong_exchange).is_err());
     let mut critical_request = request;
-    critical_request.ext.unknown =
+    // Tag 9 carries a 32-byte incarnation. The one-byte value is
+    // malformed there, but is opaque at an unassigned critical tag.
+    let mut malformed = critical_request.clone();
+    malformed.ext.unknown =
         postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 9, 1, 5])
+            .unwrap()
+            .unknown;
+    assert!(matches!(
+        device.sign_mailbox_request(malformed),
+        Err(CryptoError::InvalidProtocolBody)
+    ));
+    critical_request.ext.unknown =
+        postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 11, 1, 5])
             .unwrap()
             .unknown;
     assert!(matches!(

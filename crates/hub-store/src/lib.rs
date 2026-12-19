@@ -76,17 +76,29 @@ impl Store {
             if !key.value().starts_with(prefix) {
                 break;
             }
-            rows.ignores.push(restored_ignores::decode(key.value(), value.value())
-                .ok_or(StoreError::Corrupt("restored ignore"))?);
+            rows.ignores.push(
+                restored_ignores::decode(key.value(), value.value())
+                    .ok_or(StoreError::Corrupt("restored ignore"))?,
+            );
         }
-        for row in read.open_table(schema::PARKED_BACKUP_RELATIONSHIPS)?.range(prefix..)? {
+        for row in read
+            .open_table(schema::PARKED_BACKUP_RELATIONSHIPS)?
+            .range(prefix..)?
+        {
             let (key, value) = row?;
-            let Some(peer) = key.value().strip_prefix(prefix) else { break };
-            let body = value.value().strip_prefix(&[1])
+            let Some(peer) = key.value().strip_prefix(prefix) else {
+                break;
+            };
+            let body = value
+                .value()
+                .strip_prefix(&[1])
                 .ok_or(StoreError::Corrupt("parked relationship format"))?;
-            let (pair, tail) = postcard::take_from_bytes::<hub_core::account_state_export::ExportRelationship>(body)
-                .map_err(|_| StoreError::Corrupt("parked relationship"))?;
-            if !tail.is_empty() || pair.descriptor.owner_account != owner
+            let (pair, tail) = postcard::take_from_bytes::<
+                hub_core::account_state_export::ExportRelationship,
+            >(body)
+            .map_err(|_| StoreError::Corrupt("parked relationship"))?;
+            if !tail.is_empty()
+                || pair.descriptor.owner_account != owner
                 || pair.descriptor.peer_account.as_bytes() != peer
             {
                 return Err(StoreError::Corrupt("parked relationship binding"));
@@ -398,13 +410,13 @@ pub use manifest_adoption::{
     SameAccountRouteOutcome,
 };
 pub use message_archive::{
-    ArchivedAppUpdate, ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit,
-    ArchivedMessage, ArchivedMessageBody, ArchivedMessageOrigin, ArchivedPin,
-    ArchivedPollDefinition, ArchivedPollEnd, ArchivedPollTally, ArchivedPollVote, ArchivedReaction,
-    AUTOMATIC_DM_DOWNLOAD_WINDOW_MS, AttachmentIndexBackfill, CopiedArchiveMessage,
-    DM_SIBLING_CARRIER_MAX_INTENTS, DmPinCursor,
-    DmPinnedPage, DmSiblingCarrierIntent, DmSiblingCarrierSubject, MAX_AUTOMATIC_DM_DOWNLOAD_BYTES,
-    MAX_DM_POLL_VOTES, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor, MessageArchiveHistoryEntry,
+    AUTOMATIC_DM_DOWNLOAD_WINDOW_MS, ArchivedAppUpdate, ArchivedAttachmentAudience,
+    ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage, ArchivedMessageBody,
+    ArchivedMessageOrigin, ArchivedPin, ArchivedPollDefinition, ArchivedPollEnd, ArchivedPollTally,
+    ArchivedPollVote, ArchivedReaction, AttachmentIndexBackfill, CopiedArchiveMessage,
+    DM_SIBLING_CARRIER_MAX_INTENTS, DmPinCursor, DmPinnedPage, DmSiblingCarrierIntent,
+    DmSiblingCarrierSubject, MAX_AUTOMATIC_DM_DOWNLOAD_BYTES, MAX_DM_POLL_VOTES,
+    MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor, MessageArchiveHistoryEntry,
     MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
     MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage, OwedPollDefinition,
     PendingArchiveCleanupProgress, PinOutcome, direct_message_body_has_unknown,

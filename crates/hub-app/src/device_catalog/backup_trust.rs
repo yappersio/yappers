@@ -199,7 +199,10 @@ mod tests {
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
             211,
         );
-        sibling.app.set_friend_backup_policy(false, || Ok(())).unwrap();
+        sibling
+            .app
+            .set_friend_backup_policy(false, || Ok(()))
+            .unwrap();
         let fetched = FetchedDeviceCatalog {
             catalog_id,
             entries: Vec::new(),
@@ -208,12 +211,23 @@ mod tests {
             profile_cards: Vec::new(),
             peer_governance_summaries: Vec::new(),
             refresh_requirements: Vec::new(),
-            evidence: PairingCatchUpEvidence { version: WireVersion::new(), request, pages },
+            evidence: PairingCatchUpEvidence {
+                version: WireVersion::new(),
+                request,
+                pages,
+            },
             unchanged: false,
         };
         let authority = sibling.app.current_manifest_authority(sibling.id).unwrap();
         assert!(adopt(&sibling.app, &fetched, &authority).unwrap());
-        assert_eq!(sibling.app.trusted_backup_buddies(sibling.id).unwrap().len(), 130);
+        assert_eq!(
+            sibling
+                .app
+                .trusted_backup_buddies(sibling.id)
+                .unwrap()
+                .len(),
+            130
+        );
         assert!(!sibling.app.friend_backup_exchange_enabled());
     }
 }

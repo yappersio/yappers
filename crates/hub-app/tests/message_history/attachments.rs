@@ -608,7 +608,9 @@ async fn two_conversations_share_one_stored_sticker_and_clearing_one_keeps_it() 
         .await
         .unwrap();
     let sticker = hub_app::import_sticker(&STICKER_PNG, "wave").unwrap();
-    let mut first_attachment = hub_app::stage_direct_message_sticker(
+    // Staging stands in for a download. Its claim holds the ciphertext
+    // pin until the receiver has checked and stored the first copy.
+    let staged = hub_app::stage_direct_message_sticker(
         &fixture.app,
         &blobs,
         &fixture.local.device,
@@ -618,8 +620,8 @@ async fn two_conversations_share_one_stored_sticker_and_clearing_one_keeps_it() 
         2_700,
     )
     .await
-    .unwrap()
-    .attachment;
+    .unwrap();
+    let mut first_attachment = staged.attachment.clone();
     first_attachment.provider_device_id = fixture.peer.device.device_id();
     first_attachment.provider_device_generation = fixture.peer.device.generation();
     let second_account = second_peer.root.account_id();
@@ -664,6 +666,8 @@ async fn two_conversations_share_one_stored_sticker_and_clearing_one_keeps_it() 
         .unwrap(),
         sticker.bytes,
     );
+    // Neither conversation needs a live send claim to keep the shared copy.
+    drop(staged);
     assert_eq!(stored_sticker_files(&fixture.app), 1);
 
     fixture

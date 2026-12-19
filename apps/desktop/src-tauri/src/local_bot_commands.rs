@@ -14,13 +14,10 @@ use crate::bot_commands::{BotCommandError, BotResult, parse_command};
 use crate::headless_account::{LoadedBot, Protector};
 use crate::local_mcp::{self, LocalMcp};
 use hub_bot_host::bot::{self, LocalController};
-use hub_bot_host::mcp::{
-    access::Settings,
-    engine::McpEngine,
-    server::ListenerStatus,
-};
 use hub_bot_host::control::{BotController, ControlCommand};
+use hub_bot_host::mcp::{access::Settings, engine::McpEngine, server::ListenerStatus};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -94,6 +91,8 @@ pub(crate) fn page_may_send(command: &ControlCommand) -> bool {
 #[derive(Default)]
 pub struct LocalBots {
     loaded: tokio::sync::Mutex<HashMap<String, Arc<LoadedBot>>>,
+    /// Terminal for this registry. Set before waiting for a bot already opening.
+    closing: AtomicBool,
     /// One mirror per Space among this app's local bots.
     mirrors: Arc<hub_bot_host::mirrors::HostMirrors>,
     /// Their MCP servers for an AI agent on this machine, made on first use.
@@ -107,9 +106,28 @@ fn bots_dir<R: Runtime>(app: &AppHandle<R>) -> BotResult<PathBuf> {
 }
 
 impl LocalBots {
+    fn require_open(&self) -> BotResult<()> {
+        if self.closing.load(Ordering::Acquire) {
+            return Err(BotCommandError::new("store_unavailable", ""));
+        }
+        Ok(())
+    }
+
     /// The bot `name`, opened (and its script started when it was running) on first use.
     async fn get(&self, bots_dir: &std::path::Path, name: &str) -> BotResult<Arc<LoadedBot>> {
+        self.get_with_protector(bots_dir, name, Protector::Platform)
+            .await
+    }
+
+    async fn get_with_protector(
+        &self,
+        bots_dir: &std::path::Path,
+        name: &str,
+        protector: Protector<'_>,
+    ) -> BotResult<Arc<LoadedBot>> {
+        self.require_open()?;
         let mut loaded = self.loaded.lock().await;
+        self.require_open()?;
         if let Some(bot) = loaded.get(name) {
             return Ok(Arc::clone(bot));
         }
@@ -117,7 +135,7 @@ impl LocalBots {
             LoadedBot::open(
                 bots_dir,
                 name,
-                Protector::Platform,
+                protector,
                 false,
                 hub_bot_host::supervisor::Limits::default(),
                 Arc::clone(&self.mirrors),
@@ -126,6 +144,9 @@ impl LocalBots {
             .map_err(|e| BotCommandError::new(e.code, ""))?,
         );
         loaded.insert(name.to_owned(), Arc::clone(&bot));
+        // If closing began inside the open, leave the bot for the wipe
+        // to drain, without handing a live handle back to the caller.
+        self.require_open()?;
         Ok(bot)
     }
 }
@@ -145,11 +166,13 @@ impl LocalBots {
     /// A whole-device wipe's share: every loaded bot closes (its script stops and its store
     /// lets go), then each bot's account keys are destroyed and its folder goes. A bot is a Space
     /// member that holds the Space's history, so a wipe that left it would leave the Space.
-    pub(crate) async fn wipe_all(&self, bots_dir: &std::path::Path) {
-        let loaded: Vec<(String, Arc<LoadedBot>)> =
-            std::mem::take(&mut *self.loaded.lock().await)
-                .into_iter()
-                .collect();
+    /// Returns the number of accounts whose closed-store wipe succeeded.
+    /// Directory removal alone does not prove the instance lock was released.
+    pub(crate) async fn wipe_all(&self, bots_dir: &std::path::Path) -> usize {
+        self.closing.store(true, Ordering::Release);
+        let loaded: Vec<(String, Arc<LoadedBot>)> = std::mem::take(&mut *self.loaded.lock().await)
+            .into_iter()
+            .collect();
         if let Some(mcp) = self.mcp.get() {
             for (name, _) in &loaded {
                 mcp.forget(name);
@@ -161,8 +184,9 @@ impl LocalBots {
             bot.close().await;
         }
         let Ok(entries) = std::fs::read_dir(bots_dir) else {
-            return;
+            return 0;
         };
+        let mut wiped = 0;
         for entry in entries.flatten() {
             let path = entry.path();
             let is_real_directory = entry
@@ -172,14 +196,20 @@ impl LocalBots {
                 continue;
             }
             let account = path.join(hub_bot_host::bot::ACCOUNT_DIR);
+            crate::headless_account::wait_for_bot_close(&account).await;
             if let Err(error) = hub_app::wipe_closed_data_dir(&account).await {
+                #[cfg(test)]
+                eprintln!("closed bot store wipe failed for {account:?}: {error:?}");
                 tracing::warn!(%error, "a local bot's account could not be wiped");
+            } else {
+                wiped += 1;
             }
             if let Err(error) = std::fs::remove_dir_all(&path) {
                 tracing::warn!(%error, "a local bot's folder could not be removed");
             }
         }
         let _ = std::fs::remove_dir(bots_dir);
+        wiped
     }
 }
 
@@ -191,7 +221,9 @@ pub async fn local_bot_create<R: Runtime>(
     bots: tauri::State<'_, LocalBots>,
 ) -> BotResult<Value> {
     let dir = bots_dir(&app)?;
+    bots.require_open()?;
     let mut loaded = bots.loaded.lock().await;
+    bots.require_open()?;
     let bot = LoadedBot::open(
         &dir,
         &name,
@@ -204,6 +236,7 @@ pub async fn local_bot_create<R: Runtime>(
     .map_err(|e| BotCommandError::new("invalid", e.code))?;
     let account = bot.account.account_id();
     loaded.insert(name.clone(), Arc::new(bot));
+    bots.require_open()?;
     Ok(json!({ "name": name, "account": account }))
 }
 
@@ -854,9 +887,9 @@ impl StopReport {
     }
 }
 
-/// At launch: opens the local bots that had MCP on, so their agents can connect while the app
-/// runs, and binds the listener.
-pub fn start_ai_bots<R: Runtime>(app: AppHandle<R>) {
+/// Resume the app's marked bots once at launch. The active account can
+/// change while this runs. LocalMcp resolves it afresh for owner actions.
+pub(crate) fn start_ai_bots<R: Runtime>(app: AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         let Some(bots) = app.try_state::<LocalBots>() else {
             return;
@@ -866,12 +899,12 @@ pub fn start_ai_bots<R: Runtime>(app: AppHandle<R>) {
         };
         let mcp = bots.mcp(&app);
         for name in local_mcp::marked(&dir) {
-            if mcp.ticket() != Some(0) {
+            if bots.closing.load(Ordering::Acquire) || mcp.ticket() != Some(0) {
                 break;
             }
             match bots.get(&dir, &name).await {
                 Ok(bot) => {
-                    if mcp.ticket() != Some(0) {
+                    if bots.closing.load(Ordering::Acquire) || mcp.ticket() != Some(0) {
                         break;
                     }
                     let engine = mcp.engine(&dir, &name, &bot.bot);
@@ -882,7 +915,9 @@ pub fn start_ai_bots<R: Runtime>(app: AppHandle<R>) {
                 }
             }
         }
-        bots.mcp(&app).follow(&dir).await;
+        if !bots.closing.load(Ordering::Acquire) {
+            mcp.follow(&dir).await;
+        }
     });
 }
 
@@ -940,6 +975,99 @@ mod tests {
         assert_eq!(saved["token_sha256"], "");
         assert!(!Access::open(&account).verify(token, 2));
         assert!(!dir.join(name).join(local_mcp::MARKER_FILE).exists());
+    }
+
+    #[tokio::test]
+    async fn wipe_all_stops_startup_before_the_second_marked_bot_opens() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("bots");
+        let bots = LocalBots::default();
+        drop(seed(&dir, &bots, "first").await);
+        let root = bot::create_root(&dir, "second").unwrap();
+        let password = "disposable second bot";
+        let second = crate::headless_account::HeadlessAccount::open(
+            root.join(bot::ACCOUNT_DIR),
+            Protector::Password(password),
+            true,
+        )
+        .await
+        .unwrap();
+        second.shutdown().await;
+        drop(second);
+        local_mcp::mark(&dir, "second", true).unwrap();
+        let marked = local_mcp::marked(&dir);
+        assert_eq!(marked, ["first", "second"]);
+        drop(bots.get(&dir, &marked[0]).await.unwrap());
+
+        // A startup already queued for the list lock must see the wipe
+        // intent even if it acquires that lock before the wipe itself.
+        let held = bots.loaded.lock().await;
+        let next = bots.get_with_protector(&dir, &marked[1], Protector::Password(password));
+        let wipe = bots.wipe_all(&dir);
+        tokio::pin!(next, wipe);
+        tokio::select! {
+            biased;
+            _ = &mut next => panic!("opening did not wait for the registry"),
+            _ = &mut wipe => panic!("wipe did not wait for the registry"),
+            () = std::future::ready(()) => {}
+        }
+        drop(held);
+        let refused = next.await;
+        assert!(matches!(refused, Err(error) if error.code == "store_unavailable"));
+        assert_eq!(wipe.await, 2);
+        assert!(matches!(bots.get(&dir, &marked[1]).await,
+            Err(error) if error.code == "store_unavailable"));
+        assert!(bots.loaded.lock().await.is_empty());
+        assert!(!dir.exists());
+    }
+
+    #[tokio::test]
+    async fn wipe_all_closes_an_open_and_an_interrupted_bot_before_removal() {
+        use crate::headless_account::HOLD_NETWORK_START;
+        use std::time::Duration;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("bots");
+        let bots = LocalBots::default();
+        let (open, _) = seed(&dir, &bots, "open").await;
+        let live = Arc::downgrade(&open.account);
+        let mcp = bots.mcp.get_or_init(|| LocalMcp::new(Arc::new(|| None)));
+        drop(mcp.engine(&dir, "open", &open.bot));
+        assert_eq!(mcp.enabled().len(), 1);
+        drop(open);
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let path = dir.clone();
+        let mirrors = bots.mirrors.clone();
+        let opening = tokio::spawn(HOLD_NETWORK_START.scope(entered.clone(), async move {
+            LoadedBot::open(
+                &path,
+                "interrupted",
+                Protector::Password("temporary password"),
+                true,
+                Default::default(),
+                mirrors,
+            )
+            .await
+        }));
+        tokio::time::timeout(Duration::from_secs(30), entered.notified())
+            .await
+            .unwrap();
+        opening.abort();
+        assert!(opening.await.err().unwrap().is_cancelled());
+        assert_eq!(bots.loaded.lock().await.len(), 1);
+        for name in ["open", "interrupted"] {
+            assert!(crate::headless_account::is_initialized(
+                &dir.join(name).join(bot::ACCOUNT_DIR)
+            ));
+        }
+        let wiped = tokio::time::timeout(Duration::from_secs(30), bots.wipe_all(&dir))
+            .await
+            .unwrap();
+        assert_eq!(wiped, 2, "both accounts must release their instance locks");
+        assert!(mcp.enabled().is_empty());
+        assert!(live.upgrade().is_none());
+        assert!(bots.loaded.lock().await.is_empty());
+        assert!(!dir.exists());
+        assert!(temp.path().is_dir());
     }
 
     struct BadgeAccount {

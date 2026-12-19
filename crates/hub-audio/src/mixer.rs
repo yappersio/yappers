@@ -568,6 +568,10 @@ mod tests {
             .mix_voices_with_sounds(voices, None, std::iter::empty())
             .unwrap()
             .unwrap();
-        assert_eq!(*mix.last().unwrap(), 100, "the only audible voice must be in the mix");
+        assert_eq!(
+            *mix.last().unwrap(),
+            100,
+            "the only audible voice must be in the mix"
+        );
     }
 }

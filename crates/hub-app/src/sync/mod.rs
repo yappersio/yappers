@@ -42,8 +42,8 @@ pub use relationship_registry::{
     PersistedRelationshipDocument, RelationshipDocumentRegistry, RelationshipDocumentRegistryError,
 };
 pub use relationship_session::{RelationshipSyncSession, RelationshipSyncSessionError};
+#[cfg(test)]
+pub(crate) use session::set_commit_admitted_hook_for_app;
 pub use session::{
     DocumentSyncProgress, DocumentSyncReceive, DocumentSyncSession, DocumentSyncSessionError,
 };
-#[cfg(test)]
-pub(crate) use session::set_commit_admitted_hook_for_app;

@@ -3953,6 +3953,13 @@ impl ScopedRoomUseCases {
         )
     }
 
+    /// Run the normal bundle discovery jobs for an offline scale fixture
+    /// that has no live sweep worker.
+    #[cfg(feature = "scale-lab")]
+    pub fn lab_discover_bundle_sources(&self, room_id: RoomId) -> Result<(), ScopedRoomError> {
+        key_bundle_sources::drain_for_test(&self.app, room_id)
+    }
+
     /// Finishes the action's required owned work before authoring. A genuinely
     /// large backlog stays Pending after the shared deadline and is safe to retry.
     fn settle_permissions_held(

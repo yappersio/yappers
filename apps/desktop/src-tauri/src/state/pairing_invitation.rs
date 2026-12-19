@@ -117,7 +117,7 @@ impl DesktopState {
     }
 
     /// Opens the code and stores its shown state; the caller spawns the X0 wait.
-    #[cfg(any(test, feature = "swarm-hooks"))]
+    #[cfg(test)]
     pub async fn begin_pairing_invitation(
         &self,
     ) -> Result<

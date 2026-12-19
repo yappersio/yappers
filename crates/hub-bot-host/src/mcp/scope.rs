@@ -25,16 +25,28 @@ pub enum Target {
     /// Every DM (the bot's, or for the owner's grants the owner's).
     AllDms,
     /// The DM with this account.
-    Dm { account: String },
+    Dm {
+        account: String,
+    },
     /// Every Space the bot is in (each Space's AI consent still applies).
     AllSpaces,
-    Space { space: String },
+    Space {
+        space: String,
+    },
     /// One channel of a Space, private or not.
-    Channel { space: String, channel: String },
+    Channel {
+        space: String,
+        channel: String,
+    },
     /// Members holding this role in this Space.
-    Role { space: String, role: String },
+    Role {
+        space: String,
+        role: String,
+    },
     /// This person, wherever they write (and the DM with them).
-    Person { account: String },
+    Person {
+        account: String,
+    },
     /// The bot's owners and the account open in the desktop app.
     Owner,
 }
@@ -305,7 +317,10 @@ mod tests {
     }
 
     fn person(account: &str, roles: &[&str]) -> Actor {
-        Actor::member(account, Some(roles.iter().map(|r| (*r).to_owned()).collect()))
+        Actor::member(
+            account,
+            Some(roles.iter().map(|r| (*r).to_owned()).collect()),
+        )
     }
 
     /// The table: scope x place x actor -> allow.
@@ -335,43 +350,342 @@ mod tests {
             }],
         };
         let rows: Vec<(&str, Scope, Place, Actor, Private<'_>, bool)> = vec![
-            ("empty scope", Scope::default(), channel("general", false), Actor::none(), none, false),
-            ("all spaces, public channel", Scope::of(vec![Target::AllSpaces]), channel("general", false), Actor::none(), none, true),
-            ("all spaces, private channel", Scope::of(vec![Target::AllSpaces]), channel("staff", true), Actor::none(), none, false),
-            ("all spaces, private granted", Scope::of(vec![Target::AllSpaces]), channel("granted", true), Actor::none(), granted, true),
-            ("all spaces, not a DM", Scope::of(vec![Target::AllSpaces]), Place::Dm("bob".into()), Actor::none(), none, false),
-            ("all spaces, whole Space", Scope::of(vec![Target::AllSpaces]), Place::Space(S.into()), Actor::none(), none, true),
-            ("one Space, other Space", Scope::of(vec![Target::Space { space: S.into() }]), Place::Space(OTHER.into()), Actor::none(), none, false),
-            ("Space except a channel: that channel", space_x_except_private.clone(), channel("general", false), Actor::none(), none, false),
-            ("Space except a channel: another", space_x_except_private, channel("random", false), Actor::none(), none, true),
-            ("explicit private channel", Scope::of(vec![Target::Channel { space: S.into(), channel: "staff".into() }]), channel("staff", true), Actor::none(), none, true),
-            ("channel target, whole Space", Scope::of(vec![Target::Channel { space: S.into(), channel: "staff".into() }]), Place::Space(S.into()), Actor::none(), none, false),
-            ("all DMs", Scope::of(vec![Target::AllDms]), Place::Dm("bob".into()), person("bob", &[]), none, true),
-            ("all DMs, not a channel", Scope::of(vec![Target::AllDms]), channel("general", false), person("bob", &[]), none, false),
-            ("one DM, its peer", Scope::of(vec![Target::Dm { account: "bob".into() }]), Place::Dm("bob".into()), Actor::none(), none, true),
-            ("one DM, another peer", Scope::of(vec![Target::Dm { account: "bob".into() }]), Place::Dm("carol".into()), Actor::none(), none, false),
-            ("person: their message anywhere", Scope::of(vec![Target::Person { account: "bob".into() }]), channel("general", false), person("bob", &[]), none, true),
-            ("person: someone else's message", Scope::of(vec![Target::Person { account: "bob".into() }]), channel("general", false), person("carol", &[]), none, false),
-            ("person: their DM", Scope::of(vec![Target::Person { account: "bob".into() }]), Place::Dm("bob".into()), Actor::none(), none, true),
-            ("person: no actor in a channel", Scope::of(vec![Target::Person { account: "bob".into() }]), channel("general", false), Actor::none(), none, false),
-            ("role: a member holding it", mods_except_alice.clone(), channel("general", false), person("bob", &["mods"]), none, true),
-            ("role: excluded member", mods_except_alice.clone(), channel("general", false), person("alice", &["mods"]), none, false),
-            ("role: member without it", mods_except_alice.clone(), channel("general", false), person("carol", &[]), none, false),
-            ("role: other Space", mods_except_alice, Place::Channel { space: OTHER.into(), channel: "general".into(), private: false }, person("bob", &["mods"]), none, false),
-            ("owner: the owner's message", Scope::of(vec![Target::Owner]), channel("general", false), person("owner", &[]), none, true),
-            ("owner: the owner's DM", Scope::of(vec![Target::Owner]), Place::Dm("owner".into()), Actor::none(), none, true),
-            ("owner: anyone else", Scope::of(vec![Target::Owner]), channel("general", false), person("bob", &[]), none, false),
-            ("all DMs except one", Scope { include: vec![Target::AllDms], exclude: vec![Target::Dm { account: "bob".into() }] }, Place::Dm("bob".into()), person("bob", &[]), none, false),
+            (
+                "empty scope",
+                Scope::default(),
+                channel("general", false),
+                Actor::none(),
+                none,
+                false,
+            ),
+            (
+                "all spaces, public channel",
+                Scope::of(vec![Target::AllSpaces]),
+                channel("general", false),
+                Actor::none(),
+                none,
+                true,
+            ),
+            (
+                "all spaces, private channel",
+                Scope::of(vec![Target::AllSpaces]),
+                channel("staff", true),
+                Actor::none(),
+                none,
+                false,
+            ),
+            (
+                "all spaces, private granted",
+                Scope::of(vec![Target::AllSpaces]),
+                channel("granted", true),
+                Actor::none(),
+                granted,
+                true,
+            ),
+            (
+                "all spaces, not a DM",
+                Scope::of(vec![Target::AllSpaces]),
+                Place::Dm("bob".into()),
+                Actor::none(),
+                none,
+                false,
+            ),
+            (
+                "all spaces, whole Space",
+                Scope::of(vec![Target::AllSpaces]),
+                Place::Space(S.into()),
+                Actor::none(),
+                none,
+                true,
+            ),
+            (
+                "one Space, other Space",
+                Scope::of(vec![Target::Space { space: S.into() }]),
+                Place::Space(OTHER.into()),
+                Actor::none(),
+                none,
+                false,
+            ),
+            (
+                "Space except a channel: that channel",
+                space_x_except_private.clone(),
+                channel("general", false),
+                Actor::none(),
+                none,
+                false,
+            ),
+            (
+                "Space except a channel: another",
+                space_x_except_private,
+                channel("random", false),
+                Actor::none(),
+                none,
+                true,
+            ),
+            (
+                "explicit private channel",
+                Scope::of(vec![Target::Channel {
+                    space: S.into(),
+                    channel: "staff".into(),
+                }]),
+                channel("staff", true),
+                Actor::none(),
+                none,
+                true,
+            ),
+            (
+                "channel target, whole Space",
+                Scope::of(vec![Target::Channel {
+                    space: S.into(),
+                    channel: "staff".into(),
+                }]),
+                Place::Space(S.into()),
+                Actor::none(),
+                none,
+                false,
+            ),
+            (
+                "all DMs",
+                Scope::of(vec![Target::AllDms]),
+                Place::Dm("bob".into()),
+                person("bob", &[]),
+                none,
+                true,
+            ),
+            (
+                "all DMs, not a channel",
+                Scope::of(vec![Target::AllDms]),
+                channel("general", false),
+                person("bob", &[]),
+                none,
+                false,
+            ),
+            (
+                "one DM, its peer",
+                Scope::of(vec![Target::Dm {
+                    account: "bob".into(),
+                }]),
+                Place::Dm("bob".into()),
+                Actor::none(),
+                none,
+                true,
+            ),
+            (
+                "one DM, another peer",
+                Scope::of(vec![Target::Dm {
+                    account: "bob".into(),
+                }]),
+                Place::Dm("carol".into()),
+                Actor::none(),
+                none,
+                false,
+            ),
+            (
+                "person: their message anywhere",
+                Scope::of(vec![Target::Person {
+                    account: "bob".into(),
+                }]),
+                channel("general", false),
+                person("bob", &[]),
+                none,
+                true,
+            ),
+            (
+                "person: someone else's message",
+                Scope::of(vec![Target::Person {
+                    account: "bob".into(),
+                }]),
+                channel("general", false),
+                person("carol", &[]),
+                none,
+                false,
+            ),
+            (
+                "person: their DM",
+                Scope::of(vec![Target::Person {
+                    account: "bob".into(),
+                }]),
+                Place::Dm("bob".into()),
+                Actor::none(),
+                none,
+                true,
+            ),
+            (
+                "person: no actor in a channel",
+                Scope::of(vec![Target::Person {
+                    account: "bob".into(),
+                }]),
+                channel("general", false),
+                Actor::none(),
+                none,
+                false,
+            ),
+            (
+                "role: a member holding it",
+                mods_except_alice.clone(),
+                channel("general", false),
+                person("bob", &["mods"]),
+                none,
+                true,
+            ),
+            (
+                "role: excluded member",
+                mods_except_alice.clone(),
+                channel("general", false),
+                person("alice", &["mods"]),
+                none,
+                false,
+            ),
+            (
+                "role: member without it",
+                mods_except_alice.clone(),
+                channel("general", false),
+                person("carol", &[]),
+                none,
+                false,
+            ),
+            (
+                "role: other Space",
+                mods_except_alice,
+                Place::Channel {
+                    space: OTHER.into(),
+                    channel: "general".into(),
+                    private: false,
+                },
+                person("bob", &["mods"]),
+                none,
+                false,
+            ),
+            (
+                "owner: the owner's message",
+                Scope::of(vec![Target::Owner]),
+                channel("general", false),
+                person("owner", &[]),
+                none,
+                true,
+            ),
+            (
+                "owner: the owner's DM",
+                Scope::of(vec![Target::Owner]),
+                Place::Dm("owner".into()),
+                Actor::none(),
+                none,
+                true,
+            ),
+            (
+                "owner: anyone else",
+                Scope::of(vec![Target::Owner]),
+                channel("general", false),
+                person("bob", &[]),
+                none,
+                false,
+            ),
+            (
+                "all DMs except one",
+                Scope {
+                    include: vec![Target::AllDms],
+                    exclude: vec![Target::Dm {
+                        account: "bob".into(),
+                    }],
+                },
+                Place::Dm("bob".into()),
+                person("bob", &[]),
+                none,
+                false,
+            ),
             // Review finding 5: a who target passes the private gate too.
-            ("person: private channel not granted", Scope::of(vec![Target::Person { account: "bob".into() }]), channel("staff", true), person("bob", &[]), none, false),
-            ("person: private channel granted", Scope::of(vec![Target::Person { account: "bob".into() }]), channel("granted", true), person("bob", &[]), granted, true),
-            ("person: private channel named here", Scope::of(vec![Target::Person { account: "bob".into() }, Target::Channel { space: S.into(), channel: "staff".into() }]), channel("staff", true), person("bob", &[]), none, true),
-            ("role: private channel not granted", Scope::of(vec![Target::Role { space: S.into(), role: "mods".into() }]), channel("staff", true), person("bob", &["mods"]), none, false),
-            ("owner: private channel not granted", Scope::of(vec![Target::Owner]), channel("staff", true), person("owner", &[]), none, false),
+            (
+                "person: private channel not granted",
+                Scope::of(vec![Target::Person {
+                    account: "bob".into(),
+                }]),
+                channel("staff", true),
+                person("bob", &[]),
+                none,
+                false,
+            ),
+            (
+                "person: private channel granted",
+                Scope::of(vec![Target::Person {
+                    account: "bob".into(),
+                }]),
+                channel("granted", true),
+                person("bob", &[]),
+                granted,
+                true,
+            ),
+            (
+                "person: private channel named here",
+                Scope::of(vec![
+                    Target::Person {
+                        account: "bob".into(),
+                    },
+                    Target::Channel {
+                        space: S.into(),
+                        channel: "staff".into(),
+                    },
+                ]),
+                channel("staff", true),
+                person("bob", &[]),
+                none,
+                true,
+            ),
+            (
+                "role: private channel not granted",
+                Scope::of(vec![Target::Role {
+                    space: S.into(),
+                    role: "mods".into(),
+                }]),
+                channel("staff", true),
+                person("bob", &["mods"]),
+                none,
+                false,
+            ),
+            (
+                "owner: private channel not granted",
+                Scope::of(vec![Target::Owner]),
+                channel("staff", true),
+                person("owner", &[]),
+                none,
+                false,
+            ),
             // Review finding 8: unknown roles fail closed against a role exclusion.
-            ("unknown roles, role excluded", Scope { include: vec![Target::AllSpaces], exclude: vec![Target::Role { space: S.into(), role: "mods".into() }] }, channel("general", false), Actor::member("bob", None), none, false),
-            ("unknown roles, no role excluded", Scope::of(vec![Target::AllSpaces]), channel("general", false), Actor::member("bob", None), none, true),
-            ("unknown roles, exclusion elsewhere", Scope { include: vec![Target::AllSpaces], exclude: vec![Target::Role { space: OTHER.into(), role: "mods".into() }] }, channel("general", false), Actor::member("bob", None), none, true),
+            (
+                "unknown roles, role excluded",
+                Scope {
+                    include: vec![Target::AllSpaces],
+                    exclude: vec![Target::Role {
+                        space: S.into(),
+                        role: "mods".into(),
+                    }],
+                },
+                channel("general", false),
+                Actor::member("bob", None),
+                none,
+                false,
+            ),
+            (
+                "unknown roles, no role excluded",
+                Scope::of(vec![Target::AllSpaces]),
+                channel("general", false),
+                Actor::member("bob", None),
+                none,
+                true,
+            ),
+            (
+                "unknown roles, exclusion elsewhere",
+                Scope {
+                    include: vec![Target::AllSpaces],
+                    exclude: vec![Target::Role {
+                        space: OTHER.into(),
+                        role: "mods".into(),
+                    }],
+                },
+                channel("general", false),
+                Actor::member("bob", None),
+                none,
+                true,
+            ),
         ];
         for (name, scope, place, actor, private, expected) in rows {
             assert_eq!(
@@ -392,7 +706,13 @@ mod tests {
         assert!(scope.names_channel(S, "c") && !scope.names_channel(S, "d"));
         assert!(Scope::of(vec![Target::Owner]).reaches_dms());
         assert!(!Scope::default().any());
-        let json = serde_json::to_value(Scope::of(vec![Target::Dm { account: "a".into() }])).unwrap();
-        assert_eq!(json["include"][0], serde_json::json!({"kind": "dm", "account": "a"}));
+        let json = serde_json::to_value(Scope::of(vec![Target::Dm {
+            account: "a".into(),
+        }]))
+        .unwrap();
+        assert_eq!(
+            json["include"][0],
+            serde_json::json!({"kind": "dm", "account": "a"})
+        );
     }
 }

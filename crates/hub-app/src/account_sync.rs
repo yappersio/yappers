@@ -350,11 +350,8 @@ impl AccountSyncUseCases {
         // A sibling's newest device declaration can arrive on any sync path, including the
         // deferred or unchanged-catalog path that skips checkpoint maintenance. Refresh the
         // label cache before the Devices page re-reads the governance-backed device list.
-        if own_devices_need_refresh(
-            retries,
-            report.manifest_refreshed,
-            committed_core_changes,
-        ) || self.app.own_devices_refresh_needed(report.account_id)
+        if own_devices_need_refresh(retries, report.manifest_refreshed, committed_core_changes)
+            || self.app.own_devices_refresh_needed(report.account_id)
         {
             self.app.refresh_own_devices(report.account_id);
         }
@@ -850,8 +847,7 @@ impl AccountSyncUseCases {
             let sync = self
                 .sync_entry(node, target.clone(), identity.account_id(), core, &mut pass)
                 .await?;
-            *committed_core_changes =
-                committed_core_changes.saturating_add(sync.applied_changes);
+            *committed_core_changes = committed_core_changes.saturating_add(sync.applied_changes);
             progress.tick();
             if document_changed || sync.applied_changes > 0 || sync.mailbox_changed {
                 reports.push(AccountDocumentSyncReport {

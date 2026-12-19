@@ -161,7 +161,11 @@ fn android_panic_survives_restart_sealed_and_only_the_latest_is_exported() {
     let path = root.path().join("logs/last-panic.log");
     assert!(!String::from_utf8_lossy(&fs::read(&path).unwrap()).contains("panic"));
     let snapshot = open().snapshot().unwrap();
-    assert!(snapshot.iter().any(|(_, text)| text.contains("previous run")));
+    assert!(
+        snapshot
+            .iter()
+            .any(|(_, text)| text.contains("previous run"))
+    );
     let latest = snapshot
         .iter()
         .find(|(name, _)| name == "last-panic.log")
@@ -186,7 +190,11 @@ fn android_export_reads_only_bounded_redacted_crash_files() {
     }
     let crashes = android_crashes(root.path());
     assert_eq!(crashes.len(), 2);
-    assert!(crashes.iter().all(|(_, text)| text == "password=[redacted]"));
+    assert!(
+        crashes
+            .iter()
+            .all(|(_, text)| text == "password=[redacted]")
+    );
     fs::write(root.path().join("last-main.crash"), vec![0; 32 * 1024 + 1]).unwrap();
     assert_eq!(android_crashes(root.path())[0].0, "last-yapp.crash");
 }

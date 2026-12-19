@@ -317,7 +317,7 @@ mod tests {
             services: Vec::new(),
             disk_path: None,
         };
-        let client = reqwest::Client::new();
+        let client = crate::scrape_client().unwrap();
         let fetch = tokio::spawn(async move {
             let mut host = HostState::default();
             fetch_once(&config, &client, &mut host).await

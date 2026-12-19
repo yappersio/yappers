@@ -25,7 +25,10 @@ fn main() {
         let normalised = prepare_sound_clip(&bytes, SoundClipTrim::new(0, ms)).unwrap();
         let ogg = encode_sound_clip(&normalised.clip).unwrap();
         // The host loads the shipped file with this decoder; prove it round-trips.
-        assert_eq!(decode_sound_clip(&ogg).unwrap().duration_ms(), normalised.clip.duration_ms());
+        assert_eq!(
+            decode_sound_clip(&ogg).unwrap().duration_ms(),
+            normalised.clip.duration_ms()
+        );
         let name = path.file_stem().unwrap().to_string_lossy();
         fs::write(out_dir.join(format!("{name}.ogg")), &ogg).unwrap();
         println!(

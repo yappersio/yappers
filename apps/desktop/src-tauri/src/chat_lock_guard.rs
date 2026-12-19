@@ -1540,11 +1540,13 @@ pub(crate) fn refuses(
     headers: &HeaderMap,
 ) -> bool {
     match spec {
-        TargetSpec::BinaryNested(object, key, kind) => match binary_target(payload, object, key, *kind) {
-            Some(target) => state.chat_lock_blocks(target),
-            // The handler refuses the same malformed metadata; fail closed in the guard too.
-            None => true,
-        },
+        TargetSpec::BinaryNested(object, key, kind) => {
+            match binary_target(payload, object, key, *kind) {
+                Some(target) => state.chat_lock_blocks(target),
+                // The handler refuses the same malformed metadata; fail closed in the guard too.
+                None => true,
+            }
+        }
         _ => target_from_request(spec, payload, headers)
             .is_some_and(|target| state.chat_lock_blocks(target)),
     }
@@ -2258,10 +2260,7 @@ mod tests {
         let locked_room = crate::state::encode_id(&[8; 32]);
         let open_room = crate::state::encode_id(&[10; 32]);
         state.chat_lock_set_session_for_test(true);
-        for target in [
-            format!("dm:{locked_dm}"),
-            format!("group:{locked_room}"),
-        ] {
+        for target in [format!("dm:{locked_dm}"), format!("group:{locked_room}")] {
             state
                 .chat_lock_set(
                     &target,
@@ -2293,19 +2292,51 @@ mod tests {
             }
         };
         for binary in [true, false] {
-            assert!(refuses(&state, dm, &body(serde_json::json!({
-                "request": { "peerAccountId": locked_dm, "fileName": "a.xdc" }
-            }), binary), &HeaderMap::new()));
-            assert!(!refuses(&state, dm, &body(serde_json::json!({
-                "request": { "peerAccountId": open_dm, "fileName": "a.xdc" }
-            }), binary), &HeaderMap::new()));
+            assert!(refuses(
+                &state,
+                dm,
+                &body(
+                    serde_json::json!({
+                        "request": { "peerAccountId": locked_dm, "fileName": "a.xdc" }
+                    }),
+                    binary
+                ),
+                &HeaderMap::new()
+            ));
+            assert!(!refuses(
+                &state,
+                dm,
+                &body(
+                    serde_json::json!({
+                        "request": { "peerAccountId": open_dm, "fileName": "a.xdc" }
+                    }),
+                    binary
+                ),
+                &HeaderMap::new()
+            ));
             for spec in [room, room_app] {
-                assert!(refuses(&state, spec, &body(serde_json::json!({
-                    "request": { "roomId": locked_room, "channelId": open_room, "fileName": "a.xdc", "resetState": false }
-                }), binary), &HeaderMap::new()));
-                assert!(!refuses(&state, spec, &body(serde_json::json!({
-                    "request": { "roomId": open_room, "channelId": locked_room, "fileName": "a.xdc", "resetState": false }
-                }), binary), &HeaderMap::new()));
+                assert!(refuses(
+                    &state,
+                    spec,
+                    &body(
+                        serde_json::json!({
+                            "request": { "roomId": locked_room, "channelId": open_room, "fileName": "a.xdc", "resetState": false }
+                        }),
+                        binary
+                    ),
+                    &HeaderMap::new()
+                ));
+                assert!(!refuses(
+                    &state,
+                    spec,
+                    &body(
+                        serde_json::json!({
+                            "request": { "roomId": open_room, "channelId": locked_room, "fileName": "a.xdc", "resetState": false }
+                        }),
+                        binary
+                    ),
+                    &HeaderMap::new()
+                ));
             }
         }
         for malformed in [
@@ -2316,7 +2347,12 @@ mod tests {
         ] {
             for binary in [true, false] {
                 assert!(
-                    refuses(&state, dm, &body(malformed.clone(), binary), &HeaderMap::new()),
+                    refuses(
+                        &state,
+                        dm,
+                        &body(malformed.clone(), binary),
+                        &HeaderMap::new()
+                    ),
                     "malformed metadata must be refused before any handler"
                 );
             }
@@ -2327,7 +2363,12 @@ mod tests {
             out.extend_from_slice(b"[]");
             out
         };
-        assert!(refuses(&state, dm, &InvokeBody::Raw(raw_array), &HeaderMap::new()));
+        assert!(refuses(
+            &state,
+            dm,
+            &InvokeBody::Raw(raw_array),
+            &HeaderMap::new()
+        ));
     }
 
     #[test]

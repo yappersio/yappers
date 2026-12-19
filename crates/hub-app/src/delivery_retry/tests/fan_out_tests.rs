@@ -349,14 +349,21 @@ impl FanOutFixture {
             self.peer.device.generation(),
         )
         .unwrap();
-        self.app
+        let retry = self
+            .app
             .delivery_retry()
             .with_direct_send_hook(hook)
             .with_mailbox_submit_hook(mailbox_submit)
-            .with_live_link_hook(live_link)
-            .flush_route_configured(endpoint, target, Some(&refresh), batch)
-            .await
-            .unwrap()
+            .with_live_link_hook(live_link);
+        let flush = retry.flush_route_configured(endpoint, target, Some(&refresh), batch);
+        // The restart case nests several flushes and runs on a normal
+        // test-thread stack. Keep the route future small in its callers.
+        let bytes = std::mem::size_of_val(&flush);
+        assert!(
+            bytes < 16 * 1024,
+            "route flush future occupies {bytes} bytes"
+        );
+        flush.await.unwrap()
     }
 
     fn delivery(&self) -> hub_store::OutboxDelivery {

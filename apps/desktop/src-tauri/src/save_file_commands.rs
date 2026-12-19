@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 // Android saves its logs through `android_logs.rs`; the logs file here is the desktop's.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::{
-    log_capture::{self, time_range, LOG_FILES_MAX_BYTES},
+    log_capture::{self, LOG_FILES_MAX_BYTES, time_range},
     log_redaction::redact_secrets,
 };
 
