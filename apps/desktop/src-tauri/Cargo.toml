@@ -107,7 +107,7 @@ blake3.workspace = true
 # Log archive writing and mini app reading; deflate is needed because real
 # `.xdc` bundles are usually deflated, not stored. 9.x for
 # RUSTSEC-2026-0367/0368/0369/0429 (extraction bugs; we never extract).
-zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 minisign-verify = "=0.2.5"
