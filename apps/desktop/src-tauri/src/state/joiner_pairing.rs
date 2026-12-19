@@ -107,15 +107,8 @@ impl JoinerPairingAttempt {
         }
     }
 
-    /// Runs this attempt to completion (or, with an already-fired `cancel`,
-    /// to cancellation). For `Recovery`, cancellation is destructive: it
-    /// calls `request_pairing_discard` then `finish_pairing_discard` on the
-    /// store, permanently marking the persisted attempt non-resumable (see
-    /// `hub_app::pairing_joiner::recovery::PendingPairingRecovery::
-    /// complete_until`). Only use this for a genuine cancel/discard; a
-    /// stale-but-otherwise-healthy `Recovery` reservation that must stay
-    /// resumable is released by simply dropping it instead (see
-    /// `resolve_pairing_start`'s `Stale { destroy: false, .. }` handling).
+    /// Cancellation stops the transport. The store arbitrates unbound discard
+    /// against staging. A recovery stays resumable until explicit discard.
     pub async fn complete<F>(
         self,
         cancel: oneshot::Receiver<()>,
@@ -206,15 +199,7 @@ impl StartingPairing {
     /// The state to restore when this reservation turns out to be stale,
     /// cancelled, or fails to start.
     ///
-    /// `destroy` distinguishes the two outcomes `Recovery` can have:
-    /// - `true` (an explicit user cancel, or `Fresh` unconditionally):
-    ///   matches cancelling an `Active` recovery today — the persisted
-    ///   attempt was (or will be) destructively discarded, so the correct
-    ///   in-memory rendering is `Idle`, not a resurrected `Recovery`.
-    /// - `false` (shutdown or another non-destructive reason): the
-    ///   persisted attempt was left untouched (its endpoint was simply
-    ///   dropped, never routed through the discard-triggering cancel path),
-    ///   so the prior `Recovery` snapshot is restored exactly.
+    /// Only a cancelled return to setup before installation discards recovery.
     fn restore_state(&self, destroy: bool) -> JoinerPairingState {
         match &self.kind {
             StartingKind::Fresh => JoinerPairingState::Idle,
@@ -480,7 +465,8 @@ impl DesktopState {
         }
     }
 
-    /// End an explicitly refreshed, unbound QR before reserving its replacement.
+    /// A refresh either claims an unbound attempt or joins the cancellation
+    /// already requested by Back. Never wait while holding operations.
     async fn retire_waiting_pairing(&self) -> Result<bool, DesktopStateError> {
         let (attempt_id, done) = {
             let _operation = self.operations.write().await;
@@ -495,7 +481,8 @@ impl DesktopState {
             let JoinerPairingState::Active(active) = &mut *pairing else {
                 return Ok(false);
             };
-            if active.stage != ActivePairingStage::Waiting {
+            let draining = active.stage == ActivePairingStage::Cancelling;
+            if !draining && !matches!(active.stage, ActivePairingStage::Waiting | ActivePairingStage::Connecting) {
                 return Err(DesktopStateError::PairingInProgress);
             }
             let mut slot = self
@@ -511,7 +498,7 @@ impl DesktopState {
             if !matches!(*slot, Some(JoinerPairingTaskSlot::Running(_))) {
                 return Err(DesktopStateError::PairingRecovery);
             }
-            if !self
+            if !draining && !self
                 .app
                 .store()
                 .discard_unbound_pairing(active.session_id)
@@ -624,8 +611,7 @@ impl DesktopState {
         // (see `reserve_account_lifecycle`) takes priority; report the same
         // `AccountExists` its commit will produce rather than racing it.
         self.require_account_lifecycle_idle()?;
-        self.require_fresh_pairing_allowed()?;
-        self.reap_pairing_task().await?;
+        self.require_joiner_pairing_inactive()?;
         let relays = self.relay_settings.choice();
         let attempt_id = self.next_pairing_attempt.fetch_add(1, Ordering::AcqRel) + 1;
         let mut pairing = self
@@ -662,7 +648,6 @@ impl DesktopState {
         // See `reserve_fresh_pairing_start`: an in-flight account create/
         // import wins over a recovery start too.
         self.require_account_lifecycle_idle()?;
-        self.reap_pairing_task().await?;
         let relays = self.relay_settings.choice();
         let attempt_id = self.next_pairing_attempt.fetch_add(1, Ordering::AcqRel) + 1;
         let mut pairing = self
@@ -747,11 +732,6 @@ impl DesktopState {
                 if destroy {
                     self.discard_pairing_attempt(attempt).await;
                 } else {
-                    // Preserve the persisted resumable attempt: release the
-                    // endpoint via `Drop` only, never through
-                    // `complete_until`'s cancel path (which would call
-                    // `request_pairing_discard` and permanently mark the
-                    // attempt non-resumable).
                     drop(attempt);
                 }
                 if let Some(done) = done {
@@ -783,14 +763,15 @@ impl DesktopState {
                 return PairingStartOutcome::Stale {
                     error: DesktopStateError::StateUnavailable,
                     done: None,
-                    destroy: true,
+                    destroy: matches!(stage, ActivePairingStage::Waiting | ActivePairingStage::Connecting),
                 };
             }
         };
         let (done, is_reservation_stale, destroy, restore, stale_error) = match &*pairing {
             JoinerPairingState::Starting(starting) if starting.attempt_id == attempt_id => {
                 let is_fresh = matches!(starting.kind, StartingKind::Fresh);
-                let destroy = is_fresh || starting.cancelled == Some(CancelReason::User);
+                let destroy = is_fresh || (starting.cancelled == Some(CancelReason::User)
+                    && matches!(starting.kind, StartingKind::Recovery { stage: None, .. }));
                 (
                     Arc::clone(&starting.done),
                     starting.cancelled.is_some(),
@@ -807,7 +788,7 @@ impl DesktopState {
                 return PairingStartOutcome::Stale {
                     error: DesktopStateError::StateUnavailable,
                     done: None,
-                    destroy: true,
+                    destroy: matches!(stage, ActivePairingStage::Waiting | ActivePairingStage::Connecting),
                 };
             }
         };
@@ -905,13 +886,20 @@ impl DesktopState {
         }
     }
 
-    /// Discards a produced-but-stale `PendingDevicePairing`/
-    /// `PendingPairingRecovery` through its own normal cancel/discard path:
-    /// an already-fired cancel wins the race inside `complete_until`, which
-    /// closes the pairing endpoint and discards the staged store data. Only
-    /// use this when that destructive outcome is intended (see
-    /// `JoinerPairingAttempt::complete`'s doc comment).
+    /// A user can explicitly leave an unconfirmed recovery during its start.
+    /// An ordinary pause never takes this path.
     async fn discard_pairing_attempt(&self, attempt: JoinerPairingAttempt) {
+        if let JoinerPairingAttempt::Recovery(recovery) = attempt {
+            let session = recovery.session_id();
+            drop(recovery);
+            if self.app.pairing_recovery_status().is_ok_and(|status| status.is_some_and(|s| {
+                s.session_id == session && s.stage.is_none() && s.kind == hub_app::PairingRecoveryKind::Resumable
+            })) && self.app.store().request_pairing_discard(session).is_ok()
+            {
+                let _ = self.app.store().finish_pairing_discard(session).await;
+            }
+            return;
+        }
         let (cancel_tx, cancel_rx) = oneshot::channel();
         let _ = cancel_tx.send(());
         // Boxed: inline, the whole pairing completion would sit in every pairing start future.
@@ -1184,56 +1172,6 @@ impl DesktopState {
         }
     }
 
-    fn require_fresh_pairing_allowed(&self) -> Result<(), DesktopStateError> {
-        match *self
-            .joiner_pairing
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
-        {
-            JoinerPairingState::Idle | JoinerPairingState::Failed { .. } => Ok(()),
-            JoinerPairingState::Starting(_) | JoinerPairingState::Active(_) => {
-                Err(DesktopStateError::PairingInProgress)
-            }
-            JoinerPairingState::Recovery { .. } | JoinerPairingState::DiscardRequired { .. } => {
-                Err(DesktopStateError::PairingRecovery)
-            }
-        }
-    }
-
-    async fn reap_pairing_task(&self) -> Result<(), DesktopStateError> {
-        let mut slot = self
-            .joiner_pairing_task
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
-        match slot.take() {
-            Some(JoinerPairingTaskSlot::Pending(mut receiver)) => match receiver.try_recv() {
-                Ok(done) => {
-                    let mut done = done;
-                    if task_running(&mut done) {
-                        *slot = Some(JoinerPairingTaskSlot::Running(done));
-                        Err(DesktopStateError::PairingInProgress)
-                    } else {
-                        Ok(())
-                    }
-                }
-                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
-                    *slot = Some(JoinerPairingTaskSlot::Pending(receiver));
-                    Err(DesktopStateError::PairingInProgress)
-                }
-                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => Ok(()),
-            },
-            Some(JoinerPairingTaskSlot::Running(done)) => {
-                let mut done = done;
-                if task_running(&mut done) {
-                    *slot = Some(JoinerPairingTaskSlot::Running(done));
-                    Err(DesktopStateError::PairingInProgress)
-                } else {
-                    Ok(())
-                }
-            }
-            None => Ok(()),
-        }
-    }
 }
 
 /// What a fresh pairing start that failed in `PendingDevicePairing::start`
@@ -1241,14 +1179,6 @@ impl DesktopState {
 /// `PairingNetworkNotReady`, never the generic `PairingStart` (swarm chaos
 /// run 2026-10-14 reported a relay-only joiner's missing home relay as an
 /// invalid pairing code).
-/// Whether the task that owns `done` has not ended yet.
-fn task_running(done: &mut tokio::sync::oneshot::Receiver<()>) -> bool {
-    matches!(
-        done.try_recv(),
-        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-    )
-}
-
 fn pairing_start_error(error: &DevicePairingError) -> DesktopStateError {
     match error {
         DevicePairingError::NetworkNotReady => DesktopStateError::PairingNetworkNotReady,
@@ -1278,6 +1208,7 @@ impl JoinerPairingAttemptError {
 
     fn failure(&self) -> PairingFailureSnapshot {
         match self {
+            Self::Fresh(DevicePairingError::RecoveryRequired) | Self::Recovery(PairingRecoveryError::Cancelled) => PairingFailureSnapshot::Interrupted,
             Self::Fresh(DevicePairingError::Timeout) => PairingFailureSnapshot::TimedOut,
             Self::Fresh(DevicePairingError::DeviceLimitReached) => {
                 PairingFailureSnapshot::DeviceLimit

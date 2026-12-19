@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { enCatalog } from "./catalogs/en";
+import { esCatalog } from "./catalogs/es";
 import { trCatalog } from "./catalogs/tr";
 import { classifiedCommandCodes, commandErrorMessage, presentCommandError, serverLinkErrorCode, unclassifiedCommandCodes } from "./commandErrors";
 import { communicationErrorCopy } from "./communicationErrorCopy";
@@ -7,6 +8,24 @@ import { supportedLocales } from "./locale";
 import { securityErrorCopy } from "./securityErrorCopy";
 
 describe("six-language command error presentation", () => {
+  it("tells both pairing roles to check this device when a fresh code appears expired", () => {
+    const expected = {
+      en: /this device’s date and time/,
+      tr: /bu cihazın tarih ve saatini/,
+      de: /Datum und Uhrzeit auf diesem Gerät/,
+      es: /fecha y la hora de este dispositivo/,
+      fr: /date et l’heure de cet appareil/,
+      "pt-BR": /data e a hora deste dispositivo/,
+    };
+    for (const code of ["pairing_code_expired", "pairing_invitation_expired"]) {
+      for (const locale of supportedLocales) {
+        expect(commandErrorMessage(locale, code, "onboarding.error")).toMatch(expected[locale]);
+      }
+      expect(esCatalog.onboarding.error(code)).toMatch(expected.es);
+    }
+    expect(esCatalog.onboarding.failureDetail("invitation_expired")).toMatch(expected.es);
+  });
+
   it("names the join-link capacity and recovery action in every locale", () => {
     const expected = {
       en: /64 active links.*Revoke/,

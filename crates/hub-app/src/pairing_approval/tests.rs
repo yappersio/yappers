@@ -1673,8 +1673,10 @@ async fn recovery_after_activation_does_not_require_republishing_the_approver() 
     use hub_core::governance::DeviceActivatedPayload;
     use hub_core::pairing_recovery::PairingRecoveryDeviceSelector;
     use hub_crypto::prepare_pairing_recovery_request;
-    use hub_net::{AuthenticatedTransportPeer, DeviceCatalogService, DeviceCatalogServiceError,
-        PairingAccountHandler, PairingRecoveryClient};
+    use hub_net::{
+        AuthenticatedTransportPeer, DeviceCatalogService, DeviceCatalogServiceError,
+        PairingAccountHandler, PairingRecoveryClient,
+    };
 
     let fixture = Fixture::new();
     let directory = tempfile::tempdir().unwrap();
@@ -1754,44 +1756,75 @@ async fn recovery_after_activation_does_not_require_republishing_the_approver() 
     };
     // The joiner's first signed catalog describes the activation it installed.
     // Advance the source while that request is in flight.
-    let request = fixture.initiator.sign_catalog_request(hub_core::device_catalog::CatalogRequestUnsigned {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        account_id,
-        requester_device_id: fixture.initiator.device_id(),
-        requester_device_generation: fixture.initiator.generation(),
-        requester_manifest_id: active.manifest().manifest_id,
-        initiator_endpoint_id: fixture.transcript.offer.initiator_endpoint_id,
-        responder_endpoint_id: fixture.transcript.challenge.approver_endpoint_id,
-        request_nonce: hub_core::wire::CatalogRequestNonce::from_bytes([77; 32]),
-        limit: 256,
-    }).unwrap();
-    let proof = active.for_catalog_request(&fixture.initiator, request.request_id).unwrap();
+    let request = fixture
+        .initiator
+        .sign_catalog_request(hub_core::device_catalog::CatalogRequestUnsigned {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            account_id,
+            requester_device_id: fixture.initiator.device_id(),
+            requester_device_generation: fixture.initiator.generation(),
+            requester_manifest_id: active.manifest().manifest_id,
+            initiator_endpoint_id: fixture.transcript.offer.initiator_endpoint_id,
+            responder_endpoint_id: fixture.transcript.challenge.approver_endpoint_id,
+            request_nonce: hub_core::wire::CatalogRequestNonce::from_bytes([77; 32]),
+            limit: 256,
+        })
+        .unwrap();
+    let proof = active
+        .for_catalog_request(&fixture.initiator, request.request_id)
+        .unwrap();
     append_unrelated_pending_authorization(&app, &fixture);
     let current = app.current_manifest_authority(account_id).unwrap();
     let mut catalog = ManifestCatalog::new();
-    catalog.validate_and_insert(current.manifest(), current.operations()).unwrap();
-    app.store().manifests().put_trusted(
-        &catalog.validated_manifest(current.manifest().manifest_id).unwrap()
-    ).unwrap();
+    catalog
+        .validate_and_insert(current.manifest(), current.operations())
+        .unwrap();
+    app.store()
+        .manifests()
+        .put_trusted(
+            &catalog
+                .validated_manifest(current.manifest().manifest_id)
+                .unwrap(),
+        )
+        .unwrap();
     app.rebuild_account_view(account_id).unwrap();
     let catalogs = DeviceCatalogIngress::new_with_manifest(
-        Arc::clone(&app), Arc::clone(&fixture.approver), current.manifest().clone(),
-    ).unwrap();
-    let peer = AuthenticatedTransportPeer::from_endpoint_id(fixture.transcript.offer.initiator_endpoint_id);
-    assert!(matches!(catalogs.handle(peer, request, proof.carrier, proof.pages).await,
-        Err(DeviceCatalogServiceError::ManifestNotCurrent)));
+        Arc::clone(&app),
+        Arc::clone(&fixture.approver),
+        current.manifest().clone(),
+    )
+    .unwrap();
+    let peer = AuthenticatedTransportPeer::from_endpoint_id(
+        fixture.transcript.offer.initiator_endpoint_id,
+    );
+    assert!(matches!(
+        catalogs
+            .handle(peer, request, proof.carrier, proof.pages)
+            .await,
+        Err(DeviceCatalogServiceError::ManifestNotCurrent)
+    ));
 
     // Only the account handler remains. The original pairing session and
     // manifest-refresh handler are both gone.
-    let invitations = crate::PairingInvitationIngress::new(Arc::new(crate::PairingInvitationRegistry::new(
-        EndpointMode::LocalOnly, fixture.transcript.challenge.approver_endpoint_id,
-    )));
+    let invitations =
+        crate::PairingInvitationIngress::new(Arc::new(crate::PairingInvitationRegistry::new(
+            EndpointMode::LocalOnly,
+            fixture.transcript.challenge.approver_endpoint_id,
+        )));
     let router = HubRouterBuilder::new(endpoint.clone())
-        .accept_handler(HubProtocol::Pairing, PairingAccountHandler::new(endpoint.id(), ingress, invitations))
-        .unwrap().decline_unserved_protocols().spawn().unwrap();
+        .accept_handler(
+            HubProtocol::Pairing,
+            PairingAccountHandler::new(endpoint.id(), ingress, invitations),
+        )
+        .unwrap()
+        .decline_unserved_protocols()
+        .spawn()
+        .unwrap();
     let client = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
-        .bind().await.unwrap();
+        .bind()
+        .await
+        .unwrap();
     let before = app.store().governance().frontier(account_id).unwrap();
     for seed in [151, 152] {
         let prepared = prepare_pairing_recovery_request(
@@ -1804,19 +1837,43 @@ async fn recovery_after_activation_does_not_require_republishing_the_approver() 
         )
         .unwrap()
         .with_activation(Some(activation.clone()));
-        let session = PairingRecoveryClient::new().begin(
-            &client, router.endpoint().addr(), &fixture.initiator, prepared,
-            fixture.approver.signing_key().public_key(), &mut PatternEntropy(seed + 10),
-        ).await.unwrap();
-        assert_eq!(session.opened().bundle().manifest.decode().unwrap(), *current.manifest());
-        assert_eq!(session.opened().bundle().authorization_operation_id, bundle.authorization_operation_id);
-        session.acknowledge(&fixture.initiator, &activation).await.unwrap();
+        let session = PairingRecoveryClient::new()
+            .begin(
+                &client,
+                router.endpoint().addr(),
+                &fixture.initiator,
+                prepared,
+                fixture.approver.signing_key().public_key(),
+                &mut PatternEntropy(seed + 10),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            session.opened().bundle().manifest.decode().unwrap(),
+            *current.manifest()
+        );
+        assert_eq!(
+            session.opened().bundle().authorization_operation_id,
+            bundle.authorization_operation_id
+        );
+        session
+            .acknowledge(&fixture.initiator, &activation)
+            .await
+            .unwrap();
         assert_eq!(
             app.store().governance().frontier(account_id).unwrap(),
             before
         );
     }
-    assert_eq!(app.current_manifest_authority(account_id).unwrap().manifest().id_body.active_devices.len(), 2);
+    assert_eq!(
+        app.current_manifest_authority(account_id)
+            .unwrap()
+            .manifest()
+            .id_body
+            .active_devices
+            .len(),
+        2
+    );
     client.close().await;
     router.shutdown().await.unwrap();
 }

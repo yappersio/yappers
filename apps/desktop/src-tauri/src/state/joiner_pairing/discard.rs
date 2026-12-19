@@ -48,6 +48,7 @@ impl DesktopState {
             if let JoinerPairingState::Active(active) = &mut *pairing {
                 if active.stage != ActivePairingStage::Cancelling {
                     if active.stage == ActivePairingStage::Comparing
+                        && !active.comparing.as_ref().is_some_and(|words| words.confirmed)
                         && let Some(comparison) = active.comparison.as_ref()
                     {
                         let _ = comparison.answer(hub_app::PairingComparisonDecision::Mismatch);
@@ -67,14 +68,8 @@ impl DesktopState {
                     }
                 });
             }
-            // A starting recovery already has a known session id (it is
-            // seeded from the prior `Recovery` state at reservation time).
-            // Marking this a `User` cancel makes the in-flight `start()`
-            // call, once it reaches its final revalidation, destructively
-            // discard itself through the normal cancel path — matching
-            // cancelling an `Active` recovery today — rather than the
-            // resumability-preserving path shutdown uses. The rendered
-            // snapshot keeps showing the same recovery fields until then.
+            // A return to setup during recovery start is explicit. Resolution
+            // must still preserve a bootstrap installed before the request.
             if let JoinerPairingState::Starting(starting) = &mut *pairing {
                 starting.cancelled = Some(CancelReason::User);
                 drop(pairing);
@@ -87,7 +82,6 @@ impl DesktopState {
                 });
             }
         }
-        self.reap_pairing_task().await?;
         let persisted = self
             .app
             .pairing_recovery_status()
@@ -95,6 +89,9 @@ impl DesktopState {
         if let Some(status) = persisted {
             if status.session_id != expected {
                 return Err(DesktopStateError::PairingNotActive);
+            }
+            if status.kind == hub_app::PairingRecoveryKind::Resumable && status.stage.is_some() {
+                return Err(DesktopStateError::PairingRecovery);
             }
             self.app
                 .store()
