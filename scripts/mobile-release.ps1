@@ -3,7 +3,9 @@ param(
     [switch]$Benchmark,
     [switch]$PackageOnly,
     [string]$AndroidSdk = $env:ANDROID_HOME,
-    [string]$AndroidNdk = $env:ANDROID_NDK_HOME
+    [string]$AndroidNdk = $env:ANDROID_NDK_HOME,
+    # The newest installed when empty.
+    [string]$BuildTools
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,7 +15,9 @@ $cli = Join-Path $frontend 'node_modules/.bin/tauri.cmd'
 if (!(Test-Path -LiteralPath $cli)) { throw 'Use the installed local Tauri CLI.' }
 if (!$AndroidSdk -or !$AndroidNdk) { throw 'Set ANDROID_HOME and ANDROID_NDK_HOME.' }
 $toolsDirectory = Get-ChildItem -LiteralPath (Join-Path $AndroidSdk 'build-tools') -Directory |
+    Where-Object { !$BuildTools -or $_.Name -eq $BuildTools } |
     Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+if (!$toolsDirectory) { throw "No Android build-tools $BuildTools in $AndroidSdk." }
 $align = Join-Path $toolsDirectory.FullName 'zipalign.exe'
 $signer = Join-Path $toolsDirectory.FullName 'apksigner.bat'
 $aapt = Join-Path $toolsDirectory.FullName 'aapt.exe'
