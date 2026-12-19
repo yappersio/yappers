@@ -14043,6 +14043,8 @@ mod moderation_pack_tests;
 mod ownership_handover_tests;
 #[path = "ownership_loop_tests.rs"]
 mod ownership_loop_tests;
+#[path = "rules_table_tests.rs"]
+mod rules_table_tests;
 #[path = "self_leave_tests.rs"]
 mod self_leave_tests;
 
