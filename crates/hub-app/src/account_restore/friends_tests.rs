@@ -923,8 +923,10 @@ async fn install_initial_account(
             (root_vault, device_vault)
         }
         None => {
+            // Platform vaults allocate locators in the user's shared
+            // collection. Each fixture and each rerun needs fresh ones.
             let root_vault =
-                VaultRecord::seal_root_platform_user(&mnemonic, &mut PatternEntropy(marker + 1))
+                VaultRecord::seal_root_platform_user(&mnemonic, &mut hub_crypto::OsEntropy)
                     .await
                     .unwrap()
                     .commit();
@@ -933,7 +935,7 @@ async fn install_initial_account(
                 device,
                 endpoint_secret,
                 &DeviceRecoveryMaterial::derive_from_mnemonic(&mnemonic).unwrap(),
-                &mut PatternEntropy(marker + 2),
+                &mut hub_crypto::OsEntropy,
             )
             .await
             .unwrap()

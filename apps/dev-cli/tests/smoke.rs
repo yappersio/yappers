@@ -106,11 +106,12 @@ fn direct_friend_packet() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).expect("stdout must be UTF-8");
+    // The byte-stream spike was retired with that protocol. Check every
+    // success marker still emitted by the friendship and packet spike.
     for status in [
         "friend_request_durable_custody=true",
         "friend_decision_receipt_verified=true",
         "generic_packet_receipt_verified=true",
-        "reliable_stream_exact_bytes=true",
         "routers_shutdown=true",
     ] {
         assert!(
