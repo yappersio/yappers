@@ -400,9 +400,12 @@ impl HeadlessAccount {
     }
 
     pub async fn shutdown(&self) {
+        // A worker can hold the network transition with newly spawned
+        // sessions that it has not yet handed to the supervisor. Let that
+        // transition settle and shut down its owner before aborting workers.
+        self.state.shutdown_network().await;
         let mut workers = std::mem::take(&mut *self.workers.lock_unpoisoned());
         workers.shutdown().await;
-        self.state.shutdown_network().await;
     }
 
     /// The account id, lowercase hex.
