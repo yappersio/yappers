@@ -215,13 +215,14 @@ impl HubApp {
         Ok(AcceptedContactManifestRefreshReport { durable })
     }
 
-    pub fn adopt_same_account_manifest_refresh(
+    // A joiner must verify the same signed closure, but it cannot transition a
+    // Ready writer or publish an account view until catch-up has finished.
+    pub(crate) fn verify_same_account_manifest_refresh(
         &self,
         connection: ManifestRefreshConnection,
         request: &ManifestRefreshRequest,
         pages: &[ManifestRefreshPage],
-        now_ms: u64,
-    ) -> Result<SameAccountManifestRefreshReport, SameAccountManifestRefreshError> {
+    ) -> Result<hub_core::manifest_refresh::AssembledManifestRefreshClosure, SameAccountManifestRefreshError> {
         request.validate_shape()?;
         let unsigned = &request.unsigned;
         if unsigned.requester_account != unsigned.responder_account {
@@ -323,6 +324,18 @@ impl HubApp {
             return Err(SameAccountManifestRefreshError::RouteCardAuthorityMismatch);
         }
 
+        Ok(assembled)
+    }
+
+    pub fn adopt_same_account_manifest_refresh(
+        &self,
+        connection: ManifestRefreshConnection,
+        request: &ManifestRefreshRequest,
+        pages: &[ManifestRefreshPage],
+        now_ms: u64,
+    ) -> Result<SameAccountManifestRefreshReport, SameAccountManifestRefreshError> {
+        let assembled = self.verify_same_account_manifest_refresh(connection, request, pages)?;
+        let unsigned = &request.unsigned;
         let baseline = self
             .store
             .account_views()

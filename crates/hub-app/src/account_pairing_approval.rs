@@ -14,7 +14,7 @@ use hub_store::LocalIdentity;
 use crate::{
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
     AuthorizedPairingDevice, HubApp, LocalAccountActivationError, LocalHubCardError,
-    LocalRootUnlockError, PairingApprovalError, PairingApprovalUseCases, PairingBootstrapReport,
+    LocalRootUnlockError, PairingApprovalError, PairingBootstrapReport,
     PairingComparisonDecision, PairingInvitationEnd, PairingInvitationHandle, PairingOrigin,
     PairingRootAuthorizationError, PairingRuntimeError,
 };
@@ -198,6 +198,9 @@ impl AccountNetworkSupervisor {
         {
             return Err(PairingRuntimeError::InvitationSessionMismatch.into());
         }
+        // Settle a previous interrupted approval before capturing a new
+        // transcript. The journal can withdraw only a still-pending generation.
+        self.shared_app().finish_pairing_withdrawals().await?;
         let invitation = origin.invitation().cloned();
         // The account runtime already owns relay fallback. Await its readiness
         // events before freezing the route in a transcript, within the QR's life.
@@ -452,6 +455,9 @@ impl AccountNetworkSupervisor {
                 .pairing_approval()
                 .authorize_with_root(root, prepared_authorization)
                 .map_err(|error| PairingAuthorizationStageError::Authorization(Box::new(error)))?;
+            // Keep the same crash fence as the standalone approver. A failure
+            // during activation or route refresh must leave a recoverable record.
+            authorizing_app.record_pairing_withdrawal(&authorized);
             #[cfg(test)]
             if crate::pairing_approval::take_failed_activation_for_test(
                 authorized.device_session_id(),
@@ -534,7 +540,7 @@ impl AccountNetworkSupervisor {
             Ok(prepared) => prepared,
             Err(error) => {
                 let error = AccountPairingApprovalError::from(error);
-                return match withdraw_after_pairing_error(&approval, root, &authorized, error).await
+                return match withdraw_after_pairing_error(&app, root, &authorized, error).await
                 {
                     Ok(report) => {
                         self.finish_activated_pairing(identity, endpoint, report)
@@ -559,7 +565,7 @@ impl AccountNetworkSupervisor {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
                 let error = AccountPairingApprovalError::from(error);
-                return match withdraw_after_pairing_error(&approval, root, &authorized, error).await
+                return match withdraw_after_pairing_error(&app, root, &authorized, error).await
                 {
                     Ok(report) => {
                         self.finish_activated_pairing(identity, endpoint, report)
@@ -572,6 +578,7 @@ impl AccountNetworkSupervisor {
         // The joiner acknowledged its installed bootstrap: nothing is left to withdraw, so the
         // approval's root does not outlive this call.
         root.lock();
+        app.clear_pairing_withdrawal();
         // SW-17: the joiner acknowledged its installed bootstrap: it holds its credentials.
         app.note_sibling_contact(
             bootstrap.account_id,
@@ -762,12 +769,16 @@ pub(crate) async fn end_joiner_comparison(
 /// approval's pending device could not be removed. `Ok` means the joiner's activation won and
 /// the approval is a success with the report this authorization would have produced.
 async fn withdraw_after_pairing_error(
-    approval: &PairingApprovalUseCases<'_>,
+    app: &HubApp,
     root: hub_crypto::RootVaultSession,
     authorized: &AuthorizedPairingDevice,
     pairing: AccountPairingApprovalError,
 ) -> Result<PairingBootstrapReport, AccountPairingApprovalError> {
-    match approval.withdraw_abandoned_pairing(root, authorized).await {
+    let outcome = app.pairing_approval().withdraw_abandoned_pairing(root, authorized).await;
+    if outcome.is_ok() {
+        app.clear_pairing_withdrawal();
+    }
+    match outcome {
         Ok(crate::pairing_approval::AbandonedPairingWithdrawal::Activated) => {
             Ok(authorized.bootstrap_report())
         }

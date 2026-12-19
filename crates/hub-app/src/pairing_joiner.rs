@@ -640,8 +640,18 @@ impl PendingDevicePairing {
                 },
                 result => result,
             },
-            () = &mut cancel => match store.request_pairing_discard(session_id) {
-                Ok(()) => Err(DevicePairingError::Cancelled),
+            // Back, pause and shutdown may race proposal staging. Only the store
+            // can atomically decide whether this attempt is still unbound.
+            () = &mut cancel => match store.discard_unbound_pairing(session_id) {
+                Ok(true) => Err(DevicePairingError::Cancelled),
+                Ok(false) => match store.current_pairing_attempt() {
+                    // Refresh may already have claimed this exact discard.
+                    Ok(Some(attempt)) if attempt.session_id == session_id
+                        && attempt.discarding && !attempt.authorization_bound =>
+                        Err(DevicePairingError::Cancelled),
+                    Ok(_) => Err(DevicePairingError::RecoveryRequired),
+                    Err(error) => Err(error.into()),
+                },
                 Err(error) => Err(error.into()),
             },
         };
@@ -1057,13 +1067,13 @@ async fn ask_for_bootstrap(recovery: Option<PendingPairingRecovery>) -> PendingP
                 );
                 return recovery;
             }
-            // A failed ask while the approver's own delivery installed the bootstrap is not a
-            // recovery: that delivery's install event finishes the session through its own
-            // catch-up, and the recovery's acknowledgement would dial an approver that serves
-            // no pairing any more. A bootstrap only this ask installed is acknowledged by the
-            // next ask.
             Ok(Err(error)) => tracing::debug!(%error, "pairing: bootstrap recovery ask failed"),
             Err(_) => tracing::debug!("pairing: bootstrap recovery ask timed out"),
+        }
+        // The last response can be lost after the install and activation
+        // committed on both sides. Continue via verified catch-up.
+        if recovery.has_installed_bootstrap() {
+            return recovery;
         }
     }
 }
