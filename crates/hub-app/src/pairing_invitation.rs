@@ -545,7 +545,7 @@ impl PairingInvitationRegistry {
             );
             return Err(PairingInvitationServiceFailure::Ended);
         }
-        let within_offer_window = offer.offer.expires_at_ms > now_wall_ms
+        let within_offer_window = offer.offer.expires_at_ms > now_wall_ms.saturating_sub(ALLOWED_CLOCK_SKEW_MS)
             && offer.offer.expires_at_ms
                 <= now_wall_ms
                     .saturating_add(PAIRING_SESSION_CONTROL_TTL_MS)

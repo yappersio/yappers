@@ -18,12 +18,14 @@ use zeroize::Zeroizing;
 pub enum ShortCodeLookup<'a> {
     /// A short code's record keys for one record day (a resolver's: today's).
     Short(&'a ShortCodeRecords),
+    /// A pairing code has an independent publisher-side session deadline.
+    Pairing(&'a ShortCodeRecords),
     Permanent(&'a PermanentCode),
 }
 impl ShortCodeLookup<'_> {
     fn seed(&self, index: u8) -> Zeroizing<[u8; 32]> {
         match self {
-            Self::Short(code) => code.record_seed(index),
+            Self::Short(code) | Self::Pairing(code) => code.record_seed(index),
             Self::Permanent(code) => code.record_seed(index),
         }
     }
@@ -34,6 +36,18 @@ impl ShortCodeLookup<'_> {
     ) -> Result<OpenedShortTicket, ShortCodeLookupError> {
         Ok(match self {
             Self::Short(code) => open_short_ticket(code, chunks, now)?,
+            Self::Pairing(code) => {
+                // Only the signed ticket's expiry gets grace. Keep the real clock for
+                // packet timestamps and record days. Apply it to retirements too so a
+                // replica still holding the old code cannot outrank a retirement.
+                let ticket = open_short_ticket(
+                    code, chunks, now.saturating_sub(hub_core::limits::ALLOWED_CLOCK_SKEW_MS),
+                )?;
+                if !matches!(ticket.kind, ShortTicketKind::Pairing | ShortTicketKind::Retired) {
+                    return Err(ShortCodeLookupError::NotFound);
+                }
+                ticket
+            }
             Self::Permanent(code) => open_permanent_ticket(code, chunks, now)?,
         })
     }
@@ -83,7 +97,7 @@ fn settle(
 ) -> Result<OpenedShortTicket, ShortCodeLookupError> {
     match ticket {
         Ok(opened) if opened.kind == ShortTicketKind::Retired => Err(match code {
-            ShortCodeLookup::Short(_) => ShortCodeLookupError::RetiredShortCode,
+            ShortCodeLookup::Short(_) | ShortCodeLookup::Pairing(_) => ShortCodeLookupError::RetiredShortCode,
             ShortCodeLookup::Permanent(_) => ShortCodeLookupError::NotFound,
         }),
         other => other,

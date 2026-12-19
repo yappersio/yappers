@@ -201,7 +201,7 @@ impl AccountNetworkSupervisor {
         let invitation = origin.invitation().cloned();
         // The account runtime already owns relay fallback. Await its readiness
         // events before freezing the route in a transcript, within the QR's life.
-        let remaining = qr.offer.expires_at_ms.saturating_sub(wall_time_ms()?);
+        let remaining = qr.offer.expires_at_ms.saturating_sub(wall_time_ms()?.saturating_sub(hub_core::limits::ALLOWED_CLOCK_SKEW_MS));
         if remaining > 0 {
             self.wait_transport_ready(std::time::Duration::from_millis(remaining.min(40_000)))
                 .await?;
@@ -1410,8 +1410,12 @@ mod tests {
                     ..
                 })
             ));
+            assert!(approver.pairing_withdrawal_pending());
             let joined = joiner_task.await.unwrap().unwrap();
             assert_eq!(joined.identity.device_id(), joined_device);
+            wait_for_device_status(&approver, joined_device, DeviceAuthorityStatus::Active).await;
+            assert!(approver.finish_pairing_withdrawals().await.unwrap());
+            assert!(!approver.pairing_withdrawal_pending());
             wait_for_device_status(&approver, joined_device, DeviceAuthorityStatus::Active).await;
             supervisor.shutdown().await.unwrap();
             mailbox.close().await;
