@@ -101,6 +101,16 @@ pub struct RoomScopedUnknownAction {
 }
 
 impl RoomScopedUnknownAction {
+    /// A record of `kind` that does not say what that kind means: it is kept
+    /// as a build without the kind keeps it.
+    #[must_use]
+    pub const fn of_kind(kind: RoomScopedControlKind) -> Self {
+        Self {
+            kind,
+            part: UnknownGovernancePart::Action(UnknownPart::Kind(kind.code())),
+        }
+    }
+
     /// Whether a build holding the record stops managing the Space (see
     /// [`UnknownGovernancePart::is_critical`]).
     #[must_use]
@@ -632,9 +642,18 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::SpaceSoundRemoved)
             }
+            // 0.0.2 does not know this kind: it stores one whatever its body
+            // says, and what its devices sign next rests on it. A body this
+            // build cannot read is therefore unknown, never malformed, so
+            // those records do not wait here for good.
             RoomScopedControlKind::SPACE_PERSONAL_SOUNDS_SET => {
-                decode_canonical_body(self.body.as_slice())
-                    .map(DecodedRoomScopedControlAction::SpacePersonalSoundsSet)
+                match decode_canonical_body(self.body.as_slice()) {
+                    Ok(set) => Ok(DecodedRoomScopedControlAction::SpacePersonalSoundsSet(set)),
+                    Err(unknown @ CanonicalWireError::Unknown(_)) => Err(unknown),
+                    Err(_) => Err(CanonicalWireError::Unknown(UnknownPart::Kind(
+                        self.kind.code(),
+                    ))),
+                }
             }
             RoomScopedControlKind::ONBOARDING_SET => decode_canonical_body(self.body.as_slice())
                 .map(Box::new)
@@ -671,10 +690,20 @@ pub fn decode_room_scoped_control_action(
     let record = crate::room_scoped_governance::decode_governance_record_body(
         operation.operation_body.as_slice(),
     )?;
-    let decoded = record.decode_action()?;
     let public = operation.scope.kind == RoomScopeKind::SPACE_GOVERNANCE;
     let channel_scope = operation.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY;
     let channel = channel_scope && operation.authority.channel_scope.is_some();
+    let decoded = match record.decode_action()? {
+        // As a body it cannot read (see `RoomScopedControlAction::decode`):
+        // 0.0.2 stores this kind in a channel's scope too, where it sets
+        // nothing.
+        DecodedRoomScopedControlAction::SpacePersonalSoundsSet(_) if channel_scope => {
+            DecodedRoomScopedControlAction::Unknown(RoomScopedUnknownAction::of_kind(
+                record.action.kind,
+            ))
+        }
+        decoded => decoded,
+    };
     let allowed = match &decoded {
         // A denial ends a Space membership and lives in the Space scope only
         // (ADR 0055 owner decision 28). A channel's own access ends through

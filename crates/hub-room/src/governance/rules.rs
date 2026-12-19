@@ -5782,12 +5782,22 @@ impl<'a> Ctx<'a> {
             Action::SpaceSoundUpdated(update) => self.sound_changed(node, update.sound_id),
             Action::SpaceSoundRemoved(removal) => self.sound_changed(node, removal.sound_id),
             // "My sounds": who may change the pack decides whether members'
-            // own sounds play beside it.
-            Action::SpacePersonalSoundsSet(_) => self.require(
-                node,
-                RoomPermissions::MANAGE_SOUNDS,
-                Reason::SoundPermissionDenied,
-            ),
+            // own sounds play beside it. 0.0.2 stores one by any member, so
+            // a missing right takes its effect and never refuses it (see
+            // "Records this build cannot apply" in the parent module).
+            Action::SpacePersonalSoundsSet(_) => {
+                let denied = Reason::SoundPermissionDenied;
+                let verdict = self.require(node, RoomPermissions::MANAGE_SOUNDS, denied)?;
+                if !matches!(verdict, GovernanceVerdict::Reject(_)) {
+                    return Ok(verdict);
+                }
+                let member = self.require(node, RoomPermissions::NONE, denied)?;
+                Ok(if member.is_effective() {
+                    no_effect(denied)
+                } else {
+                    member
+                })
+            }
             Action::TargetInviteAccepted(acceptance) => {
                 let verdict = self.invite_response(node, acceptance.invite_operation_id)?;
                 if !verdict.is_effective() {

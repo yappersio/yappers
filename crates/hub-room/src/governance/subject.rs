@@ -72,8 +72,13 @@ use hub_core::{
         RoomOperationId,
     },
     room_category::derive_room_category_id,
-    room_scoped_control::{DecodedRoomScopedControlAction, RoomChannelAccessGrantee},
-    room_scoped_governance::{ChannelField, SpaceField, SubjectKey, UnknownSubjectBody},
+    room_scoped_control::{
+        DecodedRoomScopedControlAction, RoomChannelAccessGrantee, RoomScopedControlKind,
+        RoomScopedUnknownAction,
+    },
+    room_scoped_governance::{
+        ChannelField, GovernanceHeader, SpaceField, SubjectKey, UnknownSubjectBody,
+    },
     room_scoped_operation::SignedRoomScopedOperation,
 };
 
@@ -688,6 +693,30 @@ fn read_allowed(action: &DecodedRoomScopedControlAction, subject: SubjectId) -> 
         (Action::RoleAssigned(_), subject) => subject == OWNER,
         (Action::RoleUnassigned(_), SubjectId::Admin(_)) => true,
         _ => false,
+    }
+}
+
+/// `action` as the record with `header` states it. A personal sounds setting
+/// whose header writes anything but that setting, or reads anything, sets
+/// nothing. 0.0.2 stores it, so it is kept as a record this build cannot
+/// apply instead of refused by [`check_subjects`] (see the parent module's
+/// documentation).
+pub(super) fn as_headed(
+    action: DecodedRoomScopedControlAction,
+    header: &GovernanceHeader,
+) -> DecodedRoomScopedControlAction {
+    let sets_it = header.reads.is_empty()
+        && matches!(
+            header.writes.as_slice(),
+            [write] if write.subject == SubjectKey::SpaceField(SpaceField::PersonalSounds)
+        );
+    match action {
+        DecodedRoomScopedControlAction::SpacePersonalSoundsSet(_) if !sets_it => {
+            DecodedRoomScopedControlAction::Unknown(RoomScopedUnknownAction::of_kind(
+                RoomScopedControlKind::SPACE_PERSONAL_SOUNDS_SET,
+            ))
+        }
+        action => action,
     }
 }
 

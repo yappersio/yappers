@@ -1,8 +1,9 @@
 //! What the governance rules say, written down: every kind of governance
 //! record signed by every kind of author in one Space, and random histories
 //! of every family. The table lies beside this file and holds the verdicts of
-//! 0.0.2; a verdict that moves fails here until someone decided what happens
-//! to existing Spaces.
+//! 0.0.2, and those of the one kind added since, `set-personal-sounds`; a
+//! verdict that moves fails here until someone decided what happens to
+//! existing Spaces.
 use super::*;
 use hub_core::{
     bounded::BoundedBytes,
@@ -17,7 +18,7 @@ use hub_core::{
     space_infrastructure::RoomSpaceInfrastructureSetAction,
 };
 
-/// The verdicts of the rules 0.0.2 shipped.
+/// The verdicts of the rules 0.0.2 shipped, and of the kind added since.
 const TABLE: &str = include_str!("governance_verdicts.txt");
 
 /// What to do when a verdict moved, for whoever reads the failure.
@@ -29,7 +30,8 @@ would be judged otherwise after the update.
 Decide, then update crates/hub-room/src/governance/governance_verdicts.txt:
 - A Space may hold a record the change judges otherwise: keep the old verdict. Nothing lets \
 devices of both builds agree on the new one yet.
-- A new record kind, which older builds store without effect: add its lines.
+- A new record kind: older builds store it without effect from any member, so it must never be \
+refused from one. A missing right is no effect. Then add its lines.
 - Nobody can hold data the change touches: update the lines, and say why in the commit.";
 
 /// The authors of the table, by their device in [`table_cast`].

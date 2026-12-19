@@ -39,7 +39,7 @@ open-creation-bucket: effective = owner admin moderator; reject:Rule(ChannelCrea
 add-sound: effective = owner admin; reject:Rule(SoundPermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
 update-sound: effective = owner admin; reject:Rule(SoundPermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
 remove-sound: effective = owner admin; reject:Rule(SoundPermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
-set-personal-sounds: effective = owner admin; reject:Rule(SoundPermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+set-personal-sounds: effective = owner admin; no-effect:SoundPermissionDenied = moderator member held brought-by-held; no-effect:AfterDenialCutoff = kicked; reject:Rule(SoundPermissionDenied) = stranger invited-stranger
 create-channel: effective = owner admin moderator; reject:Rule(ChannelCreatePermissionDenied) = member held brought-by-held kicked stranger invited-stranger
 announce-epoch: effective = owner admin moderator; reject:Rule(ChannelKeyEpochPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
 create-category: effective = owner admin moderator; reject:Rule(CategoryCreatePermissionDenied) = member held brought-by-held kicked stranger invited-stranger

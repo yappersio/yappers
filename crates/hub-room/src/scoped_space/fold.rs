@@ -3780,12 +3780,20 @@ fn authorize_governance(
         DecodedRoomScopedControlAction::SpaceSoundRemoved(action) => {
             authorize_space_sound_changed(state, operation, action.sound_id)
         }
-        DecodedRoomScopedControlAction::SpacePersonalSoundsSet(_) => require_permission(
-            state,
-            operation,
-            RoomPermissions::MANAGE_SOUNDS,
-            ScopedRejectReason::SoundPermissionDenied,
-        ),
+        // As the subject model: a member without the right sets nothing, and
+        // its record stays.
+        DecodedRoomScopedControlAction::SpacePersonalSoundsSet(_) => {
+            let standing = governance_standing(state, operation);
+            let denied = ScopedRejectReason::SoundPermissionDenied;
+            let verdict = standing.verdict(RoomPermissions::MANAGE_SOUNDS, denied);
+            if !matches!(verdict, ScopedAuthorization::Reject(_)) {
+                return verdict;
+            }
+            match standing.verdict(RoomPermissions::NONE, denied) {
+                ScopedAuthorization::Admit => ScopedAuthorization::NoEffect(denied),
+                verdict => verdict,
+            }
+        }
         // GROUP links participate in the oracle's admission parity probes.
         // The existing SPACE link oracle boundary stays unchanged.
         DecodedRoomScopedControlAction::JoinLinkCreated(_)

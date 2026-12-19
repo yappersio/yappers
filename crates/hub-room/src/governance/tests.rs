@@ -14043,6 +14043,8 @@ mod moderation_pack_tests;
 mod ownership_handover_tests;
 #[path = "ownership_loop_tests.rs"]
 mod ownership_loop_tests;
+#[path = "personal_sounds_tests.rs"]
+mod personal_sounds_tests;
 #[path = "rules_table_tests.rs"]
 mod rules_table_tests;
 #[path = "self_leave_tests.rs"]
@@ -16079,7 +16081,7 @@ fn personal_sounds_are_allowed_until_the_space_turns_them_off() {
 }
 
 /// "My sounds": the personal sounds setting needs `manage_sounds`, as the
-/// sound pack does. A member without it is refused and the Space keeps
+/// sound pack does. A member's without it has no effect and the Space keeps
 /// allowing members' own sounds; a member a role grants it to may turn them
 /// off. The fold agrees on the records it judges causally.
 #[test]
@@ -16089,16 +16091,16 @@ fn the_personal_sounds_setting_needs_manage_sounds() {
     let (member, _third) = join_both(&mut story);
     let sound_role = story.define_role(0, RoomPermissions::MANAGE_SOUNDS, vec![member]);
     // MEMBER's second device, before the role reaches MEMBER.
-    let refused = story.set_personal_sounds(3, false, vec![sound_role]);
+    let early = story.set_personal_sounds(3, false, vec![sound_role]);
     let assign = story.assign(0, sound_role, MEMBER, member, vec![sound_role]);
     let evaluator = assert_order_independent(&story, 1_186);
-    let denied = GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-        ScopedRejectReason::SoundPermissionDenied,
-    ));
     // The oracle judges a device's standing without its causal position, so
     // the setting written before the role reached MEMBER is checked against
     // the production evaluator alone.
-    assert_eq!(verdict(&evaluator, refused), denied);
+    assert_eq!(
+        verdict(&evaluator, early),
+        no_effect(ScopedRejectReason::SoundPermissionDenied)
+    );
     assert!(evaluator.state().personal_sounds_allowed());
 
     let off = story.set_personal_sounds(2, false, vec![assign]);
