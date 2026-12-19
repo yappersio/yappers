@@ -1,19 +1,16 @@
 name: Release
 
 # Only an owner dispatch creates a draft. Publishing it is a separate owner action.
+# Secrets come from scripts/set-release-secrets.ps1; the first job names any that are missing.
 on:
   workflow_dispatch:
     inputs:
+      tag:
+        description: Version to release, as its tag (v0.0.3); must equal the app version
+        required: true
+        type: string
       notes:
         description: Release notes (EN/TR may be included)
-        required: true
-        type: string
-      android_url:
-        description: HTTPS URL of the owner-signed APK asset
-        required: true
-        type: string
-      android_sha256:
-        description: SHA-256 of that APK
         required: true
         type: string
 
@@ -27,59 +24,93 @@ concurrency:
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_TERM_COLOR: always
-  CARGO_BUILD_JOBS: '4'
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
+  preflight:
+    name: Version, secrets and releases repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      # GitHub empties a job output that contains a secret's value, and the key alias is a word
+      # in the releases repository's name: the release job reads that name itself.
+      version: ${{ steps.check.outputs.version }}
+      started_at: ${{ steps.check.outputs.started_at }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Test the release checks
+        run: node --test scripts/test-release-checks.mjs
+      - name: Check the tag, the versions, the updater and the secrets
+        id: check
+        env:
+          TAG: ${{ inputs.tag }}
+          CONFIGURED_SECRETS: >-
+            {
+              "APPLE_CERTIFICATE": ${{ secrets.APPLE_CERTIFICATE != '' }},
+              "APPLE_CERTIFICATE_PASSWORD": ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }},
+              "APPLE_PROVISIONING_PROFILE": ${{ secrets.APPLE_PROVISIONING_PROFILE != '' }},
+              "APPLE_API_KEY_P8": ${{ secrets.APPLE_API_KEY_P8 != '' }},
+              "APPLE_API_KEY_ID": ${{ secrets.APPLE_API_KEY_ID != '' }},
+              "APPLE_API_ISSUER": ${{ secrets.APPLE_API_ISSUER != '' }},
+              "APPLE_ID": ${{ secrets.APPLE_ID != '' }},
+              "APPLE_APP_PASSWORD": ${{ secrets.APPLE_APP_PASSWORD != '' }},
+              "TAURI_SIGNING_PRIVATE_KEY": ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }},
+              "TAURI_SIGNING_PRIVATE_KEY_PASSWORD": ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }},
+              "ANDROID_KEYSTORE": ${{ secrets.ANDROID_KEYSTORE != '' }},
+              "ANDROID_KEYSTORE_PASSWORD": ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }},
+              "ANDROID_KEY_ALIAS": ${{ secrets.ANDROID_KEY_ALIAS != '' }},
+              "ANDROID_KEY_PASSWORD": ${{ secrets.ANDROID_KEY_PASSWORD != '' }},
+              "GOOGLE_SERVICES_JSON": ${{ secrets.GOOGLE_SERVICES_JSON != '' }},
+              "RELEASES_TOKEN": ${{ secrets.RELEASES_TOKEN != '' }}
+            }
+        run: node scripts/release-preflight.mjs "$TAG"
+      - name: Check the releases token and that the version is new
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          RELEASES_REPO: ${{ steps.check.outputs.releases_repo }}
+        run: |
+          # Generating notes needs the same permission as creating a release, and changes nothing.
+          gh api --method POST "repos/$RELEASES_REPO/releases/generate-notes" -f tag_name="$TAG" --silent ||
+            { echo "::error::RELEASES_TOKEN cannot write releases in $RELEASES_REPO"; exit 1; }
+          tags=$(gh api --paginate "repos/$RELEASES_REPO/releases" --jq '.[].tag_name')
+          if grep -qxF -- "$TAG" <<<"$tags"; then
+            echo "::error::$RELEASES_REPO already has a release or draft $TAG; delete the draft or raise the version"
+            exit 1
+          fi
+
   tests:
     name: Tests
+    needs: preflight
     uses: ./.github/workflows/ci.yml
     with:
       full: true
+      release: true
     permissions:
       artifact-metadata: write
       attestations: write
       contents: read
       id-token: write
 
-  build:
-    name: Build (${{ matrix.name }})
+  windows:
+    name: Build (Windows)
     needs: tests
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Windows
-            runner: windows-latest
-            bundles: nsis
-            target: x86_64-pc-windows-msvc
-          - name: macOS
-            runner: macos-latest
-            bundles: app,dmg
-            target: aarch64-apple-darwin
-          - name: Linux
-            runner: ubuntu-22.04
-            bundles: deb,rpm,appimage
-            target: x86_64-unknown-linux-gnu
-    defaults:
-      run:
-        shell: bash
+    runs-on: windows-latest
+    timeout-minutes: 120
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-      - name: Install Tauri Linux prerequisites
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes libwebkit2gtk-4.1-dev build-essential curl wget file \
-            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev \
-            pkg-config patchelf gstreamer1.0-plugins-base gstreamer1.0-plugins-good
       - name: Install Rust 1.91.0
         run: |
-          rustup toolchain install 1.91.0 --profile minimal --target ${{ matrix.target }}
+          rustup toolchain install 1.91.0 --profile minimal
           rustup default 1.91.0
       - name: Set up Node.js 24
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -87,53 +118,290 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
-      - name: Validate release configuration
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-        run: |
-          node --input-type=module <<'JS'
-          import fs from 'node:fs';
-          const config = JSON.parse(fs.readFileSync('apps/desktop/src-tauri/tauri.conf.json'));
-          const npm = JSON.parse(fs.readFileSync('apps/desktop/package.json'));
-          const rust = fs.readFileSync('apps/desktop/src-tauri/Cargo.toml', 'utf8').match(/^version = "([^"]+)"/m)?.[1];
-          if (!config.plugins.updater.pubkey || !process.env.TAURI_SIGNING_PRIVATE_KEY || !process.env.RELEASES_TOKEN) throw Error('Production public key and signing/release secrets are required');
-          if (config.version !== npm.version || config.version !== rust) throw Error('Rust, npm and Tauri release versions must match');
-          if (config.plugins.updater.dangerousInsecureTransportProtocol) throw Error('Production releases require HTTPS');
-          JS
       - name: Install desktop dependencies
         working-directory: apps/desktop
         run: npm ci
       - name: Fetch locked Rust dependencies
-        run: cargo fetch --locked --target ${{ matrix.target }}
+        run: cargo fetch --locked --target x86_64-pc-windows-msvc
       - name: Refuse hub-app's test-hooks feature in the shipping build
-        run: bash scripts/check-no-test-hooks.sh --offline --target ${{ matrix.target }}
-      - name: Build signed updater artifacts and installers
+        run: bash scripts/check-no-test-hooks.sh --offline --target x86_64-pc-windows-msvc
+      # The same script as a local release: it refuses a changed checkout before and after the
+      # build, and records the commit and the executable's SHA-256 beside it.
+      - name: Build the installer and its updater signature
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: ./scripts/build-desktop.ps1 -ProvenanceManifest
+      - name: Upload the installer, its signature and the provenance
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: hub-windows
+          path: |
+            target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/nsis/*-setup.exe.sig
+            target/release/yappers.exe.provenance.json
+          if-no-files-found: error
+          retention-days: 3
+
+  linux:
+    name: Build (Linux)
+    needs: tests
+    # Ubuntu 22.04 on purpose, as for the server binaries: the packages need its glibc or newer.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Install Tauri Linux prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev \
+            pkg-config patchelf gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+      - name: Install Rust 1.91.0
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          rustup default 1.91.0
+      - name: Set up Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        run: npm ci
+      - name: Fetch locked Rust dependencies
+        run: cargo fetch --locked --target x86_64-unknown-linux-gnu
+      - name: Refuse hub-app's test-hooks feature in the shipping build
+        run: bash scripts/check-no-test-hooks.sh --offline --target x86_64-unknown-linux-gnu
+      - name: Build the packages and their updater signatures
         working-directory: apps/desktop
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npm run build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --offline --locked
-      - name: Upload installers and updater signatures
+        run: npm run build -- --bundles deb,rpm,appimage -- --offline --locked
+      - name: Upload the packages and their signatures
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: hub-${{ matrix.name }}
+          name: hub-linux
           path: |
-            target/${{ matrix.target }}/release/bundle/nsis/*.exe*
-            target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz*
-            target/${{ matrix.target }}/release/bundle/dmg/*.dmg
-            target/${{ matrix.target }}/release/bundle/deb/*.deb*
-            target/${{ matrix.target }}/release/bundle/rpm/*.rpm*
-            target/${{ matrix.target }}/release/bundle/appimage/*.AppImage*
+            target/release/bundle/deb/*.deb
+            target/release/bundle/deb/*.deb.sig
+            target/release/bundle/rpm/*.rpm
+            target/release/bundle/rpm/*.rpm.sig
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/appimage/*.AppImage.sig
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
+
+  macos:
+    name: Build, sign and notarize (macOS)
+    needs: [preflight, tests]
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      APPLE_TEAM_ID: P2U76XY7TY
+      APPLE_SIGNING_IDENTITY: 'Developer ID Application: Caner Sevince (P2U76XY7TY)'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.91.0
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          rustup default 1.91.0
+      - name: Set up Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      # macOS minutes cost ten times Linux ones: a rerun after a failed signing or notarization
+      # reuses the compiled dependencies. Workspace crates are always rebuilt.
+      - name: Cache compiled Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        run: npm ci
+      - name: Fetch locked Rust dependencies
+        run: cargo fetch --locked --target aarch64-apple-darwin
+      - name: Refuse hub-app's test-hooks feature in the shipping build
+        run: bash scripts/check-no-test-hooks.sh --offline --target aarch64-apple-darwin
+      - name: Import the Developer ID certificate into a temporary keychain
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
+        run: |
+          umask 077
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -f pkcs12 -k "$keychain" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          # A .p12 exported from Keychain Access can lack Apple's intermediate certificates; one
+          # that has them makes these imports fail, and the identity check below decides.
+          for name in DeveloperIDCA DeveloperIDG2CA; do
+            curl -fsSL --proto '=https' --retry 3 -o "$RUNNER_TEMP/$name.cer" \
+              "https://www.apple.com/certificateauthority/$name.cer"
+            security import "$RUNNER_TEMP/$name.cer" -k "$keychain" || true
+          done
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identities=$(security find-identity -v -p codesigning "$keychain")
+          grep -qF -- "\"$APPLE_SIGNING_IDENTITY\"" <<<"$identities" ||
+            { echo "::error::APPLE_CERTIFICATE holds no valid $APPLE_SIGNING_IDENTITY"; exit 1; }
+          mkdir -p apps/desktop/src-tauri/signing
+          printf '%s' "$APPLE_PROVISIONING_PROFILE" | base64 --decode \
+            > apps/desktop/src-tauri/signing/Yappers_Beta_Developer_ID.provisionprofile
+      # The configuration the installed macOS apps have: its identifier and keychain group are
+      # what lets an update read the existing vault keys.
+      - name: Build, sign, notarize and staple
+        working-directory: apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.APPLE_API_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          NOTARY_APPLE_ID: ${{ secrets.APPLE_ID }}
+          NOTARY_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          # Tauri reads its APPLE_* variables even when they are empty, so only one set is made.
+          if [[ -n $NOTARY_KEY && -n $NOTARY_KEY_ID && -n $NOTARY_ISSUER ]]; then
+            (umask 077 && printf '%s' "$NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8")
+            export APPLE_API_KEY="$NOTARY_KEY_ID" APPLE_API_ISSUER="$NOTARY_ISSUER"
+            export APPLE_API_KEY_PATH="$RUNNER_TEMP/notary.p8"
+          else
+            export APPLE_ID="$NOTARY_APPLE_ID" APPLE_PASSWORD="$NOTARY_PASSWORD"
+          fi
+          npm run build -- --bundles app,dmg --config src-tauri/tauri.macos-beta.conf.json \
+            -- --offline --locked
+      - name: Verify the signature, notarization, ticket, version and source commit
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: bash scripts/release-macos-check.sh target/release/bundle "$VERSION" "$GITHUB_SHA"
+      - name: Delete the keychain and the signing files
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
+          rm -rf "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary.p8" apps/desktop/src-tauri/signing
+      - name: Upload the app, dmg and updater signature
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: hub-macos
+          path: |
+            target/release/bundle/macos/*.app.tar.gz
+            target/release/bundle/macos/*.app.tar.gz.sig
+            target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 3
+
+  android:
+    name: Build and sign (Android, direct channel)
+    needs: [preflight, tests]
+    # Windows, because that is where scripts/mobile-release.ps1 builds the local releases.
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      # The tools of the local releases; the image's newest ones change without notice.
+      ANDROID_BUILD_TOOLS: 35.0.0
+      ANDROID_NDK_VERSION: 29.0.14206865
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.91.0 and the Android targets
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal \
+            --target aarch64-linux-android --target x86_64-linux-android
+          rustup default 1.91.0
+      - name: Set up Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        run: npm ci
+      - name: Install missing Android tools
+        shell: powershell
+        run: |
+          $manager = Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\sdkmanager.bat'
+          foreach ($part in "build-tools;$env:ANDROID_BUILD_TOOLS", 'platforms;android-36', "ndk;$env:ANDROID_NDK_VERSION") {
+            $folder = Join-Path $env:ANDROID_HOME $part.Replace(';', '\')
+            if (-not (Test-Path -LiteralPath $folder)) {
+              & $manager $part
+              if ($LASTEXITCODE -ne 0) { throw "cannot install $part" }
+            }
+          }
+      - name: Write the keystore and the Firebase configuration
+        shell: powershell
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\release.jks", [Convert]::FromBase64String($env:ANDROID_KEYSTORE))
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\google-services.json", [Convert]::FromBase64String($env:GOOGLE_SERVICES_JSON))
+      - name: Build, sign and check the APKs
+        shell: powershell
+        env:
+          ORG_GRADLE_PROJECT_hubDistribution: direct
+          YAPPERS_ANDROID_STORE_FILE: ${{ runner.temp }}\release.jks
+          YAPPERS_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          YAPPERS_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          YAPPERS_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          YAPPERS_GOOGLE_SERVICES_JSON: ${{ runner.temp }}\google-services.json
+        run: |
+          $env:JAVA_HOME = $env:JAVA_HOME_21_X64
+          ./scripts/mobile-release.ps1 -AndroidSdk $env:ANDROID_HOME -BuildTools $env:ANDROID_BUILD_TOOLS `
+            -AndroidNdk (Join-Path $env:ANDROID_HOME "ndk\$env:ANDROID_NDK_VERSION")
+      - name: Show the end of the build log
+        if: failure()
+        shell: powershell
+        run: |
+          Get-ChildItem target/mobile-release -Recurse -Filter build.log -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 200 }
+      - name: Delete the keystore and the Firebase configuration
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/google-services.json" \
+            apps/desktop/src-tauri/gen/android/app/google-services.json
+      - name: Give the APKs their release names
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          mkdir -p target/release-apks
+          for abi in arm64 x86_64; do
+            cp target/mobile-release/*/"yappers-$abi-release.apk" "target/release-apks/Yappers_${VERSION}_android_$abi.apk"
+          done
+      - name: Upload the APKs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: hub-android
+          path: target/release-apks/*.apk
+          if-no-files-found: error
+          retention-days: 3
 
   server-binaries:
     name: Server binaries (${{ matrix.arch }})
     needs: tests
     # Ubuntu 22.04 on purpose: glibc 2.35, so the binaries run on Debian 12/13 and Ubuntu
-    # 22.04/24.04 (a 24.04 build needs glibc 2.39). The arm runner is free on public
-    # repositories only; a private source repo needs a larger-runner label here.
+    # 22.04/24.04 (a 24.04 build needs glibc 2.39).
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -164,55 +432,88 @@ jobs:
           name: server-${{ matrix.arch }}
           path: server-assets/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   release:
     name: Draft release in public releases repository
-    needs: [tests, build, server-binaries]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    needs: [preflight, windows, linux, macos, android, server-binaries]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      TAG: ${{ inputs.tag }}
+      VERSION: ${{ needs.preflight.outputs.version }}
     steps:
-      - name: Check out manifest builder
+      - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-      - name: Collect only installer artifacts
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'hub-*' --dir installers
+      - name: Download the installers and APKs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: hub-*
+          path: installers
+      - name: Download the server binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: server-*
+          path: server-assets
+      - name: Collect the release files in one folder
+        run: |
+          node -p '"RELEASES_REPO=" + new URL(require("./apps/desktop/src-tauri/tauri.conf.json").plugins.updater.endpoints[0]).pathname.split("/").slice(1, 3).join("/")' >> "$GITHUB_ENV"
+          mkdir release
+          find installers -type f -exec mv --no-clobber --target-directory=release {} +
+          test -z "$(find installers -type f)"
       - name: Create complete latest.json
         env:
           RELEASE_NOTES: ${{ inputs.notes }}
-          ANDROID_APK_URL: ${{ inputs.android_url }}
-          ANDROID_APK_SHA256: ${{ inputs.android_sha256 }}
         run: |
           printf '%s\n' "$RELEASE_NOTES" > notes.md
-          node scripts/updater-manifest.mjs installers apps/desktop/src-tauri/tauri.conf.json notes.md installers/latest.json
-          node -e "const c=require('./apps/desktop/src-tauri/tauri.conf.json');console.log('VERSION='+c.version);console.log('RELEASES_REPO='+new URL(c.plugins.updater.endpoints[0]).pathname.split('/').slice(1,3).join('/'))" >> "$GITHUB_ENV"
+          apk="Yappers_${VERSION}_android_arm64.apk"
+          ANDROID_APK_URL="https://github.com/$RELEASES_REPO/releases/download/$TAG/$apk" \
+            ANDROID_APK_SHA256="$(sha256sum "release/$apk" | cut -d ' ' -f 1)" \
+            node scripts/updater-manifest.mjs release apps/desktop/src-tauri/tauri.conf.json notes.md release/latest.json
       - name: Add the server binaries and their checksums
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'server-*' --dir server-assets
           # hub-mailbox.service and VERSION are identical in both architecture folders.
-          cp server-assets/server-x86_64/hub-mailbox.service server-assets/server-x86_64/VERSION installers/
+          cp server-assets/server-x86_64/hub-mailbox.service server-assets/server-x86_64/VERSION release/
           cmp server-assets/server-x86_64/VERSION server-assets/server-aarch64/VERSION
           cmp server-assets/server-x86_64/hub-mailbox.service server-assets/server-aarch64/hub-mailbox.service
           for dir in server-assets/server-*; do
-            find "$dir" -type f ! -name SHA256SUMS ! -name VERSION ! -name hub-mailbox.service -exec cp -t installers/ {} +
+            find "$dir" -type f ! -name SHA256SUMS ! -name VERSION ! -name hub-mailbox.service -exec cp -t release/ {} +
           done
-          cat server-assets/server-*/SHA256SUMS | sort -u > installers/SHA256SUMS
+          cat server-assets/server-*/SHA256SUMS | sort -u > release/SHA256SUMS
           # The installers verify each file against these lines; fail now if one is missing.
-          (cd installers && sha256sum -c SHA256SUMS)
-          test "$(wc -l < installers/SHA256SUMS)" -eq 11
+          (cd release && sha256sum -c SHA256SUMS)
+          test "$(wc -l < release/SHA256SUMS)" -eq 11
       - name: Package checksum-bound selfhost helpers from this source commit
-        run: bash deploy/selfhost/package-helpers.sh installers
+        run: bash deploy/selfhost/package-helpers.sh release
+      - name: Write the checksums of every file
+        run: |
+          (cd release && sha256sum -- *) > SHA256SUMS.txt
+          mv SHA256SUMS.txt release/
+      - name: Check the release files
+        env:
+          STARTED_AT: ${{ needs.preflight.outputs.started_at }}
+        run: |
+          command -v cpio > /dev/null || sudo apt-get install --yes cpio
+          node scripts/release-artifact-check.mjs release --tag "$TAG" --commit "$GITHUB_SHA" \
+            --since "$STARTED_AT" --build-tools "$ANDROID_HOME/build-tools/35.0.0"
       - name: Upload to an owner-reviewed draft
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
-          mapfile -t files < <(find installers -type f | sort)
           printf '\nSource commit: %s\n' "$GITHUB_SHA" >> notes.md
           printf '\nOwner step before publishing: sign yappers-server-{x86_64,aarch64}-unknown-linux-gnu with deploy/server/sign-release.py (offline update key), and SHA256SUMS with its --sums mode (the Docker images verify the mailbox, relay and push gateway through it); pass --version without the leading v (0.0.2, not v0.0.2), as the release VERSION file has it; and upload the three .sig files to this draft.\n' >> notes.md
-          gh release create "v$VERSION" "${files[@]}" --repo "$RELEASES_REPO" \
+          gh release create "$TAG" release/* --repo "$RELEASES_REPO" \
             --draft --title "Yappers $VERSION" --notes-file notes.md
+      - name: Check that the draft holds exactly the checked files
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          export LC_ALL=C
+          (cd release && sha256sum -- *) | sort > expected.txt
+          gh api --paginate "repos/$RELEASES_REPO/releases" \
+            --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .assets[] | \"\(.digest | ltrimstr(\"sha256:\"))  \(.name)\"" |
+            sort > uploaded.txt
+          diff expected.txt uploaded.txt
+          echo "Draft $TAG in $RELEASES_REPO is ready for the owner's review." >> "$GITHUB_STEP_SUMMARY"
