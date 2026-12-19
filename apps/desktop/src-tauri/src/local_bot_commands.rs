@@ -105,6 +105,15 @@ fn bots_dir<R: Runtime>(app: &AppHandle<R>) -> BotResult<PathBuf> {
 impl LocalBots {
     /// The bot `name`, opened (and its script started when it was running) on first use.
     async fn get(&self, bots_dir: &std::path::Path, name: &str) -> BotResult<Arc<LoadedBot>> {
+        self.get_with_protector(bots_dir, name, Protector::Platform).await
+    }
+
+    async fn get_with_protector(
+        &self,
+        bots_dir: &std::path::Path,
+        name: &str,
+        protector: Protector<'_>,
+    ) -> BotResult<Arc<LoadedBot>> {
         let mut loaded = self.loaded.lock().await;
         if let Some(bot) = loaded.get(name) {
             return Ok(Arc::clone(bot));
@@ -113,7 +122,7 @@ impl LocalBots {
             LoadedBot::open(
                 bots_dir,
                 name,
-                Protector::Platform,
+                protector,
                 false,
                 hub_bot_host::supervisor::Limits::default(),
                 Arc::clone(&self.mirrors),
@@ -141,7 +150,9 @@ impl LocalBots {
     /// A whole-device wipe's share: every loaded bot closes (its script stops and its store
     /// lets go), then each bot's account keys are destroyed and its folder goes. A bot is a Space
     /// member that holds the Space's history, so a wipe that left it would leave the Space.
-    pub(crate) async fn wipe_all(&self, bots_dir: &std::path::Path) {
+    /// Returns the number of accounts whose closed-store wipe succeeded.
+    /// Directory removal alone does not prove the instance lock was released.
+    pub(crate) async fn wipe_all(&self, bots_dir: &std::path::Path) -> usize {
         let loaded: Vec<(String, Arc<LoadedBot>)> = std::mem::take(&mut *self.loaded.lock().await)
             .into_iter()
             .collect();
@@ -156,8 +167,9 @@ impl LocalBots {
             bot.close().await;
         }
         let Ok(entries) = std::fs::read_dir(bots_dir) else {
-            return;
+            return 0;
         };
+        let mut wiped = 0;
         for entry in entries.flatten() {
             let path = entry.path();
             let is_real_directory = entry
@@ -170,12 +182,15 @@ impl LocalBots {
             crate::headless_account::wait_for_bot_close(&account).await;
             if let Err(error) = hub_app::wipe_closed_data_dir(&account).await {
                 tracing::warn!(%error, "a local bot's account could not be wiped");
+            } else {
+                wiped += 1;
             }
             if let Err(error) = std::fs::remove_dir_all(&path) {
                 tracing::warn!(%error, "a local bot's folder could not be removed");
             }
         }
         let _ = std::fs::remove_dir(bots_dir);
+        wiped
     }
 }
 
@@ -936,6 +951,76 @@ mod tests {
         assert_eq!(saved["token_sha256"], "");
         assert!(!Access::open(&account).verify(token, 2));
         assert!(!dir.join(name).join(local_mcp::MARKER_FILE).exists());
+    }
+
+    #[tokio::test]
+    async fn wipe_all_stops_startup_before_the_second_marked_bot_opens() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("bots");
+        let bots = LocalBots::default();
+        drop(seed(&dir, &bots, "first").await);
+        let root = bot::create_root(&dir, "second").unwrap();
+        let password = "disposable second bot";
+        let second = crate::headless_account::HeadlessAccount::open(
+            root.join(bot::ACCOUNT_DIR), Protector::Password(password), true,
+        ).await.unwrap();
+        second.shutdown().await;
+        drop(second);
+        local_mcp::mark(&dir, "second", true).unwrap();
+        let marked = local_mcp::marked(&dir);
+        assert_eq!(marked, ["first", "second"]);
+        drop(bots.get(&dir, &marked[0]).await.unwrap());
+
+        // A startup already queued for the list lock must see the wipe
+        // intent even if it acquires that lock before the wipe itself.
+        let held = bots.loaded.lock().await;
+        let next = bots.get_with_protector(&dir, &marked[1], Protector::Password(password));
+        let wipe = bots.wipe_all(&dir);
+        tokio::pin!(next, wipe);
+        tokio::select! {
+            biased;
+            _ = &mut next => panic!("opening did not wait for the registry"),
+            _ = &mut wipe => panic!("wipe did not wait for the registry"),
+            () = std::future::ready(()) => {}
+        }
+        drop(held);
+        let refused = next.await;
+        assert!(matches!(refused, Err(error) if error.code == "store_unavailable"));
+        assert_eq!(wipe.await, 2);
+        assert!(bots.loaded.lock().await.is_empty());
+        assert!(!dir.exists());
+    }
+
+    #[tokio::test]
+    async fn wipe_all_closes_an_open_and_an_interrupted_bot_before_removal() {
+        use crate::headless_account::HOLD_NETWORK_START;
+        use std::time::Duration;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("bots");
+        let bots = LocalBots::default();
+        let (open, _) = seed(&dir, &bots, "open").await;
+        let live = Arc::downgrade(&open.account);
+        drop(open);
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let path = dir.clone();
+        let mirrors = bots.mirrors.clone();
+        let opening = tokio::spawn(HOLD_NETWORK_START.scope(entered.clone(), async move {
+            LoadedBot::open(&path, "interrupted", Protector::Password("temporary password"),
+                true, Default::default(), mirrors).await
+        }));
+        tokio::time::timeout(Duration::from_secs(30), entered.notified()).await.unwrap();
+        opening.abort();
+        assert!(opening.await.err().unwrap().is_cancelled());
+        assert_eq!(bots.loaded.lock().await.len(), 1);
+        for name in ["open", "interrupted"] {
+            assert!(crate::headless_account::is_initialized(&dir.join(name).join(bot::ACCOUNT_DIR)));
+        }
+        let wiped = tokio::time::timeout(Duration::from_secs(30), bots.wipe_all(&dir)).await.unwrap();
+        assert_eq!(wiped, 2, "both accounts must release their instance locks");
+        assert!(live.upgrade().is_none());
+        assert!(bots.loaded.lock().await.is_empty());
+        assert!(!dir.exists());
+        assert!(temp.path().is_dir());
     }
 
     struct BadgeAccount {
