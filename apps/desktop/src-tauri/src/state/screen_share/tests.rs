@@ -944,7 +944,9 @@ fn a_stats_line_is_numbers_and_closed_words_only() {
             "droppedEncoderQueue": 1, "droppedPipeline": 1, "droppedHost": 1,
             "bitsPerPixel": 0.08,
             "receivedFps": 30, "decodedFps": 30, "delayMs": 120, "frozenMs": 0,
-            "frozenCount": 0, "path": "direct"
+            "frozenCount": 0, "path": "direct",
+            "keyframesAsked": 2, "keyframesAnswered": 2, "keyframeWaitMs": 640,
+            "decoderErrors": 1, "droppedDecode": 4, "droppedBatches": 1, "rewatches": 1
         });
         json[key] = value;
         serde_json::from_value::<MediaStatsInput>(json).unwrap()
@@ -971,6 +973,13 @@ fn a_stats_line_is_numbers_and_closed_words_only() {
         ("decodedFps", json!(241)),
         ("delayMs", json!(3_600_001)),
         ("frozenMs", json!(3_600_001)),
+        ("keyframesAsked", json!(1_000_001)),
+        ("keyframesAnswered", json!(1_000_001)),
+        ("keyframeWaitMs", json!(3_600_001)),
+        ("decoderErrors", json!(1_000_001)),
+        ("droppedDecode", json!(1_000_001)),
+        ("droppedBatches", json!(1_000_001)),
+        ("rewatches", json!(1_000_001)),
     ] {
         assert!(matches!(
             stats(key, value).validate(),

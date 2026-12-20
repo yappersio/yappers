@@ -2,14 +2,17 @@ import { describe, expect, it } from "vitest";
 
 import {
   createDecodeRuntime,
+  DECODE_LAG_MS,
   FAILURE_WINDOW_MS,
   KEYFRAME_REQUEST_INTERVAL_MS,
+  MAX_DECODE_BURST,
   MAX_DECODE_QUEUE,
   QUEUE_REPORT_INTERVAL_MS,
   type DecodeConfigure,
   type DecodeResponse,
   type DecodeScope,
 } from "./decodeRuntime";
+import { PLAYOUT_MAX_MS } from "./playoutDelay";
 
 // A worker scope with fakes for what WebCodecs would do and a manual clock: the test feeds frames
 // and reads what the runtime decodes, draws and posts. One runtime hosts several decoders; every
@@ -17,7 +20,8 @@ import {
 
 class FakeFrame {
   closed = false;
-  constructor(readonly displayWidth: number, readonly displayHeight: number) {}
+  constructor(readonly displayWidth: number, readonly displayHeight: number,
+    readonly timestamp?: number) {}
   close() { this.closed = true; }
 }
 
@@ -192,6 +196,33 @@ describe("configuring", () => {
     expect(h.decoder(1).decoded).toHaveLength(2);
   });
 
+  it("decodes the keyframe that came behind a new size, before its decoder was ready", async () => {
+    const h = harness();
+    await h.configure();
+    h.frame(1, true);
+    const asked = h.keyframeRequests();
+    // The sharer lowered its size: the info, and at once the first frames at that size.
+    h.runtime.handle({ type: "configure", decoder: 1, ...H264, width: 1_280, height: 720 });
+    h.frame(2, true, [2]);
+    h.frame(3, false, [3]);
+    h.frame(4, false, [4]);
+    await settle();
+    expect(FakeDecoder.instances).toHaveLength(2);
+    expect(h.decoder().decoded.map((chunk) => chunk.bytes)).toEqual([[2], [3], [4]]);
+    expect(h.keyframeRequests()).toBe(asked);
+    h.frame(5, false);
+    expect(h.decoder().decoded).toHaveLength(4);
+  });
+
+  it("asks for a keyframe when only delta frames came before its decoder was ready", async () => {
+    const h = harness();
+    h.runtime.handle({ type: "configure", decoder: 1, ...H264 });
+    h.frame(7, false);
+    await settle();
+    expect(h.decoder().decoded).toHaveLength(0);
+    expect(h.keyframeRequests()).toBe(1);
+  });
+
   it("starts a new share's frames from sequence zero again", async () => {
     const h = harness();
     await h.configure();
@@ -283,13 +314,14 @@ describe("decoding", () => {
     expect(h.keyframeRequests()).toBe(before + 1);
   });
 
-  it("skips to the next keyframe when the decoder is full", async () => {
+  it("skips to the next keyframe when the decoder stays full", async () => {
     const h = harness();
     await h.configure();
     h.frame(1, true);
-    h.frame(2, false);
-    h.decoder().decodeQueueSize = MAX_DECODE_QUEUE + 1;
     h.advance(KEYFRAME_REQUEST_INTERVAL_MS);
+    h.decoder().decodeQueueSize = MAX_DECODE_QUEUE + 1;
+    h.frame(2, false);
+    h.advance(DECODE_LAG_MS);
     h.frame(3, false);
     h.decoder().decodeQueueSize = 0;
     h.frame(4, false);
@@ -297,6 +329,40 @@ describe("decoding", () => {
     expect(h.keyframeRequests()).toBe(2);
     h.frame(5, true);
     expect(h.decoder().decoded).toHaveLength(3);
+  });
+
+  it("decodes the burst a late frame let go, without a keyframe", async () => {
+    const h = harness();
+    await h.configure();
+    h.frame(1, true);
+    const asked = h.keyframeRequests();
+    h.advance(KEYFRAME_REQUEST_INTERVAL_MS);
+    // Two thirds of a second at 30 fps, at once: the decoder takes them slower than they come.
+    for (let sequence = 2; sequence <= 21; sequence += 1) {
+      h.decoder().decodeQueueSize = sequence - 1;
+      h.frame(sequence, false);
+    }
+    expect(h.decoder().decoded).toHaveLength(21);
+    // It drains, and the next second starts from a decoder that keeps up.
+    h.advance(DECODE_LAG_MS);
+    h.decoder().decodeQueueSize = 1;
+    h.frame(22, false);
+    h.decoder().decodeQueueSize = MAX_DECODE_QUEUE + 1;
+    h.frame(23, false);
+    expect(h.decoder().decoded).toHaveLength(23);
+    expect(h.keyframeRequests()).toBe(asked);
+  });
+
+  it("never lets more than the burst wait in the decoder", async () => {
+    const h = harness();
+    await h.configure();
+    h.frame(1, true);
+    // The decoder drains nothing: each frame it takes waits in it.
+    for (let sequence = 2; sequence <= MAX_DECODE_BURST + 10; sequence += 1) {
+      h.decoder().decodeQueueSize = h.decoder().decoded.length;
+      h.frame(sequence, false);
+    }
+    expect(h.decoder().decoded).toHaveLength(MAX_DECODE_BURST);
   });
 
   it("starts the decoder over at a keyframe that finds it full", async () => {
@@ -458,6 +524,31 @@ describe("a decoder that fails", () => {
   });
 });
 
+describe("the trouble reports", () => {
+  const told = (h: ReturnType<typeof harness>) =>
+    h.posted.filter((response) => response.type === "trouble");
+
+  it("tell frames turned back with the next queue report, and nothing when there are none", async () => {
+    const h = harness();
+    await h.configure();
+    h.tick();
+    expect(told(h)).toEqual([]);
+    h.frame(1, false);
+    h.frame(2, false);
+    h.tick();
+    h.tick();
+    expect(told(h)).toEqual([{ type: "trouble", decoder: 1, errors: 0, dropped: 2 }]);
+  });
+
+  it("tell a decoder failure at once", async () => {
+    const h = harness();
+    await h.configure();
+    h.frame(1, true);
+    h.decoder().fail();
+    expect(told(h)).toEqual([{ type: "trouble", decoder: 1, errors: 1, dropped: 0 }]);
+  });
+});
+
 describe("the queue reports", () => {
   it("tell how many frames wait, how many were drawn and when, twice a second", async () => {
     const h = harness();
@@ -466,7 +557,22 @@ describe("the queue reports", () => {
     h.decoder().decodeQueueSize = 2;
     h.tick();
     expect(h.posted.filter((response) => response.type === "queue")).toEqual([
-      { type: "queue", decoder: 1, frames: 2, drawn: 0, lastDrawnAt: null },
+      { type: "queue", decoder: 1, frames: 2, drawn: 0, drawnTimestampUs: null },
+    ]);
+  });
+
+  it("name the frame drawn last, not only how many were drawn", async () => {
+    const h = harness();
+    h.attach(new FakeCanvas());
+    await h.configure();
+    h.frame(1, true);
+    h.frame(2, false);
+    // Past the moment a picture may be held to play evenly.
+    h.advance(PLAYOUT_MAX_MS);
+    h.decoder().output(new FakeFrame(1_920, 1_080, 33_333));
+    h.tick();
+    expect(h.posted.filter((response) => response.type === "queue")).toEqual([
+      { type: "queue", decoder: 1, frames: 0, drawn: 1, drawnTimestampUs: 33_333 },
     ]);
   });
 

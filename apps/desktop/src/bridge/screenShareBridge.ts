@@ -365,6 +365,9 @@ export interface SubscriptionStatus {
   path: "direct" | "relay" | "unknown" | null;
   parentRttMs: number | null;
   measuredBps: number | null;
+  /** The sharer sent a frame newer than the last one this page was handed. A still screen sends
+   * none, so this tells a stuck picture from a still one. */
+  behind: boolean;
   totals: {
     receivedFrames: number;
     receivedBytes: number;
@@ -405,6 +408,18 @@ export interface MediaStats {
   frozenMs: number;
   frozenCount: number;
   path: "direct" | "relay" | "unknown" | null;
+  /** What a watch did about a picture that stood still; a publisher has none of these. */
+  keyframesAsked?: number;
+  keyframesAnswered?: number;
+  /** The longest wait for a keyframe that was asked for. */
+  keyframeWaitMs?: number;
+  decoderErrors?: number;
+  /** Frames the decode side turned back. */
+  droppedDecode?: number;
+  /** Batches or records of the frames channel this page could not read. */
+  droppedBatches?: number;
+  /** Watches made again because the picture stood still. */
+  rewatches?: number;
 }
 
 // -- Validation --
@@ -1371,24 +1386,55 @@ export async function reportMediaError(input: {
   await invoke("screen_share_report_media_error", { error: input });
 }
 
-/** Writes one 10 s lifecycle line: numbers and closed words, never text. */
+/** A whole number within the host's bound: it refuses a line with a fraction or past a bound. */
+function bounded(value: number, max: number, min = 0): number {
+  return Number.isFinite(value) ? Math.min(Math.max(Math.round(value), min), max) : min;
+}
+
+/**
+ * Writes one 10 s lifecycle line: numbers and closed words, never text. Every field the host's
+ * `MediaStatsInput` takes is sent, whole and within its bounds: it refuses a line that is not.
+ */
 export async function reportMediaStats(stats: MediaStats): Promise<void> {
   const { track, encoding, path } = stats;
+  const count = (value: number | undefined) => bounded(value ?? 0, 1_000_000);
+  const fps = (value: number) => bounded(value, 240);
+  const ms = (value: number | undefined) => bounded(value ?? 0, 3_600_000);
+  const size = (value: number) => bounded(value, MAX_DIMENSION, 1);
+  const { deliveredWidth, deliveredHeight } = stats;
+  const delivered = deliveredWidth === null || deliveredHeight === null
+    ? null : { width: size(deliveredWidth), height: size(deliveredHeight) };
   await invoke("screen_share_report_stats", {
     stats: {
       track,
       encoding,
-      captureFps: stats.captureFps,
-      encodeFps: stats.encodeFps,
-      encodeMs: stats.encodeMs,
-      bitrateBps: stats.bitrateBps,
-      keyframes: stats.keyframes,
-      droppedFrames: stats.droppedFrames,
-      receivedFps: stats.receivedFps,
-      decodedFps: stats.decodedFps,
-      delayMs: stats.delayMs,
-      frozenMs: stats.frozenMs,
-      frozenCount: stats.frozenCount,
+      captureFps: fps(stats.captureFps),
+      encodeFps: fps(stats.encodeFps),
+      encodeMs: bounded(stats.encodeMs, 60_000),
+      bitrateBps: bounded(stats.bitrateBps, 100_000_000),
+      keyframes: count(stats.keyframes),
+      droppedFrames: count(stats.droppedFrames),
+      deliveredWidth: delivered?.width ?? null,
+      deliveredHeight: delivered?.height ?? null,
+      askedWidth: size(stats.askedWidth),
+      askedHeight: size(stats.askedHeight),
+      droppedEncoderQueue: count(stats.droppedEncoderQueue),
+      droppedPipeline: count(stats.droppedPipeline),
+      droppedHost: count(stats.droppedHost),
+      bitsPerPixel: Number.isFinite(stats.bitsPerPixel)
+        ? Math.min(Math.max(stats.bitsPerPixel, 0), 100) : 0,
+      receivedFps: fps(stats.receivedFps),
+      decodedFps: fps(stats.decodedFps),
+      delayMs: ms(stats.delayMs),
+      frozenMs: ms(stats.frozenMs),
+      frozenCount: bounded(stats.frozenCount, 65_535),
+      keyframesAsked: count(stats.keyframesAsked),
+      keyframesAnswered: count(stats.keyframesAnswered),
+      keyframeWaitMs: ms(stats.keyframeWaitMs),
+      decoderErrors: count(stats.decoderErrors),
+      droppedDecode: count(stats.droppedDecode),
+      droppedBatches: count(stats.droppedBatches),
+      rewatches: count(stats.rewatches),
       path,
     },
   });
@@ -1921,6 +1967,8 @@ export interface WatchHandlers {
     controller: StreamPeer | null,
     allowShortcuts: boolean,
   ): void;
+  /** Frames of this subscription came that this page cannot read; a keyframe was asked for. */
+  onUnreadable?(): void;
   /** The subscription is over, whichever way; no other handler is called after it. */
   onEnded(reason: WatchEndReason): void;
 }
@@ -2041,8 +2089,10 @@ function acknowledge(batch: number, subscriptionsInBatch: readonly number[]): vo
   );
 }
 
-/** Asks the host for a keyframe of `subscription`: its decoder lost the chain. */
+/** Frames of `subscription` could not be read: asks the host for a keyframe, and tells it. */
 function requestSubscriptionKeyframe(subscription: number): void {
+  const entry = subscriptions.get(subscription);
+  if (entry?.over === false) entry.handlers.onUnreadable?.();
   void invoke<unknown>("screen_share_request_keyframe", { subscription }).catch(
     () => undefined,
   );
@@ -2168,10 +2218,14 @@ function parseStatus(value: unknown): SubscriptionStatus {
       "path",
       "parentRttMs",
       "measuredBps",
+      "behind",
       "totals",
     ],
     "Subscription status",
   );
+  if (typeof status.behind !== "boolean") {
+    throw new BridgeValidationError("Subscription status behind is invalid");
+  }
   const totals = record(status.totals, "Subscription totals");
   exactKeys(
     totals,
@@ -2213,6 +2267,7 @@ function parseStatus(value: unknown): SubscriptionStatus {
           })(),
     parentRttMs: status.parentRttMs === null ? null : count(status.parentRttMs, "Parent RTT"),
     measuredBps: status.measuredBps === null ? null : count(status.measuredBps, "Measured bps"),
+    behind: status.behind,
     totals: {
       receivedFrames: count(totals.receivedFrames, "Totals receivedFrames"),
       receivedBytes: count(totals.receivedBytes, "Totals receivedBytes"),

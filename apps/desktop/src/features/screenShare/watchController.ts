@@ -30,6 +30,10 @@
 //     The tile keeps the reason until another attempt or a stop.
 //   - A screen that ended (`stream_ended`, `not_live`) and starts again within `RESTART_WAIT_MS` is
 //     watched again on its own, after that random moment.
+//   - A picture that stands still while the sharer goes on is brought back on its own
+//     (`freezeWatchdog.ts`): a keyframe, another, then the watch is made again as showing the window
+//     again would. Each freeze, request, decoder failure and new watch is counted into the 10 s
+//     `media: stats` line, and a freeze's start and end are written as they happen.
 //   - A notice ("Reconnecting" / "Catching up") stays at least `NOTICE_MIN_MS` and goes at the
 //     next keyframe after that, or at `NOTICE_MAX_MS`. Why a watch ended stays `ENDED_LINGER_MS`;
 //     a stop by the person and a call that ended are no news and leave it `null`.
@@ -50,6 +54,7 @@ import {
   type StrokeBatch,
   type StreamInfo,
   type StreamPeer,
+  type SubscriptionStatus,
   type ViewerFrame,
   type ViewerNotice,
   type WatchEndReason,
@@ -64,6 +69,13 @@ import { scopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 import { screenShareCapabilities } from "./capabilityProbe";
 import { fullRetryDelay } from "../calls/callMediaModel";
 import type { DecodeFailure } from "./decodeRuntime";
+import {
+  createFreezeWatchdog,
+  FREEZE_TICK_MS,
+  MAX_FREEZE_REWATCHES,
+  REWATCH_WINDOW_MS,
+  type FreezeWatchdog,
+} from "./freezeWatchdog";
 import {
   createDecodeHost,
   type DecodeHost,
@@ -196,6 +208,10 @@ export interface MediaRegistryDependencies {
   windowVisible(): boolean;
   onWindowVisibility(listener: () => void): () => void;
   errorCode(error: unknown): string;
+  /** Writes one 10 s line; `reportMediaStats` in production. */
+  reportStats?(stats: MediaStats): Promise<void>;
+  /** Writes a freeze's start, end or new watch as one short token and code. */
+  reportTrouble?(name: string, code: string): Promise<void>;
   now(): number;
   random(): number;
   setTimeout(callback: () => void, ms: number): number;
@@ -221,12 +237,19 @@ export const REWATCH_JITTER_MS = 1_500;
 export const RESTART_WAIT_MS = 60_000;
 /** Every this long, one subscription's numbers are sent and put in its state. */
 export const STATS_INTERVAL_MS = 10_000;
-/** A picture that stops arriving for this long counts as frozen. */
-export const FROZEN_AFTER_MS = 1_000;
 /** A frame's capture time further than this from now is a clock mismatch, not a delay. */
 export const MAX_DELAY_US = 5_000_000;
 
 const UNREACHABLE = "screen_share_sharer_unreachable";
+/** The host still holds this entry's last watch: its stop is on the way. */
+const STILL_WATCHING = "screen_share_already_watching";
+/** How often and how long a watch asks again behind its own last one's stop. */
+export const STILL_WATCHING_RETRY_MS = 250;
+export const STILL_WATCHING_GIVE_UP_MS = 5_000;
+/** How long a watch made again waits for the host to let the last one go. */
+export const RELEASE_WAIT_MS = 2_000;
+/** The host knows no such watch: it ended there without this page hearing it. */
+const NOT_WATCHING = "screen_share_not_watching";
 
 /** A peer's and track's key: `peerKey` plus the track. */
 export function mediaKey(peer: StreamPeer, track: MediaTrack): string {
@@ -266,14 +289,15 @@ interface StatsWindow {
   startedAt: number;
   received: number;
   decoded: number;
-  /** Pictures drawn so far, as the worker counts them. */
-  lastDrawn: number;
   delayUs: number;
   delays: number;
-  lastDrawnAt: number | null;
-  frozenStartedAt: number | null;
-  frozenMs: number;
-  frozenCount: number;
+  keyframesAsked: number;
+  keyframesAnswered: number;
+  keyframeWaitMs: number;
+  decoderErrors: number;
+  droppedDecode: number;
+  droppedBatches: number;
+  rewatches: number;
 }
 
 interface Entry {
@@ -303,6 +327,8 @@ interface Entry {
   retryTimer: number | null;
   finishWait: (() => void) | null;
   noticeAt: number;
+  /** A notice whose cause is over, shown for the rest of its least time. */
+  noticeTimer: number | null;
   fullDelay: number | null;
   auto: boolean;
   healthy: boolean;
@@ -313,6 +339,14 @@ interface Entry {
   stats: StatsWindow;
   statsTimer: number | null;
   statsBusy: boolean;
+  /** Pictures the current decoder drew, as its worker counts them. */
+  drawn: number;
+  /** The first keyframe request no keyframe answered yet. */
+  keyframeAskedAt: number | null;
+  freeze: FreezeWatchdog;
+  freezeTimer: number | null;
+  /** When watches were made again because the picture stood still, the newest last. */
+  rewatches: number[];
 }
 
 type Opened = "cancelled" | { ok: true } | { ok: false; code: string };
@@ -322,13 +356,15 @@ function newStats(now: number): StatsWindow {
     startedAt: now,
     received: 0,
     decoded: 0,
-    lastDrawn: 0,
     delayUs: 0,
     delays: 0,
-    lastDrawnAt: null,
-    frozenStartedAt: null,
-    frozenMs: 0,
-    frozenCount: 0,
+    keyframesAsked: 0,
+    keyframesAnswered: 0,
+    keyframeWaitMs: 0,
+    decoderErrors: 0,
+    droppedDecode: 0,
+    droppedBatches: 0,
+    rewatches: 0,
   };
 }
 
@@ -367,8 +403,16 @@ export function createMediaRegistry(
     return null;
   };
 
+  const reportStatsLine = dependencies.reportStats ?? reportMediaStats;
+  const reportTrouble = dependencies.reportTrouble ?? ((name: string, code: string) =>
+    reportMediaError({ source: "decoder", name, code }));
+  /** One freeze event in the lifecycle log, with its track. */
+  const trouble = (entry: Entry, name: string, code: string) =>
+    void reportTrouble(name, `${entry.state.track}-${code}`).catch(() => undefined);
+
   const stopStats = (entry: Entry) => {
     entry.statsTimer = clearTimer(entry.statsTimer);
+    entry.freezeTimer = clearTimer(entry.freezeTimer);
   };
 
   const clearHidden = (entry: Entry) => {
@@ -425,15 +469,26 @@ export function createMediaRegistry(
     entry.pendingCanvas = null;
   };
 
-  const closeSession = (entry: Entry) => {
+  /** Ends the entry's session; resolves once the host let its watch go. */
+  const closeSession = (entry: Entry): Promise<void> => {
     draws.watchEnded(entry.state.key);
     controls.watchEnded(entry.state.key);
     clearHidden(entry);
     stopStats(entry);
-    closeDecoder(entry);
+    entry.noticeTimer = clearTimer(entry.noticeTimer);
     const handle = entry.handle;
+    if (handle !== null) {
+      // A watch that ends inside a window still says what it counted, its last freeze included.
+      const finished = finishStats(entry, null, null);
+      const { viewer, window } = finished;
+      const counted = window.received + window.decoded + window.keyframesAsked +
+        window.decoderErrors + window.droppedDecode + window.droppedBatches + window.rewatches +
+        viewer.frozenCount + viewer.frozenMs;
+      if (counted > 0) sendStats(entry, finished);
+    }
+    closeDecoder(entry);
     entry.handle = null;
-    if (handle !== null) void handle.stop().catch(() => undefined);
+    return handle === null ? Promise.resolve() : handle.stop().catch(() => undefined);
   };
 
   const syncVideo = (entry: Entry) => {
@@ -475,7 +530,7 @@ export function createMediaRegistry(
       for (const entry of entries.values()) {
         if (entry.call === call || entry.call === null) continue;
         entry.attempt += 1;
-        closeSession(entry);
+        void closeSession(entry);
         releaseCanvas(entry);
         clearEnded(entry);
         clearRetry(entry);
@@ -496,6 +551,27 @@ export function createMediaRegistry(
     unwatchCall = null;
   };
 
+  /** Shows a notice; one that was about to go starts its least time again. */
+  const raiseNotice = (entry: Entry, change: Pick<Partial<MediaEntryState>, "notice" | "catchingUp">) => {
+    entry.noticeTimer = clearTimer(entry.noticeTimer);
+    entry.noticeAt = dependencies.now();
+    update(entry, change);
+  };
+
+  /**
+   * The cause of the notice is over. It goes once it was shown for its least time, by itself: on a
+   * screen that stands still no further frame comes to take it away.
+   */
+  const settleNotice = (entry: Entry) => {
+    if (entry.state.notice === null && !entry.state.catchingUp) return;
+    entry.noticeTimer = clearTimer(entry.noticeTimer);
+    const left = entry.noticeAt + NOTICE_MIN_MS - dependencies.now();
+    entry.noticeTimer = dependencies.setTimeout(() => {
+      entry.noticeTimer = null;
+      update(entry, { notice: null, catchingUp: false });
+    }, Math.max(0, left));
+  };
+
   const frameClearsNotice = (entry: Entry, frame: ViewerFrame): boolean => {
     if (entry.state.notice === null && !entry.state.catchingUp) return false;
     const shown = dependencies.now() - entry.noticeAt;
@@ -512,36 +588,87 @@ export function createMediaRegistry(
         stats.delays += 1;
       }
     }
-    const drawn = stats.lastDrawnAt;
-    if (drawn !== null) {
-      const now = dependencies.now();
-      if (stats.frozenStartedAt === null && now - drawn >= FROZEN_AFTER_MS) {
-        stats.frozenStartedAt = drawn + FROZEN_AFTER_MS;
-      }
+    if (frame.keyframe && entry.keyframeAskedAt !== null) {
+      stats.keyframesAnswered += 1;
+      stats.keyframeWaitMs = Math.max(stats.keyframeWaitMs,
+        dependencies.now() - entry.keyframeAskedAt);
+      entry.keyframeAskedAt = null;
     }
   };
 
-  const finishStats = (entry: Entry, path: ViewerStats["path"], rttMs: number | null) => {
-    const stats = entry.stats;
+  /** A keyframe was asked for: counted, and timed from the first request none answered. */
+  const countKeyframeAsked = (entry: Entry) => {
+    entry.stats.keyframesAsked += 1;
+    entry.keyframeAskedAt ??= dependencies.now();
+  };
+
+  const askKeyframe = (entry: Entry) => {
+    if (entry.handle === null) return;
+    countKeyframeAsked(entry);
+    void entry.handle.requestKeyframe().catch(() => undefined);
+  };
+
+  /** The picture moved on to the frame of `timestampUs`: a freeze that was on is over. */
+  const pictureDrew = (entry: Entry, timestampUs: number | null) => {
+    const stoodStillMs = entry.freeze.drew(timestampUs, dependencies.now());
+    if (stoodStillMs === null) return;
+    trouble(entry, "watch-moving", `${Math.round(stoodStillMs)}ms`);
+    settleNotice(entry);
+  };
+
+  function finishStats(entry: Entry, path: ViewerStats["path"], rttMs: number | null) {
+    const window = entry.stats;
     const now = dependencies.now();
-    const seconds = Math.max(0.001, (now - stats.startedAt) / 1_000);
-    if (stats.frozenStartedAt !== null) {
-      stats.frozenMs += Math.max(0, now - stats.frozenStartedAt);
-      stats.frozenCount += 1;
-      stats.frozenStartedAt = null;
-    }
+    const seconds = Math.max(0.001, (now - window.startedAt) / 1_000);
     const viewer: ViewerStats = {
-      receivedFps: stats.received / seconds,
-      decodedFps: stats.decoded / seconds,
-      delayMs: stats.delays === 0 ? null : Math.round(stats.delayUs / stats.delays / 1_000),
-      frozenMs: Math.round(stats.frozenMs),
-      frozenCount: stats.frozenCount,
+      receivedFps: window.received / seconds,
+      decodedFps: window.decoded / seconds,
+      delayMs: window.delays === 0 ? null : Math.round(window.delayUs / window.delays / 1_000),
+      ...entry.freeze.take(now),
       path,
       rttMs,
     };
     entry.stats = newStats(now);
-    return viewer;
-  };
+    return { viewer, window };
+  }
+
+  function sendStats(entry: Entry, { viewer, window }: { viewer: ViewerStats; window: StatsWindow }) {
+    const encoding = entry.ask?.encoding ?? null;
+    const asked = entry.state.info?.encodings.find(each => each.id === encoding) ??
+      entry.state.info?.encodings[0];
+    const stats: MediaStats = {
+      track: entry.state.track,
+      encoding,
+      captureFps: 0,
+      encodeFps: 0,
+      encodeMs: 0,
+      bitrateBps: 0,
+      keyframes: 0,
+      droppedFrames: 0,
+      deliveredWidth: entry.state.size?.width ?? null,
+      deliveredHeight: entry.state.size?.height ?? null,
+      askedWidth: asked?.width ?? 0,
+      askedHeight: asked?.height ?? 0,
+      droppedEncoderQueue: 0,
+      droppedPipeline: 0,
+      droppedHost: 0,
+      bitsPerPixel: 0,
+      receivedFps: viewer.receivedFps,
+      decodedFps: viewer.decodedFps,
+      delayMs: viewer.delayMs ?? 0,
+      frozenMs: viewer.frozenMs,
+      frozenCount: viewer.frozenCount,
+      path: viewer.path,
+      keyframesAsked: window.keyframesAsked,
+      keyframesAnswered: window.keyframesAnswered,
+      keyframeWaitMs: window.keyframeWaitMs,
+      decoderErrors: window.decoderErrors,
+      droppedDecode: window.droppedDecode,
+      droppedBatches: window.droppedBatches,
+      rewatches: window.rewatches,
+    };
+    void reportStatsLine(stats).catch(() => undefined);
+  }
 
   const reportStats = async (entry: Entry, attempt: number) => {
     const handle = entry.handle;
@@ -559,34 +686,9 @@ export function createMediaRegistry(
       entry.statsBusy = false;
     }
     if (attempt !== entry.attempt || entry.handle !== handle) return;
-    const viewer = finishStats(entry, path, rttMs);
-    update(entry, { stats: viewer });
-    const encoding = entry.ask?.encoding ?? null;
-    const stats: MediaStats = {
-      track: entry.state.track,
-      encoding,
-      captureFps: 0,
-      encodeFps: 0,
-      encodeMs: 0,
-      bitrateBps: 0,
-      keyframes: 0,
-      droppedFrames: 0,
-      deliveredWidth: entry.state.size?.width ?? null,
-      deliveredHeight: entry.state.size?.height ?? null,
-      askedWidth: entry.state.info?.encodings.find(each => each.id === encoding)?.width ?? 0,
-      askedHeight: entry.state.info?.encodings.find(each => each.id === encoding)?.height ?? 0,
-      droppedEncoderQueue: 0,
-      droppedPipeline: 0,
-      droppedHost: 0,
-      bitsPerPixel: 0,
-      receivedFps: Math.round(viewer.receivedFps * 10) / 10,
-      decodedFps: Math.round(viewer.decodedFps * 10) / 10,
-      delayMs: viewer.delayMs ?? 0,
-      frozenMs: viewer.frozenMs,
-      frozenCount: viewer.frozenCount,
-      path,
-    };
-    void reportMediaStats(stats).catch(() => undefined);
+    const finished = finishStats(entry, path, rttMs);
+    update(entry, { stats: finished.viewer });
+    sendStats(entry, finished);
   };
 
   const startStats = (entry: Entry, attempt: number) => {
@@ -600,17 +702,86 @@ export function createMediaRegistry(
     }, STATS_INTERVAL_MS);
   };
 
+  /** Makes a watch whose picture stands still again, as showing the window again would. */
+  const rewatchFrozen = (entry: Entry) => {
+    entry.rewatches.push(dependencies.now());
+    entry.stats.rewatches += 1;
+    trouble(entry, "watch-rewatch", String(entry.rewatches.length));
+    entry.attempt += 1;
+    void rewatch(entry, 0, closeSession(entry));
+  };
+
+  /** One look at a watch: does what the watchdog's step says when its picture stands still. */
+  const checkFreeze = async (entry: Entry, attempt: number) => {
+    const handle = entry.handle;
+    if (handle === null) return;
+    const { freeze } = entry;
+    if (entry.holds === 0 || !windowVisible || !entry.state.video) {
+      freeze.rest(dependencies.now());
+      return;
+    }
+    const looked = freeze.look(dependencies.now());
+    if (looked === "fine") return;
+    let status: SubscriptionStatus | null = null;
+    let gone = false;
+    try {
+      status = await handle.status();
+    } catch (error) {
+      gone = dependencies.errorCode(error) === NOT_WATCHING;
+    }
+    if (attempt !== entry.attempt || entry.handle !== handle) return;
+    const now = dependencies.now();
+    // It moved while the host answered.
+    if (freeze.look(now) === "fine") return;
+    if (looked === "silent" && !gone && status?.behind !== true) {
+      freeze.rest(now);
+      return;
+    }
+    const began = !freeze.frozen();
+    entry.rewatches = entry.rewatches.filter(at => now - at < REWATCH_WINDOW_MS);
+    const step = freeze.step(now, {
+      placed: status !== null && status.depth !== null,
+      gone,
+      mayRewatch: entry.rewatches.length < MAX_FREEZE_REWATCHES,
+    });
+    if (began) trouble(entry, "watch-frozen", gone ? "gone" : looked);
+    if (step === "wait") return;
+    if (step === "rewatch") {
+      rewatchFrozen(entry);
+      return;
+    }
+    raiseNotice(entry, { catchingUp: true });
+    askKeyframe(entry);
+  };
+
+  const watchFreezes = (entry: Entry, attempt: number) => {
+    entry.freeze = createFreezeWatchdog(dependencies.now());
+    const tick = async () => {
+      entry.freezeTimer = null;
+      if (attempt !== entry.attempt || entry.state.phase === "idle") return;
+      await checkFreeze(entry, attempt);
+      if (attempt !== entry.attempt || entry.handle === null) return;
+      entry.freezeTimer = dependencies.setTimeout(() => void tick(), FREEZE_TICK_MS);
+    };
+    entry.freezeTimer = dependencies.setTimeout(() => void tick(), FREEZE_TICK_MS);
+  };
+
   const hooksOf = (entry: Entry, attempt: number): StreamDecoderHooks => ({
     onKeyframeNeeded: () => {
-      if (attempt === entry.attempt) void entry.handle?.requestKeyframe().catch(() => undefined);
+      if (attempt === entry.attempt) askKeyframe(entry);
     },
-    onQueue: (frames, drawn, lastDrawnAt) => {
+    onQueue: (frames, drawn, drawnTimestampUs) => {
       if (attempt !== entry.attempt) return;
-      const delta = Math.max(0, drawn - entry.stats.lastDrawn);
-      entry.stats.lastDrawn = drawn;
+      const delta = Math.max(0, drawn - entry.drawn);
+      entry.drawn = drawn;
       entry.stats.decoded += delta;
-      if (delta > 0 || lastDrawnAt !== null) entry.stats.lastDrawnAt = dependencies.now();
+      if (delta > 0) pictureDrew(entry, drawnTimestampUs);
       void entry.handle?.reportDecoder(frames, drawn);
+    },
+    onTrouble: ({ errors, dropped }) => {
+      if (attempt !== entry.attempt) return;
+      entry.stats.decoderErrors += errors;
+      entry.stats.droppedDecode += dropped;
     },
     onSize: (size) => {
       if (attempt !== entry.attempt) return;
@@ -664,6 +835,9 @@ export function createMediaRegistry(
     const decoder = host.create(hooksOf(entry, attempt), { ...options, canvas });
     entry.host = host;
     entry.decoder = decoder;
+    entry.drawn = 0;
+    // Another encoding numbers its own time, and its first picture is still to come.
+    entry.freeze.rest(dependencies.now());
     entry.decoderEncoding = encoding;
     if (entry.state.info !== null) decoder.configure(entry.state.info);
   };
@@ -705,14 +879,24 @@ export function createMediaRegistry(
     onFrame: (frame) => {
       if (attempt !== entry.attempt) return;
       if (entry.generation !== null && frame.generation.toString() !== entry.generation) return;
-      if (frameClearsNotice(entry, frame)) update(entry, { notice: null, catchingUp: false });
+      if (frameClearsNotice(entry, frame)) {
+        entry.noticeTimer = clearTimer(entry.noticeTimer);
+        update(entry, { notice: null, catchingUp: false });
+      } else if (frame.keyframe) {
+        settleNotice(entry);
+      }
       addFrameStats(entry, frame);
+      entry.freeze.received(frame, dependencies.now());
       entry.decoder?.decode(frame);
+    },
+    onUnreadable: () => {
+      if (attempt !== entry.attempt) return;
+      entry.stats.droppedBatches += 1;
+      countKeyframeAsked(entry);
     },
     onNotice: (notice) => {
       if (attempt !== entry.attempt) return;
-      entry.noticeAt = dependencies.now();
-      update(entry, notice === "catching_up" ? { catchingUp: true } : { notice });
+      raiseNotice(entry, notice === "catching_up" ? { catchingUp: true } : { notice });
     },
     onServing: (serving) => {
       if (attempt !== entry.attempt) return;
@@ -787,7 +971,7 @@ export function createMediaRegistry(
     const wasAuto = entry.auto;
     const healthy = entry.healthy;
     entry.attempt += 1;
-    closeSession(entry);
+    void closeSession(entry);
     if (reason === "stopped" || reason === "call_left") {
       update(entry, idle(entry.state.key, entry.state.peer, entry.state.track));
       return;
@@ -883,11 +1067,13 @@ export function createMediaRegistry(
       watchWindow();
       update(entry, { phase: "watching" });
       startStats(entry, attempt);
+      entry.keyframeAskedAt = null;
+      watchFreezes(entry, attempt);
       syncVideo(entry);
       return { ok: true };
     } catch (error) {
       reportPageMediaError("decoder", error);
-      closeSession(entry);
+      void closeSession(entry);
       return { ok: false, code: "screen_share_decode_failed" };
     }
   };
@@ -906,14 +1092,23 @@ export function createMediaRegistry(
         await wait(entry, UNREACHABLE_RETRY_MS);
         continue;
       }
+      if (opened.code === STILL_WATCHING &&
+        dependencies.now() - startedAt < STILL_WATCHING_GIVE_UP_MS) {
+        await wait(entry, STILL_WATCHING_RETRY_MS);
+        continue;
+      }
       if (auto) finish(entry, "link_lost");
       else update(entry, idle(entry.state.key, entry.state.peer, entry.state.track));
       return { ok: false, reason: "backend", code: opened.code };
     }
   };
 
-  /** The link to the sharer was lost: watch again once, after a random moment, if still live. */
-  const rewatch = async (entry: Entry) => {
+  /**
+   * The link to the sharer was lost, or the picture stood still: watch again once, if still live.
+   * A lost link waits a random moment first, so a sharer's viewers do not all come back at once. A
+   * watch this page ended itself is `released` first: the host refuses a second one beside it.
+   */
+  const rewatch = async (entry: Entry, jitterMs = REWATCH_JITTER_MS, released?: Promise<void>) => {
     const attempt = entry.attempt;
     clearRetry(entry);
     const call = dependencies.callKey();
@@ -922,7 +1117,12 @@ export function createMediaRegistry(
       phase: "starting",
       notice: "reconnecting",
     });
-    const waitMs = Math.floor(dependencies.random() * REWATCH_JITTER_MS);
+    if (released !== undefined) {
+      await Promise.race([released, wait(entry, RELEASE_WAIT_MS)]);
+      if (attempt !== entry.attempt) return;
+      clearRetry(entry);
+    }
+    const waitMs = Math.floor(dependencies.random() * jitterMs);
     if (waitMs > 0) {
       await wait(entry, waitMs);
       if (attempt !== entry.attempt) return;
@@ -964,6 +1164,7 @@ export function createMediaRegistry(
       retryTimer: null,
       finishWait: null,
       noticeAt: 0,
+      noticeTimer: null,
       fullDelay: null,
       auto: false,
       healthy: false,
@@ -973,6 +1174,11 @@ export function createMediaRegistry(
       stats: newStats(dependencies.now()),
       statsTimer: null,
       statsBusy: false,
+      drawn: 0,
+      keyframeAskedAt: null,
+      freeze: createFreezeWatchdog(dependencies.now()),
+      freezeTimer: null,
+      rewatches: [],
     };
     entries.set(key, entry);
     return entry;
@@ -987,7 +1193,7 @@ export function createMediaRegistry(
     clearRetry(entry);
     clearEnded(entry);
     clearRestart(entry);
-    closeSession(entry);
+    void closeSession(entry);
     releaseCanvas(entry);
     update(entry, idle(entry.state.key, entry.state.peer, entry.state.track));
   };

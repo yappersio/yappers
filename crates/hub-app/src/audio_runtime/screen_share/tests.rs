@@ -18,6 +18,7 @@
 
 mod control;
 mod draw;
+mod freeze;
 mod upload_capacity;
 
 use std::{
@@ -1204,7 +1205,9 @@ async fn a_camera_main_follows_the_tallest_tile() {
 
 #[tokio::test(start_paused = true)]
 async fn a_camera_without_low_serves_main_until_full_and_never_names_encoding_one() {
-    let sharer = Node::new(0, relay(3_000_000));
+    // One main encoding for small tiles fits, at 240 kbit/s after every step
+    // down; a second does not, even after the raises ten clean seconds bring.
+    let sharer = Node::new(0, relay(400_000));
     let viewers: Vec<Node> = (1..=2)
         .map(|index| Node::new(index, relay(WIDE_UPLOAD)))
         .collect();
@@ -1242,15 +1245,26 @@ async fn a_camera_without_low_serves_main_until_full_and_never_names_encoding_on
         "a camera without low names only its main encoding"
     );
 
-    let mut first = viewers[0].watch_track(&sharer, TrackKind::CAMERA).await;
+    let mut first = keeping_up(viewers[0].watch_track(&sharer, TrackKind::CAMERA).await);
     next_frame(&mut first).await;
     let mut second = viewers[1].watch_track(&sharer, TrackKind::CAMERA).await;
-    tokio::time::advance(Duration::from_secs(11)).await;
+    let end = timeout(BOUND, async {
+        loop {
+            match next_event(&mut second).await {
+                ViewerEvent::Ended(end) => return end,
+                ViewerEvent::Frame(_) => panic!("a viewer past the main capacity is not served"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the queue answers in time");
     assert_eq!(
-        ended(&mut second).await,
+        end,
         WatchEnd::Full,
         "a viewer past the main capacity is refused FULL"
     );
+    in_order(&mut first, 10).await;
     for viewer in &viewers {
         assert!(
             !sharer

@@ -1,6 +1,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import dto from "../../src-tauri/src/state/screen_share/dto.rs?raw";
+
 import { encodeFrameBatch, encodeFrameMessage, type FrameHeader } from "./screenShareFrame";
 import {
   DEFAULT_WATCH_WANT,
@@ -12,6 +14,7 @@ import {
   parseScreenShareState,
   parseSharerEvent,
   parseViewerEvent,
+  reportMediaStats,
   startPublication,
   subscribe,
   type ShareSettings,
@@ -324,6 +327,45 @@ describe("publishing", () => {
   });
 });
 
+describe("the 10 s stats line", () => {
+  const line = {
+    track: "screen" as const, encoding: 0, captureFps: 0, encodeFps: 29.97, encodeMs: 4.3,
+    bitrateBps: 2_500_000.5, keyframes: 0, droppedFrames: 0, deliveredWidth: 1_280,
+    deliveredHeight: 720, askedWidth: 0, askedHeight: 0, droppedEncoderQueue: 0,
+    droppedPipeline: 0, droppedHost: 0, bitsPerPixel: 0.08, receivedFps: 28.1, decodedFps: 27.4,
+    delayMs: 310, frozenMs: 2_400, frozenCount: 1, path: "relay" as const,
+    keyframesAsked: 2, keyframesAnswered: 1, keyframeWaitMs: 812.4, decoderErrors: 1,
+    droppedDecode: 3, droppedBatches: 1, rewatches: 1,
+  };
+
+  /** The host refuses a line with a key missing, a key it does not know or a fraction. */
+  it("carries exactly the keys the host's DTO takes, whole where it wants whole numbers", async () => {
+    await reportMediaStats(line);
+    const body = /pub struct MediaStatsInput \{([^}]*)\}/u.exec(dto)![1]!;
+    const fields = [...body.matchAll(/^ {4}([a-z_]+): ([A-Za-z0-9<>]+),$/gmu)].map(
+      ([, name, type]) => ({ type: type!,
+        key: name!.replace(/_([a-z])/gu, (_, letter: string) => letter.toUpperCase()) }));
+    expect(fields.length).toBeGreaterThan(20);
+    const sent = (invokeMock.mock.calls.at(-1)![1] as { stats: Record<string, unknown> }).stats;
+    expect(Object.keys(sent).sort()).toEqual(fields.map(({ key }) => key).sort());
+    for (const { key, type } of fields) {
+      if (!/^(?:Option<)?u(?:8|16|32)/u.test(type)) continue;
+      expect(sent[key] === null || Number.isInteger(sent[key]), key).toBe(true);
+    }
+    expect(sent).toMatchObject({ encodeFps: 30, receivedFps: 28, decodedFps: 27, frozenMs: 2_400,
+      keyframeWaitMs: 812, askedWidth: 1, askedHeight: 1, path: "relay" });
+  });
+
+  it("stays inside the host's bounds and says zero for what a publisher has none of", async () => {
+    const publisher = { ...line, encodeFps: 1_000, bitsPerPixel: Number.NaN, deliveredWidth: null,
+      keyframesAsked: undefined, rewatches: undefined };
+    await reportMediaStats(publisher);
+    const sent = (invokeMock.mock.calls.at(-1)![1] as { stats: Record<string, unknown> }).stats;
+    expect(sent).toMatchObject({ encodeFps: 240, bitsPerPixel: 0, deliveredWidth: null,
+      deliveredHeight: null, keyframesAsked: 0, rewatches: 0 });
+  });
+});
+
 describe("subscribing", () => {
   it("sends the decoder's highest H.264 level on every subscribe", async () => {
     invokeMock.mockResolvedValueOnce(null).mockResolvedValueOnce({ subscription: 9 });
@@ -554,6 +596,38 @@ describe("subscribing", () => {
       .filter(([command]) => command === "screen_share_request_keyframe")
       .map(([, args]) => (args as { subscription: number }).subscription);
     expect(asked.sort()).toEqual([3, 4]);
+  });
+
+  it("tells a subscription whose frames it cannot read, beside asking for a keyframe", async () => {
+    invokeMock.mockResolvedValueOnce({ subscription: 3 }).mockResolvedValueOnce({ subscription: 4 });
+    const handlers = () => ({ onInfo: vi.fn(), onFrame: vi.fn(), onNotice: vi.fn(),
+      onEnded: vi.fn(), onUnreadable: vi.fn() });
+    const a = handlers(), b = handlers();
+    await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, a);
+    await subscribe(SHARER, "camera", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, b);
+    const broken = encodeFrameMessage(frameHeader(1), new Uint8Array([1]));
+    new DataView(broken).setUint8(0, 9);
+    openFrames!.send(encodeFrameBatch(1, [{ subscription: 3, message: broken }]));
+    expect(a.onUnreadable).toHaveBeenCalledOnce();
+    expect(b.onUnreadable).not.toHaveBeenCalled();
+    expect(invokeMock).toHaveBeenCalledWith("screen_share_request_keyframe", { subscription: 3 });
+  });
+
+  it("reads whether a watch is behind its sharer, and refuses a status without it", async () => {
+    invokeMock.mockResolvedValueOnce({ subscription: 3 });
+    const handle = await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, {
+      onInfo: vi.fn(), onFrame: vi.fn(), onNotice: vi.fn(), onEnded: vi.fn(),
+    });
+    const status = {
+      sharer: SHARER, track: "screen", generation: GENERATION, parent: null, depth: 1,
+      path: "relay", parentRttMs: 310, measuredBps: 2_000_000, behind: true,
+      totals: { receivedFrames: 9, receivedBytes: 9_000, skippedFrames: 1, lateFrames: 0,
+        reparents: 0, relayedFrames: 0, relayDropped: 0, relaySkips: 0 },
+    };
+    invokeMock.mockResolvedValueOnce(status);
+    await expect(handle.status()).resolves.toEqual(status);
+    invokeMock.mockResolvedValueOnce({ ...status, behind: 1 });
+    await expect(handle.status()).rejects.toThrow();
   });
 
   it("caps the messages it holds for a subscription it has not registered", async () => {

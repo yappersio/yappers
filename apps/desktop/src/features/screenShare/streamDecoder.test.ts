@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { StreamInfo, ViewerFrame } from "../../bridge/screenShareBridge";
+import { FRAME_BATCH_MAX_BYTES, MAX_FRAME_BATCH_RECORDS } from "../../bridge/screenShareFrame";
 
 import type { DecodeRequest, DecodeResponse } from "./decodeRuntime";
 import {
@@ -114,7 +115,7 @@ describe("the decode host", () => {
     const host = createDecodeHost(() => worker);
     host.create(first, { encoding: 0 });
     host.create(second, { encoding: 1 });
-    reply({ type: "queue", decoder: 1, frames: 2, drawn: 5, lastDrawnAt: 123 });
+    reply({ type: "queue", decoder: 1, frames: 2, drawn: 5, drawnTimestampUs: 123 });
     reply({ type: "keyframe-needed", decoder: 1 });
     reply({ type: "size", decoder: 2, width: 1_280, height: 720 });
     reply({ type: "failed", decoder: 2, reason: "unsupported" });
@@ -239,7 +240,7 @@ it("bounds a stalled decoder by message count and bytes while another flows", ()
       expect(blocked.bytes()).toBeLessThanOrEqual(MAX_DECODE_BYTES);
       expect(healthy.bytes()).toBe(0);
     }
-    expect(blocked.buffers.size).toBe(size < MAX_DECODE_BYTES / 2 ? 4 : 2);
+    expect(blocked.buffers.size).toBe(size < MAX_DECODE_BYTES / 2 ? MAX_DECODE_MESSAGES : 2);
     expect(seen.onOverload).toHaveBeenCalledOnce();
     blockedHost.close(); healthyHost.close();
     for (const closed of [blocked, healthy]) {
@@ -249,6 +250,73 @@ it("bounds a stalled decoder by message count and bytes while another flows", ()
       expect(closed.worker.onerror).toBeNull();
     }
   }
+});
+
+it("takes a whole host batch at once: the frames a late one held back need no keyframe", () => {
+  const { worker, posted } = fakeWorker(), seen = { ...hooks(), onTrouble: vi.fn() };
+  const host = createDecodeHost(() => worker);
+  const decoder = host.create(seen, { encoding: 0 });
+  // The page hands over a batch in one go: the worker answers none of it meanwhile.
+  for (let i = 0; i < MAX_FRAME_BATCH_RECORDS; i++) {
+    decoder.decode({ ...viewerFrame(), sequence: i, keyframe: i === 0 });
+  }
+  expect(posted).toHaveLength(MAX_FRAME_BATCH_RECORDS);
+  expect(seen.onKeyframeNeeded).not.toHaveBeenCalled();
+  expect(seen.onTrouble).not.toHaveBeenCalled();
+  host.close();
+});
+
+it("takes the largest batch the host may send, whatever its frames weigh", () => {
+  for (const sizes of [[1.5, 1.5, 1.5], [2, 2, 2, 1.9], Array.from({ length: 32 }, () => 0.24)]) {
+    const { worker, posted } = fakeWorker(), seen = { ...hooks(), onTrouble: vi.fn() };
+    const host = createDecodeHost(() => worker);
+    const decoder = host.create(seen, { encoding: 0 });
+    sizes.forEach((mib, sequence) => decoder.decode({ ...viewerFrame(), sequence,
+      keyframe: sequence === 0, message: new ArrayBuffer(Math.floor(mib * 1024 * 1024)) }));
+    expect(posted).toHaveLength(sizes.length);
+    expect(seen.onTrouble).not.toHaveBeenCalled();
+    host.close();
+  }
+  expect(MAX_DECODE_BYTES).toBeGreaterThanOrEqual(FRAME_BATCH_MAX_BYTES);
+});
+
+it("plays on through an info that changes nothing for the decoder", () => {
+  const { worker, posted } = fakeWorker(), seen = hooks();
+  const host = createDecodeHost(() => worker);
+  const decoder = host.create(seen, { encoding: 0 });
+  const frames = () => posted.filter(({ request }) => request.type === "frame").length;
+  decoder.configure(info);
+  decoder.decode({ ...viewerFrame(), sequence: 1 });
+  // The sharer turned its sound on and aims for another bitrate: no keyframe comes with that.
+  decoder.configure({ ...info, sound: true,
+    encodings: [{ ...info.encodings[0]!, bitrateKbps: 900 }] });
+  decoder.decode({ ...viewerFrame(), sequence: 2, keyframe: false });
+  expect(frames()).toBe(2);
+  expect(seen.onKeyframeNeeded).not.toHaveBeenCalled();
+  // Another size does start at a keyframe.
+  decoder.configure({ ...info, encodings: [{ ...info.encodings[0]!, width: 1_280, height: 720 }] });
+  decoder.decode({ ...viewerFrame(), sequence: 3, keyframe: false });
+  expect(frames()).toBe(2);
+  expect(seen.onKeyframeNeeded).toHaveBeenCalledOnce();
+  host.close();
+});
+
+it("starts a restarted worker with an empty inbox, and the next keyframe goes to it", () => {
+  const first = fakeWorker(), second = fakeWorker();
+  const workers = [first.worker, second.worker];
+  let built = 0;
+  const seen = { ...hooks(), onTrouble: vi.fn() };
+  const host = createDecodeHost(() => workers[built++]!);
+  const decoder = host.create(seen, { encoding: 0, canvas: fakeCanvas(), freshCanvas: fakeCanvas });
+  decoder.configure(info);
+  for (let i = 0; i < MAX_DECODE_MESSAGES; i++) {
+    decoder.decode({ ...viewerFrame(), sequence: i });
+  }
+  first.worker.onerror?.({ message: "crash" } as ErrorEvent);
+  expect(seen.onTrouble).toHaveBeenCalledExactlyOnceWith({ errors: 1, dropped: 0 });
+  decoder.decode({ ...viewerFrame(), sequence: MAX_DECODE_MESSAGES, keyframe: true });
+  expect(second.posted.filter(({ request }) => request.type === "frame")).toHaveLength(1);
+  host.close();
 });
 
 it("resumes at a keyframe after worker-inbox overflow, with one coalesced request", () => {

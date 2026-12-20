@@ -740,6 +740,76 @@ fn unexplained_zero_receipt_and_stale_supported_receiver_still_halve_while_press
     assert_eq!(estimate.admission_bps(), 1_000_000);
 }
 
+/// The children share one upload. One that receives shows it carries, so
+/// another's silence is its own; with nobody receiving, a silence counts
+/// against the upload once, and a loss the links themselves show counts as
+/// often as it comes.
+#[test]
+fn a_silent_receiver_never_halves_what_another_child_receives_nor_twice_in_one_silence() {
+    let start = Instant::now();
+    let at = |second: u64| start + Duration::from_secs(second);
+    let children: Vec<UploadBinding> = (1..=2)
+        .map(|serial| UploadBinding {
+            serial,
+            ..binding()
+        })
+        .collect();
+    let silent = StreamReport {
+        received_frames: 0,
+        received_bytes: 0,
+        ..report()
+    };
+    let links = |bytes: u64, backlogged: bool| -> Vec<_> {
+        children
+            .iter()
+            .enumerate()
+            .map(|(index, child)| {
+                let mut snapshot = snapshot(child, bytes);
+                if backlogged && index == 0 {
+                    snapshot.queued_bytes = snapshot.bound;
+                }
+                (child.clone(), HubTransportPath::Direct, snapshot)
+            })
+            .collect()
+    };
+
+    // One receives, one is silent. Now and then a report misses its sample.
+    let mut sampler = UploadSampler::default();
+    let mut estimate = UploadEstimate::new(4_000_000, start);
+    sampler.sample(links(0, false), at(0));
+    for second in 1..=20 {
+        assert!(sampler.feedback(children[0].clone(), silent.clone(), at(second)));
+        if second % 3 != 0 {
+            assert!(sampler.feedback(children[1].clone(), report(), at(second)));
+        }
+        let window = sampler.sample(links(312_500 * second, false), at(second));
+        assert!(!window.receiver_unfed, "second {second}");
+        estimate.record(window, at(second));
+        assert!(estimate.admission_bps() >= 4_000_000, "second {second}");
+    }
+    // The silent one's own path backs up: that is evidence, as before.
+    assert!(sampler.feedback(children[0].clone(), silent.clone(), at(21)));
+    assert!(sampler.feedback(children[1].clone(), report(), at(21)));
+    let before = estimate.admission_bps();
+    let window = sampler.sample(links(312_500 * 21, true), at(21));
+    assert!(estimate.record(window, at(21)));
+    assert!(estimate.admission_bps() < before);
+
+    // Nobody receives: once, however long the silence lasts.
+    let mut sampler = UploadSampler::default();
+    let mut estimate = UploadEstimate::new(4_000_000, start);
+    sampler.sample(links(0, false), at(0));
+    for second in 1..=60 {
+        for child in &children {
+            assert!(sampler.feedback(child.clone(), silent.clone(), at(second)));
+        }
+        let window = sampler.sample(links(312_500 * second, false), at(second));
+        assert_eq!(window.receivers_clean, Some(false), "no growth on silence");
+        estimate.record(window, at(second));
+    }
+    assert_eq!(estimate.admission_bps(), 2_000_000);
+}
+
 #[test]
 fn an_initial_empty_report_does_not_halve_and_healthy_receipt_clears_its_silence_window() {
     let start = Instant::now();

@@ -896,6 +896,9 @@ pub struct SubscriptionStatusDto {
     path: Option<&'static str>,
     parent_rtt_ms: Option<u64>,
     measured_bps: Option<u64>,
+    /// The sharer sent a frame newer than the last one this device's page
+    /// was handed: the picture is stuck, not still.
+    behind: bool,
     totals: WatchTotalsDto,
 }
 
@@ -934,6 +937,7 @@ impl SubscriptionStatusDto {
                 .parent_rtt
                 .map(|rtt| u64::try_from(rtt.as_millis()).unwrap_or(u64::MAX)),
             measured_bps: status.measured_bps,
+            behind: status.behind,
             totals: WatchTotalsDto {
                 received_frames: status.totals.received_frames,
                 received_bytes: status.totals.received_bytes,
@@ -990,6 +994,24 @@ pub struct MediaStatsInput {
     frozen_ms: u32,
     frozen_count: u16,
     path: Option<StatsPathDto>,
+    /// What a watch's page did about a picture that stood still: keyframes
+    /// it asked for, how many came and the longest wait for one, decoder
+    /// failures, frames the decode side turned back, batches it could not
+    /// read and watches made again. A publisher has none of them.
+    #[serde(default)]
+    keyframes_asked: u32,
+    #[serde(default)]
+    keyframes_answered: u32,
+    #[serde(default)]
+    keyframe_wait_ms: u32,
+    #[serde(default)]
+    decoder_errors: u32,
+    #[serde(default)]
+    dropped_decode: u32,
+    #[serde(default)]
+    dropped_batches: u32,
+    #[serde(default)]
+    rewatches: u32,
 }
 
 impl MediaStatsInput {
@@ -1018,6 +1040,17 @@ impl MediaStatsInput {
             && self.dropped_encoder_queue <= 1_000_000
             && self.dropped_pipeline <= 1_000_000
             && self.dropped_host <= 1_000_000
+            && self.keyframe_wait_ms <= 3_600_000
+            && [
+                self.keyframes_asked,
+                self.keyframes_answered,
+                self.decoder_errors,
+                self.dropped_decode,
+                self.dropped_batches,
+                self.rewatches,
+            ]
+            .into_iter()
+            .all(|count| count <= 1_000_000)
             && self.bits_per_pixel.is_finite()
             && (0.0..=100.0).contains(&self.bits_per_pixel);
         if bounded {
@@ -1053,6 +1086,13 @@ impl MediaStatsInput {
             delay_ms = self.delay_ms,
             frozen_ms = self.frozen_ms,
             frozen_count = self.frozen_count,
+            keyframes_asked = self.keyframes_asked,
+            keyframes_answered = self.keyframes_answered,
+            keyframe_wait_ms = self.keyframe_wait_ms,
+            decoder_errors = self.decoder_errors,
+            dropped_decode = self.dropped_decode,
+            dropped_batches = self.dropped_batches,
+            rewatches = self.rewatches,
             path = ?self.path,
             "media: stats"
         );

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type {
-  StreamInfo, StreamPeer, WatchHandle, WatchHandlers, WatchWant,
+  MediaStats, StreamInfo, StreamPeer, ViewerFrame, WatchHandle, WatchHandlers, WatchWant,
 } from "../../bridge/screenShareBridge";
 
 import type { DecodeHost, DecodeDecoderOptions, StreamDecoder, StreamDecoderHooks } from "./streamDecoder";
@@ -55,6 +55,8 @@ interface FakeDecoder {
 function harness(options: {
   subscribeError?: string | null;
   live?: boolean;
+  /** How long the host takes to let a stopped watch go; until then it refuses another. */
+  releaseMs?: number;
 } = {}) {
   let now = 0;
   let nextTimer = 1;
@@ -65,11 +67,20 @@ function harness(options: {
   const canvases: Array<{ remove: ReturnType<typeof vi.fn> }> = [];
   let error: string | null = options.subscribeError ?? null;
   let live = options.live ?? true;
+  /** What the host says of every watch: whether the sharer went past it, and where it is placed. */
+  const host: { behind: boolean; depth: number | null; error: string | null } =
+    { behind: false, depth: 1, error: null };
+  const stats: MediaStats[] = [];
+  const troubles: string[] = [];
   const deps: MediaRegistryDependencies = {
     decoders: async () => ["h264_annexb"],
     h264Level: async () => 42,
     subscribe: async (peer, track, ask, decoders, h264Level, handlers) => {
       if (error !== null) throw { code: error };
+      if (options.releaseMs !== undefined && subscriptions.some(each => !each.stopped &&
+        each.track === track && each.peer.deviceId === peer.deviceId)) {
+        throw { code: "screen_share_already_watching" };
+      }
       const subscription: FakeSubscription = { peer, track, ask, decoders, h264Level, handlers,
         wants: [], keyframes: 0, stopped: false };
       subscriptions.push(subscription);
@@ -82,12 +93,20 @@ function harness(options: {
         sendControlInput: () => undefined,
         releaseControl: async () => undefined,
         requestKeyframe: async () => void (subscription.keyframes += 1),
-        status: async () => ({ sharer: peer, track, generation: null, parent: null, depth: null,
-          path: "direct", parentRttMs: 12, measuredBps: 2_000_000,
-          totals: { receivedFrames: 0, receivedBytes: 0, skippedFrames: 0, lateFrames: 0,
-            reparents: 0, relayedFrames: 0, relayDropped: 0, relaySkips: 0 } }),
+        status: async () => {
+          if (host.error !== null) throw { code: host.error };
+          return { sharer: peer, track, generation: null, parent: null, depth: host.depth,
+            path: "direct", parentRttMs: 12, measuredBps: 2_000_000, behind: host.behind,
+            totals: { receivedFrames: 0, receivedBytes: 0, skippedFrames: 0, lateFrames: 0,
+              reparents: 0, relayedFrames: 0, relayDropped: 0, relaySkips: 0 } };
+        },
         reportDecoder: () => undefined,
-        stop: async () => void (subscription.stopped = true),
+        stop: () => options.releaseMs === undefined
+          ? Promise.resolve(void (subscription.stopped = true))
+          : new Promise((resolve) => void deps.setTimeout(() => {
+            subscription.stopped = true;
+            resolve();
+          }, options.releaseMs!)),
       };
       return handle;
     },
@@ -122,6 +141,8 @@ function harness(options: {
     windowVisible: () => true,
     onWindowVisibility: () => () => undefined,
     errorCode: (value) => (value as { code?: string }).code ?? "unknown",
+    reportStats: async (line) => void stats.push(line),
+    reportTrouble: async (name, code) => void troubles.push(`${name} ${code}`),
     now: () => now,
     random: () => 0.5,
     setTimeout: (callback, ms) => {
@@ -133,7 +154,7 @@ function harness(options: {
   };
   const registry = createMediaRegistry(deps);
   return {
-    registry, subscriptions, decoders, hosts, canvases, timers,
+    registry, subscriptions, decoders, hosts, canvases, timers, host, stats, troubles,
     advance(ms: number) {
       now += ms;
       for (const [id, timer] of [...timers]) {
@@ -465,5 +486,322 @@ describe("the subscription registry", () => {
     await settle();
     expect(h.decoders.at(-1)?.options.encoding).toBe(0);
     expect(h.decoders.at(-1)?.options.software).toBe(false);
+  });
+});
+
+/** One frame of a watched screen, in order after `sequence - 1`. */
+function screenFrame(sequence: number, keyframe = false): ViewerFrame {
+  return { keyframe, codec: "h264_annexb", track: "screen", encoding: 0, temporal: 0,
+    generation: 7n, sequence, timestampUs: sequence * 33_333, captureUnixUs: 0,
+    message: new ArrayBuffer(8), payloadOffset: 0 };
+}
+
+/** The timestamp `screenFrame(sequence)` carries. */
+const timeOf = (sequence: number) => sequence * 33_333;
+
+/** A shown screen whose first picture was drawn. */
+async function watching(h: ReturnType<typeof harness>) {
+  h.registry.holdStage(SCREEN);
+  const subscription = await start(h, SCREEN);
+  subscription.handlers.onInfo(info());
+  subscription.handlers.onFrame(screenFrame(0, true));
+  h.decoders.at(-1)!.hooks.onSize({ width: 1_280, height: 720 });
+  h.decoders.at(-1)!.hooks.onQueue(0, 1, timeOf(0));
+  return subscription;
+}
+
+/** `ms` of the clock in steps of 100 ms, `each` before every step. */
+async function run(h: ReturnType<typeof harness>, ms: number, each?: (at: number) => void) {
+  for (let at = 0; at < ms; at += 100) {
+    each?.(at);
+    h.advance(100);
+    await settle();
+  }
+}
+
+const keyframesAsked = (h: ReturnType<typeof harness>) =>
+  h.subscriptions.reduce((sum, subscription) => sum + subscription.keyframes, 0);
+
+describe("a picture that stands still", () => {
+  it("is asked a keyframe for when frames come and none is drawn", async () => {
+    const h = harness();
+    const subscription = await watching(h);
+    let sequence = 1;
+    await run(h, 2_000, () => subscription.handlers.onFrame(screenFrame(sequence++)));
+    expect(subscription.keyframes).toBe(1);
+    expect(h.registry.getState(SCREEN).catchingUp).toBe(true);
+    expect(h.troubles).toEqual(["watch-frozen screen-undrawn"]);
+
+    // The keyframe draws: the freeze is over, and nothing more is asked.
+    subscription.handlers.onFrame(screenFrame(sequence++, true));
+    h.decoders.at(-1)!.hooks.onQueue(0, 2, timeOf(sequence - 1));
+    expect(h.troubles.at(-1)).toMatch(/^watch-moving screen-2000ms$/u);
+    let drawn = 2;
+    await run(h, 5_000, () => {
+      subscription.handlers.onFrame(screenFrame(sequence++));
+      h.decoders.at(-1)!.hooks.onQueue(0, ++drawn, timeOf(sequence - 1));
+    });
+    expect(subscription.keyframes).toBe(1);
+    expect(h.subscriptions).toHaveLength(1);
+  });
+
+  it("is asked a keyframe for when the sharer goes on and nothing comes", async () => {
+    const h = harness();
+    const subscription = await watching(h);
+    h.host.behind = true;
+    await run(h, 2_500);
+    expect(subscription.keyframes).toBe(1);
+    expect(h.troubles).toEqual(["watch-frozen screen-silent"]);
+    expect(h.subscriptions).toHaveLength(1);
+  });
+
+  it("is made again by itself when keyframes do not help, as showing the window again was", async () => {
+    const h = harness();
+    const subscription = await watching(h);
+    const canvas = h.registry.canvasOf(SCREEN);
+    h.host.behind = true;
+    await run(h, 7_000);
+    expect(subscription.keyframes).toBe(2);
+    expect(subscription.stopped).toBe(true);
+    expect(h.subscriptions).toHaveLength(2);
+    expect(h.registry.canvasOf(SCREEN)).not.toBe(canvas);
+    expect(h.troubles).toContain("watch-rewatch screen-1");
+
+    // The new watch plays, and is left alone.
+    h.host.behind = false;
+    const next = h.subscriptions[1]!;
+    next.handlers.onInfo(info());
+    next.handlers.onFrame(screenFrame(90, true));
+    h.decoders.at(-1)!.hooks.onSize({ width: 1_280, height: 720 });
+    h.decoders.at(-1)!.hooks.onQueue(0, 1, timeOf(90));
+    expect(h.registry.getState(SCREEN).notice).toBeNull();
+    await run(h, 10_000);
+    expect(h.subscriptions).toHaveLength(2);
+    expect(next.keyframes).toBe(0);
+  });
+
+  it("is made again at once when the keyframe came and still drew nothing", async () => {
+    const h = harness();
+    const subscription = await watching(h);
+    let sequence = 1;
+    await run(h, 3_500, (at) =>
+      subscription.handlers.onFrame(screenFrame(sequence++, at === 2_200)));
+    expect(subscription.keyframes).toBe(1);
+    expect(h.subscriptions).toHaveLength(2);
+  });
+
+  it("is made again when the host knows no such watch any more", async () => {
+    const h = harness();
+    await watching(h);
+    h.host.error = "screen_share_not_watching";
+    await run(h, 3_000);
+    expect(h.troubles).toContain("watch-frozen screen-gone");
+    expect(h.subscriptions).toHaveLength(2);
+  });
+
+  it("is chased within bounds, however long it lasts", async () => {
+    const h = harness();
+    await watching(h);
+    h.host.behind = true;
+    await run(h, 60_000);
+    expect(h.subscriptions.length).toBeLessThanOrEqual(3);
+    expect(keyframesAsked(h)).toBeLessThanOrEqual(12);
+  }, 20_000);
+
+  it("is left to the host while it places or repairs the watch", async () => {
+    const h = harness();
+    await watching(h);
+    h.host.behind = true;
+    h.host.depth = null;
+    await run(h, 15_000);
+    expect(h.subscriptions).toHaveLength(1);
+  });
+
+  it("is no freeze on a still screen, nor on a stage nobody sees", async () => {
+    const still = harness();
+    const subscription = await watching(still);
+    await run(still, 30_000);
+    expect(subscription.keyframes).toBe(0);
+    expect(still.subscriptions).toHaveLength(1);
+    expect(still.troubles).toEqual([]);
+
+    const hidden = harness();
+    const unseen = await start(hidden, SCREEN);
+    unseen.handlers.onInfo(info());
+    hidden.host.behind = true;
+    await run(hidden, 8_000);
+    expect(unseen.keyframes).toBe(0);
+    expect(hidden.troubles).toEqual([]);
+  });
+
+  it("is told from the picture before it, on a screen that then stands still", async () => {
+    const h = harness();
+    const subscription = await watching(h);
+    // Frame 2 comes after frame 1 drew and before the report that says so, and never draws.
+    subscription.handlers.onFrame(screenFrame(1));
+    await run(h, 400);
+    subscription.handlers.onFrame(screenFrame(2));
+    await run(h, 100);
+    h.decoders.at(-1)!.hooks.onQueue(0, 2, timeOf(1));
+    await run(h, 2_500);
+    expect(subscription.keyframes).toBe(1);
+    expect(h.troubles).toEqual(["watch-frozen screen-undrawn"]);
+  });
+
+  it("costs one keyframe, not a chase, where a decoder holds its newest frame back", async () => {
+    const h = harness();
+    const subscription = await watching(h);
+    let newest = 0;
+    let drawn = 1;
+    /** A frame comes, and only now does the one before it show. */
+    const push = (keyframe: boolean) => {
+      subscription.handlers.onFrame(screenFrame(++newest, keyframe));
+      h.decoders.at(-1)!.hooks.onQueue(0, ++drawn, timeOf(newest - 1));
+    };
+    push(false);
+    push(false);
+    let answered = 0;
+    await run(h, 60_000, () => {
+      if (subscription.keyframes > answered) { answered = subscription.keyframes; push(true); }
+    });
+    expect(subscription.keyframes).toBe(1);
+    expect(h.subscriptions).toHaveLength(1);
+  }, 20_000);
+
+  it("is made again only once the host let the last watch go", async () => {
+    const h = harness({ releaseMs: 700 });
+    await watching(h);
+    h.host.behind = true;
+    await run(h, 7_500);
+    expect(h.subscriptions).toHaveLength(2);
+    expect(h.subscriptions[0]?.stopped).toBe(true);
+    expect(h.registry.getState(SCREEN).phase).toBe("watching");
+    expect(h.registry.getState(SCREEN).ended).toBeNull();
+  });
+
+  it("is made again although the host is slower than the wait for it", async () => {
+    const h = harness({ releaseMs: 3_000 });
+    await watching(h);
+    h.host.behind = true;
+    await run(h, 10_000);
+    expect(h.subscriptions).toHaveLength(2);
+    expect(h.registry.getState(SCREEN).phase).toBe("watching");
+  });
+
+  it("is left stopped when the person stops while the last watch is let go", async () => {
+    const h = harness({ releaseMs: 1_500 });
+    await watching(h);
+    h.host.behind = true;
+    await run(h, 6_500);
+    await h.registry.want(SCREEN, null);
+    await run(h, 5_000);
+    expect(h.subscriptions).toHaveLength(1);
+    expect(h.registry.getState(SCREEN).phase).toBe("idle");
+  });
+
+  it("stops saying it catches up once it moved, with no further frame to say so", async () => {
+    const h = harness();
+    const subscription = await watching(h);
+    h.host.behind = true;
+    await run(h, 2_100);
+    expect(h.registry.getState(SCREEN).catchingUp).toBe(true);
+    h.host.behind = false;
+    await run(h, 200);
+    subscription.handlers.onFrame(screenFrame(1, true));
+    await run(h, 200);
+    h.decoders.at(-1)!.hooks.onQueue(0, 2, timeOf(1));
+    // Shown for its least time, then gone, and the screen never moves again.
+    expect(h.registry.getState(SCREEN).catchingUp).toBe(true);
+    await run(h, 1_500);
+    expect(h.registry.getState(SCREEN).catchingUp).toBe(false);
+  });
+
+  it("keeps a notice that came again while the last one was about to go", async () => {
+    const h = harness();
+    const subscription = await watching(h);
+    subscription.handlers.onNotice("catching_up");
+    await run(h, 500);
+    subscription.handlers.onFrame(screenFrame(1, true));
+    await run(h, 500);
+    subscription.handlers.onNotice("catching_up");
+    await run(h, 800);
+    expect(h.registry.getState(SCREEN).catchingUp).toBe(true);
+  });
+
+  it("is not chased after the sharer stopped", async () => {
+    const h = harness({ live: false });
+    await watching(h);
+    h.host.behind = true;
+    await run(h, 8_000);
+    expect(h.subscriptions).toHaveLength(1);
+    expect(h.registry.getState(SCREEN).ended?.reason).toBe("link_lost");
+  });
+});
+
+describe("the stats of a watch", () => {
+  it("count its freezes, keyframes and their wait, decoder trouble and unreadable batches", async () => {
+    const h = harness();
+    const subscription = await watching(h);
+    const { hooks } = h.decoders.at(-1)!;
+    let sequence = 1;
+    let drawn = 1;
+    const frame = (keyframe = false) => subscription.handlers.onFrame(
+      screenFrame(sequence++, keyframe));
+    hooks.onTrouble?.({ errors: 1, dropped: 0 });
+    hooks.onKeyframeNeeded();
+    await run(h, 600);
+    frame(true);
+    hooks.onQueue(0, ++drawn, timeOf(sequence - 1));
+    hooks.onTrouble?.({ errors: 0, dropped: 4 });
+    subscription.handlers.onUnreadable?.();
+    await run(h, 300);
+    frame(true);
+    hooks.onQueue(0, ++drawn, timeOf(sequence - 1));
+    // A freeze of two seconds or so, ended by the watchdog's keyframe.
+    await run(h, 2_000, () => frame());
+    frame(true);
+    hooks.onQueue(0, ++drawn, timeOf(sequence - 1));
+    await run(h, 7_200, (at) => {
+      if (at % 1_000 === 0) { frame(); hooks.onQueue(0, ++drawn, timeOf(sequence - 1)); }
+    });
+    expect(h.stats).toHaveLength(1);
+    expect(h.stats[0]).toMatchObject({
+      track: "screen", path: "direct", askedWidth: 1_280, askedHeight: 720,
+      frozenCount: 1, keyframesAsked: 3, keyframesAnswered: 3, keyframeWaitMs: 600,
+      decoderErrors: 1, droppedDecode: 4, droppedBatches: 1, rewatches: 0,
+    });
+    expect(h.stats[0]!.frozenMs).toBeGreaterThanOrEqual(1_500);
+    expect(h.stats[0]!.frozenMs).toBeLessThanOrEqual(2_500);
+    // The next window counts only its own pictures, not all since the watch began.
+    await run(h, 10_000, (at) => {
+      if (at % 500 === 0) { frame(); hooks.onQueue(0, ++drawn, timeOf(sequence - 1)); }
+    });
+    expect(h.stats).toHaveLength(2);
+    expect(h.stats[1]!.decodedFps).toBeCloseTo(2, 0);
+    expect(h.stats[1]).toMatchObject({ frozenCount: 0, frozenMs: 0, keyframesAsked: 0 });
+  });
+
+  it("say what a watch counted when it ends inside a window", async () => {
+    const h = harness();
+    await watching(h);
+    h.host.behind = true;
+    await run(h, 7_000);
+    expect(h.subscriptions).toHaveLength(2);
+    expect(h.stats[0]).toMatchObject({ frozenCount: 1, keyframesAsked: 2, rewatches: 1 });
+  });
+
+  it("say that a watch was made again, even right after a ten second line", async () => {
+    const h = harness();
+    const subscription = await watching(h);
+    // The picture stops at 5.5 s: keyframes at 7 s and 9 s, the line at 10 s, the new watch at 11 s.
+    await run(h, 5_500);
+    subscription.handlers.onFrame(screenFrame(1));
+    await run(h, 7_000);
+    expect(h.subscriptions).toHaveLength(2);
+    expect(h.stats).toHaveLength(2);
+    expect(h.stats[0]).toMatchObject({ frozenCount: 1, keyframesAsked: 2, rewatches: 0 });
+    expect(h.stats[1]).toMatchObject({ keyframesAsked: 0, rewatches: 1 });
+    const frozenMs = h.stats[0]!.frozenMs + h.stats[1]!.frozenMs;
+    expect(frozenMs).toBeGreaterThan(4_500);
   });
 });
