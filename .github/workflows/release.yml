@@ -1,10 +1,9 @@
 name: Release
 
 # Only an owner dispatch creates a draft. Publishing it is a separate owner action.
-# Every job that reads a secret runs in the environment `release`: its secrets are for `master` and
-# for jobs the owner approved, so no other workflow or branch can read them. GitHub asks for that
-# approval each time such jobs are ready to start. scripts/set-release-secrets.ps1 fills the
-# environment; the first job names any secret that is missing.
+# Secrets come from scripts/set-release-secrets.ps1; the first job names any that are missing.
+# They are repository secrets: everyone with write access to this repository can read them through
+# a workflow of their own. The owner decides who has that access, and accepts this for them.
 on:
   workflow_dispatch:
     inputs:
@@ -36,7 +35,6 @@ jobs:
   preflight:
     name: Version, secrets and releases repository
     runs-on: ubuntu-24.04
-    environment: release
     timeout-minutes: 10
     outputs:
       # GitHub empties a job output that contains a secret's value, and the key alias is a word
@@ -113,7 +111,6 @@ jobs:
     name: Build (Windows)
     needs: tests
     runs-on: windows-latest
-    environment: release
     timeout-minutes: 120
     steps:
       - name: Check out repository
@@ -161,7 +158,6 @@ jobs:
     needs: [preflight, tests]
     # Ubuntu 22.04 on purpose, as for the server binaries: the packages need its glibc or newer.
     runs-on: ubuntu-22.04
-    environment: release
     timeout-minutes: 120
     steps:
       - name: Check out repository
@@ -229,7 +225,6 @@ jobs:
     name: Build, sign and notarize (macOS)
     needs: [preflight, tests]
     runs-on: macos-latest
-    environment: release
     timeout-minutes: 90
     env:
       APPLE_TEAM_ID: P2U76XY7TY
@@ -342,7 +337,6 @@ jobs:
     needs: [preflight, tests]
     # Windows, because that is where scripts/mobile-release.ps1 builds the local releases.
     runs-on: windows-latest
-    environment: release
     timeout-minutes: 180
     env:
       # The tools of the local releases; the image's newest ones change without notice.
@@ -466,7 +460,6 @@ jobs:
     name: Draft release in public releases repository
     needs: [preflight, windows, linux, macos, android, server-binaries]
     runs-on: ubuntu-24.04
-    environment: release
     timeout-minutes: 45
     env:
       TAG: ${{ inputs.tag }}
