@@ -60,7 +60,7 @@ use crate::{
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
         DecodedRoomScopedControlAction, RoomChannelAccessGrantee, RoomScopedControlAction,
-        RoomScopedControlDecodeError, RoomScopedUnknownAction,
+        RoomScopedControlDecodeError, RoomScopedControlKind, RoomScopedUnknownAction,
     },
     room_scoped_operation::SignedRoomScopedOperation,
     wire::WireVersion,
@@ -983,17 +983,29 @@ impl GovernanceHeader {
         Ok(())
     }
 
-    /// The unknown code of a subject this header writes or reads (see
-    /// [`SubjectKey::unknown_code`]), a critical one first, if any.
+    /// The unknown code of a subject this header, of a record of `kind`,
+    /// writes or reads (see [`SubjectKey::unknown_code`]), a critical one
+    /// first, if any. 0.0.2 does not know [`SpaceField::PersonalSounds`] and
+    /// stores every record naming it as one it cannot apply. Only
+    /// `SPACE_PERSONAL_SOUNDS_SET` means the field here; a record of any
+    /// other kind naming it stays unknown, so what 0.0.2 devices signed on
+    /// top of it does not wait.
     #[must_use]
-    pub fn unknown_subject(&self) -> Option<u16> {
+    pub fn unknown_subject(&self, kind: RoomScopedControlKind) -> Option<u16> {
+        let sounds = SpaceField::PersonalSounds;
         let mut codes = self
             .writes
             .as_slice()
             .iter()
             .map(|write| write.subject)
             .chain(self.reads.as_slice().iter().map(|read| read.subject))
-            .filter_map(|subject| subject.unknown_code());
+            .filter_map(|subject| {
+                let foreign = kind != RoomScopedControlKind::SPACE_PERSONAL_SOUNDS_SET
+                    && subject == SubjectKey::SpaceField(sounds);
+                subject
+                    .unknown_code()
+                    .or_else(|| foreign.then(|| sounds.code()))
+            });
         let first = codes.next()?;
         Some(if first % 2 == 1 {
             first
@@ -1077,7 +1089,7 @@ impl GovernanceRecord {
         }
         let subject = self
             .header
-            .unknown_subject()
+            .unknown_subject(self.action.kind)
             .map(UnknownGovernancePart::Subject);
         match self.action.decode() {
             Ok(decoded) => Ok(subject.map_or(decoded, unknown)),

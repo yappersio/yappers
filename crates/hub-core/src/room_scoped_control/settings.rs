@@ -662,9 +662,18 @@ pub fn normalised_domain(domain: &str) -> bool {
         })
 }
 
-/// The version of the governance rules and checkpoint row encoding this build
-/// computes a checkpoint's roots with. A checkpoint of another version has no
-/// effect here: its roots were computed by other rules.
+/// The version of a governance checkpoint's own format: which rows, stubs and
+/// covered chains it commits to, how each is encoded and how its roots are
+/// hashed. It is not the version of the governance rules: no invite, join,
+/// role or message verdict reads it, so raising it makes no two builds agree
+/// about a Space whose records they judge otherwise.
+///
+/// Raise it only when the same records would give other roots because the
+/// format changed. A checkpoint of another version has no effect here. One of
+/// an older version says nothing about this build's own: after a raise each
+/// scope's checkpoints start again from none, its author's earlier ones
+/// included. A build still on the older version goes on judging its own as
+/// before the raise.
 pub const GOVERNANCE_RULES_VERSION: u16 = 1;
 
 /// Reserved: field 1 of a checkpoint action's extension region. Odd, so

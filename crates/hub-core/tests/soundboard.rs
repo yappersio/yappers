@@ -449,3 +449,38 @@ fn the_personal_sounds_setting_matches_its_golden_vector() {
     assert!(decode_canonical_body::<SpacePersonalSoundsSet>(&[0x01, 0x02]).is_err());
     assert!(decode_canonical_body::<SpacePersonalSoundsSet>(&[0x01, 0x01, 0x00]).is_err());
 }
+
+/// 0.0.2 does not know the personal sounds kind, so it stores one whatever
+/// its body says. A body that does not read leaves the wrapper well formed
+/// here too and reads as that unknown kind. One of a kind 0.0.2 knows stays
+/// malformed.
+#[test]
+fn a_personal_sounds_body_that_does_not_read_is_unknown_not_malformed() {
+    use hub_core::room_scoped_control::{RoomScopedControlAction, RoomScopedControlKind};
+
+    let sounds = u8::try_from(RoomScopedControlKind::SPACE_PERSONAL_SOUNDS_SET.code()).unwrap();
+    let removed = u8::try_from(RoomScopedControlKind::SPACE_SOUND_REMOVED.code()).unwrap();
+    // Nothing, no flag, a flag that is neither 0 nor 1, and a trailing byte.
+    let bodies: [&[u8]; 4] = [&[], &[0x01], &[0x01, 0x02], &[0x01, 0x01, 0x00]];
+    for body in bodies {
+        let wrapper = |kind: u8| {
+            let mut bytes = vec![0x01, kind, u8::try_from(body.len()).unwrap()];
+            bytes.extend_from_slice(body);
+            bytes
+        };
+        let action: RoomScopedControlAction = decode_canonical_body(&wrapper(sounds))
+            .unwrap_or_else(|error| panic!("{body:?}: {error:?}"));
+        assert_eq!(encode_canonical_body(&action).unwrap(), wrapper(sounds));
+        assert!(
+            matches!(
+                action.decode(),
+                Err(CanonicalWireError::Unknown(UnknownPart::Kind(78)))
+            ),
+            "{body:?}"
+        );
+        assert!(
+            decode_canonical_body::<RoomScopedControlAction>(&wrapper(removed)).is_err(),
+            "{body:?}"
+        );
+    }
+}

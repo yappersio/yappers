@@ -569,6 +569,115 @@ async fn a_sound_manager_turns_members_own_sounds_off_and_on() {
     assert!(member_rooms.space_personal_sounds_allowed(room_id));
 }
 
+/// "My sounds": 0.0.2 does not know the setting, so it stores one by any
+/// member and the member's next record rests on it. Another device stores
+/// both: the setting without effect, as its author lacks `MANAGE_SOUNDS`, and
+/// the next record with its own.
+#[tokio::test]
+async fn a_members_own_sounds_setting_never_holds_back_its_next_record() {
+    use hub_core::{
+        bounded::{BoundedBytes, BoundedVec},
+        codec::encode_canonical_body,
+        room_scoped_control::{RoomScopedControlAction, SpacePersonalSoundsSet},
+        room_scoped_governance::{
+            GovernanceHeader, GovernanceRecord, SpaceField, SubjectKey, SubjectWrite,
+        },
+        room_scoped_operation::{RoomScopedOperationUnsigned, derive_room_scoped_operation_id},
+    };
+
+    let owner = TestAccount::create("sound-owner-kept").await;
+    let member = TestAccount::create("sound-member-kept").await;
+    let room_id = setup_space_membership(&owner, &member, 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let member_rooms = member.app.scoped_rooms();
+    owner_rooms
+        .set_everyone_permissions(
+            owner.device(),
+            room_id,
+            RoomPermissions::VIEW_CHANNEL
+                .union(RoomPermissions::SEND_MESSAGE)
+                .union(RoomPermissions::INVITE),
+            1_050,
+        )
+        .expect("everyone may invite");
+    sync_space_scope(&owner, &member, room_id);
+
+    // The honest client refuses to sign it (see
+    // `a_sound_manager_turns_members_own_sounds_off_and_on`), so this is the
+    // member's next record as a modified one signs it.
+    let space = authoring::space_scope(room_id);
+    let newest = authoring::fetch_scope_operations(member.app.store(), space)
+        .unwrap()
+        .into_iter()
+        .filter(|operation| operation.unsigned.id_body.author_account_id == member.account_id())
+        .max_by_key(|operation| operation.unsigned.id_body.author_seq)
+        .expect("the member's own records");
+    let membership = governance::state(&member.app, room_id)
+        .unwrap()
+        .membership(member.account_id())
+        .expect("the member joined");
+    let action = RoomScopedControlAction::space_personal_sounds_set(&SpacePersonalSoundsSet {
+        version: WireVersion::new(),
+        allowed: false,
+        ext: Default::default(),
+    })
+    .unwrap();
+    let header = GovernanceHeader {
+        writes: BoundedVec::new(vec![SubjectWrite {
+            subject: SubjectKey::SpaceField(SpaceField::PersonalSounds),
+            supersedes: BoundedVec::new(Vec::new()).unwrap(),
+        }])
+        .unwrap(),
+        reads: BoundedVec::new(Vec::new()).unwrap(),
+        authority: BoundedVec::new(vec![membership]).unwrap(),
+        ext: Default::default(),
+    };
+    let mut id_body = newest.unsigned.id_body;
+    id_body.author_seq += 1;
+    id_body.previous_operation_id = Some(newest.unsigned.operation_id);
+    id_body.causal_parents = BoundedVec::new(Vec::new()).unwrap();
+    id_body.created_at_ms = 1_100;
+    id_body.operation_body =
+        BoundedBytes::new(encode_canonical_body(&GovernanceRecord { header, action }).unwrap())
+            .unwrap();
+    let setting = member
+        .device()
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_room_scoped_operation_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap();
+    let setting_id = setting.unsigned.operation_id;
+    let report = member_rooms
+        .import_operations(room_id, vec![setting], Vec::new())
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
+
+    let invite = member_rooms
+        .invite(
+            member.device(),
+            room_id,
+            AccountId::from_bytes([0x5c; 32]),
+            1_200,
+        )
+        .expect("the member invites")
+        .invite_operation;
+    assert_eq!(
+        invite.unsigned.id_body.previous_operation_id,
+        Some(setting_id)
+    );
+    sync_space_scope(&member, &owner, room_id);
+
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert_eq!(
+        state.ineffective_reason(setting_id),
+        Some(ScopedRejectReason::SoundPermissionDenied)
+    );
+    assert!(state.is_effective(invite.unsigned.operation_id));
+    assert!(owner_rooms.space_personal_sounds_allowed(room_id));
+}
+
 /// Removing a sound drops it from the pack; its clip stays held while
 /// another live sound names the same blob and is released with the last.
 #[tokio::test]

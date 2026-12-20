@@ -332,6 +332,10 @@ pub(super) struct RoomGovernances {
     /// store ([`loads`]).
     #[cfg(test)]
     loads: Arc<std::sync::atomic::AtomicU64>,
+    /// Test-only: how many governance record bodies those loads decoded
+    /// ([`load_record_decodes`]).
+    #[cfg(test)]
+    load_record_decodes: std::sync::atomic::AtomicU64,
 }
 
 impl RoomGovernances {
@@ -1054,21 +1058,14 @@ fn stored_stubs_checked(
     Ok(stubs)
 }
 
-/// Test-only: how many governance record bodies [`load`] decoded, every room
-/// and load counted: one per stored record.
+/// Test-only: how many governance record bodies [`load`] decoded for this
+/// app, every room and load counted: one per stored record.
 #[cfg(test)]
-static LOAD_RECORD_DECODES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Test-only: [`LOAD_RECORD_DECODES`].
-#[cfg(test)]
-pub(super) fn load_record_decodes() -> u64 {
-    LOAD_RECORD_DECODES.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Test-only: starts the [`LOAD_RECORD_DECODES`] count again.
-#[cfg(test)]
-pub(super) fn reset_load_record_decodes() {
-    LOAD_RECORD_DECODES.store(0, std::sync::atomic::Ordering::Relaxed);
+pub(super) fn load_record_decodes(app: &HubApp) -> u64 {
+    app.scoped_room_runtime
+        .governances()
+        .load_record_decodes
+        .load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// `room_id`'s evaluator rebuilt from its stored governance records (see
@@ -1155,7 +1152,10 @@ fn load_in_store(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, Scoped
             }
         };
         #[cfg(test)]
-        LOAD_RECORD_DECODES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        app.scoped_room_runtime
+            .governances()
+            .load_record_decodes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let action = record.decode_action();
         if value
             .get(STANDING_AT)
@@ -1928,18 +1928,6 @@ fn sign_with_pending(
             ));
     #[cfg(any(test, feature = "swarm-hooks"))]
     let pending_allowed = pending_allowed || super::swarm_hooks_historical_signer();
-    // The modified-client fixture must be able to deliver the actual signed
-    // invite even when our own evaluator already knows it has no effect.
-    #[cfg(test)]
-    let pending_allowed = pending_allowed
-        || (matches!(
-            action,
-            DecodedRoomScopedControlAction::TargetInviteCreated(_)
-        ) && super::pacing::MODIFIED_CLIENT.with(std::cell::Cell::get)
-            && verdict
-                == Some(&GovernanceVerdict::NoEffect(
-                    ScopedRejectReason::OnboardingPending,
-                )));
     if !report.refused.is_empty()
         || (verdict != Some(&GovernanceVerdict::Effective) && !pending_allowed)
     {

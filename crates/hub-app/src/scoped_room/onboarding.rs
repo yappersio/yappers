@@ -105,8 +105,10 @@ pub struct ScopedOnboardingStatus {
 }
 
 /// The honest inviter's refusal: a member the onboarding gate holds mints
-/// no invite or join link, which would have no effect on any device
-/// (`hub_room` governance, `OnboardingPending`).
+/// no invite or join link. This check is the only thing that stops it: the
+/// governance rules, the same as 0.0.2's, count both once signed. Changing
+/// that changes who is a member of existing Spaces, so it needs a way for
+/// devices of both builds to agree first.
 pub(super) fn refuse_held(
     state: &hub_room::GovernanceState,
     account_id: hub_core::ids::AccountId,

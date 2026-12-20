@@ -1,0 +1,73 @@
+kick (kind 1, record 0c0b67ac206d52e8): effective = owner admin moderator; reject:Rule(InvalidDenialContext) = member; reject:Rule(KickPermissionDenied) = held brought-by-held kicked stranger invited-stranger
+ban (kind 1, record e41d92557676b37a): effective = owner admin moderator; reject:Rule(InvalidDenialContext) = member; reject:Rule(BanPermissionDenied) = held brought-by-held kicked stranger invited-stranger
+ban-admin (kind 1, record 0a5fa3ab5ef10aee): effective = owner; reject:Rule(InvalidDenialContext) = admin; no-effect:PrivilegedSubject = moderator; reject:Rule(BanPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+leave (kind 1, record 03aa78233c75e570): reject:Rule(DenialMembershipMismatch) = owner stranger invited-stranger; effective = admin moderator member held brought-by-held; no-effect:AfterDenialCutoff = kicked
+unban (kind 2, record 7ab6b291979f9db1): effective = owner admin moderator; reject:Rule(UnbanPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+invite (kind 5, record d79ad441b27ab76c): effective = owner admin moderator member held brought-by-held; no-effect:AfterDenialCutoff = kicked; reject:Rule(InvitePermissionDenied) = stranger invited-stranger
+accept-invite (kind 6, record bb321c8c47fcd686): reject:Rule(InvalidTargetInviteContext) = owner admin moderator member held brought-by-held kicked stranger; effective = invited-stranger
+cancel-invite (kind 7, record 6693740bd8f3a95b): effective = owner admin moderator member held brought-by-held; no-effect:AfterDenialCutoff = kicked; reject:Rule(InvitePermissionDenied) = stranger invited-stranger
+create-link (kind 42, record 153aaa31a330cb0f): effective = owner admin moderator member held brought-by-held; no-effect:AfterDenialCutoff = kicked; reject:Rule(InvitePermissionDenied) = stranger invited-stranger
+revoke-link (kind 44, record afdee689c74389b8): effective = owner admin moderator member held brought-by-held; no-effect:AfterDenialCutoff = kicked; reject:Rule(InvitePermissionDenied) = stranger invited-stranger
+set-onboarding (kind 73, record 5a5d498fadc316d3): effective = owner admin; reject:Rule(OnboardingPermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+accept-onboarding (kind 75, record d4a9c32bb55f9098): reject:Rule(OnboardingMembershipMismatch) = owner stranger invited-stranger; effective = admin moderator member held brought-by-held; no-effect:AfterDenialCutoff = kicked
+define-role (kind 18, record d87abc2f2be3d2f3): effective = owner admin; reject:Rule(RolePermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+update-role (kind 19, record f21b78bd13648adb): effective = owner admin; reject:Rule(RolePermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+delete-role (kind 20, record 1b76876820e38120): effective = owner admin; reject:Rule(RolePermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+assign-role (kind 21, record 93fe66eb9695f0c8): effective = owner admin; reject:Rule(RolePermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+unassign-role (kind 22, record 9d90fe9c5fe8eb23): effective = owner admin; reject:Rule(RolePermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+appoint-admin (kind 23, record a092e0a7e8ed008a): effective = owner; reject:Rule(AdminPermissionDenied) = admin moderator member held brought-by-held kicked stranger invited-stranger
+remove-admin (kind 24, record b2e95596bd2a8cc6): effective = owner; reject:Rule(AdminPermissionDenied) = admin moderator member held brought-by-held kicked stranger invited-stranger
+set-everyone (kind 41, record bb40b039118ed990): effective = owner admin; reject:Rule(RolePermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+override-channel (kind 43, record 180252deb33ba711): effective = owner admin; reject:Rule(RolePermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+override-category (kind 53, record b20820c256e11ee3): effective = owner admin; reject:Rule(RolePermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+sync-permissions (kind 55, record 4bbb4e2f1368e4cf): effective = owner admin; reject:Rule(RolePermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+grant-access (kind 4, record c2796cd7f0f9c156): effective = owner admin moderator; reject:Rule(ChannelAccessGrantPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+revoke-access (kind 25, record 124057c841d4cb11): effective = owner admin moderator; reject:Rule(ChannelAccessRevokePermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+create-space (kind 8, record 763c50fdaf9cb5b3): reject:Rule(InvalidSpaceCreatedContext) = owner admin moderator member held brought-by-held stranger invited-stranger; unreadable:InvalidHeader = kicked
+update-space (kind 30, record ca779ee555db9b3f): effective = owner admin; reject:Rule(SpaceUpdatePermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+archive-space (kind 31, record 038ccbf6b5adeb60): effective = owner; reject:Rule(SpaceArchiveNotOwner) = admin moderator member held brought-by-held kicked stranger invited-stranger
+set-avatar (kind 15, record 8462c0623d1ae83f): effective = owner admin; reject:Rule(SpaceAvatarPermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+set-join-policy (kind 16, record 856423b4717a08ea): effective = owner admin; reject:Rule(SpaceJoinPolicyPermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+set-infrastructure (kind 50, record 81dc71b6f33f989e): effective = owner admin; reject:Rule(SpaceInfrastructurePermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+set-history-policy (kind 27, record 47d6834140c0b65f): effective = owner admin; reject:Rule(SpaceHistoryPolicyPermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+offer-ownership (kind 35, record 00e49688dd200977): effective = owner; reject:Rule(OwnershipOfferNotOwner) = admin moderator held brought-by-held kicked stranger invited-stranger; reject:Rule(InvalidOwnershipOfferContext) = member
+accept-ownership (kind 59, record b8906622df75c817): reject:Rule(InvalidOwnershipAcceptanceContext) = owner admin moderator held brought-by-held kicked stranger invited-stranger; effective = member
+close-ownership-offer (kind 61, record 0d26da39c73b0406): effective = owner member; reject:Rule(InvalidOwnershipClosureContext) = admin moderator held brought-by-held kicked stranger invited-stranger
+checkpoint (kind 40, record 333e7014e4e8920e): reject:Rule(CheckpointNotDue) = owner admin moderator member held brought-by-held; no-effect:AfterDenialCutoff = kicked; reject:Rule(InvalidCheckpoint) = stranger invited-stranger
+fix-device-past (kind 57, record 125995f5b51cf748): effective = owner admin moderator member held brought-by-held kicked stranger invited-stranger
+open-creation-bucket (kind 77, record 9e79fe8c65c4d3a4): effective = owner admin moderator; reject:Rule(ChannelCreatePermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+add-sound (kind 62, record 1db508cc8051d317): effective = owner admin; reject:Rule(SoundPermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+update-sound (kind 64, record 1ef1bfca05f124dc): effective = owner admin; reject:Rule(SoundPermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+remove-sound (kind 65, record af1fce76ed81a012): effective = owner admin; reject:Rule(SoundPermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+set-personal-sounds (kind 78, record 1dd79b0e8a14f997): effective = owner admin; no-effect:SoundPermissionDenied = moderator member held brought-by-held; no-effect:AfterDenialCutoff = kicked; reject:Rule(SoundPermissionDenied) = stranger invited-stranger
+create-channel (kind 9, record 582455163dc7ed05): effective = owner admin moderator; reject:Rule(ChannelCreatePermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+announce-epoch (kind 10, record 0e467c7765779fb1): effective = owner admin moderator; reject:Rule(ChannelKeyEpochPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+create-category (kind 11, record 3a9ab8b6dded531a): effective = owner admin moderator; reject:Rule(CategoryCreatePermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+update-category (kind 12, record c0544036b55f96bd): effective = owner admin moderator; reject:Rule(CategoryUpdatePermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+archive-category (kind 13, record 69f390cdbacc5a42): effective = owner admin moderator; reject:Rule(CategoryArchivePermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+place-channel (kind 14, record 8475d11feb497d09): effective = owner admin moderator; reject:Rule(ChannelPlacementPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+update-channel (kind 28, record 3390c1376d1e7166): effective = owner admin moderator; reject:Rule(ChannelUpdatePermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+archive-channel (kind 29, record cf9a368ad44b0085): effective = owner admin moderator; reject:Rule(ChannelArchivePermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+pin (kind 32, record bbb26e5c7ad9c7fd): effective = owner admin moderator; reject:Rule(PinPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+unpin (kind 33, record 66650a662932d54e): effective = owner admin moderator; reject:Rule(PinPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+pin-app (kind 63, record dd31a467fdcc951d): effective = owner admin; reject:Rule(InstallAppPermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+create-thread (kind 66, record 8bbcfbd74461d63d): effective = owner admin moderator member held brought-by-held; reject:Rule(ChannelAccessDenied) = kicked; reject:Rule(ThreadPermissionDenied) = stranger invited-stranger
+lock-thread (kind 68, record 88734dae93bf1fbe): effective = owner admin moderator; reject:Rule(ThreadPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+set-forum-tags (kind 70, record 4ca75c6ce5584a35): effective = owner admin moderator; reject:Rule(ForumTagsPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+set-word-filter (kind 36, record fc2719e6152e75dc): effective = owner admin moderator; reject:Rule(WordFilterPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+set-word-filter-page (kind 37, record c098f42edef08011): effective = owner admin moderator; reject:Rule(WordFilterPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+set-automod (kind 72, record 4cb471a215ae90d3): effective = owner admin moderator; reject:Rule(WordFilterPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+set-automod-domains (kind 74, record 33a75ee96af05759): effective = owner admin moderator; reject:Rule(WordFilterPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+approve-message (kind 38, record 1be0b52a5e027fe7): effective = owner admin moderator; reject:Rule(MessageApprovalPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+purge-member (kind 45, record f145d7bb21fdd2bc): effective = owner admin moderator; reject:Rule(PurgePermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+prune-channel (kind 47, record 322d0187c61ecbe9): effective = owner admin moderator; reject:Rule(PrunePermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+set-slow-mode (kind 49, record 9ea22071b1540c16): effective = owner admin moderator; reject:Rule(SlowModePermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+set-new-member-wait (kind 51, record 6b0ca48baded7f57): effective = owner admin; reject:Rule(NewMemberWaitPermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+time-out (kind 69, record b8369004494621fa): effective = owner admin moderator; reject:Rule(TimeoutPermissionDenied) = member held brought-by-held kicked stranger invited-stranger
+set-join-guard (kind 71, record f7fdb1bf11e80fd9): effective = owner admin; reject:Rule(JoinGuardPermissionDenied) = moderator member held brought-by-held kicked stranger invited-stranger
+void-loss (kind 67, record 5a52acb876bc8cdd): effective = owner; reject:Rule(LossVoidNotOwner) = admin moderator member held brought-by-held kicked stranger invited-stranger
+random mixed: d19549e597d05fa239817b1ed99c9f5cc931b9ee7df9ddc7601aa700ed3f2c83
+random denials: 7fa0ef4d4a1eeffd6494312d53534c7c7a69cf795fc9ea956e9784a5c272259c
+random roles: 8d38398724be87284e787e11cca77b274915a64a7390d3ec73c95916181cea25
+random devices: 0adc69b8d75905883cc170a9caae65914f1c6aab1cd1e662dfed4bfaea67d572
+random owners: 8f89c051a6aebf78b1a599ff7b615af766d6e9bc90f43ed4beec86dcb28f6f8d

@@ -241,6 +241,14 @@
 //! this build cannot read may have narrowed who reads the channels. A newer build folds the same
 //! stored bytes with the kind known.
 //!
+//! So a kind added later must never be refused from a member by a build that
+//! knows it: devices without it have stored the record, and what they signed
+//! next rests on it and would wait for good. `SPACE_PERSONAL_SOUNDS_SET`,
+//! which 0.0.2 does not know, is the first. One whose author lacks
+//! `manage_sounds` has no effect; one that does not say what the kind means
+//! -- its body does not read, it lies in a channel's scope, or its header
+//! names another subject -- is a record this build cannot apply.
+//!
 //! # Checkpoints
 //!
 //! A `GOVERNANCE_CHECKPOINT` (P-SPACE-CHECKPOINTS sections 2 and 3) commits to
@@ -276,9 +284,9 @@ mod graph;
 
 #[cfg(test)]
 pub(crate) use checkpoint::{
-    without_coverage_cross_check, without_digest_cross_check, without_frontier_cross_check,
-    without_live_digest_cross_check, without_live_digest_fast_path, without_space_rows_cross_check,
-    without_stub_cross_check, without_stub_delta_cross_check,
+    with_rules_version, without_coverage_cross_check, without_digest_cross_check,
+    without_frontier_cross_check, without_live_digest_cross_check, without_live_digest_fast_path,
+    without_space_rows_cross_check, without_stub_cross_check, without_stub_delta_cross_check,
 };
 
 /// Test-only: whether an acceptance binds to an invite through the decoded
@@ -1776,6 +1784,7 @@ impl GovernanceEvaluator {
         }
         let action = decode_room_scoped_control_action(&record.operation)
             .map_err(|_| GovernanceRefusal::Undecodable)?;
+        let action = subject::as_headed(action, &record.header);
         if self.bound_refuses(&record.operation) {
             return Err(GovernanceRefusal::StoreBound);
         }

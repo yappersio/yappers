@@ -620,6 +620,16 @@ struct Named {
     access: Vec<NodeId>,
 }
 
+/// Whether `checkpoint` is of an older `GOVERNANCE_RULES_VERSION` than this
+/// build writes: after a raise it is no link of the chain of checkpoints this
+/// build continues. One of a newer version stays a link. An account's chain
+/// that a newer build already moved on does not start again here: a build of
+/// the older version, 0.0.2 included, stores such a checkpoint without effect
+/// before it reads its roots, and what its device signs next may rest on it.
+fn older_version(checkpoint: &RoomGovernanceCheckpointAction) -> bool {
+    checkpoint.rules < checkpoint::rules_version()
+}
+
 /// What a checkpoint's own past says about it: whether it named an older or
 /// repeated previous, the greatest coverage among the checkpoints its author
 /// wrote, and the greatest coverage among the effective ones it had seen.
@@ -5775,12 +5785,22 @@ impl<'a> Ctx<'a> {
             Action::SpaceSoundUpdated(update) => self.sound_changed(node, update.sound_id),
             Action::SpaceSoundRemoved(removal) => self.sound_changed(node, removal.sound_id),
             // "My sounds": who may change the pack decides whether members'
-            // own sounds play beside it.
-            Action::SpacePersonalSoundsSet(_) => self.require(
-                node,
-                RoomPermissions::MANAGE_SOUNDS,
-                Reason::SoundPermissionDenied,
-            ),
+            // own sounds play beside it. 0.0.2 stores one by any member, so
+            // a missing right takes its effect and never refuses it (see
+            // "Records this build cannot apply" in the parent module).
+            Action::SpacePersonalSoundsSet(_) => {
+                let denied = Reason::SoundPermissionDenied;
+                let verdict = self.require(node, RoomPermissions::MANAGE_SOUNDS, denied)?;
+                if !matches!(verdict, GovernanceVerdict::Reject(_)) {
+                    return Ok(verdict);
+                }
+                let member = self.require(node, RoomPermissions::NONE, denied)?;
+                Ok(if member.is_effective() {
+                    no_effect(denied)
+                } else {
+                    member
+                })
+            }
             Action::TargetInviteAccepted(acceptance) => {
                 let verdict = self.invite_response(node, acceptance.invite_operation_id)?;
                 if !verdict.is_effective() {
@@ -8092,7 +8112,7 @@ impl<'a> Ctx<'a> {
         if !checkpoint::due(&covered, seen.own_base) {
             return Ok(reject(Reason::CheckpointNotDue));
         }
-        if checkpoint.rules != hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION {
+        if checkpoint.rules != checkpoint::rules_version() {
             return Ok(no_effect(Reason::CheckpointRulesVersion));
         }
         if let Some(previous) = previous {
@@ -8132,8 +8152,13 @@ impl<'a> Ctx<'a> {
     /// among the checkpoints its account wrote, whatever their verdict, which
     /// it must be due above. Another member's checkpoints say nothing: their
     /// effect does not say their roots are right, so they can neither stop
-    /// nor delay an honest one. This reads the verdicts of checkpoints in its
-    /// own past only.
+    /// nor delay an honest one. Nor does a checkpoint of an older
+    /// `GOVERNANCE_RULES_VERSION` repeat or precede one of this build's
+    /// ([`older_version`]): after a raise the account's first checkpoint of
+    /// the new version names no previous one, as its first of the old one
+    /// did. Such a one still counts toward what this one must be due above,
+    /// so a raise buys nobody a checkpoint out of turn. This reads the
+    /// verdicts of checkpoints in its own past only.
     fn checkpoints_seen(
         &self,
         node: NodeId,
@@ -8179,7 +8204,7 @@ impl<'a> Ctx<'a> {
             }
             past.push(other);
             let verdict = self.verdict(other);
-            if !verdict.is_admitted() || Some(other) == previous {
+            if !verdict.is_admitted() || Some(other) == previous || older_version(earlier) {
                 continue;
             }
             let repeated = earlier.previous == previous_id;
@@ -8260,7 +8285,7 @@ impl<'a> Ctx<'a> {
             }
             past.push(other);
             let verdict = self.verdict(other);
-            if !verdict.is_admitted() || Some(other) == previous {
+            if !verdict.is_admitted() || Some(other) == previous || older_version(earlier) {
                 continue;
             }
             let repeated = earlier.previous == previous_id;
@@ -8837,9 +8862,9 @@ impl<'a> Ctx<'a> {
     /// Space onboarding: whether the onboarding gate holds `node`'s author
     /// at `node`, as the content gate holds its posts: the version in force
     /// for `node` ([`Ctx::guard_in_force`]: signed by its time plus the skew,
-    /// or in its causal past) is on and asks the incarnation named by its
-    /// authority, joined at the later of its acceptance's and its invite's
-    /// signed times, and no effective acceptance of that
+    /// or in its causal past) is on and asks the author's incarnation -- its
+    /// latest one `node` had seen, joined at the later of its acceptance's
+    /// and its invite's signed times -- and no effective acceptance of that
     /// incarnation signed by `node`'s time plus the skew, or in its causal
     /// past, names its required version or a later one; and the author
     /// holds no `manage_space` there (the owner and Admins never are held).
@@ -8854,11 +8879,23 @@ impl<'a> Ctx<'a> {
         if !set.enabled {
             return Ok(false);
         }
-        // An invite reads the target's membership. Its issuer's membership
-        // is an authority reference, so there need not be a subject clock
-        // for the issuer at all. Use the incarnation that supplied standing
-        // for this invite or link, even after the issuer rejoins.
-        let Some(incarnation) = self.issued_under(node) else {
+        let author = self.record(node).author();
+        // GOV-09: only an incarnation `node` had seen is the one it was
+        // signed under; a later rejoin never re-judges what an earlier
+        // incarnation signed (the genesis every record has seen).
+        let member = SubjectId::Member(author);
+        let Some(incarnation) = self
+            .incarnations_seen_by(node, author)
+            .into_iter()
+            .filter(|incarnation| {
+                !self.is_acceptance_of(*incarnation, author)
+                    || self.dominates(node, member, *incarnation)
+            })
+            .max_by_key(|incarnation| {
+                let record = self.record(*incarnation);
+                (record.body().created_at_ms, record.id())
+            })
+        else {
             return Ok(false);
         };
         let incarnation_record = self.record(incarnation);

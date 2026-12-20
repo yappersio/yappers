@@ -1294,7 +1294,7 @@ impl GovernanceState {
 /// named precedence, time, then id. The precedence reads the verdicts of the
 /// records its named authority lists, read here by id so a change to one
 /// recomputes the part reading it.
-fn conflict_key(ctx: &Ctx<'_>, node: NodeId) -> (u8, Precedence, u64, RoomOperationId) {
+pub(super) fn conflict_key(ctx: &Ctx<'_>, node: NodeId) -> (u8, Precedence, u64, RoomOperationId) {
     let record = ctx.record(node);
     for named in record.header.authority.as_slice() {
         ctx.lookup(*named);

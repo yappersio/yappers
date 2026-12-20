@@ -23,12 +23,14 @@ use serde::{
 use std::fmt;
 
 use crate::{
-    codec::{CanonicalShapeError, extensions},
+    codec::{CanonicalShapeError, ExtensionRegion, extensions},
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     limits::{
-        SOUNDBOARD_PLAY_BYTES, SOUNDBOARD_PLAY_EXTENSION_BYTES, SOUNDBOARD_PLAY_UNSIGNED_BYTES,
+        SOUNDBOARD_PLAY_BYTES, SOUNDBOARD_PLAY_EXTENSION_BYTES,
+        SOUNDBOARD_PLAY_SENT_EXTENSION_BYTES, SOUNDBOARD_PLAY_UNSIGNED_BYTES,
     },
     personal_sounds::PersonalSoundPlayRef,
+    room_scoped_control::RoomSoundName,
     wire::{Ed25519Signature, WireVersion},
 };
 
@@ -429,6 +431,37 @@ extensions! {
     }
 }
 
+impl SoundboardPlayExt {
+    /// What a play of `personal` is signed with: the reference, its name
+    /// shortened with an ellipsis when the region would pass
+    /// [`SOUNDBOARD_PLAY_SENT_EXTENSION_BYTES`]. The clip and the emoji always
+    /// fit. A forwarder relays a signed play as it is, so only the sender can
+    /// keep it readable for every listener.
+    #[must_use]
+    pub fn of_personal(personal: PersonalSoundPlayRef) -> Self {
+        const CUT: char = '\u{2026}';
+        let mut ext = Self {
+            personal: Some(personal),
+            ..Self::default()
+        };
+        let over = ext
+            .encoded_len()
+            .saturating_sub(SOUNDBOARD_PLAY_SENT_EXTENSION_BYTES);
+        if over > 0
+            && let Some(personal) = &mut ext.personal
+        {
+            let full = personal.name.as_str();
+            let mut end = full.len().saturating_sub(over + CUT.len_utf8());
+            while !full.is_char_boundary(end) {
+                end -= 1;
+            }
+            let short = format!("{}{CUT}", full[..end].trim_end());
+            personal.name = RoomSoundName::new(short).expect("a shortened sound name is one");
+        }
+        ext
+    }
+}
+
 /// What one device signs when its person presses a sound tile.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SoundboardPlayUnsigned {
@@ -724,6 +757,52 @@ mod tests {
             device_signature: Ed25519Signature::from_bytes([7; 64]),
         };
         assert!(encode_canonical_body(&signed).unwrap().len() <= SOUNDBOARD_PLAY_BYTES);
+    }
+
+    /// 0.0.2 caps a play's extension region at 128 bytes and closes the link
+    /// on a longer one: the sender shortens the name, and only then.
+    #[test]
+    fn a_personal_play_is_signed_within_the_region_0_0_2_reads() {
+        use crate::room_scoped_control::{RoomSoundEmoji, RoomSoundName};
+
+        let emoji = RoomSoundEmoji::new("\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}".to_owned()).unwrap();
+        for emoji in [None, Some(emoji)] {
+            for name in [
+                "n".repeat(100),
+                "n".repeat(128),
+                "\u{e9}".repeat(64),
+                "\u{97f3}".repeat(42),
+                format!("{} {}", "n".repeat(60), "m".repeat(60)),
+            ] {
+                let mut reference = personal_ref();
+                reference.clip.bytes = crate::limits::SOUND_CLIP_MAX_BYTES;
+                reference.clip.duration_ms = crate::limits::SOUND_CLIP_MAX_MS;
+                reference.name = RoomSoundName::new(name.clone()).unwrap();
+                reference.emoji = emoji.clone();
+                let ext = SoundboardPlayExt::of_personal(reference.clone());
+                assert!(ext.encoded_len() <= 128, "{name}: {}", ext.encoded_len());
+                let sent = ext.personal.clone().unwrap();
+                assert_eq!((sent.clip, &sent.emoji), (reference.clip, &reference.emoji));
+                let kept = sent.name.as_str().strip_suffix('\u{2026}').unwrap();
+                assert!(name.starts_with(kept) && kept.len() >= 48, "{kept}");
+
+                let mut play =
+                    personal(SoundboardScope::direct(AudioSessionId::from_bytes([8; 16])));
+                play.ext = ext;
+                let bytes = encode_canonical_body(&play).unwrap();
+                assert_eq!(
+                    decode_canonical_body::<SoundboardPlayUnsigned>(&bytes).unwrap(),
+                    play
+                );
+            }
+        }
+        // A name that fits is sent as it is, up to the last byte.
+        let mut longest = personal_ref();
+        let fixed = SoundboardPlayExt::of_personal(longest.clone()).encoded_len() - 4;
+        longest.name = RoomSoundName::new("n".repeat(128 - fixed)).unwrap();
+        let ext = SoundboardPlayExt::of_personal(longest.clone());
+        assert_eq!(ext.encoded_len(), 128);
+        assert_eq!(ext.personal, Some(longest));
     }
 
     fn play() -> SoundboardPlay {

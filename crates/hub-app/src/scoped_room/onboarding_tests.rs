@@ -28,7 +28,8 @@ use hub_store::LocalIdentity;
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
-    ScopedMessageContent, ScopedMessagePageRequest, ScopedOnboardingDraft, ScopedOnboardingOption,
+    ScopedEndpointHint, ScopedJoinLinkCreateError, ScopedJoinLinkOptions, ScopedMessageContent,
+    ScopedMessagePageRequest, ScopedOnboardingDraft, ScopedOnboardingOption,
     ScopedOnboardingQuestion, ScopedRoleLook, ScopedRoomError, ScopedSendPace, authoring,
     governance, pacing,
 };
@@ -1102,10 +1103,13 @@ fn a_self_assignment_without_an_acceptance_has_no_effect() {
     assert!(!state.member_roles(member.account_id()).contains(&elf));
 }
 
-/// Review 4: a held member's invite has no effect on any device, as its
-/// posts have none.
+/// Review 4: the client of a member the onboarding gate holds mints neither
+/// an invite nor a join link. The refusal is the client's own: the rules
+/// every device judges by are those of 0.0.2 and count both, as a modified
+/// client's show here, so no verdict stands behind it. Once the member
+/// accepts, the same client mints both.
 #[test]
-fn a_held_members_invite_has_no_effect() {
+fn a_held_members_client_mints_no_invite_or_join_link() {
     let owner = TestAccount::create("ob-invite-held-owner");
     let member = TestAccount::create("ob-invite-held-member");
     let (room_id, _) = room_with_members(&owner, &[], 1_000);
@@ -1122,81 +1126,184 @@ fn a_held_members_invite_has_no_effect() {
             2_000,
         )
         .expect("everyone may invite");
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(owner.device(), room_id, RoomScopedJoinPolicy::OPEN, 3_000)
+        .expect("join links admit");
     set(&owner, room_id, &draft(true), ON_AT);
     let joined = join(&owner, &member, room_id, ON_AT + 100 * STEP);
-    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
-    assert!(pending(&member, room_id, ON_AT + 200 * STEP));
-    let before = governance::state(&owner.app, room_id).unwrap();
+    let space = authoring::space_scope(room_id);
+    import_scope(&owner, &member, room_id, space);
+    let held_at = ON_AT + 200 * STEP;
+    assert!(pending(&member, room_id, held_at));
+    let before = governance::state(&member.app, room_id).unwrap();
     assert_eq!(
         before.membership(member.account_id()),
         Some(joined.unsigned.operation_id)
     );
-    assert!(before.onboarding_pending(member.account_id(), ON_AT + 200 * STEP));
     assert!(
         before
             .permission_of(member.account_id())
             .unwrap()
-            .contains(RoomPermissions::INVITE)
+            .contains(RoomPermissions::INVITE),
+        "only the gate stands between the member and an invite"
     );
-    let target = AccountId::from_bytes([0x5a; 32]);
-    pacing::MODIFIED_CLIENT.with(|modified| modified.set(true));
-    let result =
+
+    let address = hub_net::endpoint_addr_from_id(member.identity.iroh_endpoint_id())
+        .unwrap()
+        .with_ip_addr(std::net::SocketAddr::from((
+            std::net::Ipv4Addr::LOCALHOST,
+            4_433,
+        )));
+    let hint = ScopedEndpointHint::from_endpoint_addr(&address).expect("a loopback hint");
+    let invite = |target: AccountId, at_ms: u64| {
         member
             .app
             .scoped_rooms()
-            .invite(member.device(), room_id, target, ON_AT + 200 * STEP);
+            .invite(member.device(), room_id, target, at_ms)
+            .map(|ticket| ticket.invite_operation.unsigned.operation_id)
+    };
+    let link = |at_ms: u64| {
+        let options = ScopedJoinLinkOptions {
+            expires_in_ms: None,
+            max_uses: None,
+            requires_approval: false,
+        };
+        member
+            .app
+            .scoped_rooms()
+            .create_join_link(member.device(), room_id, options, hint.clone(), at_ms)
+            .map(|link| link.link_operation_id())
+    };
+    let signed = || {
+        authoring::fetch_scope_operations(member.app.store(), space)
+            .unwrap()
+            .len()
+    };
+    let link_keys = || {
+        member
+            .app
+            .store()
+            .own_room_link_keys(room_id)
+            .unwrap()
+            .len()
+    };
+
+    // The honest client refuses both, and leaves nothing behind.
+    let had = signed();
+    let target = AccountId::from_bytes([0x5a; 32]);
+    assert!(matches!(
+        invite(target, held_at),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::OnboardingPending
+        ))
+    ));
+    assert!(matches!(
+        link(held_at),
+        Err(ScopedJoinLinkCreateError::Room(ScopedRoomError::Rejected(
+            ScopedRejectReason::OnboardingPending
+        )))
+    ));
+    assert_eq!(signed(), had, "a refused client signs nothing");
+    assert_eq!(link_keys(), 0, "nor keeps a link's key");
+
+    // Without that check both are signed, and count on another device.
+    let other_target = AccountId::from_bytes([0x5b; 32]);
+    pacing::MODIFIED_CLIENT.with(|modified| modified.set(true));
+    let unchecked = (
+        invite(other_target, held_at + STEP),
+        link(held_at + 2 * STEP),
+    );
     pacing::MODIFIED_CLIENT.with(|modified| modified.set(false));
-    let signed = result
-        .expect("modified client signed the invite")
-        .invite_operation;
-    let held_id = signed.unsigned.operation_id;
-    let report = owner
-        .app
-        .scoped_rooms()
-        .import_operations(room_id, vec![signed], Vec::new())
-        .unwrap();
-    assert!(report.rejected.is_empty(), "{report:?}");
+    let unchecked_invite = unchecked.0.expect("a modified client signs the invite");
+    let unchecked_link = unchecked.1.expect("a modified client signs the link");
+    import_scope(&member, &owner, room_id, space);
     let state = governance::state(&owner.app, room_id).unwrap();
-    assert_eq!(state.open_invites_to(target, ON_AT + 300 * STEP).count(), 0);
+    assert!(state.onboarding_pending(member.account_id(), held_at + 3 * STEP));
+    assert!(state.is_effective(unchecked_invite));
+    assert!(state.is_effective(unchecked_link));
     assert_eq!(
-        state.ineffective_reason(held_id),
-        Some(ScopedRejectReason::OnboardingPending)
+        state
+            .open_invites_to(other_target, held_at + 3 * STEP)
+            .count(),
+        1
     );
 
-    // Beyond the clock skew, accepting cannot revive the old invite.
-    accept(&member, room_id, &[], ON_AT + 320 * STEP);
-    let new_id = member
-        .app
-        .scoped_rooms()
-        .invite(member.device(), room_id, target, ON_AT + 330 * STEP)
-        .unwrap()
-        .invite_operation
-        .unsigned
-        .operation_id;
-    import_scope(&member, &owner, room_id, authoring::space_scope(room_id));
+    // Accepting lifts the refusal.
+    accept(&member, room_id, &[], held_at + 100 * STEP);
+    let invited = invite(target, held_at + 110 * STEP).expect("an onboarded member invites");
+    let linked = link(held_at + 120 * STEP).expect("an onboarded member creates a link");
+    import_scope(&member, &owner, room_id, space);
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert!(state.is_effective(invited));
+    assert!(state.is_effective(linked));
+    assert_eq!(
+        state.open_invites_to(target, held_at + 130 * STEP).count(),
+        1
+    );
+}
 
-    // A second receiver learns the same chain in reverse order.
-    let observer = TestAccount::create("ob-invite-observer");
-    register_all(room_id, &[&owner, &member, &observer]);
-    let mut operations =
-        authoring::fetch_scope_operations(member.app.store(), authoring::space_scope(room_id))
-            .unwrap();
-    operations.reverse();
-    let report = observer
+/// The same in a group, whose invites the client signs on a path of their
+/// own: a held member's client refuses one before it signs anything, and
+/// signs it once the member accepted.
+#[test]
+fn a_held_group_members_client_mints_no_invite() {
+    let owner = TestAccount::create("ob-group-held-owner");
+    let member = TestAccount::create("ob-group-held-member");
+    let room_id = owner
         .app
         .scoped_rooms()
-        .import_operations(room_id, operations, Vec::new())
-        .unwrap();
-    assert!(report.rejected.is_empty(), "{report:?}");
-    for receiver in [&owner, &observer] {
-        let state = governance::state(&receiver.app, room_id).unwrap();
-        assert_eq!(
-            state.ineffective_reason(held_id),
-            Some(ScopedRejectReason::OnboardingPending)
-        );
-        assert!(state.is_effective(new_id));
-        assert_eq!(state.open_invites_to(target, ON_AT + 340 * STEP).count(), 1);
-    }
+        .create_group(owner.device(), "Friends", 1_000)
+        .expect("create the group")
+        .room_id;
+    register_all(room_id, &[&owner, &member]);
+    set(&owner, room_id, &draft(true), ON_AT);
+    let space = authoring::space_scope(room_id);
+    join(&owner, &member, room_id, ON_AT + 100 * STEP);
+    import_scope(&owner, &member, room_id, space);
+    let held_at = ON_AT + 200 * STEP;
+    assert!(pending(&member, room_id, held_at));
+    let state = governance::state(&member.app, room_id).unwrap();
+    assert!(
+        state
+            .permission_of(member.account_id())
+            .unwrap()
+            .contains(RoomPermissions::INVITE),
+        "only the gate stands between the member and an invite"
+    );
+    let target = AccountId::from_bytes([0x5c; 32]);
+    let invite = |at_ms: u64| {
+        member
+            .app
+            .scoped_rooms()
+            .request_group_invite(member.device(), room_id, target, at_ms)
+            .map(|ticket| ticket.invite_operation.unsigned.operation_id)
+    };
+    let signed = || {
+        authoring::fetch_scope_operations(member.app.store(), space)
+            .unwrap()
+            .len()
+    };
+
+    let had = signed();
+    assert!(matches!(
+        invite(held_at),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::OnboardingPending
+        ))
+    ));
+    assert_eq!(signed(), had, "a refused client signs nothing");
+
+    accept(&member, room_id, &[], held_at + 100 * STEP);
+    let invited = invite(held_at + 110 * STEP).expect("an onboarded member invites");
+    import_scope(&member, &owner, room_id, space);
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert!(state.is_effective(invited));
+    assert_eq!(
+        state.open_invites_to(target, held_at + 120 * STEP).count(),
+        1
+    );
 }
 
 /// Re-review 1: a held moderator (`invite` without `manage_space`) mints no
