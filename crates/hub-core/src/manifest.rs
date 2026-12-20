@@ -377,6 +377,29 @@ mod route_shape_tests {
         DirectRouteAddress::Ipv4 { octets, port: 4242 }
     }
 
+    /// Up to 0.0.2 (`url` 2.5.8) a `^` in a relay's path was already canonical; `url` 2.5.9
+    /// writes `%5E`. Routes signed either way stay valid, and nothing else about the rule moves.
+    #[test]
+    fn a_relay_path_keeps_the_caret_it_was_signed_with() {
+        for relay in [
+            "https://relay.example/a^b",
+            "https://relay.example/a%5Eb",
+            "https://relay.example/^/%5E?q=^",
+        ] {
+            assert!(route_relay_url_allowed(relay), "{relay}");
+        }
+        for relay in [
+            "https://relay.example/a^b c",
+            "https://relay.example/a^/../b",
+            "https://RELAY.example/a^b",
+            "https://relay.example/a^b#f",
+            "https://relay.example/a%5eb{",
+            "https://user^@relay.example/",
+        ] {
+            assert!(!route_relay_url_allowed(relay), "{relay}");
+        }
+    }
+
     /// NW-8: a signed route is a frozen format; a peer's route that names a plain-http relay
     /// on any host, or a direct address nobody can be reached at, is refused at the shape, so
     /// no client hands it to iroh to dial.
