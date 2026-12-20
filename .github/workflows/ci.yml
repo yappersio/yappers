@@ -195,6 +195,10 @@ jobs:
         shell: pwsh
         run: ./scripts/docs-checks.ps1
 
+      - name: Test the release secrets script against a stand-in gh
+        shell: pwsh
+        run: node --test scripts/test-set-release-secrets.mjs
+
       - name: Check desktop types
         working-directory: apps/desktop
         shell: pwsh

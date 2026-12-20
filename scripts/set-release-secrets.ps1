@@ -7,8 +7,9 @@ which of them GitHub already has.
     powershell -File scripts\set-release-secrets.ps1 -Check
 
 Files still holding their REPLACE_ME line are skipped. Values go to `gh` over stdin only: they are
-never an argument, never printed and never written anywhere. Only secret names are printed.
-Every file is checked before the first secret is set.
+never an argument, never printed and never written anywhere. Only secret names are printed, also
+on failure: not what `gh` wrote (it was given the value) nor a file's name (Apple puts the key ID
+in it). Every file is checked before the first secret is set.
 #>
 [CmdletBinding(DefaultParameterSetName = "Set")]
 param(
@@ -50,6 +51,11 @@ $secrets = @(
     @{ Name = "RELEASES_TOKEN" }
 )
 
+function Stop-WithReason([string]$Reason) {
+    Write-Host $Reason
+    exit 1
+}
+
 function Invoke-Gh([string]$Arguments, [byte[]]$InputBytes) {
     $start = New-Object System.Diagnostics.ProcessStartInfo
     $start.FileName = (Get-Command gh -CommandType Application | Select-Object -First 1).Source
@@ -64,13 +70,20 @@ function Invoke-Gh([string]$Arguments, [byte[]]$InputBytes) {
     [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
     try { $process = [System.Diagnostics.Process]::Start($start) }
     finally { [Console]::InputEncoding = $previous }
-    $errors = $process.StandardError.ReadToEndAsync()
+    $process.StandardError.ReadToEndAsync() | Out-Null
     if ($InputBytes) { $process.StandardInput.BaseStream.Write($InputBytes, 0, $InputBytes.Length) }
     $process.StandardInput.Close()
     $output = $process.StandardOutput.ReadToEnd()
     $process.WaitForExit()
-    if ($process.ExitCode -ne 0) { throw "gh failed: $($errors.Result.Trim())" }
-    return $output
+    return @{ ExitCode = $process.ExitCode; Output = $output }
+}
+
+$reasons = @{
+    Duplicate = "more than one file for it; keep one"
+    WrongKind = "its file is not the expected kind"
+    Empty = "its file is empty"
+    Lines = "its file must hold one line"
+    Encoding = "save its file as UTF-8"
 }
 
 function Test-Placeholder([string]$Path) {
@@ -78,6 +91,7 @@ function Test-Placeholder([string]$Path) {
 }
 
 # The bytes to send for one secret, or $null when its file is missing or still a placeholder.
+# Throws one of the fixed reasons below; the caller adds the secret's name.
 function Read-Secret($Secret) {
     $name = $Secret.Name
     $patterns = if ($Secret.ContainsKey("Binary")) { @($Secret.Binary) }
@@ -86,31 +100,32 @@ function Read-Secret($Secret) {
     $files = @($patterns | ForEach-Object { Get-ChildItem -LiteralPath $From -File -Filter $_ } |
         Where-Object { -not (Test-Placeholder $_.FullName) })
     if ($files.Count -eq 0) { return $null }
-    if ($files.Count -gt 1) { throw "${name}: keep only one of $(($files | ForEach-Object Name) -join ', ')" }
+    if ($files.Count -gt 1) { throw $reasons.Duplicate }
     $file = $files[0]
     if ($Secret.ContainsKey("Binary")) {
         $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
         if ($bytes.Length -lt 64 -or -not (& $Secret.Looks $bytes)) {
-            throw "${name}: $($file.Name) is not the expected kind of file"
+            throw $reasons.WrongKind
         }
         return [System.Text.Encoding]::ASCII.GetBytes([Convert]::ToBase64String($bytes))
     }
     $text = [System.IO.File]::ReadAllText($file.FullName).Trim()
-    if ($text.Length -eq 0) { throw "${name}: $($file.Name) is empty" }
-    if ($text -match "[\r\n]") { throw "${name}: $($file.Name) must hold one line" }
-    if ($text.Contains([string][char]0xFFFD)) { throw "${name}: save $($file.Name) as UTF-8" }
+    if ($text.Length -eq 0) { throw $reasons.Empty }
+    if ($text -match "[\r\n]") { throw $reasons.Lines }
+    if ($text.Contains([string][char]0xFFFD)) { throw $reasons.Encoding }
     if ($Secret.ContainsKey("KeyFile")) {
         $decoded = try { $latin1.GetString([Convert]::FromBase64String($text)) } catch { "" }
         if (-not $decoded.StartsWith("untrusted comment:") -or -not $decoded.Contains("secret key")) {
-            throw "${name}: $($file.Name) is not a Tauri updater private key file"
+            throw $reasons.WrongKind
         }
     }
     return [System.Text.Encoding]::UTF8.GetBytes($text)
 }
 
 if ($Check) {
-    $present = @(Invoke-Gh "secret list -R $repository --json name" | ConvertFrom-Json | ForEach-Object { $_ } |
-        ForEach-Object { $_.name })
+    $list = Invoke-Gh "secret list -R $repository --json name"
+    if ($list.ExitCode -ne 0) { Stop-WithReason "gh could not list the secrets (exit code $($list.ExitCode)); see: gh auth status" }
+    $present = @($list.Output | ConvertFrom-Json | ForEach-Object { $_ } | ForEach-Object { $_.name })
     $missing = @($secrets | Where-Object { $present -notcontains $_.Name })
     foreach ($secret in $secrets) {
         $state = if ($present -contains $secret.Name) { "present" } else { "missing" }
@@ -129,12 +144,21 @@ if ($Check) {
 
 $From = (Resolve-Path -LiteralPath $From).ProviderPath
 $values = @{}
-foreach ($secret in $secrets) { $values[$secret.Name] = Read-Secret $secret }
+foreach ($secret in $secrets) {
+    try { $values[$secret.Name] = Read-Secret $secret }
+    catch {
+        $reason = if ($reasons.Values -contains $_.Exception.Message) { $_.Exception.Message } else { "its file cannot be read" }
+        Stop-WithReason "$($secret.Name): $reason. Nothing was set."
+    }
+}
 foreach ($secret in $secrets) {
     if ($null -eq $values[$secret.Name]) {
         Write-Host "skipped  $($secret.Name)"
         continue
     }
-    Invoke-Gh "secret set $($secret.Name) -R $repository" $values[$secret.Name] | Out-Null
+    $result = Invoke-Gh "secret set $($secret.Name) -R $repository" $values[$secret.Name]
+    if ($result.ExitCode -ne 0) {
+        Stop-WithReason "$($secret.Name): gh could not set it (exit code $($result.ExitCode)); see: gh auth status"
+    }
     Write-Host "set      $($secret.Name)"
 }
