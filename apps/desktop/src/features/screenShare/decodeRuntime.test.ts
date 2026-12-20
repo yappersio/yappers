@@ -12,6 +12,7 @@ import {
   type DecodeResponse,
   type DecodeScope,
 } from "./decodeRuntime";
+import { PLAYOUT_MAX_MS } from "./playoutDelay";
 
 // A worker scope with fakes for what WebCodecs would do and a manual clock: the test feeds frames
 // and reads what the runtime decodes, draws and posts. One runtime hosts several decoders; every
@@ -20,7 +21,7 @@ import {
 class FakeFrame {
   closed = false;
   constructor(readonly displayWidth: number, readonly displayHeight: number,
-    readonly timestamp = 0) {}
+    readonly timestamp?: number) {}
   close() { this.closed = true; }
 }
 
@@ -566,6 +567,8 @@ describe("the queue reports", () => {
     await h.configure();
     h.frame(1, true);
     h.frame(2, false);
+    // Past the moment a picture may be held to play evenly.
+    h.advance(PLAYOUT_MAX_MS);
     h.decoder().output(new FakeFrame(1_920, 1_080, 33_333));
     h.tick();
     expect(h.posted.filter((response) => response.type === "queue")).toEqual([
