@@ -186,3 +186,16 @@ test("every required Windows test is a test in the source and not ignored", () =
     assert.doesNotMatch(attributes, /#\[ignore/, `${name} is ignored`);
   }
 });
+
+test("every job that reads a release secret runs in the release environment, and no other does", () => {
+  // Anyone with write access can read a repository secret through a workflow of their own.
+  const workflow = (name) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8").replace(/\r/g, "");
+  // Not the file name set-release-secrets.ps1.
+  const reads = (text) => /(?<![\w-])secrets\s*(\.(?!GITHUB_TOKEN\b)|\[)|^\s*secrets:|toJSON\(secrets\)/m.test(text);
+  const jobs = workflow("release.yml").split(/^jobs:$/m)[1].split(/^ {2}(?=[\w-]+:$)/m).slice(1);
+  const names = (wanted) => jobs.filter(wanted).map((job) => job.slice(0, job.indexOf(":"))).sort();
+  assert.deepEqual(names(reads), ["android", "linux", "macos", "preflight", "release", "windows"]);
+  assert.deepEqual(names((job) => /^ {4}environment: release$/m.test(job)), names(reads));
+  assert.equal(reads(workflow("release.yml").split(/^jobs:$/m)[0]), false);
+  for (const name of ["ci.yml", "docker-images.yml"]) assert.equal(reads(workflow(name)), false, name);
+});
