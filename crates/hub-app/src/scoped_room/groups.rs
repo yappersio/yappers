@@ -530,6 +530,7 @@ impl ScopedRoomUseCases {
             let state = self.require_group(room)?;
             self.require_new_member_capacity(&state, target)?;
             let author = self.local_account_authority(room)?;
+            super::onboarding::refuse_held(&state, author.account_id(), now_ms)?;
             let mut nonce = [0; 32];
             OsEntropy.fill(&mut nonce)?;
             let action = RoomTargetInviteAction {

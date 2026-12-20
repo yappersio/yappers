@@ -1244,6 +1244,68 @@ fn a_held_members_client_mints_no_invite_or_join_link() {
     );
 }
 
+/// The same in a group, whose invites the client signs on a path of their
+/// own: a held member's client refuses one before it signs anything, and
+/// signs it once the member accepted.
+#[test]
+fn a_held_group_members_client_mints_no_invite() {
+    let owner = TestAccount::create("ob-group-held-owner");
+    let member = TestAccount::create("ob-group-held-member");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_group(owner.device(), "Friends", 1_000)
+        .expect("create the group")
+        .room_id;
+    register_all(room_id, &[&owner, &member]);
+    set(&owner, room_id, &draft(true), ON_AT);
+    let space = authoring::space_scope(room_id);
+    join(&owner, &member, room_id, ON_AT + 100 * STEP);
+    import_scope(&owner, &member, room_id, space);
+    let held_at = ON_AT + 200 * STEP;
+    assert!(pending(&member, room_id, held_at));
+    let state = governance::state(&member.app, room_id).unwrap();
+    assert!(
+        state
+            .permission_of(member.account_id())
+            .unwrap()
+            .contains(RoomPermissions::INVITE),
+        "only the gate stands between the member and an invite"
+    );
+    let target = AccountId::from_bytes([0x5c; 32]);
+    let invite = |at_ms: u64| {
+        member
+            .app
+            .scoped_rooms()
+            .request_group_invite(member.device(), room_id, target, at_ms)
+            .map(|ticket| ticket.invite_operation.unsigned.operation_id)
+    };
+    let signed = || {
+        authoring::fetch_scope_operations(member.app.store(), space)
+            .unwrap()
+            .len()
+    };
+
+    let had = signed();
+    assert!(matches!(
+        invite(held_at),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::OnboardingPending
+        ))
+    ));
+    assert_eq!(signed(), had, "a refused client signs nothing");
+
+    accept(&member, room_id, &[], held_at + 100 * STEP);
+    let invited = invite(held_at + 110 * STEP).expect("an onboarded member invites");
+    import_scope(&member, &owner, room_id, space);
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert!(state.is_effective(invited));
+    assert_eq!(
+        state.open_invites_to(target, held_at + 120 * STEP).count(),
+        1
+    );
+}
+
 /// Re-review 1: a held moderator (`invite` without `manage_space`) mints no
 /// invite and approves no request while held -- the honest client refuses
 /// -- and once it accepts, its invite takes effect on every device.
