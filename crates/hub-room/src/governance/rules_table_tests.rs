@@ -3,7 +3,9 @@
 //! of every family. The table lies beside this file and holds the verdicts of
 //! 0.0.2, and those of the one kind added since, `set-personal-sounds`; a
 //! verdict that moves fails here until someone decided what happens to
-//! existing Spaces.
+//! existing Spaces. Each line also holds its kind's number and the start of
+//! the id of the owner's record, a hash of every byte the owner signed: a
+//! kind or field that changes its number or its form fails here too.
 use super::*;
 use hub_core::{
     bounded::BoundedBytes,
@@ -25,7 +27,8 @@ const TABLE: &str = include_str!("governance_verdicts.txt");
 const DECIDE: &str = "\
 A governance verdict changed. Devices that have not updated keep the old one, so in the same \
 Space they would count other members, roles or messages than this build, and stored messages \
-would be judged otherwise after the update.
+would be judged otherwise after the update. If only a kind's number or a record's id moved, a \
+shipped kind reads or writes other bytes than before: stored records no longer mean what they did.
 
 Decide, then update crates/hub-room/src/governance/governance_verdicts.txt:
 - A Space may hold a record the change judges otherwise: keep the old verdict. Nothing lets \
@@ -869,7 +872,7 @@ impl<'a> Space<'a> {
         ]
     }
 
-    /// The verdict of `control` as `author`'s next record, signed over
+    /// The id and verdict of `control` as `author`'s next record, signed over
     /// everything the Space holds, or why it never got one; the Space is then
     /// as it was. An author whose membership does not count here names it all
     /// the same, as its own device does until it hears.
@@ -878,7 +881,7 @@ impl<'a> Space<'a> {
         author: usize,
         channel: Option<RoomChannelId>,
         control: Control,
-    ) -> Result<String, String> {
+    ) -> Result<(RoomOperationId, String), String> {
         let action = control.decode().unwrap();
         let creation = matches!(action, Action::ChannelCreated(_));
         let control = if channel.is_some() {
@@ -963,7 +966,7 @@ impl<'a> Space<'a> {
         let report = evaluator.insert(vec![input]);
         let label = match report.refused.first() {
             Some((_, refusal)) => Err(format!("not-taken:{refusal:?}")),
-            None => Ok(verdict_label(&verdict(evaluator, id))),
+            None => Ok((id, verdict_label(&verdict(evaluator, id)))),
         };
         evaluator.remove(&[id]);
         label
@@ -978,15 +981,25 @@ fn table() -> String {
     let mut space = Space::new(&cast);
     let names: Vec<&'static str> = space.samples(0).iter().map(|sample| sample.0).collect();
     let mut covered = BTreeSet::new();
+    let mut records = vec![String::new(); names.len()];
     let mut rows: Vec<Vec<(String, Vec<&str>)>> = vec![Vec::new(); names.len()];
     for (author, author_name) in AUTHORS {
         for (index, (_, channel, control)) in space.samples(author).into_iter().enumerate() {
             let code = control.kind.code();
-            let label = space.probe(author, channel, control);
-            if label.is_ok() {
-                covered.insert(code);
-            }
-            let label = label.unwrap_or_else(|unjudged| unjudged);
+            let label = match space.probe(author, channel, control) {
+                Ok((id, label)) => {
+                    covered.insert(code);
+                    if author_name == "owner" {
+                        let start: String = id.as_bytes()[..8]
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect();
+                        records[index] = format!("kind {code}, record {start}");
+                    }
+                    label
+                }
+                Err(unjudged) => unjudged,
+            };
             let row = &mut rows[index];
             match row.iter_mut().find(|(known, _)| *known == label) {
                 Some((_, authors)) => authors.push(author_name),
@@ -1002,12 +1015,12 @@ fn table() -> String {
         "every kind this build knows needs a sample in `Space::samples` that gets a verdict"
     );
     let mut text = String::new();
-    for (name, row) in names.iter().zip(rows) {
+    for ((name, record), row) in names.iter().zip(records).zip(rows) {
         let verdicts: Vec<String> = row
             .into_iter()
             .map(|(label, authors)| format!("{label} = {}", authors.join(" ")))
             .collect();
-        text.push_str(&format!("{name}: {}\n", verdicts.join("; ")));
+        text.push_str(&format!("{name} ({record}): {}\n", verdicts.join("; ")));
     }
     let cast = super::cast();
     for (family, seeds, denials, roles, devices, transfers) in families() {
