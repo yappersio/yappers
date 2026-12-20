@@ -381,7 +381,11 @@ async fn a_relay_fed_watch_asks_again_while_no_keyframe_comes() {
     // Frame 1 never comes, and neither does the keyframe asked for it.
     for sequence in 2..62 {
         to_parent
-            .send_frame(&sealer.seal(&video(sequence, false), Instant::now()).unwrap())
+            .send_frame(
+                &sealer
+                    .seal(&video(sequence, false), Instant::now())
+                    .unwrap(),
+            )
             .await;
         if sequence % 10 == 0 {
             to_sharer.inbox.deliver(progress_control(

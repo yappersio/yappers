@@ -1694,9 +1694,8 @@ impl ShareHub {
         let lost = viewer
             .progress
             .is_some_and(|progress| viewer.highest_received.is_none_or(|got| got < progress));
-        let waiting = viewer.video
-            && viewer.progress.is_some()
-            && viewer.reorder.waiting_for_keyframe();
+        let waiting =
+            viewer.video && viewer.progress.is_some() && viewer.reorder.waiting_for_keyframe();
         let behind = lost || (waiting && viewer.parent == Some(None));
         let silent = viewer
             .last_frame
