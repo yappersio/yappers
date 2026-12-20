@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
-
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import dto from "../../src-tauri/src/state/screen_share/dto.rs?raw";
 
 import { encodeFrameBatch, encodeFrameMessage, type FrameHeader } from "./screenShareFrame";
 import {
@@ -341,8 +341,6 @@ describe("the 10 s stats line", () => {
   /** The host refuses a line with a key missing, a key it does not know or a fraction. */
   it("carries exactly the keys the host's DTO takes, whole where it wants whole numbers", async () => {
     await reportMediaStats(line);
-    const dto = readFileSync(
-      new URL("../../src-tauri/src/state/screen_share/dto.rs", import.meta.url), "utf8");
     const body = /pub struct MediaStatsInput \{([^}]*)\}/u.exec(dto)![1]!;
     const fields = [...body.matchAll(/^ {4}([a-z_]+): ([A-Za-z0-9<>]+),$/gmu)].map(
       ([, name, type]) => ({ type: type!,
