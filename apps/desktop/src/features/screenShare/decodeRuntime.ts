@@ -342,7 +342,7 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
     }
     const now = scope.now();
     state.fullSince ??= now;
-    return queued > MAX_DECODE_BURST || now - state.fullSince >= DECODE_LAG_MS;
+    return queued >= MAX_DECODE_BURST || now - state.fullSince >= DECODE_LAG_MS;
   };
 
   const decode = (state: DecoderState, frame: DecodeFrame) => {

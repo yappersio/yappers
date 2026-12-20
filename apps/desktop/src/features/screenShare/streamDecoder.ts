@@ -29,7 +29,7 @@
 //   - `close` is final; calls after it do nothing.
 
 import { mainEncoding, type StreamInfo, type ViewerFrame } from "../../bridge/screenShareBridge";
-import { MAX_FRAME_BATCH_RECORDS } from "../../bridge/screenShareFrame";
+import { FRAME_BATCH_MAX_BYTES, MAX_FRAME_BATCH_RECORDS } from "../../bridge/screenShareFrame";
 
 import { KEYFRAME_REQUEST_INTERVAL_MS } from "./decodeRuntime";
 import type { DecodeFailure, DecodeRequest, DecodeResponse } from "./decodeRuntime";
@@ -101,7 +101,7 @@ export function browserDecodeWorker(name = "hub-screen-decode"): DecodeWorkerLik
 }
 
 export const MAX_DECODE_MESSAGES = MAX_FRAME_BATCH_RECORDS;
-export const MAX_DECODE_BYTES = 4 * 1024 * 1024;
+export const MAX_DECODE_BYTES = FRAME_BATCH_MAX_BYTES;
 const OVERLOAD_DROPS = 8;
 
 interface Client {

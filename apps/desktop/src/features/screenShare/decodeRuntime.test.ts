@@ -355,9 +355,12 @@ describe("decoding", () => {
     const h = harness();
     await h.configure();
     h.frame(1, true);
-    h.decoder().decodeQueueSize = MAX_DECODE_BURST + 1;
-    h.frame(2, false);
-    expect(h.decoder().decoded).toHaveLength(1);
+    // The decoder drains nothing: each frame it takes waits in it.
+    for (let sequence = 2; sequence <= MAX_DECODE_BURST + 10; sequence += 1) {
+      h.decoder().decodeQueueSize = h.decoder().decoded.length;
+      h.frame(sequence, false);
+    }
+    expect(h.decoder().decoded).toHaveLength(MAX_DECODE_BURST);
   });
 
   it("starts the decoder over at a keyframe that finds it full", async () => {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { StreamInfo, ViewerFrame } from "../../bridge/screenShareBridge";
-import { MAX_FRAME_BATCH_RECORDS } from "../../bridge/screenShareFrame";
+import { FRAME_BATCH_MAX_BYTES, MAX_FRAME_BATCH_RECORDS } from "../../bridge/screenShareFrame";
 
 import type { DecodeRequest, DecodeResponse } from "./decodeRuntime";
 import {
@@ -264,6 +264,20 @@ it("takes a whole host batch at once: the frames a late one held back need no ke
   expect(seen.onKeyframeNeeded).not.toHaveBeenCalled();
   expect(seen.onTrouble).not.toHaveBeenCalled();
   host.close();
+});
+
+it("takes the largest batch the host may send, whatever its frames weigh", () => {
+  for (const sizes of [[1.5, 1.5, 1.5], [2, 2, 2, 1.9], Array.from({ length: 32 }, () => 0.24)]) {
+    const { worker, posted } = fakeWorker(), seen = { ...hooks(), onTrouble: vi.fn() };
+    const host = createDecodeHost(() => worker);
+    const decoder = host.create(seen, { encoding: 0 });
+    sizes.forEach((mib, sequence) => decoder.decode({ ...viewerFrame(), sequence,
+      keyframe: sequence === 0, message: new ArrayBuffer(Math.floor(mib * 1024 * 1024)) }));
+    expect(posted).toHaveLength(sizes.length);
+    expect(seen.onTrouble).not.toHaveBeenCalled();
+    host.close();
+  }
+  expect(MAX_DECODE_BYTES).toBeGreaterThanOrEqual(FRAME_BATCH_MAX_BYTES);
 });
 
 it("plays on through an info that changes nothing for the decoder", () => {
