@@ -284,9 +284,9 @@ mod graph;
 
 #[cfg(test)]
 pub(crate) use checkpoint::{
-    without_coverage_cross_check, without_digest_cross_check, without_frontier_cross_check,
-    without_live_digest_cross_check, without_live_digest_fast_path, without_space_rows_cross_check,
-    without_stub_cross_check, without_stub_delta_cross_check,
+    with_rules_version, without_coverage_cross_check, without_digest_cross_check,
+    without_frontier_cross_check, without_live_digest_cross_check, without_live_digest_fast_path,
+    without_space_rows_cross_check, without_stub_cross_check, without_stub_delta_cross_check,
 };
 
 /// Test-only: whether an acceptance binds to an invite through the decoded

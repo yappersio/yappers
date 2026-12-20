@@ -1003,6 +1003,29 @@ pub(super) fn precheck(
     }
 }
 
+/// The `GOVERNANCE_RULES_VERSION` this build writes and judges checkpoints by.
+pub(super) fn rules_version() -> u16 {
+    #[cfg(test)]
+    if let Some(trial) = TRIAL_RULES_VERSION.with(std::cell::Cell::get) {
+        return trial;
+    }
+    hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION
+}
+
+#[cfg(test)]
+thread_local! {
+    static TRIAL_RULES_VERSION: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+}
+
+/// Test-only: runs `run` as a build of checkpoint version `version` would.
+#[cfg(test)]
+pub(crate) fn with_rules_version<T>(version: u16, run: impl FnOnce() -> T) -> T {
+    TRIAL_RULES_VERSION.with(|trial| trial.set(Some(version)));
+    let result = run();
+    TRIAL_RULES_VERSION.with(|trial| trial.set(None));
+    result
+}
+
 /// The record and byte coverage base over `checkpoints` that a checkpoint of
 /// `author`'s account must lie a due number above: the greatest over those
 /// its account wrote, whatever their verdict (ADR 0068). Another member's

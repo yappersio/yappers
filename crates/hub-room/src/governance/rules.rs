@@ -620,11 +620,14 @@ struct Named {
     access: Vec<NodeId>,
 }
 
-/// Whether `checkpoint` is of another `GOVERNANCE_RULES_VERSION` than this
-/// build writes: it has no effect here, and is no link of the chain of
-/// checkpoints this build continues.
-fn other_version(checkpoint: &RoomGovernanceCheckpointAction) -> bool {
-    checkpoint.rules != hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION
+/// Whether `checkpoint` is of an older `GOVERNANCE_RULES_VERSION` than this
+/// build writes: after a raise it is no link of the chain of checkpoints this
+/// build continues. One of a newer version stays a link. An account's chain
+/// that a newer build already moved on does not start again here: a build of
+/// the older version, 0.0.2 included, stores such a checkpoint without effect
+/// before it reads its roots, and what its device signs next may rest on it.
+fn older_version(checkpoint: &RoomGovernanceCheckpointAction) -> bool {
+    checkpoint.rules < checkpoint::rules_version()
 }
 
 /// What a checkpoint's own past says about it: whether it named an older or
@@ -8109,7 +8112,7 @@ impl<'a> Ctx<'a> {
         if !checkpoint::due(&covered, seen.own_base) {
             return Ok(reject(Reason::CheckpointNotDue));
         }
-        if other_version(checkpoint) {
+        if checkpoint.rules != checkpoint::rules_version() {
             return Ok(no_effect(Reason::CheckpointRulesVersion));
         }
         if let Some(previous) = previous {
@@ -8149,9 +8152,9 @@ impl<'a> Ctx<'a> {
     /// among the checkpoints its account wrote, whatever their verdict, which
     /// it must be due above. Another member's checkpoints say nothing: their
     /// effect does not say their roots are right, so they can neither stop
-    /// nor delay an honest one. Nor does a checkpoint of another
+    /// nor delay an honest one. Nor does a checkpoint of an older
     /// `GOVERNANCE_RULES_VERSION` repeat or precede one of this build's
-    /// ([`other_version`]): after a raise the account's first checkpoint of
+    /// ([`older_version`]): after a raise the account's first checkpoint of
     /// the new version names no previous one, as its first of the old one
     /// did. Such a one still counts toward what this one must be due above,
     /// so a raise buys nobody a checkpoint out of turn. This reads the
@@ -8201,7 +8204,7 @@ impl<'a> Ctx<'a> {
             }
             past.push(other);
             let verdict = self.verdict(other);
-            if !verdict.is_admitted() || Some(other) == previous || other_version(earlier) {
+            if !verdict.is_admitted() || Some(other) == previous || older_version(earlier) {
                 continue;
             }
             let repeated = earlier.previous == previous_id;
@@ -8282,7 +8285,7 @@ impl<'a> Ctx<'a> {
             }
             past.push(other);
             let verdict = self.verdict(other);
-            if !verdict.is_admitted() || Some(other) == previous || other_version(earlier) {
+            if !verdict.is_admitted() || Some(other) == previous || older_version(earlier) {
                 continue;
             }
             let repeated = earlier.previous == previous_id;

@@ -6052,98 +6052,6 @@ fn a_checkpoint_of_another_rules_version_is_stored_without_effect() {
     }
 }
 
-/// One account on both sides of a `GOVERNANCE_RULES_VERSION` raise: its
-/// device of another version wrote the Space's first checkpoint, naming no
-/// previous one, and a second naming that. Once due again, the account's
-/// first checkpoint of this build's version names no previous one either,
-/// has effect and is the newest one verified here, in every arrival order.
-/// The other version's checkpoints still count toward what it is due above,
-/// and a second checkpoint of this version naming none repeats the first.
-#[test]
-fn an_account_starts_its_checkpoints_again_after_a_rules_version_raise() {
-    let cast = cast();
-    let mut story = Story::new(&cast, 1_301, member_bits());
-    let other = hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION + 1;
-    let mut last = story.genesis;
-    let mut previous = None;
-    let mut before_raise = Vec::new();
-    for round in 0..2_u8 {
-        for index in 1..=u8::MAX {
-            let mut target = [index; 32];
-            target[0] = 0x90 + round;
-            last = story.invite(0, AccountId::from_bytes(target), vec![last]);
-        }
-        let digest = evaluate(&story.inputs())
-            .checkpoint_digest_at(story.space(), &[last])
-            .unwrap();
-        story.tick();
-        let control = checkpoint_control_with_rules(&digest, previous, other);
-        last = story.space_record(0, &control, vec![last]);
-        previous = Some(last);
-        before_raise.push(last);
-    }
-    // Not due yet, though nothing of this version exists.
-    assert_eq!(evaluate(&story.inputs()).checkpoint_due(None, OWNER), None);
-    for index in 1..=u8::MAX {
-        let mut target = [index; 32];
-        target[0] = 0x92;
-        last = story.invite(0, AccountId::from_bytes(target), vec![last]);
-    }
-    let drafting = evaluate(&story.inputs());
-    for checkpoint in &before_raise {
-        assert_eq!(
-            verdict(&drafting, *checkpoint),
-            GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointRulesVersion)
-        );
-    }
-    // The account's next one starts the chain again.
-    assert_eq!(drafting.checkpoint_due(None, OWNER), Some(None));
-    let digest = drafting
-        .checkpoint_digest_at_naming(story.space(), &[last], None)
-        .unwrap();
-    let (_, first) = sign_drafted_checkpoint(
-        &mut story,
-        &drafting,
-        0,
-        &checkpoint_control(&digest, None),
-        vec![last],
-    );
-    let evaluator = assert_order_independent(&story, 1_301);
-    assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
-    assert_eq!(
-        evaluator.newest_checkpoint(None).map(|(id, _)| id),
-        Some(first)
-    );
-    assert_eq!(
-        evaluator.checkpoint_seen_kept(first),
-        evaluator.checkpoint_seen_pairwise(first)
-    );
-
-    // Of this version, naming the same previous one again is still a repeat.
-    last = first;
-    for index in 1..=u8::MAX {
-        let mut target = [index; 32];
-        target[0] = 0x93;
-        last = story.invite(0, AccountId::from_bytes(target), vec![last]);
-    }
-    let drafting = evaluate(&story.inputs());
-    assert_eq!(drafting.checkpoint_due(None, OWNER), Some(Some(first)));
-    let digest = drafting
-        .checkpoint_digest_at_naming(story.space(), &[last], None)
-        .unwrap();
-    let (_, repeat) = sign_drafted_checkpoint(
-        &mut story,
-        &drafting,
-        0,
-        &checkpoint_control(&digest, None),
-        vec![last],
-    );
-    assert_eq!(
-        verdict(&evaluate(&story.inputs()), repeat),
-        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointNotLatest)
-    );
-}
-
 /// P-SPACE-CHECKPOINTS "Freeze decisions": a checkpoint carrying the
 /// reserved finality extension field is unknown to this build, is stored
 /// without effect, and the Space needs an update.
@@ -14037,6 +13945,8 @@ mod cutoff_chain_tests;
 mod ban_invite_tests;
 #[path = "checkpoint_fork_tests.rs"]
 mod checkpoint_fork_tests;
+#[path = "checkpoint_version_tests.rs"]
+mod checkpoint_version_tests;
 #[path = "moderation_pack_tests.rs"]
 mod moderation_pack_tests;
 #[path = "ownership_handover_tests.rs"]
