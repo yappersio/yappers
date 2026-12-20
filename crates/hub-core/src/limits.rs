@@ -1876,6 +1876,14 @@ pub const VOICE_LINK_READY_BYTES: usize = 1 + 32 + crate::limits::FRAME_EXTENSIO
 /// (clip reference, bounded name and emoji: at most 190 bytes with its entry
 /// header), fits with room for later fields.
 pub const SOUNDBOARD_PLAY_EXTENSION_BYTES: usize = 256;
+/// The largest extension region a play is signed with. 0.0.2 reads at most
+/// this much and closes the call's link on a longer one, so a longer personal
+/// sound name is shortened before it is signed.
+pub const SOUNDBOARD_PLAY_SENT_EXTENSION_BYTES: usize = 128;
+const _: () = assert!(
+    SOUNDBOARD_PLAY_SENT_EXTENSION_BYTES <= SOUNDBOARD_PLAY_EXTENSION_BYTES,
+    "this build must read the plays it signs"
+);
 /// Exact maximum canonical `SoundboardPlayUnsigned` core: V1 byte + the scope
 /// (code byte, a Space's 32-byte room and 32-byte channel, a direct call's
 /// 16-byte session) + 32-byte sender account and device + five-byte device

@@ -654,10 +654,9 @@ impl Soundboard {
                 created_at_ms: now_ms,
                 pack,
                 sound,
-                ext: SoundboardPlayExt {
-                    personal,
-                    ..SoundboardPlayExt::default()
-                },
+                ext: personal
+                    .map(SoundboardPlayExt::of_personal)
+                    .unwrap_or_default(),
             })
             .map_err(|_| SoundboardPlayError::Unavailable)?;
         self.sequence = sequence;
@@ -993,5 +992,63 @@ mod run_table_tests {
             "{} runs for one sender",
             board.runs.len()
         );
+    }
+}
+
+#[cfg(test)]
+mod personal_play_tests {
+    use super::*;
+    use hub_core::{
+        codec::ExtensionRegion,
+        limits::SOUNDBOARD_PLAY_SENT_EXTENSION_BYTES,
+        room_scoped_control::{RoomSoundClipRef, RoomSoundFormat, RoomSoundName},
+    };
+    use hub_crypto::OsEntropy;
+
+    /// A personal sound's long name never makes this device sign a play that
+    /// closes the link to a 0.0.2 listener.
+    #[test]
+    fn a_long_named_personal_sound_is_signed_within_the_region_0_0_2_reads() {
+        const T0: u64 = 1_790_000_000_000;
+        let hash = [11; 32];
+        let clips = Arc::new(SoundboardClips::default());
+        let frames = vec![[7; FRAME_SAMPLES_PER_CHANNEL]; 25];
+        clips.insert(hash, Arc::new(SoundClip::from_frames(frames, 500).unwrap()));
+        let mut board = Soundboard::new(
+            SoundboardSetup::direct(
+                AudioSessionId::from_bytes([9; 16]),
+                SoundboardRunId::from_bytes([9; 16]),
+                AccountId::from_bytes([8; 32]),
+                Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap()),
+                clips,
+            ),
+            Arc::default(),
+            broadcast::channel(1).0,
+            T0,
+        );
+        let personal = PersonalSoundPlayRef {
+            clip: RoomSoundClipRef {
+                version: WireVersion::new(),
+                format: RoomSoundFormat::OGG_OPUS,
+                blob_hash: hash,
+                bytes: 1_000,
+                duration_ms: 500,
+            },
+            name: RoomSoundName::new("n".repeat(100)).unwrap(),
+            emoji: None,
+        };
+        let (play, _) = board
+            .sign_own(
+                SoundPackRef::PERSONAL,
+                SoundRef::personal(),
+                Some(personal),
+                T0,
+            )
+            .unwrap();
+        assert!(play.validate_shape().is_ok());
+        assert!(play.unsigned.ext.encoded_len() <= SOUNDBOARD_PLAY_SENT_EXTENSION_BYTES);
+        let sent = play.unsigned.ext.personal.unwrap();
+        assert_eq!(sent.clip.blob_hash, hash);
+        assert!(sent.name.as_str().starts_with("nnnn"));
     }
 }
