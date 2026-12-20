@@ -173,8 +173,16 @@ pub fn route_relay_url_allowed(relay: &str) -> bool {
             && parsed.username().is_empty()
             && parsed.password().is_none()
             && parsed.fragment().is_none()
-            && parsed.as_str() == relay
+            && is_canonical_spelling(&parsed, relay)
     })
+}
+
+/// Whether `relay` is how a build with any `url` release writes `parsed`. `url` 2.5.9 began to
+/// write a path's `^` as `%5E`; signed and stored routes from before that keep the `^`, and
+/// refusing them would make the stored row unreadable.
+fn is_canonical_spelling(parsed: &url::Url, relay: &str) -> bool {
+    let (path, query) = relay.split_at(relay.find('?').unwrap_or(relay.len()));
+    parsed.as_str() == relay || parsed.as_str() == format!("{}{query}", path.replace('^', "%5E"))
 }
 
 impl DeviceRouteEnvelope {
