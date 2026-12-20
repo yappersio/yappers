@@ -3,6 +3,8 @@
 //! stream froze when the shared screen changed a lot, and only watching
 //! again brought it back).
 
+use hub_core::video_media::StreamReport;
+
 use super::{super::ShareSession, *};
 
 /// How many keyframes `viewer` asked `sharer` for.
@@ -554,6 +556,70 @@ async fn frames_that_decode_after_all_are_no_skip() {
         .await
         .unwrap();
     assert_eq!(status.totals.skipped_frames, 0);
+}
+
+/// A 0.0.2 viewer that fell more than 256 frames behind refuses every later
+/// frame and says "nothing received" each second, for good. That is its own
+/// trouble: whoever else watches keeps a place, and who comes later gets one.
+#[tokio::test(start_paused = true)]
+async fn an_old_viewer_that_reports_nothing_received_costs_no_other_its_place() {
+    for head_start in [Duration::ZERO, Duration::from_secs(60)] {
+        let sharer = Node::new(0, relay(3_000_000));
+        let old = RawPeer::new(1);
+        let healthy = Node::new(2, relay(WIDE_UPLOAD));
+        let to_old = connect_raw(&sharer, &old);
+        connect(&sharer, &healthy);
+        let share = sharer
+            .runtime
+            .start(camera_settings(false))
+            .await
+            .expect("the camera starts");
+        let generation = share.generation;
+        let _encoder = Encoder::start(&sharer, share.events, 15, 1_000);
+        to_old.inbox.deliver(subscribe_control(TrackKind::CAMERA));
+        until_state(&sharer, |state| {
+            state
+                .live
+                .get(&TrackKind::CAMERA)
+                .is_some_and(|live| live.viewers.iter().any(|viewer| viewer.peer == old.peer))
+        })
+        .await;
+        tokio::spawn(async move {
+            loop {
+                sleep(Duration::from_secs(1)).await;
+                to_old.inbox.deliver(StreamControl::Report {
+                    track: TrackKind::CAMERA,
+                    report: StreamReport {
+                        generation,
+                        encoding: 0,
+                        interval_ms: 1_000,
+                        received_frames: 0,
+                        skipped_frames: 0,
+                        late_frames: 0,
+                        decoder_queue: 0,
+                        decoded_frames: 0,
+                        received_bytes: 0,
+                        delay_ms: 0,
+                        frozen_ms: 0,
+                        ext: Default::default(),
+                    },
+                });
+            }
+        });
+        sleep(head_start).await;
+        let mut watch = healthy.watch_track(&sharer, TrackKind::CAMERA).await;
+        let start = Instant::now();
+        let mut frames = 0;
+        while start.elapsed() < Duration::from_secs(120) {
+            // An end, or half a minute without a frame, fails here.
+            next_frame(&mut watch).await;
+            frames += 1;
+        }
+        assert!(
+            frames > 1_500,
+            "{frames} frames in two minutes at 15 fps, {head_start:?} after the old viewer"
+        );
+    }
 }
 
 /// What the page's watchdog asks the host: a picture that stands still with

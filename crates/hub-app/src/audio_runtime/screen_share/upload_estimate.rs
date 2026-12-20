@@ -125,6 +125,11 @@ pub(super) struct UploadWindow {
     pub receivers_clean: Option<bool>,
     /// Fresh unexplained no-delivery or stale supported feedback during demand.
     /// Application skip/late/decoder pressure blocks a raise, not uplink halving.
+    /// Only while no child receives anything, and once in a silence: the
+    /// children share one upload, so one that is fed shows that the upload
+    /// carries, and a silence a halving did not end is not the upload's. A
+    /// 0.0.2 viewer that fell 256 frames behind says "nothing received" for
+    /// good, whatever it is sent.
     pub receiver_unfed: bool,
     pub reset: bool,
     pub invalidate_proof: bool,
@@ -473,6 +478,8 @@ struct Baseline {
     snapshot: UploadSnapshot,
     fresh: bool,
     unfed_since: Option<Instant>,
+    /// The silence that runs was held against the upload already.
+    unfed_counted: bool,
 }
 
 #[derive(Default)]
@@ -534,6 +541,7 @@ impl UploadSampler {
                 snapshot,
                 fresh: true,
                 unfed_since: None,
+                unfed_counted: false,
             },
         );
     }
@@ -591,6 +599,9 @@ impl UploadSampler {
             .and_then(|last| now.checked_duration_since(last))
             .filter(|elapsed| !elapsed.is_zero());
         let mut busiest_completed = None::<u64>;
+        // Children that received, and those that say they did not: how many
+        // silences are new, how many go on.
+        let (mut fed, mut new_silences, mut old_silences) = (0_usize, 0_usize, 0_usize);
         let mut window = UploadWindow {
             receivers_clean: Some(true),
             reset: invalidated,
@@ -615,6 +626,7 @@ impl UploadSampler {
                         snapshot,
                         fresh: false,
                         unfed_since: None,
+                        unfed_counted: false,
                     },
                 );
                 continue;
@@ -638,6 +650,7 @@ impl UploadSampler {
                         snapshot,
                         fresh: false,
                         unfed_since: None,
+                        unfed_counted: false,
                     },
                 );
                 continue;
@@ -699,8 +712,10 @@ impl UploadSampler {
             link_negative |= backlog;
             let mut unfed = false;
             let mut unfed_since = previous.unfed_since;
+            let mut unfed_counted = previous.unfed_counted;
             if !demand {
                 unfed_since = None;
+                unfed_counted = false;
             }
             let clean = match self.feedback.get_mut(&key) {
                 Some(feedback)
@@ -712,6 +727,10 @@ impl UploadSampler {
                 {
                     feedback.consumed = true;
                     let report = &feedback.report;
+                    if report.received_frames > 0 && report.received_bytes > 0 {
+                        fed += 1;
+                        unfed_counted = false;
+                    }
                     let receiver_pressure = report.skipped_frames > 0
                         || report.late_frames > 0
                         || report.decoder_queue > 0;
@@ -749,16 +768,22 @@ impl UploadSampler {
                 }
                 _ => None,
             };
-            window.receiver_unfed |= unfed;
             // A link this device feeds nothing on (a viewer it watches, a
             // peer of the channel) tells nothing of the upload either way.
-            if demand || link_negative || unfed {
+            // What a silent receiver tells is settled below, once it is
+            // known whether any child receives.
+            if link_negative || (demand && !unfed) {
                 window.measured_links += 1;
             }
-            if link_negative || unfed {
+            if link_negative {
                 window.negative_links += 1;
+            } else if unfed && unfed_counted {
+                old_silences += 1;
+            } else if unfed {
+                new_silences += 1;
+                unfed_counted = true;
             }
-            if demand {
+            if demand && !unfed {
                 match (window.receivers_clean, clean) {
                     (_, Some(false)) => window.receivers_clean = Some(false),
                     (Some(false), _) => {}
@@ -774,8 +799,18 @@ impl UploadSampler {
                     snapshot,
                     fresh: false,
                     unfed_since,
+                    unfed_counted,
                 },
             );
+        }
+        let silences = new_silences + old_silences;
+        if silences > 0 && fed == 0 {
+            // Nobody receives: the upload may be what fails, so it does not
+            // grow, and each silence lowers it once.
+            window.receivers_clean = Some(false);
+            window.measured_links += silences;
+            window.negative_links += new_silences;
+            window.receiver_unfed = new_silences > 0;
         }
         self.feedback.retain(|key, _| current.contains_key(key));
         self.baseline = current;
