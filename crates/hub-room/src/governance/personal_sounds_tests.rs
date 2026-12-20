@@ -232,6 +232,34 @@ fn a_setting_whose_header_does_not_write_it_is_kept_without_effect() {
     );
 }
 
+/// 0.0.2 does not know the setting's field either, so it stores a record of a
+/// kind it does know that also names the field, here a rename reading it.
+#[test]
+fn a_rename_naming_the_setting_is_kept_without_effect() {
+    let cast = cast();
+    let mut space = Space::new(&cast);
+    let header = GovernanceHeader {
+        writes: BoundedVec::new(vec![SubjectWrite {
+            subject: SubjectKey::SpaceField(SpaceField::Name),
+            supersedes: BoundedVec::new(vec![]).unwrap(),
+        }])
+        .unwrap(),
+        reads: BoundedVec::new(vec![SubjectRead {
+            subject: SubjectKey::SpaceField(SpaceField::PersonalSounds),
+            seen: BoundedVec::new(vec![]).unwrap(),
+        }])
+        .unwrap(),
+        ..Space::bare_header(space.member)
+    };
+    let kept = space.sign(2, None, rename_space(), header);
+    let next = space.history.control(0, None, rename_space());
+    space.assert_passed(
+        kept,
+        next,
+        &no_effect(ScopedRejectReason::UnknownToThisBuild),
+    );
+}
+
 /// A kind this build does not know stands for how 0.0.2 sees the setting:
 /// whoever signs it, this build stores the one exactly when it stores the
 /// other.

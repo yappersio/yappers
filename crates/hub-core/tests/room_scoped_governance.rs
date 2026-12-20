@@ -13,7 +13,7 @@ use hub_core::{
     room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::{
         DecodedRoomScopedControlAction, RoomChannelAccessGrantee, RoomScopedControlAction,
-        RoomScopedUnknownAction, RoomSpaceArchivedAction,
+        RoomScopedUnknownAction, RoomSpaceArchivedAction, SpacePersonalSoundsSet,
     },
     room_scoped_governance::*,
     wire::WireVersion,
@@ -537,6 +537,57 @@ fn a_record_this_build_cannot_apply_decodes_as_unknown() {
             part: UnknownGovernancePart::Subject(40),
         })
     );
+}
+
+/// 0.0.2 does not know the personal sounds field, so a record of a kind it
+/// does know that names the field, in a write or a read, is unknown to it and
+/// stored. This build reads it the same way; only the setting's own kind
+/// means the field.
+#[test]
+fn a_known_kind_naming_the_personal_sounds_field_stays_unknown() {
+    let field = SubjectKey::SpaceField(SpaceField::PersonalSounds);
+    let mut reads = header_minimal();
+    reads.reads = BoundedVec::new(vec![SubjectRead {
+        subject: field,
+        seen: BoundedVec::new(Vec::new()).unwrap(),
+    }])
+    .unwrap();
+    let mut writes = header_minimal();
+    writes.writes = BoundedVec::new(vec![SubjectWrite {
+        subject: field,
+        supersedes: BoundedVec::new(Vec::new()).unwrap(),
+    }])
+    .unwrap();
+    for header in [reads, writes.clone()] {
+        let record = GovernanceRecord {
+            header,
+            action: action_space_archived(),
+        };
+        let bytes = encode_canonical_body(&record).unwrap();
+        let decoded = decode_canonical_body::<GovernanceRecord>(&bytes).unwrap();
+        let part = UnknownGovernancePart::Subject(14);
+        assert_eq!(
+            decoded.decode_action().unwrap(),
+            DecodedRoomScopedControlAction::Unknown(RoomScopedUnknownAction {
+                kind: action_space_archived().kind,
+                part,
+            })
+        );
+        assert!(!part.is_critical());
+    }
+    let setting = GovernanceRecord {
+        header: writes,
+        action: RoomScopedControlAction::space_personal_sounds_set(&SpacePersonalSoundsSet {
+            version: WireVersion::new(),
+            allowed: false,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    };
+    assert!(matches!(
+        setting.decode_action(),
+        Ok(DecodedRoomScopedControlAction::SpacePersonalSoundsSet(_))
+    ));
 }
 
 #[test]
