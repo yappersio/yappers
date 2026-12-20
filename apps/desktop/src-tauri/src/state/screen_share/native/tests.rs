@@ -25,7 +25,12 @@ fn entries(log: &Log) -> Vec<String> {
 /// start, its rate, its keyframes and its stop.
 #[derive(Default)]
 struct FakePlatform {
+    /// As Windows duplicates a monitor: one capture holds the source, a
+    /// second is refused while it does, and only the one holding it resizes.
     exclusive: bool,
+    held: Arc<AtomicBool>,
+    /// The answers to the next resizes; without one they succeed.
+    resizes: Arc<Mutex<VecDeque<Result<(), CaptureFailure>>>>,
     log: Log,
     picks: Mutex<VecDeque<Result<PickOutcome, CaptureFailure>>>,
     starts: Mutex<VecDeque<Result<(), CaptureFailure>>>,
@@ -51,22 +56,45 @@ impl FakePlatform {
 
 struct FakeCapture {
     exclusive: bool,
+    surface: SurfaceDto,
+    /// Whether this capture is the one that holds the source.
+    holds: AtomicBool,
+    held: Arc<AtomicBool>,
+    resizes: Arc<Mutex<VecDeque<Result<(), CaptureFailure>>>>,
     number: u64,
     log: Log,
 }
 
+impl FakeCapture {
+    fn let_go(&self) {
+        if self.holds.swap(false, Ordering::AcqRel) {
+            self.held.store(false, Ordering::Release);
+        }
+    }
+}
+
 impl RunningCapture for FakeCapture {
-    fn prepare_resize(&self, _: &PickedSource, config: CaptureConfig) -> Option<ResizeFuture> {
+    fn make_way(&self, _: &PickedSource) -> Option<MadeWay> {
         if !self.exclusive {
             return None;
         }
+        lock(&self.log).push(format!("make way {}", self.number));
+        self.let_go();
+        Some(Box::pin(async {}))
+    }
+
+    fn prepare_resize(&self, next: &PickedSource, config: CaptureConfig) -> Option<ResizeFuture> {
+        if !self.exclusive || next.surface != self.surface {
+            return None;
+        }
         let log = self.log.clone();
+        let answer = lock(&self.resizes).pop_front().unwrap_or(Ok(()));
         Some(Box::pin(async move {
             let apply: PreparedResize = Box::new(move |rate| {
                 lock(&log).push(format!("resize {} {}", config.height, rate.fps));
                 Ok(())
             });
-            Ok(apply)
+            answer.map(|()| apply)
         }))
     }
 
@@ -84,6 +112,7 @@ impl RunningCapture for FakeCapture {
 
 impl Drop for FakeCapture {
     fn drop(&mut self) {
+        self.let_go();
         lock(&self.log).push(format!("stop {}", self.number));
     }
 }
@@ -117,7 +146,8 @@ impl CapturePlatform for FakePlatform {
     ) -> BoxFuture<Result<Box<dyn RunningCapture>, CaptureFailure>> {
         let number = self.next.fetch_add(1, Ordering::AcqRel) + 1;
         let exclusive = self.exclusive;
-        if exclusive && number > 1 {
+        let held = Arc::clone(&self.held);
+        if exclusive && held.load(Ordering::Acquire) {
             return Box::pin(async { Err(CaptureFailure::Failed) });
         }
         lock(&self.log).push(format!(
@@ -127,12 +157,19 @@ impl CapturePlatform for FakePlatform {
         lock(&self.sinks).push(sink);
         let answer = lock(&self.starts).pop_front().unwrap_or(Ok(()));
         let log = Arc::clone(&self.log);
+        let resizes = Arc::clone(&self.resizes);
+        let surface = source.surface;
         Box::pin(async move {
             answer.map(|()| {
+                held.store(exclusive, Ordering::Release);
                 Box::new(FakeCapture {
                     number,
                     log,
                     exclusive,
+                    surface,
+                    holds: AtomicBool::new(exclusive),
+                    held,
+                    resizes,
                 }) as Box<dyn RunningCapture>
             })
         })
@@ -148,6 +185,8 @@ struct FakeLink {
     verdict: Mutex<FrameVerdict>,
     /// The share refuses every new stream info.
     refuse: AtomicBool,
+    /// How often the share heard that its capture is limited.
+    limited: AtomicU64,
 }
 
 impl Default for FakeLink {
@@ -158,6 +197,7 @@ impl Default for FakeLink {
             ends: Mutex::default(),
             verdict: Mutex::new(FrameVerdict::Taken),
             refuse: AtomicBool::new(false),
+            limited: AtomicU64::new(0),
         }
     }
 }
@@ -181,6 +221,10 @@ impl ShareLink for FakeLink {
     }
 
     fn sound_blocked(&self) {}
+
+    fn capture_limited(&self) {
+        self.limited.fetch_add(1, Ordering::AcqRel);
+    }
 }
 
 /// A platform whose next start, once a gate is set, waits for the test.
@@ -655,6 +699,101 @@ async fn live_targets_restore_thirty_fps_on_the_original_exclusive_capture() {
             "resize 720 15",
             "rate 1 2520000 30",
             "resize 1080 30",
+        ]
+    );
+}
+
+/// The owner's log of 2026-12-19: the size step was refused, then the frame
+/// rate's own step and its way back each tried it again. Whatever becomes of
+/// the size, the running capture takes every rate and loses no frame.
+#[tokio::test]
+async fn a_resize_that_fails_leaves_the_capture_running_at_every_rate_it_is_given() {
+    let platform = Arc::new(FakePlatform {
+        exclusive: true,
+        ..Default::default()
+    });
+    let link = Arc::new(FakeLink::default());
+    let share = started(&platform, &link, p1080_30(), false).await;
+    for (tries, fps) in [(1, 30), (2, 15), (3, 30)] {
+        lock(&platform.resizes).push_back(Err(CaptureFailure::Failed));
+        share.observe(&SharerEventDto::Targets {
+            encoding: 0,
+            bitrate_bps: 2_250_000,
+            fps,
+            resolution: ResolutionDto::P720,
+        });
+        timeout(Duration::from_secs(5), async {
+            while link.limited.load(Ordering::Acquire) < tries {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the refused size is told");
+        assert_eq!(lock(&share.state).config.rate.fps, fps);
+        assert_eq!(share.settings().stream.height, 1_080);
+        assert_eq!(platform.sink(0).video(frame(false)), FrameVerdict::Taken);
+    }
+    assert_eq!(
+        entries(&platform.log),
+        [
+            "start 1 1662x1080 of 3024x1964 at 30 fps",
+            "rate 1 2250000 30",
+            "rate 1 2250000 15",
+            "rate 1 2250000 30",
+        ],
+        "no second capture, and the first one never stopped"
+    );
+    assert!(lock(&link.changes).is_empty(), "no viewer heard of a size");
+}
+
+/// Windows duplicates a monitor once a process. A window shown through its
+/// monitor's picture holds that one, so sharing the whole monitor instead
+/// was refused for as long as the window ran.
+#[tokio::test]
+async fn a_shared_window_makes_way_for_its_whole_monitor() {
+    let platform = Arc::new(FakePlatform {
+        exclusive: true,
+        ..Default::default()
+    });
+    let link = Arc::new(FakeLink::default());
+    let window = PickedSource {
+        surface: SurfaceDto::Window,
+        ..source(1_200, 800)
+    };
+    let share = NativeShare::start(
+        Arc::clone(&platform) as Arc<dyn CapturePlatform>,
+        Arc::clone(&link) as Arc<dyn ShareLink>,
+        window,
+        p1080_30(),
+        false,
+    )
+    .await
+    .unwrap();
+
+    // A monitor that does not start leaves the window shared as it was.
+    platform.queue_start(Err(CaptureFailure::Failed));
+    assert_eq!(
+        kind_of(share.change_source(Some(source(1_920, 1_080))).await),
+        ScreenShareErrorKind::CaptureFailed
+    );
+    assert_eq!(platform.sink(0).video(frame(true)), FrameVerdict::Taken);
+    assert_eq!(share.settings().stream.width, 1_200);
+
+    share
+        .change_source(Some(source(1_920, 1_080)))
+        .await
+        .expect("the window gave the monitor up");
+    assert_eq!(share.settings().stream.width, 1_920);
+    assert_eq!(platform.sink(2).video(frame(true)), FrameVerdict::Taken);
+    assert_eq!(
+        entries(&platform.log),
+        [
+            "start 1 1200x800 of 1200x800 at 30 fps",
+            "make way 1",
+            "start 2 1920x1080 of 1920x1080 at 30 fps",
+            "make way 1",
+            "start 3 1920x1080 of 1920x1080 at 30 fps",
+            "stop 1",
         ]
     );
 }
