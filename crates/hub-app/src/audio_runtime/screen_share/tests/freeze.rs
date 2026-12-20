@@ -175,6 +175,10 @@ async fn watched_by_hand(sharer: &Node, viewer: &Node) -> (ShareSession, WatchSe
 
 /// One small screen frame, pushed by hand, and a moment for the hub.
 async fn push_screen(sharer: &Node, index: u64, keyframe: bool) {
+    push_sized(sharer, index, keyframe, 500).await;
+}
+
+async fn push_sized(sharer: &Node, index: u64, keyframe: bool, bytes: usize) {
     let pushed = sharer.runtime.push_frame(EncodedVideoFrame {
         track: TRACK,
         encoding: 0,
@@ -183,10 +187,92 @@ async fn push_screen(sharer: &Node, index: u64, keyframe: bool) {
         capture_timestamp_us: 1 + index * 10_000,
         capture_unix_us: 0,
         codec: AudioCodecProfile::H264_ANNEXB,
-        payload: vec![0x5a; 500],
+        payload: vec![0x5a; bytes],
     });
     assert!(matches!(pushed, Ok(PushOutcome::Accepted)));
     sleep(Duration::from_millis(10)).await;
+}
+
+/// Reads what `share` told its encoder; `aims` keeps the newest targets.
+fn read_targets(share: &mut ShareSession, aims: &mut Option<EncoderTargets>) {
+    while let Ok(event) = share.events.try_recv() {
+        if let SharerEvent::Targets(targets) = event {
+            *aims = Some(targets);
+        }
+    }
+}
+
+/// The owner's log of 2026-12-19: every skipped lane took the share from
+/// 1080p30 to a 720p15 aim within three seconds and held it there, although
+/// the path was free again. The frames a lane turns back while it waits for
+/// its keyframe never met the path.
+#[tokio::test(start_paused = true)]
+async fn a_lane_that_waits_for_its_keyframe_takes_no_frame_rate_from_the_share() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let (mut share, watch) = watched_by_hand(&sharer, &viewer).await;
+    let mut watch = keeping_up(watch);
+    let mut aims = None;
+    let mut index = 0;
+    push_screen(&sharer, index, true).await;
+    // Long enough to climb off the bitrate's floor.
+    for _ in 0..500 {
+        index += 1;
+        push_screen(&sharer, index, false).await;
+    }
+    read_targets(&mut share, &mut aims);
+
+    // One burst the path did not take.
+    sharer.end_to(&viewer).set_flow(Flow::Blocked);
+    for _ in 0..100 {
+        if lane_skipped(&sharer, &viewer) {
+            break;
+        }
+        index += 1;
+        push_sized(&sharer, index, false, 50_000).await;
+    }
+    assert!(lane_skipped(&sharer, &viewer), "the lane fills and skips");
+    sharer.end_to(&viewer).set_flow(Flow::Open);
+    // An encoder that is slow to make the keyframe.
+    for _ in 0..1_000 {
+        index += 1;
+        push_screen(&sharer, index, false).await;
+    }
+    read_targets(&mut share, &mut aims);
+    let held = aims.expect("the share aims its encoder");
+    assert_eq!(
+        (held.fps, held.resolution),
+        (30, ShareResolution::P1080),
+        "one burst costs bitrate, not the frame rate or the size"
+    );
+
+    newest_waiting(&mut watch);
+    push_screen(&sharer, index + 1, true).await;
+    assert!(next_frame(&mut watch).await.keyframe);
+}
+
+/// A viewer that joins within a second of another's keyframe waits for the
+/// next one. That is no slow connection either.
+#[tokio::test(start_paused = true)]
+async fn a_viewer_that_waits_for_its_first_keyframe_lowers_nothing() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let first = Node::new(1, relay(WIDE_UPLOAD));
+    let second = Node::new(2, relay(WIDE_UPLOAD));
+    mesh(&[&sharer, &first, &second]);
+    let (_, encoder) = go_live(&sharer, 1_000).await;
+    let mut first_watch = keeping_up(first.watch(&sharer).await);
+    next_frame(&mut first_watch).await;
+    let before = encoder.bitrate().expect("the share aims its encoder");
+    let mut second_watch = keeping_up(second.watch(&sharer).await);
+    assert!(next_frame(&mut second_watch).await.keyframe);
+    sleep(Duration::from_secs(3)).await;
+    assert!(
+        !encoder.noticed(SharerNotice::PathPressure),
+        "nobody's connection is slow"
+    );
+    assert!(encoder.bitrate().is_some_and(|bitrate| bitrate >= before));
+    assert_eq!(encoder.resolution(), Some(ShareResolution::P1080));
 }
 
 /// The application stops reading while the screen moves, then catches up on

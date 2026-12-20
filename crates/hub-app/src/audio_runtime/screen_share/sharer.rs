@@ -35,7 +35,7 @@ use super::{
         ShareResolution, camera_low_encoding,
     },
     report::{ChildLink, KeyframeCause, SharerCounters, SharerShape},
-    sender::{LaneKey, Pushed},
+    sender::{LaneKey, LanePressure, Pushed},
     tree::{Capacity, Placement, RelayTree},
     upload_estimate::{UploadBudget, admission_for},
 };
@@ -2070,19 +2070,19 @@ impl ShareHub {
         let lagging = self
             .with_publication(track, |_, sharer| std::mem::take(&mut sharer.lagging))
             .unwrap_or_default();
-        let readings: Vec<(StreamPeer, bool, Option<LinkReading>)> = children
+        let readings: Vec<(StreamPeer, LanePressure, Option<LinkReading>)> = children
             .iter()
             .map(|child| {
                 let link = self.link_of(*child);
-                let queue = link
+                let lane = link
                     .and_then(|link| link.mux.as_ref())
-                    .is_some_and(|mux| mux.take_congested(track));
+                    .map_or(LanePressure::Clear, |mux| mux.take_pressure(track));
                 let reading = link.map(|link| link_reading(link.carrier.stats()));
-                (*child, queue, reading)
+                (*child, lane, reading)
             })
             .collect();
         let mut pressure = VideoPressure::default();
-        for (child, queued, reading) in &readings {
+        for (child, lane, reading) in &readings {
             let lossy = reading.is_some_and(|reading| {
                 let sample = self
                     .published
@@ -2096,13 +2096,20 @@ impl ShareHub {
                 lossy
             });
             pressure.observe(
-                *queued,
+                *lane == LanePressure::Full,
                 lossy,
                 lagging.contains(child),
                 reading.is_some_and(|r| r.relayed),
             );
         }
         let notice = pressure.cause(children.len());
+        // Most children wait for a keyframe and no path showed trouble: there
+        // is nothing to judge by, so the rate neither falls nor climbs.
+        let waiting = readings
+            .iter()
+            .filter(|(_, lane, _)| *lane == LanePressure::Waiting)
+            .count();
+        let untold = notice.is_none() && waiting > 0 && waiting * 2 >= children.len();
         let may_climb = self.published.get(&track).is_some_and(|sharer| {
             sharer.queue.is_empty()
                 && sharer.rate.bitrate_after_climb().is_none_or(|next| {
@@ -2115,13 +2122,16 @@ impl ShareHub {
                 })
         });
         let delivered = self.last_delivered_bps;
-        let change = self
-            .with_publication(track, |_, sharer| {
+        let change = if untold {
+            None
+        } else {
+            self.with_publication(track, |_, sharer| {
                 sharer
                     .rate
                     .tick(notice.is_some(), may_climb, now, delivered)
             })
-            .flatten();
+            .flatten()
+        };
         match change {
             Some(RateChange::Down) => {
                 if let (Some(sharer), Some(cause)) = (self.published.get(&track), notice) {

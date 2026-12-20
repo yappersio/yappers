@@ -113,6 +113,19 @@ pub(super) enum Pushed {
     StartedSkipping,
 }
 
+/// What a link's own lanes of one track say of its path since the last look,
+/// the strongest last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum LanePressure {
+    #[default]
+    Clear,
+    /// A lane waits for its keyframe. It hands the path nothing meanwhile,
+    /// so it tells neither that the path is full nor that it has room.
+    Waiting,
+    /// Frames did not fit, or more than half a lane's bound waits.
+    Full,
+}
+
 /// One link's sending state (see the module doc): its lanes and its task.
 pub(super) struct LinkMux {
     queue: Arc<SendQueue>,
@@ -208,8 +221,11 @@ struct LaneState {
     /// A keyframe took every older frame; an older one arriving later is
     /// dropped.
     last_keyframe: Option<u64>,
-    /// Frames dropped since the last check.
-    dropped: u32,
+    /// Frames that did not fit since the last check. One turned back while
+    /// the lane waits for a keyframe is not among them: it never met the
+    /// path, and counting it took a share with a clean path down to half its
+    /// frame rate for as long as the keyframe was missing.
+    overflowed: u32,
 }
 
 impl LaneState {
@@ -221,7 +237,7 @@ impl LaneState {
             skipping: true,
             paused: false,
             last_keyframe: None,
-            dropped: 0,
+            overflowed: 0,
         }
     }
 
@@ -334,14 +350,13 @@ impl LinkMux {
                         .last_keyframe
                         .is_some_and(|keyframe| frame.sequence() <= keyframe)
                 {
-                    lane_state.dropped = lane_state.dropped.saturating_add(1);
                     Pushed::Dropped
                 } else if !lane_state.frames.is_empty()
                     && lane_state.bytes.saturating_add(margin) > bound
                 {
                     congested = usize::try_from(lane_state.clear()).unwrap_or(usize::MAX) + 1;
-                    lane_state.dropped = lane_state
-                        .dropped
+                    lane_state.overflowed = lane_state
+                        .overflowed
                         .saturating_add(u32::try_from(congested).unwrap_or(u32::MAX));
                     lane_state.skipping = true;
                     Pushed::StartedSkipping
@@ -470,18 +485,28 @@ impl LinkMux {
         }
     }
 
-    /// Whether the link could not keep up since the last check: it dropped
-    /// frames, or more than half of its video bound waits.
-    pub(super) fn take_congested(&self, track: TrackKind) -> bool {
+    /// What the link's own lanes of `track` say of its path since the last
+    /// call ([`LanePressure`]). A paused lane says nothing of it.
+    pub(super) fn take_pressure(&self, track: TrackKind) -> LanePressure {
         let mut state = self.queue.state();
-        let mut congested = false;
+        let mut pressure = LanePressure::Clear;
         for (key, lane) in &mut state.lanes {
-            if key.source == LaneSource::Own(track) {
-                let dropped = std::mem::take(&mut lane.dropped);
-                congested |= !lane.paused && (dropped > 0 || lane.bytes > lane.bound / 2);
+            if key.source != LaneSource::Own(track) {
+                continue;
             }
+            let overflowed = std::mem::take(&mut lane.overflowed) > 0;
+            let says = if lane.paused {
+                LanePressure::Clear
+            } else if overflowed || lane.bytes > lane.bound / 2 {
+                LanePressure::Full
+            } else if lane.skipping {
+                LanePressure::Waiting
+            } else {
+                LanePressure::Clear
+            };
+            pressure = pressure.max(says);
         }
-        congested
+        pressure
     }
 
     /// The sound frames waiting on `lane`, oldest first.
@@ -821,7 +846,7 @@ mod tests {
     use tokio::sync::mpsc;
     use tokio::time::Instant;
 
-    use super::{LaneKey, LinkMux, Pushed};
+    use super::{LaneKey, LanePressure, LinkMux, Pushed};
     use crate::audio_runtime::screen_share::{
         carrier::{CarrierError, CarrierFuture, CarrierPeer, FrameLane, StreamCarrier},
         frame::ShareFrame,
@@ -972,6 +997,47 @@ mod tests {
         assert_eq!(mux.video_waiting(lane), [5]);
         assert_eq!(mux.push(lane, &frame(4, false), 1 << 20), Pushed::Dropped);
         let _ = Instant::now();
+    }
+
+    /// Only what met the path tells of it: a lane that did not fit is full,
+    /// and one that waits for its keyframe, however much it turns back, says
+    /// nothing.
+    #[tokio::test]
+    async fn a_lane_that_waits_for_a_keyframe_tells_nothing_of_its_path() {
+        let mux = mux();
+        let track = TrackKind::SCREEN;
+        let lane = LaneKey::own(track, 0);
+        mux.set_paused(lane, false);
+        // Room for four frames, whose encoded sizes differ by a few bytes.
+        let bound = frame(4, false).len() * 4 + 64;
+        // A viewer just joined.
+        assert_eq!(mux.push(lane, &frame(0, false), bound), Pushed::Dropped);
+        assert_eq!(mux.take_pressure(track), LanePressure::Waiting);
+        assert_eq!(mux.push(lane, &frame(1, true), bound), Pushed::Queued);
+        assert_eq!(mux.take_pressure(track), LanePressure::Clear);
+        for sequence in 2..=4 {
+            assert_eq!(
+                mux.push(lane, &frame(sequence, false), bound),
+                Pushed::Queued
+            );
+        }
+        assert_eq!(mux.take_pressure(track), LanePressure::Full, "half full");
+        assert_eq!(
+            mux.push(lane, &frame(5, false), bound),
+            Pushed::StartedSkipping
+        );
+        assert_eq!(mux.take_pressure(track), LanePressure::Full, "overflowed");
+        for sequence in 6..40 {
+            assert_eq!(
+                mux.push(lane, &frame(sequence, false), bound),
+                Pushed::Dropped
+            );
+        }
+        assert_eq!(mux.take_pressure(track), LanePressure::Waiting);
+        assert_eq!(mux.push(lane, &frame(40, true), bound), Pushed::Queued);
+        assert_eq!(mux.take_pressure(track), LanePressure::Clear);
+        mux.set_paused(lane, true);
+        assert_eq!(mux.take_pressure(track), LanePressure::Clear);
     }
 
     /// A lane exists only once it was started: a frame for any other is
