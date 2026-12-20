@@ -3,8 +3,12 @@
 //! effect, whatever it says, and what they sign next rests on it. A build
 //! that knows the kind must store each of those too: refusing one leaves
 //! every record resting on it waiting for good.
-use super::*;
+use super::{
+    rules_table_tests::{accept_control, assign_control, invite_control, role_control},
+    *,
+};
 use hub_core::{
+    limits::GOVERNANCE_NAMED_IDS,
     room_scoped_control::{RoomSpaceUpdatedAction, SpacePersonalSoundsSet},
     room_scoped_governance::GovernanceRecord,
 };
@@ -288,5 +292,71 @@ fn a_setting_is_stored_exactly_when_an_unknown_kind_is() {
             stored(unknown_control(100)),
             "{name}"
         );
+    }
+}
+
+/// Eight members without `manage_sounds` each sign a setting that replaces
+/// nothing, later than the owner's. A sound manager who holds them all still
+/// replaces the setting that stands: what it signs is what the Space does.
+#[test]
+fn a_sound_manager_replaces_the_standing_setting_past_ones_without_effect() {
+    let mut cast = cast_with_fourth();
+    let crowd = cast.len()..cast.len() + GOVERNANCE_NAMED_IDS;
+    for author in crowd.clone() {
+        let seed = u8::try_from(0x60 + author).unwrap();
+        cast.push(Author {
+            key: DeviceKeyBundle::generate(1, &mut Entropy(seed)).unwrap(),
+            account: AccountId::from_bytes([seed; 32]),
+            manifest: ManifestId::from_bytes([seed; 32]),
+        });
+    }
+    let mut space = Space::new(&cast);
+    let role = space
+        .history
+        .control(0, None, role_control(RoomPermissions::MANAGE_SOUNDS));
+    let assign = assign_control(role, MEMBER, space.member);
+    space.history.control(0, None, assign);
+    let standing = space.history.control(0, None, setting(true));
+    let mut last = standing;
+    let mut memberships = Vec::new();
+    for author in crowd {
+        let invite = invite_control(&mut space.history, cast[author].account);
+        space.history.parents = Some(vec![last]);
+        let invite = space.history.control(0, None, invite);
+        let accept = accept_control(&space.history, author, invite);
+        space.history.parents = Some(vec![invite]);
+        last = space.history.control(author, None, accept);
+        memberships.push((author, last));
+    }
+    for (author, membership) in memberships {
+        let header = GovernanceHeader {
+            writes: BoundedVec::new(vec![SubjectWrite {
+                subject: SubjectKey::SpaceField(SpaceField::PersonalSounds),
+                supersedes: BoundedVec::new(vec![]).unwrap(),
+            }])
+            .unwrap(),
+            ..Space::bare_header(membership)
+        };
+        let ignored = space.sign(author, None, setting(false), header);
+        assert_eq!(
+            verdict(&space.history.evaluator, ignored),
+            no_effect(ScopedRejectReason::SoundPermissionDenied)
+        );
+        last = ignored;
+    }
+    assert!(space.history.evaluator.state().personal_sounds_allowed());
+
+    space.history.parents = Some(vec![last]);
+    let off = space.history.control(2, None, setting(false));
+    let signed = space.history.inputs().pop().unwrap().header;
+    let named = signed.writes.as_slice()[0].supersedes.as_slice();
+    assert_eq!(named.len(), GOVERNANCE_NAMED_IDS);
+    assert!(named.contains(&standing), "the standing setting is named");
+    let inputs = space.history.inputs();
+    let mut reversed = inputs.clone();
+    reversed.reverse();
+    for evaluator in [evaluate(&inputs), evaluate(&reversed)] {
+        assert_eq!(verdict(&evaluator, off), GovernanceVerdict::Effective);
+        assert!(!evaluator.state().personal_sounds_allowed());
     }
 }

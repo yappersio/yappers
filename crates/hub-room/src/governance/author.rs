@@ -34,6 +34,7 @@ use super::{
     cuts::ownership_of,
     graph::{NodeId, Watch},
     rules::Ctx,
+    state::conflict_key,
     subject::SubjectId,
 };
 
@@ -296,8 +297,12 @@ fn draft_writes(
 
 /// The heads of `subject` this device holds in `scope`: its present records
 /// there that are admitted or held and that no other such record had seen,
-/// ascending by id, at most `limit` -- the latest signed when there are
-/// more, which a header naming them then leaves concurrent.
+/// ascending by id, at most `limit`. When there are more, those in force come
+/// first, the one that stands now before the rest, and then the latest
+/// signed: a header leaves what it does not name concurrent, and a setting
+/// left concurrent may still win over the one that meant to replace it.
+/// Records without effect, which any member can sign, thus never push the
+/// standing one out.
 pub(super) fn subject_heads(
     ctx: &Ctx<'_>,
     subject: SubjectId,
@@ -332,8 +337,39 @@ pub(super) fn subject_heads(
             })
             .collect();
     }
+    let mut heads = undominated(ctx, subject, &stored);
+    if heads.len() > limit {
+        heads.sort_by_key(|node| {
+            let record = &graph.nodes[*node];
+            std::cmp::Reverse((record.body().created_at_ms, record.id()))
+        });
+        let effective: Vec<NodeId> = stored
+            .iter()
+            .copied()
+            .filter(|node| graph.nodes[*node].verdict.is_effective())
+            .collect();
+        let mut named = undominated(ctx, subject, &effective);
+        named.sort_by_key(|node| std::cmp::Reverse(conflict_key(ctx, *node)));
+        named.truncate(limit);
+        for head in heads {
+            if named.len() == limit {
+                break;
+            }
+            if !named.contains(&head) {
+                named.push(head);
+            }
+        }
+        heads = named;
+    }
+    heads.sort_by_key(|node| graph.nodes[*node].id());
+    heads
+}
+
+/// Of `records`, which write `subject`, those no other one of them had seen.
+fn undominated(ctx: &Ctx<'_>, subject: SubjectId, records: &[NodeId]) -> Vec<NodeId> {
+    let graph = ctx.graph();
     let mut by_chain: BTreeMap<ChainRef, Vec<(u64, NodeId)>> = BTreeMap::new();
-    for node in &stored {
+    for node in records {
         if let Some(clock) = super::subject::derived_clock(graph, *node, subject) {
             for (chain, seq) in clock.entries() {
                 by_chain.entry(chain).or_default().push((seq, *node));
@@ -343,7 +379,7 @@ pub(super) fn subject_heads(
     for entries in by_chain.values_mut() {
         entries.sort_unstable_by_key(|(seq, _)| std::cmp::Reverse(*seq));
     }
-    let mut heads: Vec<NodeId> = stored
+    records
         .iter()
         .copied()
         .filter(|node| {
@@ -356,14 +392,7 @@ pub(super) fn subject_heads(
                 })
             })
         })
-        .collect();
-    heads.sort_by_key(|node| {
-        let record = &graph.nodes[*node];
-        std::cmp::Reverse((record.body().created_at_ms, record.id()))
-    });
-    heads.truncate(limit);
-    heads.sort_by_key(|node| graph.nodes[*node].id());
-    heads
+        .collect()
 }
 
 /// [`subject_heads`] before it tried the direct namers first: the whole-bucket

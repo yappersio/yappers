@@ -76,7 +76,7 @@ fn ext() -> OpaqueExtensions {
     OpaqueExtensions::empty()
 }
 
-fn invite_control(story: &mut SignedPermissionStory<'_>, target: AccountId) -> Control {
+pub(super) fn invite_control(story: &mut SignedPermissionStory<'_>, target: AccountId) -> Control {
     let builder = &mut story.story.builder;
     Control::target_invite_created(&RoomTargetInviteAction {
         version: v(),
@@ -88,7 +88,7 @@ fn invite_control(story: &mut SignedPermissionStory<'_>, target: AccountId) -> C
     .unwrap()
 }
 
-fn accept_control(
+pub(super) fn accept_control(
     story: &SignedPermissionStory<'_>,
     author: usize,
     invite: RoomOperationId,
@@ -134,7 +134,7 @@ fn deny_control(
     .unwrap()
 }
 
-fn role_control(permissions: RoomPermissions) -> Control {
+pub(super) fn role_control(permissions: RoomPermissions) -> Control {
     Control::role_defined(&RoomRoleDefinedAction {
         version: v(),
         name: RoomChannelName::new("Role".to_owned()).unwrap(),
@@ -147,7 +147,7 @@ fn role_control(permissions: RoomPermissions) -> Control {
     .unwrap()
 }
 
-fn assign_control(
+pub(super) fn assign_control(
     role: RoomOperationId,
     subject: AccountId,
     membership: RoomOperationId,
