@@ -773,13 +773,15 @@ fn a_silent_receiver_never_halves_what_another_child_receives_nor_twice_in_one_s
             .collect()
     };
 
-    // One receives, one is silent.
+    // One receives, one is silent. Now and then a report misses its sample.
     let mut sampler = UploadSampler::default();
     let mut estimate = UploadEstimate::new(4_000_000, start);
     sampler.sample(links(0, false), at(0));
     for second in 1..=20 {
         assert!(sampler.feedback(children[0].clone(), silent.clone(), at(second)));
-        assert!(sampler.feedback(children[1].clone(), report(), at(second)));
+        if second % 3 != 0 {
+            assert!(sampler.feedback(children[1].clone(), report(), at(second)));
+        }
         let window = sampler.sample(links(312_500 * second, false), at(second));
         assert!(!window.receiver_unfed, "second {second}");
         estimate.record(window, at(second));

@@ -717,6 +717,19 @@ impl UploadSampler {
                 unfed_since = None;
                 unfed_counted = false;
             }
+            // Its newest report tells, whether or not it came since the last
+            // sample: reports and samples do not tick together.
+            if self.feedback.get(&key).is_some_and(|feedback| {
+                feedback.binding.matches(&binding)
+                    && feedback.report.received_frames > 0
+                    && feedback.report.received_bytes > 0
+                    && now
+                        .checked_duration_since(feedback.at)
+                        .is_some_and(|age| age <= FEEDBACK_GRACE)
+            }) {
+                fed += 1;
+                unfed_counted = false;
+            }
             let clean = match self.feedback.get_mut(&key) {
                 Some(feedback)
                     if feedback.binding.matches(&binding)
@@ -727,10 +740,6 @@ impl UploadSampler {
                 {
                     feedback.consumed = true;
                     let report = &feedback.report;
-                    if report.received_frames > 0 && report.received_bytes > 0 {
-                        fed += 1;
-                        unfed_counted = false;
-                    }
                     let receiver_pressure = report.skipped_frames > 0
                         || report.late_frames > 0
                         || report.decoder_queue > 0;
