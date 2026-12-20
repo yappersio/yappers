@@ -1009,13 +1009,13 @@ mod tests {
         let lane = LaneKey::own(track, 0);
         mux.set_paused(lane, false);
         // Room for four frames, whose encoded sizes differ by a few bytes.
-        let bound = frame(4, false).len() * 4 + 64;
+        let bound = frame(5, false).len() * 4 + 64;
         // A viewer just joined.
-        assert_eq!(mux.push(lane, &frame(0, false), bound), Pushed::Dropped);
+        assert_eq!(mux.push(lane, &frame(1, false), bound), Pushed::Dropped);
         assert_eq!(mux.take_pressure(track), LanePressure::Waiting);
-        assert_eq!(mux.push(lane, &frame(1, true), bound), Pushed::Queued);
+        assert_eq!(mux.push(lane, &frame(2, true), bound), Pushed::Queued);
         assert_eq!(mux.take_pressure(track), LanePressure::Clear);
-        for sequence in 2..=4 {
+        for sequence in 3..=5 {
             assert_eq!(
                 mux.push(lane, &frame(sequence, false), bound),
                 Pushed::Queued
@@ -1023,11 +1023,11 @@ mod tests {
         }
         assert_eq!(mux.take_pressure(track), LanePressure::Full, "half full");
         assert_eq!(
-            mux.push(lane, &frame(5, false), bound),
+            mux.push(lane, &frame(6, false), bound),
             Pushed::StartedSkipping
         );
         assert_eq!(mux.take_pressure(track), LanePressure::Full, "overflowed");
-        for sequence in 6..40 {
+        for sequence in 7..40 {
             assert_eq!(
                 mux.push(lane, &frame(sequence, false), bound),
                 Pushed::Dropped

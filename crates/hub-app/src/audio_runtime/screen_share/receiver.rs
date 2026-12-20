@@ -822,7 +822,7 @@ mod tests {
     fn what_waits_for_a_keyframe_stays_bounded() {
         let now = Instant::now();
         let mut buffer = ReorderBuffer::new();
-        for sequence in 0..1_000 {
+        for sequence in 1..1_000 {
             buffer.push(small(sequence, false), now);
         }
         assert_eq!(buffer.buffered.len(), super::EARLY_FRAMES);
