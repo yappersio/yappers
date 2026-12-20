@@ -8,7 +8,7 @@ use super::{
     *,
 };
 use hub_core::{
-    limits::GOVERNANCE_NAMED_IDS,
+    limits::{GOVERNANCE_CHECKPOINT_DUE_RECORDS, GOVERNANCE_NAMED_IDS},
     room_scoped_control::{RoomSpaceUpdatedAction, SpacePersonalSoundsSet},
     room_scoped_governance::GovernanceRecord,
 };
@@ -359,4 +359,43 @@ fn a_sound_manager_replaces_the_standing_setting_past_ones_without_effect() {
         assert_eq!(verdict(&evaluator, off), GovernanceVerdict::Effective);
         assert!(!evaluator.state().personal_sounds_allowed());
     }
+}
+
+/// A setting whose header names the checkpoint subject is no checkpoint: it
+/// is kept without effect and delays the account's first one by nothing.
+#[test]
+fn a_setting_naming_the_checkpoint_subject_delays_no_checkpoint() {
+    let cast = cast();
+    let mut space = Space::new(&cast);
+    let mut invites = 0_u64;
+    while space
+        .history
+        .evaluator
+        .checkpoint_due(None, OWNER)
+        .is_none()
+    {
+        assert!(invites < GOVERNANCE_CHECKPOINT_DUE_RECORDS, "never due");
+        invites += 1;
+        let mut target = [0xc7; 32];
+        target[..8].copy_from_slice(&invites.to_be_bytes());
+        let invite = invite_control(&mut space.history, AccountId::from_bytes(target));
+        space.history.control(0, None, invite);
+    }
+    let header = GovernanceHeader {
+        writes: BoundedVec::new(vec![SubjectWrite {
+            subject: SubjectKey::SpaceField(SpaceField::Checkpoint),
+            supersedes: BoundedVec::new(vec![]).unwrap(),
+        }])
+        .unwrap(),
+        ..Space::bare_header(space.history.story.genesis)
+    };
+    let mislabelled = space.sign(0, None, setting(true), header);
+    assert_eq!(
+        verdict(&space.history.evaluator, mislabelled),
+        no_effect(ScopedRejectReason::UnknownToThisBuild)
+    );
+    assert_eq!(
+        space.history.evaluator.checkpoint_due(None, OWNER),
+        Some(None)
+    );
 }

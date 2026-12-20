@@ -1006,7 +1006,9 @@ pub(super) fn precheck(
 /// The record and byte coverage base over `checkpoints` that a checkpoint of
 /// `author`'s account must lie a due number above: the greatest over those
 /// its account wrote, whatever their verdict (ADR 0068). Another member's
-/// checkpoint raises no base: its effect says nothing about its roots.
+/// checkpoint raises no base: its effect says nothing about its roots. Nor
+/// does a record this build cannot apply whose header only names the
+/// checkpoint subject: it is no checkpoint.
 pub(super) fn own_base(
     graph: &Graph,
     checkpoints: impl IntoIterator<Item = NodeId>,
@@ -1014,7 +1016,8 @@ pub(super) fn own_base(
 ) -> (u64, u64) {
     let mut own = (0, 0);
     for node in checkpoints {
-        if graph.nodes[node].author() == author {
+        let record = &graph.nodes[node];
+        if record.author() == author && matches!(record.action, Action::GovernanceCheckpoint(_)) {
             let counts = covered_counts(graph, node);
             own = (own.0.max(counts.0), own.1.max(counts.1));
         }
