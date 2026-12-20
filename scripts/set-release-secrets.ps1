@@ -25,34 +25,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $repository = "executionreverted/the-web"
-$latin1 = [System.Text.Encoding]::GetEncoding(28591)
-
-# Text: NAME.txt, one line, sent trimmed. KeyFile: one line of text in a named file. Binary: the
-# one file with that extension, whatever its name, sent as base64. Looks: a cheap test that the
-# right kind of file was dropped in.
-$isDer = { param($bytes) $bytes[0] -eq 0x30 }
-$secrets = @(
-    @{ Name = "APPLE_CERTIFICATE"; Binary = "*.p12"; Looks = $isDer }
-    @{ Name = "APPLE_CERTIFICATE_PASSWORD" }
-    @{ Name = "APPLE_PROVISIONING_PROFILE"; Binary = "*.provisionprofile"
-        Looks = { param($bytes) $latin1.GetString($bytes).Contains("P2U76XY7TY.io.yappers.app.beta") } }
-    @{ Name = "APPLE_API_KEY_P8"; Binary = "*.p8"; Group = "key"
-        Looks = { param($bytes) $latin1.GetString($bytes).TrimStart().StartsWith("-----BEGIN PRIVATE KEY-----") } }
-    @{ Name = "APPLE_API_KEY_ID"; Group = "key" }
-    @{ Name = "APPLE_API_ISSUER"; Group = "key" }
-    @{ Name = "APPLE_ID"; Group = "login" }
-    @{ Name = "APPLE_APP_PASSWORD"; Group = "login" }
-    @{ Name = "TAURI_SIGNING_PRIVATE_KEY"; KeyFile = @("TAURI_SIGNING_PRIVATE_KEY.key", "updater.key") }
-    @{ Name = "TAURI_SIGNING_PRIVATE_KEY_PASSWORD" }
-    @{ Name = "ANDROID_KEYSTORE"; Binary = "*.jks"
-        Looks = { param($bytes) (& $isDer $bytes) -or ($bytes[0] -eq 0xFE -and $bytes[1] -eq 0xED) } }
-    @{ Name = "ANDROID_KEYSTORE_PASSWORD" }
-    @{ Name = "ANDROID_KEY_ALIAS" }
-    @{ Name = "ANDROID_KEY_PASSWORD" }
-    @{ Name = "GOOGLE_SERVICES_JSON"; Binary = "*.json"
-        Looks = { param($bytes) $latin1.GetString($bytes).Contains('"io.yappers.app"') } }
-    @{ Name = "RELEASES_TOKEN" }
-)
+. (Join-Path $PSScriptRoot "release-secrets.ps1")
 
 function Stop-WithReason([string]$Reason) {
     Write-Host $Reason
@@ -79,50 +52,6 @@ function Invoke-Gh([string]$Arguments, [byte[]]$InputBytes) {
     $output = $process.StandardOutput.ReadToEnd()
     $process.WaitForExit()
     return @{ ExitCode = $process.ExitCode; Output = $output }
-}
-
-$reasons = @{
-    Duplicate = "more than one file for it; keep one"
-    WrongKind = "its file is not the expected kind"
-    Empty = "its file is empty"
-    Lines = "its file must hold one line"
-    Encoding = "save its file as UTF-8"
-}
-
-function Test-Placeholder([string]$Path) {
-    return ([System.IO.File]::ReadAllText($Path)).TrimStart().StartsWith("REPLACE_ME")
-}
-
-# The bytes to send for one secret, or $null when its file is missing or still a placeholder.
-# Throws one of the fixed reasons below; the caller adds the secret's name.
-function Read-Secret($Secret) {
-    $name = $Secret.Name
-    $patterns = if ($Secret.ContainsKey("Binary")) { @($Secret.Binary) }
-        elseif ($Secret.ContainsKey("KeyFile")) { $Secret.KeyFile }
-        else { @("$name.txt") }
-    $files = @($patterns | ForEach-Object { Get-ChildItem -LiteralPath $From -File -Filter $_ } |
-        Where-Object { -not (Test-Placeholder $_.FullName) })
-    if ($files.Count -eq 0) { return $null }
-    if ($files.Count -gt 1) { throw $reasons.Duplicate }
-    $file = $files[0]
-    if ($Secret.ContainsKey("Binary")) {
-        $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
-        if ($bytes.Length -lt 64 -or -not (& $Secret.Looks $bytes)) {
-            throw $reasons.WrongKind
-        }
-        return [System.Text.Encoding]::ASCII.GetBytes([Convert]::ToBase64String($bytes))
-    }
-    $text = [System.IO.File]::ReadAllText($file.FullName).Trim()
-    if ($text.Length -eq 0) { throw $reasons.Empty }
-    if ($text -match "[\r\n]") { throw $reasons.Lines }
-    if ($text.Contains([string][char]0xFFFD)) { throw $reasons.Encoding }
-    if ($Secret.ContainsKey("KeyFile")) {
-        $decoded = try { $latin1.GetString([Convert]::FromBase64String($text)) } catch { "" }
-        if (-not $decoded.StartsWith("untrusted comment:") -or -not $decoded.Contains("secret key")) {
-            throw $reasons.WrongKind
-        }
-    }
-    return [System.Text.Encoding]::UTF8.GetBytes($text)
 }
 
 if ($Check) {
@@ -157,7 +86,13 @@ if ($Check) {
 $From = (Resolve-Path -LiteralPath $From).ProviderPath
 $values = @{}
 foreach ($secret in $secrets) {
-    try { $values[$secret.Name] = Read-Secret $secret }
+    try {
+        $bytes = Read-Secret $secret $From
+        if ($null -ne $bytes -and $secret.ContainsKey("Binary")) {
+            $bytes = [System.Text.Encoding]::ASCII.GetBytes([Convert]::ToBase64String($bytes))
+        }
+        $values[$secret.Name] = $bytes
+    }
     catch {
         $reason = if ($reasons.Values -contains $_.Exception.Message) { $_.Exception.Message } else { "its file cannot be read" }
         Stop-WithReason "$($secret.Name): $reason. Nothing was set."
