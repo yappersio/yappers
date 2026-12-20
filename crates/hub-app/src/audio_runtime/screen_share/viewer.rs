@@ -917,6 +917,11 @@ impl ShareHub {
                 now_unix_us,
             );
             viewer.delivered = viewer.delivered.max(Some(origin.sequence));
+            // A picture goes out: whatever was under repair is whole again.
+            // A keyframe its own followers overtook does not advance the
+            // origin, so the frame's arrival alone does not tell.
+            viewer.last_frame = Some(now);
+            viewer.repair_until = None;
             viewer.emit(ViewerEvent::Frame(ViewerFrame {
                 sequence: origin.sequence,
                 keyframe: origin.flags.is_keyframe(),

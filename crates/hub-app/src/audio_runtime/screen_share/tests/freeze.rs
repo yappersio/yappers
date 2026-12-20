@@ -338,54 +338,81 @@ async fn an_application_that_catches_up_on_a_still_screen_gets_the_last_picture(
     drop(share);
 }
 
-/// A relay that passes frames on is not stalled, so the watch keeps it. The
-/// keyframe the watch asked for was lost: it asks again.
-#[tokio::test(start_paused = true)]
-async fn a_relay_fed_watch_asks_again_while_no_keyframe_comes() {
-    let viewer = Node::new(1, relay(WIDE_UPLOAD));
-    let sharer = RawPeer::new(0);
-    let parent = RawPeer::new(2);
-    let mut to_sharer = connect_raw(&viewer, &sharer);
-    let to_parent = connect_raw(&viewer, &parent);
-    let mut watch = keeping_up(
-        viewer
+/// A watch whose publisher, and the relay that may feed it, the test plays.
+struct HandFed {
+    viewer: Node,
+    sharer: RawPeer,
+    to_sharer: RawLink,
+    /// The relay and its link; without one the publisher feeds the watch.
+    relay: Option<(RawPeer, RawLink)>,
+    sealer: VideoSealer,
+    watch: WatchSession,
+}
+
+impl HandFed {
+    const GENERATION: u64 = 79;
+
+    async fn new(relayed: bool) -> Self {
+        let viewer = Node::new(1, relay(WIDE_UPLOAD));
+        let sharer = RawPeer::new(0);
+        let mut to_sharer = connect_raw(&viewer, &sharer);
+        let relay = relayed.then(|| {
+            let peer = RawPeer::new(2);
+            let link = connect_raw(&viewer, &peer);
+            (peer, link)
+        });
+        let watch = viewer
             .runtime
             .watch(sharer.peer, TRACK, both(), WatchAsk::MAIN)
             .await
-            .unwrap(),
-    );
-    assert!(matches!(
-        to_sharer.next_control().await,
-        StreamControl::Subscribe { .. }
-    ));
-    let generation = 79;
-    to_sharer
-        .inbox
-        .deliver(info_control(TRACK, stream_info(generation, false)));
-    to_sharer.inbox.deliver(parent_control(
-        TRACK,
-        StreamParent {
-            generation,
-            parent: Some(parent.peer),
-            depth: 2,
-        },
-    ));
-    let keys = LinkKeys {
-        local_device: Arc::clone(&parent.device),
-        local_account_id: parent.peer.account_id,
-        peer: viewer.carrier_peer(),
-        session_id: to_parent.end.session,
-        room_id: ROOM,
-        channel_id: CHANNEL,
-    };
-    let (mut sealer, grant) = VideoSealer::new(keys, 1, runtime_time_ms().unwrap()).unwrap();
-    to_parent.inbox.deliver_video_key(grant);
-    let video = |sequence: u64, keyframe: bool| {
-        ShareFrame::sign(
-            &sharer.device,
+            .unwrap();
+        assert!(matches!(
+            to_sharer.next_control().await,
+            StreamControl::Subscribe { .. }
+        ));
+        to_sharer
+            .inbox
+            .deliver(info_control(TRACK, stream_info(Self::GENERATION, false)));
+        to_sharer.inbox.deliver(parent_control(
+            TRACK,
+            StreamParent {
+                generation: Self::GENERATION,
+                parent: relay.as_ref().map(|(peer, _)| peer.peer),
+                depth: if relayed { 2 } else { 1 },
+            },
+        ));
+        let (feeder, link) = match &relay {
+            Some((peer, link)) => (peer, link),
+            None => (&sharer, &to_sharer),
+        };
+        let keys = LinkKeys {
+            local_device: Arc::clone(&feeder.device),
+            local_account_id: feeder.peer.account_id,
+            peer: viewer.carrier_peer(),
+            session_id: link.end.session,
+            room_id: ROOM,
+            channel_id: CHANNEL,
+        };
+        let (sealer, grant) = VideoSealer::new(keys, 1, runtime_time_ms().unwrap()).unwrap();
+        link.inbox.deliver_video_key(grant);
+        Self {
+            viewer,
+            sharer,
+            to_sharer,
+            relay,
+            sealer,
+            watch: keeping_up(watch),
+        }
+    }
+
+    /// Sends one frame the publisher signed over the link that feeds the
+    /// watch.
+    async fn send(&mut self, sequence: u64, keyframe: bool) {
+        let frame = ShareFrame::sign(
+            &self.sharer.device,
             (ROOM, CHANNEL),
             TRACK,
-            generation,
+            Self::GENERATION,
             0,
             0,
             sequence,
@@ -401,39 +428,52 @@ async fn a_relay_fed_watch_asks_again_while_no_keyframe_comes() {
                 payload: vec![0x33; 100],
             },
         )
-        .unwrap()
-    };
-    to_parent
-        .send_frame(&sealer.seal(&video(0, true), Instant::now()).unwrap())
-        .await;
-    assert_eq!(next_frame(&mut watch).await.sequence, 0);
+        .unwrap();
+        let sealed = self.sealer.seal(&frame, Instant::now()).unwrap();
+        let link = self.relay.as_ref().map_or(&self.to_sharer, |(_, link)| link);
+        link.send_frame(&sealed).await;
+    }
+
+    /// The publisher says `sequence` is its newest frame.
+    fn progress(&self, sequence: u64) {
+        self.to_sharer.inbox.deliver(progress_control(
+            TRACK,
+            StreamProgress {
+                generation: Self::GENERATION,
+                encoding: 0,
+                sequence,
+            },
+        ));
+    }
+}
+
+/// A relay that passes frames on is not stalled, so the watch keeps it. The
+/// keyframe the watch asked for was lost: it asks again.
+#[tokio::test(start_paused = true)]
+async fn a_relay_fed_watch_asks_again_while_no_keyframe_comes() {
+    let mut fed = HandFed::new(true).await;
+    fed.send(0, true).await;
+    assert_eq!(next_frame(&mut fed.watch).await.sequence, 0);
 
     // Frame 1 never comes, and neither does the keyframe asked for it.
     for sequence in 2..62 {
-        to_parent
-            .send_frame(
-                &sealer
-                    .seal(&video(sequence, false), Instant::now())
-                    .unwrap(),
-            )
-            .await;
+        fed.send(sequence, false).await;
         if sequence % 10 == 0 {
-            to_sharer.inbox.deliver(progress_control(
-                TRACK,
-                StreamProgress {
-                    generation,
-                    encoding: 0,
-                    // One the viewer has: the relay is not behind.
-                    sequence: sequence - 1,
-                },
-            ));
+            // One the viewer has: the relay is not behind.
+            fed.progress(sequence - 1);
         }
         sleep(Duration::from_millis(100)).await;
     }
-    let status = viewer.runtime.watch_status(watch.id).await.unwrap();
-    assert_eq!(status.parent, Some(WatchParent::Relay(parent.peer)));
+    let status = fed
+        .viewer
+        .runtime
+        .watch_status(fed.watch.id)
+        .await
+        .unwrap();
+    let relay = fed.relay.as_ref().unwrap().0.peer;
+    assert_eq!(status.parent, Some(WatchParent::Relay(relay)));
     let mut requests = 0;
-    while let Ok(control) = to_sharer.controls.try_recv() {
+    while let Ok(control) = fed.to_sharer.controls.try_recv() {
         match control {
             StreamControl::KeyframeRequest { .. } => requests += 1,
             StreamControl::Reparent { .. } => panic!("a relay that passes frames on stays"),
@@ -445,10 +485,75 @@ async fn a_relay_fed_watch_asks_again_while_no_keyframe_comes() {
         "{requests} requests in six seconds"
     );
 
-    to_parent
-        .send_frame(&sealer.seal(&video(62, true), Instant::now()).unwrap())
-        .await;
-    assert_eq!(next_frame(&mut watch).await.sequence, 62);
+    fed.send(62, true).await;
+    assert_eq!(next_frame(&mut fed.watch).await.sequence, 62);
+}
+
+/// A keyframe its own followers overtook does not advance the stream, but it
+/// ends the repair. Left running, the old repair's deadline ended the watch
+/// at the next lost frame, however much later.
+#[tokio::test(start_paused = true)]
+async fn a_recovered_watch_has_its_whole_repair_time_again() {
+    for relayed in [true, false] {
+        let mut fed = HandFed::new(relayed).await;
+        fed.send(0, true).await;
+        assert_eq!(next_frame(&mut fed.watch).await.sequence, 0);
+        // Frame 1 is lost, and the watch asks until a keyframe comes.
+        for sequence in 2..10 {
+            fed.send(sequence, false).await;
+            fed.progress(sequence - 1);
+            sleep(Duration::from_millis(500)).await;
+        }
+        fed.send(11, false).await;
+        sleep(Duration::from_millis(50)).await;
+        fed.send(10, true).await;
+        assert_eq!(next_frame(&mut fed.watch).await.sequence, 10);
+        assert_eq!(next_frame(&mut fed.watch).await.sequence, 11);
+
+        // The screen stands still for longer than one repair may take, then
+        // one frame is lost.
+        sleep(Duration::from_secs(31)).await;
+        fed.progress(12);
+        sleep(Duration::from_secs(3)).await;
+        assert!(
+            fed.viewer
+                .runtime
+                .watch_status(fed.watch.id)
+                .await
+                .is_ok(),
+            "the watch repairs the new loss (relayed: {relayed})"
+        );
+    }
+}
+
+/// Two frames overtake the keyframe they need and decode after it. The
+/// publisher reads a skip as a viewer in trouble and lowers the quality.
+#[tokio::test(start_paused = true)]
+async fn frames_that_decode_after_all_are_no_skip() {
+    let mut fed = HandFed::new(false).await;
+    fed.send(1, false).await;
+    fed.send(2, false).await;
+    sleep(Duration::from_millis(20)).await;
+    fed.send(0, true).await;
+    for sequence in 0..3 {
+        assert_eq!(next_frame(&mut fed.watch).await.sequence, sequence);
+    }
+    sleep(Duration::from_secs(2)).await;
+    let mut received = 0;
+    while let Ok(control) = fed.to_sharer.controls.try_recv() {
+        if let StreamControl::Report { report, .. } = control {
+            assert_eq!(report.skipped_frames, 0);
+            received += report.received_frames;
+        }
+    }
+    assert_eq!(received, 3);
+    let status = fed
+        .viewer
+        .runtime
+        .watch_status(fed.watch.id)
+        .await
+        .unwrap();
+    assert_eq!(status.totals.skipped_frames, 0);
 }
 
 /// What the page's watchdog asks the host: a picture that stands still with

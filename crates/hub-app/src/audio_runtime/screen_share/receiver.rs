@@ -296,7 +296,7 @@ pub(super) struct ReorderBuffer {
     max_bytes: usize,
     waiting_keyframe: bool,
     /// Frames behind a gap; while a keyframe is awaited, the newest
-    /// [`EARLY_FRAMES`], counted as skipped when they came.
+    /// [`EARLY_FRAMES`], which may yet decode from it.
     buffered: BTreeMap<u64, Arc<ShareFrame>>,
     bytes: usize,
     gap_since: Option<Instant>,
@@ -376,8 +376,7 @@ impl ReorderBuffer {
         }
         if self.waiting_keyframe {
             if !frame.is_keyframe() {
-                step.skipped = 1;
-                self.hold_early(frame);
+                self.hold_early(frame, &mut step);
                 return step;
             }
             self.jump_to_keyframe(&frame, &mut step);
@@ -462,18 +461,17 @@ impl ReorderBuffer {
         self.drain(step);
     }
 
-    /// Counts what `buffered` holds now as skipped, unless each was counted
-    /// as it came.
+    /// Counts what `buffered` holds now as skipped.
     fn count_given_up(&self, step: &mut Reordered) {
-        if !self.waiting_keyframe {
-            let dropped = u16::try_from(self.buffered.len()).unwrap_or(u16::MAX);
-            step.skipped = step.skipped.saturating_add(dropped);
-        }
+        let dropped = u16::try_from(self.buffered.len()).unwrap_or(u16::MAX);
+        step.skipped = step.skipped.saturating_add(dropped);
     }
 
     /// Keeps a frame that came while a keyframe is awaited, the oldest giving
-    /// way: the keyframe may still be on its way behind it.
-    fn hold_early(&mut self, frame: Arc<ShareFrame>) {
+    /// way: the keyframe may still be on its way behind it. It counts as
+    /// skipped once it is given up, not before: a share reads a skip as a
+    /// viewer in trouble.
+    fn hold_early(&mut self, frame: Arc<ShareFrame>, step: &mut Reordered) {
         self.bytes = self.bytes.saturating_add(frame.len());
         self.buffered.insert(frame.sequence(), frame);
         while self.buffered.len() > EARLY_FRAMES || self.bytes > self.max_bytes {
@@ -481,6 +479,7 @@ impl ReorderBuffer {
                 break;
             };
             self.bytes = self.bytes.saturating_sub(oldest.len());
+            step.skipped = step.skipped.saturating_add(1);
         }
     }
 
@@ -704,8 +703,9 @@ mod tests {
         let mut buffer = ReorderBuffer::new();
         let step = buffer.push(small(1, false), now);
         assert!(ready(&step).is_empty());
-        assert_eq!(step.skipped, 1);
-        assert_eq!(ready(&buffer.push(small(2, true), now)), [2]);
+        let step = buffer.push(small(2, true), now);
+        assert_eq!(ready(&step), [2]);
+        assert_eq!(step.skipped, 1, "given up for the keyframe after it");
         assert_eq!(ready(&buffer.push(small(3, false), now)), [3]);
         assert_eq!(ready(&buffer.push(small(4, false), now)), [4]);
         assert_eq!(buffer.gap_deadline(), None);
@@ -760,8 +760,10 @@ mod tests {
         assert!(expired.ready.is_empty());
         assert!(expired.wants_keyframe);
         assert_eq!(expired.skipped, 1);
-        assert_eq!(buffer.push(small(16, false), now).skipped, 1);
-        assert_eq!(ready(&buffer.push(small(17, true), now)), [17]);
+        assert!(ready(&buffer.push(small(16, false), now)).is_empty());
+        let step = buffer.push(small(17, true), now);
+        assert_eq!(ready(&step), [17]);
+        assert_eq!(step.skipped, 1);
         assert_eq!(ready(&buffer.push(small(18, false), now)), [18]);
     }
 
@@ -808,11 +810,13 @@ mod tests {
         for sequence in [4, 6, 7, 9] {
             let step = buffer.push(small(sequence, false), now);
             assert!(step.ready.is_empty());
-            assert_eq!(step.skipped, 1);
+            assert_eq!(step.skipped, 0, "it may still decode");
         }
         assert_eq!(buffer.gap_deadline(), None, "no gap runs while it waits");
         let later = now + Duration::from_millis(50);
-        assert_eq!(ready(&buffer.push(small(5, true), later)), [5, 6, 7]);
+        let step = buffer.push(small(5, true), later);
+        assert_eq!(ready(&step), [5, 6, 7]);
+        assert_eq!(step.skipped, 1, "only 4 was lost");
         // 9 waits for 8 as behind any gap, from now on.
         assert_eq!(buffer.gap_deadline(), Some(later + GAP_WAIT));
         assert_eq!(ready(&buffer.push(small(8, false), later)), [8, 9]);
@@ -822,10 +826,12 @@ mod tests {
     fn what_waits_for_a_keyframe_stays_bounded() {
         let now = Instant::now();
         let mut buffer = ReorderBuffer::new();
+        let mut skipped = 0;
         for sequence in 1..1_000 {
-            buffer.push(small(sequence, false), now);
+            skipped += usize::from(buffer.push(small(sequence, false), now).skipped);
         }
         assert_eq!(buffer.buffered.len(), super::EARLY_FRAMES);
+        assert_eq!(skipped, 999 - super::EARLY_FRAMES, "each one given up");
         buffer.set_limit(2 * 1024 * 1024);
         for sequence in 1_000..1_010 {
             buffer.push(frame(sequence, false, 1024 * 1024), now);
