@@ -1607,10 +1607,10 @@ fn a_load_decodes_each_governance_record_once() {
     assert!(stored > controls.len(), "the fixture has a history");
 
     governance::reload(&owner.app, room_id);
-    governance::reset_load_record_decodes();
+    let decoded = governance::load_record_decodes(&owner.app);
     let _ = space_state(&owner, room_id);
     assert_eq!(
-        governance::load_record_decodes(),
+        governance::load_record_decodes(&owner.app) - decoded,
         stored as u64,
         "one decode per stored record"
     );
