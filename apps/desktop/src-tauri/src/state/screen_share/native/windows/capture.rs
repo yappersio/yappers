@@ -11,11 +11,6 @@
 //!   border stands by, so a switch back is instant. A switch to a window
 //!   capture that has no picture yet shows the crop's last one until it has.
 //!   A minimized window keeps its last picture.
-//! - Windows gives a process one duplication of a monitor, and refuses a
-//!   second with `E_INVALIDARG`. So a new size or rate changes the running
-//!   capture ([`Setup::resize`]), and a window shown through its monitor's
-//!   crop gives the duplication up before that monitor itself is captured
-//!   ([`RunningCapture::make_way`]).
 //! - A duplication whose access is lost (a mode change, the secure desktop)
 //!   is made again at the next step; one that cannot be made for
 //!   [`LOST_FOR`] ends a monitor's capture as failed, and sends a window's to
@@ -43,9 +38,8 @@ use windows::Win32::{
 };
 
 use super::super::{
-    CaptureConfig, CaptureEnd, CaptureFailure, CaptureSink, FrameVerdict, MadeWay, NativeFrame,
-    NativeStats, NativeWay, PickedSource, PreparedResize, RateTargets, ResizeFuture,
-    RunningCapture,
+    CaptureConfig, CaptureEnd, CaptureFailure, CaptureSink, FrameVerdict, NativeFrame, NativeStats,
+    NativeWay, PickedSource, PreparedResize, RateTargets, ResizeFuture, RunningCapture,
     report::{KeyframeCause, PipelineCounters, PipelineShape, Stage, WayUsed},
 };
 use super::encoder::Input;
@@ -194,15 +188,7 @@ impl Control {
 pub(crate) struct WinCapture {
     control: Arc<Control>,
     target: Target,
-    changes: mpsc::SyncSender<Change>,
-}
-
-/// What the capture's thread is asked to change between two steps.
-enum Change {
-    Resize(ResizeRequest),
-    /// Give up the monitor's duplication a window is cropped from, then say
-    /// so.
-    MakeWay(tokio::sync::oneshot::Sender<()>),
+    changes: mpsc::SyncSender<ResizeRequest>,
 }
 
 struct ResizeRequest {
@@ -237,7 +223,7 @@ impl RunningCapture for WinCapture {
         let control = Arc::clone(&self.control);
         let sent = self
             .changes
-            .try_send(Change::Resize(ResizeRequest { config, ready }))
+            .try_send(ResizeRequest { config, ready })
             .is_ok();
         Some(Box::pin(async move {
             if !sent {
@@ -251,19 +237,6 @@ impl RunningCapture for WinCapture {
                 apply(rate)
             });
             Ok(commit)
-        }))
-    }
-
-    fn make_way(&self, next: &PickedSource) -> Option<MadeWay> {
-        let (Target::Window(_), Some(Target::Monitor(_))) = (self.target, super::target_of(next))
-        else {
-            return None;
-        };
-        let (done, gave_up) = tokio::sync::oneshot::channel();
-        self.changes.try_send(Change::MakeWay(done)).ok()?;
-        Some(Box::pin(async move {
-            // A capture that ended meanwhile holds nothing any more.
-            let _ = gave_up.await;
         }))
     }
 
@@ -428,7 +401,7 @@ struct Setup {
     preview: Preview,
     encoder: Box<dyn Encode>,
     factory: EncoderFactory,
-    requests: mpsc::Receiver<Change>,
+    requests: mpsc::Receiver<ResizeRequest>,
     sources: Sources,
 }
 
@@ -437,7 +410,7 @@ impl Setup {
         target: Target,
         config: CaptureConfig,
         factory: EncoderFactory,
-        requests: mpsc::Receiver<Change>,
+        requests: mpsc::Receiver<ResizeRequest>,
     ) -> windows::core::Result<Self> {
         let gpu = Gpu::on_adapter(adapter_of(target)).inspect_err(
             |error| tracing::warn!(%error, "screen share: D3D adapter setup failed"),
@@ -564,27 +537,19 @@ impl Setup {
             if control.stopped.load(Ordering::Acquire) {
                 return None;
             }
-            match self.requests.try_recv() {
-                Ok(Change::Resize(request)) => {
-                    if self.resize(request, control, report) {
-                        rate = self.config.rate;
-                        pump = Pump::new(rate.fps);
-                        ring = ReadbackRing::new(READBACK_SLOTS);
-                        picture = Nv12::default();
-                        out.asked.clear();
-                        out.window = Counts::default();
-                        steps = 0;
-                        window_at = Instant::now();
-                    }
-                    deadline = Instant::now();
-                    continue;
+            if let Ok(request) = self.requests.try_recv() {
+                if self.resize(request, control, report) {
+                    rate = self.config.rate;
+                    pump = Pump::new(rate.fps);
+                    ring = ReadbackRing::new(READBACK_SLOTS);
+                    picture = Nv12::default();
+                    out.asked.clear();
+                    out.window = Counts::default();
+                    steps = 0;
+                    window_at = Instant::now();
                 }
-                Ok(Change::MakeWay(done)) => {
-                    let now_ms = u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    self.sources.give_up_crop(now_ms);
-                    let _ = done.send(());
-                }
-                Err(_) => {}
+                deadline = Instant::now();
+                continue;
             }
             #[cfg(test)]
             control.steps.fetch_add(1, Ordering::Relaxed);
@@ -1162,15 +1127,6 @@ impl Sources {
                 }
             },
         }
-    }
-
-    /// Lets go of the monitor's duplication at `now_ms`: the window goes on
-    /// through its own capture, and tries the crop again later, as after one
-    /// that could not run.
-    fn give_up_crop(&mut self, now_ms: u64) {
-        self.duplicator = None;
-        self.lost_since = None;
-        self.selector.crop_failed(now_ms);
     }
 
     /// Whether this step keeps the crop's last picture while the window's

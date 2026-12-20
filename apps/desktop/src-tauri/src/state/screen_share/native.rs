@@ -312,8 +312,6 @@ pub(super) trait CaptureSink: Send + Sync {
 /// without calling it keeps the current stream and its encoder intact.
 type PreparedResize = Box<dyn FnOnce(RateTargets) -> Result<(), CaptureFailure> + Send>;
 type ResizeFuture = BoxFuture<Result<PreparedResize, CaptureFailure>>;
-/// Resolves once a capture let go of what another needs for itself.
-type MadeWay = BoxFuture<()>;
 
 /// A running capture. Dropping it stops it, without waiting for its threads.
 pub(super) trait RunningCapture: Send {
@@ -330,12 +328,6 @@ pub(super) trait RunningCapture: Send {
         _source: &PickedSource,
         _config: CaptureConfig,
     ) -> Option<ResizeFuture> {
-        None
-    }
-    /// Lets go of what a capture of `next` needs for itself alone, and keeps
-    /// its own pictures coming another way, should that capture not start.
-    /// `None`: it holds nothing of the kind.
-    fn make_way(&self, _next: &PickedSource) -> Option<MadeWay> {
         None
     }
     /// Aims the encoder at `rate` from the next frame on.
@@ -772,20 +764,7 @@ impl NativeShare {
             .and_then(|capture| capture.prepare_resize(&source, config));
         let replacement = match resize {
             Some(prepare) => Replacement::Resize(prepare.await.map_err(CaptureFailure::error)?),
-            None => {
-                // The running capture goes on until the new one counts, and
-                // Windows duplicates a monitor once a process: a window shown
-                // through its monitor's picture holds the one its whole
-                // monitor needs.
-                let made_way = lock(&self.state)
-                    .capture
-                    .as_ref()
-                    .and_then(|capture| capture.make_way(&source));
-                if let Some(made_way) = made_way {
-                    made_way.await;
-                }
-                Replacement::Capture(self.launch(&source, config).await?)
-            }
+            None => Replacement::Capture(self.launch(&source, config).await?),
         };
         let after = settings_of(plan.quality, &config, plan.sound);
         if after != before {

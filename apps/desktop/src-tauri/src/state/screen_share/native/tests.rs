@@ -25,10 +25,7 @@ fn entries(log: &Log) -> Vec<String> {
 /// start, its rate, its keyframes and its stop.
 #[derive(Default)]
 struct FakePlatform {
-    /// As Windows duplicates a monitor: one capture holds the source, a
-    /// second is refused while it does, and only the one holding it resizes.
     exclusive: bool,
-    held: Arc<AtomicBool>,
     /// The answers to the next resizes; without one they succeed.
     resizes: Arc<Mutex<VecDeque<Result<(), CaptureFailure>>>>,
     log: Log,
@@ -56,35 +53,14 @@ impl FakePlatform {
 
 struct FakeCapture {
     exclusive: bool,
-    surface: SurfaceDto,
-    /// Whether this capture is the one that holds the source.
-    holds: AtomicBool,
-    held: Arc<AtomicBool>,
     resizes: Arc<Mutex<VecDeque<Result<(), CaptureFailure>>>>,
     number: u64,
     log: Log,
 }
 
-impl FakeCapture {
-    fn let_go(&self) {
-        if self.holds.swap(false, Ordering::AcqRel) {
-            self.held.store(false, Ordering::Release);
-        }
-    }
-}
-
 impl RunningCapture for FakeCapture {
-    fn make_way(&self, _: &PickedSource) -> Option<MadeWay> {
+    fn prepare_resize(&self, _: &PickedSource, config: CaptureConfig) -> Option<ResizeFuture> {
         if !self.exclusive {
-            return None;
-        }
-        lock(&self.log).push(format!("make way {}", self.number));
-        self.let_go();
-        Some(Box::pin(async {}))
-    }
-
-    fn prepare_resize(&self, next: &PickedSource, config: CaptureConfig) -> Option<ResizeFuture> {
-        if !self.exclusive || next.surface != self.surface {
             return None;
         }
         let log = self.log.clone();
@@ -112,7 +88,6 @@ impl RunningCapture for FakeCapture {
 
 impl Drop for FakeCapture {
     fn drop(&mut self) {
-        self.let_go();
         lock(&self.log).push(format!("stop {}", self.number));
     }
 }
@@ -146,8 +121,7 @@ impl CapturePlatform for FakePlatform {
     ) -> BoxFuture<Result<Box<dyn RunningCapture>, CaptureFailure>> {
         let number = self.next.fetch_add(1, Ordering::AcqRel) + 1;
         let exclusive = self.exclusive;
-        let held = Arc::clone(&self.held);
-        if exclusive && held.load(Ordering::Acquire) {
+        if exclusive && number > 1 {
             return Box::pin(async { Err(CaptureFailure::Failed) });
         }
         lock(&self.log).push(format!(
@@ -158,17 +132,12 @@ impl CapturePlatform for FakePlatform {
         let answer = lock(&self.starts).pop_front().unwrap_or(Ok(()));
         let log = Arc::clone(&self.log);
         let resizes = Arc::clone(&self.resizes);
-        let surface = source.surface;
         Box::pin(async move {
             answer.map(|()| {
-                held.store(exclusive, Ordering::Release);
                 Box::new(FakeCapture {
                     number,
                     log,
                     exclusive,
-                    surface,
-                    holds: AtomicBool::new(exclusive),
-                    held,
                     resizes,
                 }) as Box<dyn RunningCapture>
             })
@@ -744,58 +713,6 @@ async fn a_resize_that_fails_leaves_the_capture_running_at_every_rate_it_is_give
         "no second capture, and the first one never stopped"
     );
     assert!(lock(&link.changes).is_empty(), "no viewer heard of a size");
-}
-
-/// Windows duplicates a monitor once a process. A window shown through its
-/// monitor's picture holds that one, so sharing the whole monitor instead
-/// was refused for as long as the window ran.
-#[tokio::test]
-async fn a_shared_window_makes_way_for_its_whole_monitor() {
-    let platform = Arc::new(FakePlatform {
-        exclusive: true,
-        ..Default::default()
-    });
-    let link = Arc::new(FakeLink::default());
-    let window = PickedSource {
-        surface: SurfaceDto::Window,
-        ..source(1_200, 800)
-    };
-    let share = NativeShare::start(
-        Arc::clone(&platform) as Arc<dyn CapturePlatform>,
-        Arc::clone(&link) as Arc<dyn ShareLink>,
-        window,
-        p1080_30(),
-        false,
-    )
-    .await
-    .unwrap();
-
-    // A monitor that does not start leaves the window shared as it was.
-    platform.queue_start(Err(CaptureFailure::Failed));
-    assert_eq!(
-        kind_of(share.change_source(Some(source(1_920, 1_080))).await),
-        ScreenShareErrorKind::CaptureFailed
-    );
-    assert_eq!(platform.sink(0).video(frame(true)), FrameVerdict::Taken);
-    assert_eq!(share.settings().stream.width, 1_200);
-
-    share
-        .change_source(Some(source(1_920, 1_080)))
-        .await
-        .expect("the window gave the monitor up");
-    assert_eq!(share.settings().stream.width, 1_920);
-    assert_eq!(platform.sink(2).video(frame(true)), FrameVerdict::Taken);
-    assert_eq!(
-        entries(&platform.log),
-        [
-            "start 1 1200x800 of 1200x800 at 30 fps",
-            "make way 1",
-            "start 2 1920x1080 of 1920x1080 at 30 fps",
-            "make way 1",
-            "start 3 1920x1080 of 1920x1080 at 30 fps",
-            "stop 1",
-        ]
-    );
 }
 
 /// R07: targets for a smaller preset that come while the capture starts
