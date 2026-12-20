@@ -255,6 +255,10 @@ fn a_setting_is_stored_exactly_when_an_unknown_kind_is() {
             let id = space.sign(author, None, control, header);
             verdict(&space.history.evaluator, id).is_admitted()
         };
-        assert_eq!(stored(setting(true)), stored(unknown_control(100)), "{name}");
+        assert_eq!(
+            stored(setting(true)),
+            stored(unknown_control(100)),
+            "{name}"
+        );
     }
 }
