@@ -40,6 +40,12 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       started_at: ${{ steps.check.outputs.started_at }}
     steps:
+      # Everyone with write access can dispatch a workflow; a release is the owner's.
+      - name: Refuse anyone but the repository owner
+        if: github.actor != github.repository_owner || github.triggering_actor != github.repository_owner
+        run: |
+          echo "::error::only $GITHUB_REPOSITORY_OWNER starts or reruns a release"
+          exit 1
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -50,6 +56,7 @@ jobs:
         id: check
         env:
           TAG: ${{ inputs.tag }}
+          RELEASE_NOTES: ${{ inputs.notes }}
           CONFIGURED_SECRETS: >-
             {
               "APPLE_CERTIFICATE": ${{ secrets.APPLE_CERTIFICATE != '' }},
@@ -146,7 +153,7 @@ jobs:
 
   linux:
     name: Build (Linux)
-    needs: tests
+    needs: [preflight, tests]
     # Ubuntu 22.04 on purpose, as for the server binaries: the packages need its glibc or newer.
     runs-on: ubuntu-22.04
     timeout-minutes: 120
@@ -184,6 +191,20 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run build -- --bundles deb,rpm,appimage -- --offline --locked
+      # An update is installed only if the version in its signed file name is the offered one.
+      # Installed apps read 0.0.3-1.x86 from the bundler's Yappers-0.0.3-1.x86_64.rpm, so the rpm
+      # gets a name like the other packages and is signed under it.
+      - name: Rename and sign the rpm
+        working-directory: apps/desktop
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          folder="$GITHUB_WORKSPACE/target/release/bundle/rpm"
+          mv "$folder/Yappers-$VERSION-1.x86_64.rpm" "$folder/Yappers_${VERSION}_x86_64.rpm"
+          rm "$folder/Yappers-$VERSION-1.x86_64.rpm.sig"
+          npm run tauri -- signer sign "$folder/Yappers_${VERSION}_x86_64.rpm"
       - name: Upload the packages and their signatures
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -324,10 +345,9 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-      - name: Install Rust 1.91.0 and the Android targets
+      - name: Install Rust 1.91.0 and the Android target
         run: |
-          rustup toolchain install 1.91.0 --profile minimal \
-            --target aarch64-linux-android --target x86_64-linux-android
+          rustup toolchain install 1.91.0 --profile minimal --target aarch64-linux-android
           rustup default 1.91.0
       - name: Set up Node.js 24
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -357,7 +377,9 @@ jobs:
         run: |
           [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\release.jks", [Convert]::FromBase64String($env:ANDROID_KEYSTORE))
           [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\google-services.json", [Convert]::FromBase64String($env:GOOGLE_SERVICES_JSON))
-      - name: Build, sign and check the APKs
+      # arm64 alone: latest.json offers one APK, so an x86_64 install (an emulator) would be
+      # given an update it cannot install.
+      - name: Build, sign and check the APK
         shell: powershell
         env:
           ORG_GRADLE_PROJECT_hubDistribution: direct
@@ -368,8 +390,8 @@ jobs:
           YAPPERS_GOOGLE_SERVICES_JSON: ${{ runner.temp }}\google-services.json
         run: |
           $env:JAVA_HOME = $env:JAVA_HOME_21_X64
-          ./scripts/mobile-release.ps1 -AndroidSdk $env:ANDROID_HOME -BuildTools $env:ANDROID_BUILD_TOOLS `
-            -AndroidNdk (Join-Path $env:ANDROID_HOME "ndk\$env:ANDROID_NDK_VERSION")
+          ./scripts/mobile-release.ps1 -Architectures aarch64 -AndroidSdk $env:ANDROID_HOME `
+            -BuildTools $env:ANDROID_BUILD_TOOLS -AndroidNdk (Join-Path $env:ANDROID_HOME "ndk\$env:ANDROID_NDK_VERSION")
       - name: Show the end of the build log
         if: failure()
         shell: powershell
@@ -381,19 +403,17 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/google-services.json" \
             apps/desktop/src-tauri/gen/android/app/google-services.json
-      - name: Give the APKs their release names
+      - name: Give the APK its release name
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
         run: |
-          mkdir -p target/release-apks
-          for abi in arm64 x86_64; do
-            cp target/mobile-release/*/"yappers-$abi-release.apk" "target/release-apks/Yappers_${VERSION}_android_$abi.apk"
-          done
-      - name: Upload the APKs
+          mkdir -p target/release-apk
+          cp target/mobile-release/*/yappers-arm64-release.apk "target/release-apk/Yappers_${VERSION}_android_arm64.apk"
+      - name: Upload the APK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: hub-android
-          path: target/release-apks/*.apk
+          path: target/release-apk/*.apk
           if-no-files-found: error
           retention-days: 3
 
@@ -447,7 +467,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-      - name: Download the installers and APKs
+      - name: Download the installers and the APK
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: hub-*
@@ -463,6 +483,10 @@ jobs:
           mkdir release
           find installers -type f -exec mv --no-clobber --target-directory=release {} +
           test -z "$(find installers -type f)"
+      - name: Describe the executable the Windows installer holds
+        run: >-
+          node scripts/release-provenance.mjs "release/Yappers_${VERSION}_x64-setup.exe"
+          release/yappers.exe.provenance.json
       - name: Create complete latest.json
         env:
           RELEASE_NOTES: ${{ inputs.notes }}

@@ -2,10 +2,13 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import test from "node:test";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import {
-  checkApkBadging, checkApkSigner, checkManifest, releaseFiles, signedPackages, verifyUpdaterSignature,
+  checkApkBadging, checkApkSigner, checkManifest, checkProvenance, releaseFiles, signedPackages, verifyUpdaterSignature,
 } from "./release-artifact-check.mjs";
-import { secretProblems, updaterProblems, versionProblems } from "./release-preflight.mjs";
+import { notesProblems, secretProblems, updaterProblems, versionProblems } from "./release-preflight.mjs";
+import { installedProvenance } from "./release-provenance.mjs";
 import { missingTests } from "./check-required-tests.mjs";
 
 const base64 = (text) => Buffer.from(text).toString("base64");
@@ -39,6 +42,19 @@ test("an updater signature must match the key, the file, its name and this run",
   assert.throws(check({ signature: sign(data, "a.exe", 9_000) }), /not from this release run/);
   const edited = base64(Buffer.from(sign(data, "a.exe", 800), "base64").toString().replace("timestamp:800", "timestamp:1000"));
   assert.throws(check({ signature: edited }), /trusted comment was changed/);
+});
+
+test("a signed file name that installed apps would refuse fails the release", () => {
+  const { pubkey, sign } = minisign();
+  const data = Buffer.from("package");
+  const check = (name, version = "0.0.3") => () =>
+    verifyUpdaterSignature({ pubkey, signature: sign(data, name, 1_000), data, name, version, since: 900, now: 1_100 });
+  for (const version of ["0.0.3", "1.10.0"]) {
+    for (const name of Object.values(signedPackages(version))) check(name, version)();
+  }
+  // The bundler's own rpm name reads as version 0.0.3-1.x86 to every app since 0.0.2.
+  assert.throws(check("Yappers-0.0.3-1.x86_64.rpm"), /installed apps read/);
+  assert.throws(check("Yappers_0.0.2_amd64.deb"), /installed apps read/);
 });
 
 test("the APK must have the release signer, the direct channel and the tag's version", () => {
@@ -81,12 +97,44 @@ test("latest.json must name this release's files and signatures", () => {
   assert.throws(check((value) => { delete value.platforms["linux-x86_64-rpm"]; }));
   assert.throws(check((value) => { value.android.sha256 = "cd"; }));
   assert.throws(check((value) => { delete value.android; }));
+  // apps/desktop/src/features/updates/updateModel.ts refuses longer Android notes.
+  check((value) => { value.android.notes = "n".repeat(32_768); })();
+  assert.throws(check((value) => { value.android.notes = "n".repeat(32_769); }), /notes/);
+});
+
+test("release notes that Android would refuse are refused before the builds", () => {
+  assert.deepEqual(notesProblems("Fixes"), []);
+  // The workflow ends them with a newline.
+  assert.deepEqual(notesProblems("n".repeat(32_767)), []);
+  assert.match(notesProblems("n".repeat(32_768))[0], /32768/);
+  assert.match(notesProblems("  \n")[0], /empty/);
+});
+
+test("the published provenance describes the executable the installer holds", () => {
+  const built = Buffer.from("MZ..__TAURI_BUNDLE_TYPE_VAR_UNK..end");
+  const installed = Buffer.from("MZ..__TAURI_BUNDLE_TYPE_VAR_NSS..end");
+  const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
+  const sidecar = { schemaVersion: 1, sourceSha: "a".repeat(40), profile: "release", binarySha256: sha256(built), clean: true };
+  const published = installedProvenance(sidecar, installed);
+  assert.deepEqual(published, { ...sidecar, binarySha256: sha256(installed) });
+  checkProvenance(published, installed, sidecar.sourceSha);
+  // The build's own sidecar names the bytes before the bundler marks them.
+  assert.throws(() => checkProvenance(sidecar, installed, sidecar.sourceSha), /another executable/);
+  assert.throws(() => checkProvenance({ ...published, clean: false }, installed, sidecar.sourceSha), /clean/);
+  assert.throws(() => checkProvenance(published, installed, "b".repeat(40)), /another commit/);
+  assert.throws(() => installedProvenance(sidecar, Buffer.from("MZ..__TAURI_BUNDLE_TYPE_VAR_NSS..other")), /not the one/);
+  assert.throws(() => installedProvenance(sidecar, built), /not the one/);
+});
+
+test("every APK of a release is the one its installs update to", () => {
+  // latest.json has one Android entry and the app no architecture choice.
+  assert.deepEqual(releaseFiles("0.0.3").filter((name) => name.endsWith(".apk")), ["Yappers_0.0.3_android_arm64.apk"]);
 });
 
 test("the release list holds every file of the last local release", () => {
   const files = releaseFiles("0.0.2");
   assert.equal(new Set(files).size, files.length);
-  for (const name of ["latest.json", "SHA256SUMS.txt", "Yappers-0.0.2-1.x86_64.rpm", "Yappers.app.tar.gz",
+  for (const name of ["latest.json", "SHA256SUMS.txt", "Yappers_0.0.2_x86_64.rpm", "Yappers.app.tar.gz",
     "Yappers.app.tar.gz.sig", "Yappers_0.0.2_aarch64.dmg", "Yappers_0.0.2_amd64.AppImage",
     "Yappers_0.0.2_amd64.AppImage.sig", "Yappers_0.0.2_amd64.deb", "Yappers_0.0.2_android_arm64.apk",
     "Yappers_0.0.2_x64-setup.exe", "Yappers_0.0.2_x64-setup.exe.sig"]) {
@@ -111,9 +159,30 @@ test("preflight refuses a wrong tag, a missing secret and a bad updater configur
 });
 
 test("a required test must have run and passed", () => {
-  const log = "test vault::tests::a ... ok\r\n\u001b[32mtest state::b::c ... FAILED\u001b[0m\ntest state::d ... ignored, why\n";
-  assert.deepEqual(missingTests(log, "# comment\n\nvault::tests::\n"), []);
-  assert.deepEqual(missingTests(log, "state::b::\nstate::d\nstate::e\n"), [
-    "state::b:: (failed: state::b::c)", "state::d (no matching test ran)", "state::e (no matching test ran)",
+  const log = "test vault::tests::a ... ok\r\n\u001b[32mtest state::b::c ... FAILED\u001b[0m\n"
+    + "test state::d ... ignored, why\ntest bots::stop_one ... ok\ntest bots::stop_two ... ignored\n";
+  assert.deepEqual(missingTests(log, "# comment\n\nvault::tests::a\ntests::a\n"), []);
+  assert.deepEqual(missingTests(log, "state::b::c\nstate::d\nstate::e\n"), [
+    "state::b::c (FAILED)", "state::d (ignored)", "state::e (did not run)",
   ]);
+  // A shared prefix must not let one passing test stand in for its siblings.
+  assert.deepEqual(missingTests(log, "bots::stop_\nbots::\nstop_two\n"), [
+    "bots::stop_ (did not run)", "bots:: (did not run)", "stop_two (ignored)",
+  ]);
+});
+
+test("every required Windows test is a test in the source and not ignored", () => {
+  const names = readFileSync(new URL("./windows-required-tests.txt", import.meta.url), "utf8")
+    .split(/\r?\n/).filter((line) => line && !line.startsWith("#")).map((line) => line.split("::").at(-1));
+  assert.ok(names.length > 0 && names.every(Boolean), "each line names one test");
+  const source = execFileSync("git", ["grep", "-h", "-B8", "-E", `fn (${names.join("|")})\\(`, "--", "*.rs"],
+    { cwd: new URL("..", import.meta.url), encoding: "utf8", maxBuffer: 2 ** 26 });
+  for (const name of names) {
+    const at = source.search(new RegExp(`fn ${name}\\(`));
+    assert.ok(at >= 0, `${name} is not in the source`);
+    const before = source.slice(0, at).split("\n").slice(-9, -1);
+    const attributes = before.slice(before.findLastIndex((line) => /^\s*\}?\s*$/.test(line)) + 1).join("\n");
+    assert.match(attributes, /#\[(tokio::)?test/, `${name} is not a test`);
+    assert.doesNotMatch(attributes, /#\[ignore/, `${name} is ignored`);
+  }
 });

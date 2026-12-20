@@ -1,9 +1,11 @@
 // The first job of .github/workflows/release.yml: everything that can be refused before a
 // build minute is spent. Usage: node scripts/release-preflight.mjs v0.0.3
-// CONFIGURED_SECRETS is a JSON object of secret name -> whether it is set, never a value.
+// CONFIGURED_SECRETS is a JSON object of secret name -> whether it is set, never a value;
+// RELEASE_NOTES is the notes input.
 import { appendFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { ANDROID_NOTES_LIMIT } from "./release-artifact-check.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -53,6 +55,13 @@ export function versionProblems(tag, read = (file) => readFileSync(path.join(roo
   return problems;
 }
 
+/** The workflow ends the notes with a newline before they reach latest.json. */
+export function notesProblems(notes) {
+  if (!notes.trim()) return ["the release notes are empty"];
+  return notes.length + 1 > ANDROID_NOTES_LIMIT
+    ? [`the release notes have ${notes.length} characters; Android updates refuse ${ANDROID_NOTES_LIMIT} or more`] : [];
+}
+
 export function updaterProblems(updater) {
   const problems = [];
   if (!updater.pubkey) problems.push("tauri.conf.json has no updater public key");
@@ -73,6 +82,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const problems = [
     ...versionProblems(tag),
     ...updaterProblems(updater),
+    ...notesProblems(process.env.RELEASE_NOTES ?? ""),
     ...secretProblems(JSON.parse(process.env.CONFIGURED_SECRETS ?? "{}")),
   ];
   for (const problem of problems) console.log(`::error::${problem}`);

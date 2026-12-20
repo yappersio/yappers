@@ -1,6 +1,6 @@
 // The last gate of .github/workflows/release.yml, over the exact files the draft receives:
-// the file list, updater signatures, the source commit inside every app package, the APKs'
-// signer, channel and version, and latest.json. Runs on Linux (dpkg-deb, rpm2cpio, cpio, 7z).
+// the file list, updater signatures, the source commit inside every app package, the APK's
+// signer, channel and version, the Windows provenance, and latest.json. Runs on Linux (dpkg-deb, rpm2cpio, cpio, 7z).
 //   node scripts/release-artifact-check.mjs DIR --tag v0.0.3 --commit SHA --since EPOCH_SECONDS
 //     --build-tools ANDROID_BUILD_TOOLS_DIR
 import assert from "node:assert/strict";
@@ -13,18 +13,20 @@ import { parseArgs } from "node:util";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+/** `parseAndroidRelease` in apps/desktop/src/features/updates/updateModel.ts refuses more. */
+export const ANDROID_NOTES_LIMIT = 32_768;
+
 export const signedPackages = (version) => ({
   "windows-x86_64": `Yappers_${version}_x64-setup.exe`,
   "darwin-aarch64": "Yappers.app.tar.gz",
   "linux-x86_64": `Yappers_${version}_amd64.AppImage`,
   "linux-x86_64-deb": `Yappers_${version}_amd64.deb`,
-  "linux-x86_64-rpm": `Yappers-${version}-1.x86_64.rpm`,
+  // Not the bundler's NAME-VERSION-RELEASE.ARCH.rpm, which installed apps refuse (signedVersions).
+  "linux-x86_64-rpm": `Yappers_${version}_x86_64.rpm`,
 });
 
-const apks = (version) => ({
-  "arm64-v8a": `Yappers_${version}_android_arm64.apk`,
-  x86_64: `Yappers_${version}_android_x86_64.apk`,
-});
+/** The one Android package: latest.json has one entry, and the app no choice of architecture. */
+const androidPackage = (version) => `Yappers_${version}_android_arm64.apk`;
 
 /** Every file of a release: what the local release scripts made, and the self-host servers. */
 export function releaseFiles(version) {
@@ -36,15 +38,25 @@ export function releaseFiles(version) {
   return [
     ...Object.values(signedPackages(version)).flatMap((name) => [name, `${name}.sig`]),
     `Yappers_${version}_aarch64.dmg`, "yappers.exe.provenance.json",
-    ...Object.values(apks(version)),
+    androidPackage(version),
     "latest.json", "SHA256SUMS.txt",
     ...servers, "hub-mailbox.service", "VERSION", "SHA256SUMS",
     ...helpers.map((name) => `selfhost-${name}`),
   ].sort();
 }
 
+/**
+ * The versions every app since 0.0.2 reads from a signed file name; it installs a package only when
+ * each equals the offered version. Same rule as `filename_versions` in
+ * apps/desktop/src-tauri/src/update_commands/desktop/authenticity.rs.
+ */
+function signedVersions(name) {
+  const stem = name.replace(/\.tar\.gz$/, "").replace(/\.(AppImage|app|exe|msi|zip|dmg|deb|rpm)$/, "");
+  return stem.match(/\d+\.\d+\.\d+(?:(?!-setup)[-+][0-9A-Za-z.+-]*)?/g) ?? [];
+}
+
 /** Verifies a Tauri updater signature (base64 of a minisign file) made during this release. */
-export function verifyUpdaterSignature({ pubkey, signature, data, name, since, now = Date.now() / 1000 }) {
+export function verifyUpdaterSignature({ pubkey, signature, data, name, version, since, now = Date.now() / 1000 }) {
   const lines = (text) => Buffer.from(text.trim(), "base64").toString("utf8").split(/\r?\n/);
   const publicKey = Buffer.from(lines(pubkey)[1] ?? "", "base64"); // algorithm 2, key id 8, key 32
   const [, encoded = "", comment = "", encodedGlobal = ""] = lines(signature);
@@ -67,6 +79,9 @@ export function verifyUpdaterSignature({ pubkey, signature, data, name, since, n
   );
   const [, timestamp, file] = /^timestamp:(\d+)\tfile:(.+)$/.exec(trusted) ?? [];
   assert.equal(file, name, `${name}: the signature names another file`);
+  for (const read of signedVersions(file)) {
+    assert.equal(read, version, `${name}: installed apps read version ${read} from this name and refuse it`);
+  }
   assert.ok(Number(timestamp) >= since && Number(timestamp) <= now + 300,
     `${name}: the signature is not from this release run`);
 }
@@ -97,10 +112,19 @@ export function checkManifest(manifest, { version, repository, signatures, apkSh
       [platform, { url: url(name), signature: signatures[name] }])),
   "latest.json does not match the release files");
   const { notes, ...android } = manifest.android ?? {};
-  assert.deepEqual(android, { version, url: url(apks(version)["arm64-v8a"]), sha256: apkSha256 },
-    "latest.json does not match the arm64 APK");
-  assert.equal(typeof notes, "string", "latest.json has no Android notes");
+  assert.deepEqual(android, { version, url: url(androidPackage(version)), sha256: apkSha256 },
+    "latest.json does not match the APK");
+  assert.ok(typeof notes === "string" && notes.length <= ANDROID_NOTES_LIMIT, "Android refuses these notes");
 }
+
+/** Checks that the provenance names the executable the installer puts on disk, and this commit. */
+export function checkProvenance(provenance, installed, commit) {
+  assert.equal(provenance.sourceSha, commit, "the Windows provenance names another commit");
+  assert.equal(provenance.clean, true, "the Windows build was not from a clean checkout");
+  assert.equal(provenance.binarySha256, sha256(installed), "the Windows provenance names another executable");
+}
+
+const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 
 /** Shell commands that write the app's executable from package "$1" to stdout. */
 const EXTRACT = [
@@ -110,16 +134,20 @@ const EXTRACT = [
     + '"$file" --appimage-extract usr/bin/yappers >&2; cat squashfs-root/usr/bin/yappers'],
   [/\.deb$/, 'dpkg-deb --fsys-tarfile "$1" | tar -xO --wildcards "*usr/bin/yappers"'],
   [/\.rpm$/, 'rpm2cpio "$1" | cpio --quiet -i --to-stdout "*usr/bin/yappers"'],
-  [/_arm64\.apk$/, 'unzip -p "$1" lib/arm64-v8a/libhub_desktop_lib.so'],
-  [/_x86_64\.apk$/, 'unzip -p "$1" lib/x86_64/libhub_desktop_lib.so'],
+  [/\.apk$/, 'unzip -p "$1" lib/arm64-v8a/libhub_desktop_lib.so'],
 ];
 
-export function checkEmbeddedCommit(file, commit) {
+/** The bytes of the app's executable inside a package. */
+export function extractApp(file) {
   const name = path.basename(file);
   const script = EXTRACT.find(([pattern]) => pattern.test(name))[1];
   const result = spawnSync("bash", ["-eo", "pipefail", "-c", script, "bash", file], { maxBuffer: 2 ** 30 });
   assert.equal(result.status, 0, `${name}: cannot read the app inside: ${result.error ?? result.stderr}`);
-  assert.ok(result.stdout.includes(commit), `${name}: the app inside was not built from ${commit}`);
+  return result.stdout;
+}
+
+export function checkEmbeddedCommit(file, commit) {
+  assert.ok(extractApp(file).includes(commit), `${path.basename(file)}: the app inside was not built from ${commit}`);
 }
 
 function androidTool(directory, name, args) {
@@ -150,16 +178,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   for (const name of Object.values(signedPackages(version))) {
     signatures[name] = readFileSync(at(`${name}.sig`), "utf8").trim();
     verifyUpdaterSignature({
-      pubkey: updater.pubkey, signature: signatures[name], data: readFileSync(at(name)), name,
+      pubkey: updater.pubkey, signature: signatures[name], data: readFileSync(at(name)), name, version,
       since: Number(values.since),
     });
     done(`${name} has a fresh updater signature`);
   }
 
-  const provenance = JSON.parse(readFileSync(at("yappers.exe.provenance.json"), "utf8"));
-  assert.equal(provenance.sourceSha, values.commit, "the Windows provenance names another commit");
-  assert.equal(provenance.clean, true, "the Windows build was not from a clean checkout");
-  for (const name of [...Object.values(signedPackages(version)), ...Object.values(apks(version))]) {
+  checkProvenance(JSON.parse(readFileSync(at("yappers.exe.provenance.json"), "utf8")),
+    extractApp(at(signedPackages(version)["windows-x86_64"])), values.commit);
+  done("the Windows provenance names the installed executable");
+  for (const name of [...Object.values(signedPackages(version)), androidPackage(version)]) {
     checkEmbeddedCommit(at(name), values.commit);
     done(`${name} was built from ${values.commit}`);
   }
@@ -167,17 +195,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   // The app link file names the one certificate installed apps accept updates from.
   const [{ target }] = JSON.parse(readFileSync(path.join(root, "apps/site/src/contact/assetlinks.json"), "utf8"));
   assert.equal(target.sha256_cert_fingerprints.length, 1, "assetlinks.json must name one certificate");
-  for (const [abi, name] of Object.entries(apks(version))) {
-    checkApkSigner(androidTool(values["build-tools"], "apksigner", ["verify", "--print-certs", at(name)]),
-      target.sha256_cert_fingerprints[0]);
-    checkApkBadging(androidTool(values["build-tools"], "aapt2", ["dump", "badging", at(name)]), { version, abi });
-    done(`${name} is the signed direct-channel release`);
-  }
+  const apk = androidPackage(version);
+  checkApkSigner(androidTool(values["build-tools"], "apksigner", ["verify", "--print-certs", at(apk)]),
+    target.sha256_cert_fingerprints[0]);
+  checkApkBadging(androidTool(values["build-tools"], "aapt2", ["dump", "badging", at(apk)]), { version, abi: "arm64-v8a" });
+  done(`${apk} is the signed direct-channel release`);
 
   checkManifest(JSON.parse(readFileSync(at("latest.json"), "utf8")), {
     version, signatures,
     repository: new URL(updater.endpoints[0]).pathname.split("/").slice(1, 3).join("/"),
-    apkSha256: crypto.createHash("sha256").update(readFileSync(at(apks(version)["arm64-v8a"]))).digest("hex"),
+    apkSha256: sha256(readFileSync(at(apk))),
   });
   done("latest.json matches the files");
 }
