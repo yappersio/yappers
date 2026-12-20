@@ -3,8 +3,10 @@
 // (`watchController.ts`) feeds it what came and what was drawn, and does what each step says.
 //
 // Two ways a picture stands still:
-//   - `undrawn`: frames come and none is drawn. The decode side is stuck: a decoder that answers
-//     nothing, a lost chain whose keyframe never came, a worker that stopped.
+//   - `undrawn`: a frame came and neither it nor a later one is drawn. The decode side is stuck: a
+//     decoder that answers nothing, a lost chain whose keyframe never came, a worker that stopped.
+//     Each report names the frame drawn last, so an older picture drawn late never passes for the
+//     newest: on a screen that then stands still, nothing else would tell.
 //   - `silent`: no frame comes. That is also what a still screen looks like, so the host is asked
 //     whether the sharer sent anything newer (`SubscriptionStatus.behind`) before it counts.
 //
@@ -13,14 +15,20 @@
 // that came and still drew nothing goes to the last step at once. Everything is bounded: two
 // keyframes a freeze and two new watches a minute; past that, one keyframe every ten seconds.
 //
+// Some decoders show a frame only once the next one comes, so the last picture of a screen that
+// stands still never shows. A keyframe does not cure that, it only pushes the one before it out:
+// once a watch saw exactly this, its newest frame alone no longer counts.
+//
 // The decoder asks for its own keyframes the moment it loses the chain, and the host for the gaps it
 // sees; this is for what they did not notice, or whose answer was lost.
 
 /** How often a watch is looked at. */
 export const FREEZE_TICK_MS = 500;
-/** Frames came and nothing was drawn for this long. A still screen's one frame a second is drawn
- * and reported well inside it. */
+/** A frame came and the picture did not move on for this long. A still screen's one frame a second
+ * is drawn and reported well inside it. */
 export const UNDRAWN_FREEZE_MS = 1_500;
+/** How many undrawn frames are kept; past it all but the first and the newer half go. */
+const MAX_UNDRAWN = 256;
 /** No frame came for this long: time to ask the host whether the sharer sent one. */
 export const SILENT_FREEZE_MS = 2_000;
 /** The time one step gets: a round trip, the sharer's limit of one keyframe a second, its way. */
@@ -48,11 +56,20 @@ export interface FreezeHost {
   mayRewatch: boolean;
 }
 
+/** A frame that came and was not drawn yet. */
+interface Undrawn {
+  timestampUs: number;
+  at: number;
+}
+
 export interface FreezeWatchdog {
   /** A frame came. */
-  received(keyframe: boolean, now: number): void;
-  /** A new picture was drawn; how long it stood still when that ends a freeze, else `null`. */
-  drew(now: number): number | null;
+  received(frame: { keyframe: boolean; timestampUs: number }, now: number): void;
+  /**
+   * The picture moved on to the frame of `timestampUs`; frames that came after it still wait. How
+   * long it stood still when that ends a freeze, else `null`.
+   */
+  drew(timestampUs: number | null, now: number): number | null;
   /** Nothing is expected to move: the stage is hidden, or the sharer's screen stands still. */
   rest(now: number): void;
   look(now: number): FreezeLook;
@@ -65,10 +82,14 @@ export interface FreezeWatchdog {
 }
 
 export function createFreezeWatchdog(startedAt: number): FreezeWatchdog {
-  /** The last new picture, or when pictures were first expected. */
+  /** When the picture last moved on, or when pictures were first expected. */
   let drawnAt = startedAt;
-  /** The first frame that came after it. */
-  let undrawnSince: number | null = null;
+  /** The frames newer than the picture, oldest first. */
+  let undrawn: Undrawn[] = [];
+  /** The decoder shows a frame only once the next one came: the newest one is not missing. */
+  let holdsNewest = false;
+  /** The keyframe that answered the last step, until a later frame is drawn. */
+  let answer: { timestampUs: number; pushedOlderOut: boolean } | null = null;
   /** When the picture of the running freeze was drawn. */
   let frozenFrom: number | null = null;
   /** The frozen time before this moment is in `frozenMs` or was taken. */
@@ -83,7 +104,6 @@ export function createFreezeWatchdog(startedAt: number): FreezeWatchdog {
     const from = frozenFrom;
     if (from !== null) frozenMs += Math.max(0, now - countedTo);
     drawnAt = now;
-    undrawnSince = null;
     frozenFrom = null;
     keyframes = 0;
     steppedAt = null;
@@ -92,17 +112,38 @@ export function createFreezeWatchdog(startedAt: number): FreezeWatchdog {
   };
 
   return {
-    received(keyframe, now) {
-      undrawnSince ??= now;
-      if (keyframe && steppedAt !== null) answeredAt ??= now;
+    received({ keyframe, timestampUs }, now) {
+      undrawn.push({ timestampUs, at: now });
+      if (undrawn.length > MAX_UNDRAWN) undrawn.splice(1, undrawn.length >> 1);
+      if (keyframe && steppedAt !== null && answeredAt === null) {
+        answeredAt = now;
+        answer = { timestampUs, pushedOlderOut: false };
+      }
     },
-    drew: thaw,
+    drew(timestampUs, now) {
+      undrawn = timestampUs === null
+        ? [] : undrawn.filter((frame) => frame.timestampUs > timestampUs);
+      if (answer !== null) {
+        if (timestampUs === null || timestampUs >= answer.timestampUs) answer = null;
+        else answer.pushedOlderOut = true;
+      }
+      return thaw(now);
+    },
     rest(now) {
+      undrawn = [];
+      answer = null;
       thaw(now);
     },
     look(now) {
-      if (undrawnSince !== null) {
-        return now - undrawnSince >= UNDRAWN_FREEZE_MS ? "undrawn" : "fine";
+      if (undrawn.length === 1 && answer?.pushedOlderOut === true &&
+        undrawn[0]!.timestampUs === answer.timestampUs &&
+        now - undrawn[0]!.at >= UNDRAWN_FREEZE_MS) {
+        holdsNewest = true;
+      }
+      // With a decoder that holds its newest frame, the one before it is due when that one came.
+      const due = undrawn[holdsNewest ? 1 : 0];
+      if (due !== undefined) {
+        return now - Math.max(due.at, drawnAt) >= UNDRAWN_FREEZE_MS ? "undrawn" : "fine";
       }
       return now - drawnAt >= SILENT_FREEZE_MS ? "silent" : "fine";
     },

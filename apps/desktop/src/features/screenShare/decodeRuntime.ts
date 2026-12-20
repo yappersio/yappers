@@ -9,7 +9,7 @@
 //     support check answered: it and what follows are kept and decoded once the decoder is open.
 //   - A decoder that keeps up has at most `MAX_DECODE_QUEUE` frames waiting. A burst -- the frames
 //     a late one held back, let go at once -- goes past that and drains in a moment, so it is
-//     decoded; only a decoder that stays fuller for `DECODE_LAG_MS`, or fuller than
+//     decoded; only a decoder that stays fuller for `DECODE_LAG_MS`, or holds
 //     `MAX_DECODE_BURST`, is behind, and a delta frame that finds it so waits for the next
 //     keyframe. A keyframe that finds it fuller starts the decoder over.
 //   - A gap in the sequence (a frame that never came) breaks the chain: the frames after it wait
@@ -17,8 +17,8 @@
 //     up to a keyframe, so a gap before a delta frame is a real loss.
 //   - A decoder that fails is made anew and waits for a keyframe; three failures in ten seconds
 //     end that stream as not playable. Other decoders in the runtime are untouched.
-//   - The queue, the drawn count and the last drawn moment are reported every half second while a
-//     decoder runs, which the page turns into received/decoded fps and freeze time. Decoder
+//   - The queue, the drawn count and which frame was drawn last are reported every half second
+//     while a decoder runs, which the page turns into received/decoded fps and freeze time. Decoder
 //     failures and frames turned back are told as `trouble`, for the page's stats.
 //   - A decoded picture is shown on the sharer's clock, a short adaptive moment (40-120 ms, see
 //     `playoutDelay.ts`) after it could be, so uneven arrivals play evenly. At most
@@ -66,8 +66,10 @@ export type DecodeFailure = "unsupported" | "decode_error";
 
 export type DecodeResponse =
   | { type: "consumed"; decoder: number; id: number }
-  /** How many frames wait in the decoder, how many pictures it drew, and when it last drew one. */
-  | { type: "queue"; decoder: number; frames: number; drawn: number; lastDrawnAt: number | null }
+  /** How many frames wait in the decoder, how many pictures it drew, and the timestamp of the
+   * frame it drew last, `null` before the first. */
+  | { type: "queue"; decoder: number; frames: number; drawn: number;
+      drawnTimestampUs: number | null }
   | { type: "keyframe-needed"; decoder: number }
   /** Decoder failures and frames turned back since the last such message. */
   | { type: "trouble"; decoder: number; errors: number; dropped: number }
@@ -137,7 +139,7 @@ interface DecoderState {
   held: VideoFrame[];
   showTimer: number | null;
   drawnFrames: number;
-  lastDrawnAt: number | null;
+  drawnTimestampUs: number | null;
   /** Frames turned back since the last `trouble`. */
   dropped: number;
 }
@@ -175,7 +177,7 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
       }
       state.context.drawImage(frame, 0, 0);
       state.drawnFrames += 1;
-      state.lastDrawnAt = scope.now();
+      state.drawnTimestampUs = frame.timestamp;
       if (state.drawn === null || state.drawn.width !== width || state.drawn.height !== height) {
         state.drawn = { width, height };
         scope.postMessage({ type: "size", decoder: state.id, width, height });
@@ -266,7 +268,7 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
         decoder: state.id,
         frames: state.decoder?.decodeQueueSize ?? 0,
         drawn: state.drawnFrames,
-        lastDrawnAt: state.lastDrawnAt,
+        drawnTimestampUs: state.drawnTimestampUs,
       });
       tellTrouble(state, 0);
     }, QUEUE_REPORT_INTERVAL_MS);
@@ -430,7 +432,7 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
     held: [],
     showTimer: null,
     drawnFrames: 0,
-    lastDrawnAt: null,
+    drawnTimestampUs: null,
     dropped: 0,
   });
 

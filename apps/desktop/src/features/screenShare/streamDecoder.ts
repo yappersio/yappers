@@ -39,9 +39,9 @@ export interface StreamDecoderHooks {
   onKeyframeNeeded(): void;
   /**
    * How many frames wait in the decoder and how many pictures it has drawn, about twice a second
-   * while it runs; `lastDrawnAt` is the worker's clock, `null` before the first picture.
+   * while it runs; `drawnTimestampUs` is the frame drawn last, `null` before the first picture.
    */
-  onQueue(frames: number, drawn: number, lastDrawnAt: number | null): void;
+  onQueue(frames: number, drawn: number, drawnTimestampUs: number | null): void;
   /** The picture's size: sent when the first frame is drawn, and whenever it changes. */
   onSize(size: { width: number; height: number }): void;
   /** The stream cannot be played on this device. */
@@ -193,7 +193,7 @@ export function createDecodeHost(
         return;
       }
       case "queue":
-        client.hooks.onQueue(response.frames, response.drawn, response.lastDrawnAt);
+        client.hooks.onQueue(response.frames, response.drawn, response.drawnTimestampUs);
         return;
       case "keyframe-needed":
         client.hooks.onKeyframeNeeded();

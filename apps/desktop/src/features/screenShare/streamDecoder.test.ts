@@ -115,7 +115,7 @@ describe("the decode host", () => {
     const host = createDecodeHost(() => worker);
     host.create(first, { encoding: 0 });
     host.create(second, { encoding: 1 });
-    reply({ type: "queue", decoder: 1, frames: 2, drawn: 5, lastDrawnAt: 123 });
+    reply({ type: "queue", decoder: 1, frames: 2, drawn: 5, drawnTimestampUs: 123 });
     reply({ type: "keyframe-needed", decoder: 1 });
     reply({ type: "size", decoder: 2, width: 1_280, height: 720 });
     reply({ type: "failed", decoder: 2, reason: "unsupported" });

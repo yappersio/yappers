@@ -19,7 +19,8 @@ import {
 
 class FakeFrame {
   closed = false;
-  constructor(readonly displayWidth: number, readonly displayHeight: number) {}
+  constructor(readonly displayWidth: number, readonly displayHeight: number,
+    readonly timestamp = 0) {}
   close() { this.closed = true; }
 }
 
@@ -555,7 +556,20 @@ describe("the queue reports", () => {
     h.decoder().decodeQueueSize = 2;
     h.tick();
     expect(h.posted.filter((response) => response.type === "queue")).toEqual([
-      { type: "queue", decoder: 1, frames: 2, drawn: 0, lastDrawnAt: null },
+      { type: "queue", decoder: 1, frames: 2, drawn: 0, drawnTimestampUs: null },
+    ]);
+  });
+
+  it("name the frame drawn last, not only how many were drawn", async () => {
+    const h = harness();
+    h.attach(new FakeCanvas());
+    await h.configure();
+    h.frame(1, true);
+    h.frame(2, false);
+    h.decoder().output(new FakeFrame(1_920, 1_080, 33_333));
+    h.tick();
+    expect(h.posted.filter((response) => response.type === "queue")).toEqual([
+      { type: "queue", decoder: 1, frames: 0, drawn: 1, drawnTimestampUs: 33_333 },
     ]);
   });
 
