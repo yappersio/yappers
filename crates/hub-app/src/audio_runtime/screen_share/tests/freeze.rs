@@ -102,6 +102,36 @@ async fn a_watch_comes_back_after_a_long_outage() {
     in_order(&mut watch, 10).await;
 }
 
+/// A viewer whose application stopped reading locked itself out the same
+/// way, and then reported no frame received at all. The sharer took that for
+/// an upload that carries nothing, lowered its estimate every second and put
+/// another viewer, who was fine, out as "full" within half a minute.
+#[tokio::test(start_paused = true)]
+async fn a_viewer_that_stops_reading_costs_no_other_viewer_its_place() {
+    let sharer = Node::new(0, relay(3_000_000));
+    let stuck = Node::new(1, relay(WIDE_UPLOAD));
+    let other = Node::new(2, relay(WIDE_UPLOAD));
+    connect(&sharer, &stuck);
+    connect(&sharer, &other);
+    let share = sharer
+        .runtime
+        .start(camera_settings(false))
+        .await
+        .expect("the camera starts");
+    let _encoder = Encoder::start(&sharer, share.events, 15, 1_000);
+    let mut stuck_watch = stuck.watch_track(&sharer, TrackKind::CAMERA).await;
+    next_frame(&mut stuck_watch).await;
+    let mut other_watch = other.watch_track(&sharer, TrackKind::CAMERA).await;
+    let start = Instant::now();
+    let mut frames = 0;
+    while start.elapsed() < Duration::from_secs(120) {
+        // An end, or half a minute without a frame, fails here.
+        next_frame(&mut other_watch).await;
+        frames += 1;
+    }
+    assert!(frames > 1_500, "{frames} frames in two minutes at 15 fps");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_stage_hidden_for_long_shows_again_from_a_keyframe() {
     let sharer = Node::new(0, relay(WIDE_UPLOAD));
