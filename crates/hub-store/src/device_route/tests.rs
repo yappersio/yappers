@@ -302,3 +302,66 @@ fn prepared_admission_ignores_and_drops_device_history_and_stale_authority_never
     write.commit().unwrap();
     assert_eq!(account_rows(&store, account), 2);
 }
+
+/// A route signed by a 623bbf891 build (`url` 2.5.8, like 0.0.2) that names the relay
+/// `https://relay.example/a^b`. Newer `url` writes that path `/a%5Eb`; the signed bytes,
+/// received or already stored, must stay readable.
+#[test]
+fn a_route_signed_before_the_url_update_is_admitted_and_still_reads() {
+    const SIGNED: &str = concat!(
+        "0101482ae61b521ff1718b53d552e2b8f9cdff820d30caaa9f63f0f1645931cb",
+        "0b4b0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "0a0a010164904e0300011968747470733a2f2f72656c61792e6578616d706c65",
+        "2f615e6200ba4273d70c35cacb0514e5d793ada30c605b4855a36e6f959aaf60",
+        "62f927c34bbe0ea00831217b654768331f33a0655da71265b824cc1a7db53554",
+        "d2efa9460e",
+    );
+    let bytes = data_encoding::HEXLOWER.decode(SIGNED.as_bytes()).unwrap();
+    let signed = hub_core::codec::decode_canonical_body::<DeviceRouteEnvelope>(&bytes).unwrap();
+    assert_eq!(
+        signed.unsigned.relay_urls.as_slice()[0].as_str(),
+        "https://relay.example/a^b"
+    );
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = AccountMnemonic::import(MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let account = root.account_id();
+    let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+    let authorization = root
+        .authorize_device(
+            &device,
+            IrohEndpointId::from_bytes([41; 32]),
+            GovernanceRefs::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    let authority = validate_complete_governance(account, std::slice::from_ref(&authorization))
+        .unwrap()
+        .authority_snapshot()
+        .unwrap();
+    let selector = super::DeviceRouteSelector {
+        account_id: account,
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+    };
+    {
+        let store = Store::open(Some(temp.path())).unwrap();
+        store.governance().append(&authorization, &[]).unwrap();
+        assert_eq!(
+            store
+                .device_routes()
+                .admit(&authority, &signed, 200)
+                .unwrap(),
+            DeviceRouteInstallOutcome::Inserted
+        );
+    }
+    let store = Store::open(Some(temp.path())).unwrap();
+    let read = store
+        .device_routes()
+        .selected_for_dial(&authority, selector, 200)
+        .unwrap();
+    assert_eq!(read.route, signed);
+}

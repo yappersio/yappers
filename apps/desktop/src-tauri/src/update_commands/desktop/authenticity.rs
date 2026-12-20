@@ -143,4 +143,22 @@ mod tests {
             assert!(check_comment(comment, "1.2.3", 10).is_err());
         }
     }
+
+    /// Every app since 0.0.2 reads the signed file name this way, so a release package under a
+    /// name this refuses can never reach them. `scripts/release-artifact-check.mjs` has the names.
+    #[test]
+    fn every_release_package_name_is_accepted_for_its_version() {
+        let check = |file: &str| check_comment(&format!("timestamp:20\tfile:{file}"), "0.0.3", 10);
+        for file in [
+            "Yappers_0.0.3_x64-setup.exe",
+            "Yappers.app.tar.gz",
+            "Yappers_0.0.3_amd64.AppImage",
+            "Yappers_0.0.3_amd64.deb",
+            "Yappers_0.0.3_x86_64.rpm",
+        ] {
+            assert_eq!(check(file), Ok(()), "{file}");
+        }
+        // The bundler's own rpm name: the release and architecture read as a version suffix.
+        assert!(check("Yappers-0.0.3-1.x86_64.rpm").is_err());
+    }
 }

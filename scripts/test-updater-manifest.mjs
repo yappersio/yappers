@@ -6,7 +6,7 @@ const root = await mkdtemp(path.resolve("target/updater-manifest-"));
 try {
   const args = { directory: root, version: "0.1.1", notes: "Fixes", repository: "yappersio/yappers-releases" };
   await assert.rejects(createManifest(args), /expected one/);
-  for (const name of ["Yappers_0.1.1_x64-setup.exe", "Yappers.app.tar.gz", "Yappers_0.1.1_amd64.AppImage", "Yappers_0.1.1_amd64.deb", "Yappers-0.1.1-1.x86_64.rpm"]) {
+  for (const name of ["Yappers_0.1.1_x64-setup.exe", "Yappers.app.tar.gz", "Yappers_0.1.1_amd64.AppImage", "Yappers_0.1.1_amd64.deb", "Yappers_0.1.1_x86_64.rpm"]) {
     await writeFile(path.join(root, name), "fixture");
     await writeFile(path.join(root, `${name}.sig`), "c2lnbmF0dXJl");
   }

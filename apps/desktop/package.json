@@ -81,7 +81,7 @@
     "qrcode.react": "4.2.0",
     "react": "19.2.7",
     "react-dom": "19.2.7",
-    "react-router": "7.18.4",
+    "react-router": "7.18.5",
     "three": "0.187.0",
     "typegpu": "0.12.12",
     "vgpu": "0.6.0",
@@ -96,8 +96,13 @@
     "playwright-core": "1.61.0",
     "postcss": "8.5.29",
     "typescript": "7.0.2",
-    "vite": "8.1.4",
+    "vite": "8.1.7",
     "vitest": "4.1.11"
+  },
+  "overrides": {
+    "vgpu": {
+      "@modelcontextprotocol/server": "2.3.0"
+    }
   },
   "license": "AGPL-3.0-only"
 }
