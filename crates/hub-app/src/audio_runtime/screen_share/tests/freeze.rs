@@ -432,7 +432,10 @@ impl HandFed {
         )
         .unwrap();
         let sealed = self.sealer.seal(&frame, Instant::now()).unwrap();
-        let link = self.relay.as_ref().map_or(&self.to_sharer, |(_, link)| link);
+        let link = self
+            .relay
+            .as_ref()
+            .map_or(&self.to_sharer, |(_, link)| link);
         link.send_frame(&sealed).await;
     }
 
@@ -466,12 +469,7 @@ async fn a_relay_fed_watch_asks_again_while_no_keyframe_comes() {
         }
         sleep(Duration::from_millis(100)).await;
     }
-    let status = fed
-        .viewer
-        .runtime
-        .watch_status(fed.watch.id)
-        .await
-        .unwrap();
+    let status = fed.viewer.runtime.watch_status(fed.watch.id).await.unwrap();
     let relay = fed.relay.as_ref().unwrap().0.peer;
     assert_eq!(status.parent, Some(WatchParent::Relay(relay)));
     let mut requests = 0;
@@ -518,11 +516,7 @@ async fn a_recovered_watch_has_its_whole_repair_time_again() {
         fed.progress(12);
         sleep(Duration::from_secs(3)).await;
         assert!(
-            fed.viewer
-                .runtime
-                .watch_status(fed.watch.id)
-                .await
-                .is_ok(),
+            fed.viewer.runtime.watch_status(fed.watch.id).await.is_ok(),
             "the watch repairs the new loss (relayed: {relayed})"
         );
     }
@@ -549,12 +543,7 @@ async fn frames_that_decode_after_all_are_no_skip() {
         }
     }
     assert_eq!(received, 3);
-    let status = fed
-        .viewer
-        .runtime
-        .watch_status(fed.watch.id)
-        .await
-        .unwrap();
+    let status = fed.viewer.runtime.watch_status(fed.watch.id).await.unwrap();
     assert_eq!(status.totals.skipped_frames, 0);
 }
 
