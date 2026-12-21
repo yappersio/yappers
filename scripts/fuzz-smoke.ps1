@@ -97,12 +97,12 @@ try {
         throw "fuzz Cargo.lock is stale"
     }
 
-    cargo "+$toolchain" fuzz build wire_decode --fuzz-dir fuzz
+    cargo "+$toolchain" fuzz build wire_decode --fuzz-dir fuzz --codegen-units 16
     if ($LASTEXITCODE -ne 0) {
         throw "cargo fuzz build failed"
     }
 
-    cargo "+$toolchain" fuzz run wire_decode $smokeCorpus fuzz/corpus/wire_decode --fuzz-dir fuzz -- -runs=512 -max_len=1048576 -timeout=5
+    cargo "+$toolchain" fuzz run wire_decode $smokeCorpus fuzz/corpus/wire_decode --fuzz-dir fuzz --codegen-units 16 -- -runs=512 -max_len=1048576 -timeout=5
     if ($LASTEXITCODE -ne 0) {
         throw "cargo fuzz smoke run failed"
     }

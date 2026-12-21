@@ -42,6 +42,8 @@ done < testdata/wire/error-vectors.txt
 [[ "$error_seed_count" -eq 17 ]] || { echo "expected 17 error seeds, got $error_seed_count" >&2; exit 1; }
 
 cargo "+$toolchain" metadata --manifest-path fuzz/Cargo.toml --format-version 1 --locked >/dev/null
-cargo "+$toolchain" fuzz build wire_decode --fuzz-dir fuzz
-cargo "+$toolchain" fuzz run wire_decode "$smoke_corpus" fuzz/corpus/wire_decode --fuzz-dir fuzz -- \
+# As in fuzz-corpus.sh: less memory, and one build for both.
+units=(--codegen-units 16)
+cargo "+$toolchain" fuzz build wire_decode --fuzz-dir fuzz "${units[@]}"
+cargo "+$toolchain" fuzz run wire_decode "$smoke_corpus" fuzz/corpus/wire_decode --fuzz-dir fuzz "${units[@]}" -- \
     -runs=512 -max_len=1048576 -timeout=5

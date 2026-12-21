@@ -10,8 +10,12 @@ cd "$repo_root"
 toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' fuzz/rust-toolchain.toml)"
 [[ -n "$toolchain" ]] || { echo "no channel in fuzz/rust-toolchain.toml" >&2; exit 1; }
 
+# cargo-fuzz compiles a crate as one unit by default, which costs hub-core twice the memory (5.6 GB,
+# on a CI runner that has 8). Every call takes the same number, or the targets build again.
+units=(--codegen-units 16)
+
 cargo "+$toolchain" metadata --manifest-path fuzz/Cargo.toml --format-version 1 --locked >/dev/null
-cargo "+$toolchain" fuzz build --fuzz-dir fuzz
+cargo "+$toolchain" fuzz build --fuzz-dir fuzz "${units[@]}"
 
 mapfile -t targets < <(cargo "+$toolchain" fuzz list --fuzz-dir fuzz)
 [[ "${#targets[@]}" -gt 0 ]] || { echo "no fuzz targets listed" >&2; exit 1; }
@@ -26,7 +30,7 @@ for target in "${targets[@]}"; do
     rm -rf "$work/corpus"
     cp -R "$corpus" "$work/corpus"
     echo "== $target: $(find "$work/corpus" -type f | wc -l) seeds"
-    cargo "+$toolchain" fuzz run "$target" "$work/corpus" --fuzz-dir fuzz -- -runs=0
+    cargo "+$toolchain" fuzz run "$target" "$work/corpus" --fuzz-dir fuzz "${units[@]}" -- -runs=0
 done
 
 echo "ran ${#targets[@]} fuzz targets over their corpora"

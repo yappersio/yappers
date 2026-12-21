@@ -12,7 +12,7 @@ Both canonical bodies and bodies inside complete wire frames are attempted.
 
 `RoomScopedFrame` traverses checkpoint-page/attestation, key-bundle-part,
 OpsPush extension and join-link frame variants. The dedicated decoders add their
-independent bodies; joins also use the real App invite/join text parsers. DM pages traverse embedded entries, with message/edit/delete/
+independent bodies; joins also parses invite and join link texts (`hub_core::scoped_link`), which must encode back unchanged. DM pages traverse embedded entries, with message/edit/delete/
 read and reaction payload bodies exercised separately. Recovery pages and
 claimant paging use the explicit RecoveryClaimHeader/Page and separate
 RecoveryAncestryRequest/Header/Page decoders, alongside PairingBody, holder hints
@@ -56,12 +56,11 @@ and `profile-avatar-tests-*.image` (the PNG, WebP and JPEG builders of
 WAV and its truncated header. A `.wire` seed is the same body inside a complete
 frame of its message type.
 
-Building on Windows (MSVC) needs `RUSTFLAGS=-Clink-arg=/FORCE:UNRESOLVED`: cargo-fuzz
-links every crate with `/include:main`, and `irpc`, `iroh-gossip` and `iroh-relay`
-(dependencies of `hub-app`) also build a `cdylib`, whose link otherwise fails on the
-unresolved `main`; the fuzz executables take `main` from libFuzzer and link with nothing
-unresolved. On the Windows host they were built on, the executables do not run: with
-AddressSanitizer the MSVC 14.29 runtime fails to initialize (`STATUS_DLL_INIT_FAILED`), and
+The targets depend on `hub-core` and `hub-audio` alone. Keep it so: `hub-app` built for fuzzing
+needs 29 GB of memory, or 10 GB without optimisation, and a CI runner has 8. A parser worth
+fuzzing belongs in `hub-core`.
+
+On the Windows host they were built on, the executables do not run: with AddressSanitizer the MSVC 14.29 runtime fails to initialize (`STATUS_DLL_INIT_FAILED`), and
 with `-s none` libFuzzer faults in `VCRUNTIME140.dll` before it loads a corpus, old and new
 targets alike.
 

@@ -11,7 +11,6 @@ cargo-fuzz = true
 
 [dependencies]
 hub-core = { path = "../crates/hub-core" }
-hub-app = { path = "../crates/hub-app" }
 hub-audio = { path = "../crates/hub-audio" }
 libfuzzer-sys = "=0.4.13"
 
@@ -24,11 +23,6 @@ bench = false
 
 [workspace]
 members = ["."]
-
-# A patch counts only in the workspace that names it, so the one of the root Cargo.toml has to be
-# repeated here: hub-store uses what the vendored iroh-blobs adds.
-[patch.crates-io]
-iroh-blobs = { path = "../vendor/iroh-blobs" }
 
 [[bin]]
 name = "checkpoint_pages"
