@@ -46,29 +46,37 @@ export function onlyWindows(cfg) {
 
 const indentOf = (line) => line.length - line.trimStart().length;
 
+// The source with its comments, strings and characters blanked, line for line: a brace in a text
+// is none of the code's.
+const structure = (source) => source.replace(
+  /\/\/[^\n]*|\/\*[\s\S]*?\*\/|\bb?r(#*)"[\s\S]*?"\1|b?"(?:\\[\s\S]|[^"\\])*"|b?'(?:\\(?:u\{[^}]*\}|x..|.)|[^\\'\n])'/g,
+  (text) => text.replace(/[^\n]/g, " "),
+);
+
 // Every test under the module in `file`, in the order of the source.
 function walk(file, modulePath, directory, context, found) {
-  const lines = readFileSync(file, "utf8").split(/\r?\n/);
+  const source = readFileSync(file, "utf8").replaceAll("\r\n", "\n");
+  const lines = source.split("\n"), code = structure(source).split("\n");
   const inner = lines.filter((line) => /^#!\[cfg\(/.test(line)).map((line) => line.match(/^#!\[cfg\((.*)\)\]/)[1]);
   const state = {
     exists: inner.reduce((all, cfg) => both(all, onWindows(cfg)), context.exists),
     windows: context.windows || inner.some(onlyWindows),
   };
   // Setup code in a file of tests is no code of the product.
-  const beside = !context.tests && lines.some((line, index) => isWindowsCode(lines, index));
+  const beside = !context.tests && lines.some((line, index) => isWindowsCode(lines, code, index));
   // Open inline modules: { name, indent, exists, windows }.
   const open = [];
   let attributes = [];
   for (let index = 0; index < lines.length; index++) {
-    const line = lines[index], text = line.trim();
+    const line = code[index], text = line.trim();
     while (open.length > 0 && text.startsWith("}") && indentOf(line) <= open.at(-1).indent) open.pop();
     if (text.startsWith("#[")) {
-      let attribute = text;
+      let attribute = lines[index].trim();
       while (!balanced(attribute) && index + 1 < lines.length) attribute += lines[++index].trim();
       attributes.push(attribute);
       continue;
     }
-    if (text === "" || text.startsWith("//")) continue;
+    if (text === "") continue;
     const cfgs = attributes.map((attribute) => attribute.match(/^#\[cfg\((.*)\)\]/)?.[1]).filter(Boolean);
     const outer = open.at(-1) ?? state;
     const here = { exists: cfgs.reduce((all, cfg) => both(all, onWindows(cfg)), outer.exists), windows: outer.windows || cfgs.some(onlyWindows) };
@@ -107,10 +115,10 @@ function balanced(text) {
 }
 
 // Code of the product, not of its tests, that only Windows compiles, or a branch on Windows.
-function isWindowsCode(lines, index) {
+function isWindowsCode(lines, code, index) {
   const line = lines[index];
-  if (/\bcfg!\(/.test(line)) return onlyWindows(line.match(/\bcfg!\((.*?)\)(?!\))/)?.[1] ?? "");
-  const cfg = line.match(/^\s*#\[cfg\((.*)\)\]\s*$/)?.[1];
+  if (/\bcfg!\(/.test(code[index])) return onlyWindows(line.match(/\bcfg!\((.*?)\)(?!\))/)?.[1] ?? "");
+  const cfg = code[index].trim() === "" ? undefined : line.match(/^\s*#\[cfg\((.*)\)\]\s*$/)?.[1];
   if (!cfg || /\btest\b/.test(cfg) || !onlyWindows(cfg)) return false;
   let next = index + 1;
   while (next < lines.length && /^\s*(#\[|\/\/|$)/.test(lines[next])) {
@@ -120,8 +128,8 @@ function isWindowsCode(lines, index) {
   if (/^\s*(pub(\([^)]*\))? )?mod \w*tests?\b/.test(lines[next] ?? "")) return false;
   // Not inside a module of tests.
   for (let above = index, indent = indentOf(line); above >= 0; above--) {
-    if (lines[above].trim() === "" || indentOf(lines[above]) >= indent) continue;
-    indent = indentOf(lines[above]);
+    if (code[above].trim() === "" || indentOf(code[above]) >= indent) continue;
+    indent = indentOf(code[above]);
     if (/^\s*(pub(\([^)]*\))? )?mod \w*tests?\b/.test(lines[above])) return false;
   }
   return true;

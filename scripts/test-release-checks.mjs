@@ -202,7 +202,14 @@ mod posix;
 #[cfg(test)]
 mod tests {
     #[test]
-    fn ordinary() {}
+    fn ordinary() {
+        let text = "a \\" quote and
+}
+";
+        let raw = r#"
+}
+"#; // a comment }
+    }
     #[cfg(windows)]
     #[test]
     fn on_windows() {}
