@@ -1,0 +1,103 @@
+name: Windows full suite
+
+# Every Rust test on Windows, started by hand. No release waits for it: CI's Windows test job
+# runs what only Windows can prove, and Linux and macOS cover the rest.
+# A hosted runner needs many hours for the whole suite and GitHub stops a job after six, so it is
+# split into parts of about two to three and a half hours each. Windows minutes count twice: all
+# parts together take about 2,300 of an account's included minutes, one part about 300.
+on:
+  workflow_dispatch:
+    inputs:
+      part:
+        description: Which part to run
+        type: choice
+        default: all
+        options: [all, rooms-1, rooms-2, rooms-3, app, app-integration, desktop, store, other]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-full-${{ github.ref }}-${{ inputs.part }}
+  cancel-in-progress: false
+
+env:
+  # As in ci.yml: the swarm hooks' marker, and no debug info in hundreds of test executables.
+  HUB_SWARM_HOOKS_BUILD: "1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+  RUSTFLAGS: "-C link-arg=/DEBUG:NONE"
+
+jobs:
+  parts:
+    name: Parts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.parts.outputs.matrix }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Choose the parts
+        id: parts
+        env:
+          PART: ${{ inputs.part }}
+        run: node scripts/windows-full-parts.mjs "$PART" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Windows ${{ matrix.part }}
+    needs: parts
+    runs-on: windows-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.parts.outputs.matrix) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.91.0
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          rustup default 1.91.0
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      # The desktop build script hashes apps/desktop/dist, so the web UI comes before the tests.
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm ci
+
+      - name: Build desktop web UI
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm run build:web
+
+      # Hundreds of test executables do not fit the 14 GB a hosted runner promises for the checkout.
+      - name: Put the target folder on the drive with the most free space
+        shell: pwsh
+        run: |
+          $drives = Get-PSDrive -PSProvider FileSystem | Sort-Object Free -Descending
+          $drives | Format-Table Name, @{ Name = 'FreeGB'; Expression = { [int]($_.Free / 1GB) } }
+          "CARGO_TARGET_DIR=$($drives[0].Root)cargo-target" >> $env:GITHUB_ENV
+
+      # Every failure of a part is listed, not only the first crate's.
+      - name: Test ${{ matrix.part }}
+        shell: bash
+        run: cargo test --locked ${{ matrix.cargo }} --no-fail-fast -- --test-threads=2 ${{ matrix.tests }}

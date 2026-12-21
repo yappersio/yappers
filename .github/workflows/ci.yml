@@ -172,7 +172,9 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
 
+      # A release leaves out what the Linux job checks as well.
       - name: Check Rust formatting
+        if: inputs.release != true
         shell: pwsh
         run: cargo fmt --all -- --check
 
@@ -187,11 +189,17 @@ jobs:
         shell: pwsh
         run: npm run build:web
 
+      - name: Cache compiled Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+
       - name: Lint Rust workspace
         shell: pwsh
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Check documentation
+        if: inputs.release != true
         shell: pwsh
         run: ./scripts/docs-checks.ps1
 
@@ -200,12 +208,15 @@ jobs:
         run: node --test scripts/test-set-release-secrets.mjs scripts/test-verify-release-secrets.mjs
 
       - name: Check desktop types
+        if: inputs.release != true
         working-directory: apps/desktop
         shell: pwsh
         run: npm run check
 
-      # Product lint never enables the test-only harness feature; its code must still build.
+      # Product lint never enables the test-only harness feature; its code must still build. No
+      # release ships it, so a release does not wait for its two extra builds.
       - name: Lint the runtime-e2e harness build
+        if: inputs.release != true
         shell: pwsh
         env:
           HUB_RUNTIME_E2E_BUILD: "1"
@@ -214,6 +225,7 @@ jobs:
           -- -D warnings
 
       - name: Test the runtime-e2e harness build
+        if: inputs.release != true
         shell: pwsh
         env:
           HUB_RUNTIME_E2E_BUILD: "1"
@@ -223,10 +235,24 @@ jobs:
           cargo test --locked -p hub-desktop --features runtime-e2e --lib
           -- runtime_e2e provenance
 
+  # Every test compiles; the ones run are those only Windows can prove (scripts/windows-tests.mjs
+  # reads them from the source). The whole suite on Windows takes many hours: it is
+  # windows-full.yml, started by hand, and no release waits for it.
   windows-test:
-    name: Windows test
+    name: Windows test (${{ matrix.part }})
     if: inputs.full == true
     runs-on: windows-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: app
+            packages: -p hub-app -p dev-cli
+            tests: hub-app dev-cli
+          - part: everything else
+            packages: --workspace --exclude hub-app --exclude dev-cli
+            tests: --not hub-app dev-cli
     env:
       # debug=0 still leaves the linker emitting a PDB for each MSVC test binary,
       # so force /DEBUG:NONE to skip PDB generation entirely and defeat LNK1140.
@@ -265,22 +291,44 @@ jobs:
 
       # Hundreds of test executables do not fit the 14 GB a hosted runner promises for the checkout.
       - name: Put the target folder on the drive with the most free space
+        id: target
         shell: pwsh
         run: |
           $drives = Get-PSDrive -PSProvider FileSystem | Sort-Object Free -Descending
           $drives | Format-Table Name, @{ Name = 'FreeGB'; Expression = { [int]($_.Free / 1GB) } }
-          "CARGO_TARGET_DIR=$($drives[0].Root)cargo-target" >> $env:GITHUB_ENV
+          $target = "$($drives[0].Root)cargo-target"
+          "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
+          "relative=$([System.IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $target))" >> $env:GITHUB_OUTPUT
+
+      # Dependencies only: a second run of the same release starts from them.
+      - name: Cache compiled Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.part }}
+          workspaces: . -> ${{ steps.target.outputs.relative }}
+          cache-on-failure: true
+
+      - name: Compile every test
+        shell: bash
+        run: cargo test --locked ${{ matrix.packages }} --lib --bins --tests --no-run
 
       # Every failure of a run is listed, not only the first crate's.
-      - name: Test Rust workspace
+      - name: Run the tests only Windows can prove
         id: tests
         shell: bash
-        run: cargo test --workspace --no-fail-fast -- --test-threads=2 2>&1 | tee "$RUNNER_TEMP/tests.log"
+        run: |
+          node scripts/windows-tests.mjs filters ${{ matrix.tests }} > "$RUNNER_TEMP/filters.txt"
+          mapfile -t filters < "$RUNNER_TEMP/filters.txt"
+          test "${#filters[@]}" -gt 0
+          cargo test --locked ${{ matrix.packages }} --lib --bins --tests --no-fail-fast -- \
+            --test-threads=2 "${filters[@]}" 2>&1 | tee "$RUNNER_TEMP/tests.log"
 
-      - name: Require the tests only Windows can prove
+      - name: Require every one of them to have passed
         if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         shell: bash
-        run: node scripts/check-required-tests.mjs "$RUNNER_TEMP/tests.log" scripts/windows-required-tests.txt
+        run: |
+          node scripts/windows-tests.mjs names ${{ matrix.tests }} > "$RUNNER_TEMP/names.txt"
+          node scripts/check-required-tests.mjs "$RUNNER_TEMP/tests.log" "$RUNNER_TEMP/names.txt"
 
   # Its scenarios still describe the interface before the rebuild (the onboarding and Home
   # screens it waits for are gone), so it cannot pass, and a release does not wait for it.
@@ -559,25 +607,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  fuzz:
-    name: Fuzz smoke
-    if: inputs.full == true
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-
-      - name: Install pinned nightly Rust
-        run: rustup toolchain install nightly-2026-07-10 --profile minimal
-
-      - name: Install cargo-fuzz 0.13.2
-        run: cargo +nightly-2026-07-10 install cargo-fuzz --version 0.13.2 --locked
-
-      - name: Run fuzz smoke corpus
-        run: bash scripts/fuzz-smoke.sh
-
   # Every fuzz target once over its committed seed corpus (-runs=0: no mutation).
   # Linux is the fuzz host; like every full job, this runs on a manual run and on
   # the release run of a v* tag only.
@@ -604,3 +633,6 @@ jobs:
 
       - name: Build every fuzz target and run each over its corpus
         run: bash scripts/fuzz-corpus.sh
+
+      - name: Run fuzz smoke corpus
+        run: bash scripts/fuzz-smoke.sh

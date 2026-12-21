@@ -1,7 +1,18 @@
-# Tests only Windows can run or prove (its DPAPI vault, cfg(windows) modules) that 0.0.3 depends
-# on, one test per line. CI's Windows test job fails when one of them did not run and pass.
+# Tests a release runs on Windows besides those behind cfg(windows) and those beside Windows-only
+# code, which scripts/windows-tests.mjs finds by itself. One per line, by its path or the end of
+# it; a line ending in :: names every test of that module. CI's Windows test job fails when one of
+# them did not run and pass.
 
 # The OS key store and vaults sealed with it
+data_key::tests::
+vault::tests::
+pairing_approval::tests::a_long_history_is_checkpointed_at_pairing_and_the_joiner_installs_it
+state::webxdc::tests::a_close_save_for_a_deleted_instance_writes_no_orphan_row
+webxdc::bridge::tests::a_locked_chat_joins_no_realtime_session
+webxdc::bridge::tests::a_locked_chat_opens_no_import_picker
+webxdc::bridge::tests::a_locked_chat_refuses_the_apps_updates
+webxdc::realtime::tests::resume_respects_a_chat_lock
+webxdc::runner::tests::delivery_stops_when_hidden_or_locked_mid_backlog
 vault::tests::windows_user_dpapi_round_trips_without_hardware_or_biometric_claims
 vault::tests::windows_prepared_device_vault_publishes_exact_record_without_external_credential
 identity_init::pairing_attempt::refresh_tests::guarded_refresh_cannot_discard_authorization_or_another_session
@@ -73,3 +84,11 @@ local_bot_commands::tests::fxc_stop_invalidates_an_enable_that_was_waiting_for_a
 local_bot_commands::tests::fxc_transient_access_failure_keeps_startup_intent_across_two_reopens
 local_bot_commands::tests::wipe_all_stops_startup_before_the_second_marked_bot_opens
 local_bot_commands::tests::wipe_all_closes_an_open_and_an_interrupted_bot_before_removal
+
+# Screen sharing and the peers a device shows as connected
+screen_share::
+connected_peers::
+
+# Failed in release run 50685007205 without being behind cfg(windows)
+account_network_supervisor::current_service_tests::partial::pairing_during_a_store_outage_still_submits_an_offline_dm_to_the_healthy_store
+dm_history_share::requester_tests::a_grant_that_expires_between_pages_ends_cleanly_and_keeps_what_arrived

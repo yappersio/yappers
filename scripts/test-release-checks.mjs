@@ -2,14 +2,17 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import test from "node:test";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   checkApkBadging, checkApkSigner, checkManifest, checkProvenance, releaseFiles, signedPackages, verifyUpdaterSignature,
 } from "./release-artifact-check.mjs";
 import { notesProblems, secretProblems, updaterProblems, versionProblems } from "./release-preflight.mjs";
 import { installedProvenance } from "./release-provenance.mjs";
 import { missingTests } from "./check-required-tests.mjs";
+import { parts } from "./windows-full-parts.mjs";
+import { filtersFor, onlyWindows, onWindows, testsOf, windowsTests } from "./windows-tests.mjs";
 
 const base64 = (text) => Buffer.from(text).toString("base64");
 const keyId = Buffer.from("0102030405060708", "hex");
@@ -171,18 +174,100 @@ test("a required test must have run and passed", () => {
   ]);
 });
 
-test("every required Windows test is a test in the source and not ignored", () => {
-  const names = readFileSync(new URL("./windows-required-tests.txt", import.meta.url), "utf8")
-    .split(/\r?\n/).filter((line) => line && !line.startsWith("#")).map((line) => line.split("::").at(-1));
-  assert.ok(names.length > 0 && names.every(Boolean), "each line names one test");
-  const source = execFileSync("git", ["grep", "-h", "-B8", "-E", `fn (${names.join("|")})\\(`, "--", "*.rs"],
-    { cwd: new URL("..", import.meta.url), encoding: "utf8", maxBuffer: 2 ** 26 });
-  for (const name of names) {
-    const at = source.search(new RegExp(`fn ${name}\\(`));
-    assert.ok(at >= 0, `${name} is not in the source`);
-    const before = source.slice(0, at).split("\n").slice(-9, -1);
-    const attributes = before.slice(before.findLastIndex((line) => /^\s*\}?\s*$/.test(line)) + 1).join("\n");
-    assert.match(attributes, /#\[(tokio::)?test/, `${name} is not a test`);
-    assert.doesNotMatch(attributes, /#\[ignore/, `${name} is ignored`);
+test("the Windows tests of a release are found by what the source says, not by a list", () => {
+  assert.equal(onlyWindows("windows"), true);
+  assert.equal(onlyWindows('all(test, target_os = "windows")'), true);
+  assert.equal(onlyWindows('all(windows, feature = "gui")'), true);
+  for (const everywhere of ["test", "unix", "not(windows)", 'any(windows, target_os = "macos")', "any(test, windows)", 'feature = "gui"']) {
+    assert.equal(onlyWindows(everywhere), false, everywhere);
   }
+  assert.equal(onWindows("not(unix)"), true);
+  assert.equal(onWindows('all(test, feature = "gui")'), undefined);
+
+  const folder = mkdtempSync(path.join(tmpdir(), "windows-tests-"));
+  try {
+    const write = (name, text) => {
+      mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
+      writeFileSync(path.join(folder, name), text);
+    };
+    write("src/lib.rs", `mod plain;
+mod native;
+#[cfg(windows)]
+#[path = "elsewhere/registry.rs"]
+mod startup;
+#[cfg(unix)]
+mod posix;
+`);
+    write("src/plain.rs", `fn everywhere() {}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ordinary() {}
+    #[cfg(windows)]
+    #[test]
+    fn on_windows() {}
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "slow"]
+    fn ignored_on_windows() {}
+    #[test]
+    #[cfg(not(windows))]
+    fn on_unix() {}
+}
+`);
+    write("src/native.rs", `pub fn open() {
+    #[cfg(windows)]
+    let flags = 1;
+}
+#[cfg(test)]
+mod tests;
+`);
+    write("src/native/tests.rs", "#[tokio::test(flavor = \"multi_thread\")]\nasync fn beside_windows_code() {}\n");
+    write("src/elsewhere/registry.rs", "mod inner {\n    #[test]\n    fn in_a_windows_module() {}\n}\n");
+    write("src/posix.rs", "#[test]\nfn never() {}\n");
+    write("tests/whole_file.rs", "#![cfg(windows)]\n#[test]\nfn in_a_windows_file() {}\n");
+    write("tests/setup.rs", "fn fixture() {\n    #[cfg(windows)]\n    let kind = 1;\n}\n#[test]\nfn with_windows_setup() {}\n");
+    const found = testsOf(folder);
+    assert.deepEqual(found.filter(({ chosen }) => chosen).map(({ name, certain }) => [name, certain]), [
+      ["plain::tests::on_windows", true],
+      ["plain::tests::ignored_on_windows", false],
+      ["native::tests::beside_windows_code", true],
+      ["startup::inner::in_a_windows_module", true],
+      ["in_a_windows_file", true],
+    ]);
+    assert.deepEqual(found.filter(({ chosen }) => !chosen).map(({ name }) => name), ["plain::tests::ordinary", "with_windows_setup"]);
+    assert.deepEqual(filtersFor(found), ["plain::tests::on_windows", "plain::tests::ignored_on_windows", "native::", "startup::", "in_a_windows_file"]);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});
+
+test("a release runs every Windows test in one of its parts, and the full suite leaves none out", () => {
+  const packages = windowsTests();
+  const chosen = [...packages.values()].flat().filter((entry) => entry.chosen);
+  assert.ok(chosen.length > 900 && chosen.length < 3_000, `${chosen.length} chosen tests`);
+  // The one test that must not lose its proof: a real key store, two devices.
+  assert.ok(chosen.some(({ name }) => name.endsWith("a_long_history_is_checkpointed_at_pairing_and_the_joiner_installs_it")));
+
+  const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const [app, rest] = [...ci.matchAll(/^ {12}packages: (.*)\n {12}tests: (.*)$/gm)].map(([, cargo, tests]) => ({ cargo, tests }));
+  assert.equal(app.cargo, app.tests.split(" ").map((name) => `-p ${name}`).join(" "));
+  assert.equal(rest.tests, `--not ${app.tests}`);
+  assert.equal(rest.cargo, `--workspace ${app.tests.split(" ").map((name) => `--exclude ${name}`).join(" ")}`);
+
+  // The parts of the full suite: every package, and every one of hub-app's own tests once.
+  const named = parts.flatMap(({ cargo }) => [...cargo.matchAll(/-p (\S+)/g)].map(([, name]) => name));
+  const others = parts.filter(({ cargo }) => cargo.startsWith("--workspace"));
+  assert.equal(others.length, 1);
+  assert.deepEqual([...others[0].cargo.matchAll(/--exclude (\S+)/g)].map(([, name]) => name).sort(), [...new Set(named)].sort());
+  const library = parts.filter(({ cargo }) => cargo === "-p hub-app --lib");
+  const takes = ({ tests }, name) => tests.startsWith("--skip")
+    ? !tests.split(/ ?--skip /).filter(Boolean).some((filter) => name.includes(filter))
+    : tests.split(" ").some((filter) => name.includes(filter));
+  for (const { name } of packages.get("hub-app")) {
+    assert.equal(library.filter((part) => takes(part, name)).length, 1, name);
+  }
+  assert.ok(parts.some(({ cargo }) => cargo === "-p hub-app --test '*'"));
+  const full = readFileSync(new URL("../.github/workflows/windows-full.yml", import.meta.url), "utf8");
+  assert.match(full, new RegExp(`options: \\[all, ${parts.map(({ part }) => part).join(", ")}\\]`));
 });
