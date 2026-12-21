@@ -1219,6 +1219,18 @@ impl HubApp {
             .is_some_and(|approval| token == approval.token && candidate.matches(approval))
     }
 
+    /// Whether the account changed under the review the person sees, so a yes to it would be
+    /// refused: the search then shows a fresh one.
+    fn shown_review_outdated(&self) -> bool {
+        matches!(
+            self.restore_backup_action(),
+            Some(
+                RestoreBackupAction::Review { token, .. }
+                    | RestoreBackupAction::NeedsInstallUnlock { token, .. }
+            ) if !self.restore_backup_review_current(token)
+        )
+    }
+
     pub fn install_reviewed_restore_backup(
         &self,
         root: &RootVaultSession,
@@ -2823,6 +2835,9 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                     &mut direct,
                     app.installed_restore().ok().flatten().map(|done| done.key.version.counter),
                 );
+                if crate::run_store_work(|| app.shown_review_outdated()) {
+                    grace.get_or_insert(Instant::now());
+                }
                 let Some(settles_at) =
                     or_cancel(&cancel, restore_history(&app, search.identity, &search.device)).await
                 else {
@@ -3660,6 +3675,70 @@ mod tests {
         }
         cancel.cancel();
         running.await;
+        node.shutdown().await;
+    }
+
+    /// A change to the account outdates the review the person sees. The search shows a fresh one
+    /// by itself, so the yes they give later still counts.
+    #[tokio::test]
+    async fn a_waiting_review_is_refreshed_when_the_account_changes() {
+        let (_directory, app, secrets, password) = journaled_search();
+        app.skip_restore_backup_search();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+        let node = unlocked.bind(EndpointMode::LocalOnly).await.unwrap();
+        let search = Search {
+            prepared: PreparedRestoreBackupSearch::new(identity, secrets).unwrap(),
+            endpoint: node.endpoint().clone(),
+            mode: EndpointMode::LocalOnly,
+            identity,
+            device: node.shared_signing_device(),
+            registry: None,
+            seal: 0,
+        };
+        let cancel = CancellationToken::new();
+        let running = tokio::spawn(run(Arc::downgrade(&app), search, cancel.clone()));
+        let current_review = || async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Some(RestoreBackupSearchStatus::ConfirmInstall {
+                        review_token: Some(token),
+                        ..
+                    }) = app.restore_backup_search_status()
+                        && app.restore_backup_review_current(token)
+                    {
+                        return token;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+        };
+        let mut shown = current_review()
+            .await
+            .expect("the copy waits for the person");
+        // More than once: the skip above left the search one wake-up of its own.
+        for name in ["First", "Second", "Third"] {
+            app.profile_authoring()
+                .set(
+                    &node.shared_signing_device(),
+                    crate::ProfileUpdate {
+                        display_name: hub_core::bounded::BoundedString::new(name.to_owned())
+                            .unwrap(),
+                        about: None,
+                        status: None,
+                        avatar: crate::ProfileAvatarUpdate::Remove,
+                        banner: crate::ProfileBannerUpdate::Remove,
+                        automated: None,
+                    },
+                    unix_now_ms_saturating(),
+                )
+                .unwrap();
+            assert!(!app.restore_backup_review_current(shown));
+            shown = current_review().await.expect("a fresh review is shown");
+        }
+        cancel.cancel();
+        running.await.unwrap();
         node.shutdown().await;
     }
 

@@ -2990,17 +2990,15 @@ async fn start_empty_enters_at_once_and_the_old_devices_data_waits_for_a_yes() {
                         ..
                     }) => {
                         assert!(profile().is_none(), "nothing of it shows before the yes");
-                        match fixture
-                            .restored
-                            .install_reviewed_restore_backup(&root, token)
-                        {
-                            Ok(installed) => break assert!(installed),
-                            // The mailbox that just came back can still change what the person
-                            // reviewed: the app then shows the review again.
-                            Err(crate::AccountBackupImportError::Changed) => {
-                                fixture.restored.retry_restore_backup_search();
-                            }
-                            Err(error) => panic!("the reviewed copy did not install: {error:?}"),
+                        // The mailbox that just came back changes the account under the first
+                        // review: the search shows a fresh one by itself.
+                        if fixture.restored.restore_backup_review_current(token) {
+                            break assert!(
+                                fixture
+                                    .restored
+                                    .install_reviewed_restore_backup(&root, token)
+                                    .unwrap()
+                            );
                         }
                     }
                     Some(crate::RestoreBackupSearchStatus::Searching { foreground, .. }) => {
