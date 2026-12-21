@@ -2918,11 +2918,11 @@ async fn start_empty_finds_the_siblings_friend_and_space() {
 
 /// #179 "Start empty": the person enters at once with empty local data while the old device's
 /// state is out of reach (its mailbox down). When it comes back, the restore finishes in the
-/// background and the old device's data comes in by itself: the backup it sealed installs with
-/// no confirmation, since "Start empty" is no fresh start. The search never held the person.
+/// background. The backup the old device sealed is found, waits for the person's yes and then
+/// installs; until then nothing of it shows, and the search never holds the person.
 #[cfg(windows)]
 #[tokio::test]
-async fn start_empty_enters_at_once_and_the_old_devices_data_syncs_in_later() {
+async fn start_empty_enters_at_once_and_the_old_devices_data_waits_for_a_yes() {
     use hub_net::EndpointMode;
     use std::sync::Arc;
     use tokio::time::{Duration, timeout};
@@ -2972,18 +2972,45 @@ async fn start_empty_enters_at_once_and_the_old_devices_data_syncs_in_later() {
         })
         .await
         .expect("the restore finishes in the background");
-        timeout(Duration::from_secs(15), async {
+        let profile = || {
+            let view = fixture.restored.current_checkpoint(account).unwrap();
+            view.snapshot.id_body.profile
+        };
+        let password = VaultPassword::new("joined-local-handoff");
+        let root = fixture
+            .restored
+            .unlock_local_root_with_password(password, hub_core::time::unix_now_ms_saturating())
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(30), async {
             loop {
                 match fixture.restored.restore_backup_search_status() {
-                    Some(crate::RestoreBackupSearchStatus::Installed { .. }) => break,
+                    Some(crate::RestoreBackupSearchStatus::ConfirmInstall {
+                        review_token: Some(token),
+                        ..
+                    }) => {
+                        assert!(profile().is_none(), "nothing of it shows before the yes");
+                        match fixture
+                            .restored
+                            .install_reviewed_restore_backup(&root, token)
+                        {
+                            Ok(installed) => break assert!(installed),
+                            // The mailbox that just came back can still change what the person
+                            // reviewed: the app then shows the review again.
+                            Err(crate::AccountBackupImportError::Changed) => {
+                                fixture.restored.retry_restore_backup_search();
+                            }
+                            Err(error) => panic!("the reviewed copy did not install: {error:?}"),
+                        }
+                    }
                     Some(crate::RestoreBackupSearchStatus::Searching { foreground, .. }) => {
                         assert!(
                             !foreground,
                             "start empty: the search never holds the person"
                         );
                     }
-                    Some(crate::RestoreBackupSearchStatus::ConfirmInstall { .. }) => {
-                        panic!("start empty is no skip: a found copy installs by itself")
+                    Some(crate::RestoreBackupSearchStatus::Installed { .. }) => {
+                        panic!("a copy found after start empty installed without the person")
                     }
                     _ => {}
                 }
@@ -2991,18 +3018,10 @@ async fn start_empty_enters_at_once_and_the_old_devices_data_syncs_in_later() {
             }
         })
         .await
-        .expect("the old device's backup syncs in by itself");
+        .expect("the old device's backup waits for the person and installs on their yes");
+        root.lock();
         assert_eq!(
-            fixture
-                .restored
-                .current_checkpoint(account)
-                .unwrap()
-                .snapshot
-                .id_body
-                .profile
-                .unwrap()
-                .display_name
-                .as_str(),
+            profile().unwrap().display_name.as_str(),
             "Restored from backup"
         );
         assert!(!crate::account_restore::backup_search::chose_fresh_start(
@@ -3014,7 +3033,7 @@ async fn start_empty_enters_at_once_and_the_old_devices_data_syncs_in_later() {
         mailbox.shutdown().await;
     })
     .await
-    .expect("start empty must enter at once and take the old device's data later");
+    .expect("start empty must enter at once and offer the old device's data later");
 }
 
 /// The restore service owns its credentials for its whole run. An early backup install (or a
