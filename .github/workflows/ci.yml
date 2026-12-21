@@ -248,11 +248,11 @@ jobs:
       matrix:
         include:
           - part: app
-            packages: -p hub-app -p dev-cli
-            tests: hub-app dev-cli
+            packages: -p hub-app -p dev-cli -p hub-core -p hub-crypto
+            tests: hub-app dev-cli hub-core hub-crypto
           - part: everything else
-            packages: --workspace --exclude hub-app --exclude dev-cli
-            tests: --not hub-app dev-cli
+            packages: --workspace --exclude hub-app --exclude dev-cli --exclude hub-core --exclude hub-crypto
+            tests: --not hub-app dev-cli hub-core hub-crypto
     env:
       # debug=0 still leaves the linker emitting a PDB for each MSVC test binary,
       # so force /DEBUG:NONE to skip PDB generation entirely and defeat LNK1140.
