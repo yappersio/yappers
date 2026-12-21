@@ -306,12 +306,14 @@ fn file_is_present(path: &Path) -> Check<bool> {
 }
 
 fn private_directory(path: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
+    let builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
         builder.mode(0o700);
-    }
+        builder
+    };
     builder.create(path)
 }
 
@@ -328,12 +330,14 @@ fn private_file(path: &Path) -> io::Result<fs::File> {
 
 fn scratch_directory(root: &Path) -> Check<tempfile::TempDir> {
     let root = plain_path(root, true, "scratch root is missing or unsafe")?;
-    let mut builder = tempfile::Builder::new();
+    let builder = tempfile::Builder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::PermissionsExt;
+        let mut builder = builder;
         builder.permissions(fs::Permissions::from_mode(0o700));
-    }
+        builder
+    };
     builder
         .tempdir_in(root)
         .map_err(|_| "cannot create private scratch directory")
