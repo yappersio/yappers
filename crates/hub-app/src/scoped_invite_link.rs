@@ -9,24 +9,9 @@
 //! message, carries its own version and checksum, and either parses back
 //! to the exact ticket that was encoded or fails closed.
 //!
-//! Layout, before `BASE64URL_NOPAD`: a version byte, the ticket's own
-//! `room_id` (fixed width), the issuing device's
-//! [`ScopedEndpointHint`] in that type's own encoding (its endpoint id and
-//! relay URLs, or a direct address only on a local-only endpoint; PRIV-2),
-//! the optional Space-name display hint
-//! that device signed ([`ScopedLinkDisplayHint`], verified against the
-//! endpoint id as the link parses), a length-prefixed link extension region,
-//! the `invite_operation` encoded through its canonical body
-//! (`encode_descriptor`/`decode_descriptor`), and a trailing checksum over
-//! everything before it. The extension region carries no field this build
-//! knows; an unknown even field is ignored, and an unknown critical one
-//! refuses the link with a clear "update to open this link" error. `room_id`
-//! and the hints are copied in and out directly rather than folded into the
-//! canonical body: `CanonicalBody` is sealed to `hub-core`, so this crate
-//! cannot implement it for an app-defined type such as `ScopedInviteTicket`
-//! itself. Only the one field that already has a `hub-core` canonical
-//! encoding -- the operation -- goes through that path; nothing here invents
-//! a second serialization format for it.
+//! The text itself -- its layout, version, checksum and bounds -- is
+//! [`hub_core::scoped_link::InviteLinkParts`]; this module adds what needs a
+//! key or the network's address types, and turns the parts into a ticket.
 //!
 //! The hint is mandatory (ADR 0055 plan slice S17b). A link is how an
 //! invitee finds its issuer, and an endpoint id alone is dialable only where
@@ -56,47 +41,18 @@
 
 use std::fmt;
 
-use data_encoding::BASE64URL_NOPAD;
 use hub_core::{
-    codec::{CanonicalBody, CanonicalWireError, UnknownPart},
     ids::RoomId,
     room_scoped_operation::SignedRoomScopedOperation,
-    scoped_link_extension::{
-        SCOPED_LINK_EXTENSION_BYTES, ScopedLinkExtension, decode_prefixed, encode_prefixed,
-    },
+    scoped_link::{InviteLinkParts, ScopedInviteLinkError, encode_invite_link},
+    scoped_link_extension::ScopedLinkExtension,
 };
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::{
-    scoped_link_display_hint::{ScopedLinkDisplayHint, ScopedLinkDisplayHintError},
+    scoped_link_display_hint::ScopedLinkDisplayHint,
     scoped_room::{ScopedEndpointHint, ScopedInviteTicket},
 };
-
-pub const SCOPED_INVITE_LINK_PREFIX: &str = "yapinvite1:";
-const SCOPED_INVITE_LINK_VERSION: u8 = 1;
-const CHECKSUM_BYTES: usize = 4;
-const CHECKSUM_CONTEXT: &str = "hub.scoped-invite-link-checksum.v1";
-/// Every byte of the binary form but the hints and the operation: the
-/// version byte, `room_id` and the checksum.
-const FIXED_BYTES: usize = 1 + RoomId::BYTE_LEN + CHECKSUM_BYTES;
-/// Sized generously for any realistic `TARGET_INVITE_CREATED` ticket,
-/// independent of `SignedRoomScopedOperation::MAX_BODY_BYTES` (which bounds
-/// the decode below and is shared with much larger operation kinds, e.g.
-/// messages, so it is not a useful size hint for an invite specifically).
-/// Mirrored as the desktop frontend's `SCOPED_INVITE_LINK_MAX_CHARS`.
-///
-/// Worst case since test round 1, T8: the fixed 37 bytes, a hint at every
-/// bound of its encoding (`ScopedEndpointHint::MAX_ENCODED_BYTES`, 4,154
-/// bytes -- eight 256-byte direct addresses and four 512-byte relay URLs,
-/// far longer than any real address), the display hint at its bound (452
-/// bytes), the link extension at its bound (514 bytes) and a
-/// `TARGET_INVITE_CREATED` operation naming all 32 causal parents it may
-/// (about 1,540 bytes) come to about 6,700 bytes: under this bound, and
-/// inside the desktop's 9,000-character
-/// `yappers://spaces/join?link=` deep link. A real link -- a few addresses,
-/// at most one relay URL, a short name, an invite naming one or two causal
-/// parents -- is closer to 1,100 characters.
-pub const SCOPED_INVITE_LINK_VISIBLE_CHARS: usize = 8_970;
 
 /// Shareable scoped-invite locator (ADR 0055 plan slice S17). The signed
 /// invite operation carried inside stays opaque outside this module, the
@@ -117,55 +73,24 @@ impl ScopedInviteLink {
     /// verify `invite_operation`'s device signature -- see this module's
     /// doc comment for that boundary; the join exchange checks it.
     pub fn parse(input: &str) -> Result<Self, ScopedInviteLinkError> {
-        if input.len() > SCOPED_INVITE_LINK_VISIBLE_CHARS {
-            return Err(ScopedInviteLinkError::InputTooLong);
-        }
-        if !input.is_ascii() {
-            return Err(ScopedInviteLinkError::NonAscii);
-        }
-        let body = input
-            .strip_prefix(SCOPED_INVITE_LINK_PREFIX)
-            .ok_or(ScopedInviteLinkError::InvalidPrefix)?;
-        let binary = decode_base64url(body)?;
-
-        if binary.len() < FIXED_BYTES {
-            return Err(ScopedInviteLinkError::InvalidEncoding);
-        }
-        let canonical = Zeroizing::new(BASE64URL_NOPAD.encode(binary.as_slice()));
-        if canonical.as_str() != body {
-            return Err(ScopedInviteLinkError::InvalidEncoding);
-        }
-        if binary[0] != SCOPED_INVITE_LINK_VERSION {
-            return Err(ScopedInviteLinkError::UnsupportedVersion);
-        }
-        let checksum_start = binary.len() - CHECKSUM_BYTES;
-        if binary[checksum_start..] != checksum(&binary[..checksum_start]) {
-            return Err(ScopedInviteLinkError::ChecksumMismatch);
-        }
-
-        let room_id_end = 1 + RoomId::BYTE_LEN;
-        let mut room_id_bytes = [0_u8; RoomId::BYTE_LEN];
-        room_id_bytes.copy_from_slice(&binary[1..room_id_end]);
-        let room_id = RoomId::from_bytes(room_id_bytes);
-
-        let (issuer_endpoint_hint, rest) =
-            ScopedEndpointHint::decode(&binary[room_id_end..checksum_start])
-                .map_err(|_| ScopedInviteLinkError::InvalidEndpointHint)?;
-        let (display_hint, rest) =
-            ScopedLinkDisplayHint::decode_optional(rest).map_err(map_display_hint_error)?;
-        let (extensions, descriptor_bytes) =
-            decode_prefixed::<ScopedLinkExtension>(rest).map_err(map_extension_error)?;
-        let decoded = decode_descriptor::<SignedRoomScopedOperation>(descriptor_bytes);
-        let invite_operation = decoded.map_err(|_| ScopedInviteLinkError::InvalidDescriptor)?;
-
-        let ticket = ScopedInviteTicket {
-            room_id,
-            invite_operation,
-            issuer_endpoint_hint: Some(issuer_endpoint_hint),
-        };
-        let mut link = Self::from_ticket(ticket)?.with_display_hint(display_hint)?;
-        link.extensions = extensions;
-        Ok(link)
+        let parts = InviteLinkParts::parse(input)?;
+        let issuer_endpoint_hint = ScopedEndpointHint::from_wire(parts.endpoint_hint)
+            .map_err(|_| ScopedInviteLinkError::InvalidEndpointHint)?;
+        let endpoint_id = issuer_endpoint_hint.iroh_endpoint_id();
+        let display_hint = parts
+            .display_hint
+            .map(|hint| {
+                ScopedLinkDisplayHint::verified(hint, parts.room_id, endpoint_id)
+                    .ok_or(ScopedInviteLinkError::InvalidDisplayHint)
+            })
+            .transpose()?;
+        Ok(Self {
+            room_id: parts.room_id,
+            invite_operation: parts.invite_operation,
+            issuer_endpoint_hint,
+            display_hint,
+            extensions: parts.extensions,
+        })
     }
 
     pub fn into_text(self) -> Result<String, ScopedInviteLinkError> {
@@ -259,48 +184,13 @@ impl ScopedInviteLink {
     }
 
     fn encode_text(&self) -> Result<String, ScopedInviteLinkError> {
-        self.encode_text_with_limit(SCOPED_INVITE_LINK_VISIBLE_CHARS)
-    }
-
-    /// `encode_text` with an injectable visible-character ceiling, so the
-    /// [`ScopedInviteLinkError::OutputTooLong`] path can be exercised in
-    /// tests without needing a pathologically large ticket. Mirrors
-    /// `hub_core::codec`'s own `encode_canonical_body_with_limit` test seam.
-    fn encode_text_with_limit(
-        &self,
-        visible_chars_limit: usize,
-    ) -> Result<String, ScopedInviteLinkError> {
-        let hint = self
-            .issuer_endpoint_hint
-            .encode()
-            .map_err(|_| ScopedInviteLinkError::InvalidEndpointHint)?;
-        let descriptor = encode_descriptor(&self.invite_operation)?;
-
-        let display_capacity = ScopedLinkDisplayHint::MAX_ENCODED_BYTES;
-        let extension_capacity = 2 + SCOPED_LINK_EXTENSION_BYTES;
-        let capacity =
-            FIXED_BYTES + hint.len() + display_capacity + extension_capacity + descriptor.len();
-        let mut binary = Zeroizing::new(Vec::with_capacity(capacity));
-        binary.push(SCOPED_INVITE_LINK_VERSION);
-        binary.extend_from_slice(self.room_id.as_bytes());
-        binary.extend_from_slice(&hint);
-        ScopedLinkDisplayHint::encode_optional(self.display_hint.as_ref(), &mut binary)
-            .map_err(map_display_hint_error)?;
-        binary.extend_from_slice(&encode_prefixed(&self.extensions).map_err(map_extension_error)?);
-        binary.extend_from_slice(&descriptor);
-        let checksum = checksum(&binary);
-        binary.extend_from_slice(&checksum);
-
-        let encoded = Zeroizing::new(BASE64URL_NOPAD.encode(&binary));
-        let prefix_len = SCOPED_INVITE_LINK_PREFIX.len();
-        let mut visible = String::with_capacity(prefix_len + encoded.len());
-        visible.push_str(SCOPED_INVITE_LINK_PREFIX);
-        visible.push_str(&encoded);
-        if visible.len() > visible_chars_limit {
-            visible.zeroize();
-            return Err(ScopedInviteLinkError::OutputTooLong);
-        }
-        Ok(visible)
+        encode_invite_link(
+            self.room_id,
+            self.issuer_endpoint_hint.wire(),
+            self.display_hint.as_ref().map(ScopedLinkDisplayHint::wire),
+            &self.extensions,
+            &self.invite_operation,
+        )
     }
 
     fn preflight_encode(&self) -> Result<(), ScopedInviteLinkError> {
@@ -321,128 +211,9 @@ impl fmt::Debug for ScopedInviteLink {
     }
 }
 
-fn map_display_hint_error(error: ScopedLinkDisplayHintError) -> ScopedInviteLinkError {
-    match error {
-        ScopedLinkDisplayHintError::Malformed => ScopedInviteLinkError::InvalidDisplayHint,
-        ScopedLinkDisplayHintError::UnknownCritical(field) => {
-            ScopedInviteLinkError::UnknownCriticalExtension { field }
-        }
-    }
-}
-
-fn map_extension_error(error: CanonicalWireError) -> ScopedInviteLinkError {
-    match error {
-        CanonicalWireError::Unknown(UnknownPart::CriticalField(field)) => {
-            ScopedInviteLinkError::UnknownCriticalExtension { field }
-        }
-        CanonicalWireError::ExtensionTooLarge { .. } | CanonicalWireError::BodyTooLarge { .. } => {
-            ScopedInviteLinkError::ExtensionTooLarge
-        }
-        _ => ScopedInviteLinkError::InvalidEncoding,
-    }
-}
-
-fn checksum(input: &[u8]) -> [u8; CHECKSUM_BYTES] {
-    let derived = blake3::derive_key(CHECKSUM_CONTEXT, input);
-    [derived[0], derived[1], derived[2], derived[3]]
-}
-
-fn decode_base64url(body: &str) -> Result<Zeroizing<Vec<u8>>, ScopedInviteLinkError> {
-    let decoded_len = BASE64URL_NOPAD
-        .decode_len(body.len())
-        .map_err(|_| ScopedInviteLinkError::InvalidEncoding)?;
-    let mut decoded = Zeroizing::new(vec![0_u8; decoded_len]);
-    let written = BASE64URL_NOPAD
-        .decode_mut(body.as_bytes(), decoded.as_mut_slice())
-        .map_err(|_| ScopedInviteLinkError::InvalidEncoding)?;
-    if written != decoded_len {
-        return Err(ScopedInviteLinkError::InvalidEncoding);
-    }
-    Ok(decoded)
-}
-
-fn encode_descriptor<T: CanonicalBody>(
-    value: &T,
-) -> Result<Zeroizing<Vec<u8>>, ScopedInviteLinkError> {
-    value
-        .validate_shape()
-        .map_err(|_| ScopedInviteLinkError::InvalidDescriptor)?;
-    let encoded_len = postcard::experimental::serialized_size(value)
-        .map_err(|_| ScopedInviteLinkError::InvalidDescriptor)?;
-    if encoded_len > T::MAX_BODY_BYTES {
-        return Err(ScopedInviteLinkError::InvalidDescriptor);
-    }
-
-    let mut encoded = Zeroizing::new(vec![0_u8; encoded_len]);
-    let written = postcard::to_slice(value, encoded.as_mut_slice())
-        .map_err(|_| ScopedInviteLinkError::InvalidDescriptor)?
-        .len();
-    if written != encoded_len {
-        return Err(ScopedInviteLinkError::InvalidDescriptor);
-    }
-    Ok(encoded)
-}
-
-fn decode_descriptor<T: CanonicalBody>(bytes: &[u8]) -> Result<T, ScopedInviteLinkError> {
-    if bytes.len() > T::MAX_BODY_BYTES {
-        return Err(ScopedInviteLinkError::InvalidDescriptor);
-    }
-    let (value, remainder) = postcard::take_from_bytes::<T>(bytes)
-        .map_err(|_| ScopedInviteLinkError::InvalidDescriptor)?;
-    if !remainder.is_empty() || value.validate_shape().is_err() {
-        return Err(ScopedInviteLinkError::InvalidDescriptor);
-    }
-    let canonical = encode_descriptor(&value)?;
-    if canonical.as_slice() != bytes {
-        return Err(ScopedInviteLinkError::InvalidDescriptor);
-    }
-    Ok(value)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ScopedInviteLinkError {
-    #[error("Scoped invite link must contain only ASCII characters")]
-    NonAscii,
-    #[error("Scoped invite link exceeds the visible character limit")]
-    InputTooLong,
-    #[error("Scoped invite link prefix is invalid")]
-    InvalidPrefix,
-    #[error("Scoped invite link encoding is invalid or non-canonical")]
-    InvalidEncoding,
-    #[error("Scoped invite link version is unsupported")]
-    UnsupportedVersion,
-    #[error("Scoped invite link checksum does not match")]
-    ChecksumMismatch,
-    /// ADR 0055 plan slice S17b: the issuer's endpoint hint inside the link
-    /// is malformed, over its bounds, or names no dialable address.
-    #[error("Scoped invite link issuer endpoint hint is invalid")]
-    InvalidEndpointHint,
-    /// Test round 1, T8: the Space-name display hint is malformed, or the
-    /// key of the issuer's endpoint did not sign it for this room.
-    #[error("Scoped invite link display hint is invalid")]
-    InvalidDisplayHint,
-    /// The link's extension region is longer than its format bound.
-    #[error("Scoped invite link extension is too large")]
-    ExtensionTooLarge,
-    /// A critical (odd) extension field this build does not know: the link
-    /// needs a newer app to open it.
-    #[error("Scoped invite link needs a newer app for critical extension field {field}")]
-    UnknownCriticalExtension { field: u16 },
-    #[error("Scoped invite link operation is invalid")]
-    InvalidDescriptor,
-    #[error("Scoped invite link room id does not match the invite operation")]
-    RoomIdMismatch,
-    /// ADR 0055 plan slice S17b: the ticket carries no issuer endpoint hint
-    /// to share, so the link could never be redeemed.
-    #[error("Scoped invite link needs the issuer's endpoint hint")]
-    MissingEndpointHint,
-    #[error("Scoped invite link exceeds the visible character limit")]
-    OutputTooLong,
-}
-
 #[cfg(test)]
 mod tests {
-    use hub_core::ids::{AccountId, IrohEndpointId};
+    use hub_core::{ids::AccountId, scoped_link::SCOPED_INVITE_LINK_PREFIX};
     use std::sync::Arc;
 
     use hub_crypto::{DeviceKeyBundle, VaultPassword};
@@ -529,39 +300,6 @@ mod tests {
         }
     }
 
-    /// `ticket`'s text laid out exactly as this module's doc describes, but
-    /// with `hint` written in place of an encoded [`ScopedEndpointHint`],
-    /// `display` in place of the display hint and `extension` in place of the
-    /// link extension, and a checksum recomputed over them, so a test can put
-    /// bytes the encoder never would behind a valid checksum.
-    fn text_with_hint_bytes(
-        ticket: &ScopedInviteTicket,
-        hint: &[u8],
-        display: &[u8],
-        extension: &[u8],
-    ) -> String {
-        let descriptor = encode_descriptor(&ticket.invite_operation).expect("encode operation");
-        let mut binary = vec![SCOPED_INVITE_LINK_VERSION];
-        binary.extend_from_slice(ticket.room_id.as_bytes());
-        binary.extend_from_slice(hint);
-        binary.extend_from_slice(display);
-        binary.extend_from_slice(extension);
-        binary.extend_from_slice(&descriptor);
-        let checksum = checksum(&binary);
-        binary.extend_from_slice(&checksum);
-        format!(
-            "{SCOPED_INVITE_LINK_PREFIX}{}",
-            BASE64URL_NOPAD.encode(&binary)
-        )
-    }
-
-    /// Hint bytes in [`ScopedEndpointHint`]'s own encoding, from unchecked
-    /// parts.
-    fn raw_hint(direct: &[&str], relays: &[&str]) -> Vec<u8> {
-        let iroh_endpoint_id = IrohEndpointId::from_bytes(*issuer_endpoint_id().as_bytes());
-        postcard::to_allocvec(&(iroh_endpoint_id, direct, relays)).expect("encode raw hint")
-    }
-
     #[test]
     fn ticket_with_endpoint_hint_round_trips_as_canonical_text() {
         let ticket = issued_ticket("s17-hint-present-1");
@@ -640,85 +378,28 @@ mod tests {
             Err(ScopedInviteLinkError::InvalidDisplayHint)
         );
 
-        let valid_hint = issuer_endpoint_hint().encode().expect("encode hint");
-        let mut display = Vec::new();
-        ScopedLinkDisplayHint::encode_optional(Some(&hint), &mut display).unwrap();
-        display[2] = b'C';
-        assert_eq!(
-            ScopedInviteLink::parse(&text_with_hint_bytes(&ticket, &valid_hint, &display, &[0]))
-                .map(|_| ()),
-            Err(ScopedInviteLinkError::InvalidDisplayHint)
-        );
-    }
-
-    #[test]
-    fn invite_extension_round_trips_and_refuses_critical_over_length_and_truncation() {
-        let ticket = issued_ticket("s17-extension-1");
-        let valid_hint = issuer_endpoint_hint().encode().expect("encode hint");
-        // Field 2, three bytes: an unknown even field is ignored and kept.
-        let with_even = text_with_hint_bytes(&ticket, &valid_hint, &[0], &[5, 2, 3, 7, 8, 9]);
-        let parsed = ScopedInviteLink::parse(&with_even).expect("parse text");
-        assert_eq!(parsed.into_text().expect("encode text"), with_even);
-
-        assert_eq!(
-            ScopedInviteLink::parse(&text_with_hint_bytes(
-                &ticket,
-                &valid_hint,
-                &[0],
-                &[3, 5, 1, 0]
-            )),
-            Err(ScopedInviteLinkError::UnknownCriticalExtension { field: 5 })
-        );
-
-        let mut over_length = vec![0x83, 0x04];
-        over_length.extend(std::iter::repeat_n(0, 515));
-        assert_eq!(
-            ScopedInviteLink::parse(&text_with_hint_bytes(
-                &ticket,
-                &valid_hint,
-                &[0],
-                &over_length
-            )),
-            Err(ScopedInviteLinkError::ExtensionTooLarge)
-        );
-        assert_eq!(
-            ScopedInviteLink::parse(&text_with_hint_bytes(
-                &ticket,
-                &valid_hint,
-                &[0],
-                &[0xFF, 0xFF, 0xFF, 0xFF, 0x0F]
-            )),
-            Err(ScopedInviteLinkError::InvalidEncoding)
-        );
-    }
-
-    #[test]
-    fn the_display_hint_signature_covers_its_extension_region() {
-        let ticket = issued_ticket("s17-hint-extension-1");
-        let issuer = iroh::SecretKey::from_bytes(&[0x51; 32]);
-        let name = |value: &str| hub_core::room::RoomName::new(value.to_owned()).unwrap();
-        let extension: hub_core::scoped_link_extension::ScopedLinkHintExtension =
-            postcard::from_bytes(&[4, 2, 2, 0xAA, 0xBB]).unwrap();
-        let hint = ScopedLinkDisplayHint::sign_with_extension(
-            &issuer,
-            ticket.room_id,
-            name("Book club"),
-            extension,
-        )
-        .expect("a named hint");
-        let mut display = Vec::new();
-        ScopedLinkDisplayHint::encode_optional(Some(&hint), &mut display).unwrap();
-        let value_at = display
-            .windows(2)
-            .position(|window| window == [0xAA, 0xBB])
-            .expect("the extension value");
-        display[value_at] ^= 1;
-        let valid_hint = issuer_endpoint_hint().encode().expect("encode hint");
-        assert_eq!(
-            ScopedInviteLink::parse(&text_with_hint_bytes(&ticket, &valid_hint, &display, &[0]))
-                .map(|_| ()),
-            Err(ScopedInviteLinkError::InvalidDisplayHint)
-        );
+        // Another endpoint's hint, or a hint for another room, behind a valid
+        // checksum.
+        let encode = |room_id: RoomId, hint: &ScopedLinkDisplayHint| {
+            let parts = InviteLinkParts::parse(&encoded).expect("the link's parts");
+            assert_eq!(parts.room_id, room_id);
+            InviteLinkParts {
+                display_hint: Some(hint.wire().clone()),
+                ..parts
+            }
+            .encode()
+            .expect("encode the parts")
+        };
+        let elsewhere = RoomId::from_bytes([0xEE; 32]);
+        for bad in [
+            ScopedLinkDisplayHint::sign(&stranger, room_id, name("Book club")).unwrap(),
+            ScopedLinkDisplayHint::sign(&issuer, elsewhere, name("Book club")).unwrap(),
+        ] {
+            assert_eq!(
+                ScopedInviteLink::parse(&encode(room_id, &bad)).map(|_| ()),
+                Err(ScopedInviteLinkError::InvalidDisplayHint)
+            );
+        }
     }
 
     #[test]
@@ -744,110 +425,6 @@ mod tests {
             ScopedInviteLink::from_ticket(mismatched),
             Err(ScopedInviteLinkError::RoomIdMismatch)
         );
-    }
-
-    #[test]
-    fn encode_rejects_output_exceeding_visible_limit() {
-        let ticket = issued_ticket("s17-output-too-long-1");
-        let link = ScopedInviteLink::from_ticket(ticket).expect("wrap ticket");
-        assert_eq!(
-            link.encode_text_with_limit(0),
-            Err(ScopedInviteLinkError::OutputTooLong)
-        );
-    }
-
-    #[test]
-    fn parser_rejects_malformed_and_tampered_text() {
-        let encoded = ScopedInviteLink::from_ticket(issued_ticket("s17-malformed-1"))
-            .expect("wrap ticket")
-            .into_text()
-            .expect("encode text");
-
-        let old_form = encoded.replacen(SCOPED_INVITE_LINK_PREFIX, "hubinvite1:", 1);
-        assert_eq!(
-            ScopedInviteLink::parse(&old_form),
-            Err(ScopedInviteLinkError::InvalidPrefix)
-        );
-
-        assert_eq!(
-            ScopedInviteLink::parse("yapinvite1:\u{015f}"),
-            Err(ScopedInviteLinkError::NonAscii)
-        );
-        assert_eq!(
-            ScopedInviteLink::parse("yapinvite2:AAAA"),
-            Err(ScopedInviteLinkError::InvalidPrefix)
-        );
-        assert_eq!(
-            ScopedInviteLink::parse(&"a".repeat(SCOPED_INVITE_LINK_VISIBLE_CHARS + 1)),
-            Err(ScopedInviteLinkError::InputTooLong)
-        );
-        assert_eq!(
-            ScopedInviteLink::parse(&(encoded.clone() + "=")),
-            Err(ScopedInviteLinkError::InvalidEncoding)
-        );
-
-        let body = encoded.strip_prefix(SCOPED_INVITE_LINK_PREFIX).unwrap();
-        let mut binary = BASE64URL_NOPAD.decode(body.as_bytes()).unwrap();
-
-        let corrupt_index = binary.len() - CHECKSUM_BYTES - 1;
-        binary[corrupt_index] ^= 1;
-        let tampered = format!(
-            "{SCOPED_INVITE_LINK_PREFIX}{}",
-            BASE64URL_NOPAD.encode(&binary)
-        );
-        assert_eq!(
-            ScopedInviteLink::parse(&tampered),
-            Err(ScopedInviteLinkError::ChecksumMismatch)
-        );
-        binary[corrupt_index] ^= 1;
-
-        // Any version other than this build's is rejected before the checksum
-        // is even consulted, so it does not need recomputing here.
-        binary[0] = SCOPED_INVITE_LINK_VERSION + 1;
-        let bad_version = format!(
-            "{SCOPED_INVITE_LINK_PREFIX}{}",
-            BASE64URL_NOPAD.encode(&binary)
-        );
-        assert_eq!(
-            ScopedInviteLink::parse(&bad_version),
-            Err(ScopedInviteLinkError::UnsupportedVersion)
-        );
-    }
-
-    /// ADR 0055 plan slice S17b: the hint is checked like the rest of the
-    /// link, each case behind a valid checksum so only the hint can fail.
-    #[test]
-    fn parser_rejects_a_malformed_or_oversized_endpoint_hint() {
-        let ticket = issued_ticket("s17b-bad-hint-1");
-        let valid_hint = issuer_endpoint_hint().encode().expect("encode hint");
-        let valid = text_with_hint_bytes(&ticket, &valid_hint, &[0], &[0]);
-        assert_eq!(
-            ScopedInviteLink::from_ticket(ticket.clone())
-                .and_then(ScopedInviteLink::into_text)
-                .as_deref(),
-            Ok(valid.as_str()),
-            "the documented layout is exactly what the encoder writes"
-        );
-
-        let too_many = (0..=hub_core::limits::ENDPOINT_DIRECT_ADDRESSES)
-            .map(|offset| format!("127.0.0.1:{}", 9_000 + offset))
-            .collect::<Vec<_>>();
-        let too_many = too_many.iter().map(String::as_str).collect::<Vec<_>>();
-        let too_long = "1".repeat(hub_core::limits::DIRECT_ADDRESS_STRING_BYTES + 1);
-        for hint in [
-            raw_hint(&[], &[]),
-            raw_hint(&["127.0.0.1:9002", "127.0.0.1:9001"], &[]),
-            raw_hint(&too_many, &[]),
-            raw_hint(&[too_long.as_str()], &[]),
-            raw_hint(&["not an address"], &[]),
-            raw_hint(&[], &["not a url"]),
-        ] {
-            assert_eq!(
-                ScopedInviteLink::parse(&text_with_hint_bytes(&ticket, &hint, &[0], &[0])),
-                Err(ScopedInviteLinkError::InvalidEndpointHint),
-                "{hint:?}"
-            );
-        }
     }
 }
 
@@ -876,11 +453,11 @@ mod link_text_vectors {
     use zeroize::Zeroizing;
 
     use crate::{
-        SCOPED_JOIN_LINK_PREFIX, ScopedEndpointHint, ScopedInviteTicket, ScopedJoinLink,
-        ScopedLinkDisplayHint,
+        SCOPED_INVITE_LINK_PREFIX, SCOPED_JOIN_LINK_PREFIX, ScopedEndpointHint, ScopedInviteTicket,
+        ScopedJoinLink, ScopedLinkDisplayHint,
     };
 
-    use super::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink};
+    use super::ScopedInviteLink;
 
     const ROOM_MARKER: u8 = 0x11;
     const DISPLAY_NAME: &str = "Yappers";
@@ -1066,7 +643,7 @@ mod link_text_vectors {
 
     #[test]
     fn a_changed_name_character_makes_the_link_fail_to_parse() {
-        let hint_len = endpoint_hint().encode().expect("encode hint").len();
+        let hint_len = endpoint_hint().wire().encode().expect("encode hint").len();
         let invite_name_start = 1 + RoomId::BYTE_LEN + hint_len + 2;
         let join_name_start = 1 + RoomId::BYTE_LEN + RoomOperationId::BYTE_LEN + 32 + hint_len + 2;
         for (text, prefix, name_start, is_invite) in [

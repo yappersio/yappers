@@ -513,7 +513,7 @@ pub use attachment_authoring::{
     ScopedStagedAttachments, scoped_attachment_caption,
 };
 pub use attachment_export::{ScopedAttachmentExportOutcome, ScopedAttachmentInspection};
-pub use endpoint_hint::{ScopedEndpointHint, ScopedEndpointHintError};
+pub use endpoint_hint::ScopedEndpointHint;
 pub use join::{
     SCOPED_JOIN_FRAME_READ_TIMEOUT, SCOPED_JOIN_FRAME_WRITE_TIMEOUT, ScopedJoinError,
     establish_and_join_scoped_session,

@@ -649,8 +649,8 @@ pub use scoped_attachment_fetch::{
     ScopedAttachmentFetchError, ScopedAttachmentFetchOutcome, ScopedAttachmentTransferError,
     ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome, preflight_scoped_attachment_fetch,
 };
-pub use scoped_invite_link::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink, ScopedInviteLinkError};
-pub use scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink, ScopedJoinLinkError};
+pub use scoped_invite_link::ScopedInviteLink;
+pub use scoped_join_link::ScopedJoinLink;
 pub use scoped_link_display_hint::ScopedLinkDisplayHint;
 pub use scoped_room::app_bundle_hash;
 pub use scoped_room::{APP_LIVE_INBOX_FRAMES, ScopedAppLiveChannel, ScopedAppLiveError};
@@ -682,35 +682,35 @@ pub use scoped_room::{
     ScopedAttachmentWait, ScopedBotCommands, ScopedBotRich, ScopedCategorySummary,
     ScopedChannelNeighbors, ScopedChannelSummary, ScopedConnectedPeerIdentities,
     ScopedConnectedPeerIdentity, ScopedCoverSummary, ScopedDashboardChannel,
-    ScopedDashboardParticipant, ScopedEndpointHint, ScopedEndpointHintError,
-    ScopedGroupApprovalRequest, ScopedGroupCall, ScopedGroupCreated, ScopedGroupInfo,
-    ScopedGroupPreviewMember, ScopedInviteRedemptionError, ScopedInviteTicket, ScopedJoinError,
-    ScopedJoinGuard, ScopedJoinGuardStatus, ScopedJoinLinkCreateError, ScopedJoinLinkOptions,
-    ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedJoinLinkSummary,
-    ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary,
-    ScopedLeaveOutcome, ScopedMassDenial, ScopedMassDenialReport, ScopedMassSkip,
-    ScopedMemberPhoto, ScopedMemberPresence, ScopedMessageAfterCursor, ScopedMessageAroundPage,
-    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
-    ScopedMessageDelivery, ScopedMessageExpression, ScopedMessagePage, ScopedMessagePageRequest,
-    ScopedMessageReply, ScopedMessageSearchCursor, ScopedMessageSearchError,
-    ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView, ScopedModerationLogCursor,
-    ScopedModerationLogPage, ScopedModerationLogRow, ScopedNewcomerRestriction, ScopedOnboarding,
-    ScopedOnboardingDraft, ScopedOnboardingOption, ScopedOnboardingQuestion,
-    ScopedOnboardingStatus, ScopedOutgoingAttachment, ScopedOwnershipOfferSummary, ScopedPeerLink,
-    ScopedPendingJoin, ScopedPinnedPage, ScopedPollOption, ScopedPollView, ScopedPollVotersPage,
-    ScopedProjectionError, ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow,
-    ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState, ScopedRequestSent,
-    ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases, ScopedSendPace,
-    ScopedSendPacing, ScopedSendWait, ScopedSessionError, ScopedSessionVisibility,
-    ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan, ScopedSpaceCreated,
-    ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage,
-    ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedStickerPackItem,
-    ScopedSyncError, ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTextReference,
-    ScopedTextReferenceTarget, ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
-    ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant, YAPP_CLEANUP_PAGE,
-    YappCleanupPage, YappCleanupStatus, YappMethodRule, YappParamSpec,
-    establish_and_join_scoped_session, scoped_attachment_caption, scoped_session_accept,
-    scoped_session_initiate, spawn_scoped_sync, yapp_cleanup_status,
+    ScopedDashboardParticipant, ScopedEndpointHint, ScopedGroupApprovalRequest, ScopedGroupCall,
+    ScopedGroupCreated, ScopedGroupInfo, ScopedGroupPreviewMember, ScopedInviteRedemptionError,
+    ScopedInviteTicket, ScopedJoinError, ScopedJoinGuard, ScopedJoinGuardStatus,
+    ScopedJoinLinkCreateError, ScopedJoinLinkOptions, ScopedJoinLinkRedemption,
+    ScopedJoinLinkRedemptionError, ScopedJoinLinkSummary, ScopedJoinRequestError,
+    ScopedJoinRequestRecorded, ScopedJoinRequestSummary, ScopedLeaveOutcome, ScopedMassDenial,
+    ScopedMassDenialReport, ScopedMassSkip, ScopedMemberPhoto, ScopedMemberPresence,
+    ScopedMessageAfterCursor, ScopedMessageAroundPage, ScopedMessageAttachmentReference,
+    ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessageExpression,
+    ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageSearchCursor,
+    ScopedMessageSearchError, ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView,
+    ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
+    ScopedNewcomerRestriction, ScopedOnboarding, ScopedOnboardingDraft, ScopedOnboardingOption,
+    ScopedOnboardingQuestion, ScopedOnboardingStatus, ScopedOutgoingAttachment,
+    ScopedOwnershipOfferSummary, ScopedPeerLink, ScopedPendingJoin, ScopedPinnedPage,
+    ScopedPollOption, ScopedPollView, ScopedPollVotersPage, ScopedProjectionError,
+    ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow, ScopedReactionSummary,
+    ScopedReadMarkerError, ScopedReplyState, ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary,
+    ScopedRoomError, ScopedRoomUseCases, ScopedSendPace, ScopedSendPacing, ScopedSendWait,
+    ScopedSessionError, ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary,
+    ScopedSpaceBan, ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember,
+    ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage, ScopedSpaceModeration, ScopedSpaceSummary,
+    ScopedStagedAttachments, ScopedStickerPackItem, ScopedSyncError, ScopedSyncHandle,
+    ScopedSyncingSpace, ScopedSyncingState, ScopedTextReference, ScopedTextReferenceTarget,
+    ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus,
+    ScopedVoiceMediaError, ScopedVoiceParticipant, YAPP_CLEANUP_PAGE, YappCleanupPage,
+    YappCleanupStatus, YappMethodRule, YappParamSpec, establish_and_join_scoped_session,
+    scoped_attachment_caption, scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
+    yapp_cleanup_status,
 };
 pub use scoped_room::{
     BlueprintBuilt, BlueprintCategory, BlueprintChannel, BlueprintChannelKind,
@@ -2546,6 +2546,10 @@ pub(crate) use dm_attachment_maintenance_runtime::{
 };
 
 pub use hub_core::presence_state::PresenceActivity;
+pub use hub_core::scoped_link::{
+    SCOPED_INVITE_LINK_PREFIX, SCOPED_JOIN_LINK_PREFIX, ScopedEndpointHintError,
+    ScopedInviteLinkError, ScopedJoinLinkError,
+};
 pub use scoped_room::{ScopedActivityAudience, ScopedContactPresence};
 
 impl HubApp {

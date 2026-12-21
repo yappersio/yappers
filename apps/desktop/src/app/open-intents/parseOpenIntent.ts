@@ -8,7 +8,7 @@ import type {
 export const OPEN_INTENT_MAX_URL_CHARS = 4_096;
 /**
  * `spaces/join`'s own `link` query value can carry a targeted invite link up
- * to `hub_app::scoped_invite_link::SCOPED_INVITE_LINK_VISIBLE_CHARS` (8,970
+ * to `hub_core::scoped_link::SCOPED_INVITE_LINK_VISIBLE_CHARS` (8,970
  * chars, mirrored as `SCOPED_INVITE_LINK_MAX_CHARS` in
  * `scopedInvitesBridge.ts`) -- well past `OPEN_INTENT_MAX_URL_CHARS` above.
  * Rather than raise that shared prefilter for every route, only a URL
@@ -38,7 +38,7 @@ const SHORT_CODE_BODY = /^[0-9A-HJKMNP-TV-Z]{10}$/u;
 
 /**
  * `hub_app::SCOPED_INVITE_LINK_PREFIX`/`SCOPED_JOIN_LINK_PREFIX`
- * (`crates/hub-app/src/scoped_invite_link.rs`/`scoped_join_link.rs`),
+ * (`crates/hub-core/src/scoped_link.rs`),
  * mirrored the same way `scopedLinkRedemption.ts`'s own top-of-file doc
  * explains for its identical private copy: a cheap prefix/charset/length
  * filter, not a decode -- the backend's own parser is the only real
@@ -55,7 +55,7 @@ const SCOPED_INVITE_LINK_PREFIX = "yapinvite1:";
 const SCOPED_INVITE_LINK_MAX_CHARS = 8_970;
 const SCOPED_JOIN_LINK_PREFIX = "yapjoin1:";
 /**
- * `hub_app::scoped_join_link::SCOPED_JOIN_LINK_VISIBLE_CHARS`: a join link
+ * `hub_core::scoped_link::SCOPED_JOIN_LINK_VISIBLE_CHARS`: a join link
  * carries its link's record id and key (6e E1), its device's direct addresses
  * and relay URLs (ADR 0055 plan slice S17b), the Space name that device
  * signed (test round 1, T8) and a bounded link extension region, so its

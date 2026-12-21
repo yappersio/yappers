@@ -384,7 +384,7 @@ const LINK_TEXT_BODY_PATTERN = /^[A-Za-z0-9_-]+$/u;
  * it. Mirrors `backend.ts`'s own `assertSpaceJoinLink` precedent -- a cheap
  * filter, not a full decode; the backend's own parser
  * (`ScopedInviteLink::parse`/`ScopedJoinLink::parse` in
- * `crates/hub-app/src/scoped_invite_link.rs`/`scoped_join_link.rs`) verifies
+ * `crates/hub-core/src/scoped_link.rs`) verifies
  * the version byte, checksum, and every other invariant.
  */
 export function assertPrefixedLinkText(

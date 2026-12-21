@@ -133,6 +133,7 @@ use hub_core::{
     friend_invite::FriendInvite,
     ids::{AccountId, RoomId, RoomOperationId},
     room_member_profile_card::MemberInvite,
+    scoped_link::SCOPED_INVITE_LINK_PREFIX,
 };
 use hub_crypto::data_at_rest::SealedFiles;
 use hub_crypto::{
@@ -151,8 +152,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::{
-    AccountShortCodeError, HubApp,
-    scoped_invite_link::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink},
+    AccountShortCodeError, HubApp, scoped_invite_link::ScopedInviteLink,
     scoped_join_link::ScopedJoinLink,
 };
 

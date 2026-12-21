@@ -1,10 +1,9 @@
 //! Current discovery payloads use canonical bytes inside the retained lookup envelope.
 //! Space invite/join link payloads retain their existing Base64URL representation.
 use super::ShortCodeUseError;
-use crate::scoped_invite_link::SCOPED_INVITE_LINK_PREFIX;
-use crate::scoped_join_link::SCOPED_JOIN_LINK_PREFIX;
 use data_encoding::BASE64URL_NOPAD;
 use hub_core::friend_invite::{FRIEND_INVITE_PREFIX, FriendInvite};
+use hub_core::scoped_link::{SCOPED_INVITE_LINK_PREFIX, SCOPED_JOIN_LINK_PREFIX};
 use hub_crypto::{SHORT_CODE_MAX_TICKET_BYTES, ShortTicketKind};
 
 const fn ticket_prefix(kind: ShortTicketKind) -> &'static str {

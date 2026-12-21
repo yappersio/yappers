@@ -25,19 +25,14 @@
 //! handshake, iroh exchanges direct path candidates with a friend or member
 //! as usual.
 //!
-//! [`ScopedEndpointHint::encode`]/[`ScopedEndpointHint::decode`] are the one
-//! binary form both link codecs embed: the postcard encoding of the id and
-//! the two lists -- the codec `hub_core::codec` already uses for every
-//! canonical body, never a format invented here -- decoded against the
-//! lists' own bounds, validated exactly like a freshly built hint, and
-//! re-encoded to refuse a non-minimal length prefix, the same canonical
-//! check `scoped_invite_link`'s own `decode_descriptor` makes.
+//! The binary form both links embed is [`LinkEndpointHint`]'s; this module
+//! builds one from an endpoint and proves it dialable.
 
 use hub_core::{
-    bounded::{BoundedString, LimitError},
+    bounded::BoundedString,
     ids::IrohEndpointId,
-    limits::{DIRECT_ADDRESS_STRING_BYTES, ENDPOINT_DIRECT_ADDRESSES, RELAY_URL_BYTES, RELAY_URLS},
     manifest::{DirectAddresses, RelayUrls},
+    scoped_link::{LinkEndpointHint, ScopedEndpointHintError},
 };
 use hub_net::{EndpointHintError, IrohEndpointAddr, endpoint_addr_from_hints};
 
@@ -46,26 +41,9 @@ use hub_net::{EndpointHintError, IrohEndpointAddr, endpoint_addr_from_hints};
 /// every value carries at least one direct address or relay URL, both lists
 /// strictly sorted and unique, and every part parses as a dialable address.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScopedEndpointHint {
-    iroh_endpoint_id: IrohEndpointId,
-    direct_addresses: DirectAddresses,
-    relay_urls: RelayUrls,
-}
+pub struct ScopedEndpointHint(LinkEndpointHint);
 
 impl ScopedEndpointHint {
-    /// The most bytes [`Self::encode`] can produce: the id's fixed width,
-    /// then each list's count prefix and every entry at its own length
-    /// bound with its length prefix, as postcard's varints encode them
-    /// (4,154 bytes today). A bound on the encoding, not on real addresses:
-    /// a socket address's text is far shorter than a direct address's
-    /// 256-byte bound.
-    pub(crate) const MAX_ENCODED_BYTES: usize = IrohEndpointId::BYTE_LEN
-        + postcard_varint_bytes(ENDPOINT_DIRECT_ADDRESSES)
-        + ENDPOINT_DIRECT_ADDRESSES
-            * (postcard_varint_bytes(DIRECT_ADDRESS_STRING_BYTES) + DIRECT_ADDRESS_STRING_BYTES)
-        + postcard_varint_bytes(RELAY_URLS)
-        + RELAY_URLS * (postcard_varint_bytes(RELAY_URL_BYTES) + RELAY_URL_BYTES);
-
     /// The hint a device shares of its own `endpoint` in a link, a ticket or
     /// a hint for a non-member: [`Self::from_endpoint_addr`] of its shareable
     /// address ([`hub_net::shareable_addr`]), so in privacy mode it names the
@@ -118,26 +96,40 @@ impl ScopedEndpointHint {
                 .map(BoundedString::new)
                 .collect::<Result<Vec<_>, _>>()?,
         )?;
-        Self::new(
+        Self::from_wire(LinkEndpointHint::new(
             IrohEndpointId::from_bytes(*address.id.as_bytes()),
             direct_addresses,
             relay_urls,
-        )
+        )?)
+    }
+
+    /// `hint` as a link carried it, refused with
+    /// [`ScopedEndpointHintError::Undialable`] when its id is not a valid key.
+    pub(crate) fn from_wire(hint: LinkEndpointHint) -> Result<Self, ScopedEndpointHintError> {
+        let hint = Self(hint);
+        hint.endpoint_addr()
+            .map_err(|_| ScopedEndpointHintError::Undialable)?;
+        Ok(hint)
+    }
+
+    /// The hint as a link carries it.
+    pub(crate) const fn wire(&self) -> &LinkEndpointHint {
+        &self.0
     }
 
     #[must_use]
     pub const fn iroh_endpoint_id(&self) -> IrohEndpointId {
-        self.iroh_endpoint_id
+        self.0.iroh_endpoint_id()
     }
 
     #[must_use]
     pub const fn direct_addresses(&self) -> &DirectAddresses {
-        &self.direct_addresses
+        self.0.direct_addresses()
     }
 
     #[must_use]
     pub const fn relay_urls(&self) -> &RelayUrls {
-        &self.relay_urls
+        self.0.relay_urls()
     }
 
     /// The full address a redemption dials: the endpoint id plus every
@@ -145,116 +137,18 @@ impl ScopedEndpointHint {
     /// alone (`session_runtime`'s own invite and join-link redemptions).
     pub fn endpoint_addr(&self) -> Result<IrohEndpointAddr, EndpointHintError> {
         endpoint_addr_from_hints(
-            self.iroh_endpoint_id,
-            &self.direct_addresses,
-            &self.relay_urls,
+            self.0.iroh_endpoint_id(),
+            self.0.direct_addresses(),
+            self.0.relay_urls(),
         )
     }
-
-    /// This hint's binary form inside a link (see this module's doc).
-    pub(crate) fn encode(&self) -> Result<Vec<u8>, ScopedEndpointHintError> {
-        encode_parts(
-            self.iroh_endpoint_id,
-            &self.direct_addresses,
-            &self.relay_urls,
-        )
-    }
-
-    /// Decodes one hint from the front of `bytes`, returning it and every
-    /// byte after it. Fails closed on anything [`Self::encode`] could not
-    /// have produced from a valid hint: a truncated or over-bound list, an
-    /// entry that does not parse as an address, a list out of order or
-    /// repeating an entry, no address at all, or a non-minimal length
-    /// prefix.
-    pub(crate) fn decode(bytes: &[u8]) -> Result<(Self, &[u8]), ScopedEndpointHintError> {
-        let ((iroh_endpoint_id, direct_addresses, relay_urls), rest) =
-            postcard::take_from_bytes::<(IrohEndpointId, DirectAddresses, RelayUrls)>(bytes)
-                .map_err(|_| ScopedEndpointHintError::Malformed)?;
-        let hint = Self::new(iroh_endpoint_id, direct_addresses, relay_urls)?;
-        let consumed = bytes.len() - rest.len();
-        if hint.encode()? != bytes[..consumed] {
-            return Err(ScopedEndpointHintError::Malformed);
-        }
-        Ok((hint, rest))
-    }
-
-    /// Every construction path's own validation; see [`Self`]'s doc.
-    fn new(
-        iroh_endpoint_id: IrohEndpointId,
-        direct_addresses: DirectAddresses,
-        relay_urls: RelayUrls,
-    ) -> Result<Self, ScopedEndpointHintError> {
-        if direct_addresses.is_empty() && relay_urls.is_empty() {
-            return Err(ScopedEndpointHintError::NoAddress);
-        }
-        if !strictly_sorted(direct_addresses.as_slice()) || !strictly_sorted(relay_urls.as_slice())
-        {
-            return Err(ScopedEndpointHintError::Malformed);
-        }
-        endpoint_addr_from_hints(iroh_endpoint_id, &direct_addresses, &relay_urls)
-            .map_err(|_| ScopedEndpointHintError::Undialable)?;
-        Ok(Self {
-            iroh_endpoint_id,
-            direct_addresses,
-            relay_urls,
-        })
-    }
-}
-
-/// Why a [`ScopedEndpointHint`] could not be built or decoded (ADR 0055 plan
-/// slice S17b).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ScopedEndpointHintError {
-    /// The endpoint has no direct address and no relay URL: a peer could
-    /// only dial its bare id, which resolves nowhere without discovery.
-    #[error("the endpoint has no direct address or relay URL to share")]
-    NoAddress,
-    /// The endpoint has more direct addresses or relay URLs, or a longer
-    /// one, than a hint holds.
-    #[error("the endpoint's addresses exceed what a hint can carry: {0}")]
-    Limit(#[from] LimitError),
-    /// Encoded hint bytes that do not decode, list an entry out of order or
-    /// twice, or use a non-minimal length prefix.
-    #[error("the endpoint hint is malformed or not canonical")]
-    Malformed,
-    /// The endpoint id is not a valid key, or an address or relay URL does
-    /// not parse.
-    #[error("the endpoint hint names no dialable address")]
-    Undialable,
-}
-
-fn encode_parts(
-    iroh_endpoint_id: IrohEndpointId,
-    direct_addresses: &DirectAddresses,
-    relay_urls: &RelayUrls,
-) -> Result<Vec<u8>, ScopedEndpointHintError> {
-    postcard::to_allocvec(&(iroh_endpoint_id, direct_addresses, relay_urls))
-        .map_err(|_| ScopedEndpointHintError::Malformed)
-}
-
-fn strictly_sorted<const N: usize>(values: &[BoundedString<N>]) -> bool {
-    values
-        .windows(2)
-        .all(|pair| pair[0].as_str() < pair[1].as_str())
-}
-
-/// Bytes postcard's variable-length integer takes for `value`: the count
-/// prefix of each list and the length prefix of each entry
-/// [`ScopedEndpointHint::encode`] writes.
-const fn postcard_varint_bytes(value: usize) -> usize {
-    let mut bytes = 1;
-    let mut rest = value >> 7;
-    while rest != 0 {
-        bytes += 1;
-        rest >>= 7;
-    }
-    bytes
 }
 
 #[cfg(test)]
 mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
 
+    use hub_core::{bounded::LimitError, limits::ENDPOINT_DIRECT_ADDRESSES};
     use iroh::SecretKey;
 
     use super::*;
@@ -271,14 +165,6 @@ mod tests {
             .iter()
             .map(BoundedString::as_str)
             .collect()
-    }
-
-    /// Hint bytes laid out exactly like [`ScopedEndpointHint::encode`]'s,
-    /// but from unchecked parts, so a test can write what `encode` never
-    /// would.
-    fn raw_hint(iroh_endpoint_id: [u8; 32], direct: &[&str], relays: &[&str]) -> Vec<u8> {
-        let iroh_endpoint_id = IrohEndpointId::from_bytes(iroh_endpoint_id);
-        postcard::to_allocvec(&(iroh_endpoint_id, direct, relays)).expect("encode raw hint parts")
     }
 
     /// PRIV-2: a link or ticket handed to strangers carries the relay alone,
@@ -363,99 +249,26 @@ mod tests {
         );
     }
 
+    /// `hub_core` checks everything else about a hint from a link.
     #[test]
-    fn encoded_hint_round_trips_and_leaves_what_follows_it() {
-        let address = IrohEndpointAddr::new(endpoint_id(0x74))
-            .with_relay_url("https://relay.example".parse().unwrap());
-        let hint = ScopedEndpointHint::from_endpoint_addr(&address).unwrap();
-
-        let mut bytes = hint.encode().unwrap();
-        assert!(bytes.len() <= ScopedEndpointHint::MAX_ENCODED_BYTES);
-        bytes.extend_from_slice(b"rest");
-        let (decoded, rest) = ScopedEndpointHint::decode(&bytes).unwrap();
-        assert_eq!(decoded, hint);
-        assert_eq!(rest, b"rest");
-    }
-
-    #[test]
-    fn max_encoded_bytes_is_the_encoding_at_every_bound() {
-        let direct = BoundedString::new("a".repeat(DIRECT_ADDRESS_STRING_BYTES)).unwrap();
-        let directs = DirectAddresses::new(vec![direct; ENDPOINT_DIRECT_ADDRESSES]).unwrap();
-        let relay = BoundedString::new("a".repeat(RELAY_URL_BYTES)).unwrap();
-        let relays = RelayUrls::new(vec![relay; RELAY_URLS]).unwrap();
-        let encoded =
-            encode_parts(IrohEndpointId::from_bytes([0x75; 32]), &directs, &relays).unwrap();
-        assert_eq!(encoded.len(), ScopedEndpointHint::MAX_ENCODED_BYTES);
-        assert_eq!(ScopedEndpointHint::MAX_ENCODED_BYTES, 4_154);
-    }
-
-    #[test]
-    fn decode_refuses_what_encode_could_not_have_produced() {
-        let id = *endpoint_id(0x76).as_bytes();
+    fn a_hint_whose_id_is_no_key_is_undialable() {
         let undialable_id = (0..=u8::MAX)
             .map(|byte| [byte; 32])
             .find(|bytes| iroh::EndpointId::from_bytes(bytes).is_err())
             .expect("some repeated byte is no curve point");
-        let too_many = (0..=ENDPOINT_DIRECT_ADDRESSES)
-            .map(|offset| format!("127.0.0.1:{}", 9_000 + offset))
-            .collect::<Vec<_>>();
-        let too_many = too_many.iter().map(String::as_str).collect::<Vec<_>>();
-        let too_long = "1".repeat(DIRECT_ADDRESS_STRING_BYTES + 1);
-
-        for (bytes, expected) in [
-            (raw_hint(id, &[], &[]), ScopedEndpointHintError::NoAddress),
-            (
-                raw_hint(id, &["127.0.0.1:9002", "127.0.0.1:9001"], &[]),
-                ScopedEndpointHintError::Malformed,
-            ),
-            (
-                raw_hint(id, &["127.0.0.1:9001", "127.0.0.1:9001"], &[]),
-                ScopedEndpointHintError::Malformed,
-            ),
-            (
-                raw_hint(id, &too_many, &[]),
-                ScopedEndpointHintError::Malformed,
-            ),
-            (
-                raw_hint(id, &[too_long.as_str()], &[]),
-                ScopedEndpointHintError::Malformed,
-            ),
-            (
-                raw_hint(id, &["not an address"], &[]),
-                ScopedEndpointHintError::Undialable,
-            ),
-            (
-                raw_hint(id, &[], &["not a url"]),
-                ScopedEndpointHintError::Undialable,
-            ),
-            (
-                raw_hint(undialable_id, &["127.0.0.1:9001"], &[]),
-                ScopedEndpointHintError::Undialable,
-            ),
-        ] {
-            assert_eq!(
-                ScopedEndpointHint::decode(&bytes).map(|(hint, _)| hint),
-                Err(expected),
-                "{bytes:?}"
-            );
-        }
-
-        let valid = raw_hint(id, &["127.0.0.1:9001"], &[]);
+        let direct = BoundedString::new("127.0.0.1:9001".to_owned()).unwrap();
+        let hint = |id: [u8; 32]| {
+            LinkEndpointHint::new(
+                IrohEndpointId::from_bytes(id),
+                DirectAddresses::new(vec![direct.clone()]).unwrap(),
+                RelayUrls::new(Vec::new()).unwrap(),
+            )
+            .unwrap()
+        };
+        assert!(ScopedEndpointHint::from_wire(hint(*endpoint_id(0x76).as_bytes())).is_ok());
         assert_eq!(
-            ScopedEndpointHint::decode(&valid[..valid.len() - 1]).map(|(hint, _)| hint),
-            Err(ScopedEndpointHintError::Malformed),
-            "a truncated hint"
-        );
-        // The direct-address count (1, right after the 32-byte id) as a
-        // two-byte varint postcard still reads as 1: only the re-encoding
-        // check catches it.
-        let mut overlong = valid[..32].to_vec();
-        overlong.extend_from_slice(&[0x81, 0x00]);
-        overlong.extend_from_slice(&valid[33..]);
-        assert_eq!(
-            ScopedEndpointHint::decode(&overlong).map(|(hint, _)| hint),
-            Err(ScopedEndpointHintError::Malformed),
-            "a non-minimal count prefix"
+            ScopedEndpointHint::from_wire(hint(undialable_id)),
+            Err(ScopedEndpointHintError::Undialable)
         );
     }
 }

@@ -228,7 +228,7 @@ fn verdict(
 fn the_request_holds_the_longest_invite_link() {
     assert_eq!(
         hub_core::bot_add::BOT_ADD_ROOM_INVITE_BYTES,
-        crate::scoped_invite_link::SCOPED_INVITE_LINK_VISIBLE_CHARS
+        hub_core::scoped_link::SCOPED_INVITE_LINK_VISIBLE_CHARS
     );
 }
 

@@ -90,9 +90,9 @@ fn answering_hint() -> ScopedEndpointHint {
 fn hint_at(direct: &[&str], relays: &[&str]) -> ScopedEndpointHint {
     let bytes = postcard::to_allocvec(&(endpoint_id_of(0x61), direct, relays))
         .expect("encode the raw hint");
-    ScopedEndpointHint::decode(&bytes)
-        .expect("the raw hint decodes")
-        .0
+    let (hint, _) =
+        hub_core::scoped_link::LinkEndpointHint::decode(&bytes).expect("the raw hint decodes");
+    ScopedEndpointHint::from_wire(hint).expect("a dialable hint")
 }
 
 /// A Space named "Book club" `owner` creates at `now_ms`.

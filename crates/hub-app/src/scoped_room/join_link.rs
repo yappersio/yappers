@@ -32,6 +32,7 @@ use hub_core::{
     },
     room_permissions::RoomPermissions,
     room_scoped_control::{RoomScopedControlAction, RoomScopedJoinPolicy},
+    scoped_link::ScopedEndpointHintError,
     wire::WireVersion,
 };
 use hub_crypto::{
@@ -44,8 +45,8 @@ use hub_store::{OwnRoomLinkKey, OwnRoomLinkKeyError};
 use crate::{ScopedJoinLink, StateInvalidationScope};
 
 use super::{
-    ScopedEndpointHint, ScopedEndpointHintError, ScopedRoomError, ScopedRoomUseCases, authoring,
-    channel_settings, governance,
+    ScopedEndpointHint, ScopedRoomError, ScopedRoomUseCases, authoring, channel_settings,
+    governance,
 };
 
 /// Whether `room_id`'s state here knows the join link `link_operation_id`

@@ -108,6 +108,7 @@ use hub_core::{
     room_scoped_control::{
         DecodedRoomScopedControlAction, RoomScopedJoinPolicy, decode_room_scoped_control_action,
     },
+    scoped_link::{SCOPED_INVITE_LINK_PREFIX, SCOPED_JOIN_LINK_PREFIX},
     wire::WireVersion,
 };
 use hub_crypto::{PermanentCode, ShortCode};
@@ -121,8 +122,7 @@ use tokio::{io::AsyncWriteExt, time::Instant};
 
 use crate::{
     HubApp, ResolvedShortCode, ScopedInviteLink, ScopedJoinLink, ScopedLinkDisplayHint,
-    ShortCodeUseError, scoped_invite_link::SCOPED_INVITE_LINK_PREFIX,
-    scoped_join_link::SCOPED_JOIN_LINK_PREFIX,
+    ShortCodeUseError,
 };
 
 use super::{

@@ -8,7 +8,7 @@ use super::{call, poll, refused, spaces};
 use crate::orch::{exec::Exec, plan::PlanAccount};
 use serde_json::{Value, json};
 
-/// The join-link version this build writes (`hub_app::scoped_join_link`'s
+/// The join-link version this build writes (`hub_core::scoped_link`'s
 /// `SCOPED_JOIN_LINK_VERSION`). Every backend and wire format restarted at version one
 /// before the release (b3220fd46, 2026-11-25); the rank once named its version 5.
 const CURRENT_VERSION: u8 = 1;
