@@ -2,7 +2,8 @@
 
 Authored targets, not a fuzz run or a coverage claim. Keep the existing `wire_decode`
 target. The additional targets are `checkpoint_pages`, `key_bundle`,
-`scoped_ops_push`, `joins`, `dm_history_reactions`, `recovery_pages`, `account_core`,
+`scoped_ops_push`, `joins`, `dm_history_reactions`, `dm_history_share`, `recovery_pages`,
+`account_core`,
 `voice_audio_hello`, `profile_photo`, `backup_buddy`, `join_preview`, `mailbox_request`
 and `sound_clip`.
 Every input is capped at 32 MiB; canonical bodies accepted by their production
@@ -70,7 +71,8 @@ with the pinned toolchain and runs each once over a copy of its `fuzz/corpus/<ta
 with `-runs=0`, executing every seed without mutating. The same script runs on any Linux
 or macOS host with that toolchain and cargo-fuzz installed.
 
-Corpus `.seed` files reuse committed `testdata/wire-v1` body/frame hex vectors,
+Corpus `.seed` files reuse committed `testdata/wire-v1` body/frame hex vectors, the DM history
+share goldens in `testdata/wire/dm-history-share-vectors.txt`,
 and the root recovery-read goldens in `testdata/wire-protocol/mailbox-recovery-vectors.txt`,
 plus truncated and unknown-tag inputs. Their provenance is in each filename.
 Some cross-target seeds are intentionally rejected; acceptance is not assumed.
