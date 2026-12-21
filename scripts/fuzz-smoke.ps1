@@ -86,8 +86,8 @@ foreach ($line in Get-Content (Join-Path $repoRoot "testdata/wire/error-vectors.
     $errorSeedCount++
 }
 
-if ($errorSeedCount -ne 16) {
-    throw "expected 16 error seeds, got $errorSeedCount"
+if ($errorSeedCount -ne 17) {
+    throw "expected 17 error seeds, got $errorSeedCount"
 }
 
 Push-Location $repoRoot

@@ -49,6 +49,7 @@ fn checked_in_error_vectors_fail_closed() {
         count += 1;
     }
 
+    // scripts/fuzz-smoke.sh and scripts/fuzz-smoke.ps1 expect the same number of seeds.
     assert_eq!(count, 17);
 }
 
