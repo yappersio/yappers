@@ -25,6 +25,11 @@ bench = false
 [workspace]
 members = ["."]
 
+# A patch counts only in the workspace that names it, so the one of the root Cargo.toml has to be
+# repeated here: hub-store uses what the vendored iroh-blobs adds.
+[patch.crates-io]
+iroh-blobs = { path = "../vendor/iroh-blobs" }
+
 [[bin]]
 name = "checkpoint_pages"
 path = "fuzz_targets/checkpoint_pages.rs"
