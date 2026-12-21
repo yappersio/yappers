@@ -83,6 +83,7 @@ pub const JOIN_LINK_SEED_BYTES: usize = 32;
 /// the room id, the link's id, the key's seed and the checksum.
 const JOIN_FIXED_BYTES: usize =
     1 + RoomId::BYTE_LEN + RoomOperationId::BYTE_LEN + JOIN_LINK_SEED_BYTES + CHECKSUM_BYTES;
+/// bound: object -- the size of one item; nothing accumulates.
 const JOIN_MAX_BINARY_BYTES: usize = JOIN_FIXED_BYTES
     + LinkEndpointHint::MAX_ENCODED_BYTES
     + LinkDisplayHint::MAX_ENCODED_BYTES
@@ -116,6 +117,8 @@ impl LinkEndpointHint {
     /// prefix and every entry at its own length bound with its length prefix, as postcard's
     /// varints encode them (4,154 bytes today). A bound on the encoding, not on real addresses:
     /// a socket address's text is far shorter than a direct address's 256-byte bound.
+    ///
+    /// bound: object -- the size of one item; nothing accumulates.
     pub const MAX_ENCODED_BYTES: usize = IrohEndpointId::BYTE_LEN
         + postcard_varint_bytes(ENDPOINT_DIRECT_ADDRESSES)
         + ENDPOINT_DIRECT_ADDRESSES
@@ -259,6 +262,8 @@ pub struct LinkDisplayHint {
 impl LinkDisplayHint {
     /// The most bytes a link spends on an optional hint: the presence byte, the name length, the
     /// longest name, the extension's longest length-prefixed region and the signature.
+    ///
+    /// bound: object -- the size of one item; nothing accumulates.
     pub const MAX_ENCODED_BYTES: usize =
         1 + 1 + ROOM_NAME_BYTES + 2 + SCOPED_LINK_HINT_EXTENSION_BYTES + HINT_SIGNATURE_BYTES;
 
