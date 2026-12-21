@@ -3,6 +3,10 @@ use std::process::Command;
 use std::{io::Write, process::Stdio};
 
 #[cfg(windows)]
+#[path = "support/data_folder.rs"]
+mod data_folder;
+
+#[cfg(windows)]
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -21,7 +25,7 @@ fn account_status_json_reports_uninitialized_store_without_secrets() {
 #[cfg(windows)]
 #[test]
 fn account_import_reads_stdin_and_json_never_echoes_mnemonic() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = data_folder::sealed();
     let mut child = command(directory.path())
         .args(["--json", "account", "import"])
         .stdin(Stdio::piped())

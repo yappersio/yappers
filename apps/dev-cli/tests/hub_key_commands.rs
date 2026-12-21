@@ -1,5 +1,7 @@
 #![cfg(windows)]
 //! Headless command reads preserve current signed discovery and explicit service pin policy.
+#[path = "support/data_folder.rs"]
+mod data_folder;
 #[path = "../../../crates/hub-app/src/service_test_support.rs"]
 mod service;
 use hub_app::mailbox::configuration::catalog::MailboxCatalogSource;
@@ -9,7 +11,7 @@ use std::{path::Path, process::Command};
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn show_reuses_current_signed_discovery_without_network_or_a_new_mailbox_secret() {
     let service = CurrentService::new(None).await;
-    let (directory, app, node) = service.account().await;
+    let (directory, app, node) = service.account_in(data_folder::sealed()).await;
     let account = node.identity().account_id();
     let invite = app
         .current_friend_invite(node.shared_signing_device().as_ref(), "")
@@ -118,7 +120,7 @@ fn malformed_catalog_fails_before_unlock_or_network() {
 
 #[tokio::test]
 async fn show_uses_the_cached_signed_live_card_before_any_mailbox_allocation() {
-    let (directory, app, node, root) = service::fresh_account().await;
+    let (directory, app, node, root) = service::fresh_account_in(data_folder::sealed()).await;
     let account = node.identity().account_id();
     let card = node
         .prepare_local_hub_card(&app, hub_core::time::unix_now_ms_saturating())

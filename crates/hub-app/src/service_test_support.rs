@@ -27,8 +27,16 @@ pub(crate) struct CurrentService {
 }
 impl CurrentService {
     /// Creates a real fresh account and admits/publishes it through this actual service.
+    #[allow(dead_code, reason = "command tests prepare the data folder themselves")]
     pub(crate) async fn account(&self) -> (tempfile::TempDir, Arc<HubApp>, LocalDeviceNode) {
-        let (directory, app, node, root) = fresh_account().await;
+        self.account_in(tempfile::tempdir().unwrap()).await
+    }
+    /// [`Self::account`] in a data folder the test prepared.
+    pub(crate) async fn account_in(
+        &self,
+        directory: tempfile::TempDir,
+    ) -> (tempfile::TempDir, Arc<HubApp>, LocalDeviceNode) {
+        let (directory, app, node, root) = fresh_account_in(directory).await;
         self.bootstrap(&app, &node, &root).await;
         (directory, app, node)
     }
@@ -211,13 +219,25 @@ pub(crate) fn serve_requests(app: &Arc<HubApp>, node: &LocalDeviceNode) -> hub_n
 }
 
 /// Creates the same real account/device vault for normal and adversarial service fixtures.
+#[allow(dead_code, reason = "command tests prepare the data folder themselves")]
 pub(crate) async fn fresh_account() -> (
     tempfile::TempDir,
     Arc<HubApp>,
     LocalDeviceNode,
     RootVaultSession,
 ) {
-    let directory = tempfile::tempdir().unwrap();
+    fresh_account_in(tempfile::tempdir().unwrap()).await
+}
+
+/// [`fresh_account`] in a data folder the test prepared.
+pub(crate) async fn fresh_account_in(
+    directory: tempfile::TempDir,
+) -> (
+    tempfile::TempDir,
+    Arc<HubApp>,
+    LocalDeviceNode,
+    RootVaultSession,
+) {
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     let password = VaultPassword::new(ACCOUNT_PASSWORD);
     let AccountInitializationOutcome::Ready(_) = app

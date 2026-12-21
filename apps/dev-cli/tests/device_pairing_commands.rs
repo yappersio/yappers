@@ -8,10 +8,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "support/data_folder.rs"]
+mod data_folder;
+
 #[test]
 fn two_process_cli_pairs_and_persists_a_non_admin_device() {
-    let approver_dir = tempfile::tempdir().unwrap();
-    let joiner_dir = tempfile::tempdir().unwrap();
+    let approver_dir = data_folder::sealed();
+    let joiner_dir = data_folder::sealed();
     create_root_account(approver_dir.path());
 
     let mut joiner = ChildGuard::spawn(
