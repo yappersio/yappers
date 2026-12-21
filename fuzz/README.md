@@ -12,7 +12,7 @@ Both canonical bodies and bodies inside complete wire frames are attempted.
 `RoomScopedFrame` traverses checkpoint-page/attestation, key-bundle-part,
 OpsPush extension and join-link frame variants. The dedicated decoders add their
 independent bodies; joins also use the real App invite/join text parsers. DM pages traverse embedded entries, with message/edit/delete/
-clear/read and reaction payload bodies exercised separately. Recovery pages and
+read and reaction payload bodies exercised separately. Recovery pages and
 claimant paging use the explicit RecoveryClaimHeader/Page and separate
 RecoveryAncestryRequest/Header/Page decoders, alongside PairingBody, holder hints
 and restore locator bodies.
