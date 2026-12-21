@@ -118,7 +118,8 @@ impl CurrentService {
         hub_app::mailbox::initial_setup::initialize(app, root, node, now)
             .await
             .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        // Ends a hang, no more: a slow machine needs over 20 seconds to publish to two stores.
+        tokio::time::timeout(std::time::Duration::from_secs(90), async {
             loop {
                 let now = hub_core::time::unix_now_ms_saturating();
                 let card = node.prepare_local_hub_card(app, now).unwrap();

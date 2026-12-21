@@ -7,7 +7,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use hub_core::{
@@ -732,13 +732,10 @@ async fn a_grant_that_expires_between_pages_ends_cleanly_and_keeps_what_arrived(
     let requester = account(REQUESTER_WORDS, &[68]).await.pop().unwrap();
     let friend = account(FRIEND_WORDS, &[78]).await.pop().unwrap();
     befriend(&requester, &friend);
-    let now = now_ms();
-    // The friendship is eight days old, so a grant issued almost seven days ago is still one
-    // the coordinator's lifetime rule accepts, and it expires ten seconds from now.
-    let until = now
+    let base = now_ms()
         .saturating_sub(DM_HISTORY_SHARE_GRANT_LIFETIME_MS)
-        .saturating_add(10_000);
-    let base = until.saturating_sub(3_600_000);
+        .saturating_sub(3_600_000);
+    let archiving = Instant::now();
     for marker in 1..=70_u8 {
         archive_message_at(
             &friend,
@@ -747,6 +744,14 @@ async fn a_grant_that_expires_between_pages_ends_cleanly_and_keeps_what_arrived(
             base + u64::from(marker) * 10,
         );
     }
+    // The friendship is eight days old, so a grant issued almost seven days ago is still one the
+    // coordinator's lifetime rule accepts. It outlives the first page, whose 64 imports cost
+    // about what archiving 70 messages did, on a slow machine too.
+    let lifetime = (archiving.elapsed() * 3).max(Duration::from_secs(5));
+    let expires = Instant::now() + lifetime;
+    let until = now_ms()
+        .saturating_sub(DM_HISTORY_SHARE_GRANT_LIFETIME_MS)
+        .saturating_add(u64::try_from(lifetime.as_millis()).unwrap());
     let request_id = [0x42; 16];
     let grant = signed_grant_range(&friend, &requester, request_id, 0, until);
     requester
@@ -771,7 +776,7 @@ async fn a_grant_that_expires_between_pages_ends_cleanly_and_keeps_what_arrived(
     .unwrap();
     assert!(first.retry);
     assert_eq!(first.imported, 64);
-    tokio::time::sleep(Duration::from_secs(11)).await;
+    tokio::time::sleep_until((expires + Duration::from_secs(1)).into()).await;
 
     let second = pull_share(
         &requester.app,
