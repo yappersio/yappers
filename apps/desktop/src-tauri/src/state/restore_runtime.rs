@@ -251,9 +251,15 @@ mod tests {
             );
             let status = state.app.account_restore_status().unwrap().unwrap();
             assert_ne!(status.phase, AccountRestorePhase::Ready);
-            let AccountSnapshot::Ready(ready) = state.snapshot().unwrap().account else { panic!("local account must be usable"); };
-            let mailbox = ready.mailbox_recovery.expect("the mailbox part still runs");
-            assert_eq!(mailbox.reason, Some("mailbox_unavailable"));
+            // An attempt under way has no reason yet, only that it is retrying.
+            let reason = loop {
+                let AccountSnapshot::Ready(ready) = state.snapshot().unwrap().account else { panic!("local account must be usable"); };
+                let mailbox = ready.mailbox_recovery.expect("the mailbox part still runs");
+                if let Some(reason) = mailbox.reason { break reason; }
+                assert!(mailbox.retrying);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            assert_eq!(reason, "mailbox_unavailable");
             // The trusted-friend offer still appears after the local handoff.
             assert!(state.restore_backup_available().unwrap());
             let stale = RestoreOwnerBinding { root_reconcile: false, session_id: state.session_id,
