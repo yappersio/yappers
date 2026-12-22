@@ -3644,6 +3644,35 @@ mod tests {
         (root, host, a, b)
     }
 
+    /// An account task that ignores its abort until the test ends it, however slow the machine:
+    /// a swap reaches its drain deadline only after it shut the network down.
+    struct StuckTask {
+        release: std::sync::mpsc::Sender<()>,
+        ended: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl StuckTask {
+        fn spawn(runtime: &AccountRuntime, held: Option<Arc<DesktopState>>) -> Self {
+            let (entered, is_entered) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let (ending, ended) = std::sync::mpsc::channel();
+            runtime.spawn("stuck", async move {
+                entered.send(()).unwrap();
+                // Answers when the sender drops, so a failed test does not hang.
+                let _ = released.recv();
+                drop(held);
+                let _ = ending.send(());
+            });
+            is_entered.recv().unwrap();
+            Self { release, ended }
+        }
+
+        fn finish(self) {
+            drop(self.release);
+            self.ended.recv().unwrap();
+        }
+    }
+
     fn swap(host: &AccountHost, target: &SlotId, platform: &TestPlatform) -> SwapReport {
         tauri::async_runtime::block_on(host.swap_for_test(target.clone(), false, platform))
             .expect("test swap succeeds")
@@ -4210,19 +4239,14 @@ mod tests {
         let (_root, host, _a, b) = two_slots();
         host.set_drain_timeout(Duration::from_millis(30));
         let runtime = host.current_runtime().unwrap();
-        let (entered, is_entered) = std::sync::mpsc::channel();
-        runtime.spawn("stuck", async move {
-            entered.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(300));
-        });
-        is_entered.recv().unwrap();
+        let stuck = StuckTask::spawn(&runtime, None);
         drop(runtime);
         let log = Arc::new(Mutex::new(Vec::new()));
         let platform = TestPlatform::new(Arc::clone(&log));
         let report = swap(&host, &b, &platform);
         assert!(report.timed_out && !report.drained && report.restarted);
         assert!(platform.restart.load(Ordering::Acquire));
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        stuck.finish();
     }
 
     /// Finding 10: a timed-out swap that cannot write the registry restarts instead of
@@ -4239,12 +4263,7 @@ mod tests {
             }
         }));
         let runtime = host.current_runtime().unwrap();
-        let (entered, is_entered) = std::sync::mpsc::channel();
-        runtime.spawn("stuck", async move {
-            entered.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(300));
-        });
-        is_entered.recv().unwrap();
+        let stuck = StuckTask::spawn(&runtime, None);
         drop(runtime);
         let log = Arc::new(Mutex::new(Vec::new()));
         let platform = TestPlatform::new(Arc::clone(&log));
@@ -4252,7 +4271,7 @@ mod tests {
             tauri::async_runtime::block_on(host.swap_for_test(b, false, &platform)).unwrap();
         assert!(report.timed_out && report.restarted && !report.drained);
         assert!(platform.restart.load(Ordering::Acquire));
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        stuck.finish();
     }
 
     #[test]
@@ -4260,14 +4279,7 @@ mod tests {
         let (_root, host, _a, b) = two_slots();
         host.set_drain_timeout(Duration::from_millis(30));
         let runtime = host.current_runtime().unwrap();
-        let (entered, is_entered) = std::sync::mpsc::channel();
-        let held = Arc::clone(runtime.state());
-        runtime.spawn("stuck", async move {
-            entered.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            let _ = held.event_session_id();
-        });
-        is_entered.recv().unwrap();
+        let stuck = StuckTask::spawn(&runtime, Some(Arc::clone(runtime.state())));
         drop(runtime);
         let log = Arc::new(Mutex::new(Vec::new()));
         let platform = TestPlatform::new(Arc::clone(&log));
@@ -4279,7 +4291,7 @@ mod tests {
             host.failure(),
             Some(DesktopStartupFailure::AccountSwitchDrainTimeout)
         );
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        stuck.finish();
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -4288,14 +4300,7 @@ mod tests {
         let (_root, host, _a, b) = two_slots();
         host.set_drain_timeout(Duration::from_millis(30));
         let runtime = host.current_runtime().unwrap();
-        let (entered, is_entered) = std::sync::mpsc::channel();
-        let held = Arc::clone(runtime.state());
-        runtime.spawn("stuck", async move {
-            entered.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            let _ = held.event_session_id();
-        });
-        is_entered.recv().unwrap();
+        let stuck = StuckTask::spawn(&runtime, Some(Arc::clone(runtime.state())));
         drop(runtime);
         let log = Arc::new(Mutex::new(Vec::new()));
         let platform = TestPlatform::ios(Arc::clone(&log));
@@ -4313,7 +4318,7 @@ mod tests {
             Some(DesktopStartupFailure::AccountSwitchDrainTimeout)
         );
         assert_eq!(host.current_slot().unwrap(), b);
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        stuck.finish();
         // The timed-out swap stopped before step 8, so the target's light is still running.
         tauri::async_runtime::block_on(async {
             host.inactive
@@ -4352,21 +4357,20 @@ mod tests {
         let c = host.create_slot_for_test(0);
         host.set_drain_timeout(Duration::from_millis(30));
         let runtime = host.current_runtime().unwrap();
-        let (entered, is_entered) = std::sync::mpsc::channel();
-        let held = Arc::clone(runtime.state());
-        runtime.spawn("stuck", async move {
-            entered.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            let _ = held.event_session_id();
-        });
-        is_entered.recv().unwrap();
+        let stuck = StuckTask::spawn(&runtime, Some(Arc::clone(runtime.state())));
         drop(runtime);
         let log = Arc::new(Mutex::new(Vec::new()));
         let report = swap(&host, &b, &TestPlatform::ios(Arc::clone(&log)));
         assert!(report.timed_out && !report.drained);
 
-        host.set_drain_timeout(Duration::from_secs(2));
+        // The task ends while the second swap drains.
+        host.set_drain_timeout(Duration::from_secs(20));
+        let finishing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            stuck.finish();
+        });
         let report = swap(&host, &c, &TestPlatform::ios(log));
+        finishing.join().unwrap();
         assert!(report.drained && !report.timed_out);
         assert_eq!(host.current_slot().unwrap(), c);
         let a_dir = host.slot_dir(&a).unwrap();
