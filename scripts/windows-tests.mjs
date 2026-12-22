@@ -2,9 +2,9 @@
 // only Windows compiles, and those scripts/windows-required-tests.txt names. Read from the
 // source, so a new Windows test joins by itself.
 //
-// Usage: node scripts/windows-tests.mjs names|filters [--not] PACKAGE...
-//   names    one test path per line, for scripts/check-required-tests.mjs
-//   filters  the same tests as libtest filters: a module's path when all its tests are chosen
+// Usage: node scripts/windows-tests.mjs [--not] PACKAGE...
+// prints one test path per line, for scripts/check-required-tests.mjs. windows-test-runner.mjs
+// runs them.
 // It reads rustfmt's layout (an item ends at a `}` as deep as its first line), not all of Rust.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -170,37 +170,13 @@ export function windowsTests() {
   return packages;
 }
 
-// The fewest filters that choose every chosen test: a module's path stands for its tests when
-// all of them are chosen.
-export function filtersFor(tests) {
-  const filters = new Set();
-  for (const { name, chosen } of tests) {
-    if (!chosen) continue;
-    const parts = name.split("::");
-    let filter = name;
-    for (let depth = parts.length - 1; depth > 0; depth--) {
-      const module = `${parts.slice(0, depth).join("::")}::`;
-      if (tests.some((test) => test.name.startsWith(module) && !test.chosen)) break;
-      filter = module;
-    }
-    filters.add(filter);
-  }
-  return [...filters].filter((filter) => ![...filters].some((other) => other !== filter && other.endsWith("::") && filter.startsWith(other)));
-}
-
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const [what, ...rest] = process.argv.slice(2);
-  const except = rest[0] === "--not";
-  const asked = except ? rest.slice(1) : rest;
+  const args = process.argv.slice(2);
+  const except = args[0] === "--not";
+  const asked = except ? args.slice(1) : args;
   const packages = windowsTests();
   const unknown = asked.filter((name) => !packages.has(name));
-  if (!["names", "filters"].includes(what) || asked.length === 0 || unknown.length > 0) throw new Error(`usage: windows-tests.mjs names|filters [--not] PACKAGE...; unknown: ${unknown.join(" ")}`);
-  const tests = [...packages].filter(([name]) => asked.includes(name) !== except).map(([, found]) => found);
-  const lines = what === "names"
-    ? tests.flat().filter(({ chosen, certain }) => chosen && certain).map(({ name }) => name)
-    : tests.flatMap(filtersFor);
-  const output = [...new Set(lines)].join("\n");
-  // A Windows command line holds 32,767 characters.
-  if (what === "filters" && output.length > 30_000) throw new Error(`the filters take ${output.length} characters; split the job by package`);
-  console.log(output);
+  if (asked.length === 0 || unknown.length > 0) throw new Error(`usage: windows-tests.mjs [--not] PACKAGE...; unknown: ${unknown.join(" ")}`);
+  const tests = [...packages].filter(([name]) => asked.includes(name) !== except).flatMap(([, found]) => found);
+  console.log([...new Set(tests.filter(({ chosen, certain }) => chosen && certain).map(({ name }) => name))].join("\n"));
 }

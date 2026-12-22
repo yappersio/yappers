@@ -242,7 +242,7 @@ jobs:
     name: Windows test (${{ matrix.part }})
     if: inputs.full == true
     runs-on: windows-latest
-    timeout-minutes: 150
+    timeout-minutes: 200
     strategy:
       fail-fast: false
       matrix:
@@ -250,9 +250,15 @@ jobs:
           - part: app
             packages: -p hub-app -p dev-cli -p hub-core -p hub-crypto
             tests: hub-app dev-cli hub-core hub-crypto
+            # hub-app's own tests take 11 GB to compile (measured) and hub-app itself 6 GB, on a
+            # runner with 8 GB. One small test that needs hub-app is compiled first, then the
+            # rest one at a time. The same packages, so nothing is compiled twice.
+            first: --test smoke
+            jobs: 1
           - part: everything else
             packages: --workspace --exclude hub-app --exclude dev-cli --exclude hub-core --exclude hub-crypto
             tests: --not hub-app dev-cli hub-core hub-crypto
+            jobs: 2
     env:
       # debug=0 still leaves the linker emitting a PDB for each MSVC test binary,
       # so force /DEBUG:NONE to skip PDB generation entirely and defeat LNK1140.
@@ -308,26 +314,31 @@ jobs:
           workspaces: . -> ${{ steps.target.outputs.relative }}
           cache-on-failure: true
 
-      - name: Compile every test
-        shell: bash
-        run: cargo test --locked ${{ matrix.packages }} --lib --bins --tests --no-run
-
-      # Every failure of a run is listed, not only the first crate's.
-      - name: Run the tests only Windows can prove
+      # One cargo call: a second one compiles the desktop app again, whose build script watches
+      # .git. Every failure of a run is listed, not only the first crate's. Free memory and disk
+      # are printed, because a runner that runs out of memory dies without a log.
+      - name: Compile every test and run those only Windows can prove
         id: tests
         shell: bash
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: node ${{ github.workspace }}\scripts\windows-test-runner.mjs
         run: |
-          node scripts/windows-tests.mjs filters ${{ matrix.tests }} > "$RUNNER_TEMP/filters.txt"
-          mapfile -t filters < "$RUNNER_TEMP/filters.txt"
-          test "${#filters[@]}" -gt 0
-          cargo test --locked ${{ matrix.packages }} --lib --bins --tests --no-fail-fast -- \
-            --test-threads=2 "${filters[@]}" 2>&1 | tee "$RUNNER_TEMP/tests.log"
+          (while sleep 120; do
+            echo "free: $(awk '/^MemFree|^SwapFree/ { printf "%s %d MB  ", $1, $2 / 1024 }' /proc/meminfo) disk $(df -h "$CARGO_TARGET_DIR" | awk 'END { print $4 }')"
+          done) &
+          trap "kill $!" EXIT
+          if [ -n "${{ matrix.first }}" ]; then
+            cargo test --locked ${{ matrix.packages }} ${{ matrix.first }} --no-run
+          fi
+          cargo test --locked -j ${{ matrix.jobs }} ${{ matrix.packages }} --lib --bins --tests --no-fail-fast -- \
+            --test-threads=2 2>&1 | tee "$RUNNER_TEMP/tests.log"
 
       - name: Require every one of them to have passed
         if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         shell: bash
         run: |
-          node scripts/windows-tests.mjs names ${{ matrix.tests }} > "$RUNNER_TEMP/names.txt"
+          node scripts/windows-tests.mjs ${{ matrix.tests }} > "$RUNNER_TEMP/names.txt"
+          test -s "$RUNNER_TEMP/names.txt"
           node scripts/check-required-tests.mjs "$RUNNER_TEMP/tests.log" "$RUNNER_TEMP/names.txt"
 
   # Its scenarios still describe the interface before the rebuild (the onboarding and Home

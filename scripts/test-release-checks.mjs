@@ -12,7 +12,8 @@ import { notesProblems, secretProblems, updaterProblems, versionProblems } from 
 import { installedProvenance } from "./release-provenance.mjs";
 import { missingTests } from "./check-required-tests.mjs";
 import { parts } from "./windows-full-parts.mjs";
-import { filtersFor, onlyWindows, onWindows, testsOf, windowsTests } from "./windows-tests.mjs";
+import { chosenOf, chunksOf } from "./windows-test-runner.mjs";
+import { onlyWindows, onWindows, testsOf, windowsTests } from "./windows-tests.mjs";
 
 const base64 = (text) => Buffer.from(text).toString("base64");
 const keyId = Buffer.from("0102030405060708", "hex");
@@ -243,9 +244,22 @@ mod tests;
       ["in_a_windows_file", true],
     ]);
     assert.deepEqual(found.filter(({ chosen }) => !chosen).map(({ name }) => name), ["plain::tests::ordinary", "with_windows_setup"]);
-    assert.deepEqual(filtersFor(found), ["plain::tests::on_windows", "plain::tests::ignored_on_windows", "native::", "startup::", "in_a_windows_file"]);
   } finally {
     rmSync(folder, { recursive: true });
+  }
+});
+
+test("the Windows runner takes exactly the chosen tests, in chunks a command line holds", () => {
+  const chosen = new Set(["tests::one", "other::tests::two", "of_another_program"]);
+  const listing = "tests::one: test\r\ntests::one_more: test\nother::tests::two: test\na::tests::one: test\ntests::speed: benchmark\n";
+  assert.deepEqual(chosenOf(listing, chosen), ["tests::one", "other::tests::two"]);
+  assert.deepEqual(chunksOf([]), []);
+  assert.deepEqual(chunksOf(["aaa", "bbb", "ccc"], 8), [["aaa", "bbb"], ["ccc"]]);
+  // A program with none of them runs nothing: libtest without a name would run every test.
+  for (const tests of windowsTests().values()) {
+    const names = tests.filter((entry) => entry.chosen).map(({ name }) => name);
+    assert.deepEqual(chunksOf(names).flat(), names);
+    for (const chunk of chunksOf(names)) assert.ok(chunk.length > 0 && chunk.join(" ").length <= 30_000);
   }
 });
 
