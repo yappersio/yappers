@@ -29,6 +29,8 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
+  # Test threads get the stack the app gives its own workers, and room for a debug build.
+  RUST_MIN_STACK: "16777216"
   RUSTFLAGS: "-C link-arg=/DEBUG:NONE"
 
 jobs:

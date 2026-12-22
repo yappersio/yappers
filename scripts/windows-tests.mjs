@@ -150,7 +150,11 @@ export function testsOf(folder) {
   for (const name of ["lib.rs", "main.rs"]) if (existsSync(path.join(source, name))) start(path.join(source, name), source, false);
   for (const kind of ["src/bin", "tests"]) {
     const directory = path.join(folder, kind);
-    if (existsSync(directory)) for (const name of readdirSync(directory)) if (name.endsWith(".rs")) start(path.join(directory, name), directory, kind === "tests");
+    if (existsSync(directory)) for (const name of readdirSync(directory)) if (name.endsWith(".rs")) {
+      const before = found.length;
+      start(path.join(directory, name), directory, kind === "tests");
+      for (const test of found.slice(before)) test.file = `${kind}/${name}`;
+    }
   }
   return found;
 }
@@ -163,9 +167,11 @@ export function windowsTests() {
   for (const line of readFileSync(path.join(root, "scripts/windows-required-tests.txt"), "utf8").split(/\r?\n/)) {
     const entry = line.trim();
     if (!entry || entry.startsWith("#")) continue;
-    const named = [...packages.values()].flat().filter((test) => under(test.name, entry));
+    // `!` leaves out a test, or every test of a file of tests.
+    const out = entry.startsWith("!"), wanted = out ? entry.slice(1) : entry;
+    const named = [...packages.values()].flat().filter((test) => under(test.name, wanted) || test.file === wanted);
     if (named.length === 0) throw new Error(`scripts/windows-required-tests.txt names no test: ${entry}`);
-    for (const test of named) test.chosen = true;
+    for (const test of named) test.chosen = !out;
   }
   return packages;
 }

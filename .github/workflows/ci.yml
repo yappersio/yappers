@@ -260,6 +260,8 @@ jobs:
             tests: --not hub-app dev-cli hub-core hub-crypto
             jobs: 2
     env:
+      # Test threads get the stack the app gives its own workers, and room for a debug build.
+      RUST_MIN_STACK: "16777216"
       # debug=0 still leaves the linker emitting a PDB for each MSVC test binary,
       # so force /DEBUG:NONE to skip PDB generation entirely and defeat LNK1140.
       # This flag is MSVC-only, so it stays scoped to this Windows job and never

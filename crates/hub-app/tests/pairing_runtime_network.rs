@@ -584,8 +584,10 @@ async fn inline_to_paged_authorization_restart_recovers_and_finalizes_device_onl
     .expect("authorized-before-bootstrap recovery must not hang");
 }
 
+/// The account admitted this device before the cancel, so a cancel keeps its keys for recovery,
+/// also over a restart. Only the explicit return to setup discards them.
 #[tokio::test]
-async fn cancellation_after_bootstrap_discards_local_attempt_and_preserves_imports() {
+async fn cancellation_after_bootstrap_keeps_the_admitted_device_until_the_return_to_setup() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let approver_directory = tempfile::tempdir().unwrap();
         let joiner_directory = tempfile::tempdir().unwrap();
@@ -635,7 +637,7 @@ async fn cancellation_after_bootstrap_discards_local_attempt_and_preserves_impor
         .await
         .expect("approver attempt");
         let result = joiner_task.await.unwrap();
-        assert!(matches!(result, Err(DevicePairingError::Cancelled)));
+        assert!(matches!(result, Err(DevicePairingError::RecoveryRequired)));
         assert!(joiner.store().local_identity().unwrap().is_none());
         let server = approver_result.unwrap();
         let account_id = server.report().account_id;
@@ -648,9 +650,32 @@ async fn cancellation_after_bootstrap_discards_local_attempt_and_preserves_impor
             .get(account_id, manifest_id)
             .unwrap()
             .unwrap();
-        assert!(joiner.store().pending_paired_identity().unwrap().is_none());
-        assert!(joiner.store().current_pairing_attempt().unwrap().is_none());
+        let kept = |store: &hub_store::Store| {
+            let attempt = store.current_pairing_attempt().unwrap().unwrap();
+            assert_eq!(attempt.session_id, old_session);
+            assert!(attempt.authorization_bound && !attempt.discarding);
+            store
+                .pending_paired_identity()
+                .unwrap()
+                .unwrap()
+                .device_id()
+        };
+        let device = kept(joiner.store());
         drop(joiner);
+
+        let restarted = HubApp::open(Some(joiner_directory.path())).unwrap();
+        assert_eq!(kept(restarted.store()), device);
+        assert!(restarted.store().local_identity().unwrap().is_none());
+        restarted
+            .store()
+            .request_pairing_discard(old_session)
+            .unwrap();
+        restarted
+            .store()
+            .finish_pairing_discard(old_session)
+            .await
+            .unwrap();
+        drop(restarted);
 
         let reopened = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
         assert!(reopened.store().local_identity().unwrap().is_none());

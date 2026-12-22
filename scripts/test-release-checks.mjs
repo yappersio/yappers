@@ -267,6 +267,10 @@ test("a release runs every Windows test in one of its parts, and the full suite 
   const packages = windowsTests();
   const chosen = [...packages.values()].flat().filter((entry) => entry.chosen);
   assert.ok(chosen.length > 900 && chosen.length < 3_000, `${chosen.length} chosen tests`);
+  for (const file of ["tests/sibling_mailbox_carrier.rs", "tests/sibling_sync_latency.rs"]) {
+    const left = packages.get("hub-app").filter((entry) => entry.file === file);
+    assert.ok(left.length > 0 && left.every((entry) => !entry.chosen), file);
+  }
   // The one test that must not lose its proof: a real key store, two devices.
   assert.ok(chosen.some(({ name }) => name.endsWith("a_long_history_is_checkpointed_at_pairing_and_the_joiner_installs_it")));
 

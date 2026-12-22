@@ -92,3 +92,12 @@ connected_peers::
 # Failed in release run 50685007205 without being behind cfg(windows)
 account_network_supervisor::current_service_tests::partial::pairing_during_a_store_outage_still_submits_an_offline_dm_to_the_healthy_store
 dm_history_share::requester_tests::a_grant_that_expires_between_pages_ends_cleanly_and_keeps_what_arrived
+
+# Left out, though only Windows compiles them: several whole devices run in one process against
+# time limits. The sibling tests miss theirs on a hosted runner's two cores and on one core of a
+# fast PC, and pass on that PC at full speed. The pairing test's step takes 13 to 15 s in a debug
+# build on any machine, against a read limit of 15 s, and 1 to 3 s in an optimized one. Run them
+# optimized on a real PC before a release; ci-release-gates.md has the command.
+!tests/sibling_mailbox_carrier.rs
+!tests/sibling_sync_latency.rs
+!inline_to_paged_authorization_restart_recovers_and_finalizes_device_only_identity
