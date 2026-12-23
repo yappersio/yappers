@@ -263,6 +263,50 @@ fn standing_from_accepted(
         .collect()
 }
 
+/// The friendships of [`standing_friendships_in_view`] that are no newer than one a removal
+/// ended. A removal ends the friendships its author knows: a device that learned of the
+/// friendship from a re-sync answer alone never saw the earlier acceptance, which would keep the
+/// pair friends for everyone else.
+pub(crate) fn outlived_friendships_in_view(
+    app: &HubApp,
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<Vec<(RelationshipEventId, FriendRequestId)>, AcceptFriendRequestError> {
+    let accepted = crate::account_view_publication::accepted_pair_events(
+        app.store(),
+        local_account,
+        peer_account,
+        checkpoint,
+    )
+    .map_err(|error| {
+        AcceptFriendRequestError::Rebuild(crate::RebuildAccountViewError::from(error))
+    })?;
+    let removed = accepted
+        .iter()
+        .filter(|event| event.kind == hub_viewbase::PublicRelationshipEventKind::Removed)
+        .filter_map(|event| event.referenced_event_id)
+        .collect::<BTreeSet<_>>();
+    // Compared with the acceptance that ended, never with the removal: a friendship made anew
+    // after the removal is newer than both.
+    let Some(newest_ended) = accepted
+        .iter()
+        .filter(|event| removed.contains(&event.event_id))
+        .map(|event| event.created_at_ms)
+        .max()
+    else {
+        return Ok(Vec::new());
+    };
+    let outlived = accepted
+        .iter()
+        .filter(|event| event.created_at_ms <= newest_ended)
+        .map(|event| event.event_id)
+        .collect::<BTreeSet<_>>();
+    let mut standing = standing_from_accepted(accepted);
+    standing.retain(|(event_id, _)| outlived.contains(event_id));
+    Ok(standing)
+}
+
 /// Where the next event of a lane goes (ADR 0065).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LanePlace {

@@ -702,6 +702,11 @@ impl FriendRequestIngress {
         {
             tracing::warn!(%error, "friend re-sync: the friend's history copy was ignored");
         }
+        // A removal names the friendship its author knew; an older one is ended here.
+        if published && payload.removes {
+            self.app
+                .schedule_friend_resync(envelope.to_account, envelope.from_account);
+        }
         // The receipt's commit wrote the packet's activity row (P-ACCOUNT-LOG AL2).
         let _ = self.app.publish_state_invalidation(
             envelope.to_account,
@@ -970,6 +975,8 @@ struct DecodedPayload {
     return_hub_card: hub_core::hub_card::HubCard,
     /// A re-sync acceptance's copy of this account's own older events (test round #32).
     history: Option<hub_core::relationship::RelationshipLaneEvents>,
+    /// Whether the decision removes this account as a friend.
+    removes: bool,
 }
 
 fn decode_payload(
@@ -979,8 +986,12 @@ fn decode_payload(
 ) -> Result<DecodedPayload, FriendIngressError> {
     let payload = decode_canonical_body::<FriendDecisionPayload>(plaintext)?;
     payload.validate_for_accounts(sender, receiver)?;
-    let target_event = payload.target_event()?.unsigned.event_id;
+    let target = payload.target_event()?;
+    let target_event = target.unsigned.event_id;
+    let removes = target.unsigned.id_body.event_kind
+        == hub_core::wire::RelationshipEventKind::CONTACT_REMOVED;
     Ok(DecodedPayload {
+        removes,
         proof: payload.proof,
         target_event,
         return_hub_card: payload.return_hub_card,

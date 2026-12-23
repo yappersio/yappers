@@ -133,6 +133,25 @@ pub(super) fn run_check(
         if cancel.is_cancelled() {
             break;
         }
+        match app.friend_private_decisions().end_outlived_friendships(
+            device,
+            local,
+            peer,
+            hub_core::time::unix_now_ms_saturating(),
+        ) {
+            // The friendship is over: no request of before it is answered.
+            Ok(ended) if ended > 0 => {
+                tracing::info!(
+                    ended,
+                    "friend re-sync: a removal ended an older friendship too"
+                );
+                continue;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "friend re-sync: a removed friend's older friendship stays")
+            }
+        }
         if let Err(error) = settle_crossed_request(app, device, checkpoint, local, peer) {
             tracing::warn!(%error, "friend re-sync: a crossed request stays open");
         }

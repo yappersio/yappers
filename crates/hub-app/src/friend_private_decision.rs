@@ -21,7 +21,9 @@ use crate::{
     AcceptFriendRequestError, EndedFriendship, HubApp, LocalHubCardError, RebuildAccountViewError,
     RelationshipCloseIntent, RelationshipDeliveryKey, SettleWait,
     account_view_publication::lost_view_publication,
-    relationship_authoring::{standing_friendships_for_peers, standing_friendships_in_view},
+    relationship_authoring::{
+        outlived_friendships_in_view, standing_friendships_for_peers, standing_friendships_in_view,
+    },
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
     },
@@ -775,6 +777,38 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             created_at_ms,
             view.checkpoint(),
         )
+    }
+
+    /// Ends the friendships with `peer_account` that a removal should have ended but its author
+    /// did not know ([`outlived_friendships_in_view`]), so removing a friend on any device ends
+    /// the friendship for both sides. Returns how many it ended.
+    pub(crate) fn end_outlived_friendships(
+        &self,
+        device: &DeviceKeyBundle,
+        account_id: AccountId,
+        peer_account: AccountId,
+        created_at_ms: u64,
+    ) -> Result<usize, FriendPrivateDecisionError> {
+        // The lock comes before the read, as in `end_standing_friendships_current`.
+        let ended = {
+            let _ending = self
+                .app
+                .friendship_endings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (view, _) = self
+                .app
+                .friend_view(account_id, SettleWait::Wait)
+                .map_err(|error| end_friendship_error(error.into()))?;
+            let outlived =
+                outlived_friendships_in_view(self.app, view.checkpoint(), account_id, peer_account)
+                    .map_err(end_friendship_error)?;
+            self.end_standing_friendships_standing(device, peer_account, created_at_ms, outlived)?
+        };
+        if !ended.is_empty() {
+            self.app.signal_delivery_retry(account_id, peer_account);
+        }
+        Ok(ended.len())
     }
 
     fn end_standing_friendships_in_view_locked(

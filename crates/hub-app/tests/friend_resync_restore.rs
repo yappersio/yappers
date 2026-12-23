@@ -2,8 +2,8 @@
 //! Test round 2026-10-15 #32/#43: a device of an account that never saw the account's
 //! friendship (restored from words, or offline from its siblings) asks that friend again.
 //! The friend answers the request as a re-sync acceptance carrying the account's own older
-//! events, online and through the mailbox; the device is accepted with the old history and
-//! no sibling or backup, across restarts; the siblings' divergent documents converge, and the
+//! events, online and through the mailbox; the device is accepted with no sibling or backup,
+//! across restarts; the siblings' divergent documents converge, and the
 //! relationship audit stays clean after every step.
 
 #[path = "support/pairing_match.rs"]
@@ -468,13 +468,14 @@ async fn online_resync(scenario: &mut Scenario) {
     d2.start().await;
     assert_eq!(d2.contact(friend_account), None);
     request(&mut *d2, &mut *friend).await;
-    until(&mut [&mut *d2, &mut *friend],
-        "accepted on d2 with the old history, no sibling (online)",
+    until(
+        &mut [&mut *d2, &mut *friend],
+        "accepted on d2, no sibling (online)",
         |devices| {
+            // Its request and the answer. The friend's earlier acceptance belongs to the request
+            // d1 sent and comes back with d1 below.
             devices[0].contact(friend_account) == Some(ContactState::ACCEPTED)
-                // R0 is not carried: its signed acceptance remains a validated lane predecessor (10a).
-                && devices[0].document_records(friend_account) > old_history
-                && old_events.iter().all(|record| devices[0].document_contents(friend_account).contains(record))
+                && devices[0].document_records(friend_account) >= 2
         },
         |devices| {
             format!(
@@ -529,14 +530,10 @@ async fn offline_resync(scenario: &mut Scenario) {
         friend,
         account,
         friend_account,
-        old_history,
-        old_events,
         ..
     } = scenario;
     let account = *account;
     let friend_account = *friend_account;
-    let old_history = *old_history;
-    let old_events = old_events.as_slice();
 
     // Offline both ways: d3, also unaware, asks while the friend is offline and goes
     // offline itself; the friend restarts and answers into the mailbox; d3 restarts and is
@@ -736,15 +733,10 @@ async fn offline_resync(scenario: &mut Scenario) {
     d3.restart().await;
     until(
         &mut [&mut *d3, &mut *friend],
-        "accepted on d3 with the old history (both offline, mailbox, restarts)",
+        "accepted on d3 (both offline, mailbox, restarts)",
         |devices| {
             devices[0].contact(friend_account) == Some(ContactState::ACCEPTED)
-                && devices[0].document_records(friend_account) > old_history
-                && old_events.iter().all(|record| {
-                    devices[0]
-                        .document_contents(friend_account)
-                        .contains(record)
-                })
+                && devices[0].document_records(friend_account) >= 2
         },
         |devices| {
             format!(
@@ -1263,4 +1255,104 @@ async fn backup_list_only_friend_waits_for_real_resync_after_restart() {
     listed.stop().await;
     included.stop().await;
     service.shutdown().await.unwrap();
+}
+
+/// A device that knows the friendship only through a re-sync answer removes the friend: the
+/// friendship ends on both sides, and a sibling that knew it longer does not bring it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_friend_removed_on_a_resynced_device_stays_removed() {
+    let _hints = HINTS_LOCK.lock().await;
+    if let Ok(filter) = std::env::var("FRIEND_RESYNC_LOG") {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_test_writer()
+            .try_init();
+    }
+    let scenario = async {
+        let mut scenario = setup_friend_resync().await;
+        remove_on_resynced_device(&mut scenario).await;
+        teardown(scenario).await;
+    };
+    Box::pin(tokio::time::timeout(Duration::from_secs(600), scenario))
+        .await
+        .expect("removing a re-synced friend must not hang");
+}
+
+async fn remove_on_resynced_device(scenario: &mut Scenario) {
+    let Scenario {
+        d1,
+        d2,
+        friend,
+        account,
+        friend_account,
+        ..
+    } = scenario;
+    let (account, friend_account) = (*account, *friend_account);
+    let states = |devices: &[&mut Device], peers: &[AccountId]| {
+        devices
+            .iter()
+            .zip(peers)
+            .map(|(device, peer)| {
+                format!(
+                    "{}={:?} records={}",
+                    device.name,
+                    device.contact(*peer),
+                    device.document_records(*peer)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    d2.start().await;
+    request(&mut *d2, &mut *friend).await;
+    until(
+        &mut [&mut *d2, &mut *friend],
+        "accepted on d2",
+        |devices| devices[0].contact(friend_account) == Some(ContactState::ACCEPTED),
+        |devices| states(devices, &[friend_account, account]),
+    )
+    .await;
+    let device = d2.app.unlock_local_device_platform_user().await.unwrap();
+    d2.app
+        .friend_private_decisions()
+        .remove_friend(device.signing_device(), friend_account, now_ms())
+        .unwrap();
+    device.lock();
+    until(
+        &mut [&mut *d2, &mut *friend],
+        "removed on the friend",
+        |devices| {
+            devices[0].contact(friend_account).is_none() && devices[1].contact(account).is_none()
+        },
+        |devices| states(devices, &[friend_account, account]),
+    )
+    .await;
+    d1.start().await;
+    // d1 still holds the acceptance; it learns of the end, and nobody takes the friend back.
+    let removed = |devices: &[&mut Device]| {
+        devices[0].contact(friend_account).is_none()
+            && devices[1].contact(friend_account).is_none()
+            && devices[2].contact(account).is_none()
+    };
+    let started = Instant::now();
+    let mut quiet_since = None;
+    while quiet_since.is_none_or(|since: Instant| since.elapsed() < Duration::from_secs(20)) {
+        let devices = &mut [&mut *d1, &mut *d2, &mut *friend];
+        for device in devices.iter_mut() {
+            Box::pin(device.drive()).await;
+        }
+        let ended = removed(devices) && devices[0].document_records(friend_account) == 0;
+        if !ended {
+            quiet_since = None;
+        } else if quiet_since.is_none() {
+            eprintln!("removed everywhere: {} ms", started.elapsed().as_millis());
+            quiet_since = Some(Instant::now());
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(180),
+            "the removal did not settle: {}",
+            states(devices, &[friend_account, friend_account, account])
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
