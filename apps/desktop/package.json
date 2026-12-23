@@ -25,7 +25,6 @@
     "preview:commit": "node e2e/preview/commit-owned.mjs",
     "test:unit": "vitest run --configLoader runner --exclude e2e/runtime/harness.test.mjs",
     "test:visual": "node e2e/visual/self-test.mjs && node e2e/visual/run.mjs && node e2e/visual/plan-001-evidence.mjs && node e2e/visual/plan-001-evidence.mutation.mjs",
-    "test:visual:ci": "node e2e/visual/run.mjs --ci-artifact",
     "test:utility-inventory": "node e2e/utility/inventory-validator.mjs && node e2e/utility/inventory-mutation.mjs",
     "test:ui-shell": "npm run test:utility-inventory && node e2e/product-shell-smoke.mjs",
     "smoke:workspace": "node e2e/workspace-runtime-smoke.mjs && node e2e/workspace-navigation-smoke.mjs && node e2e/workspace-floating-smoke.mjs && node e2e/workspace-layout-motion-smoke.mjs && node e2e/workspace-row-reorder-smoke.mjs && node e2e/workspace-guided-drop-smoke.mjs && node e2e/workspace-live-drag-smoke.mjs && node e2e/workspace-drag-morph-smoke.mjs",

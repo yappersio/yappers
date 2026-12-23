@@ -10,6 +10,25 @@ messages for a device that is offline.
 Yappers is alpha software (version 0.0.3). Wire and storage formats may still
 change, and the code has not had an external security audit.
 
+## Features
+
+- **Direct messages and groups**, end-to-end encrypted, also delivered when the
+  other side is offline.
+- **Spaces** with text channels, voice rooms, forums, threads, roles and
+  permissions.
+- **Voice rooms, calls and screen share.**
+- **Files and photos**, sent from device to device. Location data is removed
+  from photos.
+- **Polls, stickers and a soundboard.**
+- **Yapps**: small sandboxed apps inside a chat, without internet access.
+- **Bots** you run yourself, and AI agents over MCP with limited permissions and
+  a visible AI mark.
+- **Up to 32 devices** on one account, paired by QR code, with encrypted backups
+  that friends can keep for you.
+- **Private connection mode**, which keeps your IP address from other people.
+- **Self-hosting** of the relay, the mailbox and the bot server.
+- Seven looks and six languages, on Windows, macOS, Linux, Android and iOS.
+
 ## How it works
 
 - **Identity.** An account is a key pair restored from recovery words. Each
