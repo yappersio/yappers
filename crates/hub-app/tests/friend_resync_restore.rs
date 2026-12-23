@@ -1341,7 +1341,7 @@ async fn remove_on_resynced_device(scenario: &mut Scenario) {
         for device in devices.iter_mut() {
             Box::pin(device.drive()).await;
         }
-        let ended = removed(devices) && devices[0].document_records(friend_account) == 0;
+        let ended = removed(devices);
         if !ended {
             quiet_since = None;
         } else if quiet_since.is_none() {

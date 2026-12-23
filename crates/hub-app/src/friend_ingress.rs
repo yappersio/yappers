@@ -307,6 +307,7 @@ impl FriendRequestIngress {
         &self,
         local_account: hub_core::ids::AccountId,
         peer_account: hub_core::ids::AccountId,
+        removes: bool,
     ) -> Result<NewRelationshipAdmission, FriendIngressError> {
         let blocked = self
             .app
@@ -315,6 +316,18 @@ impl FriendRequestIngress {
             .is_some();
         if blocked {
             return Ok(NewRelationshipAdmission::Refuse);
+        }
+        // A removed friend's own removal ends a friendship this device never knew but a sibling
+        // may still hold. The receipt settles it for the whole account, so it is kept for them.
+        if removes
+            && !self
+                .app
+                .store()
+                .relationships()
+                .retired_incarnations(local_account, peer_account)?
+                .is_empty()
+        {
+            return Ok(NewRelationshipAdmission::Admit);
         }
         let (view, _) = self
             .app
@@ -602,7 +615,11 @@ impl FriendRequestIngress {
             historical_governance,
         )?;
 
-        let admission = self.admits_new_relationship(envelope.to_account, envelope.from_account)?;
+        let admission = self.admits_new_relationship(
+            envelope.to_account,
+            envelope.from_account,
+            payload.removes,
+        )?;
         let (growth_view, growth_receipt) = self
             .app
             .friend_view(envelope.to_account, SettleWait::Skip)
