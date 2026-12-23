@@ -59,6 +59,8 @@ const RESYNC_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// At most [`PEER_ANSWERS`] re-sync acceptances per peer in this window, whatever it sends.
 const PEER_WINDOW: Duration = Duration::from_secs(10 * 60);
 const PEER_ANSWERS: u8 = 4;
+/// How long a removed friend's older friendship waits before it is ended again after a failure.
+const OUTLIVED_RETRY: Duration = Duration::from_secs(30);
 /// Queued checks; a full queue drops the check, which the next start repeats.
 const QUEUE: usize = 64;
 /// Peers waiting for their manifest before their request can be checked. Bound class: in-memory

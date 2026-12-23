@@ -22,7 +22,8 @@ use crate::{
     RelationshipCloseIntent, RelationshipDeliveryKey, SettleWait,
     account_view_publication::lost_view_publication,
     relationship_authoring::{
-        outlived_friendships_in_view, standing_friendships_for_peers, standing_friendships_in_view,
+        outlived_friendships_in_view, pair_holds_removal, standing_friendships_for_peers,
+        standing_friendships_in_view,
     },
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
@@ -34,6 +35,12 @@ const MAX_SOURCE_HEAD_RETRIES: usize = 4;
 pub struct FriendPrivateDecisionAuthoring<'app> {
     app: &'app HubApp,
 }
+
+/// How many retired friendships of one former friend still make this account sign a RETIRE for
+/// a friendship only its other devices know.
+///
+/// bound: object -- one former friend's retired incarnations; past it their removals are dropped.
+const MAX_RETIRED_FOR_SIBLINGS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FriendPrivateDecisionKind {
@@ -398,25 +405,34 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         peer: AccountId,
         created_at_ms: u64,
     ) -> Result<Option<OperationId>, FriendPrivateDecisionError> {
+        // The removal retired here is the only sign that an older friendship must end too, so
+        // that one ends first; until it can, the removal stays.
+        self.end_outlived_friendships(device, self.local_account()?, peer, created_at_ms)?;
         self.retire_ended_settled(device, peer, created_at_ms, SettleWait::Wait)
+    }
+
+    fn local_account(&self) -> Result<AccountId, FriendPrivateDecisionError> {
+        Ok(self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
+            .account_id())
     }
 
     /// The network runtime's retirement of an ended pair (REL-2): a pair with no contact that
     /// holds nothing of this account's -- a stranger who asked and withdrew -- is forgotten as
     /// the expiry sweep forgets it, never retired, so a stranger can never make this account
-    /// sign operations or grow its retired set. Any other ended pair is retired.
+    /// sign operations or grow its retired set. Any other ended pair is retired, a former
+    /// friend's removal included: a sibling learns from that RETIRE that a friendship this
+    /// device never knew has ended.
     pub(crate) fn forget_or_retire_ended(
         &self,
         device: &DeviceKeyBundle,
         peer: AccountId,
         created_at_ms: u64,
     ) -> Result<Option<OperationId>, FriendPrivateDecisionError> {
-        let account = self
-            .app
-            .store()
-            .local_identity()?
-            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
-            .account_id();
+        let account = self.local_account()?;
         let (view, _) = self.app.friend_view(account, SettleWait::Wait)?;
         if view
             .checkpoint()
@@ -426,6 +442,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .as_slice()
             .iter()
             .all(|contact| contact.peer_account != peer)
+            && !self.owes_siblings_a_removal(account, peer)?
             && self
                 .app
                 .store()
@@ -439,6 +456,24 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             return Ok(None);
         }
         self.retire_ended(device, peer, created_at_ms)
+    }
+
+    /// Whether the pair holds a former friend's own removal. Such a friend can sign removals of
+    /// invented friendships, so past [`MAX_RETIRED_FOR_SIBLINGS`] the pair is forgotten instead.
+    fn owes_siblings_a_removal(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+    ) -> Result<bool, FriendPrivateDecisionError> {
+        let retired = self
+            .app
+            .store()
+            .relationships()
+            .retired_incarnations(account, peer)?
+            .len();
+        Ok((1..MAX_RETIRED_FOR_SIBLINGS).contains(&retired)
+            && pair_holds_removal(self.app, account, peer, Some(peer))
+                .map_err(end_friendship_error)?)
     }
 
     fn retire_ended_settled(
@@ -789,6 +824,11 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         peer_account: AccountId,
         created_at_ms: u64,
     ) -> Result<usize, FriendPrivateDecisionError> {
+        if !pair_holds_removal(self.app, account_id, peer_account, None)
+            .map_err(end_friendship_error)?
+        {
+            return Ok(0);
+        }
         // The lock comes before the read, as in `end_standing_friendships_current`.
         let ended = {
             let _ending = self

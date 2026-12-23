@@ -282,29 +282,78 @@ pub(crate) fn outlived_friendships_in_view(
     .map_err(|error| {
         AcceptFriendRequestError::Rebuild(crate::RebuildAccountViewError::from(error))
     })?;
-    let removed = accepted
+    use hub_viewbase::PublicRelationshipEventKind::{Accepted, Removed, Requested};
+    let acceptances = accepted
         .iter()
-        .filter(|event| event.kind == hub_viewbase::PublicRelationshipEventKind::Removed)
-        .filter_map(|event| event.referenced_event_id)
-        .collect::<BTreeSet<_>>();
-    // Compared with the acceptance that ended, never with the removal: a friendship made anew
-    // after the removal is newer than both.
-    let Some(newest_ended) = accepted
+        .filter(|event| event.kind == Accepted)
+        .map(|event| (event.event_id, event.created_at_ms))
+        .collect::<BTreeMap<_, _>>();
+    let requests = accepted
         .iter()
-        .filter(|event| removed.contains(&event.event_id))
-        .map(|event| event.created_at_ms)
-        .max()
-    else {
-        return Ok(Vec::new());
-    };
+        .filter(|event| event.kind == Requested)
+        .map(|event| (event.request_id, event.created_at_ms))
+        .collect::<BTreeMap<_, _>>();
+    // Each ended acceptance with its removal, by their signed times.
+    let endings = accepted
+        .iter()
+        .filter(|event| event.kind == Removed)
+        .filter_map(|event| {
+            let ended = acceptances.get(&event.referenced_event_id?)?;
+            Some((*ended, event.created_at_ms))
+        })
+        .collect::<Vec<_>>();
+    // A friendship made anew after the removal stays: its acceptance is newer than the one that
+    // ended and, should a clock say otherwise, its request is newer than the removal.
     let outlived = accepted
         .iter()
-        .filter(|event| event.created_at_ms <= newest_ended)
+        .filter(|event| event.kind == Accepted)
+        .filter(|event| {
+            let requested = requests.get(&event.request_id);
+            endings.iter().any(|(ended, removed)| {
+                event.created_at_ms <= *ended
+                    && requested.is_some_and(|requested| requested < removed)
+            })
+        })
         .map(|event| event.event_id)
         .collect::<BTreeSet<_>>();
     let mut standing = standing_from_accepted(accepted);
     standing.retain(|(event_id, _)| outlived.contains(event_id));
     Ok(standing)
+}
+
+/// Whether the pair's document holds a removal, `by` that account when given: a cheap look
+/// before the pair's evidence is loaded.
+pub(crate) fn pair_holds_removal(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+    by: Option<AccountId>,
+) -> Result<bool, AcceptFriendRequestError> {
+    let body = RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: local_account,
+        peer_account,
+        generation: 1,
+    };
+    let descriptor = hub_store::RelationshipDocumentDescriptor::new(body.clone())?;
+    let Some(snapshot) = app.store().documents().get_relationship(&descriptor)? else {
+        return Ok(false);
+    };
+    let mut document =
+        hub_viewbase::RelationshipDocument::load_at(body, &snapshot.heads, &snapshot.bytes)?;
+    for record in document.records()? {
+        if record.record_kind != RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+            continue;
+        }
+        let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())?;
+        let body = &event.unsigned.id_body;
+        if body.event_kind == RelationshipEventKind::CONTACT_REMOVED
+            && by.is_none_or(|account| body.account_id == account)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Where the next event of a lane goes (ADR 0065).

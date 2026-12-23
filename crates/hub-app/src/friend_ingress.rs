@@ -720,7 +720,8 @@ impl FriendRequestIngress {
             tracing::warn!(%error, "friend re-sync: the friend's history copy was ignored");
         }
         // A removal names the friendship its author knew; an older one is ended here.
-        if published && payload.removes {
+        // Checked whether or not it is published yet: the check waits for the view.
+        if payload.removes {
             self.app
                 .schedule_friend_resync(envelope.to_account, envelope.from_account);
         }

@@ -133,6 +133,7 @@ pub(super) fn run_check(
         if cancel.is_cancelled() {
             break;
         }
+        // Whatever the contact shows: a removal hides the older friendship that still stands.
         match app.friend_private_decisions().end_outlived_friendships(
             device,
             local,
@@ -149,7 +150,10 @@ pub(super) fn run_check(
             }
             Ok(_) => {}
             Err(error) => {
-                tracing::warn!(%error, "friend re-sync: a removed friend's older friendship stays")
+                // Answering now could retire the removal, the only sign of what is owed.
+                tracing::warn!(%error, "friend re-sync: a removed friend's older friendship stays; tried again");
+                requeue_at(app, local, peer, Instant::now() + OUTLIVED_RETRY);
+                continue;
             }
         }
         if let Err(error) = settle_crossed_request(app, device, checkpoint, local, peer) {

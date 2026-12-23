@@ -88,7 +88,16 @@ impl Device {
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        self.app = Arc::new(HubApp::open(Some(&self.path)).unwrap());
+        // The closed app's last drop may still be giving the folder's lock back.
+        self.app = loop {
+            match HubApp::open(Some(&self.path)) {
+                Ok(app) => break Arc::new(app),
+                Err(hub_store::StoreError::DataDirLocked(_)) if started.elapsed() < BOUND => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(error) => panic!("{}: {error}", self.name),
+            }
+        };
         self.app.configure_mailbox_catalog(catalog).unwrap();
         self.events = self.app.subscribe_state_invalidations();
         self.audit();
