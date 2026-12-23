@@ -602,21 +602,30 @@ async fn offline_resync(scenario: &mut Scenario) {
     d1.start().await;
     let mut d4 = Device::open("d4", &*mailbox_service);
     pair(&mut *d1, &mut d4).await;
-    d1.network().prepare_friend_invite(now_ms()).await.unwrap();
-    until(
-        &mut [&mut *d1, &mut d4],
-        "paired authority published before its devices go offline",
-        |devices| {
-            devices[0]
-                .app
-                .store()
-                .mailbox()
-                .discovery_publication_confirmed(account)
-                .unwrap()
-        },
-        |_| String::new(),
-    )
-    .await;
+    // As the app does after every network refresh: the pairing's last change may come after the
+    // first call, and the invite of before it is never confirmed.
+    let started = Instant::now();
+    loop {
+        d1.network().prepare_friend_invite(now_ms()).await.unwrap();
+        for _ in 0..20 {
+            Box::pin(d1.drive()).await;
+            Box::pin(d4.drive()).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if d1
+            .app
+            .store()
+            .mailbox()
+            .discovery_publication_confirmed(account)
+            .unwrap()
+        {
+            break;
+        }
+        assert!(
+            started.elapsed() < BOUND,
+            "the paired authority was not published before its devices go offline"
+        );
+    }
     let current = d1
         .app
         .store()
