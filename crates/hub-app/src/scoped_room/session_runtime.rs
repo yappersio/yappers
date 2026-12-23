@@ -7803,6 +7803,14 @@ async fn run_inbound_accept(
     completed.flatten()
 }
 
+/// A join that failed on this side's own passing state (others joining at the same moment change
+/// the room's authority) closes as BUSY, so the joiner tries again instead of reading a refusal.
+fn served_join_error(pending: &mut PendingInboundAccept, error: &super::join::ScopedJoinError) {
+    if super::join::transient_join_error(error) {
+        pending.served(RoomScopedCloseCode::BUSY, b"join not ready");
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_inbound_accept_inner(
     app: Arc<HubApp>,
@@ -8013,6 +8021,7 @@ async fn run_inbound_accept_inner(
                     ?error,
                     "scoped session runtime: answering a join-link request failed"
                 );
+                served_join_error(pending, &error);
                 None
             }
         };
@@ -8055,6 +8064,7 @@ async fn run_inbound_accept_inner(
                 ?error,
                 "scoped session runtime: establishing an accepted session failed"
             );
+            served_join_error(pending, &error);
             return None;
         }
     };

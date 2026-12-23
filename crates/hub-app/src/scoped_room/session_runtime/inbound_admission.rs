@@ -1535,6 +1535,27 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_join_that_failed_on_a_passing_state_closes_as_busy_and_a_refusal_does_not() {
+        use crate::scoped_room::{ScopedRoomError, join::ScopedJoinError};
+        let changed =
+            ScopedRoomError::PeerGovernance(hub_store::PeerGovernanceStoreError::FrontierChanged);
+        let pool = InboundAcceptPool::default();
+        for (error, code) in [
+            (ScopedJoinError::App(changed), RoomScopedCloseCode::BUSY),
+            (ScopedJoinError::Unauthorized, RoomScopedCloseCode::PROTOCOL),
+        ] {
+            let (client, mut pending) = pending_link(&pool).await;
+            pending.served(RoomScopedCloseCode::PROTOCOL, b"session ended");
+            super::super::served_join_error(&mut pending, &error);
+            drop(pending);
+            let closed = tokio::time::timeout(Duration::from_secs(1), client.closed())
+                .await
+                .unwrap();
+            assert_eq!(closed.code, u32::from(code.code()), "{error:?}");
+        }
+    }
+
     #[test]
     fn the_incremental_endpoint_book_equals_a_full_rebuild() {
         let owner = TestAccount::create("ep-book-owner");
