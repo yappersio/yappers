@@ -24,7 +24,7 @@ import { BridgeValidationError } from "./commandErrors";
 // members and roles, or an announcement channel everyone reads and chosen
 // members and roles write (see `state/scoped_channel_access.rs`'s own doc).
 //
-// Plan slice V9: a channel is text or voice (ADR 0055 owner decision 43),
+// Plan slice V9: a channel is text or voice (ADR 0055 decision 43),
 // named at its creation for good and stated by every channel summary; a
 // voice channel carries no messages.
 //

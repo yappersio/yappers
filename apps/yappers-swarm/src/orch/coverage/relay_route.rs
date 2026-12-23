@@ -12,7 +12,7 @@
 //! relay settings at the end and writes one JSON evidence line per check plus
 //! a short summary into the run directory.
 //!
-//! Privacy mode still connects directly on the local network (owner decision
+//! Privacy mode still connects directly on the local network (decision
 //! 2026-11-13, `hub_net::endpoint::private_lan`), and every bot runs on one
 //! machine, so before the switch both bots turn the swarm-only
 //! `coverage_private_lan` switch on: their privacy endpoints bind no private

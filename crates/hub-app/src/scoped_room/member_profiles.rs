@@ -4,7 +4,7 @@
 //! device signed for that Space. About and status stay with accepted
 //! contacts (`crate::profile_publication`); a card carries the name and, in
 //! its extension region, the photo's hash and length -- never the photo
-//! itself, and no friend code (owner decision R-FRIEND-1).
+//! itself, and no friend code (decision R-FRIEND-1).
 //!
 //! ## This device's card
 //!
@@ -66,7 +66,7 @@
 //! verified, which it serves in turn
 //! (`crate::AccountAttachmentFetcher::fetch_scoped_member_photo`).
 //!
-//! Owner decision 2026-10-24: photos are latest-state only, as cards are. A
+//! Decision 2026-10-24: photos are latest-state only, as cards are. A
 //! fetched copy of a photo goes once no stored card of its member in any
 //! Space names it -- a newer card names another, or the member's cards were
 //! dropped ([`release_member_blobs`]) -- and the local account's own old
@@ -74,7 +74,7 @@
 //!
 //! ## The friend invite
 //!
-//! Owner decision R-FRIEND-1 (2026-10-06): a card carries no friend code,
+//! Decision R-FRIEND-1 (2026-10-06): a card carries no friend code,
 //! so a request a member sends from a Space counts as one from a Space we
 //! share, never as one from someone holding our code. A member asks this
 //! device for the account's friend invite over their session, in one
@@ -1305,7 +1305,7 @@ async fn keep_own_member_photo(
     Ok(())
 }
 
-/// Owner decision 2026-10-24: releases every photo of the local account
+/// Decision 2026-10-24: releases every photo of the local account
 /// `account_id` this device keeps but `current`, the one its profile shows.
 /// A blob is one of its photos when the content id of a Space owner of it is
 /// the one [`derive_member_photo_content_id`] names for the account and the
@@ -1354,7 +1354,7 @@ fn release_own_old_member_photos(
     Ok(())
 }
 
-/// Owner decision 2026-10-24: releases this device's fetched copy of each of
+/// Decision 2026-10-24: releases this device's fetched copy of each of
 /// `photos` and `commands` -- a member's photo or bot command list that a
 /// newer card of it, the cache's eviction or the removal of its card left
 /// unnamed in one Space -- unless a stored card of that member in any Space
@@ -1869,7 +1869,7 @@ pub(super) fn local_card(
         issued_at_ms: now_ms,
         ext: MemberCardExt {
             photo,
-            // Owner decision 2026-11-14 (#150): when the account takes no
+            // Decision 2026-11-14 (#150): when the account takes no
             // friend requests from members of its Spaces, the card carries no
             // code at all rather than showing the setting.
             invite: app
@@ -2231,7 +2231,7 @@ mod tests {
         release_member_blobs(app, puts.replaced_photos, puts.replaced_commands);
     }
 
-    /// Owner decision 2026-10-24: a replaced photo's copy goes once no card of
+    /// Decision 2026-10-24: a replaced photo's copy goes once no card of
     /// its member in any Space names it; another member's copy of the same
     /// hash, and a mirror's, stay.
     #[tokio::test]
@@ -2329,7 +2329,7 @@ mod tests {
         );
     }
 
-    /// Owner decision 2026-10-24: the local account keeps only the photo its
+    /// Decision 2026-10-24: the local account keeps only the photo its
     /// profile shows; any other blob stays.
     #[tokio::test]
     async fn the_local_account_releases_its_own_old_photos() {

@@ -1,4 +1,4 @@
-//! In-process tests for ADR 0055 plan slice S25b2, owner decision 23, and
+//! In-process tests for ADR 0055 plan slice S25b2, decision 23, and
 //! 6e E1 (join links as records): approval joins' session half, over
 //! `hub_net::scoped_link::MemoryNetwork` with a paused clock. Every test here runs two full
 //! [`ScopedRoomSessionRuntime`]s with no manual session call anywhere --
@@ -543,7 +543,7 @@ async fn explicit_not_ready_busy_retries_then_joins_when_the_owner_starts() {
 }
 
 /// Requirement 3: a link whose Space has since switched back to
-/// `INVITE_ONLY` (owner decision 23: "switching the policy back to
+/// `INVITE_ONLY` (decision 23: "switching the policy back to
 /// invite-only disables every link at once") is refused with a typed
 /// `UNAUTHORIZED` close -- right after the handshake since review G3-04, which
 /// lets a never-joined account reach the governance catch-up alone -- and

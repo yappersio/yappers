@@ -48,7 +48,7 @@
 //! for that exact device id/generation in the current manifest of the
 //! *union* of the governance this device already holds for the peer's
 //! account and the closure the peer presented (ADR 0055 plan slice S37b,
-//! owner decision 64, [`verify_peer_device`]): a revoked device presenting a
+//! decision 64, [`verify_peer_device`]): a revoked device presenting a
 //! closure from before its revocation is refused by every peer that knows
 //! the revocation. Only after both checks pass is the peer's identity
 //! trusted.
@@ -269,7 +269,7 @@ pub enum ScopedSessionVisibility {
     /// The peer is not yet a member; this slice allows the session to exist
     /// only so a later slice's session driver can carry join frames over it.
     Invitee,
-    /// ADR 0055 plan slice S25b2, owner decision 23: the peer is neither a
+    /// ADR 0055 plan slice S25b2, decision 23: the peer is neither a
     /// member nor an invitee, but the room's genesis is locally known and
     /// its join policy currently accepts requests (`APPROVAL` or `OPEN`).
     /// It may do nothing on this session but ask to join
@@ -294,7 +294,7 @@ pub enum ScopedSessionVisibility {
     /// pull-only governance catch-up alone (`super::join_catch_up`), which ends
     /// `BUSY`: no join request, no join link and no Space data.
     CatchUp,
-    /// Owner decision (2026-10-25): any account but the local one dialing for
+    /// Decision (2026-10-25): any account but the local one dialing for
     /// a Space the account's directory hides here -- a leave or removal
     /// another device of the account recorded -- member, invitee or stranger
     /// alike. Its session is a [`Self::CatchUp`] one that reads the Space as
@@ -992,7 +992,7 @@ async fn accept_on_stream(
 /// served the removal once its device authenticated; any other account is
 /// refused at once.
 ///
-/// Owner decision (2026-10-25): before all of that, any other account
+/// Decision (2026-10-25): before all of that, any other account
 /// dialing for a Space `hiding`, the session runtime's Space directory, hides
 /// here is [`ScopedSessionVisibility::Hidden`]: no membership, invite, ban or
 /// policy of the Space is read for it, so its class tells it nothing a Space
@@ -1053,7 +1053,7 @@ fn classify_visibility(
     if active_invite_operation(app, room_id, peer_account_id, now_ms)?.is_some() {
         return Ok(ScopedSessionVisibility::Invitee);
     }
-    // ADR 0055 plan slice S25b2, owner decision 23: a non-member, non-invitee
+    // ADR 0055 plan slice S25b2, decision 23: a non-member, non-invitee
     // peer may still open a join-link session while the Space's own policy
     // accepts requests -- see `ScopedSessionVisibility::Requester`'s own doc.
     match state.join_policy() {
@@ -1099,7 +1099,7 @@ pub(super) fn active_invite_operation(
     authoring::find_scope_operation(app.store(), authoring::space_scope(room_id), invite_id)
 }
 
-/// ADR 0055 plan slice S37b, owner decision 64: cross-checks the peer's
+/// ADR 0055 plan slice S37b, decision 64: cross-checks the peer's
 /// claimed device (from its Hello and proof) against the current manifest
 /// of the union of the peer account's governance this device already holds
 /// ([`super::ScopedRoomUseCases::resolve_authority`]) and the closure the

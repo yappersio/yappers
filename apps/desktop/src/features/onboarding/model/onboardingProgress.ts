@@ -1,7 +1,7 @@
 // The setup steps answered before an account exists (the look, the connection, a phone's chat
 // mode and its permissions), kept across a restart. iOS and Android end the app when a
 // permission changes in Settings, where the permissions step sends people; without this the
-// restart opened setup on its first step again (owner, 2026-10-26). A record older than
+// restart opened setup on its first step again (decision, 2026-10-26). A record older than
 // RESUME_WINDOW_MS is a new start, which opens on the picker again.
 
 import type { ChatMode } from "../../groups/chatModel";

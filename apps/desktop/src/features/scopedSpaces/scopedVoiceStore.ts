@@ -69,6 +69,8 @@ export interface ScopedVoiceSessionState {
   allow: CallPermissionStep | null;
   /** The last command's typed refusal, until the next command starts. */
   errorCode: string | null;
+  /** The refusal of the last join, a new object for each, until the next command starts. */
+  failedJoin: { readonly errorCode: string } | null;
   /** Whether the device was muted when it deafened, which undeafening restores. */
   mutedBeforeDeafen: boolean;
   shortcut: ScopedVoiceShortcutPreference;
@@ -137,6 +139,7 @@ export function createScopedVoiceStore(): ScopedVoiceStore {
     joiningChannelId: null,
     allow: null,
     errorCode: null,
+    failedJoin: null,
     mutedBeforeDeafen: false,
     shortcut: DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE,
     globalShortcutStatus: "inactive",
@@ -155,6 +158,7 @@ export function createScopedVoiceStore(): ScopedVoiceStore {
         joiningChannelId: null,
         allow: null,
         errorCode: null,
+        failedJoin: null,
         mutedBeforeDeafen: false,
         shortcut,
         globalShortcutStatus: "inactive",
@@ -179,9 +183,16 @@ export function createScopedVoiceStore(): ScopedVoiceStore {
         devicesErrorCode,
       })),
     begin: (pending, joiningChannelId = null) =>
-      set({ pending, joiningChannelId, allow: null, errorCode: null }),
+      set({ pending, joiningChannelId, allow: null, errorCode: null, failedJoin: null }),
     setAllow: (allow) => set({ allow }),
-    finish: (errorCode) => set({ pending: null, joiningChannelId: null, allow: null, errorCode }),
+    finish: (errorCode) =>
+      set((state) => ({
+        pending: null,
+        joiningChannelId: null,
+        allow: null,
+        errorCode,
+        failedJoin: state.pending === "join" && errorCode !== null ? { errorCode } : null,
+      })),
     setMutedBeforeDeafen: (mutedBeforeDeafen) => set({ mutedBeforeDeafen }),
     setShortcut: (shortcut) => set({ shortcut }),
     setGlobalShortcutStatus: (globalShortcutStatus) => set({ globalShortcutStatus }),

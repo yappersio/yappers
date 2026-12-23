@@ -47,7 +47,7 @@ use crate::{
 };
 
 const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
-/// ADR 0055 plan slice S23b2, owner decision 21: scoped attachments keep
+/// ADR 0055 plan slice S23b2, decision 21: scoped attachments keep
 /// their own prefix (rather than reusing `hub/content/`, whose
 /// [`PhysicalBlobPin::Content`] pins a functionally unrelated,
 /// single-recipient content-DM blob) so a
@@ -370,7 +370,7 @@ impl FilesystemBlobStore {
         })
     }
 
-    /// ADR 0055 plan slice S23c1, owner decision 21: leases one scoped
+    /// ADR 0055 plan slice S23c1, decision 21: leases one scoped
     /// attachment's ciphertext, keyed by [`ContentId`] through
     /// [`ScopedAttachmentPin`]: reject a zero pin or empty size, require the
     /// durable named pin
@@ -868,7 +868,7 @@ impl FilesystemBlobStore {
     }
 
     /// Imports and pins one scoped ATTACHMENT channel object's ciphertext
-    /// (ADR 0055 plan slice S23b2, owner decision 21) in an
+    /// (ADR 0055 plan slice S23b2, decision 21) in an
     /// import-then-verify-then-pin shape: import through `add_path`/`temp_tag`
     /// (so the blob is protected from the moment it is known, even before
     /// this pin is durably named), then reject a size or hash that does not
@@ -1080,7 +1080,7 @@ impl FilesystemBlobStore {
         })
     }
 
-    /// ADR 0055 plan slice S23c2b, owner decision 21: installs the persistent
+    /// ADR 0055 plan slice S23c2b, decision 21: installs the persistent
     /// scoped-attachment pin for one attachment downloaded from a peer, keyed
     /// by [`ContentId`] through [`ScopedAttachmentPin`]: re-verifies the
     /// downloaded blob is still complete at exactly its own recorded size
@@ -1285,7 +1285,7 @@ impl FilesystemBlobStore {
         self.list_content_pins_owned().await
     }
 
-    /// ADR 0055 plan slice S23c2b, owner decision 21: a scoped attachment
+    /// ADR 0055 plan slice S23c2b, decision 21: a scoped attachment
     /// fetch use case that installs
     /// [`Self::install_verified_scoped_attachment_pin`]'s pin and then fails a
     /// later step (recording durable ownership in
@@ -2319,7 +2319,7 @@ pub struct ContentPin {
     pub hash: CiphertextBlobHash,
 }
 
-/// ADR 0055 plan slice S23b2, owner decision 21: one scoped ATTACHMENT
+/// ADR 0055 plan slice S23b2, decision 21: one scoped ATTACHMENT
 /// channel object's custody pin, keyed by [`ContentId`] -- see
 /// `hub_store::PhysicalBlobOwnerKind::ScopedAttachment`'s own doc comment
 /// for why this is the right identity.

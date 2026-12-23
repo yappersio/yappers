@@ -30,7 +30,7 @@
 //!   [`SPACE_OBJECT_BUDGET_BYTES`] (256 MiB), so a flood spread over many
 //!   channels stops too. Each is one latest-state row, a level and the time
 //!   it was written, that drains over [`OBJECT_BUDGET_WINDOW_MS`] of this
-//!   device's clock (never-brick SP-2, owner decision 2026-11-29: no
+//!   device's clock (never-brick SP-2, decision 2026-11-29: no
 //!   lifetime per-member budget): a rate, not a count, so a prolific author
 //!   is never silenced for good. Past either, the object is not stored yet:
 //!   its publication joins the objectless list, and sync fetches it again on
@@ -374,6 +374,29 @@ impl IndexBatch<'_> {
         if !self.app.store().room_scoped_object_exists(digest)?
             && let Some((key, value)) =
                 super::super::objects::objectless_row(self.room_id, operation)?
+        {
+            self.rows.put(Table::Objectless, &key, value);
+        }
+        Ok(())
+    }
+
+    /// Lists the stored publication `operation_id` as one whose object sync still has to fetch,
+    /// unless the store holds it.
+    pub(super) fn want_object(
+        &mut self,
+        lane_scope: RoomScopeId,
+        operation_id: RoomOperationId,
+    ) -> Result<(), ScopedRoomError> {
+        let Some(operation) = self.operation(lane_scope, operation_id)? else {
+            return Ok(());
+        };
+        let Ok(publication) = decode_scoped_channel_publication(&operation) else {
+            return Ok(());
+        };
+        let digest = derive_channel_object_commitment_digest(&publication.commitment)?;
+        if !self.app.store().room_scoped_object_exists(digest)?
+            && let Some((key, value)) =
+                super::super::objects::objectless_row(self.room_id, &operation)?
         {
             self.rows.put(Table::Objectless, &key, value);
         }

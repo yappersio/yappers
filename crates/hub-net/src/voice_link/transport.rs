@@ -93,6 +93,31 @@ pub struct VoiceLinkStats {
     pub sent_bytes: u64,
 }
 
+/// What `connection` reports of its selected path, read now.
+pub(crate) fn connection_stats(connection: &iroh::endpoint::Connection) -> VoiceLinkStats {
+    let paths = connection.paths();
+    let path = selected_path(&paths);
+    match paths.iter().find(|path| path.is_selected()) {
+        Some(selected) => {
+            let stats = selected.stats();
+            VoiceLinkStats {
+                path,
+                rtt: Some(stats.rtt),
+                congestion_window_bytes: Some(stats.cwnd),
+                lost_packets: stats.lost_packets,
+                sent_bytes: stats.udp_tx.bytes,
+            }
+        }
+        None => VoiceLinkStats {
+            path,
+            rtt: None,
+            congestion_window_bytes: None,
+            lost_packets: 0,
+            sent_bytes: 0,
+        },
+    }
+}
+
 /// The first failure observed before local teardown can mask its cause.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VoiceLinkFailure {
@@ -526,27 +551,7 @@ impl VoiceLinkTransport for IrohVoiceLink {
     }
 
     fn stats(&self) -> VoiceLinkStats {
-        let paths = self.link.connection.paths();
-        let path = selected_path(&paths);
-        match paths.iter().find(|path| path.is_selected()) {
-            Some(selected) => {
-                let stats = selected.stats();
-                VoiceLinkStats {
-                    path,
-                    rtt: Some(stats.rtt),
-                    congestion_window_bytes: Some(stats.cwnd),
-                    lost_packets: stats.lost_packets,
-                    sent_bytes: stats.udp_tx.bytes,
-                }
-            }
-            None => VoiceLinkStats {
-                path,
-                rtt: None,
-                congestion_window_bytes: None,
-                lost_packets: 0,
-                sent_bytes: 0,
-            },
-        }
+        connection_stats(&self.link.connection)
     }
 
     fn opened(&self) {

@@ -24,7 +24,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
-$repository = "executionreverted/the-web"
+$repository = "yappersio/yappers"
 . (Join-Path $PSScriptRoot "release-secrets.ps1")
 
 function Stop-WithReason([string]$Reason) {

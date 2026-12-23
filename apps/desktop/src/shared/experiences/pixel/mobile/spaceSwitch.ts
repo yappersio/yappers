@@ -1,6 +1,6 @@
 import type { MobileSpaceSwitch, MobileSpaceSwitchContext } from "../../../theme/mobileKit";
 
-/** Four prebuilt city blocks land in steps; the sign drops, then the destination is revealed. */
+/** Four prebuilt city blocks land one after another; the sign drops, then the destination is revealed. */
 export function spaceSwitch({ layer, to, origin, arrived }: MobileSpaceSwitchContext): MobileSpaceSwitch {
   const doc = layer.ownerDocument;
   const sprite = origin ? doc.elementFromPoint(origin.left + origin.width / 2, origin.top + origin.height / 2)
@@ -15,7 +15,7 @@ export function spaceSwitch({ layer, to, origin, arrived }: MobileSpaceSwitchCon
   if (sprite) sign.append(sprite);
   const title = doc.createElement("span"); title.textContent = to.label; title.dataset.userText = ""; sign.append(title);
   layer.append(cover, sign);
-  const options = { duration: 220, easing: "steps(4, jump-end)", fill: "both" as const };
+  const options = { duration: 220, easing: "cubic-bezier(.16,1,.3,1)", fill: "both" as const };
   const coverRuns = blocks.map((block,index) => block.animate(
     [{ transform: "translateY(-100%)" }, { transform: "translateY(0)" }], { ...options, delay: index * 24 }));
   const picture = cover.animate([{ opacity: 0 }, { opacity: 1 }], { ...options, delay: 220, duration: 80 });

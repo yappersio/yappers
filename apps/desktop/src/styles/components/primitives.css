@@ -141,7 +141,7 @@
 }
 .hub-scope-button.hub-part-root[aria-disabled="true"]:not([aria-busy="true"]) { color: var(--hub-text-disabled); cursor: default; }
 .hub-scope-button.hub-part-root[aria-disabled="true"]:not([aria-busy="true"])::before { opacity: 0.6; }
-/* A disabled primary keeps AA text (owner, 2026-10-22): secondary text on the idle action fill,
+/* A disabled primary keeps AA text (decision, 2026-10-22): secondary text on the idle action fill,
    never the disabled grey over a faded accent. */
 .hub-scope-button.hub-part-root[data-variant="primary"][aria-disabled="true"]:not([aria-busy="true"]) {
   color: var(--hub-text-secondary);

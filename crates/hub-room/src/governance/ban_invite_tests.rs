@@ -1,4 +1,4 @@
-//! Owner decision 2026-11-20: a banned or kicked member's invites from
+//! Decision 2026-11-20: a banned or kicked member's invites from
 //! before its removal stop working. An acceptance of an invite whose issuer a
 //! kick or ban removed -- one ending the incarnation the invite was issued
 //! under -- has no effect unless that kick or ban had seen it, judged from

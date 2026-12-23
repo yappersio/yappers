@@ -579,7 +579,7 @@ async fn probe(
     )
     .await?;
     let invite = call(exec, &a, "local_ai_friend_invite", named(json!({}))).await?;
-    for (device, name) in [(&a, "Ada"), (&b, "Sam")] {
+    for (device, name) in [(&a, "Ada"), (&b, "Serhan")] {
         call(
             exec,
             device,

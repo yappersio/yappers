@@ -27,7 +27,7 @@ pub unsafe fn clear_webview_runtime_overrides() {
 /// Linux: whether GTK should start on X11 (XWayland). Yapps run in wry's child WebKitGTK
 /// view, which needs an X11 window handle, so on a Wayland session that also offers an X
 /// display the whole app starts on XWayland unless the person chose a backend themselves
-/// (owner 2026-12-04: the app handles this, not the person).
+/// (decision 2026-12-04: the app handles this, not the person).
 #[cfg(any(target_os = "linux", test))]
 fn wants_x11_backend(backend_set: bool, display: bool, wayland: bool) -> bool {
     !backend_set && display && wayland

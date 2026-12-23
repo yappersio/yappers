@@ -4575,7 +4575,7 @@ fn assert_late_arrivals_settle_alike(story: &Story<'_>, late: &[RoomOperationId]
     }
 }
 
-/// ADR 0055 owner decision 91 (security hunt 2026-11-12, #2): a kick that
+/// ADR 0055 decision 91 (security hunt 2026-11-12, #2): a kick that
 /// had not seen the transfer meets its new owner, so it has no effect, even
 /// when it had not seen the rejoin the transfer hands the Space over under
 /// either. No denial races a handover any more: by causal facts a lagging
@@ -4673,7 +4673,7 @@ fn a_backdated_lagging_kick_cannot_undo_a_settled_transfer() {
 /// effect: no join of the banned account is voided after the fact. MEMBER's
 /// invite of THIRD, signed after the ban's frontier, loses its effect (a
 /// revocation beats a concurrent grant, ADR 0055 decision 28), and since the
-/// owner decision of 2026-11-20 so does THIRD's join through it, which the
+/// decision of 2026-11-20 so does THIRD's join through it, which the
 /// ban had not seen: a banned member's earlier invites stop working, so a
 /// ban cannot be evaded through an accomplice account. The role THIRD got
 /// rests on that join and has no effect either. The fold agrees, in every
@@ -5207,7 +5207,7 @@ fn refused_ownership_claim_suppresses_no_loss() {
 }
 
 /// Plan slice S39, as amended by ADR 0055 decision 92 (2026-11-12,
-/// adversarial review G2, deep audit M3) and the owner decision of
+/// adversarial review G2, deep audit M3) and the decision of
 /// 2026-11-20: MEMBER's own leave from its other, stale device voids an
 /// acceptance of its invite only in the acceptance's causal past, and keeps
 /// one concurrent with it however the two are dated. The owner's kick of
@@ -5298,7 +5298,7 @@ fn cast_with_fourth() -> Vec<Author> {
     cast
 }
 
-/// Owner decision 2026-11-20 (replacing the wave-2 review M2 behaviour): an
+/// Decision 2026-11-20 (replacing the wave-2 review M2 behaviour): an
 /// Admin's kick of an invite's issuer from a lagging chain, signed after an
 /// acceptance of the invite it never saw, voids that join: a kicked member's
 /// earlier invites stop working unless the kick had seen them used. The fold
@@ -5610,7 +5610,7 @@ fn unknown_critical_record_is_kept_and_what_rests_on_it_applies() {
     }
 }
 
-/// Never-brick SP-3 (owner decision 2026-11-29): a record this build cannot
+/// Never-brick SP-3 (decision 2026-11-29): a record this build cannot
 /// apply, critical or not, only lacks effect itself. A record refused for a
 /// permission its author lacks stays refused alongside it.
 #[test]
@@ -12851,7 +12851,7 @@ fn moderation_records_need_their_permissions() {
     assert!(moderation.purges_of(THIRD).is_empty());
 }
 
-/// Never-brick SP-1 (owner decision 2026-11-29): one author device's channel creations past
+/// Never-brick SP-1 (decision 2026-11-29): one author device's channel creations past
 /// `ROOM_CHANNEL_CREATION_BURST` within `ROOM_CHANNEL_CREATION_WINDOW_MS` of signed time have
 /// no effect, so a `MANAGE_CHANNELS` holder cannot flood every member's per-channel key cost;
 /// every earlier creation keeps its effect, whatever its operation id. The fold agrees on every
@@ -16020,7 +16020,7 @@ fn the_personal_sounds_setting_needs_manage_sounds() {
     assert!(!evaluator.state().personal_sounds_allowed());
 }
 
-/// Forward rule (owner 2026-11-26) in a channel's scope: the owner's record of a kind this
+/// Forward rule (decision 2026-11-26) in a channel's scope: the owner's record of a kind this
 /// build does not know (ignorable 100, critical 101) is kept without effect, the channel and
 /// its app pin stay as they were, a later pin resting on it takes effect, and every arrival
 /// order gives the same verdicts.

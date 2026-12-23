@@ -237,7 +237,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
     expect(closed).toContain("100+ unread");
   });
 
-  // Owner decisions (2026-09-28): on desktop a channel moves by drag and drop
+  // Decisions (2026-09-28): on desktop a channel moves by drag and drop
   // with a live preview, or Alt+Arrow and the row's context menu; the row
   // shows no move control at all -- no buttons, no handle.
   it("lets a manager of channels drag every row itself, with no handle or move buttons on the row", () => {

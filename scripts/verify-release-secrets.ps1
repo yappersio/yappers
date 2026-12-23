@@ -252,7 +252,7 @@ function Test-Keystore {
     $pem = [regex]::Match($entry[0], "-----BEGIN CERTIFICATE-----([^-]+)-----END").Groups[1].Value
     $digest = [System.Security.Cryptography.SHA256]::Create().ComputeHash([Convert]::FromBase64String(($pem -creplace "\s", "")))
     # The certificate installed apps accept updates from.
-    $links = Read-Json (Join-Path $Repository "apps\site\src\contact\assetlinks.json")
+    $links = Read-Json (Join-Path $Repository "deploy\android\assetlinks.json")
     $expected = [string](@($links)[0].target.sha256_cert_fingerprints | Select-Object -First 1)
     $short = "$($expected.Substring(0, 5))...$($expected.Substring($expected.Length - 5))"
     if ([BitConverter]::ToString($digest).Replace("-", ":") -ne $expected) { Deny "it is not the release key $short; installed apps would refuse every update" }

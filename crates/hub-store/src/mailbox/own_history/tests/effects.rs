@@ -370,7 +370,7 @@ fn space_reads() -> hub_core::sibling_wake::SiblingWakeReads {
     }
 }
 
-/// The account's own Space read positions (owner decision 2026-11-21) arrive through the
+/// The account's own Space read positions (decision 2026-11-21) arrive through the
 /// own-history carrier, change no archive row, and are handed to the application to adopt.
 #[test]
 fn own_space_reads_copy_is_handed_to_the_application_and_changes_no_archive_row() {

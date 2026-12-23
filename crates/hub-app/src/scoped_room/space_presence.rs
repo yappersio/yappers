@@ -1,9 +1,9 @@
-//! Plan slice S44e (ADR 0055 owner decisions 77 to 81): who of a Space's
+//! Plan slice S44e (ADR 0055 decisions 77 to 81): who of a Space's
 //! members is online, when each was last seen, and the link this device
 //! holds with them. Online presence is ephemeral: every state lives in this
 //! app's memory ([`ScopedSpacePresence`], held by the registry); only an
 //! account's last-seen evidence, or its tombstone, is kept, in the store's
-//! `room_scoped_last_seen` table (owner decision 79).
+//! `room_scoped_last_seen` table (decision 79).
 //!
 //! ## This device's states
 //!
@@ -98,7 +98,7 @@
 //! state and -- only when the book was cold as the session started, with no
 //! session in the Space and no request sent for an expiry -- a
 //! `PresenceRequest` (frame 28), asking for last-seen evidence on the
-//! Space's first request since its book started (owner decision 78). A
+//! Space's first request since its book started (decision 78). A
 //! request's first page is answered at most once per
 //! [`PRESENCE_REQUEST_MIN_INTERVAL_MS`] per peer, each page with at most
 //! [`PRESENCE_SNAPSHOT_PAGE_STATES`] states by account -- the held ones,
@@ -165,7 +165,7 @@
 //!
 //! ## Links
 //!
-//! The link information of a member (owner decision 81) is the path and
+//! The link information of a member (decision 81) is the path and
 //! round-trip time of this device's newest live session with it, read from
 //! the link at query time (`voice_presence::ScopedVoicePresence::peer_link`),
 //! and only for a member that is online; nothing is shown for anyone else.
@@ -287,7 +287,7 @@ impl Default for ScopedSpacePresence {
     }
 }
 
-/// This device's status sharing (owner decision 80).
+/// This device's status sharing (decision 80).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sharing {
     On,
@@ -305,7 +305,7 @@ impl Sharing {
 
 struct PresenceBook {
     rooms: BTreeMap<RoomId, RoomBook>,
-    /// Whether this device shares its status (owner decision 80).
+    /// Whether this device shares its status (decision 80).
     sharing: Sharing,
     /// The key this device announces itself with, while its network runs.
     local: Option<LocalPresence>,
@@ -553,7 +553,7 @@ struct RoomBook {
     floors: BTreeMap<(AccountId, DeviceId), Floor>,
     /// Every held state's expiry and every floor's keep, by time: the next
     /// deadline is the first entry, and expiry visits only the due ones, so an
-    /// event never walks the whole book (R3-C-01).
+    /// event never walks the whole book (review R3-C-01).
     expiries: BTreeSet<(u64, (AccountId, DeviceId))>,
     floor_keeps: BTreeSet<(u64, (AccountId, DeviceId))>,
     /// Each account's last-seen evidence -- its newest valid state, with its
@@ -2140,7 +2140,7 @@ impl ScopedSpacePresence {
             })
     }
 
-    /// #69 (owner decision 2026-12-14): whether one device of `account_id` shows online in
+    /// #69 (decision 2026-12-14): whether one device of `account_id` shows online in
     /// `room_id` at `now_ms` -- its own held state, or this very device -- so a Space wake
     /// skips a live device of the account, never a sleeping phone because a desktop of the
     /// same account is online. One point read.
@@ -4220,7 +4220,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Whether this device shares its status (plan slice S44e, ADR 0055
-    /// owner decision 80); on until [`Self::set_presence_sharing`] turns it
+    /// decision 80); on until [`Self::set_presence_sharing`] turns it
     /// off.
     #[must_use]
     pub fn presence_sharing(&self) -> bool {
@@ -4229,7 +4229,7 @@ impl ScopedRoomUseCases {
 
     /// Turns this device's status sharing on, with `hidden_since_ms`
     /// `None`, or off since `hidden_since_ms`, the time the user turned it
-    /// off (plan slice S44e, ADR 0055 owner decision 80), which the caller
+    /// off (plan slice S44e, ADR 0055 decision 80), which the caller
     /// keeps and hands again as the app opens. Off, every Space this device
     /// announced itself in or holds a session in gets an `OFFLINE | HIDDEN`
     /// state created at that time, sent to its sessions at once and to every
@@ -4255,7 +4255,7 @@ impl ScopedRoomUseCases {
         Ok(())
     }
 
-    /// This device goes offline (plan slice S44e, ADR 0055 owner decision
+    /// This device goes offline (plan slice S44e, ADR 0055 decision
     /// 77): one `OFFLINE` state to every session of every Space it announces
     /// itself in, enqueued before the sessions end, as the network stops.
     /// Nothing announces it again until its session runtime starts again,
@@ -5307,7 +5307,7 @@ mod tests {
         pub(super) static EXPIRY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
-    /// R3-C-01: with 5,000 member devices held, finding the next
+    /// review R3-C-01: with 5,000 member devices held, finding the next
     /// deadline and expiring nothing due read no held state, and an expiry
     /// reads only the due ones; the deadline still follows the book.
     #[test]

@@ -19,7 +19,7 @@ impl FriendRequestIngress {
             .admit(crate::responder_work::ResponderProtocol::FriendRequest)
             .await
             .ok_or(FriendRequestServiceError::Rejected("responder is closing"))?;
-        // Owner 2026-11-22: work waits its turn at the device-wide Argon2 rate instead of being
+        // Decision 2026-11-22: work waits its turn at the device-wide Argon2 rate instead of being
         // refused; a full queue drops a struck sender's work first. External findings 5, A7:
         // only a request its sender signed to this account, while work is asked at all, waits
         // for a verification start; a forged one never takes a start from an honest request.

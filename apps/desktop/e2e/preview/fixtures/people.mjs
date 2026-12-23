@@ -93,7 +93,7 @@ export const LOCAL_DEVICE_ID = deviceId(LOCAL_KEY);
 export const LOCAL_ENDPOINT_ID = hexId("endpoint:deniz:desktop");
 
 /**
- * Owner 2026-10-13: the preview a pending request carried -- a thumbnail of the requester's photo,
+ * Decision 2026-10-13: the preview a pending request carried -- a thumbnail of the requester's photo,
  * which the backend keeps while the request waits and answers through `profile_avatar`, with no
  * card revision of its own. Sam's request carries one.
  */

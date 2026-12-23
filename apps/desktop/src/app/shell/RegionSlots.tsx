@@ -44,7 +44,7 @@ export interface ShellOptIns {
    */
   labelsFrom: number | null;
   /** The experience keeps its system navigation icon-only at every width with label tooltips
-   * (`--hub-sysnav-icons-only: 1`, owner 2026-12-01). */
+   * (`--hub-sysnav-icons-only: 1`, decision 2026-12-01). */
   iconsOnly: boolean;
   /**
    * The switcher's axis: horizontal, unless the experience stacks it

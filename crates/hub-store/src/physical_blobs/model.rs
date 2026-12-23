@@ -83,7 +83,7 @@ local_id!(PhysicalBlobGcClaimToken);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PhysicalBlobOwnerKind {
     Content(ContentId),
-    /// ADR 0055 plan slice S23b2, owner decision 21: custody for one scoped
+    /// ADR 0055 plan slice S23b2, decision 21: custody for one scoped
     /// ATTACHMENT channel object's imported ciphertext blob. Keyed by the
     /// object's own [`ContentId`] rather than its `RoomOperationId` origin
     /// publication or its raw ciphertext hash -- see
@@ -126,7 +126,7 @@ pub struct PhysicalBlobCustody {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PhysicalBlobLeaseScope {
     Content(ContentId),
-    /// ADR 0055 plan slice S23c1, owner decision 21: mirrors
+    /// ADR 0055 plan slice S23c1, decision 21: mirrors
     /// [`PhysicalBlobOwnerKind::ScopedAttachment`]/[`PhysicalBlobTag::ScopedAttachment`].
     ScopedAttachment(ContentId),
 }

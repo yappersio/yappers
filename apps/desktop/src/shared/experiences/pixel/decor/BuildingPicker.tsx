@@ -1,4 +1,4 @@
-// Pixel City's building picker (owner 2026-10-03): which building a Space stands as on the
+// Pixel City's building picker (decision 2026-10-03): which building a Space stands as on the
 // skyline, chosen from the bar's library, or automatic. A radio group of tiles (arrow keys move
 // the choice, the current one is checked); kept on this device per account
 // (`buildingChoices.ts`).

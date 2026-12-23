@@ -339,7 +339,7 @@ impl DesktopState {
                 gates.before_network.clone()
             })
             .await;
-            // A file carries the DM history too (owner decision 2026-12-05); the device key
+            // A file carries the DM history too (decision 2026-12-05); the device key
             // opens the rows it holds. A buddy-only backup is the state part alone.
             let device = match destination {
                 Some(_) => Some(
@@ -380,7 +380,7 @@ impl DesktopState {
                             .map(Some)
                             .map_err(map_export_error)
                     }
-                    None if pending.is_partial() => Err(error("account_export_incomplete")),
+                    None if !pending.holds_all_known() => Err(error("account_export_incomplete")),
                     None => self
                         .app
                         .keep_own_backup_for_buddies(pending.bytes(), now_ms())
@@ -706,6 +706,62 @@ mod tests {
         assert_eq!(result.unwrap_err().code, "account_export_partial_saved");
         assert_eq!((held(), std::fs::read(destination).unwrap()), before);
         assert_eq!(versions.state(owner).unwrap().newest_known(), advertised);
+    }
+
+    /// A restored friend who never answers again leaves one contact without signed
+    /// records for good. This device's backup must still reach the friends that keep it: before
+    /// the restore they hold only the lost device's copy, and nothing made since is in it.
+    #[tokio::test]
+    async fn a_friend_who_stays_silent_after_a_restore_does_not_end_backups_to_friends() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state.create_account().await.unwrap();
+        let owner = state
+            .app
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id();
+        state
+            .app
+            .store()
+            .put_pending_backup_friend(
+                owner,
+                &hub_store::PendingBackupFriend {
+                    contact: hub_core::account_state_export::ExportContact {
+                        peer_account: hub_core::ids::AccountId::from_bytes([9; 32]),
+                        state: hub_core::wire::ContactState::ACCEPTED,
+                        request_id: None,
+                    },
+                    requests: Default::default(),
+                    retry_at_ms: 0,
+                },
+            )
+            .unwrap();
+        let prepared = state
+            .prepare_desktop_account_export(captured_input(encode_id(owner.as_bytes())))
+            .await
+            .unwrap();
+        // The call background production makes: no file, the copy for trusted friends.
+        let saved = state
+            .save_desktop_account_export(prepared, None, None)
+            .await;
+        assert!(
+            saved.is_ok(),
+            "one silent friend refused the backup for every trusted friend: {:?}",
+            saved.err()
+        );
+        assert!(
+            state
+                .app
+                .store()
+                .backup_buddies()
+                .held_file(owner)
+                .unwrap()
+                .is_some(),
+            "no copy waits for the trusted friends"
+        );
     }
 
     #[tokio::test]

@@ -93,7 +93,7 @@ pub enum RoomScopedMemberProfilePut {
 pub struct RoomScopedMemberProfilePuts {
     /// One outcome per card, in order.
     pub outcomes: Vec<Result<RoomScopedMemberProfilePut, RoomScopedMemberProfileError>>,
-    /// Owner decision 2026-10-24: of each stored card that replaced one
+    /// Decision 2026-10-24: of each stored card that replaced one
     /// naming another photo, or a photo where the new one names none, its
     /// member and the photo no longer named in this Space. A card the cache
     /// evicted names its photo here too.
@@ -246,7 +246,7 @@ impl Store {
         })
     }
 
-    /// Owner decision 2026-10-24: whether a stored card of `account_id` in
+    /// Decision 2026-10-24: whether a stored card of `account_id` in
     /// any Space names the photo `hash`: one point read per Space with cards,
     /// no card decoded.
     pub fn room_scoped_member_photo_named(
@@ -1078,7 +1078,7 @@ mod tests {
         Store::open(Some(temp.path())).unwrap();
     }
 
-    /// Owner decision 2026-10-24: a stored card names the photo it replaced,
+    /// Decision 2026-10-24: a stored card names the photo it replaced,
     /// and the photo is still named while any Space's card of the member names it.
     #[test]
     fn a_replacing_card_names_the_photo_it_replaced() {

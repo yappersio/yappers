@@ -362,7 +362,7 @@ pub(crate) fn ring(
 }
 
 /// Removes `account_id`'s notices of the conversation `tag` names: it was read here or on a
-/// sibling device (owner decision 2026-11-21).
+/// sibling device (decision 2026-11-21).
 pub(crate) fn dismiss_conversation(account_id: &str, tag: &str) {
     submit_read(account_id, tag, None);
 }

@@ -481,7 +481,7 @@ fn content_direct_and_policy_classification_remain_distinct() {
 }
 
 // -----------------------------------------------------------------
-// ADR 0055 plan slice S23c1, owner decision 21: the scoped-attachment
+// ADR 0055 plan slice S23c1, decision 21: the scoped-attachment
 // serve branch. `admit_get`/`admit_scoped_attachment_get` are private
 // functions in this same module, and `iroh_blobs::protocol::GetRequest::blob`
 // builds a well-formed whole-blob GET from a bare hash -- so every test

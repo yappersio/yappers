@@ -1,4 +1,4 @@
-//! In-process tests for ADR 0055 plan slice S34d, owner decision 32: private
+//! In-process tests for ADR 0055 plan slice S34d, decision 32: private
 //! channels, grants to a member, a role or everyone, revokes and read-only
 //! channels through [`super::ScopedRoomUseCases`], and what the projection
 //! shows of them -- an account outside a private channel never sees it, a
@@ -455,7 +455,7 @@ fn members_outside_a_private_channel_never_see_it_in_the_channel_list() {
 }
 
 /// A grant to a role gives every holder of the role the channel (ADR 0055
-/// owner decision 32): its batch seals the channel's current epoch to the
+/// decision 32): its batch seals the channel's current epoch to the
 /// holder, which then reads what was written before the grant and writes
 /// there itself, while a member without the role still sees nothing of the
 /// channel.
@@ -701,7 +701,7 @@ fn revoking_a_member_grant_states_nothing_and_rotates_the_key() {
 }
 
 /// A channel every member reads only (an announcement channel, ADR 0055
-/// owner decision 34) refuses a member's send before anything is signed with
+/// decision 34) refuses a member's send before anything is signed with
 /// the reducer's own `ChannelReadOnly`, lists it read-only, and still seals
 /// its key to the member, which reads what the owner posts.
 #[test]

@@ -1,4 +1,4 @@
-// The dock's add tile (owner 2026-11-26): with Spaces in the dock, Create and Join are one
+// The dock's add tile (decision 2026-11-26): with Spaces in the dock, Create and Join are one
 // quiet "+" slot that opens the Add a Space dialog; with none, the dock keeps the two whole
 // New and Join items it always showed. Pure so the shell's behaviour is testable without a DOM.
 

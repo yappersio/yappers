@@ -665,7 +665,7 @@ fn an_author_past_the_byte_budget_stores_no_more_objects() {
     assert_eq!(pending, 5 - stored);
 }
 
-/// Never-brick SP-2 (owner decision 2026-11-29): the byte budget is a rate,
+/// Never-brick SP-2 (decision 2026-11-29): the byte budget is a rate,
 /// not a lifetime count. A publication past it is listed objectless -- wanted
 /// again, not withheld -- and once the level drains with time the objects
 /// are stored when they come again, so a prolific author is never silenced

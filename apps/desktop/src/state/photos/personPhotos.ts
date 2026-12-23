@@ -120,7 +120,7 @@ export function dropSpacePhotoMarks(spaceId: string): void {
 }
 
 /**
- * A pending request's mark: the preview its request carried (owner 2026-10-13), a thumbnail the
+ * A pending request's mark: the preview its request carried (decision 2026-10-13), a thumbnail the
  * backend holds with no revision of its own. It ranks below every card, so the friend's own photo
  * replaces it once the request is accepted.
  */

@@ -22,7 +22,7 @@ import javax.crypto.spec.GCMParameterSpec
  * is wrapped a second time by an Android Keystore key that needs a strong biometric check for
  * every use and is invalidated when a new biometric is enrolled; the only way to the key is a
  * successful BiometricPrompt with a CryptoObject on that key. Biometrics only: the prompt's other
- * button is "Use app password", never the phone's PIN (owner decision). Rust supplies the alias,
+ * button is "Use app password", never the phone's PIN (decision). Rust supplies the alias,
  * the additional data and (to wrap) the key; this class answers hex, and zeroes what it held.
  */
 internal class AndroidBiometricEngine(private val activity: FragmentActivity) {

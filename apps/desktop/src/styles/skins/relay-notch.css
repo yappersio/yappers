@@ -1,5 +1,5 @@
 /*
- * Relay's notched frames (THEME2, owner 2026-09-29: "the border breaks at the diagonal").
+ * Relay's notched frames (THEME2, decision 2026-09-29: "the border breaks at the diagonal").
  *
  * A notched part draws its line as one ring: a layer in the line's colour clipped to the notch
  * minus the same notch inset by the line's width (an even-odd polygon). The line runs round

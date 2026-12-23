@@ -98,12 +98,8 @@ impl RepositoryFetchReceiver {
         observed_at: Option<u64>,
     ) -> MailboxResult<()> {
         let now = (self.clock)().ok_or(MailboxError::InvalidInput("receive clock unavailable"))?;
-        let observed_at = observed_at.unwrap_or(now);
-        if observed_at > now {
-            return Err(MailboxError::InvalidInput(
-                "receive observation is in the future",
-            ));
-        }
+        // A copy held while the clock ran ahead counts from now once it was set back.
+        let observed_at = observed_at.unwrap_or(now).min(now);
         let device = Arc::clone(&self.device);
         let retained = Arc::clone(&self.retained);
         let app = Arc::clone(&self.app);

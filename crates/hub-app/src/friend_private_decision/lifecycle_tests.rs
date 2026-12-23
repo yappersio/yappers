@@ -2030,7 +2030,7 @@ fn an_evicted_stranger_request_leaves_no_trace() {
     store.audit_relationships_for_tests().unwrap();
 }
 
-/// Owner 2026-11-22: a stranger's request left unanswered for a month expires on its own,
+/// Decision 2026-11-22: a stranger's request left unanswered for a month expires on its own,
 /// freeing its pending slot; one inside its lifetime stays.
 #[test]
 fn an_unanswered_request_expires_after_its_lifetime() {

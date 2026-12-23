@@ -9,7 +9,7 @@
 //! mirrored Space.
 //!
 //! Copies are a cache bounded by size and count alone, released the least
-//! recently used first; none is released by age (owner, 2026-10-24).
+//! recently used first; none is released by age (decision, 2026-10-24).
 //!
 //! Releasing a copy drops the custody that keeps it, the
 //! `hub_store::PhysicalBlobOwnerKind::ScopedAttachmentCopy` owner, and
@@ -30,7 +30,7 @@ use hub_store::{
 use super::{ContentResourcePolicyError, ContentResourceUsage};
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
-/// The copies one write transaction releases (R4-A-01).
+/// The copies one write transaction releases (review R4-A-01).
 const RELEASE_BATCH: usize = 256;
 
 /// R6-I-06: how many files [`ShownCopies`] keeps the channels of.
@@ -281,7 +281,7 @@ pub async fn preview_content_custody(
 ) -> Result<ContentCustodyPreview, ContentResourcePolicyError> {
     policy.validate()?;
     let _operation = app.acquire_physical_blob_operation().await;
-    // R4-A-01: the walk reads every copy, off the async worker.
+    // review R4-A-01: the walk reads every copy, off the async worker.
     crate::run_store_work(|| preview_in_store(app, expected_revision, policy))
 }
 

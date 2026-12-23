@@ -478,7 +478,7 @@ describe("Relay link map", () => {
     const legend = (html: string) => findAll(parseMarkup(html), { "data-scope": "link-map", "data-part": "legend" });
 
     it("is Live, with the number of links, beside a live direct link -- never Idle", () => {
-      const html = render(<LinkMap nodes={[me, peer("sam", { path: "direct" })]} edges={[link("sam", "direct")]} />);
+      const html = render(<LinkMap nodes={[me, peer("serhan", { path: "direct" })]} edges={[link("serhan", "direct")]} />);
       expect(top(html)).toBe("Link mapLive 1");
       expect(textContent(legend(html)[0])).toBe("Direct 1Relay 0");
     });

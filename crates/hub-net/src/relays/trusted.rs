@@ -1,4 +1,4 @@
-//! The relays a privacy-mode endpoint may send through (R7-4, owner decision 2026-10-25).
+//! The relays a privacy-mode endpoint may send through (R7-4, decision 2026-10-25).
 //!
 //! In privacy mode ([`crate::EndpointMode::RelayOnly`]) the relay is the one party that
 //! sees the device's IP address, so the user picks it: the build's own relays
@@ -13,7 +13,7 @@
 //! naming the same relay is not dialed over it. The relays in the endpoint's own relay
 //! map are trusted too, whatever put them there: its home relay is always one of them, and
 //! the defaults while the custom relays' fallback stands in. n0's public relays never are,
-//! not even as the last resort (owner decision 2026-10-30), whether the map, an own
+//! not even as the last resort (decision 2026-10-30), whether the map, an own
 //! device's route or a pairing code names one (`super::is_n0_relay`, told by host), unless
 //! the user chose that relay: one of their own, or a pin of a Space they trust. This only
 //! filters the addresses a dial names; the endpoint's own relay map, where iroh elects the
@@ -452,7 +452,7 @@ mod tests {
         trusts_none();
     }
 
-    /// R7-4 (owner decision 2026-10-30): a privacy bind never trusts n0's relays, whether
+    /// R7-4 (decision 2026-10-30): a privacy bind never trusts n0's relays, whether
     /// its own map, an own device's route or a pairing code names one, however the URL is
     /// written (another iroh's form of the host, a path, a port, a staging host); only one
     /// the user chose is.

@@ -1,7 +1,7 @@
 package io.yappers.app
 
 /**
- * The launcher activity aliases of the app-icon lane (owner 2026-11-19):
+ * The launcher activity aliases of the app-icon lane (decision 2026-11-19):
  * one per look id plus the default. The names match AndroidManifest.xml;
  * AppIconSwitch enables exactly the chosen alias with DONT_KILL_APP.
  */

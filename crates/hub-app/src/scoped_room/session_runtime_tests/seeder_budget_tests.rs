@@ -12,7 +12,7 @@ fn allowed() -> tokio::sync::watch::Receiver<crate::ContentResourceSignals> {
     .1
 }
 
-/// Owner decision 2026-11-20: a seeder dials out only in the Spaces its owner mirrors, two
+/// Decision 2026-11-20: a seeder dials out only in the Spaces its owner mirrors, two
 /// sessions each, and in no other.
 #[test]
 fn a_seeder_dials_out_only_in_mirrored_spaces() {

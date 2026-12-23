@@ -760,7 +760,7 @@ describe.each(LOCALES)("HubTimeline (%s)", (locale) => {
   });
 });
 
-// Owner 2026-12-04: a history's start is one quiet divider line, the name kept as user text even
+// Decision 2026-12-04: a history's start is one quiet divider line, the name kept as user text even
 // where the language puts it mid-sentence.
 describe("TimelineStartDivider", () => {
   it("draws one separator line with the name isolated inside the phrase", async () => {

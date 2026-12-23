@@ -16,7 +16,7 @@ export function reconcileLayoutEligibility(
   document: UiLayoutDocument,
   authoritativeSpaceIds?: readonly string[],
 ): UiLayoutDocument {
-  // The Dock holds Spaces and Space groups only (owner decision D12, amended
+  // The Dock holds Spaces and Space groups only (decision D12, amended
   // 2026-09-26): a person or device entry left in a stored document is
   // dropped here. Workspace source eligibility is resolved by its own adapters.
   const effectiveRefs: PersistedEntityRef[] = [];

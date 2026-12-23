@@ -706,11 +706,11 @@ pub fn decode_room_scoped_control_action(
     };
     let allowed = match &decoded {
         // A denial ends a Space membership and lives in the Space scope only
-        // (ADR 0055 owner decision 28). A channel's own access ends through
+        // (ADR 0055 decision 28). A channel's own access ends through
         // CHANNEL_ACCESS_REVOKED (plan slice S34c).
         DecodedRoomScopedControlAction::Denial(_) => public,
         DecodedRoomScopedControlAction::ObservedUnban(_) => public,
-        // ADR 0055 plan slice S34c, owner decision 32: a channel's access
+        // ADR 0055 plan slice S34c, decision 32: a channel's access
         // list, its grants and their revocations, lives in the channel's own
         // scope; the Space scope never names a channel.
         DecodedRoomScopedControlAction::ChannelAccessGranted(_)
@@ -746,14 +746,14 @@ pub fn decode_room_scoped_control_action(
         DecodedRoomScopedControlAction::ChannelPlacementSet(_) => channel,
         // Space-governance only: the Space avatar is members-only, and only
         // parties who see this scope's operations ever see its content key
-        // (ADR 0055 plan slice S24a, owner decision 22).
+        // (ADR 0055 plan slice S24a, decision 22).
         DecodedRoomScopedControlAction::SpaceAvatarSet(_) => public,
-        // Space-governance only (ADR 0055 plan slice S25a, owner decision
+        // Space-governance only (ADR 0055 plan slice S25a, decision
         // 23): the join policy is Space-wide governance, like the category
         // and avatar actions above, not a channel-scoped concern.
         DecodedRoomScopedControlAction::SpaceJoinPolicySet(_)
         | DecodedRoomScopedControlAction::SpaceInfrastructureSet(_) => public,
-        // ADR 0055 plan slice S33a, owner decision 30: roles and the Admin
+        // ADR 0055 plan slice S33a, decision 30: roles and the Admin
         // class are Space-wide governance and name no channel.
         DecodedRoomScopedControlAction::RoleDefined(_)
         | DecodedRoomScopedControlAction::RoleUpdated(_)

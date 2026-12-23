@@ -1,5 +1,5 @@
 //! Opaque, canonical text codec for a scoped join link (ADR 0055 plan slice
-//! S25b1, owner decision 23; 6e E1): the room, the join link's record and its
+//! S25b1, decision 23; 6e E1): the room, the join link's record and its
 //! key, and a device's own endpoint, shareable so a non-member can dial in
 //! and ask to join. Structured exactly like
 //! [`crate::scoped_invite_link::ScopedInviteLink`] gives `ScopedInviteTicket`

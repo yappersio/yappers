@@ -1,4 +1,4 @@
-// Idle prefetch for the switcher (design-system 9.5, owner decision D6): once
+// Idle prefetch for the switcher (design-system 9.5, decision D6): once
 // the Space list is known, every member Space's channel list is fetched at
 // idle through the existing query function, so switcher items can show real
 // unread totals. Every fetch waits for an idle period and at least 100 ms

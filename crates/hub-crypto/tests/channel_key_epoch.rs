@@ -271,7 +271,7 @@ fn wrong_epoch_key_cannot_open() {
     assert!(matches!(result, Err(ChannelObjectCryptoError::Content(_))));
 }
 
-/// ADR 0055 plan slice S23, owner decision 21: the streaming attachment pair
+/// ADR 0055 plan slice S23, decision 21: the streaming attachment pair
 /// round-trips a file spanning more than one content-container chunk
 /// (`CONTENT_CHUNK_PLAINTEXT_BYTES`, 1 MiB), proving the chunk boundary
 /// itself is handled correctly end to end -- not just a single-chunk file

@@ -1,4 +1,4 @@
-//! The sweep (ADR 0055 plan slice S34d, owner decisions 29, 32 and 33): what
+//! The sweep (ADR 0055 plan slice S34d, decisions 29, 32 and 33): what
 //! a device completes in a channel after admitting another device's batch
 //! that changed who reads the channel or took something from someone there,
 //! wherever that batch's author could not.

@@ -1,5 +1,5 @@
 // Scoped-protocol bridge: a channel's access list (ADR 0055 plan slice S36c,
-// owner decisions 32 and 34). Mirrors the three `scoped_*` Tauri commands
+// decisions 32 and 34). Mirrors the three `scoped_*` Tauri commands
 // registered from `src-tauri/src/scoped_channel_access_commands.rs` whose own
 // state methods live in `src-tauri/src/state/scoped_channel_access.rs`:
 // `scoped_channel_access`, `scoped_grant_channel_access` and
@@ -10,7 +10,7 @@
 // membership incarnation, a role, or everyone -- and a mode as
 // `ScopedChannelMode`, both checked before anything is invoked and read back
 // strictly. A grant also takes an explicit `history`
-// (`ScopedHistoryPolicy`, ADR 0055 plan slice S35d, owner decision 55) or
+// (`ScopedHistoryPolicy`, ADR 0055 plan slice S35d, decision 55) or
 // `null` for the Space's own history policy (`scopedHistoryBridge.ts`'s own
 // module, this file's sibling for that Space-wide setting). Every refusal is
 // one of the closed `ScopedErrorCode`s:
@@ -98,7 +98,7 @@ export async function scopedChannelAccess(
  * Needs `manage_channels` and access to the channel; answers the grant's own
  * id. A mode or history changes by revoking a grant and granting again.
  * `history` is the grant's own explicit choice, or `null` to read the
- * Space's own history policy (ADR 0055 plan slice S35d, owner decision 55).
+ * Space's own history policy (ADR 0055 plan slice S35d, decision 55).
  */
 export async function scopedGrantChannelAccess(
   spaceId: string,

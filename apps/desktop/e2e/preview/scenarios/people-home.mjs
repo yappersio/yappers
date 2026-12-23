@@ -199,7 +199,7 @@ export const PEOPLE_HOME_SCENARIOS = [
     ],
   },
   { id: "people-empty", world: "empty", route: "/people" },
-  // Owner 2026-10-24: Sam's incoming request, with what the reader's records say of the account.
+  // Decision 2026-10-24: Sam's incoming request, with what the reader's records say of the account.
   {
     id: "identity-friend-request",
     world: "default",

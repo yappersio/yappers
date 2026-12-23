@@ -360,7 +360,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   const endEdit = useCallback(() => setEditingId(null), []);
 
   // An empty channel's start (ScopedChannelStart, THEME2): the look's small mark and two short
-  // lines. A history opens with the quiet start divider instead (owner 2026-12-04).
+  // lines. A history opens with the quiet start divider instead (decision 2026-12-04).
   const head = useMemo(
     () => (
       <ScopedChannelStart

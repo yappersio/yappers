@@ -549,7 +549,7 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* The voice card (owner 2026-09-28): at the top of "Needs attention" while this device is in  */
+/* The voice card (decision 2026-09-28): at the top of "Needs attention" while this device is in  */
 /* a voice channel, in the look's own voice-panel surface and live colour.                     */
 
 .hub-scope-home-panel.hub-part-body {
@@ -625,7 +625,7 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Needs attention, in order (owner 2026-09-29): the voice card, the attention items, then the */
+/* Needs attention, in order (decision 2026-09-29): the voice card, the attention items, then the */
 /* unread Spaces, one stack on the panel's rhythm.                                             */
 
 /* With something to show, Needs attention leads: the whole first row, the call and the items
@@ -926,6 +926,13 @@
 }
 .hub-scope-home-nav.hub-part-item[data-home-space][data-drop="before"]::after { inset-block-start: 0; }
 .hub-scope-home-nav.hub-part-item[data-home-space][data-drop="after"]::after { inset-block-end: 0; }
+
+/* A friend request in a narrow column: who asks is read whole, and the answers sit under it. */
+.hub-scope-home-unread.hub-part-list { container-type: inline-size; }
+@container (max-width: 380px) {
+  .hub-scope-home-unread.hub-part-row:has(> .hub-part-count > button) { grid-template-columns: 32px minmax(0, 1fr); }
+  .hub-scope-home-unread.hub-part-row > .hub-part-count:has(> button) { grid-column: 2; }
+}
 
 /* A friend request from a lookalike: its warning gets a line of its own under the row, as wide
    as the row, so it is read whole before Accept ("Different account — not your friend …"). The

@@ -1,5 +1,5 @@
 //! The native screen capture's commands on macOS (T13, SS8) and Windows
-//! (owner 2026-11-21). Each forwards
+//! (decision 2026-11-21). Each forwards
 //! to its `DesktopState` method in `state/screen_share/native.rs`, which says
 //! how a native share runs; `src/bridge/screenShareBridge.ts` is the
 //! frontend's side. The rest of a native share -- its state, its stop, the

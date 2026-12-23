@@ -4,7 +4,7 @@ import { trCatalog } from "../../../i18n/catalogs/tr";
 import type { Confirm, ConfirmRequest } from "../overlay/useConfirm";
 import { attachmentSaveError, revealAttachmentSafely, saveAttachmentSafely } from "./attachmentActions";
 import { PREVIEW_MAX_BYTES, type ViewerSource } from "./previewContent";
-const source: ViewerSource = { fileName: "report.pdf", mediaType: "application/pdf", sizeBytes: 5, senderName: "Sam", load: async () => new ArrayBuffer(0) };
+const source: ViewerSource = { fileName: "report.pdf", mediaType: "application/pdf", sizeBytes: 5, senderName: "Serhan", load: async () => new ArrayBuffer(0) };
 function confirmer(accept: boolean, before: () => void = () => {}): { confirm: Confirm; requests: ConfirmRequest<unknown>[] } {
   const requests: ConfirmRequest<unknown>[] = [];
   return { requests, confirm: (async (request: ConfirmRequest<unknown>) => {
@@ -43,7 +43,7 @@ describe("received attachment confirmation boundary", () => {
   it.each([enCatalog, trCatalog])("names sender and full unsupported filename and asks before save", async (messages) => {
     const asked = confirmer(false); const save = vi.fn(async () => ({ ok: true as const, destination: "/tmp/a" }));
     await saveAttachmentSafely({ source, confirm: asked.confirm, text: messages.viewer.safety, save });
-    expect(asked.requests[0]?.title).toContain("Sam");
+    expect(asked.requests[0]?.title).toContain("Serhan");
     expect(asked.requests[0]?.title).toContain("report.pdf");
     expect(asked.requests[0]?.description).toContain(messages.viewer.safety.trust);
     expect(save).not.toHaveBeenCalled();
@@ -82,7 +82,7 @@ describe("received attachment confirmation boundary", () => {
         inspectSafety: async () => ({ detectedType: media.detectedType, dangerous: false, mismatch: false, previewAllowed: true, archiveRisky: false }) },
         confirm: asked.confirm, text: messages.viewer.safety, save });
       expect(asked.requests).toHaveLength(1);
-      expect(asked.requests[0]?.title).toBe(messages.viewer.safety.saveTitle(media.fileName, "Sam"));
+      expect(asked.requests[0]?.title).toBe(messages.viewer.safety.saveTitle(media.fileName, "Serhan"));
       expect(asked.requests[0]?.description).toBe(messages.viewer.safety.trust);
       expect(asked.requests[0]?.tone).toBe("neutral");
       expect(load).not.toHaveBeenCalled();
@@ -103,7 +103,7 @@ describe("received attachment confirmation boundary", () => {
   it("dangerous reveal is confirmed, sender-named, cancellable and calls no executable opener", async () => {
     const asked = confirmer(false); const reveal = vi.fn(async () => {});
     expect(await revealAttachmentSafely({ source: { ...source, fileName: "photo.jpg.exe" }, destination: "/tmp/a.exe", dangerous: true, text: enCatalog.viewer.safety, confirm: asked.confirm, reveal })).toBeNull();
-    expect(asked.requests[0]?.title).toContain("Sam");
+    expect(asked.requests[0]?.title).toContain("Serhan");
     expect(asked.requests[0]?.tone).toBe("danger");
     expect(reveal).not.toHaveBeenCalled();
   });

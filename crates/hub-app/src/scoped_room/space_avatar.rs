@@ -1,6 +1,6 @@
 //! Authors, custodies and reads the members-only Space avatar (ADR 0055
-//! plan slice S24b, owner decision 22 -- read `docs/adr/0055-public-mvp-protocol.md`,
-//! "Owner decisions", item 22). The avatar rides S23's attachment content
+//! plan slice S24b, decision 22 -- read `docs/adr/0055-public-mvp-protocol.md`,
+//! "Decisions", item 22). The avatar rides S23's attachment content
 //! path unchanged: the same local ciphertext custody
 //! (`hub_store::PhysicalBlobOwnerKind::ScopedAttachment`, keyed by
 //! [`hub_crypto::derive_space_avatar_content_id`]) and the same session
@@ -44,7 +44,7 @@ use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance};
 use crate::{StateInvalidationScope, content_blocking::BlockingContentTask};
 
 /// One Space avatar's decrypted, verified image (ADR 0055 plan slice S24b,
-/// owner decision 22), returned only once every check
+/// decision 22), returned only once every check
 /// [`hub_crypto::open_space_avatar`] performs has passed --
 /// [`ScopedRoomUseCases::space_avatar_image`] never returns unverified
 /// bytes. `media_type` is a MIME string (`"image/png"`/`"image/jpeg"`,
@@ -60,7 +60,7 @@ pub struct ScopedSpaceAvatarImage {
 }
 
 /// The Space's current avatar ciphertext identity, resolved from locally
-/// admitted state alone (ADR 0055 plan slice S24b, owner decision 22) --
+/// admitted state alone (ADR 0055 plan slice S24b, decision 22) --
 /// enough for
 /// [`crate::scoped_attachment_fetch::fetch_scoped_space_avatar_ciphertext`]
 /// to download and verify it without that module (outside `scoped_room`)
@@ -136,7 +136,7 @@ pub(super) async fn verify_opened_image(
 
 impl ScopedRoomUseCases {
     /// Sets `room_id`'s members-only Space avatar (`SPACE_AVATAR_SET`, ADR
-    /// 0055 plan slice S24b, owner decision 22): validates `encoded`,
+    /// 0055 plan slice S24b, decision 22): validates `encoded`,
     /// encrypts it under a fresh content key, imports and durably owns the
     /// ciphertext exactly like an attachment's own
     /// (`super::attachment_authoring::ScopedRoomUseCases::send_with_attachments`),
@@ -157,7 +157,7 @@ impl ScopedRoomUseCases {
     /// inline, never read back from afterward.
     ///
     /// The avatar it replaces is released once the operation lands
-    /// (owner decision 2026-10-24, `super::space_covers::release_replaced_images`).
+    /// (decision 2026-10-24, `super::space_covers::release_replaced_images`).
     /// Setting the image the Space already shows, held here, authors nothing
     /// and returns the current avatar's operation.
     pub async fn set_space_avatar(
@@ -285,7 +285,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Clears `room_id`'s Space avatar (`SPACE_AVATAR_SET { avatar: None }`,
-    /// ADR 0055 plan slice S24b, owner decision 22): an ordinary overwrite to
+    /// ADR 0055 plan slice S24b, decision 22): an ordinary overwrite to
     /// "no avatar" (see `hub_room::ScopedSpaceAvatarState`'s own doc), not a
     /// distinct carrier -- same permission rule as [`Self::set_space_avatar`],
     /// left to `super::governance::sign` to surface since there is no blob
@@ -381,7 +381,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Reads and verifies `room_id`'s current Space avatar image (ADR 0055
-    /// plan slice S24b, owner decision 22): `Ok(None)` when the Space has no
+    /// plan slice S24b, decision 22): `Ok(None)` when the Space has no
     /// avatar set, [`ScopedRoomError::SpaceAvatarNotDownloaded`] when one is
     /// set but this device has not fetched its ciphertext yet
     /// (`crate::AccountAttachmentFetcher::fetch_scoped_space_avatar`), else the
@@ -451,7 +451,7 @@ impl ScopedRoomUseCases {
     }
 
     /// The Space's current avatar ciphertext identity (ADR 0055 plan slice
-    /// S24b, owner decision 22) -- see [`ScopedSpaceAvatarReference`]'s own
+    /// S24b, decision 22) -- see [`ScopedSpaceAvatarReference`]'s own
     /// doc for exactly what this resolves and why it exists. `Ok(None)`
     /// covers "no avatar currently set", never an error; the local account
     /// not being (or no longer being) a Space member is still refused with

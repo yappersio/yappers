@@ -55,7 +55,7 @@ use super::scoped_spaces::{map_scoped_room_error, parse_scoped_account_id, parse
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
 /// How long a Space code for a join link lives: seven days, independent of the
-/// targeted invite's thirty-day life (owner decision #74 covers single-person
+/// targeted invite's thirty-day life (decision #74 covers single-person
 /// friend invites only).
 const SPACE_JOIN_CODE_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 
@@ -138,7 +138,7 @@ pub struct RevokeSpaceShortCodeResponse {
 pub enum ResolvedShortCodeResponse {
     /// A friend code: the account a friend request would go to, the
     /// display name its owner signed with the code, if any, and whether the
-    /// request first solves the work the code asks (owner 2026-11-22: the
+    /// request first solves the work the code asks (decision 2026-11-22: the
     /// sender pays it; the webview shows "preparing request" meanwhile).
     Friend {
         account_id: String,

@@ -977,7 +977,7 @@ mod tests {
         endpoint.close().await;
     }
 
-    /// R7-4 (owner decision 2026-10-30): a short, attended endpoint (pairing, recovery) in
+    /// R7-4 (decision 2026-10-30): a short, attended endpoint (pairing, recovery) in
     /// privacy mode never takes the last resort: with no relay of its own reachable it is
     /// not reachable, and the last resort stays out of its map. A public one still takes
     /// it. An unserved stand-in takes n0's place, so nothing here reaches n0.

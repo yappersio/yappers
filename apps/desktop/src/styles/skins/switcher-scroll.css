@@ -1,5 +1,5 @@
 /*
- * The switcher's scroll (owner 2026-09-29, THEME2's many-Spaces test). Every look's list of
+ * The switcher's scroll (decision 2026-09-29, THEME2's many-Spaces test). Every look's list of
  * places is one scroller (app/shell/useSwitcherScroller.ts): a row scrolls sideways (the wheel
  * too), a column scrolls down, there is no scrollbar in the chrome, and the list's edge fades
  * where there is more to see. `create` and `join` sit after it in their own list

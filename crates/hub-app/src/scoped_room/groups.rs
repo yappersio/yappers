@@ -5,7 +5,7 @@ use hub_core::room_scoped_control::{
 };
 use hub_room::GovernanceView;
 
-/// How long a group invite sent to a friend stays open (owner decision, 0.0.1 test #74): a
+/// How long a group invite sent to a friend stays open (decision, 0.0.1 test #74): a
 /// month, so the friend need not act at once. Space short codes keep their own lifetime.
 const GROUP_FRIEND_INVITE_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 

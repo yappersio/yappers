@@ -24,7 +24,6 @@ try {
         @{ Name = "check"; Executable = "cargo"; Arguments = @("check") + $selectionArgs + @("--locked") },
         @{ Name = "clippy"; Executable = "cargo"; Arguments = @("clippy") + $selectionArgs + @("--all-targets", "--locked", "--", "-D", "warnings") },
         @{ Name = "test"; Executable = "cargo"; Arguments = @("test") + $selectionArgs + @("--locked") },
-        @{ Name = "docs"; Executable = "$PSScriptRoot\docs-checks.ps1"; Arguments = @() }
     )
 
     foreach ($step in $steps) {

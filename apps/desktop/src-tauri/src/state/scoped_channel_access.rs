@@ -1,5 +1,5 @@
 //! Scoped-room desktop commands' state methods for a channel's access list
-//! (ADR 0055 plan slice S36c, owner decisions 32 and 34): the live grants of
+//! (ADR 0055 plan slice S36c, decisions 32 and 34): the live grants of
 //! one channel, a grant to a member, a role or everyone in read-write or
 //! read-only mode, and a grant's revocation -- beside `scoped_roles.rs`
 //! rather than folded into it. Also owns the access choice
@@ -31,7 +31,7 @@
 //! is `scoped_rejected`, since the creator's own read-write grant is always
 //! authored first and a grantee is granted once. A grant also takes an
 //! explicit `history` -- `"all_retained"`, `"from_grant"`, or absent for the
-//! Space's own history policy (ADR 0055 plan slice S35d, owner decision 55;
+//! Space's own history policy (ADR 0055 plan slice S35d, decision 55;
 //! `state/scoped_space_settings.rs`'s own `parse_history_policy_wire_string`,
 //! shared rather than duplicated here).
 //!
@@ -263,7 +263,7 @@ impl DesktopState {
     /// grant already names there is refused whatever its mode, since a mode
     /// changes by revoking the grant and granting again. `history` is one of
     /// `"all_retained"`/`"from_grant"`, or `None` for the Space's own history
-    /// policy (ADR 0055 plan slice S35d, owner decision 55). Answers the
+    /// policy (ADR 0055 plan slice S35d, decision 55). Answers the
     /// grant's own operation id (ADR 0055 plan slice S36c).
     pub async fn scoped_grant_channel_access(
         &self,
@@ -1120,7 +1120,7 @@ mod tests {
         assert_eq!(channel_count(&state, &space_id).await, 1);
     }
 
-    /// ADR 0055 plan slice S35d, owner decision 55: a grant may state its own
+    /// ADR 0055 plan slice S35d, decision 55: a grant may state its own
     /// history explicitly, overriding the Space's own policy, or leave it out
     /// to read the Space's policy instead. Either way the grant succeeds and
     /// lists like any other.

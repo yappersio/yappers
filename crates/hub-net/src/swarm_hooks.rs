@@ -28,7 +28,7 @@
 //!   `RelayOnly` endpoint bound while it is on binds no private interface
 //!   socket, as on a device whose peers are all on other networks. Every bot
 //!   runs on one machine, so without it two privacy-mode bots always find
-//!   each other's LAN path (owner decision 2026-11-13) and a probe of the
+//!   each other's LAN path (decision 2026-11-13) and a probe of the
 //!   relay route could never see one.
 //! - A path mode for cross-machine runs ([`PathMode`], [`PATH_MODE_ENV`]): `relay` binds every
 //!   public endpoint as a relay-only one with no local-network socket, so every byte goes

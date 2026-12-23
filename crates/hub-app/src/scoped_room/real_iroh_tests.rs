@@ -147,7 +147,7 @@ const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(90);
 
 /// The largest `text` this test can hand `ScopedRoomUseCases::send_text`
-/// (ADR 0055 plan slice S23, owner decision 21): now that a message's
+/// (ADR 0055 plan slice S23, decision 21): now that a message's
 /// plaintext is a framed `ChannelMessagePayload` rather than bare UTF-8,
 /// `send_text` itself refuses any longer text -- through
 /// `channel_message_payload`'s own `ChannelMessageText::new` bound check --

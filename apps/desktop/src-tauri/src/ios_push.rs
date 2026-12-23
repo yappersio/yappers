@@ -49,7 +49,7 @@ pub(crate) fn clear_delivered() {
 }
 
 /// Removes the delivered notices of the conversation `tag` names: it was read here or on a
-/// sibling device (owner decision 2026-11-21). An account switch clears every notice, so the
+/// sibling device (decision 2026-11-21). An account switch clears every notice, so the
 /// delivered ones are the open account's. A tag with a NUL byte names nothing.
 pub(crate) fn dismiss_conversation(tag: &str) {
     unsafe extern "C" {

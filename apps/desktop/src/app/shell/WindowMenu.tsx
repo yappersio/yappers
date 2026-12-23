@@ -1,4 +1,4 @@
-// Hub's window menu (design-system 9.4, owner decision D1): Alt+Space opens
+// Hub's window menu (design-system 9.4, decision D1): Alt+Space opens
 // a menu anchored at the title strip's start -- Restore, Minimise, Maximise,
 // Close, with Windows' key hint for Close -- the keyboard path to the window
 // controls. It is registered with the browser-surface guard only while

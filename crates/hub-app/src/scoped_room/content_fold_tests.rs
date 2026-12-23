@@ -1069,7 +1069,7 @@ fn space_with_readers(
     (room_id, channel_id)
 }
 
-/// Forward rule (owner 2026-11-26: an old client never breaks on newer content): a lane of
+/// Forward rule (decision 2026-11-26: an old client never breaks on newer content): a lane of
 /// [message, record of a publication kind this build does not know, message] reaches a 0.0.2
 /// member in every arrival order, one operation at a time. The unknown record is admitted and
 /// stored without effect, both messages show, and the content index, its rebuild and the joint

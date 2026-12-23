@@ -48,7 +48,7 @@ describe("Pixel City sprites", () => {
   });
 });
 
-describe("Pixel City avatars (owner decision D18)", () => {
+describe("Pixel City avatars (decision D18)", () => {
   const seeds = Array.from({ length: 200 }, (_, index) => `account-${index}`);
 
   it("gives every sprite of a look the one skin tone, whatever the seed", () => {

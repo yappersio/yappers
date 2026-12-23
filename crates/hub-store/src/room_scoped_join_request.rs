@@ -1,9 +1,9 @@
 //! Device-local pending join-request book for the scoped protocol (ADR 0055
-//! plan slice S25b1, owner decision 23): while a Space's join policy is
+//! plan slice S25b1, decision 23): while a Space's join policy is
 //! `APPROVAL`, or a join link asks for approval (6e E1), the device a
 //! non-member's join dials stores that request here, bound per room, until a
 //! member holding the invite permission approves or denies it. Nothing here
-//! is a signed operation -- the owner decision explicitly rejects a request
+//! is a signed operation -- the decision explicitly rejects a request
 //! carrier in the Space scope, since a non-member authors nothing there. The
 //! device that stores a request relays it to the other devices holding the
 //! invite permission it holds sessions with (6e E1, R-SPACE-3), which merge

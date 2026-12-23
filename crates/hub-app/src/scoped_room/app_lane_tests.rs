@@ -499,7 +499,7 @@ fn sorted(mut rows: Vec<(AccountId, u64, String)>) -> Vec<(AccountId, u64, Strin
     rows
 }
 
-/// Owner decision 2026-11-26: a block only hides. In a group chat Yapp where the owner blocks
+/// Decision 2026-11-26: a block only hides. In a group chat Yapp where the owner blocks
 /// bob, bob's updates apply on every member's device in either arrival order, so the owner,
 /// bob and carol hold the same rows, before and after the unblock.
 #[tokio::test]

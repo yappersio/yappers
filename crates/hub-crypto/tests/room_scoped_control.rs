@@ -193,7 +193,7 @@ fn target_invite_decision_signatures_and_linked_request_bind_exact_context() {
     }
 }
 
-/// ADR 0055 plan slice S34c, owner decision 32: a channel access grant's
+/// ADR 0055 plan slice S34c, decision 32: a channel access grant's
 /// signature binds its grantee, history entitlement, mode and channel, and a
 /// revocation's the grant it names and its channel.
 #[test]
@@ -466,7 +466,7 @@ fn scoped_control_signature_rejects_rebound_denial_subject_and_observed_set() {
     }
 }
 
-/// ADR 0055 plan slice S33a, owner decision 30: a role or Admin control's
+/// ADR 0055 plan slice S33a, decision 30: a role or Admin control's
 /// signature binds the mask it grants, the role, subject, assignment or
 /// appointment it names.
 #[test]

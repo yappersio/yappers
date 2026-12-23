@@ -1,4 +1,4 @@
-//! One permission model for everything an AI agent may do through a bot (owner, 2026-12-13):
+//! One permission model for everything an AI agent may do through a bot (decision, 2026-12-13):
 //! every permission ([`Perm`]) is granted by a [`Scope`], and one function, [`allows`],
 //! decides every call, so the engine, the event filter and the app's page never disagree.
 //!

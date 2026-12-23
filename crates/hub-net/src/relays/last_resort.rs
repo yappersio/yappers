@@ -605,7 +605,7 @@ mod tests {
         (endpoint, status, task)
     }
 
-    /// R7-4 (owner decision 2026-10-30): with none of its relays reachable, a privacy
+    /// R7-4 (decision 2026-10-30): with none of its relays reachable, a privacy
     /// endpoint never takes the last resort, nor trusts n0's relays, not even when started
     /// on it; it stays unreachable. A public endpoint still falls back as before.
     #[tokio::test]

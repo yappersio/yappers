@@ -375,7 +375,7 @@ fn remove_intent_at(
 
 impl MessageArchiveRepository<'_> {
     /// Moves `account_id`'s Space reads row to the head of the history log, so live sync and
-    /// the carrier serve the newest read positions (owner decision 2026-11-21), and with
+    /// the carrier serve the newest read positions (decision 2026-11-21), and with
     /// `carry_to_siblings` notes its carrier intent, replacing an older one: one latest-state
     /// copy per account change, never a log of reads. One durable write; returns whether an
     /// intent was noted.

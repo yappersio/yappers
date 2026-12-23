@@ -47,7 +47,7 @@ const desktopDir = path.resolve(here, "..", "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
 const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
 
-/** The six looks (owner decision, 2026-09-25): mirrors `LOOK_IDS` in
+/** The six looks (decision, 2026-09-25): mirrors `LOOK_IDS` in
  * capture.mjs and `shared/theme/experiences.ts`'s `LOOK_IDS`, which this
  * plain-Node script cannot import (no TS loader here). */
 const LOOK_IDS = [

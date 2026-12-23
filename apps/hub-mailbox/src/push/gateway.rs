@@ -20,7 +20,8 @@ use hub_core::{
 };
 
 /// How long one batch may take, the connection included.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longer than the gateway works on one batch (10 s): giving up sooner sends all of it again.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
 /// The longest `Retry-After` the mailbox honours, and the wait it takes for a
 /// `429` without one.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);

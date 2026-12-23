@@ -137,7 +137,7 @@ fn channel_scope(room: RoomId, channel: RoomChannelId) -> RoomScopeIdBody {
 }
 
 /// `account`'s writer lane in `channel` under its membership incarnation
-/// `membership` (ADR 0055 plan slice S34b, owner decision 31).
+/// `membership` (ADR 0055 plan slice S34b, decision 31).
 fn writer_scope(
     room: RoomId,
     channel: RoomChannelId,
@@ -180,7 +180,7 @@ fn channel_grant_authority(room: RoomId, channel: RoomChannelId) -> RoomScopedOp
 }
 
 /// A writer lane's authority: its membership incarnation, as a public
-/// operation (ADR 0055 plan slice S34b, owner decision 31).
+/// operation (ADR 0055 plan slice S34b, decision 31).
 fn writer_authority(
     room: RoomId,
     channel: RoomChannelId,
@@ -416,7 +416,7 @@ fn invite_created_operation_for(
 }
 
 /// [`invite_created_operation_for`] issued by any account and naming
-/// `causal_parents`: ADR 0055 owner decision 28's tests invite from a
+/// `causal_parents`: ADR 0055 decision 28's tests invite from a
 /// member's own chain, and after a denial the invite must follow.
 #[allow(clippy::too_many_arguments)]
 fn invite_operation_by(
@@ -574,7 +574,7 @@ fn acceptance_operation_for(
 }
 
 /// [`acceptance_operation_for`] at any position of the target's own
-/// Space-scope chain: ADR 0055 owner decision 28's rejoins continue the
+/// Space-scope chain: ADR 0055 decision 28's rejoins continue the
 /// chain a denied account's device already has.
 #[allow(clippy::too_many_arguments)]
 fn acceptance_operation_at(
@@ -1419,7 +1419,7 @@ fn tombstone_operation(
     )
 }
 
-/// A Space-scope denial of `subject` (ADR 0055 owner decision 28): a kick
+/// A Space-scope denial of `subject` (ADR 0055 decision 28): a kick
 /// (`GRANT_REVOKED`) or leave (`MEMBER_LEFT`, authored by its own subject)
 /// ending the incarnation `membership` founded, or a ban (`ACCOUNT_BANNED`,
 /// no membership).
@@ -1460,7 +1460,7 @@ fn denial_operation(
     )
 }
 
-/// An unban of `subject` naming `observed_bans` (ADR 0055 owner decision
+/// An unban of `subject` naming `observed_bans` (ADR 0055 decision
 /// 28), which must be bans of the subject in its own causal past.
 #[allow(clippy::too_many_arguments)]
 fn unban_operation(
@@ -1948,7 +1948,7 @@ fn reduce_is_permutation_invariant() {
         expected_with_late_edit
     );
 
-    // ADR 0055 plan slice S23, owner decision 21: an attachment origin folds
+    // ADR 0055 plan slice S23, decision 21: an attachment origin folds
     // into the same permutation-invariant fixed point as everything else
     // above, needing only the writer-lane context and direct dependencies a
     // MESSAGE_CREATED needs (see `authorize_attachment`). Chained after
@@ -2083,7 +2083,7 @@ fn non_member_message_rejected() {
     );
 }
 
-/// ADR 0055 plan slice S23, owner decision 21: an `ATTACHMENT` publication
+/// ADR 0055 plan slice S23, decision 21: an `ATTACHMENT` publication
 /// in its author's own writer lane, with the same evidence a
 /// `MESSAGE_CREATED` needs, is admitted -- and
 /// [`ScopedSpaceState::attachment_origin`] then reports exactly which
@@ -2358,7 +2358,7 @@ fn cancelled_invite_cannot_be_accepted() {
     );
 }
 
-/// ADR 0055 plan slice S34b, owner decision 31: a writer lane names its own
+/// ADR 0055 plan slice S34b, decision 31: a writer lane names its own
 /// author's membership incarnation. A real, granted member whose lane names
 /// the owner's incarnation, or an admitted operation that founds no
 /// incarnation at all -- here the owner's access grant -- is rejected; its
@@ -3818,7 +3818,7 @@ fn placement_naming_unknown_category_is_admitted_and_unresolved_on_read() {
         channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
     let unknown_category_id = RoomCategoryId::from_bytes([202; 32]);
 
-    // Owner decision 17 (ADR 0055, "scoped dependencies") forces `Pending`
+    // Decision 17 (ADR 0055, "scoped dependencies") forces `Pending`
     // only for a same-scope structural reference -- this operation's own
     // `previous_operation_id`/`causal_parents` -- never for a cross-scope
     // semantic reference like a placement's category id, so this must not
@@ -4592,7 +4592,7 @@ fn second_tombstone_for_same_message_is_an_idempotent_admission() {
     assert!(state.is_message_deleted(world.owner_message.unsigned.operation_id));
 }
 
-// ADR 0055 plan slice S25a, owner decision 23: the Space join policy.
+// ADR 0055 plan slice S25a, decision 23: the Space join policy.
 
 #[test]
 fn fresh_space_reads_invite_only_join_policy() {
@@ -5163,7 +5163,7 @@ fn keys_sealed_rejects_epoch_mismatch() {
 }
 
 /// Sealing an epoch key needs access to the channel and no permission bit
-/// (ADR 0055 plan slice S34c, owner decision 32): MEMBER, without
+/// (ADR 0055 plan slice S34c, decision 32): MEMBER, without
 /// manage_channels, seals its own device's key once OWNER granted it the
 /// channel, and is refused without that grant; OWNER seals in every channel.
 #[test]
@@ -6146,7 +6146,7 @@ fn extension_equals_a_full_reduction_for_random_message_histories() {
     assert!(saw_rejection, "no seed produced a rejected operation");
 }
 
-// ADR 0055 plan slice S31a, owner decision 28: kick, ban, unban and leave,
+// ADR 0055 plan slice S31a, decision 28: kick, ban, unban and leave,
 // and each channel's cutoff record for them.
 
 impl World {
@@ -6403,7 +6403,7 @@ fn build_small_space(permissions: RoomPermissions) -> SmallSpace {
     }
 }
 
-/// An unban lifts exactly the bans it names (ADR 0055 owner decision 28):
+/// An unban lifts exactly the bans it names (ADR 0055 decision 28):
 /// a ban concurrent with it, which it never saw, stays in force until a
 /// later unban names that one too -- and lifting every ban restores no
 /// membership.
@@ -6479,7 +6479,7 @@ fn concurrent_ban_and_unban_leave_the_unseen_ban_in_force() {
 }
 
 /// Neither an unban nor an earlier invite brings a banned account back (ADR
-/// 0055 owner decision 28): a join through an invite issued before the ban
+/// 0055 decision 28): a join through an invite issued before the ban
 /// has no effect, and neither has one through an invite issued while the
 /// ban held, even once it is lifted. Only an invite that follows the unban
 /// founds a new incarnation.
@@ -6540,9 +6540,9 @@ fn unban_restores_no_membership_and_revives_no_earlier_invite() {
 }
 
 /// A denied member's governance after its cutoff has no effect (ADR 0055
-/// owner decision 28): MEMBER's invite, concurrent with MEMBER's kick, is
+/// decision 28): MEMBER's invite, concurrent with MEMBER's kick, is
 /// admitted without effect, however canonical order folds them. Since the
-/// owner decision of 2026-11-20 a kicked member's earlier invites stop
+/// decision of 2026-11-20 a kicked member's earlier invites stop
 /// working: the join through the invite has no effect unless the kick had
 /// seen it, whether or not the kicker had admitted the invite, and nothing
 /// the joiner builds on it stands. A join the kick had seen keeps its effect.
@@ -6663,7 +6663,7 @@ fn a_kicked_members_invite_stops_working_for_a_join_the_kick_had_not_seen() {
 }
 
 /// A kick by a member whom a concurrent kick removed has no effect (ADR
-/// 0055 owner decision 28), however canonical order folds the two: THIRD,
+/// 0055 decision 28), however canonical order folds the two: THIRD,
 /// whom MEMBER kicked, stays a member. Had OWNER admitted MEMBER's kick
 /// before kicking MEMBER, it would stand.
 #[test]
@@ -6722,7 +6722,7 @@ fn a_kick_by_a_member_kicked_concurrently_has_no_effect() {
 }
 
 /// An unban names only bans of its own subject, each in its own causal
-/// past, and waits for any that has not arrived (ADR 0055 owner decision
+/// past, and waits for any that has not arrived (ADR 0055 decision
 /// 28).
 #[test]
 fn unban_names_only_bans_of_its_subject_that_it_follows() {
@@ -6785,7 +6785,7 @@ fn unban_names_only_bans_of_its_subject_that_it_follows() {
     );
 }
 
-// ADR 0055 plan slice S33a, owner decision 30: roles and the system Admin
+// ADR 0055 plan slice S33a, decision 30: roles and the system Admin
 // class.
 
 /// A Space-scope control operation by `key`'s device of `account`, right
@@ -7054,7 +7054,7 @@ impl SmallSpace {
 
 /// A role gives its holders its mask beside the Space's default member mask,
 /// and a system Admin holds every assignable bit (ADR 0055 plan slice S33a,
-/// owner decision 30): each uses them in the Space scope, the owner is a
+/// decision 30): each uses them in the Space scope, the owner is a
 /// class of its own, and the fold is the same whatever order it arrives in.
 #[test]
 fn roles_give_their_mask_and_admins_every_assignable_bit() {
@@ -7219,7 +7219,7 @@ fn a_sound_needs_manage_sounds_and_its_removal_is_terminal() {
 
 /// A role removal beats every use of the role's bits concurrent with it and
 /// leaves standing each use its author had seen (ADR 0055 plan slice S33a,
-/// owner decision 30), however canonical order folds them: MEMBER's first
+/// decision 30), however canonical order folds them: MEMBER's first
 /// join policy change, which OWNER's unassignment saw, keeps its effect;
 /// the second, concurrent with the unassignment, has none. An unassignment
 /// that saw neither takes both.
@@ -7338,7 +7338,7 @@ fn removal_beats_a_concurrent_assignment_and_only_a_later_one_stands() {
 
 /// Concurrent updates of one role that neither covers intersect their masks,
 /// and the one with the greatest `(created_at_ms, operation_id)` names the
-/// role (ADR 0055 plan slice S33a, owner decision 30); an update that follows
+/// role (ADR 0055 plan slice S33a, decision 30); an update that follows
 /// both replaces them.
 #[test]
 fn concurrent_role_updates_intersect_their_masks_and_the_latest_names_the_role() {
@@ -7430,7 +7430,7 @@ fn concurrent_role_updates_intersect_their_masks_and_the_latest_names_the_role()
 }
 
 /// Deleting a role ends every assignment of it and beats an assignment
-/// concurrent with the deletion (ADR 0055 plan slice S33a, owner decision
+/// concurrent with the deletion (ADR 0055 plan slice S33a, decision
 /// 30); nothing that follows the deletion may name the role again.
 #[test]
 fn deleting_a_role_ends_its_assignments_and_beats_a_concurrent_one() {
@@ -7490,7 +7490,7 @@ fn deleting_a_role_ends_its_assignments_and_beats_a_concurrent_one() {
 
 /// An issuer puts into a role, and hands out a role carrying, only bits it
 /// holds, including self assignment and held-role updates (ADR
-/// 0055 plan slice S33a, owner decision 30): MEMBER, whose role gives it
+/// 0055 plan slice S33a, decision 30): MEMBER, whose role gives it
 /// manage_roles and kick, defines and hands out a kick role, while every
 /// operation granting an unheld ban bit has no effect; it may assign itself
 /// a held mask or add an already-held view bit. THIRD, without manage_roles,
@@ -7593,7 +7593,7 @@ fn issuers_grant_only_bits_they_hold_including_their_own_roles() {
 }
 
 /// A role assignment ends with the membership incarnation it names (ADR 0055
-/// plan slice S33a, owner decision 30): after a kick, MEMBER's rejoin brings
+/// plan slice S33a, decision 30): after a kick, MEMBER's rejoin brings
 /// back no role, and its operations after the rejoin hold none of the old
 /// assignment's bits, until a new assignment names the new incarnation.
 #[test]
@@ -7680,7 +7680,7 @@ fn a_role_assignment_ends_with_the_incarnation_it_names() {
 }
 
 /// A role or Admin operation binds the role, assignment or appointment it
-/// names (ADR 0055 plan slice S33a, owner decision 30): it waits for one that
+/// names (ADR 0055 plan slice S33a, decision 30): it waits for one that
 /// has not arrived, is rejected when it names an operation of another kind or
 /// one its author had not seen, and an assignment names a membership of its
 /// own subject.
@@ -7770,7 +7770,7 @@ fn role_operations_bind_the_role_assignment_or_appointment_they_name() {
     }
 }
 
-// ADR 0055 plan slice S34a, owner decision 33: every loss reaches a channel
+// ADR 0055 plan slice S34a, decision 33: every loss reaches a channel
 // through a record there, and content checks the bits it needs.
 
 /// A channel placement by `key`'s device of `account`, right after
@@ -7903,7 +7903,7 @@ fn role_assignments_and_admin_appointments_name_what_still_stands() {
     assert!(state.admin_appointments(THIRD).is_empty());
 }
 
-// ADR 0055 plan slice S34c, owner decision 32: a channel's access list, its
+// ADR 0055 plan slice S34c, decision 32: a channel's access list, its
 // sources of access and private channels.
 
 /// A channel access grantee: `account`'s membership incarnation
@@ -8181,7 +8181,7 @@ fn build_typed_channel_space(
 }
 
 /// A member reads a channel only through a source of access (ADR 0055 plan
-/// slice S34c, owner decision 32): OWNER reads every channel and MEMBER the
+/// slice S34c, decision 32): OWNER reads every channel and MEMBER the
 /// one OWNER granted it, while THIRD, whom nothing grants it, reads none --
 /// though it holds manage_channels, its placement of the channel and its
 /// grant of it to itself are refused, and its content waits for a grant. A
@@ -8300,7 +8300,7 @@ fn a_member_without_any_source_of_access_has_none() {
 }
 
 /// Read-only access reads a channel and publishes nothing there (ADR 0055
-/// plan slice S34c, owner decision 32): MEMBER, granted the channel
+/// plan slice S34c, decision 32): MEMBER, granted the channel
 /// read-only, opens its lane there, but its message and its attachment are
 /// refused; once a read-write grant to everyone joins that grant, the
 /// stronger one counts and the same message is admitted. MEMBER holds
@@ -8387,7 +8387,7 @@ fn read_only_access_rejects_publications() {
 }
 
 /// Revoke beats a concurrent grant to the same grantee (ADR 0055 plan slice
-/// S34c, owner decision 32): OWNER grants MEMBER the channel and revokes
+/// S34c, decision 32): OWNER grants MEMBER the channel and revokes
 /// that grant, while OWNER's second device, which had seen neither, grants
 /// it MEMBER again. Neither of the two follows the other, so that grant has
 /// no effect, however canonical order folds them, and MEMBER reads nothing;
@@ -8475,7 +8475,7 @@ fn a_grant_concurrent_with_a_revocation_of_its_grantee_has_no_effect() {
 }
 
 /// A revocation names an access grant of its own channel that it follows
-/// (ADR 0055 plan slice S34c, owner decision 32): it waits in the channel's
+/// (ADR 0055 plan slice S34c, decision 32): it waits in the channel's
 /// scope for a grant that has not arrived, is rejected when it names an
 /// operation that is no grant, another channel's grant, or a grant outside
 /// its own causal past, and needs manage_channels beside access to the
@@ -8593,7 +8593,7 @@ fn voice_bits() -> u64 {
 }
 
 /// Who takes part in a voice channel follows its access (plan milestone
-/// M12, ADR 0055 owner decision 32): with `join_voice` and `speak` in the
+/// M12, ADR 0055 decision 32): with `join_voice` and `speak` in the
 /// default mask, OWNER and MEMBER, whom OWNER grants the private channel
 /// read-write, speak; THIRD, whom the channel leaves out, takes no part until
 /// a read-only grant lets it listen; an outsider, a text channel and an
@@ -8921,7 +8921,7 @@ fn a_concurrent_role_holder_pin_does_not_beat_the_owners_pin() {
 }
 
 /// Joining needs `join_voice` and speaking `speak` beside read-write access
-/// (plan milestone M12, ADR 0055 owner decision 30): with neither in the
+/// (plan milestone M12, ADR 0055 decision 30): with neither in the
 /// default mask, MEMBER reads the voice channel and never joins it; a role
 /// with `join_voice` alone lets it listen, while THIRD, an Admin, speaks
 /// without any grant; a role with both lets it speak, until an update of the
@@ -10695,7 +10695,7 @@ fn pins_are_an_observed_remove_set_gated_by_delete_others_messages() {
     }
 }
 
-// ADR 0055 plan slice S37g, owner decision 88: device losses.
+// ADR 0055 plan slice S37g, decision 88: device losses.
 
 /// Webxdc S5: a mini app update (`APP_UPDATE`) in its author's writer lane,
 /// naming its instance's create. Built as [`attachment_operation`] builds an
@@ -10864,7 +10864,7 @@ fn governance_with_a_cross_scope_causal_parent_is_rejected() {
 }
 
 /// Only the owner appoints or removes an Admin, and only the owner kicks or
-/// bans one or alters its roles (ADR 0055 plan slice S33a, owner decision
+/// bans one or alters its roles (ADR 0055 plan slice S33a, decision
 /// 30): MEMBER, holding kick, ban and manage_roles, has seen THIRD's
 /// appointment, so its kick, ban and role changes of THIRD have no effect.
 /// Once the owner removes the appointment, THIRD is an ordinary member and
@@ -11021,7 +11021,7 @@ fn only_the_owner_appoints_removes_kicks_or_bans_an_admin() {
 }
 
 /// The Space owner can be neither kicked nor banned, and cannot leave (ADR
-/// 0055 owner decision 28), even by a member holding kick and ban: since plan
+/// 0055 decision 28), even by a member holding kick and ban: since plan
 /// slice S38 such a denial, of the owner it had seen, is admitted without
 /// effect, since a later transfer may make its subject a plain member.
 #[test]
@@ -11095,7 +11095,7 @@ fn owner_can_be_neither_kicked_nor_banned_nor_leave() {
     }
 }
 
-/// Forward rule (owner 2026-11-26): a writer-lane record of a publication kind a newer build
+/// Forward rule (decision 2026-11-26): a writer-lane record of a publication kind a newer build
 /// added is admitted without effect at its lane position, so the lane stays whole: in every
 /// order the fold sees [opened, message, unknown record, message], both messages take effect
 /// and the unknown record is admitted, never refused. A known kind that does not decode is

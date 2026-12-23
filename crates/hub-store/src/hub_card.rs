@@ -52,7 +52,7 @@ const CURRENT_DESCRIPTOR_REVISION_DOMAIN: &str = "hub.hub-card-current-revision.
 const CURRENT_DESCRIPTOR_REVISION_BYTES: usize = 2 + 8 + 32;
 /// The card table's row and byte totals, kept beside the descriptors and updated in the write
 /// that changes a card row, so a card write reads one row instead of summing the whole table
-/// (owner 2026-11-22: one friend's card costs the same at 10,000 friends as at 1,000).
+/// (decision 2026-11-22: one friend's card costs the same at 10,000 friends as at 1,000).
 const CARD_TOTALS_KEY: &[u8] = b"totals";
 const CARD_TOTALS_VERSION: u16 = 1;
 /// bound: object -- the size of one item; nothing accumulates.
@@ -90,7 +90,7 @@ const CARD_BASE_DEVICE_DOMAIN: &str = "hub.hub-card-base-device.v1";
 /// bound: live -- one per live contact device or met member; freed when the contact goes.
 pub const MAX_HUB_CARDS_PER_ACCOUNT: usize = 128;
 /// Every relationship peer's cards (a few devices each) beside Space members met without one:
-/// owner 2026-11-22, a full friend list never fills the card store.
+/// decision 2026-11-22, a full friend list never fills the card store.
 ///
 /// bound: live -- one per live contact device or met member; freed when the contact goes.
 pub const MAX_HUB_CARDS_TOTAL: usize = 4 * hub_core::limits::MAX_RELATIONSHIP_PEERS;
@@ -4069,7 +4069,7 @@ mod tests {
         ));
     }
 
-    /// Owner 2026-11-22: a card write reads the stored totals row, never the whole table, and
+    /// Decision 2026-11-22: a card write reads the stored totals row, never the whole table, and
     /// keeps it equal to the rows in the same write.
     #[test]
     fn card_writes_keep_the_totals_row_and_read_it_instead_of_the_table() {
@@ -4138,7 +4138,7 @@ mod tests {
         audit_hub_cards(&store.database()).expect("repaired");
     }
 
-    /// Owner 2026-11-22: strangers' and Space members' cards stop at the friends' reserve; a
+    /// Decision 2026-11-22: strangers' and Space members' cards stop at the friends' reserve; a
     /// relationship peer's card may still grow the table to its total.
     #[test]
     fn a_non_friend_card_never_takes_the_friends_reserve() {

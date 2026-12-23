@@ -18,7 +18,7 @@ const channel: MyYappSession = {
 describe("My Yapps sessions", () => {
   it("names where a session lives", () => {
     const copy = enCatalog.webxdc;
-    expect(sessionWhere(base, copy, "Sam")).toBe("with Sam");
+    expect(sessionWhere(base, copy, "Serhan")).toBe("with Serhan");
     expect(sessionWhere(base, copy, null)).toBeNull();
     expect(sessionWhere(channel, copy, null)).toBe("#general in Busy Lounge");
     expect(sessionWhere({
@@ -30,7 +30,7 @@ describe("My Yapps sessions", () => {
   });
 
   it("opens the chat and scrolls to the message that carries the Yapp", () => {
-    expect(sessionChat(base, "Sam")).toEqual({ kind: "dm", peerAccountId: "a".repeat(64), name: "Sam" });
+    expect(sessionChat(base, "Serhan")).toEqual({ kind: "dm", peerAccountId: "a".repeat(64), name: "Serhan" });
     expect(sessionChat(channel, null)).toMatchObject({ kind: "channel", roomId: "1".repeat(64), name: "general" });
     expect(sessionJumpState(base)).toEqual({ jumpToDeliveryId: "c".repeat(32) });
     expect(sessionJumpState(channel)).toEqual({ jumpToOperationId: "e".repeat(64) });

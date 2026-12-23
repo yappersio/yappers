@@ -189,7 +189,7 @@ pub struct ScopedJoinPolicyResponse {
     policy: String,
 }
 
-/// ADR 0055 plan slice S35d, owner decision 55.
+/// ADR 0055 plan slice S35d, decision 55.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedHistoryPolicyResponse {
@@ -1316,7 +1316,7 @@ impl DesktopState {
     }
 
     /// The history a member joining this Space now reads (ADR 0055 plan
-    /// slice S35d, owner decision 55); needs membership, like the join
+    /// slice S35d, decision 55); needs membership, like the join
     /// policy.
     pub async fn scoped_history_policy(
         &self,
@@ -1337,7 +1337,7 @@ impl DesktopState {
 
     /// `policy` is one of `"all_retained"`/`"from_grant"`; anything else is
     /// `scoped_invalid_input` before any operation is authored. Needs
-    /// `manage_space` (ADR 0055 plan slice S35d, owner decision 55).
+    /// `manage_space` (ADR 0055 plan slice S35d, decision 55).
     pub async fn scoped_set_history_policy(
         &self,
         space_id: String,

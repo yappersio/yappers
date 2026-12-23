@@ -1,4 +1,4 @@
-// The switcher's scroll (owner 2026-09-29, THEME2's many-Spaces test): with more Spaces than
+// The switcher's scroll (decision 2026-09-29, THEME2's many-Spaces test): with more Spaces than
 // the bar or the rail can show, the skin's list of places scrolls -- a row sideways, a column
 // down -- instead of folding the rest into a "+N" menu, so every Space stays one wheel turn or
 // one arrow key away. This hook makes a skin's list that scroller:
@@ -146,7 +146,7 @@ export const SCROLL_SETTLE_MS = 150;
 /**
  * Marks the switcher (`data-scrolling` on its landmark) while its strip moves and until
  * `SCROLL_SETTLE_MS` after the last move: the looks fade their current-Space ring and the open
- * folders' backdrops meanwhile (owner 2026-10-03), so nothing stands detached from its item.
+ * folders' backdrops meanwhile (decision 2026-10-03), so nothing stands detached from its item.
  */
 export function createScrollingMark(element: HTMLElement): { mark(): void; dispose(): void } {
   const nav = element.closest<HTMLElement>('nav[data-scope="switcher"]') ?? element;
@@ -191,7 +191,7 @@ function bandOf(list: HTMLElement, vertical: boolean): Band {
 /**
  * Calls `onWheel` for a wheel turned anywhere over a switcher's band (`bounds`), not only over
  * its items: the shell's titlebar keeps presses on its gaps for the window drag, so the items'
- * list sees none of them there (owner 2026-10-03). `over` says whether the wheel was over the
+ * list sees none of them there (decision 2026-10-03). `over` says whether the wheel was over the
  * list's own items or elsewhere in the band. A control of another region over the band (the
  * search button, the window controls) keeps its wheel.
  */

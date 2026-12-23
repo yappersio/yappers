@@ -298,7 +298,7 @@ pub enum ScopedAttachmentTransferError {
 }
 
 /// The Space-avatar counterpart of [`ScopedAttachmentFetchOutcome`] (ADR
-/// 0055 plan slice S24b, owner decision 22): the avatar has no channel or
+/// 0055 plan slice S24b, decision 22): the avatar has no channel or
 /// referencing message, so this carries `avatar_operation_id` -- the exact
 /// `SPACE_AVATAR_SET` operation this fetch downloaded against -- in place of
 /// `channel_id`/`origin_operation_id`'s pair.
@@ -598,7 +598,7 @@ impl Drop for ScopedAttachmentFetchGuard<'_> {
     }
 }
 
-/// ADR 0055 plan slice S23c2b, owner decision 21: downloads one attachment
+/// ADR 0055 plan slice S23c2b, decision 21: downloads one attachment
 /// this device has not fetched yet. See this module's own doc for the full
 /// shape; `pub(crate)` because only [`crate::AccountAttachmentFetcher::fetch_scoped_attachment`]
 /// -- the one caller that shares `guards` correctly across every fetch this
@@ -900,7 +900,7 @@ pub(crate) fn current_reference(
         .ok_or(ScopedAttachmentFetchError::AttachmentNotReferenced)
 }
 
-/// ADR 0055 plan slice S24b, owner decision 22: downloads `room_id`'s
+/// ADR 0055 plan slice S24b, decision 22: downloads `room_id`'s
 /// current Space avatar ciphertext, the same shape
 /// [`fetch_scoped_attachment_ciphertext`] already uses -- per-content-id
 /// guard, "try every connected peer", the GET itself, custody install -- but

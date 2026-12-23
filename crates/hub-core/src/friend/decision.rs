@@ -223,7 +223,7 @@ mod decision_extension_tests {
     use super::*;
 
     /// The re-sync history field is ignorable: a reader that does not know it keeps it as an
-    /// unknown even field and decodes the payload (owner 2026-10-18, after v1 too).
+    /// unknown even field and decodes the payload (decision 2026-10-18, after v1 too).
     #[test]
     fn the_history_field_is_ignorable_by_a_reader_without_it() {
         let region = FriendDecisionPayloadExt {

@@ -338,7 +338,7 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
-    /// ADR 0055 plan slice S23c1, owner decision 21: fresh nonce a scoped
+    /// ADR 0055 plan slice S23c1, decision 21: fresh nonce a scoped
     /// attachment permit requester contributes to its own
     /// `RoomScopedFrameKind::AttachmentPermitRequest`, echoed back on the
     /// matching `AttachmentPermitResponse`. Several requests for the same
@@ -882,7 +882,7 @@ open_u16_registry!(
     /// reused: codes 2-9, the retired account-log contact operations (relationship events replaced
     /// them); 10-11, the retired signed packet activity and its retention checkpoint
     /// (P-ACCOUNT-LOG AL2); and 12-14, the retired legacy room-membership navigation records
-    /// (ADR 0055 plan slice S37a, owner decision 61).
+    /// (ADR 0055 plan slice S37a, decision 61).
     AccountOperationKind {
         PROFILE_SET = 1,
         SPACE_DIRECTORY_JOINED = 15,
@@ -1080,7 +1080,7 @@ open_u16_registry!(
 open_u16_registry!(
     /// Device-sync session error registry. `LIMIT_EXCEEDED` keeps its
     /// permanent-limit meaning; `BUSY` is a separate, retryable refusal
-    /// (ADR 0055 owner decisions items 7 and 12).
+    /// (ADR 0055 decisions items 7 and 12).
     DeviceSyncErrorCode {
         INVALID_OPEN = 1,
         UNAUTHORIZED = 2,

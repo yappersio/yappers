@@ -1,4 +1,4 @@
-// The app's own source picker (Windows native capture, owner 2026-11-21): the screens or the
+// The app's own source picker (Windows native capture, decision 2026-11-21): the screens or the
 // windows the host lists, each as a card with its thumbnail, in the Go Live modal's card look.
 // The list is read again every `REFRESH_MS` while it shows, so a window opened meanwhile appears
 // and the thumbnails stay current; a chosen source that is gone from the list is let go.

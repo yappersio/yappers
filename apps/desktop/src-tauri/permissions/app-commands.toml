@@ -244,6 +244,7 @@ permissions = [
   "allow-profile-avatar",
   "allow-push-settings-get",
   "allow-push-settings-set",
+  "allow-quit-app",
   "allow-react-to-direct-message",
   "allow-read-server-link",
   "allow-recover-data-and-restart",

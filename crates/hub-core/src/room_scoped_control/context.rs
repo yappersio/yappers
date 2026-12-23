@@ -254,7 +254,7 @@ fn validate_channel_key_epoch_binding(
     Ok(())
 }
 
-/// Binding only (ADR 0055 owner decision 28): a leave (`MEMBER_LEFT`) is
+/// Binding only (ADR 0055 decision 28): a leave (`MEMBER_LEFT`) is
 /// authored by its own subject, and a kick or a ban never is -- leaving is
 /// the self-service form of ending one's own membership. Does not verify the
 /// device signature, the author's permission, the named membership
@@ -367,7 +367,7 @@ pub fn validate_ownership_offer_closed_context(
     Ok(())
 }
 
-/// Binding only (ADR 0055 plan slice S34c, owner decision 32): `revocation`
+/// Binding only (ADR 0055 plan slice S34c, decision 32): `revocation`
 /// names `grant`, a `CHANNEL_ACCESS_GRANTED` of its own channel -- both live
 /// in that one channel's `CHANNEL_AUTHORITY` scope. Does not verify either
 /// signature, the revoker's permission or access, that the revocation
@@ -395,7 +395,7 @@ pub fn validate_channel_access_revocation_context(
     Ok(())
 }
 
-/// Binding only (ADR 0055 plan slice S33a, owner decision 30): `operation`
+/// Binding only (ADR 0055 plan slice S33a, decision 30): `operation`
 /// -- a `ROLE_UPDATED`, `ROLE_DELETED` or `ROLE_ASSIGNED`, or since plan slice
 /// S34c a channel's `CHANNEL_ACCESS_GRANTED` to a role, or since
 /// P-ROLE-PERMISSIONS-2 a channel permission override of a role -- names `definition`,
@@ -441,7 +441,7 @@ pub fn validate_role_reference_context(
     Ok(())
 }
 
-/// Binding only (ADR 0055 plan slice S33a, owner decision 30):
+/// Binding only (ADR 0055 plan slice S33a, decision 30):
 /// `unassignment` names `assignment`, a `ROLE_ASSIGNED` of the same room.
 /// Does not verify either signature, the author's permission, or that the
 /// assignment is still in force.
@@ -468,7 +468,7 @@ pub fn validate_role_unassignment_context(
     Ok(())
 }
 
-/// Binding only (ADR 0055 plan slice S33a, owner decision 30): `removal`
+/// Binding only (ADR 0055 plan slice S33a, decision 30): `removal`
 /// names `appointment`, an `ADMIN_APPOINTED` of the same room. Does not
 /// verify either signature, that the owner authored either, or that the
 /// appointment is still in force.

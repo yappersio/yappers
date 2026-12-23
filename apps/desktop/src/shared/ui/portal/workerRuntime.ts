@@ -90,6 +90,18 @@ export interface WorkerRuntime {
   handle(message: EffectsRequest): Promise<void>;
 }
 
+/** AVIF size from its ispe box; null for anything else. */
+async function pictureSize(blob: Blob): Promise<{ w: number; h: number } | null> {
+  const head = new Uint8Array(await blob.slice(0, 4096).arrayBuffer());
+  for (let i = 0; i + 16 < head.length; i += 1) {
+    if (head[i] === 105 && head[i + 1] === 115 && head[i + 2] === 112 && head[i + 3] === 101) {
+      const view = new DataView(head.buffer, i + 8, 8);
+      return { w: view.getUint32(0), h: view.getUint32(4) };
+    }
+  }
+  return null;
+}
+
 export function createWorkerRuntime(
   scope: EffectsWorkerScope,
   lookup: (experience: ExperienceId, name: string) => WorkerProgram | null,
@@ -205,13 +217,27 @@ export function createWorkerRuntime(
             if (scope.createImageBitmap === undefined || scope.fetch === undefined) throw new Error("no decoder");
             const blob = typeof message.source === "string"
               ? await (await scope.fetch(message.source)).blob() : message.source;
-            decoded = await scope.createImageBitmap(blob);
+            // Crop and scale while decoding: the full master never becomes a canvas source.
+            const size = await pictureSize(blob);
             const crop = message.crop ?? { x: 0, y: 0, w: 1, h: 1 };
             const out = scratch.surface(message.width, message.height);
-            out.ctx.imageSmoothingEnabled = true;
-            out.ctx.imageSmoothingQuality = "high";
-            out.ctx.drawImage(decoded, crop.x * decoded.width, crop.y * decoded.height,
-              crop.w * decoded.width, crop.h * decoded.height, 0, 0, message.width, message.height);
+            if (size !== null) {
+              const w = Math.max(1, Math.round(crop.w * size.w)), h = Math.max(1, Math.round(crop.h * size.h));
+              // Decoded at twice the size and smoothed down: thin lines keep no stair-steps.
+              decoded = await scope.createImageBitmap(blob, Math.round(crop.x * size.w), Math.round(crop.y * size.h), w, h, {
+                resizeWidth: Math.max(message.width, Math.min(w, message.width * 2)),
+                resizeHeight: Math.max(message.height, Math.min(h, message.height * 2)), resizeQuality: "high",
+              });
+              out.ctx.imageSmoothingEnabled = true;
+              out.ctx.imageSmoothingQuality = "high";
+              out.ctx.drawImage(decoded, 0, 0, message.width, message.height);
+            } else {
+              decoded = await scope.createImageBitmap(blob);
+              out.ctx.imageSmoothingEnabled = true;
+              out.ctx.imageSmoothingQuality = "high";
+              out.ctx.drawImage(decoded, crop.x * decoded.width, crop.y * decoded.height,
+                crop.w * decoded.width, crop.h * decoded.height, 0, 0, message.width, message.height);
+            }
             decoded.close();
             decoded = null;
             const final = message.soften > 0

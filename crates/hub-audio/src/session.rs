@@ -22,6 +22,8 @@ use crate::{
 /// at the bitrate floor, 10 seconds; every further drop doubles the wait.
 pub const DROPPED_LINK_RETRY_FRAMES: u64 = 500;
 /// Longest wait before a dropped link is tried again, 160 seconds.
+/// Reports in a row naming send pressure before an exhausted link is dropped.
+const DROP_PRESSED_REPORTS: u8 = 3;
 const MAX_DROPPED_LINK_RETRY_FRAMES: u64 = 16 * DROPPED_LINK_RETRY_FRAMES;
 
 /// One link of a voice session as the media stages see it: an opaque key
@@ -118,11 +120,16 @@ impl EncodedVoiceFrame {
 /// mute, dropped capture) carries [`FLAG_DISCONTINUOUS`].
 ///
 /// Each link's receiver reports drive that link's own adaptation, and the
-/// shared encoder follows the worst link still sending. A link congested
-/// with its bitrate already at the floor is dropped from sending while
-/// another link remains, so it cannot drag the rest below the floor, and is
-/// tried again at the floor after [`DROPPED_LINK_RETRY_FRAMES`], doubling
-/// each time it fails.
+/// shared encoder follows the worst link still sending. While another link
+/// remains, a link that stays congested with its bitrate already at the floor
+/// no longer drags the rest there:
+///
+/// - Losing frames alone, it is set aside: it goes on receiving, with the
+///   error correction its loss asks for, but the bitrate no longer follows it
+///   until its own has recovered to the shared one.
+/// - Under send pressure (this device cannot get its frames out), it is
+///   dropped from sending and tried again at the floor after
+///   [`DROPPED_LINK_RETRY_FRAMES`], doubling each time until it recovers.
 pub struct VoiceSender {
     capture: CaptureChain,
     encoder: LiveEncoder,
@@ -144,9 +151,18 @@ struct SenderLink {
     adaptation: Adaptation,
     dropped_until: Option<u64>,
     retry_frames: u64,
+    /// It loses frames even at the floor: the shared bitrate no longer follows it.
+    set_aside: bool,
+    /// Reports in a row that named send pressure.
+    pressed_reports: u8,
 }
 
 impl SenderLink {
+    /// Whether the shared bitrate follows this link.
+    fn leads(&self) -> bool {
+        self.dropped_until.is_none() && !self.set_aside
+    }
+
     /// This link's copy of the frame at `sequence`, or `None` while the link
     /// is dropped. The first frame after a drop marks the discontinuity.
     fn recipient(
@@ -293,6 +309,8 @@ impl VoiceSender {
                 adaptation,
                 dropped_until: None,
                 retry_frames: DROPPED_LINK_RETRY_FRAMES,
+                set_aside: false,
+                pressed_reports: 0,
             },
         );
         Ok(())
@@ -433,8 +451,26 @@ impl VoiceSender {
             .links
             .get_mut(&link)
             .ok_or(VoiceMediaError::UnknownLink)?;
-        state.adaptation.update(report)?;
-        if state.dropped_until.is_none() && state.adaptation.is_exhausted() && others_sending {
+        match state.adaptation.update(report) {
+            Ok(_) => {}
+            // A frame overtaken on the way can be all an interval received, so its report
+            // names no newer frame. It says nothing new and is no fault of the link.
+            Err(AdaptationError::StaleReport) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+        state.pressed_reports = if report.send_pressure_drops > 0 {
+            state.pressed_reports.saturating_add(1)
+        } else {
+            0
+        };
+        let exhausted = state.adaptation.is_exhausted() && others_sending;
+        let pressed = state.pressed_reports >= DROP_PRESSED_REPORTS;
+        if state.dropped_until.is_none() && exhausted && !pressed {
+            state.set_aside = true;
+        }
+        if state.dropped_until.is_none() && exhausted && pressed {
+            state.set_aside = false;
+            state.pressed_reports = 0;
             state.dropped_until = Some(next_sequence.saturating_add(state.retry_frames));
             state.retry_frames = state
                 .retry_frames
@@ -446,7 +482,30 @@ impl VoiceSender {
                 state.adaptation = adaptation;
             }
         }
+        self.rejoin_recovered(link);
         self.apply_shared_settings()
+    }
+
+    /// Lets the shared bitrate follow `link` again, and forgets its earlier drops, once its own
+    /// bitrate has recovered to what the other links run at.
+    fn rejoin_recovered(&mut self, link: VoiceLinkId) {
+        let others = self
+            .links
+            .iter()
+            .filter(|(other, state)| **other != link && state.leads())
+            .map(|(_, state)| state.adaptation.settings().bitrate_bps)
+            .min();
+        let floor = self.bitrate.min_bps;
+        if let Some(state) = self.links.get_mut(&link) {
+            let own = state.adaptation.settings().bitrate_bps;
+            if state.dropped_until.is_none()
+                && others.is_none_or(|others| own >= others)
+                && (own > floor || !state.adaptation.is_exhausted())
+            {
+                state.set_aside = false;
+                state.retry_frames = DROPPED_LINK_RETRY_FRAMES;
+            }
+        }
     }
 
     /// Whether frames currently go to `link`.
@@ -489,22 +548,39 @@ impl VoiceSender {
     }
 
     /// Follows the worst link still sending: its lowest bitrate, its highest
-    /// expected loss and forward error correction if any link needs it.
+    /// expected loss and forward error correction if any link needs it. A link set aside has
+    /// no say in the bitrate while another leads.
     /// Keeps the current settings when no link is sending.
     fn apply_shared_settings(&mut self) -> Result<(), VoiceMediaError> {
+        let any_leads = self.links.values().any(SenderLink::leads);
         let mut sending = self
             .links
             .values()
             .filter(|state| state.dropped_until.is_none())
-            .map(|state| state.adaptation.settings());
+            .map(|state| {
+                let settings = state.adaptation.settings();
+                let bitrate = (!any_leads || state.leads()).then_some(settings.bitrate_bps);
+                (bitrate, settings)
+            });
         let Some(first) = sending.next() else {
             return Ok(());
         };
-        let settings = sending.fold(first, |shared, link| EncoderSettings {
-            bitrate_bps: shared.bitrate_bps.min(link.bitrate_bps),
-            fec: shared.fec || link.fec,
-            packet_loss_percent: shared.packet_loss_percent.max(link.packet_loss_percent),
+        let (bitrate, shared) = sending.fold(first, |(bitrate, shared), (own, link)| {
+            let bitrate = match (bitrate, own) {
+                (Some(bitrate), Some(own)) => Some(bitrate.min(own)),
+                (bitrate, own) => bitrate.or(own),
+            };
+            let shared = EncoderSettings {
+                bitrate_bps: shared.bitrate_bps,
+                fec: shared.fec || link.fec,
+                packet_loss_percent: shared.packet_loss_percent.max(link.packet_loss_percent),
+            };
+            (bitrate, shared)
         });
+        let settings = EncoderSettings {
+            bitrate_bps: bitrate.unwrap_or(shared.bitrate_bps),
+            ..shared
+        };
         if settings != self.encoder.settings() {
             self.encoder.apply_settings(settings)?;
         }

@@ -25,7 +25,7 @@ function rule(selector: string): string {
   return css.slice(css.indexOf("{", start) + 1, css.indexOf("}", start));
 }
 
-describe("the sticker picker's layout (owner 2026-12-04)", () => {
+describe("the sticker picker's layout", () => {
   it("keeps its actions in two icon buttons beside the search, not a wall of text rows", () => {
     const html = render();
     expect(html).toMatch(/aria-label="Add stickers"[^>]*aria-haspopup="menu"|aria-haspopup="menu"[^>]*aria-label="Add stickers"/);

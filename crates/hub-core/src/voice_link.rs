@@ -1,4 +1,4 @@
-//! Plan milestone M12 (ADR 0055 owner decisions 19, 43, 45 and 48): the
+//! Plan milestone M12 (ADR 0055 decisions 19, 43, 45 and 48): the
 //! carriers of one voice link, the connection two participating devices of a
 //! Space voice channel carry their audio over. It has its own ALPN,
 //! `/hub/voice-link/1`, apart from the scoped room session, so voice links
@@ -113,7 +113,7 @@ open_u16_registry!(
     /// codes both registries share keep the values of `RoomScopedCloseCode`.
     /// `DONE` ends the link; `UNAUTHORIZED` refuses a peer outside the voice
     /// channel or behind a block; `PROTOCOL` and `VERSION` refuse it;
-    /// `BUSY` carries `retry_after_ms`; `TIMEOUT` is three missed
+    /// `BUSY` carries `retry_after_ms`; `TIMEOUT` is five missed
     /// heartbeats. Open: a code this build does not know is read as
     /// `PROTOCOL`.
     VoiceLinkCloseReason {

@@ -34,7 +34,7 @@ open_u16_registry!(
 
 /// Account means catalog recipient for ACCOUNT_CATALOG, writer for WRITER_LANE.
 /// A writer scope binds its writer's membership incarnation, the operation that
-/// founded it (ADR 0055 owner decision 31).
+/// founded it (ADR 0055 decision 31).
 /// Public governance and admin control never encode channel or account selectors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopeIdBody {

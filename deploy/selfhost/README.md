@@ -119,7 +119,7 @@ Without arguments and without a terminal on stdin, the CLI prints help.
 
 ## Who may use the relay
 
-`iroh-relay` 1.3.0 has no total egress or connection cap, so the installer's cap is an access
+`iroh-relay` 1.7.0 has no total egress or connection cap, so the installer's cap is an access
 list: the relay lets only the listed endpoints relay (`access.allowlist` in
 `/etc/yappers/relay.toml`). The mailbox's own endpoint is added automatically after its first
 start; add your devices with `--relay-allow-endpoint <endpoint ID>` (repeatable; the ID is in
@@ -314,7 +314,7 @@ creating this script does not deploy or run them.
 
 Uninstall removes the Yappers resync timer/service and leaves the system NTP service and its public-source configuration enabled. The mailbox unit uses an unprivileged user, protected clock and empty capabilities.
 
-## Relay resource limits (iroh-relay 1.3.0)
+## Relay resource limits (iroh-relay 1.7.0)
 
 Both generated relay configurations use `[limits.client.rx]`: at most 2 MiB/s
 received from each client connection, with an 8 MiB burst. These are the real

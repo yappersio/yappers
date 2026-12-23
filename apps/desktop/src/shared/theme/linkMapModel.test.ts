@@ -168,7 +168,7 @@ describe("linkMapFacts", () => {
 describe("truncateLinkLabel", () => {
   it("returns a label that fits as it is", () => {
     expect(truncateLinkLabel("Aiko", 6)).toBe("Aiko");
-    expect(truncateLinkLabel("Sam", 6)).toBe("Sam");
+    expect(truncateLinkLabel("Serhan", 6)).toBe("Serhan");
     expect(truncateLinkLabel("  Mert ", 6)).toBe("Mert");
   });
 

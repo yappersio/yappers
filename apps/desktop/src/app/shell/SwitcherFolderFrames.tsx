@@ -10,7 +10,7 @@ import { visibleFolderOf } from "./switcherFolderView";
 interface FolderFrame { id: string; x: number; y: number; width: number; height: number; radius: number }
 
 /**
- * An open folder's backdrop (owner 2026-10-03, Discord's convention): a soft pill in the folder's
+ * An open folder's backdrop (decision 2026-10-03, Discord's convention): a soft pill in the folder's
  * colour behind its head tile and its Spaces, following the pack's actual tile positions
  * (Horizon's arc, Pixel's skyline) with their labels inside; its ends take the tiles' own
  * radius, so round avatars and the group read as one shape. Each look sets its padding and

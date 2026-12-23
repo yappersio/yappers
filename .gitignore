@@ -1,6 +1,5 @@
 # Rust build output
 /target/
-/public/THIRD-PARTY-NOTICES.md
 /fuzz/target/
 /fuzz/artifacts/
 /fuzz/coverage/
@@ -14,11 +13,7 @@
 *.db
 *.db-lock
 *.lock-wal
-# G4 real-network kit results (scripts/g4)
-/g4-results/
 
-.agents/
-.claude/
 # Local environment files
 .env
 .env.*
@@ -35,7 +30,6 @@ src-tauri/target/
 !/apps/desktop/src-tauri/gen/android/**
 /apps/desktop/src-tauri/gen/android/.gradle/
 /apps/desktop/src-tauri/gen/android/local.properties
-/apps/desktop/src-tauri/gen/android/app/src/main/assets/soundboard/
 !/apps/desktop/src-tauri/gen/apple/
 !/apps/desktop/src-tauri/gen/apple/**
 
@@ -53,9 +47,8 @@ Thumbs.db
 /coverage/
 /apps/*/coverage/
 lcov.info
-.archive/
 
-# Apple signing material stays local (docs/operations/macos-signing.md).
+# Apple signing material stays local.
 /apps/desktop/src-tauri/signing/
 *.provisionprofile
 *.mobileprovision

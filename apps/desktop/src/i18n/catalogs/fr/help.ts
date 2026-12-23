@@ -123,11 +123,11 @@ export const helpMessages = {
         },
         restoreMessages: {
           q: "Si tu restaures avec tes mots, les messages reviennent-ils",
-          a: "Les mots restaurent ton compte, pas tes conversations. Les messages ne reviennent que si un autre appareil, un ami qui partage l'historique ou un membre du Space les a encore ; un fichier de sauvegarde n'en contient aucun.",
+          a: "Les mots restaurent ton compte, pas tes conversations. Les messages ne reviennent que si un autre appareil, un ami qui partage l'historique ou un membre du Space les a encore ; un fichier de sauvegarde que tu as exporté ramène tes messages privés.",
         },
         backupSize: {
           q: "Si tu te demandes la taille d'une sauvegarde",
-          a: "Un fichier de sauvegarde fait au maximum 16 Mio. Il contient les amis, les Spaces, les blocages, le profil et les réglages, jamais les messages ni les pièces jointes, et il contient du remplissage pour que sa taille ne révèle pas combien tu en as.",
+          a: "Un fichier de sauvegarde exporté contient tes amis, tes Spaces, tes blocages, ton profil, tes réglages et tes messages privés, mais ni pièces jointes ni messages de Space. Il grandit avec tes conversations et ne s'ouvre qu'avec tes mots de récupération. La copie gardée par un ami de confiance fait au maximum 16 Mio et ne contient aucun message.",
         },
         buddyMutual: {
           q: "Si un ami veut garder ta sauvegarde",

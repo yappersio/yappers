@@ -230,7 +230,7 @@ impl HubHandle {
             let memory = upload_memory.lock().unwrap_or_else(PoisonError::into_inner);
             // Publisher writes and generation installation share this lock.
             current.store(id, Ordering::Release);
-            // Every call starts from the settings' seed (owner 2026-11-23): a previous call's
+            // Every call starts from the settings' seed (decision 2026-11-23): a previous call's
             // measurement is shown in stats but never lowers a new call's start.
             (memory.settings, Arc::clone(&memory.token))
         };

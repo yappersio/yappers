@@ -332,7 +332,7 @@ async fn the_answering_device_tells_cancelled_expired_and_unknown_invites_apart(
     assert_eq!(unknown_room, RoomJoinPreviewStatus::UNKNOWN);
 }
 
-/// Owner decision (2026-10-25): a Space the account's directory hides here
+/// Decision (2026-10-25): a Space the account's directory hides here
 /// -- a leave another device of the account recorded, while this device's
 /// state still shows the membership -- previews, for an invite and a join
 /// link alike, byte for byte as a Space this device never held, and the

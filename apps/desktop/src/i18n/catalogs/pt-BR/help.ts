@@ -123,11 +123,11 @@ export const helpMessages = {
         },
         restoreMessages: {
           q: "Se você restaurar com suas palavras, as mensagens voltam",
-          a: "As palavras restauram sua conta, não suas conversas. As mensagens só voltam se outro dispositivo, um amigo que compartilha o histórico ou um membro do Space ainda as tiver; um arquivo de backup não contém nenhuma.",
+          a: "As palavras restauram sua conta, não suas conversas. As mensagens só voltam se outro dispositivo, um amigo que compartilha o histórico ou um membro do Space ainda as tiver; um arquivo de backup que você exportou traz de volta suas mensagens diretas.",
         },
         backupSize: {
           q: "Se você quiser saber o tamanho de um backup",
-          a: "Um arquivo de backup tem no máximo 16 MiB. Ele contém amigos, Spaces, bloqueios, perfil e configurações, nunca mensagens ou anexos, e é preenchido para que o tamanho não revele quantos você tem.",
+          a: "Um arquivo de backup exportado contém seus amigos, Spaces, bloqueios, perfil, configurações e mensagens diretas, mas não anexos nem mensagens de Spaces. Ele cresce com suas conversas e só abre com suas palavras de recuperação. A cópia guardada por um amigo de confiança tem no máximo 16 MiB e não contém mensagens.",
         },
         buddyMutual: {
           q: "Se um amigo quiser guardar seu backup",

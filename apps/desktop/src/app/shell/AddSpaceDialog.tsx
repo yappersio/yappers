@@ -8,7 +8,7 @@ import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { runAddSpaceChoice, type AddSpaceHandlers } from "./addSpaceFlow";
 
 /**
- * The Add a Space dialog (owner 2026-11-26): two large, focusable cards, one for each existing
+ * The Add a Space dialog (decision 2026-11-26): two large, focusable cards, one for each existing
  * flow. The modal, its scrim, Escape, outside-press close and focus return are the shared
  * HubDialog's; each look's dialog tokens and fonts carry the rest. On a phone the same dialog is
  * the dock-add bottom sheet (styles/skins/dock-actions.css and mobile/MobileOverlays.css).

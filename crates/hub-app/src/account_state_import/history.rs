@@ -1,4 +1,4 @@
-//! Owner decision 2026-12-05: restoring from a backup file brings the account's own DM history
+//! Decision 2026-12-05: restoring from a backup file brings the account's own DM history
 //! back, with nobody's approval. A file is its state part followed by sealed history parts
 //! (`account_state_export::history`). Reading a file admits each part's length before reading
 //! it. The history parts are kept in the store until the account is installed and its root and

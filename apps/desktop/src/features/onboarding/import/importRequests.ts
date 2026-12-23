@@ -1,4 +1,4 @@
-// The question the import screen asks before it is left (the last UI step; owner 2026-09-29: every
+// The question the import screen asks before it is left (the last UI step; decision 2026-09-29: every
 // action that loses data asks first). Leaving erases the recovery words typed there, as Clear does,
 // and Clear asks first, so Back asks the same way once there are words (pure).
 

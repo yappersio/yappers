@@ -1,5 +1,5 @@
 //! Scoped-room desktop commands' state methods for Space roles and the
-//! system Admin class (ADR 0055 plan slice S36b, owner decision 30), and the
+//! system Admin class (ADR 0055 plan slice S36b, decision 30), and the
 //! Space's ownership transfer (plan slice S38): beside `scoped_moderation.rs`
 //! rather than folded into it. Reuses
 //! `scoped_spaces.rs`'s id parsers and its `ScopedRoomError`/

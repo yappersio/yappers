@@ -1,4 +1,4 @@
-//! In-process tests for ADR 0055 plan slice S23b2 (owner decision 21): the
+//! In-process tests for ADR 0055 plan slice S23b2 (decision 21): the
 //! attachment local path -- author, project and export -- exercised purely
 //! through [`super::ScopedRoomUseCases`] and a real [`FilesystemBlobStore`]
 //! on a temp directory, the same way [`super::account_room_join_tests`]
@@ -1455,7 +1455,7 @@ async fn zero_and_over_maximum_files_are_refused_before_staging() {
 /// `NotDownloaded`: those require the origin to be admitted *in this
 /// channel*, which an origin in another channel never is, so a crafted
 /// cross-channel reference cannot be opened (its bytes are also keyed to a
-/// different channel's epoch, owner decision 21).
+/// different channel's epoch, decision 21).
 #[tokio::test]
 async fn attachment_reference_to_origin_in_another_channel_never_resolves() {
     let owner = TestAccount::create("s23b2-owner-4").await;

@@ -90,6 +90,8 @@ pub struct AccountSyncRuntimeReport {
     pub routes_considered: u32,
     pub succeeded: u32,
     pub deferred: u32,
+    /// The deferred passes that reached the sibling and left the catalog to it.
+    pub left_to_peer: u32,
     pub failed: u32,
     pub documents_processed: u32,
     /// Passes with durable evidence changes or changed document sync work.

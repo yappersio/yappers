@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "io.yappers.app",
+      "sha256_cert_fingerprints": [
+        "8F:21:16:D6:1A:63:4F:3D:46:C6:97:70:B7:60:DC:F2:81:10:78:AF:A5:1D:B6:37:97:20:BC:40:69:B5:14:00"
+      ]
+    }
+  }
+]

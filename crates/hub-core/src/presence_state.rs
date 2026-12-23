@@ -1,4 +1,4 @@
-//! Plan slice S44a (ADR 0055 owner decision 77): the device-signed presence
+//! Plan slice S44a (ADR 0055 decision 77): the device-signed presence
 //! state one device announces to the other members of a Space -- online
 //! presence, not voice.
 //!
@@ -6,7 +6,7 @@
 //! in `RoomScopedFrameKind::PresenceState` frames on its Space's governance
 //! topic, to peers that read that topic, and never enters the operation log,
 //! the outbox or a mailbox; a receiver may keep an account's newest one as
-//! last-seen evidence (owner decision 79). A device draws a fresh random
+//! last-seen evidence (decision 79). A device draws a fresh random
 //! [`PresenceIncarnation`] each time its network starts and numbers the
 //! states of that incarnation from 1, strictly increasing; it repeats its
 //! current state as a heartbeat, and a state with [`PresenceFlags::OFFLINE`]
@@ -532,7 +532,7 @@ impl PresenceStateUnsigned {
         self.expiry_ms().saturating_add(ALLOWED_CLOCK_SKEW_MS)
     }
 
-    /// The gossip topic this state travels on (ADR 0055 owner decision 37):
+    /// The gossip topic this state travels on (ADR 0055 decision 37):
     /// its Space's governance scope id.
     pub fn topic(&self) -> Result<RoomScopeId, CanonicalWireError> {
         derive_room_scope_id(&RoomScopeIdBody {

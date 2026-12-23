@@ -1,4 +1,4 @@
-//! Who is typing, as an event (plan slice S45c, ADR 0055 owner decisions 82
+//! Who is typing, as an event (plan slice S45c, ADR 0055 decisions 82
 //! and 83): `scoped-typing-changed` carries `{ spaceId, channelId,
 //! accountIds }` at every change of a text channel's typers -- the local
 //! account left out, the most recent first -- fed by the app's typing

@@ -11,7 +11,7 @@
 //! comes from a different place.
 //!
 //! [`encrypt_channel_attachment_with_epoch`]/[`open_channel_attachment_with_epoch`]
-//! (ADR 0055 plan slice S23, owner decision 21) are this same epoch-keyed
+//! (ADR 0055 plan slice S23, decision 21) are this same epoch-keyed
 //! derivation applied to an ATTACHMENT object's plaintext through a
 //! streaming reader/writer pair instead of an in-memory slice, since
 //! decision 21 carries attachment bytes as a blob up to the content
@@ -514,7 +514,7 @@ pub fn open_poll_vote(
 }
 
 /// A locally decrypted, size-verified ATTACHMENT (ADR 0055 plan slice S23,
-/// owner decision 21): the attachment file's own byte count, with the
+/// decision 21): the attachment file's own byte count, with the
 /// canonical identity prefix [`open_channel_attachment_with_epoch`] verified
 /// and stripped already excluded. See that function's own doc comment for
 /// exactly how this relates to the object's wire-level `plaintext_bytes`.
@@ -540,7 +540,7 @@ impl VerifiedChannelAttachment {
 /// followed by `file_bytes` bytes read from `reader` -- into `writer` as one
 /// immutable channel object, keyed by `epoch_key` and `identity` exactly as
 /// [`encrypt_channel_object_with_epoch`] keys a message (ADR 0055 plan slice
-/// S23, owner decision 21): same [`derive_channel_message_key`] derivation,
+/// S23, decision 21): same [`derive_channel_message_key`] derivation,
 /// same canonical-identity-prefixed authenticated plaintext, same derived
 /// content ID. The difference is only how the plaintext reaches the
 /// container. [`encrypt_channel_object_with_epoch`] builds the whole
@@ -753,7 +753,7 @@ pub fn encrypt_channel_attachment_stream_with_epoch(
 }
 
 /// Opens one streamed ATTACHMENT channel object (ADR 0055 plan slice S23,
-/// owner decision 21): recomputes the content key from `epoch_key` and
+/// decision 21): recomputes the content key from `epoch_key` and
 /// `commitment`'s own identity exactly as [`open_channel_object_with_epoch`]
 /// does for a message, decrypts `ciphertext` chunk by chunk -- never holding
 /// the whole plaintext in memory -- verifies it begins with `commitment`'s

@@ -975,6 +975,8 @@ pub fn run() {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             window_lifecycle::set_tray_locale,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            window_lifecycle::quit_app,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             system_notification::show_system_notification,
             notification_gate_log::log_notification_gate,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1886,6 +1888,14 @@ async fn content_gc_loop<F, Fut>(
     }
 }
 
+/// Runs `work` on this thread, on a stack large enough to start any command: as large as the
+/// runtime's workers have ([`install_async_runtime`]).
+#[cfg(any(target_os = "ios", test))]
+fn on_command_stack<T>(work: impl FnOnce() -> T) -> T {
+    const COMMAND_STACK_BYTES: usize = 8 * 1024 * 1024;
+    stacker::grow(COMMAND_STACK_BYTES, work)
+}
+
 // Android enters this callback on WebView's small JavaBridge stack. Move the
 // owned invocation before either guard, argument extraction or the generated
 // command dispatcher. Even async commands have a synchronous dispatch frame.
@@ -1893,9 +1903,16 @@ async fn content_gc_loop<F, Fut>(
 fn dispatch_ipc<R: tauri::Runtime>(
     handler: impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static,
 ) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         handler
+    }
+    // iOS calls this on the main thread, whose stack is 1 MiB: starting a command with a large
+    // future took more (TestFlight 0.0.3 build 5). It stays on the main thread, where the
+    // commands that use UIKit belong.
+    #[cfg(target_os = "ios")]
+    {
+        move |invoke: tauri::ipc::Invoke<R>| on_command_stack(|| handler(invoke))
     }
     #[cfg(target_os = "android")]
     {
@@ -1917,6 +1934,24 @@ fn dispatch_ipc<R: tauri::Runtime>(
 
 #[cfg(test)]
 mod tests {
+    /// A command whose future takes 2 MiB starts on a thread with the 1 MiB stack iOS gives the
+    /// main thread.
+    #[test]
+    fn a_large_command_starts_on_a_small_main_thread_stack() {
+        #[inline(never)]
+        fn start(fill: u8) -> usize {
+            let future = std::hint::black_box([fill; 2 * 1024 * 1024]);
+            future.iter().filter(|byte| **byte == fill).count()
+        }
+        let started = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| super::on_command_stack(|| start(7)))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(started, 2 * 1024 * 1024);
+    }
+
     /// F10: an account start that is already locked retracts the delivered notices, so a crash
     /// or kill of the previous run leaves none readable beside the locked app.
     #[test]

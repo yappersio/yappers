@@ -1,4 +1,4 @@
-//! Owner decision 2026-12-05: a backup file brings the account's own DM history back, split in
+//! Decision 2026-12-05: a backup file brings the account's own DM history back, split in
 //! parts under the one-part ceiling, and every restore asks each restored friend once.
 use hub_core::{
     account_backup::{MAX_ACCOUNT_BACKUP_BYTES, split_account_backup_file},

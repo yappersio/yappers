@@ -359,6 +359,52 @@ fn a_timeout_hides_what_is_signed_while_it_lasts_in_every_arrival_order() {
     );
 }
 
+/// A member writes right after its timeout was lifted, and the message reaches a reader
+/// before the lift does. Once the lift arrives the reader shows the message, so it must hold its
+/// object, or list it as missing so that sync fetches it.
+#[test]
+fn a_message_that_overtakes_the_lift_of_a_timeout_keeps_its_text() {
+    let owner = TestAccount::create("p2p3-2-owner");
+    let member = TestAccount::create("p2p3-2-member");
+    let reader = TestAccount::create("p2p3-2-reader");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member, &reader], 1_000);
+    member.send(room_id, channel_id, "before", 10_000);
+    let time_out = |duration, at_ms| {
+        owner
+            .app
+            .scoped_rooms()
+            .time_out_member(
+                owner.device(),
+                room_id,
+                member.account_id(),
+                duration,
+                at_ms,
+            )
+            .expect("owner sets the timeout");
+    };
+    time_out(Some(HOUR), TIMEOUT_AT);
+    sync_governance(&owner, &member, room_id, channel_id);
+    sync_governance(&owner, &reader, room_id, channel_id);
+
+    // The lift reaches the member first; its message reaches the reader before the lift.
+    time_out(None, 2_500_000);
+    sync_governance(&owner, &member, room_id, channel_id);
+    member.send(room_id, channel_id, "after", 3_000_000);
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    import_scope(&member, &reader, room_id, lane);
+    sync_governance(&owner, &reader, room_id, channel_id);
+
+    let shown = reader.texts(room_id, channel_id);
+    let topic = super::index::channel_topic(room_id, channel_id).expect("the channel's topic");
+    let asked_for = super::objects::objectless_from(reader.app.store(), room_id, topic, 0, 10)
+        .expect("read the objectless list")
+        .len();
+    assert!(
+        shown == texts(&["before", "after"]) || asked_for == 1,
+        "the reader shows {shown:?} and asks for {asked_for} missing objects"
+    );
+}
+
 /// Swarm 2026-12-05 (busy Space): a timeout never hides past messages. A
 /// member posts several messages in the minutes and moments before its
 /// timeout; every member still shows all of them while the timeout lasts --

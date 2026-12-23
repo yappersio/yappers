@@ -144,8 +144,8 @@ export const deviceMessages = {
   comparisonApproverStep: "Das neue Gerät zeigt vier Wörter. Fahre nur fort, wenn sie gleich sind.",
   comparisonApproverAccount: "Hinzufügen zu",
   comparisonNoName: "Kein Name festgelegt",
-  comparisonMatch: "Wörter stimmen überein",
-  comparisonMismatch: "Wörter stimmen nicht überein",
+  comparisonMatch: "Gleich",
+  comparisonMismatch: "Verschieden",
   comparisonApproverConfirmed: "Warten auf das neue Gerät…",
   comparisonWhy: "Warum Wörter?",
   comparisonWhyBody:

@@ -41,6 +41,9 @@ pub(crate) enum DeadBy {
     /// A probe found one of our relays dead while another is the connected home relay
     /// (`super::liveness`).
     Liveness,
+    /// It kept the endpoint from any home relay while another of ours answers
+    /// (`super::stranded`).
+    Stranded,
 }
 
 type Table = HashMap<EndpointId, BTreeMap<DeadBy, BTreeSet<RelayUrl>>>;

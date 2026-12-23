@@ -567,10 +567,14 @@ impl ProbeSchedule {
             self.window_start_ms = now_ms;
             self.window_probes = 0;
         }
-        if self.window_probes >= budget {
-            return false;
+        // The watch is bounded by its owners, its interval and the lookups' spacing, and a friend
+        // that shows it is restoring waits for this device: neither may find the budget spent.
+        if !matches!(cause, ProbeCause::Watch | ProbeCause::Restoring) {
+            if self.window_probes >= budget {
+                return false;
+            }
+            self.window_probes += 1;
         }
-        self.window_probes += 1;
         if cause.keeps_wait() {
             return true;
         }

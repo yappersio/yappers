@@ -42,3 +42,11 @@
     scroll-padding-block: var(--mobile-inset) calc(var(--mobile-hit) + var(--mobile-inset));
   }
 }
+
+/* Navigating by touch (installTouchFocus): no focus ring on controls. Text fields keep theirs. */
+@layer hub.mobile {
+  :root[data-mobile-runtime][data-hub-touch] :is(button, a, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [role="switch"], [role="radio"]):focus-visible {
+    --hub-focus-ring: transparent;
+    outline-color: transparent !important;
+  }
+}

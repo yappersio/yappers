@@ -44,7 +44,7 @@ pub struct ProfileView {
 }
 
 /// One live incarnation of the account's Space directory (ADR 0055 plan
-/// slice S37a, owner decision 61): joined by a `SPACE_DIRECTORY_JOINED`
+/// slice S37a, decision 61): joined by a `SPACE_DIRECTORY_JOINED`
 /// record and not ended by any `SPACE_DIRECTORY_LEFT`. `bootstrap` comes
 /// from the selected joined record, the latest; `joined_at_ms` is when the
 /// earliest joined record of the incarnation was created.

@@ -173,7 +173,7 @@ pub(crate) struct WakeState {
 const READS_ELSEWHERE_BACKLOG: usize = 256;
 
 /// A conversation another device of the account read, moving this device's read state with it
-/// (owner decision 2026-11-21): the host dismisses its notices here, as a local read does.
+/// (decision 2026-11-21): the host dismisses its notices here, as a local read does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadElsewhere {
     Direct {

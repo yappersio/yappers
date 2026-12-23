@@ -1,4 +1,4 @@
-//! Every device of an account gets the DM files it sent (owner decision of
+//! Every device of an account gets the DM files it sent (decision of
 //! 2026-10-05): over real `LocalOnly` endpoints, the sender account S has two
 //! devices, A (which sends) and B, and the peer account R one. R downloads
 //! both files from A; B then fetches the first from its sibling A, and once A

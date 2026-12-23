@@ -1,6 +1,6 @@
 import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: online presence and typing (plan slices S44f and
-// S45c, ADR 0055 owner decisions 77 to 83). Mirrors the five Tauri commands
+// S45c, ADR 0055 decisions 77 to 83). Mirrors the five Tauri commands
 // registered from `src-tauri/src/scoped_commands.rs` --
 // `scoped_space_presence`, `scoped_set_typing`, `scoped_channel_typers`,
 // `get_presence_settings` and `set_presence_settings` -- whose state methods

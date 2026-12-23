@@ -344,7 +344,7 @@ fn sweep(account: &TestAccount, room_id: RoomId, at_ms: u64) {
 }
 
 /// An Admin reads a private channel's whole retained history (ADR 0055
-/// owner decision 32): the owner's appointment seals every admitted epoch of
+/// decision 32): the owner's appointment seals every admitted epoch of
 /// the channel -- the one the owner's next send rotated away included -- to
 /// the new Admin in the same batch, so it reads what was written before and
 /// after that rotation, in a channel no grant names it in.
@@ -417,7 +417,7 @@ fn an_appointed_admin_reads_a_private_channels_whole_history() {
     );
 }
 
-/// Removing an Admin (ADR 0055 owner decisions 32 and 33) states nothing in
+/// Removing an Admin (ADR 0055 decisions 32 and 33) states nothing in
 /// a private channel where the Admin wrote (P-SPACE-AUTHZ): what it wrote
 /// there is kept by its anchor, and the owner's next send rotates the
 /// channel's key to its remaining readers: the former Admin no longer lists
@@ -492,7 +492,7 @@ fn a_removed_admin_stops_reading_a_private_channel_after_its_rotation() {
 }
 
 /// A role assignment gives its subject the channels the role's grant opens
-/// (ADR 0055 owner decision 32): its own batch seals the current epoch of
+/// (ADR 0055 decision 32): its own batch seals the current epoch of
 /// such a channel to the subject, which then reads what was written there
 /// before, while a member without the role still sees nothing of it.
 /// F4: a kicker that sends nothing still rotates once its sweep is due. The
@@ -2378,7 +2378,7 @@ fn a_non_managers_send_inside_the_window_leaves_the_lazy_loss() {
 }
 
 /// A role assignment gives its subject the channels the role's grant opens
-/// (ADR 0055 owner decision 32): its own batch seals the current epoch of
+/// (ADR 0055 decision 32): its own batch seals the current epoch of
 /// such a channel to the subject, which then reads what was written there
 /// before, while a member without the role still sees nothing of it.
 #[test]
@@ -2641,7 +2641,7 @@ fn an_authored_grant_asks_for_no_sweep() {
 /// A leave rotates nothing (its author holds no `manage_channels`), so both
 /// `manage_channels` holders that read the channel -- the owner and an
 /// Admin -- rotate it in their sweeps at once, each without the other's new
-/// epoch (ADR 0055 owner decision 29): once they exchange the channel, both
+/// epoch (ADR 0055 decision 29): once they exchange the channel, both
 /// hold the same current epoch, which reached neither the leaver nor anyone
 /// but the two of them, and what one sends under it the other reads.
 #[test]
@@ -2722,7 +2722,7 @@ fn two_sweeping_devices_converge_on_one_current_epoch() {
 
 /// A role holder that wrote in a private channel through the role's grant
 /// alone -- no grant names its lane -- keeps its messages after the role is
-/// unassigned (ADR 0055 owner decision 33): the unassignment states nothing
+/// unassigned (ADR 0055 decision 33): the unassignment states nothing
 /// in any channel (P-SPACE-AUTHZ), the holder's anchor keeps what it wrote,
 /// and the owner's next send rotates the key away from it.
 #[test]
@@ -2795,7 +2795,7 @@ fn an_unassigned_role_holders_messages_stay_readable() {
     );
 }
 
-/// Revoking a role's grant of a private channel (ADR 0055 owner decisions
+/// Revoking a role's grant of a private channel (ADR 0055 decisions
 /// 32 and 33) states nothing there (P-SPACE-AUTHZ): the holder's message,
 /// written before, stays shown by its anchor, and nothing in the channel
 /// waits on a record.

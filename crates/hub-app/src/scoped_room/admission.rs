@@ -16,12 +16,12 @@
 //!    historical authority (see [`ScopedRoomUseCases::register_account_authority`]).
 //!    An author whose authority is not registered anywhere yet is
 //!    [`ScopedAdmissionPendingReason::UnknownAuthorAuthority`], never a
-//!    rejection on arrival (owner decision 17 extended to authority, not
+//!    rejection on arrival (decision 17 extended to authority, not
 //!    only direct dependencies), but dropped like a stale one below once it
 //!    waited past both bounds; so is an operation signed under a manifest the
 //!    registered authority does not hold yet, which is
 //!    [`ScopedAdmissionPendingReason::StaleAuthorAuthority`] (ADR 0055 plan
-//!    slice S37b, owner decision 64: the author's account moved on, a device
+//!    slice S37b, decision 64: the author's account moved on, a device
 //!    added say, since this device last learned its authority). A registered
 //!    authority that itself rejects the exact signature/device/manifest
 //!    binding is [`ScopedAdmissionRejectReason::Signature`]. ADR 0062: a
@@ -44,7 +44,7 @@
 //!    candidate naming a record neither the evaluator nor the batch holds --
 //!    a parent, a head its header supersedes or reads, its named authority,
 //!    what its action names -- waits outside the evaluator as
-//!    [`ScopedAdmissionPendingReason::MissingReference`] (owner decision
+//!    [`ScopedAdmissionPendingReason::MissingReference`] (decision
 //!    17), and so does one the evaluator keeps waiting on a parent or on a
 //!    date more than five minutes ahead. What the evaluator admits, with
 //!    effect or without, or holds on a channel record still missing, is
@@ -158,7 +158,7 @@ pub(super) use queue::{
 };
 
 /// Typed reason one batch operation is still pending after
-/// [`ScopedRoomUseCases::admit_batch`]. Owner decision 17: evidence that is
+/// [`ScopedRoomUseCases::admit_batch`]. Decision 17: evidence that is
 /// simply unknown or not yet resolved is always pending, never rejected, so
 /// delivery order can never turn a genuinely valid operation into a
 /// permanent rejection.
@@ -169,7 +169,7 @@ pub enum ScopedAdmissionPendingReason {
     /// [`ScopedRoomUseCases::register_account_authority`]), so its
     /// historical signature cannot be checked.
     UnknownAuthorAuthority { account_id: AccountId },
-    /// ADR 0055 plan slice S37b, owner decision 64: the author's registered
+    /// ADR 0055 plan slice S37b, decision 64: the author's registered
     /// authority lacks the manifest this operation names, so a newer one of
     /// the author's account may hold it. Fetched through the same account
     /// authority relay as [`Self::UnknownAuthorAuthority`], never rejected:
@@ -321,7 +321,7 @@ pub struct ScopedAdmissionRejection {
 
 /// One operation an admission call's own commit newly admitted, with its
 /// scope and author: what a session acknowledges to the peer that authored it
-/// (plan slice M07e1, ADR 0055 owner decision 57; see `super::delivery`).
+/// (plan slice M07e1, ADR 0055 decision 57; see `super::delivery`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedNewlyAdmitted {
     pub operation_id: RoomOperationId,

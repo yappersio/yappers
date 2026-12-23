@@ -168,3 +168,49 @@ fn large_clear_is_bounded_allows_other_writers_and_resumes_after_restart() {
     );
     super::super::audit::audit(&store.database()).unwrap();
 }
+
+/// A DM the peer wrote before our newest one, still on its way when we cleared the
+/// conversation, was never shown and never cleared. It must arrive, not vanish receipted.
+#[test]
+fn a_dm_still_on_its_way_at_a_clear_is_kept() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(211);
+    let (account, peer) = (test_account(211), test_account(212));
+    let own = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 20);
+    insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Outgoing,
+        &own,
+        &text_body("ours"),
+        20_000,
+    )
+    .unwrap();
+    assert_eq!(
+        store
+            .message_archive()
+            .clear_conversation(account, peer)
+            .unwrap(),
+        1
+    );
+
+    // Written ten milliseconds before ours, delivered after the clear.
+    let late = envelope(&device, account, peer, LocalMessageDirection::Incoming, 10);
+    assert!(late.created_at_ms < own.created_at_ms);
+    let outcome = insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Incoming,
+        &late,
+        &text_body("never seen"),
+        30_000,
+    )
+    .unwrap();
+    assert!(
+        matches!(outcome, MessageArchiveInsertOutcome::Inserted { .. }),
+        "a DM this device never held was dropped by the clear: {outcome:?}"
+    );
+}

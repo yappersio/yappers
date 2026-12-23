@@ -673,6 +673,20 @@ const LIVE_ALPNS: [&[u8]; 3] = [
 /// end without keeping them open. Empty when the endpoint is not observed.
 #[must_use]
 pub fn direct_live_connections(local_endpoint: EndpointId) -> Vec<WeakConnectionHandle> {
+    live_connections_where(local_endpoint, runs_direct)
+}
+
+/// As [`direct_live_connections`], whatever path they run on: a rebind for another reason than a
+/// dead relay breaks a relayed call too.
+#[must_use]
+pub fn live_connections(local_endpoint: EndpointId) -> Vec<WeakConnectionHandle> {
+    live_connections_where(local_endpoint, |_| true)
+}
+
+fn live_connections_where(
+    local_endpoint: EndpointId,
+    on_path: impl Fn(&Connection) -> bool,
+) -> Vec<WeakConnectionHandle> {
     let observer = {
         let mut registries = REGISTRIES
             .get_or_init(Default::default)
@@ -701,7 +715,7 @@ pub fn direct_live_connections(local_endpoint: EndpointId) -> Vec<WeakConnection
             handle.upgrade().is_some_and(|connection| {
                 connection.close_reason().is_none()
                     && LIVE_ALPNS.contains(&connection.alpn())
-                    && runs_direct(&connection)
+                    && on_path(&connection)
             })
         })
         .collect()
@@ -1062,7 +1076,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_mailbox_connection_is_marked_without_guessing_from_its_route() {
-        let client = endpoint(0x8f).await;
+        let client = endpoint(0xb1).await;
         let server = endpoint(0x90).await;
         let other = endpoint(0x91).await;
         server.set_alpns(vec![HubProtocol::Mailbox.alpn().to_vec()]);

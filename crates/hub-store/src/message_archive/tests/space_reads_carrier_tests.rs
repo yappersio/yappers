@@ -1,5 +1,5 @@
 //! The account's own Space read positions ride the DM history log and its sibling mailbox
-//! carrier (owner decision 2026-11-21): one latest-state row per account, served from the
+//! carrier (decision 2026-11-21): one latest-state row per account, served from the
 //! read-marker table, with at most one carrier intent, so an offline sibling gets only the
 //! newest positions and never a log of reads.
 

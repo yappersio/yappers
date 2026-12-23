@@ -1,4 +1,4 @@
-//! The main window's size limits follow the screen it is on (owner 2026-10-25). Its minimum is
+//! The main window's size limits follow the screen it is on (decision 2026-10-25). Its minimum is
 //! `FLOOR`, the smallest size at which every look keeps its desktop layout whole, unless the
 //! monitor's work area (the screen less the taskbar or dock) is too small for it: then the minimum
 //! is `WORK_AREA_SHARE` of that work area, so the window always fits. The minimum is set at

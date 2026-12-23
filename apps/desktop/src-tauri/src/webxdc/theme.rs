@@ -1,6 +1,6 @@
 //! "Use the Yappers theme" for Yapps (owner idea, 2026-11-30).
 //!
-//! Every Yapp gets the app's current look by default (owner decision, 2026-12-06): the look as
+//! Every Yapp gets the app's current look by default (decision, 2026-12-06): the look as
 //! `--yp-*` custom properties and the colour scheme on its root, set by `webxdc.js` from the
 //! prelude and again on every look change (`webxdc.yappers.onThemeChange`), and the base layer
 //! `yappers-base.css`, linked before the page's own styles. The base layer sits in the lowest

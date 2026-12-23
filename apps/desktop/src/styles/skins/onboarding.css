@@ -519,6 +519,7 @@
 
 .hub-scope-onboarding.hub-part-source-choice > .hub-part-choice-title {
   grid-area: 1 / 2;
+  white-space: normal;
 }
 
 .hub-scope-onboarding.hub-part-source-choice > .hub-part-choice-copy {

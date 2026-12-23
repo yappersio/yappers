@@ -1170,7 +1170,7 @@ fn role_refusals_are_typed_and_author_nothing() {
     ));
 }
 
-/// Escalation is refused before anything is signed (ADR 0055 owner decision
+/// Escalation is refused before anything is signed (ADR 0055 decision
 /// 30): a manager whose role gives it `manage_roles` and `kick` defines and
 /// hands out roles within those bits and renames its own role. It can
 /// self-assign or update a held role within its current bits, but cannot

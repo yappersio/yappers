@@ -75,7 +75,7 @@ pub struct ScopedLinkClosed {
     pub reason: Vec<u8>,
 }
 
-/// Plan slice S44b (ADR 0055 owner decision 81): the transport path a
+/// Plan slice S44b (ADR 0055 decision 81): the transport path a
 /// [`ScopedLink`] runs on and its round-trip time, as the link reports them
 /// at the moment it is asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

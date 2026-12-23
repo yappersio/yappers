@@ -42,7 +42,7 @@ pub enum FriendPrivateDecisionKind {
     Removed,
 }
 
-/// How long a stranger's request may wait unanswered before it expires (owner 2026-11-22): a
+/// How long a stranger's request may wait unanswered before it expires (decision 2026-11-22): a
 /// month, the lifetime of a group invite sent to a friend, so a person away for a few weeks
 /// still finds the requests that came meanwhile, while a window that strangers filled frees
 /// itself within one month without the owner's action. The projection caps an ignore's time
@@ -264,7 +264,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         Ok(FriendBlockOutcome { decision, ended })
     }
 
-    /// Removes a friend without blocking it (owner, 2026-09-28: "adding a
+    /// Removes a friend without blocking it (decision, 2026-09-28: "adding a
     /// friend has no unfriend"), as on Discord: every friendship the pair
     /// still holds ends for both sides with the same ordinary removal a block
     /// sends ([`crate::FriendRequestAuthoring::end_friendship`]), so the
@@ -629,7 +629,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         Ok((request.sender == peer).then_some((request_id, request.created_at)))
     }
 
-    /// Owner 2026-11-22: a stranger's request left unanswered for
+    /// Decision 2026-11-22: a stranger's request left unanswered for
     /// [`UNANSWERED_REQUEST_LIFETIME_MS`] expires, oldest arrival first, at most
     /// [`EXPIRY_SWEEP_REQUESTS`] a pass, so the pending window frees itself without anyone's
     /// action. The walk stops at the first request still inside its lifetime: arrival order

@@ -1,4 +1,4 @@
-//! R7-4 (owner decision 2026-10-25): the relays this device trusts in privacy mode, per
+//! R7-4 (decision 2026-10-25): the relays this device trusts in privacy mode, per
 //! Space, a device-local choice in this account's data directory (`space-relay-trust.json`:
 //! each trusted Space's id with the relays it pinned when the user trusted it), off for
 //! every Space until the user turns it on. hub-app takes the set at start and on every

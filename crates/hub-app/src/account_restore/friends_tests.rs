@@ -236,7 +236,38 @@ fn lookups_stay_within_the_window_budget() {
     ));
 }
 
-/// Owner 2026-11-22: a device with thousands of friends gets a lookup budget that grows with
+/// A running device that holds the backups of five friends looks at each every
+/// [`WATCH_EVERY`]. That background look must never use up the budget a friend that really
+/// restores needs, nor stop looking for the rest of the hour.
+#[test]
+fn the_watch_leaves_room_for_a_friend_that_restores() {
+    let start = 5_000_000;
+    let every = u64::try_from(super::WATCH_EVERY.as_millis()).unwrap();
+    let mut schedule = ProbeSchedule::default();
+    let mut refused = 0;
+    for tick in 0..12 {
+        for owner in 1..=5 {
+            refused += usize::from(!schedule.admit(
+                peer(owner),
+                start + tick * every,
+                ProbeCause::Watch,
+                MIN_PROBES_PER_WINDOW,
+            ));
+        }
+    }
+    let restoring = schedule.admit(
+        peer(9),
+        start + 11 * every + 1,
+        ProbeCause::Restoring,
+        MIN_PROBES_PER_WINDOW,
+    );
+    assert!(
+        restoring && refused == 0,
+        "a restoring friend is looked up: {restoring}; watch looks refused: {refused} of 60"
+    );
+}
+
+/// Decision 2026-11-22: a device with thousands of friends gets a lookup budget that grows with
 /// them, so a restoring friend among 3,000 is found within the hour, while a small circle keeps
 /// the old floor; the relays' spacing per lookup is unchanged.
 #[test]

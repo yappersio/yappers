@@ -9,7 +9,8 @@
 //! ## Rules
 //!
 //! - With no relay of ours as the connected home relay, nothing is probed and nothing is
-//!   dead: the last resort owns that case.
+//!   dead: [`super::stranded`], which runs beside this, finds a relay of ours that keeps the
+//!   endpoint from the others, and the last resort owns the case where none answers.
 //! - The home relay is never probed and never dead. When another relay becomes home, it
 //!   leaves the dead set and its failures start over; the relay it replaced is probed after
 //!   [`RelayLivenessTimings::confirm_after`].
@@ -36,6 +37,7 @@ use super::{
     RelayTls,
     last_resort::connected,
     probe_relay_with,
+    stranded::{Stranded, StrandedTimings},
     unreachable::{self, DeadBy},
 };
 
@@ -78,7 +80,14 @@ pub fn spawn_relay_liveness(
     ours: Vec<RelayUrl>,
     timings: RelayLivenessTimings,
 ) -> RelayLivenessTask {
-    let (stop, stopped) = oneshot::channel();
+    let (stop, mut stopped) = oneshot::channel::<()>();
+    let (stop_driver, driver_stopped) = oneshot::channel();
+    let mut stranded = Stranded::new(
+        endpoint.clone(),
+        ours.iter().cloned().collect(),
+        StrandedTimings::default(),
+        RelayTls::PLATFORM,
+    );
     let driver = Driver {
         endpoint,
         ours,
@@ -87,7 +96,17 @@ pub fn spawn_relay_liveness(
     };
     RelayLivenessTask {
         stop: Some(stop),
-        task: Some(tokio::spawn(driver.run(stopped))),
+        task: Some(tokio::spawn(async move {
+            tokio::join!(driver.run(driver_stopped), async move {
+                tokio::select! {
+                    biased;
+                    _ = &mut stopped => {}
+                    () = stranded.run() => {}
+                }
+                stranded.restore().await;
+                drop::<oneshot::Sender<()>>(stop_driver);
+            });
+        })),
     }
 }
 

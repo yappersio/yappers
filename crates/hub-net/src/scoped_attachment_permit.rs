@@ -1,10 +1,10 @@
 //! Memory-only, one-use authorization permits for scoped `ATTACHMENT` Blob
-//! GETs (ADR 0055 plan slice S23c1, owner decision 21).
+//! GETs (ADR 0055 plan slice S23c1, decision 21).
 //!
 //! A permit is keyed by the requester endpoint plus the GET intent's own
 //! canonical digest, stays valid for [`SCOPED_ATTACHMENT_PERMIT_TTL_MS`] and
 //! is bounded by per-endpoint, account, room and global quotas. A scoped
-//! `ATTACHMENT` channel object is named by its [`ContentId`] (owner decision
+//! `ATTACHMENT` channel object is named by its [`ContentId`] (decision
 //! 21's own `ChannelObjectIdentity`) and an origin [`RoomOperationId`], and
 //! its "is this permit still good" anchor is a live message reference.
 //!
@@ -58,7 +58,7 @@ pub struct ScopedAttachmentPermitAuthority {
     pub requester_endpoint_id: IrohEndpointId,
     pub room_id: RoomId,
     /// The origin's own channel, or `None` for the members-only Space
-    /// avatar (ADR 0055 plan slice S24b, owner decision 22): the avatar's
+    /// avatar (ADR 0055 plan slice S24b, decision 22): the avatar's
     /// own `SPACE_AVATAR_SET` operation lives in `SPACE_GOVERNANCE`, not any
     /// channel's writer scope, so it has no channel to name here.
     pub channel_id: Option<RoomChannelId>,

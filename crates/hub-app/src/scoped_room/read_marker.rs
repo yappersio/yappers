@@ -3,7 +3,7 @@
 //! [`hub_store::Store::room_scoped_read_marker`]/
 //! [`hub_store::Store::advance_room_scoped_read_marker`] hold.
 //!
-//! **Read state syncs across the account's own devices** (owner decision 2026-11-21, as in
+//! **Read state syncs across the account's own devices** (decision 2026-11-21, as in
 //! comparable apps' linked devices). A marker move here sets the sibling wake runtime's
 //! `reads_dirty` flag; it signs the newest position per channel into one account-private
 //! read record (`SiblingWakeReads`), at most one per two seconds, which own-account sync
@@ -472,7 +472,7 @@ impl ScopedRoomUseCases {
 }
 
 /// Adopts `reads`, the newest read position per channel this account's devices signed
-/// (owner decision 2026-11-21): each channel's marker moves to `max(current, read)` under
+/// (decision 2026-11-21): each channel's marker moves to `max(current, read)` under
 /// G9 order, one store write per Space, and a channel it moves drops its late arrivals and
 /// tells the channel list, the Space totals, the dashboard and the inbox, and dismisses the
 /// channel's notices on this device ([`crate::ReadElsewhere`]). An older or equal

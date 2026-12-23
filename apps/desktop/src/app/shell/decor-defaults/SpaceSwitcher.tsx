@@ -9,7 +9,7 @@ import { anatomyProps } from "../../../shared/ui/anatomy";
 // them, so an item's width never depends on its data and a count arriving
 // or growing moves nothing.
 //
-// More Spaces than fit scroll (owner 2026-09-29): the places are one
+// More Spaces than fit scroll (decision 2026-09-29): the places are one
 // scroller (useSwitcherScroller: the wheel scrolls a row sideways, the edges
 // fade where there is more, the current Space scrolls into view), and
 // `create` and `join` sit after it, pinned, so they never scroll away.

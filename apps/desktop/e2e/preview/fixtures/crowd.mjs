@@ -112,7 +112,7 @@ function crowdChannelMessages(key) {
 
 /**
  * The generic crowd Spaces' names: long and mixed English and Turkish (THEME2's many-Spaces
- * dock test, owner 2026-09-29), so every look's switcher meets names that cannot fit.
+ * dock test, decision 2026-09-29), so every look's switcher meets names that cannot fit.
  */
 const CROWD_SPACE_NAMES = [
   "Weekend Mountain Hiking and Photography Club",

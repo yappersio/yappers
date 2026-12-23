@@ -1,4 +1,4 @@
-//! Provider side of ADR 0055 plan slice S23c1, owner decision 21: decides
+//! Provider side of ADR 0055 plan slice S23c1, decision 21: decides
 //! whether this device grants a scoped `ATTACHMENT` blob permit to a
 //! connected peer, and reserves the one-use permit
 //! (`hub_net::ScopedAttachmentPermitBook`) a grant promises. The requesting
@@ -115,7 +115,7 @@ use super::{
 pub(crate) enum ScopedAttachmentPermitOutcome {
     Granted {
         /// The origin's own channel, or `None` for the members-only Space
-        /// avatar (ADR 0055 plan slice S24b, owner decision 22) -- see
+        /// avatar (ADR 0055 plan slice S24b, decision 22) -- see
         /// [`ScopedRoomUseCases::resolve_scoped_space_avatar_permit`]'s own
         /// doc.
         channel_id: Option<RoomChannelId>,
@@ -271,7 +271,7 @@ impl ScopedRoomUseCases {
         // one point read of its content row.
         let space_scope = authoring::space_scope(room_id);
         let Some(origin) = index::indexed_attachment(store, origin_operation_id)? else {
-            // ADR 0055 plan slice S24b, owner decision 22: not an admitted
+            // ADR 0055 plan slice S24b, decision 22: not an admitted
             // attachment origin at all -- try the Space avatar before
             // falling back to `NOT_AN_ATTACHMENT`.
             return self.resolve_scoped_space_avatar_permit(
@@ -378,13 +378,13 @@ impl ScopedRoomUseCases {
         })
     }
 
-    /// ADR 0055 plan slice S24b, owner decision 22: the Space-avatar
+    /// ADR 0055 plan slice S24b, decision 22: the Space-avatar
     /// counterpart of steps 1-3 above, reached only once `origin_operation_id`
     /// has already failed to resolve to an admitted `ATTACHMENT` origin
     /// (step 1). The avatar has no writer scope, channel or liveness
     /// condition of its own -- it is never referenced by any message; its
     /// own admission into `SPACE_GOVERNANCE` *is* its liveness -- so this
-    /// checks only visibility and custody, exactly owner decision 22's own
+    /// checks only visibility and custody, exactly decision 22's own
     /// text: "The provider checks that the peer sees the Space scope, that
     /// it holds the ciphertext and that the avatar is still current".
     ///

@@ -256,7 +256,7 @@ describe("a locked message's (?) (#168: one per run)", () => {
   });
 });
 
-describe("ScopedMessageRow delivery (owner decision 57: never a claim of reading)", () => {
+describe("ScopedMessageRow delivery (decision 57: never a claim of reading)", () => {
   it("marks a sent message Sent", () => {
     const html = render({ message: message({ authorAccountId: LOCAL_ACCOUNT_ID, delivery: "sent" }) });
     expect(html).toContain('data-scope="delivery-tick"');

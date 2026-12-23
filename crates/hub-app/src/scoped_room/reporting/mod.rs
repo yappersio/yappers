@@ -48,7 +48,7 @@ pub enum ReportError {
     Crypto(#[from] hub_crypto::CryptoError),
     #[error("report access denied")]
     Denied,
-    /// #49 (owner decision): the owner, Admins and moderators -- anyone
+    /// #49 (decision): the owner, Admins and moderators -- anyone
     /// holding report moderation -- cannot be reported as members; abuse by
     /// a Space's own staff goes through a report of the Space.
     #[error("staff cannot be reported")]

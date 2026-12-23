@@ -229,7 +229,7 @@ function categorySection(list: HTMLElement, categoryId: string | null): HTMLElem
  * An account that holds `manage_channels` (test round 1, T29b and T29c: the
  * owner, every Admin, and any role that grants it) moves a row by dragging
  * the row itself, within its category or into another (0.0.1 test #25) --
- * nothing appears on hover, focus or selection (owner decisions 2026-09-28);
+ * nothing appears on hover, focus or selection (decisions 2026-09-28);
  * while it drags, the target category lights up and a line marks where the
  * row lands; on a touch screen a long press starts the drag, and lifting a
  * finger that did not drag opens the menu -- with Alt+ArrowUp/ArrowDown and

@@ -230,7 +230,7 @@ export function menuKey(
 }
 
 /**
- * One root menu open at a time (owner 2026-10-03): a row's context menu and its More menu are two
+ * One root menu open at a time (decision 2026-10-03): a row's context menu and its More menu are two
  * instances of the same actions, so opening one closes the other, as opening any menu closes the
  * one before it. `claim` returns the release a menu calls when it closes.
  */

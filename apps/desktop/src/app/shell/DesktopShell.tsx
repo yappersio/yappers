@@ -38,6 +38,7 @@ import {
   useScopedSpacesInvalidationOwner,
 } from "../../features/scopedSpaces/useScopedSpacesInvalidationOwner";
 import { useScopedVoiceOwner } from "../../features/scopedSpaces/useScopedVoiceOwner";
+import { useVoiceJoinNotice } from "../../features/scopedSpaces/useVoiceJoinNotice";
 import { PortalHost } from "../../shared/ui/portal/PortalHost";
 import { UtilityLayer } from "../../shared/utility/UtilityLayer";
 import { PersonProfileProvider } from "../../features/profile/PersonProfileHost";
@@ -115,6 +116,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
   // Space voice and its push-to-talk key outlive the Spaces route (plan
   // slice V9): a voice session keeps running on every route.
   useScopedVoiceOwner(account.accountId);
+  useVoiceJoinNotice(account.accountId);
   // A DM call rings and is answered on every route too (test round 1, wave 3).
   useDmCallOwner(account.accountId);
   // So does screen sharing (T13): a share and a watch go on when the stage is not open.

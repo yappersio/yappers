@@ -123,11 +123,11 @@ export const helpMessages = {
         },
         restoreMessages: {
           q: "Wenn du mit deinen Wörtern wiederherstellst, kommen Nachrichten zurück",
-          a: "Die Wörter stellen dein Konto wieder her, nicht deine Chats. Nachrichten kommen nur zurück, wenn ein anderes Gerät, ein Freund, der den Verlauf teilt, oder ein Space-Mitglied sie noch hat; eine Backup-Datei enthält keine.",
+          a: "Die Wörter stellen dein Konto wieder her, nicht deine Chats. Nachrichten kommen nur zurück, wenn ein anderes Gerät, ein Freund, der den Verlauf teilt, oder ein Space-Mitglied sie noch hat; eine exportierte Backup-Datei bringt deine Direktnachrichten zurück.",
         },
         backupSize: {
           q: "Wenn du dich fragst, wie groß ein Backup ist",
-          a: "Eine Backup-Datei ist höchstens 16 MiB groß. Sie enthält Freunde, Spaces, Blockierungen, Profil und Einstellungen, nie Nachrichten oder Anhänge, und sie wird aufgefüllt, damit ihre Größe nicht verrät, wie viele du hast.",
+          a: "Eine exportierte Backup-Datei enthält deine Freunde, Spaces, Blockierungen, dein Profil, deine Einstellungen und Direktnachrichten, aber keine Anhänge oder Space-Nachrichten. Sie wächst mit deinen Chats und lässt sich nur mit deinen Wiederherstellungswörtern öffnen. Die Kopie bei einem vertrauten Freund ist höchstens 16 MiB groß und enthält keine Nachrichten.",
         },
         buddyMutual: {
           q: "Wenn ein Freund dein Backup aufbewahren möchte",

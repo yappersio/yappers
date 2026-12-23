@@ -1,4 +1,5 @@
 import { artworkSources } from "./artworkDecoder";
+import { effects } from "../portal/effectsClient";
 
 export interface HeaderImageSpec {
   source: string;
@@ -43,6 +44,18 @@ export function headerImagePlacement(spec: HeaderImageSpec) {
 /** Draws the exact CSS framing, with transparent pixels outside the source. */
 async function makeHeaderImage(spec: HeaderImageSpec): Promise<Blob> {
   const placement = headerImagePlacement(spec);
+  const crop = { x: -placement.left / placement.width, y: -placement.top / placement.height,
+    w: spec.boxWidth / placement.width, h: spec.boxHeight / placement.height };
+  const inside = crop.x >= -1e-6 && crop.y >= -1e-6 && crop.x + crop.w <= 1 + 1e-6 && crop.y + crop.h <= 1 + 1e-6;
+  if (inside && /\.avif(\?|$)/.test(spec.source) && await effects.supported()) {
+    const bitmap = await effects.decode({ source: new URL(spec.source, document.baseURI).href,
+      width: placement.outputWidth, height: placement.outputHeight,
+      crop: { x: Math.max(0, crop.x), y: Math.max(0, crop.y), w: crop.w, h: crop.h }, soften: spec.soften * spec.dpr });
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    canvas.getContext("bitmaprenderer")!.transferFromImageBitmap(bitmap);
+    try { return await canvas.convertToBlob({ type: "image/png" }); }
+    finally { canvas.width = 0; canvas.height = 0; }
+  }
   return artworkSources.withArtwork(spec.source, async (master) => {
     const canvas = document.createElement("canvas");
     canvas.width = placement.outputWidth;

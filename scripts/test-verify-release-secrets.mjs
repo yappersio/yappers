@@ -114,7 +114,7 @@ before(() => {
   // The made-up checkout: the public halves of those keys.
   const checkout = path.join(root, "checkout"), config = path.join(checkout, "apps", "desktop", "src-tauri");
   mkdirSync(path.join(config, "gen", "android", "app"), { recursive: true });
-  mkdirSync(path.join(checkout, "apps", "site", "src", "contact"), { recursive: true });
+  mkdirSync(path.join(checkout, "deploy", "android"), { recursive: true });
   writeFileSync(path.join(config, "tauri.conf.json"), JSON.stringify({ identifier: "io.yappers.app", plugins: { updater: {
     pubkey: tauri ? readFileSync(path.join(made, "good.key.pub"), "utf8").trim() : "none",
     endpoints: ["https://github.com/yappersio/yappers-releases/releases/latest/download/latest.json"] } } }));
@@ -123,7 +123,7 @@ before(() => {
     'android {\n    defaultConfig {\n        applicationId = providers.gradleProperty("hubUpdaterTestApplicationId").orNull ?: "io.yappers.app"\n    }\n}\n');
   const certificate = keytool ? tool(keytool, ["-exportcert", "-alias", "fakealias", "-keystore", path.join(made, "good.jks"), "-storepass:env", "STORE"], { STORE: PASSWORDS.store }) : Buffer.alloc(1);
   const fingerprint = crypto.createHash("sha256").update(certificate).digest("hex").toUpperCase().match(/../g).join(":");
-  writeFileSync(path.join(checkout, "apps", "site", "src", "contact", "assetlinks.json"), JSON.stringify([{ target: { sha256_cert_fingerprints: [fingerprint] } }]));
+  writeFileSync(path.join(checkout, "deploy", "android", "assetlinks.json"), JSON.stringify([{ target: { sha256_cert_fingerprints: [fingerprint] } }]));
   cpSync(checkout, path.join(root, "checkout-without-cli"), { recursive: true });
   if (tauri) {
     const cli = path.join(checkout, "apps", "desktop", "node_modules", "@tauri-apps", "cli");

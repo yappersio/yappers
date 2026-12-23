@@ -6,7 +6,7 @@
 //! - **The token** is 256 random bits, `ymcp_<base64url>`, shown once by
 //!   `yappers-server bot mcp enable` or `bot mcp token rotate`. Only its SHA-256 is kept, and a
 //!   presented token is compared in constant time. Only hosted rotations have a grace period.
-//! - **The defaults** are the owner's decisions of 2026-11-29: a 7-day history window, public
+//! - **The defaults** are the decisions of 2026-11-29: a 7-day history window, public
 //!   channels only, owner approval before any destructive tool. The bot's DMs, files from this
 //!   machine and the owner's own DMs stay off until switched on one by one (2026-12-13); a
 //!   desktop local bot starts with Space access off too ([`Settings::local`]).

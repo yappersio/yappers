@@ -1,4 +1,4 @@
-// What a switcher drag means where it ends (owner 2026-10-03; Discord's conventions). Pure: the
+// What a switcher drag means where it ends (decision 2026-10-03; Discord's conventions). Pure: the
 // item under the pointer and where on it the pointer is decide the Dock drop.
 //   - Over the middle of a Space outside any folder: a new folder of the two.
 //   - Over the middle of a folder: into it, at its end.

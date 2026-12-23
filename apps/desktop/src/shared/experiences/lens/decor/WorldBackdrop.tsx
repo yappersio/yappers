@@ -1,4 +1,4 @@
-// Aperture's world (owner, 2026-10-05): the current place, still and full bleed behind the panels,
+// Aperture's world (decision, 2026-10-05): the current place, still and full bleed behind the panels,
 // as the other looks show theirs; Aperture's own motion stays in its lenses and portals. The two
 // world slots a portal swaps stay as the default's (Aperture's portal draws its own layers), over
 // the picture. The world bitmap is the shared bake (`usePlaceArt` kind "world"), drawn once per

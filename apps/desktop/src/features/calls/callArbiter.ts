@@ -1,4 +1,4 @@
-// The one-call arbiter (test round 1, wave 3; owner 2026-09-29: "when joining another call while
+// The one-call arbiter (test round 1, wave 3; decision 2026-09-29: "when joining another call while
 // in one, end the current call or ask for confirmation, then act"). This device is in one call
 // at a time: a Space voice channel or a DM call. Every way of starting one -- joining a voice
 // channel, calling a friend, accepting a ring -- goes through `run`, which reads the voice

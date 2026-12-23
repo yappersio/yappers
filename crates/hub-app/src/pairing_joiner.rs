@@ -242,6 +242,8 @@ pub struct PendingDevicePairing {
     bootstrap_installs: broadcast::Receiver<PairingBootstrapInstalled>,
     device_limit_refusals: broadcast::Receiver<PairingDeviceLimitReached>,
     comparison_events: broadcast::Receiver<crate::pairing_service::PairingComparisonEvent>,
+    /// Comparison words that arrived while another event of this session was awaited.
+    early_words: Option<crate::pairing_service::PairingComparisonEvent>,
     comparison_service: PairingConfirmationService<OsEntropy, SystemPairingClock>,
     session_id: PairingSessionId,
     expires_at_ms: u64,
@@ -512,6 +514,7 @@ impl PendingDevicePairing {
             bootstrap_installs,
             device_limit_refusals,
             comparison_events,
+            early_words: None,
             comparison_service,
             session_id,
             expires_at_ms,
@@ -929,7 +932,14 @@ impl PendingDevicePairing {
         }
         let control = Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS);
         let deadline = stage_deadline(self.started, self.started, control);
-        let prompt = match tokio::time::timeout_at(deadline, self.comparison_events.recv()).await {
+        let early = self.early_words.take();
+        let first = async {
+            match early {
+                Some(words) => Ok(words),
+                None => self.comparison_events.recv().await,
+            }
+        };
+        let prompt = match tokio::time::timeout_at(deadline, first).await {
             Err(_) => {
                 self.comparison_service
                     .comparison_timed_out(self.session_id);
@@ -1037,8 +1047,14 @@ impl PendingDevicePairing {
                     }
                 }
                 event = self.comparison_events.recv(), if comparison => {
-                    if let PairingComparisonEvent::Ended(reason) = event? {
-                        return Ok(PairingWait::ComparisonEnded(reason));
+                    match event? {
+                        PairingComparisonEvent::Ended(reason) => {
+                            return Ok(PairingWait::ComparisonEnded(reason));
+                        }
+                        // Ready at the same moment as the validation start: the words are
+                        // shown once that one was seen.
+                        words @ PairingComparisonEvent::Ready(_) => self.early_words = Some(words),
+                        PairingComparisonEvent::Confirmed => {}
                     }
                 }
             }
@@ -1514,7 +1530,7 @@ mod start_route_tests {
         endpoint.close().await;
     }
 
-    /// R7-4 (owner decision 2026-10-30): a privacy-mode pairing endpoint whose relays do not
+    /// R7-4 (decision 2026-10-30): a privacy-mode pairing endpoint whose relays do not
     /// answer never takes n0's relays of last resort: it is not ready for a code, and none
     /// of them joined its map.
     #[tokio::test]

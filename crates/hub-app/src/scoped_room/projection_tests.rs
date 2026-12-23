@@ -2709,7 +2709,7 @@ fn build_message_with_raw_plaintext(
     (signed, object)
 }
 
-/// ADR 0055 plan slice S23, owner decision 21: a member is authorized to
+/// ADR 0055 plan slice S23, decision 21: a member is authorized to
 /// publish a `MESSAGE_CREATED` object at all -- admission never decrypts one
 /// to check what is inside -- so nothing about the framed-payload switch
 /// stops a signed, admitted message from decrypting to bytes that do not
@@ -2810,7 +2810,7 @@ fn message_with_an_unknown_critical_field_needs_a_newer_version() {
 
 /// Builds (but does not admit) one `ATTACHMENT` publication in `owner`'s
 /// own writer lane for `channel_id`: an attachment's own immutable origin
-/// publication (ADR 0055 plan slice S23, owner decision 21), admitted on
+/// publication (ADR 0055 plan slice S23, decision 21), admitted on
 /// exactly the same terms as a `MESSAGE_CREATED`
 /// (`hub_room::scoped_space::authorize_attachment`). In the spirit of
 /// [`build_message_with_raw_plaintext`] (real grant, author step computed

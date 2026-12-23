@@ -258,7 +258,7 @@ fn repeated_answers_to_an_invite_are_refused_at_linear_cost() {
     );
 }
 
-/// `author`'s unban of `subject`, naming `bans` (ADR 0055 owner decision 28).
+/// `author`'s unban of `subject`, naming `bans` (ADR 0055 decision 28).
 fn unban(
     story: &mut Story<'_>,
     author: usize,
@@ -280,7 +280,7 @@ fn unban(
 /// Deep audit 2026-11-12, L3: MEMBER joins through an invite the owner
 /// issued before its other device bans MEMBER, neither the ban nor the join
 /// having seen the other, and the owner then unbans MEMBER. The unban
-/// restores no membership (ADR 0055 owner decision 28): the ban ended the
+/// restores no membership (ADR 0055 decision 28): the ban ended the
 /// concurrent join, so MEMBER is no member before or after it, and only a
 /// new invite after the unban brings it back. The fold agrees, in every
 /// order.
@@ -549,7 +549,7 @@ fn a_leave_the_acceptance_had_not_seen_meets_the_new_owner() {
 /// owner's other device bans MEMBER; THIRD accepts concurrently with the
 /// ban, once dated after it and once backdated before it. Both are judged
 /// alike: a backdated acceptance gains nothing over an honest concurrent
-/// one. Since the owner decision of 2026-11-20 neither stands, since the ban
+/// one. Since the decision of 2026-11-20 neither stands, since the ban
 /// had not seen it (a banned member's earlier invites stop working), and an
 /// acceptance that had seen the ban has no effect either. The fold agrees,
 /// in every order.

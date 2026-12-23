@@ -79,7 +79,7 @@ pub enum RoomScopedFrameKind {
         page_index: u32,
         last: bool,
     },
-    /// ADR 0055 plan slice S23c1, owner decision 21: requests a one-use
+    /// ADR 0055 plan slice S23c1, decision 21: requests a one-use
     /// permit to GET one scoped `ATTACHMENT` origin's ciphertext blob over
     /// the Blob protocol, granted (or refused) entirely inside this
     /// authenticated session rather than through a separate preflight
@@ -106,7 +106,7 @@ pub enum RoomScopedFrameKind {
         nonce: RoomScopedAttachmentPermitNonce,
         result: RoomScopedAttachmentPermitResult,
     },
-    /// ADR 0055 plan slice S25b2, owner decision 23: a non-member link
+    /// ADR 0055 plan slice S25b2, decision 23: a non-member link
     /// holder's first frame on the join stream, alongside (or instead of)
     /// [`Self::JoinRequest`] -- see `hub_app::scoped_room::join`'s own module
     /// doc for exactly which peers may send this and how the issuer answers.
@@ -120,7 +120,7 @@ pub enum RoomScopedFrameKind {
     JoinLinkResponse {
         result: RoomScopedJoinLinkResult,
     },
-    /// ADR 0055 plan slice S27a (owner decisions 17, 19, 24): requests that
+    /// ADR 0055 plan slice S27a (decisions 17, 19, 24): requests that
     /// this session's own peer relay `account_id`'s accepted account
     /// authority -- its own account-governance closure plus current
     /// manifest -- the same shape the S11a handshake's own `AuthorityPage`
@@ -165,7 +165,7 @@ pub enum RoomScopedFrameKind {
         account_id: AccountId,
         nonce: RoomScopedAuthorityRequestNonce,
     },
-    /// ADR 0055 plan slice M11b (owner decision 36): an eager push along
+    /// ADR 0055 plan slice M11b (decision 36): an eager push along
     /// `topic`'s PlumTree. Each entry is one operation with the delivery
     /// round it travels at, and `objects` are their companion channel
     /// objects, under `OpsPush`'s own bounds and object rules. Every
@@ -205,7 +205,7 @@ pub enum RoomScopedFrameKind {
         digest: RoomScopedHeadsDigest,
         request: bool,
     },
-    /// Plan milestone M12 (ADR 0055 owner decision 43): voice presence on a
+    /// Plan milestone M12 (ADR 0055 decision 43): voice presence on a
     /// voice channel's topic, 1 to 16 device-signed states of participants in
     /// that channel, strictly ascending by account then device. A device
     /// sends it only to peers that may read the channel and forwards a state
@@ -219,7 +219,7 @@ pub enum RoomScopedFrameKind {
     VoiceStateRequest {
         topic: RoomScopeId,
     },
-    /// Plan slice M07e1 (ADR 0055 owner decision 57): delivery evidence. The
+    /// Plan slice M07e1 (ADR 0055 decision 57): delivery evidence. The
     /// sender admitted, from a push, the operations `operation_ids` names --
     /// 1 to 64 strictly ascending nonzero ids -- in the writer lane `scope`,
     /// and the receiver authored them. Unsigned: only the session's own
@@ -229,7 +229,7 @@ pub enum RoomScopedFrameKind {
         scope: RoomScopeIdBody,
         operation_ids: RoomScopedAdmittedOpsList,
     },
-    /// Plan slice S44a (ADR 0055 owner decisions 77 and 78): online presence
+    /// Plan slice S44a (ADR 0055 decisions 77 and 78): online presence
     /// on a Space's governance topic, 1 to 32 device-signed states of its
     /// members' devices, strictly ascending by account then device. A device
     /// sends it only to peers that read the Space topic and forwards a state
@@ -248,7 +248,7 @@ pub enum RoomScopedFrameKind {
         with_last_seen: bool,
         after: Option<AccountId>,
     },
-    /// Plan slice S44a (ADR 0055 owner decision 82): one device-signed typing
+    /// Plan slice S44a (ADR 0055 decision 82): one device-signed typing
     /// signal on its text channel's topic. A device sends it only to peers
     /// that read the channel and forwards it only after verifying and
     /// admitting it; nothing here shows either.
@@ -256,7 +256,7 @@ pub enum RoomScopedFrameKind {
         topic: RoomScopeId,
         signal: SignedTypingSignal,
     },
-    /// Plan slice S37f (ADR 0055 owner decision 68): the answer of a
+    /// Plan slice S37f (ADR 0055 decision 68): the answer of a
     /// responder that holds the session's peer for a current member to that
     /// peer's `JoinRequest` or `JoinLinkRequest` -- a device of the account,
     /// recovered from its seed or holding no state of the Space, redeeming a
@@ -434,7 +434,7 @@ pub enum RoomScopedFrameKind {
         entries: RoomScopedRelayedJoinRequests,
         ext: OpaqueExtensions,
     },
-    /// R-FRIEND-1 (owner decision, 2026-10-06): asks the session's peer for
+    /// R-FRIEND-1 (decision, 2026-10-06): asks the session's peer for
     /// its account's friend invite, for a friend request from a Space the two
     /// share, since member cards carry no friend code. `nonce`, sixteen
     /// bytes the requester picks, not all zero, correlates the answer.

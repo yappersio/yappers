@@ -34,7 +34,7 @@ fn pin(app: &HubApp, content_id: ContentId, hash: CiphertextBlobHash, reason: Co
         .unwrap();
 }
 
-/// Test round 1, T38 (owner, 2026-09-29: "on, with sensible limits"). Every DM file, kept for
+/// Test round 1, T38 (decision, 2026-09-29: "on, with sensible limits"). Every DM file, kept for
 /// reseeding included, is the user's own; only a copy of another account's Space attachment
 /// counts as a copy.
 #[test]

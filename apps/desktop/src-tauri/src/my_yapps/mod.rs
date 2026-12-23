@@ -1,4 +1,4 @@
-//! My Yapps (owner decision 2026-11-24; internal notes 4.10): the Yapps
+//! My Yapps (decision 2026-11-24; internal notes 4.10): the Yapps
 //! a person added, kept per account on this device, and the official Yapps shipped inside the app.
 //! The composer's Yapps picker lists both and sends the chosen one into the current chat through
 //! the existing instance commands.
@@ -219,7 +219,7 @@ pub(crate) fn list(state: &crate::state::DesktopState) -> MyYappsList {
 }
 
 #[tauri::command]
-pub(crate) fn my_yapps_add_file(
+pub(crate) async fn my_yapps_add_file(
     request: tauri::ipc::Request<'_>,
     state: Active,
 ) -> Result<MyYapp, CommandError> {
@@ -228,14 +228,17 @@ pub(crate) fn my_yapps_add_file(
         crate::webxdc::MAX_BUNDLE_BYTES,
     )
     .ok_or_else(|| CommandError::from_code("webxdc_invalid_bundle"))?;
-    keep(
-        &state,
-        &meta.file_name,
-        &bundle,
-        None,
-        MyYappSource::File,
-        None,
-    )
+    off_window_thread(move || {
+        keep(
+            &state,
+            &meta.file_name,
+            &bundle,
+            None,
+            MyYappSource::File,
+            None,
+        )
+    })
+    .await
 }
 
 /// Download one app of the catalog this account fetched (its signed size and SHA-256 checked)
@@ -400,7 +403,7 @@ pub(crate) async fn my_yapps_link_preview(
 
 /// Keep the Yapp the last preview of `src` fetched for this account.
 #[tauri::command]
-pub(crate) fn my_yapps_link_add(
+pub(crate) async fn my_yapps_link_add(
     state: Active,
     request: LinkRequest,
 ) -> Result<MyYapp, CommandError> {
@@ -417,14 +420,17 @@ pub(crate) fn my_yapps_link_add(
             }
         }
     };
-    keep(
-        &state,
-        &link_file_name(&taken.src),
-        &taken.linked.bytes,
-        taken.linked.version,
-        MyYappSource::Link { src: taken.src },
-        None,
-    )
+    off_window_thread(move || {
+        keep(
+            &state,
+            &link_file_name(&taken.src),
+            &taken.linked.bytes,
+            taken.linked.version,
+            MyYappSource::Link { src: taken.src },
+            None,
+        )
+    })
+    .await
 }
 
 /// Look for a newer version: a link source fetches its update document again, a catalog source
@@ -496,11 +502,22 @@ pub(crate) fn my_yapps_remove(state: Active, request: IdRequest) -> Result<bool,
 /// The bundle of an official or an added Yapp, for the commands that send it into a chat, as raw
 /// bytes (an `ArrayBuffer` in the webview), never a JSON number array.
 #[tauri::command]
-pub(crate) fn my_yapps_bundle(
+pub(crate) async fn my_yapps_bundle(
     state: Active,
     request: IdRequest,
 ) -> Result<tauri::ipc::Response, CommandError> {
-    bundle(&state, request).map(tauri::ipc::Response::new)
+    off_window_thread(move || bundle(&state, request))
+        .await
+        .map(tauri::ipc::Response::new)
+}
+
+/// Runs `work` on a Yapp's files, up to 10 MB of them, away from the window's thread.
+async fn off_window_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, CommandError> + Send + 'static,
+) -> Result<T, CommandError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| CommandError::from_code("webxdc_storage_unavailable"))?
 }
 
 /// [`my_yapps_bundle`] on the account's state.

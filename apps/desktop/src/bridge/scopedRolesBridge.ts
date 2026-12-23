@@ -1,7 +1,7 @@
 import { suppressInboxChange } from "../state/inboxLocalChanges";
 import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: Space roles and the system Admin class (ADR 0055
-// plan slice S36b, owner decision 30), and the Space's ownership transfer
+// plan slice S36b, decision 30), and the Space's ownership transfer
 // (plan slice S38). Mirrors the nine `scoped_*` Tauri commands registered
 // from `src-tauri/src/scoped_role_commands.rs` whose own state methods live
 // in `src-tauri/src/state/scoped_roles.rs`: `scoped_space_roles`,
@@ -66,7 +66,7 @@ export {
   type ScopedPermission,
 };
 
-/** `ROOM_CHANNEL_NAME_BYTES` (`crates/hub-core/src/room_channel.rs`): a role name is bounded like a channel name (ADR 0055 owner decision 30). */
+/** `ROOM_CHANNEL_NAME_BYTES` (`crates/hub-core/src/room_channel.rs`): a role name is bounded like a channel name (ADR 0055 decision 30). */
 export const SCOPED_ROLE_NAME_MAX_BYTES = 100;
 
 /** `RoomRoleColor::MAX_RGB` (`crates/hub-core/src/room_scoped_control.rs`): white. */

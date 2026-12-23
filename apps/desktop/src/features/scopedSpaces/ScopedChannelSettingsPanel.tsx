@@ -16,7 +16,7 @@ import { ScopedForumTagsSection } from "./threads/ScopedForumTagsSection";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
 /**
- * A channel's settings (design-system 10.6, ADR 0055 plan slice S36c; #55, owner 2026-10-15) as
+ * A channel's settings (design-system 10.6, ADR 0055 plan slice S36c; #55, decision 2026-10-15) as
  * their own modal for an account holding `manage_channels`: one header ("#name settings") and one
  * close; on a wide screen the sections are tabs under its header -- Icon (test round 1, T19), Cover,
  * Slow mode (P-MODERATION-SCALE), Access, for a forum its post Tags, and, for an account that also holds `manage_roles`

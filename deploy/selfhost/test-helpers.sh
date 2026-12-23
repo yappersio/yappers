@@ -14,17 +14,17 @@ contains() { grep -qF -- "$2" <<<"$1"; }
 
 # SRV-01: generated config contains only upstream-enforced relay limits.
 assert_relay_limits() {
-    local config=$1
+    local config=$1 rate=$2 burst=$3
     if contains "$config" 'accept_conn_limit' || contains "$config" 'accept_conn_burst'; then
         printf 'Unimplemented relay connection limits returned\n' >&2; exit 1
     fi
     contains "$config" '[limits.client.rx]'
-    contains "$config" 'bytes_per_second = 2097152'
-    contains "$config" 'max_burst_bytes = 8388608'
+    contains "$config" "bytes_per_second = $rate"
+    contains "$config" "max_burst_bytes = $burst"
     contains "$config" 'per client connection'
 }
-assert_relay_limits "$(relay_config relay.example.org acme owner@example.org)"
-assert_relay_limits "$(relay_config relay.example.org certbot owner@example.org)"
+assert_relay_limits "$(relay_config relay.example.org acme owner@example.org)" 2097152 8388608
+assert_relay_limits "$(relay_config relay.example.org certbot owner@example.org)" 2097152 8388608
 
 # Installer pure helpers remain usable without executing main.
 assert_eq "$(hex_bytes 0001ff)" '[0,1,255]'
@@ -474,7 +474,7 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
     if valid_binaries nightly; then exit 1; fi
 
     relay=$(node_relay_config us-1.relay.yappers.io)
-    assert_relay_limits "$relay"
+    assert_relay_limits "$relay" 8388608 16777216
     contains "$relay" 'hostname = "us-1.relay.yappers.io"'
     contains "$relay" 'quic_bind_addr = "[::]:7842"'
     contains "$relay" 'manual_cert_path = "/etc/iroh-relay/certs/default.crt"'
@@ -487,14 +487,16 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
     contains "$pkarr" 'bind_addr = "127.0.0.1:9091"'
     limits=$(node_nginx_limits)
     contains "$limits" 'zone=yappers_pkarr_put:10m rate=1r/s;'
-    contains "$limits" 'zone=yappers_pkarr_get:10m rate=10r/s;'
+    contains "$limits" 'zone=yappers_pkarr_get:10m rate=50r/s;'
+    contains "$limits" 'zone=yappers_pkarr_put_site:10m rate=10r/s;'
     site=$(node_nginx_site us-1.relay.yappers.io 'us-1.relay.yappers.io relay2.yappers.io' 1.26.3)
     contains "$site" '    listen 8443 ssl;'
     contains "$site" '    http2 on;'
     contains "$site" 'server_name us-1.relay.yappers.io relay2.yappers.io;'
     contains "$site" 'ssl_certificate /etc/letsencrypt/live/us-1.relay.yappers.io/fullchain.pem;'
     contains "$site" 'limit_req zone=yappers_pkarr_put burst=60 nodelay;'
-    contains "$site" 'limit_req zone=yappers_pkarr_get burst=100 nodelay;'
+    contains "$site" 'limit_req zone=yappers_pkarr_get burst=500 nodelay;'
+    contains "$site" 'limit_req zone=yappers_pkarr_put_site burst=300 nodelay;'
     contains "$site" 'proxy_pass http://127.0.0.1:8444;'
     contains "$site" 'proxy_set_header X-Forwarded-For $remote_addr;'
     old=$(node_nginx_site n.example.org n.example.org 1.22.1)

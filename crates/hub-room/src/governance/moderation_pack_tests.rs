@@ -217,7 +217,7 @@ fn an_invite_from_before_the_lockdown_stays_refused_after_it() {
 /// names only what came before the lockdown -- does not slip under it: a
 /// guard that had not seen a join and is signed after the join's claimed
 /// time refuses it, as a lagging Admin's kick voids an unseen join of a
-/// removed issuer's invite (owner decision 2026-11-20). Evaluator and fold
+/// removed issuer's invite (decision 2026-11-20). Evaluator and fold
 /// agree in every order.
 #[test]
 fn a_join_backdated_under_an_unseen_lockdown_is_refused() {

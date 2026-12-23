@@ -55,6 +55,8 @@ const RECOVER_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(5 
 const MAX_REFRESH_RETRIES: u32 = 12;
 /// How often a refresh that kept failing past [`MAX_REFRESH_RETRIES`] is tried again.
 const SLOW_REFRESH_RETRY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// The soonest a refresh past its cap asks again for an optional subsystem that is due.
+const SOONEST_FAILING_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountNetworkRefresh {
@@ -918,7 +920,9 @@ fn next_refresh_due(
 ) -> Option<Instant> {
     if refresh_failures > MAX_REFRESH_RETRIES {
         let slow = now + SLOW_REFRESH_RETRY;
-        Some(optional_retry.map_or(slow, |optional| optional.min(slow)))
+        // A subsystem due now is retried inside the refresh that keeps failing: not at once.
+        let soonest = now + SOONEST_FAILING_REFRESH;
+        Some(optional_retry.map_or(slow, |optional| optional.max(soonest).min(slow)))
     } else if refresh_failures > 0 {
         Some(now + optional_retry_delay(refresh_failures))
     } else {
@@ -949,6 +953,21 @@ mod tests {
         let later = now + std::time::Duration::from_secs(3_600);
         assert!(next_refresh_due(1, now, Some(later)).unwrap() < later);
         assert_eq!(next_refresh_due(0, now, None), None);
+    }
+
+    /// past its cap too, a refresh that keeps failing must not ask again at once because
+    /// an optional subsystem is due: that subsystem is retried inside the refresh that fails.
+    #[test]
+    fn a_refresh_failing_past_its_cap_never_asks_again_at_once() {
+        let now = Instant::now();
+        for failures in [MAX_REFRESH_RETRIES + 1, 100, u32::MAX] {
+            let due = next_refresh_due(failures, now, Some(now)).unwrap();
+            assert!(
+                due >= now + std::time::Duration::from_secs(1),
+                "failure {failures} asked for the next refresh after {:?}",
+                due.duration_since(now)
+            );
+        }
     }
 
     /// Never-brick A9: past its cap a failing refresh still asks again by itself, slowly, so

@@ -1166,7 +1166,7 @@ where
 }
 
 /// Like [`spawn_manual_acceptor`], but refuses every inbound link the way a
-/// device over owner decision 24's inbound cap does (`sync.rs`'s own
+/// device over decision 24's inbound cap does (`sync.rs`'s own
 /// `refuse_inbound_member_busy`, ADR 0055 plan slice S27c): it completes a
 /// real S11a handshake, accepts the dialer's sync stream, writes a `BUSY`
 /// close carrying `retry_after_ms`, then drains the stream until the dialer
@@ -1774,7 +1774,7 @@ fn whole_blob_ranges() -> SpaceBlobChunkRanges {
     .expect("one range is within the bound")
 }
 
-/// ADR 0055 plan slice S23c2a, owner decision 21: the runtime-level entry
+/// ADR 0055 plan slice S23c2a, decision 21: the runtime-level entry
 /// points -- `ScopedRoomSessionRuntime::request_attachment_permit`/
 /// `connected_peers` -- forwarding into a live session and back. The grant
 /// decision itself (the four conditions) is exhaustively covered at the
@@ -1893,7 +1893,7 @@ async fn runtime_attachment_permit_request_fails_fast_with_no_live_session() {
     let _ = member_runtime.shutdown().await;
 }
 
-/// ADR 0055 plan slice S27, owner decision 24: with a small
+/// ADR 0055 plan slice S27, decision 24: with a small
 /// `outbound_target_per_room`, a device keeps sessions with only a bounded
 /// subset of a Space's other members, yet the Space still converges -- an
 /// operation a member authors reaches every other member -- because a
@@ -2031,7 +2031,7 @@ async fn converge_bounded_fanout() {
     let _ = member_5_runtime.shutdown().await;
 }
 
-/// ADR 0055 plan slice S27, owner decision 24: a second dialer beyond a
+/// ADR 0055 plan slice S27, decision 24: a second dialer beyond a
 /// room's `inbound_limit_per_room` is refused a typed `BUSY` close instead
 /// of a sync session, and does not retry forever against the now-permanently-full
 /// peer -- it still converges, through a *different* member. Three accounts:
@@ -2207,7 +2207,7 @@ async fn wait_for_connected_peer(
 }
 
 /// ADR 0055 plan slice S27c: a Space of 20 members (the owner plus 19),
-/// each on its own runtime under owner decision 24's default fan-out, forms
+/// each on its own runtime under decision 24's default fan-out, forms
 /// a live session graph that reaches every member from the owner, and one
 /// message the owner then sends reaches every member through it -- while no
 /// device ever holds more than 5 sessions it dialed itself or more than 15
@@ -2329,7 +2329,7 @@ async fn converge_twenty_members() {
 /// as either end reports it, since each side installs its own end of a
 /// session independently -- bounded by [`WAIT_FOR_HARD_BOUND`] of virtual
 /// time. `runtimes` is index-aligned with `accounts`. Every poll also
-/// asserts owner decision 24's own bounds
+/// asserts decision 24's own bounds
 /// ([`session_runtime::ScopedSessionFanout::default`]) on every device, so
 /// one that overshoots them while the graph is still forming fails at once:
 /// at most 5 live sessions it dialed itself and at most 15 in total.

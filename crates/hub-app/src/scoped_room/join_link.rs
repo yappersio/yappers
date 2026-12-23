@@ -1,5 +1,5 @@
 //! Join links as governance records (6e E1; ADR 0055 plan slice S25b2,
-//! owner decision 23): creating a [`crate::ScopedJoinLink`] from a running
+//! decision 23): creating a [`crate::ScopedJoinLink`] from a running
 //! account, listing a Space's links and revoking one. The text codec itself
 //! (`crate::scoped_join_link`) is a pure, no-network encode/decode; this
 //! module authors the `JOIN_LINK_CREATED` and `JOIN_LINK_REVOKED` records and
@@ -16,7 +16,7 @@
 //! room keeps at most [`ROOM_JOIN_LINKS_ACTIVE`] of them.
 //!
 //! **Who may.** Creating needs `invite`, as approving a request does, and a
-//! policy other than `INVITE_ONLY` (owner decision 23: switching back to
+//! policy other than `INVITE_ONLY` (decision 23: switching back to
 //! invite-only closes every link at once); at most
 //! [`ROOM_JOIN_LINKS_ACTIVE`] links admit at once. A link's creator, or any
 //! member holding `invite`, revokes it. The room's governance judges both
@@ -86,7 +86,7 @@ pub enum ScopedJoinLinkCreateError {
         account_id: AccountId,
     },
     /// The Space's join policy is `INVITE_ONLY`: a link would admit nobody
-    /// (owner decision 23).
+    /// (decision 23).
     #[error("room {room_id:?} join policy is invite-only")]
     PolicyIsInviteOnly { room_id: RoomId },
     /// [`ROOM_JOIN_LINKS_ACTIVE`] links of the Space admit already.

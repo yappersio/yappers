@@ -67,6 +67,8 @@ struct Counts {
     /// Unauthenticated mutations holding a Control or Ordinary lane (MBX-02).
     unauthenticated_control: usize,
     unauthenticated_ordinary: usize,
+    /// Every unauthenticated operation holding a Control lane, sign-in reads included.
+    unproven_control: usize,
     /// Operations per direct source, and per IPv4 /24 under its looser ceiling.
     sources: BTreeMap<hub_net::SourceAddress, usize>,
     endpoints: BTreeMap<[u8; 32], usize>,
@@ -250,6 +252,14 @@ impl Admission {
         {
             return Err(StoreError::RetryLater);
         }
+        // Sign-ins are unauthenticated by nature, but never take the last quarter: a signed-in
+        // session's acknowledgements go on however many ids ask to sign in.
+        let unproven_control = !authenticated && class == Class::Control;
+        if unproven_control
+            && counts.unproven_control >= counts.limits.control - counts.limits.control / 4
+        {
+            return Err(StoreError::RetryLater);
+        }
         if counts.total >= counts.limits.operations
             || *counts.count(class) >= cap
             || (counted
@@ -272,6 +282,7 @@ impl Admission {
         }
         counts.total += 1;
         *counts.count(class) += 1;
+        counts.unproven_control += usize::from(unproven_control);
         if counted {
             for (key, _) in keyed(source, 0) {
                 *counts.sources.entry(key).or_default() += 1;
@@ -418,6 +429,9 @@ impl Drop for Lease {
             counts.total = counts.total.saturating_sub(1);
             let class = counts.count(self.class);
             *class = class.saturating_sub(1);
+            if self.unauthenticated && self.class == Class::Control {
+                counts.unproven_control = counts.unproven_control.saturating_sub(1);
+            }
             if self.unauthenticated_lane
                 && let Some(held) = counts.unauthenticated_count(self.class)
             {

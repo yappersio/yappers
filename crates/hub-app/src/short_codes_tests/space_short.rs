@@ -1,4 +1,4 @@
-//! Item 6 (owner, 2026-12-04): a Space code's 10-character short code lives
+//! Item 6 (decision, 2026-12-04): a Space code's 10-character short code lives
 //! the lifetime picked when it is made -- a day, a week, a month or until
 //! revoked -- is republished while it lives on the lookup code's reseal
 //! window, rotates on demand, and is retired with its Space code.

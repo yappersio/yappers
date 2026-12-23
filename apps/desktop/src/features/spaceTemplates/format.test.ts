@@ -19,7 +19,7 @@ import {
 } from "./serializeSpaceTemplate";
 
 const EXAMPLE = JSON.parse(
-  readFileSync(new URL("../../../../../docs/space-templates.example.json", import.meta.url), "utf8"),
+  readFileSync(new URL("../../../../../testdata/space-templates/example.json", import.meta.url), "utf8"),
 ) as Record<string, unknown>;
 
 function template(overrides: Record<string, unknown> = {}): string {

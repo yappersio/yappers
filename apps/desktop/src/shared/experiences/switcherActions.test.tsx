@@ -1,4 +1,4 @@
-// The create and join buttons of every look's switcher (owner 2026-09-30: Relay's rail drew them as
+// The create and join buttons of every look's switcher (decision 2026-09-30: Relay's rail drew them as
 // one dashed "+ JOIN" tile, and a new Space could not be found): two buttons of their own, each
 // named in full, neither inside the other, and a word on both or on neither. Rendered with
 // renderToStaticMarkup in en and tr, asserted by role, accessible name and anatomy hooks.

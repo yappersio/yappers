@@ -1,4 +1,4 @@
-//! Yapp permissions and device-local reminders (owner decision 2026-11-29).
+//! Yapp permissions and device-local reminders (decision 2026-11-29).
 //!
 //! Pure data and rules, compiled in every build (also the headless server, which has no
 //! webview): the store `state.rs` keeps, the scheduler's choices and the missed summary

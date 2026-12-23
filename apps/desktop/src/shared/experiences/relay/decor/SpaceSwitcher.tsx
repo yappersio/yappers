@@ -14,10 +14,10 @@ import { anatomyProps } from "../../../ui/anatomy";
 // between the doors where they are docked. Under the doors,
 // pinned, stand two dashed buttons of their own, "+ New Space" and "Join":
 // each has its own box, glyph, word and states, so neither reads as a label
-// of the other (owner 2026-09-30).
+// of the other (decision 2026-09-30).
 //
 // Behaviour is the host's: every item spreads `useSwitcherItem` on its one
-// button. More doors than the column holds scroll (owner 2026-09-29,
+// button. More doors than the column holds scroll (decision 2026-09-29,
 // useSwitcherScroller): the doors scroll down from the column's top and over the
 // two buttons, the column's ends fade where there are more, the marker rides
 // with its door, and the current door scrolls into view. The foot's

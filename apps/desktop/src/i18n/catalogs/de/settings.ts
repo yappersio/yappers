@@ -273,6 +273,9 @@ export const settingsMessages = {
 
   voiceKeyboardTitle: "Tastatur",
   aboutTitle: "Über und Diagnose",
+  quitTitle: "Beenden",
+  quitHint: "Wenn du das Fenster schließt, läuft Yappers für Nachrichten und Anrufe weiter.",
+  quitAction: "Yappers beenden",
   windowsStartupTitle: "Start",
   startWithWindows: "Mit Windows starten",
   windowsStartupFailed: "Der Windows-Start konnte nicht gelesen oder geändert werden. Versuche es erneut.",

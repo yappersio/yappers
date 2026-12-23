@@ -36,7 +36,7 @@ impl AccountScopedSessions {
         self.sessions.redeem_invite(ticket).await
     }
 
-    /// ADR 0055 plan slice S25b2, owner decision 23: redeems a
+    /// ADR 0055 plan slice S25b2, decision 23: redeems a
     /// [`ScopedJoinLink`] by dialing its own device and asking to join, the
     /// join-link counterpart of [`Self::redeem_invite`]. `display_name` is
     /// this account's own bounded, self-asserted name, and `note` its

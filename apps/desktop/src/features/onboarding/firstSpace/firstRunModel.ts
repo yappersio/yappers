@@ -1,4 +1,4 @@
-// The first-run welcome's rules (owner 2026-11-27), pure: when Home offers
+// The first-run welcome's rules (decision 2026-11-27), pure: when Home offers
 // "Create your first Space" and when the dock pulses. The starter templates
 // themselves are the bundled v1 JSON files under `features/spaceTemplates`.
 

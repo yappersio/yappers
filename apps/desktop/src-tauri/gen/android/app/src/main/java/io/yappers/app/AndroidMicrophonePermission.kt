@@ -14,7 +14,7 @@ import androidx.core.content.ContextCompat
 import org.json.JSONObject
 
 /**
- * The microphone grant the onboarding asks for before any call (owner, 2026-10-25), and this
+ * The microphone grant the onboarding asks for before any call (decision, 2026-10-25), and this
  * app's details page in Settings, where a grant Android no longer asks for is given; and the
  * system date and time settings the clock warning opens.
  */

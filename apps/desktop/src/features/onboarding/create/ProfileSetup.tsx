@@ -1,5 +1,5 @@
 // Profile setup (design-system 10.13.6), the last onboarding step of every
-// ready account without a display name (owner, 2026-10-22: the name is
+// ready account without a display name (decision, 2026-10-22: the name is
 // required, so there is no Skip): a live preview card, Display name with its
 // counter, About, the status combobox with its templates, the privacy note
 // and Save, disabled until the name is valid. Each

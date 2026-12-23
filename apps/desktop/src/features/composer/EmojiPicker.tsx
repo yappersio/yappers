@@ -27,7 +27,7 @@ import { MobileEmojiPicker } from "../../mobile/MobileEmojiSheet";
 type Category = "all" | "recent" | number;
 
 /**
- * The tab the picker shows (owner 2026-10-03): a search looks through every emoji, so it shows All;
+ * The tab the picker shows (decision 2026-10-03): a search looks through every emoji, so it shows All;
  * clearing it shows the tab the reader had chosen again.
  */
 export function shownEmojiCategory(chosen: Category, searching: boolean): Category {

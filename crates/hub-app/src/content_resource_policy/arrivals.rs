@@ -1,5 +1,5 @@
 //! Keeps the copies within the cache limits as they arrive, Telegram-like
-//! (owner decision 2026-10-24), not only at startup and on a settings save.
+//! (decision 2026-10-24), not only at startup and on a settings save.
 //!
 //! Each installed file calls [`note_copy_arrived`]. That costs one lock and
 //! no store read: this module keeps an upper bound of what the copies come
@@ -8,7 +8,7 @@
 //! arrival that takes the bound over a limit schedules a pass, and at most
 //! one pass runs per [`ARRIVAL_PASS_DELAY`]: arrivals while one waits join
 //! it. The pass is the ordinary one, so it runs off the operations lock
-//! (R4-A-01) on the store worker.
+//! (review R4-A-01) on the store worker.
 //!
 //! The bound only overcounts: a release anywhere else lowers what the copies
 //! hold, an own upload or a copy fetched again counts as one more. A policy

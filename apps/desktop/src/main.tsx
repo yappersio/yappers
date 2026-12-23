@@ -8,7 +8,7 @@ import "./shared/browser/idleCallbackInstall";
 import { mountDesktopApp } from "./app/mountDesktopApp";
 import { installVoiceDeviceChangeWake } from "./bridge/scopedVoiceBridge";
 import { loadScopedVoiceKeyLayout } from "./features/scopedSpaces/scopedVoiceKeyBinding";
-import { installMobileViewportMetrics, isAndroidRuntime, isMobileRuntime } from "./shared/platform/mobileRuntime";
+import { installMobileViewportMetrics, installTouchFocus, isAndroidRuntime, isMobileRuntime } from "./shared/platform/mobileRuntime";
 import "./styles/index.css";
 import "./styles/features/poke.css";
 import "./mobile/MobileSurfaces.css";
@@ -32,6 +32,7 @@ if (isMobileRuntime()) {
   if (isIosRuntime()) installIosKeyboardViewport();
   else installMobileViewportMetrics();
   installMobileNativeMetrics();
+  installTouchFocus();
   installMobileKitEffects();
 }
 

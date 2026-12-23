@@ -1,4 +1,4 @@
-//! The work a signup or a stranger request pays (MS-4; owner decision
+//! The work a signup or a stranger request pays (MS-4; decision
 //! 2026-11-22: rising cost per source, never a shared wall).
 //!
 //! Nothing here refuses a real user for load. Load only raises the Argon2
@@ -10,7 +10,7 @@
 //!   than [`SIGNUP_LOAD_MAX_BITS`]. A source (transport endpoint) that signed
 //!   up earlier today pays [`REPEAT_SIGNUP_BITS`] more per earlier signup, and
 //!   keeps its own hard [`SIGNUPS_PER_ENDPOINT_PER_DAY`].
-//! - **Stranger requests** (owner decision 2026-11-22). The budget sits on
+//! - **Stranger requests** (decision 2026-11-22). The budget sits on
 //!   the sender, never on the receiver: a popular target has none of its own.
 //!   A request is sealed, so the target's store cannot see the sender's
 //!   account; the sender is its transport endpoint. Each sender has
@@ -51,12 +51,14 @@ pub(crate) const DAY_MS: u64 = 86_400_000;
 pub(crate) const MAX_BITS: u8 = hub_core::mailbox::work::MAX_WORK_BITS;
 
 /// Store-wide signups in one hour at which the signup floor reaches 12 bits.
-pub(crate) const SIGNUP_LOAD_PER_HOUR: u32 = 256;
+/// A launch day's rate, which asks no more than the least floor.
+pub(crate) const SIGNUP_LOAD_PER_HOUR: u32 = 4_096;
 /// The most bits store-wide signup load alone asks (a burst raises the cost
 /// moderately; it never locks everyone out).
 ///
 /// bound: stranger -- proof-of-work or rate defence against floods; nothing is stored.
-pub(crate) const SIGNUP_LOAD_MAX_BITS: u8 = 14;
+/// 11 bits is about 4 s of one desktop core, and some 25 s of a slow phone.
+pub(crate) const SIGNUP_LOAD_MAX_BITS: u8 = 11;
 /// Extra bits per earlier signup from the same endpoint today.
 pub(crate) const REPEAT_SIGNUP_BITS: u8 = 4;
 /// Signups one transport endpoint may make in one UTC day.
@@ -182,23 +184,20 @@ pub(crate) fn load_bits(used: u32, reference: u32, max: u8) -> u8 {
 }
 
 /// The least a signup to a PUBLIC mailbox costs in the reference profile
-/// (owner decision 2026-11-29: signup work always, never zero): about half a
+/// (decision 2026-11-29: signup work always, never zero): about half a
 /// second of one desktop core, a few seconds on a phone.
 pub(crate) const SIGNUP_MIN_BITS: u8 = 8;
 const _: () = assert!(SIGNUP_MIN_BITS > 0, "public signup work is never zero");
 
-/// The signup bits a public mailbox's fill asks (review decision
-/// 2026-11-29): none of its own below half full, then 12, 14 and 16 bits past
-/// half, 70 % and 80 %, and the wire ceiling of 20 past 90 %. Each step
-/// doubles or quadruples the cost of the next Sybil allocation while a real
-/// person signs up once.
+/// The signup bits a public mailbox's fill asks: none of its own below half full, then up to
+/// what a slow phone still solves, and more only for the last tenth. Filling the store must not
+/// close it to newcomers: past the pressure line each holds little (`fair.rs`).
 pub(crate) const fn fill_bits(percent: u64) -> u8 {
     match percent {
         0..50 => 0,
-        50..70 => 12,
-        70..80 => 14,
-        80..90 => 16,
-        _ => 20,
+        50..70 => 10,
+        70..90 => SIGNUP_LOAD_MAX_BITS,
+        _ => SIGNUP_MAX_BITS,
     }
 }
 
@@ -208,14 +207,15 @@ pub(crate) const WINDOW_MS: u64 = 5 * 60_000;
 const WAVE_WINDOWS: u64 = 6;
 /// Windows after those that make the normal-rate baseline (one hour).
 const BASELINE_WINDOWS: u64 = 12;
-/// The least baseline: a quiet store's first few signups are no wave.
-const BASELINE_FLOOR: u64 = 4;
+/// The least baseline: a quiet store's first signups, or the visitors one post brings, are
+/// no wave.
+const BASELINE_FLOOR: u64 = 200;
 /// The most bits a signup wave adds.
 ///
 /// bound: object -- a value range of one field, not a count.
 const WAVE_MAX_BITS: u8 = 12;
 
-/// The signup-wave term (owner decision 2026-11-29): a window with at least
+/// The signup-wave term (decision 2026-11-29): a window with at least
 /// twice the baseline rate adds 2 bits, and 2 more per further doubling, up
 /// to [`WAVE_MAX_BITS`]. The term decays by one bit per window after the
 /// wave, so it falls back slowly instead of snapping off.
@@ -292,8 +292,11 @@ pub(crate) fn signup(
     // to the published ceiling.
     Ok(load_bits(store, SIGNUP_LOAD_PER_HOUR, SIGNUP_LOAD_MAX_BITS)
         .max(fill.min_bits)
-        .saturating_add(repeat_bits)
         .saturating_add(wave_bits(tx, now)?)
+        // What everyone together causes, a slow phone still solves; only a source's own
+        // repeats and the fill ask more.
+        .min(SIGNUP_LOAD_MAX_BITS.max(fill.min_bits))
+        .saturating_add(repeat_bits)
         .min(SIGNUP_MAX_BITS)
         .max(fill_bits(fill.percent))
         .min(MAX_BITS))
@@ -719,11 +722,11 @@ mod tests {
     fn signup_work_rises_steeply_as_the_store_fills() {
         assert_eq!(fill_bits(0), 0);
         assert_eq!(fill_bits(49), 0);
-        assert_eq!(fill_bits(50), 12);
-        assert_eq!(fill_bits(70), 14);
-        assert_eq!(fill_bits(80), 16);
-        assert_eq!(fill_bits(90), 20);
-        assert_eq!(fill_bits(u64::MAX), 20);
+        assert_eq!(fill_bits(50), 10);
+        assert_eq!(fill_bits(70), SIGNUP_LOAD_MAX_BITS);
+        assert_eq!(fill_bits(89), SIGNUP_LOAD_MAX_BITS);
+        assert_eq!(fill_bits(90), SIGNUP_MAX_BITS);
+        assert_eq!(fill_bits(u64::MAX), SIGNUP_MAX_BITS);
     }
 
     #[test]

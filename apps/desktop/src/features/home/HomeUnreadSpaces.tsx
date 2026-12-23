@@ -23,7 +23,7 @@ const MAX_UNREAD_SPACES = 5;
 const NAMED_CHANNELS = 2;
 
 /**
- * The unread Spaces at the bottom of "Needs attention" (owner 2026-09-29): each Space's icon or
+ * The unread Spaces at the bottom of "Needs attention" (decision 2026-09-29): each Space's icon or
  * its place, its name, its unread total and the channels with unread messages ("#genel · 5");
  * a row opens the first unread channel with the look's portal. Five at most, then "See all".
  */

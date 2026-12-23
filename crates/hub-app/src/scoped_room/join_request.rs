@@ -1,4 +1,4 @@
-//! Local half of approval joins (ADR 0055 plan slice S25b1, owner decision
+//! Local half of approval joins (ADR 0055 plan slice S25b1, decision
 //! 23; 6e E1): setting a Space's join policy, the pending-request book a
 //! link holder's request lands in under `APPROVAL` or through a link that
 //! asks for approval, and the invite-holder's approve/deny actions over it.
@@ -116,7 +116,7 @@ pub enum ScopedJoinRequestError {
         account_id: AccountId,
     },
     /// [`ScopedRoomUseCases::record_join_request`]'s own refusal under
-    /// [`RoomScopedJoinPolicy::INVITE_ONLY`] (owner decision 23: only a
+    /// [`RoomScopedJoinPolicy::INVITE_ONLY`] (decision 23: only a
     /// member who already holds a target invite may join while the policy
     /// reads this way).
     #[error("room {room_id:?} join policy does not accept requests")]
@@ -131,7 +131,7 @@ pub enum ScopedJoinRequestError {
 }
 
 /// Outcome of [`ScopedRoomUseCases::record_join_request`] (ADR 0055 plan
-/// slice S25b1, owner decision 23).
+/// slice S25b1, decision 23).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopedJoinRequestRecorded {
     /// Stored durably; a member holding the invite permission must approve
@@ -160,7 +160,7 @@ pub struct ScopedJoinRequestSummary {
 
 impl ScopedRoomUseCases {
     /// Sets the Space's join policy (`SPACE_JOIN_POLICY_SET`, ADR 0055 plan
-    /// slice S25b1, owner decision 23), authored exactly like
+    /// slice S25b1, decision 23), authored exactly like
     /// [`Self::rename_category`]: one signed `SPACE_GOVERNANCE` operation,
     /// signed and judged through `super::governance::sign`. The room's
     /// governance admits the set only from a `MANAGE_SPACE` holder; a caller
@@ -242,7 +242,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Records a link holder's join request (ADR 0055 plan slice S25b1,
-    /// owner decision 23; 6e E1), once the session issuer checked that the
+    /// decision 23; 6e E1), once the session issuer checked that the
     /// requester holds the key of `link`, which admits now. Nothing here
     /// itself talks to the network.
     ///
@@ -367,7 +367,7 @@ impl ScopedRoomUseCases {
             }
             .into());
         }
-        // ADR 0055 plan slice S41c, owner decision 72: a deleted Space takes
+        // ADR 0055 plan slice S41c, decision 72: a deleted Space takes
         // no join request, whatever its policy said.
         if state.is_archived() {
             return Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id });
@@ -537,7 +537,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Approves `requester_account_id`'s pending request (ADR 0055 plan
-    /// slice S25b1, owner decision 23; 6e E1): hands back an open invite to
+    /// slice S25b1, decision 23; 6e E1): hands back an open invite to
     /// the requester when one exists -- a second member approving at once
     /// mints nothing more -- else authors an invite through the request's
     /// join link while the link admits, so the join counts as one of its

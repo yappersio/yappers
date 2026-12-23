@@ -57,7 +57,7 @@ use crate::HubApp;
 pub(super) const SCOPED_ROOM_WORK_LIMIT: u64 = hub_room::MAX_SCOPED_LOG_ACTIONS as u64;
 
 /// G5: members get view and send, (plan milestone M12) join and speak in
-/// voice channels, (ADR 0055 plan slice S42c, owner decision 75) react to
+/// voice channels, (ADR 0055 plan slice S42c, decision 75) react to
 /// messages and (2026-11-18 soundboard design, section 3.2) play sounds,
 /// and (docs/design/threads.md) start and write in threads, beside whatever
 /// their roles add.
@@ -98,7 +98,7 @@ pub(super) fn channel_scope(room_id: RoomId, channel_id: RoomChannelId) -> RoomS
 /// `account_id`'s writer lane in `channel_id` under its membership
 /// incarnation `membership_operation_id` -- the Space genesis for the owner,
 /// its accepting `TARGET_INVITE_ACCEPTED` for anyone else (ADR 0055 plan
-/// slice S34b, owner decision 31).
+/// slice S34b, decision 31).
 pub(super) fn writer_scope(
     room_id: RoomId,
     channel_id: RoomChannelId,
@@ -183,7 +183,7 @@ pub(super) fn channel_grant_authority(
 /// `MESSAGE`, `MODERATION`). Unlike the two authorities above, hub-core's own
 /// shape validator requires exactly this `PUBLIC_OPERATION` grant naming the
 /// writer scope's own membership incarnation (ADR 0055 plan slice S34b,
-/// owner decision 31).
+/// decision 31).
 pub(super) fn writer_authority(
     room_id: RoomId,
     channel_id: RoomChannelId,

@@ -516,7 +516,7 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Account identity (owner, 2026-10-24): what the reader's own records vouch for, then the      */
+/* Account identity (decision, 2026-10-24): what the reader's own records vouch for, then the      */
 /* account code that copies the full id. Every decision about someone else's account shows it.  */
 
 .hub-scope-account-identity.hub-part-root {

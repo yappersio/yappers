@@ -56,7 +56,7 @@ const DIRECT_FAILOVER_CANDIDATE_TIMEOUT: std::time::Duration = std::time::Durati
 /// How long the other dials of an attempt may still answer after the first receipt.
 const DIRECT_RECEIPT_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 const FAILOVER_MAILBOX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
-/// Owner, 2026-10-14: how long an attempt's dials may go without a receipt before its mailbox
+/// Decision, 2026-10-14: how long an attempt's dials may go without a receipt before its mailbox
 /// copy starts alongside them, when some device of the peer has a live link; with none, the
 /// copy starts with the dials. A dial to an offline device ends only with its connect timeout
 /// (10 s), and a sender closed or frozen meanwhile left the packet on itself until its next start.

@@ -1,6 +1,6 @@
 use super::*;
 
-/// Ends a subject's standing in the Space (ADR 0055 owner decision 28): a
+/// Ends a subject's standing in the Space (ADR 0055 decision 28): a
 /// kick (`GRANT_REVOKED`) or a leave (`MEMBER_LEFT`) ends the membership
 /// incarnation it names, a ban (`ACCOUNT_BANNED`) names none and holds until
 /// an unban observes it. What the subject signed after it is refused by
@@ -203,7 +203,7 @@ impl<'de> Deserialize<'de> for RoomChannelAccessGrantee {
     }
 }
 
-/// Grants channel access (ADR 0055 plan slice S34c, owner decisions 32 and
+/// Grants channel access (ADR 0055 plan slice S34c, decisions 32 and
 /// 34) in the channel's own `CHANNEL_AUTHORITY` scope: to `grantee`, with the
 /// history entitlement it reads under (plan slice S35) and whether it may
 /// also write there. The enclosing operation's id names this grant, which a
@@ -236,10 +236,10 @@ impl RoomChannelAccessGrantedAction {
 }
 
 /// Revokes one channel access grant of its own channel (ADR 0055 plan slice
-/// S34c, owner decision 32), naming the `CHANNEL_ACCESS_GRANTED` it saw. A
+/// S34c, decision 32), naming the `CHANNEL_ACCESS_GRANTED` it saw. A
 /// grant of the same grantee concurrent with it has no effect; what the
 /// grant's subjects did in the channel is decided by this revocation's cutoff
-/// records there, as for every other loss (owner decision 33).
+/// records there, as for every other loss (decision 33).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomChannelAccessRevokedAction {
     pub version: WireVersion,

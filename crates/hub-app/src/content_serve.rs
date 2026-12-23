@@ -98,7 +98,7 @@ type ActiveRequests = Arc<Mutex<BTreeMap<RequestKey, ActiveRequest>>>;
 
 /// The authority one admitted scoped attachment transfer runs under: the
 /// permit its GET consumed, kept for as long as the transfer lasts (ADR 0055
-/// owner decision 21). A permit is judged at admission alone, but a transfer
+/// decision 21). A permit is judged at admission alone, but a transfer
 /// can outlive a ban or a channel-access revoke, so the grant conditions are
 /// re-decided
 /// ([`crate::scoped_room::ScopedRoomUseCases::revalidate_scoped_attachment_permit`])
@@ -850,7 +850,7 @@ enum DurableServeLease {
         content_id: ContentId,
         token: ContentLeaseToken,
     },
-    /// ADR 0055 plan slice S23c1, owner decision 21: a physical blob serve
+    /// ADR 0055 plan slice S23c1, decision 21: a physical blob serve
     /// lease scoped by `PhysicalBlobLeaseScope::ScopedAttachment`, the scope
     /// of the permit book (`hub_net::ScopedAttachmentPermitBook`) that
     /// admitted it.
@@ -961,7 +961,7 @@ async fn admit_get_with_dm(
             .await
         }
         Some(PhysicalBlobServeClass::Space) => {
-            // ADR 0055 plan slice S23c1, owner decision 21: a scoped
+            // ADR 0055 plan slice S23c1, decision 21: a scoped
             // `ATTACHMENT` blob has `PhysicalBlobServeClass::Space`
             // (`hub_store::physical_blobs::transaction::owner_serve_class`'s
             // own S23b2 doc explains why), and only a blob the owner ledger

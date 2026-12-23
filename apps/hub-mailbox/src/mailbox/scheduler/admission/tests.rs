@@ -295,7 +295,7 @@ fn one_endpoint_holds_at_most_two_unauthenticated_operations() {
     );
 }
 
-/// Owner decision 2026-11-29: a public mailbox rate-limits unauthenticated
+/// Decision 2026-11-29: a public mailbox rate-limits unauthenticated
 /// operations per direct source, in memory only. Relayed connections and
 /// signed-in sessions are never counted, and another source is unaffected.
 #[test]
@@ -420,9 +420,9 @@ fn the_last_quarter_of_the_ordinary_lane_is_kept_for_established_users() {
 /// or Ack still finds one.
 #[test]
 fn relayed_strangers_never_hold_every_control_lane() {
-    let admission = Admission::default(); // 4-core profile: control = 4
+    let admission = Admission::default();
     let mut held = Vec::new();
-    for endpoint in [[0xa1; 32], [0xa2; 32]] {
+    for endpoint in (0..=policy::Limits::default().control).map(|id| [0xa0 + id as u8; 32]) {
         for _ in 0..policy::MAX_ENDPOINT_OPERATIONS {
             if let Ok(lease) =
                 admission.acquire_from(Source::Relayed, endpoint, Class::Control, false, false)
@@ -549,4 +549,25 @@ fn ipv4_addresses_of_one_block_each_hold_their_own_places_under_a_looser_ceiling
     let counts = admission.0.lock().unwrap();
     assert!(counts.sources.is_empty());
     assert!(counts.stranger_classes.is_empty());
+}
+
+/// Unsigned sign-in reads leave room for a signed-in session's acknowledgements.
+#[test]
+fn sign_in_reads_never_hold_every_control_lane() {
+    let admission = Admission::default();
+    let control = policy::Limits::default().control;
+    let mut held = Vec::new();
+    for endpoint in (0..2 * control).map(|id| [id as u8 + 1; 32]) {
+        if let Ok(lease) =
+            admission.acquire_from(Source::Relayed, endpoint, Class::Control, false, true)
+        {
+            held.push(lease);
+        }
+    }
+    assert_eq!(held.len(), control - control / 4);
+    let signed_in = admission
+        .acquire_from(Source::Relayed, [0xfe; 32], Class::Control, true, false)
+        .unwrap();
+    drop((held, signed_in));
+    assert_eq!(admission.0.lock().unwrap().unproven_control, 0);
 }

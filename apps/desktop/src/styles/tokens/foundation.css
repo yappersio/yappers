@@ -63,7 +63,7 @@
      Monda and Segoe UI at 1.0. A token of the look contract, so the phone's sheets read it too. */
   --hub-ink-room: 0.3em;
 
-  /* The spacing standard (THEME2, owner 2026-09-28): one set of insets and gaps for every page,
+  /* The spacing standard (THEME2, decision 2026-09-28): one set of insets and gaps for every page,
      panel and list in every look. Page: a route's stage header and content share one inline
      inset, so a title, a search field and the list under them start on the same line. Panel: the
      nav and context columns' content. Card: panels, groups and cards inside a page. */

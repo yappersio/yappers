@@ -25,7 +25,7 @@ import { useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
  * Home's Attention panel (design-system 10.10, THEME2): the first of the
  * panels under the hero. With nothing to show it is not drawn at all (test
  * 0.0.1 #37); with something to show it takes the whole first row
- * and, past a set height, scrolls inside it. In order (owner 2026-09-29): the
+ * and, past a set height, scrolls inside it. In order (decision 2026-09-29): the
  * voice card while in a call, the attention items (friend requests and the
  * rest), then the Spaces with unread messages. "Refreshing" is not an
  * attention item (the status pill already shows it, design-system 10.10).

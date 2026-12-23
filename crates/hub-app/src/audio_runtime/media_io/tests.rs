@@ -180,14 +180,14 @@ fn call_capture_clock_survives_a_worker_restart_and_a_lost_discontinuity() {
     // The first worker runs long enough that resetting its clock would go backwards.
     let mut last = 0;
     for _ in 0..500 {
-        last = handle.next_capture_timestamp_us();
+        last = handle.next_capture_timestamp_us(false);
     }
     // A replacement worker's frames, its first (discontinuous) one lost on the network, go on
     // stepping 20 ms from where the first worker left the call's clock.
-    handle.next_capture_timestamp_us();
+    handle.next_capture_timestamp_us(false);
     for step in 2..4 {
         assert_eq!(
-            handle.next_capture_timestamp_us(),
+            handle.next_capture_timestamp_us(false),
             last + step * hub_audio::FRAME_TIMESTAMP_STEP_US
         );
     }

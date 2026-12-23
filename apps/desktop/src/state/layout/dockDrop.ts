@@ -1,4 +1,4 @@
-// Where a dragged Dock item lands (the switcher's drag and drop, owner 2026-10-03; Discord's
+// Where a dragged Dock item lands (the switcher's drag and drop, decision 2026-10-03; Discord's
 // conventions): beside another item, into a folder, onto a Space to make a folder of the two, or
 // at the end of the Dock. One mutation of the same Dock document the menu actions edit: no new
 // fields, the pinned / order / folders shape stays as it is.

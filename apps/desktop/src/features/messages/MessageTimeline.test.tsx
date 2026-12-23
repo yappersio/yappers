@@ -212,7 +212,7 @@ describe("MessageTimeline groups and ticks", () => {
     expect(divider).not.toContain("data-read");
   });
 
-  // Owner 2026-12-04: a history opens with one quiet divider line, not a block; an empty
+  // Decision 2026-12-04: a history opens with one quiet divider line, not a block; an empty
   // conversation keeps the person and a hello.
   it("opens with the conversation's start divider once no older page is left", () => {
     const html = render([fixture()]);

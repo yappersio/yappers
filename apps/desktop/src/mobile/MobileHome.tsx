@@ -108,7 +108,8 @@ export function MobileHome({ accountId, profile, contacts, backend, refreshState
       {refreshState.kind === "error" && <div><p role="alert">{messages.home.refreshFailed(refreshState.code)}</p><p className="mobile-home-caption">{messages.home.refreshFailedDetail}</p>
         <HubButton type="button" variant="secondary" state={Boolean(retrying) ? "busy" : "idle"} onClick={() => { if (retrying) return; setRetrying(true); void snapshot.refresh().catch(() => undefined).finally(() => setRetrying(false)); }}>{copy.retry}</HubButton></div>}
     </section>}
-    {refreshState.kind === "refreshing" && <p className="mobile-home-caption" role="status">{copy.checking}</p>}
+    {/* Read aloud only: a line that comes and goes moves everything below it. The logo shows it. */}
+    <p className="hub-visually-hidden" role="status">{refreshState.kind === "refreshing" ? copy.checking : ""}</p>
     <MobileHomeRecentMessages accountId={accountId} contacts={contacts} />
     {unread.rows.length > 0 && <section className="mobile-home-section"><h2>{messages.home.unreadSpacesTitle}</h2>
       {unread.rows.slice(0, 5).map(space => <Link key={space.spaceId} className="mobile-home-row" to={buildSpaceChannelRoute(space.spaceId, space.channels[0].channelId)} state={state}>
@@ -121,7 +122,7 @@ export function MobileHome({ accountId, profile, contacts, backend, refreshState
         <span><strong>{space.name}</strong></span><span className="mobile-home-count">{new Intl.NumberFormat(localeTag).format(space.count)}{space.partial ? "+" : ""}</span>
       </Link>)}
     </section>}
-    {unread.loading && unread.rows.length === 0 && <p className="mobile-home-caption" role="status">{copy.spacesLoading}</p>}
+    <p className="hub-visually-hidden" role="status">{unread.loading && unread.rows.length === 0 ? copy.spacesLoading : ""}</p>
     {unread.failed && <Link className="mobile-home-caption" to={productRoutePaths.spaces} state={state}>{copy.spacesFailed}</Link>}
     <MobileFriendCode key={accountId} accountId={accountId} />
   </div>;

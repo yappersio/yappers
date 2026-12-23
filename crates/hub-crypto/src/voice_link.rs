@@ -1,5 +1,5 @@
 //! Device-signed voice link proofs bound to the link connection's TLS
-//! exporter secret (plan milestone M12, ADR 0055 owner decision 19's
+//! exporter secret (plan milestone M12, ADR 0055 decision 19's
 //! handshake reused for voice links). Shape and exporter/transcript binding
 //! are checked here; that each side is a current participant of the named
 //! voice channel with voice standing, and that its signing key is the named

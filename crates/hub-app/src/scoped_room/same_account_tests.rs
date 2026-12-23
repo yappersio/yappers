@@ -956,7 +956,7 @@ fn loopback_endpoint_hint(id: IrohEndpointId) -> ScopedEndpointHint {
     ScopedEndpointHint::from_endpoint_addr(&address).expect("a loopback hint")
 }
 
-/// Design test 1 (owner decisions 61, 63 and 65): a device paired after its
+/// Design test 1 (decisions 61, 63 and 65): a device paired after its
 /// account created two Spaces, one of whose channels rotated, learns them
 /// from the account's directory and syncs every Space, channel, message and
 /// key from its sibling alone; they count as read, since it obtained them by
@@ -1046,7 +1046,7 @@ async fn a_new_device_syncs_every_space_from_its_sibling_alone() {
     let _ = a_runtime.shutdown().await;
 }
 
-/// Design test 2 (owner decision 63): with its sibling offline, a new
+/// Design test 2 (decision 63): with its sibling offline, a new
 /// device fetches a Space its directory lists from the member the
 /// directory's record hints at.
 #[tokio::test(start_paused = true)]
@@ -1628,7 +1628,7 @@ async fn two_online_devices_of_an_account_stay_connected_and_hear_every_message_
     let _ = member_runtime.shutdown().await;
 }
 
-/// Design test 3 (owner decisions 65, 66 and 68): a device recovered from the
+/// Design test 3 (decisions 65, 66 and 68): a device recovered from the
 /// seed, whose account revoked its old device, holds no directory and no
 /// sibling; it redeems a link to a member's device, which holds its account
 /// for a member and answers `JoinAlreadyMember`. The member learns the new
@@ -1697,7 +1697,7 @@ async fn a_recovered_device_whose_old_device_is_revoked_regains_every_key_from_a
     let _ = owner_runtime.shutdown().await;
 }
 
-/// Design test 4 (owner decision 64): a new device's message reaches the
+/// Design test 4 (decision 64): a new device's message reaches the
 /// Space's owner only through a third member; the owner holds the author's
 /// older authority, keeps the message waiting on a newer one, fetches it
 /// through the relay and admits it.
@@ -1749,7 +1749,7 @@ async fn a_new_devices_message_relayed_by_a_third_member_is_admitted_after_the_a
     let _ = owner_runtime.shutdown().await;
 }
 
-/// Design test 5 (owner decision 62): a leave on one device, and a kick one
+/// Design test 5 (decision 62): a leave on one device, and a kick one
 /// device admitted, reach the account's other device as `LEFT` records,
 /// which hide the Space there while its own state still shows the
 /// membership; its runtime dials nobody for a hidden Space.
@@ -2222,7 +2222,7 @@ async fn replace_revoked_sibling() {
     let _ = a_runtime.shutdown().await;
 }
 
-/// Design test 6 (owner decision 66): a device its account revoked is
+/// Design test 6 (decision 66): a device its account revoked is
 /// refused at the handshake by a member that learned the revocation, and a
 /// `manage_channels` holder rotates every channel whose current epoch
 /// reached it.
@@ -2288,7 +2288,7 @@ async fn a_removed_device_far_behind_admits_its_removal() {
     let _ = owner_runtime.shutdown().await;
 }
 
-/// Design test 7 (owner decision 68): a device of a member account with no
+/// Design test 7 (decision 68): a device of a member account with no
 /// state of the Space redeems the invite its account joined through; the
 /// issuer answers `JoinAlreadyMember`, the redemption succeeds and the
 /// device syncs the Space.
@@ -2360,7 +2360,7 @@ fn import_channels(from: &Device, to: &Device, room_id: RoomId, channels: &[Room
     }
 }
 
-/// Design test 8's body (owner decisions 65 and 66, C3-6): `members` other
+/// Design test 8's body (decisions 65 and 66, C3-6): `members` other
 /// accounts and one account that pairs a second device and then revokes
 /// it, in a Space of two channels. The account's own device seals first,
 /// and every other reader sweeps once that seal reached it, as each

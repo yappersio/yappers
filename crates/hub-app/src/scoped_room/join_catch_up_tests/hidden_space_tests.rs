@@ -1,4 +1,4 @@
-//! Owner decision (2026-10-25): a Space the account's directory hides here -- a leave or
+//! Decision (2026-10-25): a Space the account's directory hides here -- a leave or
 //! removal another device of the account recorded, while this device's own state still shows
 //! the membership -- answers anyone dialing for it exactly as a Space this device never held,
 //! through the session runtime's own accept path.

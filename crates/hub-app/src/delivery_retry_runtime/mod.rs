@@ -536,7 +536,7 @@ impl DeliveryRetryRuntimeConfig {
 }
 
 impl Default for DeliveryRetryRuntimeConfig {
-    /// Sweeps every 5 seconds (owner, 2026-09-28). The per-delivery backoff
+    /// Sweeps every 5 seconds (decision, 2026-09-28). The per-delivery backoff
     /// (`RetryPolicy`: 1 s, doubling, jittered, up to 5 minutes) only acts
     /// on a sweep, so a 30-second sweep held a failed first send on its
     /// spinner for up to half a minute whatever its backoff said.

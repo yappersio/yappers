@@ -1,4 +1,4 @@
-//! Prometheus text parsing for the stock iroh-relay 1.3.0 metrics endpoint.
+//! Prometheus text parsing for the stock iroh-relay 1.7.0 metrics endpoint.
 
 use std::collections::BTreeMap;
 
@@ -17,7 +17,7 @@ pub const MAX_METRICS: usize = 10_000;
 
 /// Parses all numeric samples. Labels are dropped and duplicate names summed.
 ///
-/// iroh-relay 1.3.0 registers its `relayserver` group without a registry
+/// iroh-relay 1.7.0 registers its `relayserver` group without a registry
 /// prefix, so its counters arrive as `relayserver_accepts_total`,
 /// `relayserver_bytes_sent_total` and so on.
 pub fn parse(text: &str) -> Result<RelaySample, String> {

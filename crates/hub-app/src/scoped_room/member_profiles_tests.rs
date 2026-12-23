@@ -1803,7 +1803,7 @@ async fn a_stored_card_invalidates_its_member_s_row_alone() {
     peer.stop().await;
 }
 
-/// Owner 2026-10-24: which of the reader's Spaces list each account, read for a batch of
+/// Decision 2026-10-24: which of the reader's Spaces list each account, read for a batch of
 /// accounts at once: every Space a member shares, none for a stranger, never the reader, and no
 /// deleted Space; a Space whose governance no read has loaded is left out, never loaded here.
 #[tokio::test(start_paused = true)]

@@ -1,4 +1,4 @@
-//! Plan milestone M12, slices V5b and V5c (ADR 0055 owner decisions 43, 45
+//! Plan milestone M12, slices V5b and V5c (ADR 0055 decisions 43, 45
 //! and 48): this device's voice links. With media attached
 //! ([`ScopedRoomUseCases::attach_voice_media`]) while it takes part in a
 //! voice channel, the device runs one voice session and links it to the

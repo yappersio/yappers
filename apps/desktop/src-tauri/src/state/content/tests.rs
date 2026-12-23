@@ -209,7 +209,7 @@ async fn committed_resource_policy_reports_refresh_pending_when_binding_changes_
     );
 }
 
-/// R4-A-01: the preview's and the save's custody passes run without the
+/// review R4-A-01: the preview's and the save's custody passes run without the
 /// global operations lock, so another command is not queued behind them.
 #[tokio::test]
 async fn custody_passes_do_not_hold_the_operations_lock() {

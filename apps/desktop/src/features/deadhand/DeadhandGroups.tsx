@@ -3,7 +3,7 @@
 // and does not reach, in plain words; then one group per trigger -- the panic shortcut, the duress
 // password and the inactivity wipe -- each a switch with its current setting and a Change button. The
 // whole pack is off until an app password exists (T30): the group says why, a switch tapped then
-// says it again as a toast that offers to set the password (owner, 2026-10-22), and removing the
+// says it again as a toast that offers to set the password (decision, 2026-10-22), and removing the
 // password turns every trigger off (the backend does it, and the status event says so).
 //
 // The setting is a fact of this device (the status the backend reports), so these groups follow the

@@ -1,4 +1,4 @@
-// Pixel City's avatar (design-system 11.7, owner decision D18; the mockup's
+// Pixel City's avatar (design-system 11.7, decision D18; the mockup's
 // `avatar()`): a 12 x 12 person sprite composed, from the account id, of
 // non-identity traits only -- hair style (9) and a fantasy hair colour (6),
 // the head's shape (3), the eyes (3), an accessory (none, glasses,

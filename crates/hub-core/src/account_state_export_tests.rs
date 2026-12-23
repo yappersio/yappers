@@ -114,7 +114,7 @@ fn friends_last_known_names_round_trip_and_are_bounded() {
     };
     let mut snapshot = empty();
     snapshot.ext.contact_names =
-        Some(BoundedVec::new(vec![name(2, "Julia Fernandez"), name(3, "Sam")]).unwrap());
+        Some(BoundedVec::new(vec![name(2, "Julia Fernandez"), name(3, "Serhan")]).unwrap());
     let bytes = encode_canonical_body(&snapshot).unwrap();
     assert_eq!(
         decode_canonical_body::<AccountStateExport>(&bytes).unwrap(),
@@ -128,7 +128,7 @@ fn friends_last_known_names_round_trip_and_are_bounded() {
     );
 
     for names in [
-        vec![name(3, "Sam"), name(2, "Julia")],
+        vec![name(3, "Serhan"), name(2, "Julia")],
         vec![name(1, "Owner")],
     ] {
         let mut snapshot = empty();

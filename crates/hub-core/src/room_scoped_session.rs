@@ -9,7 +9,7 @@
 //! already states for its own request/response carriers, which this module
 //! wraps unmodified as two of its frame tags.
 //!
-//! ADR 0055 plan slice M11b (owner decision 36) adds the frames live fan-out
+//! ADR 0055 plan slice M11b (decision 36) adds the frames live fan-out
 //! and digest anti-entropy travel in: an eager push, an announcement, a graft
 //! and a prune for one topic's PlumTree (`hub_net::room_gossip`), and one
 //! heads digest per Space or channel. A topic is a Space's governance scope,
@@ -18,19 +18,19 @@
 //! a push proves that its operations belong to its topic, never that either
 //! peer may read the topic or that the operations were admitted.
 //!
-//! Plan milestone M12 (ADR 0055 owner decision 43) adds voice presence on a
+//! Plan milestone M12 (ADR 0055 decision 43) adds voice presence on a
 //! voice channel's topic: a frame of device-signed voice states
 //! ([`crate::voice_state`]) and a request for the states a peer holds. A
 //! decoded frame proves that its states are well formed and belong to the
 //! topic, never that they are signed, current or from a participant who may
 //! join the channel.
 //!
-//! Plan slice M07e1 (ADR 0055 owner decision 57) adds the delivery evidence
+//! Plan slice M07e1 (ADR 0055 decision 57) adds the delivery evidence
 //! frame `OpsAdmitted`: the ids of operations of one writer lane its sender
 //! admitted from a push. A decoded frame proves that the lane and ids are
 //! well formed, never that the sender holds any of them.
 //!
-//! Plan slice S44a (ADR 0055 owner decisions 77, 78 and 82) adds online
+//! Plan slice S44a (ADR 0055 decisions 77, 78 and 82) adds online
 //! presence on a Space's governance topic -- a frame of device-signed
 //! presence states ([`crate::presence_state`]) and a request for the states
 //! a peer holds -- and typing on a channel's topic, one device-signed typing
@@ -61,7 +61,7 @@
 //! formed, never that the requester may read the topic or holds the chains
 //! it names.
 //!
-//! Owner decision R-FRIEND-1 (2026-10-06) takes the friend code out of member
+//! Decision R-FRIEND-1 (2026-10-06) takes the friend code out of member
 //! cards and adds a request for the session's peer's friend invite and its
 //! answer. A decoded answer proves only that it carries at most a friend
 //! invite's worth of bytes.

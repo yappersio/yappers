@@ -333,7 +333,7 @@ impl OwnerDms for FakeOwner {
                 return Ok(json!({"friends":friends}));
             }
             Ok(json!({"friends": [
-                {"account": friend_a(), "name": "Sam"},
+                {"account": friend_a(), "name": "Serhan"},
                 {"account": friend_b(), "name": "Deniz"},
             ]}))
         })

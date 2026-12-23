@@ -1,4 +1,4 @@
-// The switcher model (design-system 9.5, owner decision D12 as amended on
+// The switcher model (design-system 9.5, decision D12 as amended on
 // 2026-09-26: the switcher holds Spaces only). Pure: the items, in order,
 // from the Dock document, the Space list and what is known about each Space.
 //   1. The Dock document's pinned Spaces, then its ordered Spaces and Space

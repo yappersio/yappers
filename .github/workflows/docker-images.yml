@@ -5,7 +5,7 @@ name: Docker images
 # linux/amd64 + linux/arm64 images to GHCR.
 #
 # DISABLED BY DEFAULT: it runs only when the owner starts it by hand. Publishing is the
-# owner's decision at release time (see deploy/docker/README.md, "Publishing the images").
+# decision at release time (see deploy/docker/README.md, "Publishing the images").
 on:
   workflow_dispatch:
     inputs:

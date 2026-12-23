@@ -1,4 +1,4 @@
-//! Space read state syncs across the account's own devices (owner decision 2026-11-21): a read
+//! Space read state syncs across the account's own devices (decision 2026-11-21): a read
 //! on one device clears the channel on its siblings, an offline sibling folds only each
 //! channel's newest position, an older position never un-reads, and neither a friend nor a
 //! removed device receives one.

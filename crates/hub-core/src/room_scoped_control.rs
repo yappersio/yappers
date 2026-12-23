@@ -178,11 +178,11 @@ open_kind!(
     CATEGORY_UPDATED = 12,
     CATEGORY_ARCHIVED = 13,
     CHANNEL_PLACEMENT_SET = 14,
-    // ADR 0055 plan slice S24a, owner decision 22: the members-only Space
+    // ADR 0055 plan slice S24a, decision 22: the members-only Space
     // avatar. Lives in SPACE_GOVERNANCE alongside the category actions above,
     // not a scope of its own.
     SPACE_AVATAR_SET = 15,
-    // ADR 0055 plan slice S25a, owner decision 23: the Space join policy.
+    // ADR 0055 plan slice S25a, decision 23: the Space join policy.
     // Also SPACE_GOVERNANCE, not a scope of its own -- Space-wide governance
     // like the category and avatar actions above, not something that gates
     // visibility the way a channel does.
@@ -191,7 +191,7 @@ open_kind!(
     // and reserved, above: sealed epoch keys travel in the sealer's own writer
     // lane (`crate::room_scoped_writer::RoomScopedWriterActionKind::KEYS_SEALED`,
     // P-KEY-BUNDLE D4), and a control naming 17 never decodes.
-    // ADR 0055 plan slice S33a, owner decision 30: Space roles and the system
+    // ADR 0055 plan slice S33a, decision 30: Space roles and the system
     // Admin class. All seven live in SPACE_GOVERNANCE: a role is Space-wide
     // and names no channel, and an Admin reads every channel without any
     // channel operation saying so.
@@ -202,7 +202,7 @@ open_kind!(
     ROLE_UNASSIGNED = 22,
     ADMIN_APPOINTED = 23,
     ADMIN_REMOVED = 24,
-    // ADR 0055 plan slice S34c, owner decision 32: a channel's access list
+    // ADR 0055 plan slice S34c, decision 32: a channel's access list
     // lives in that channel's own CHANNEL_AUTHORITY scope beside
     // CHANNEL_ACCESS_GRANTED, which this revokes one grant of, so nobody the
     // channel does not admit learns who may read it.
@@ -216,7 +216,7 @@ open_kind!(
     SPACE_HISTORY_POLICY_SET = 27,
     // ADR 0055 plan slice S41a: a channel's name, topic and deletion live in
     // its own CHANNEL_AUTHORITY scope, which only its readers receive; the
-    // Space's name and deletion in SPACE_GOVERNANCE. Owner decision 14's
+    // Space's name and deletion in SPACE_GOVERNANCE. Decision 14's
     // encrypted metadata publication is withdrawn for them.
     CHANNEL_UPDATED = 28,
     CHANNEL_ARCHIVED = 29,
@@ -339,12 +339,12 @@ open_kind!(
     BLOCK = 4
 );
 open_kind!(RoomAutoModAction, HOLD = 1, BLOCK = 2);
-// ADR 0055 plan slice S34c, owner decisions 32 and 34: what one channel
+// ADR 0055 plan slice S34c, decisions 32 and 34: what one channel
 // access grant lets its grantee do there. A grantee reads and writes when any
 // of its grants is `READ_WRITE`; an announcement channel is a grant to
 // everyone `READ_ONLY` beside a role's `READ_WRITE`.
 open_kind!(RoomChannelAccessMode, READ_WRITE = 1, READ_ONLY = 2);
-// ADR 0055 plan slice S25a, owner decision 23: the Space join policy, today
+// ADR 0055 plan slice S25a, decision 23: the Space join policy, today
 // the three values the owner decided on; a future policy (such as a
 // password-gated join) gets its own code without a wire-breaking change to
 // the enclosing `RoomSpaceJoinPolicySetAction`. `INVITE_ONLY` is also the
@@ -360,7 +360,7 @@ open_kind!(
     APPROVAL = 2,
     OPEN = 3
 );
-// ADR 0055 owner decision 28: `GRANT_REVOKED` in the Space scope is a kick,
+// ADR 0055 decision 28: `GRANT_REVOKED` in the Space scope is a kick,
 // `ACCOUNT_BANNED` a ban, and `MEMBER_LEFT` a member's own voluntary exit --
 // authored by its own subject, needing no permission bit, ending the named
 // membership incarnation with a cutoff of the subject's own chains like a
@@ -380,7 +380,7 @@ open_kind!(RoomChannelCreatedKind, GENESIS = 1);
 // attachments, a voice channel live voice for the members who may read it,
 // and an app room (plan slice S1) carries its pinned mini app's writer lanes
 // and, like a voice channel, a live session for the members who may read it;
-// who sees either follows its channel access (ADR 0055 owner decision 32).
+// who sees either follows its channel access (ADR 0055 decision 32).
 // A forum channel (docs/design/threads.md) lists its threads (posts) at the
 // top level; an older build sees an unknown type and shows "needs a newer
 // version".
@@ -388,7 +388,7 @@ open_kind!(RoomChannelType, TEXT = 1, VOICE = 2, APP = 3, FORUM = 4);
 // Mirrors RoomChannelCreatedKind: a single variant today, room to add one
 // without breaking RoomCategoryCreatedAction's own wire shape.
 open_kind!(RoomCategoryCreatedKind, GENESIS = 1);
-// Why this epoch replaced the previous one (ADR 0055 owner decision 20).
+// Why this epoch replaced the previous one (ADR 0055 decision 20).
 // MEMBERSHIP_CHANGED/ROTATED name the previous epoch; INITIAL does not.
 open_kind!(
     ChannelKeyEpochReasonKind,

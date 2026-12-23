@@ -1,4 +1,4 @@
-// Names that read the same (owner, 2026-10-24: "an impersonator may use a friend's exact name
+// Names that read the same (decision, 2026-10-24: "an impersonator may use a friend's exact name
 // without being that friend"). A display name is a person's own words, so two accounts may carry
 // the same one, or one that only looks the same: other letter case, Turkish dotted and dotless i,
 // accents, invisible, tag or direction marks, extra spaces, a 0 for an O, "rn" for "m", a Cyrillic

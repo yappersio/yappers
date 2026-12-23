@@ -173,10 +173,12 @@ pub trait PairingClock: Send + Sync + 'static {
     fn now(&self) -> PairingNow;
 }
 
+/// The wall time is read on every call: a service that lives as long as the network runs would
+/// otherwise fall behind by every sleep, since `Instant` stands still while most systems are
+/// suspended, and refuse a fresh code as clock skew.
 #[derive(Clone, Debug)]
 pub struct SystemPairingClock {
     started_at: Instant,
-    started_wall_ms: u64,
 }
 
 impl SystemPairingClock {
@@ -184,7 +186,6 @@ impl SystemPairingClock {
     pub fn new() -> Self {
         Self {
             started_at: Instant::now(),
-            started_wall_ms: system_time_ms(SystemTime::now()),
         }
     }
 }
@@ -197,8 +198,10 @@ impl Default for SystemPairingClock {
 
 impl PairingClock for SystemPairingClock {
     fn now(&self) -> PairingNow {
-        let elapsed_ms = duration_ms(self.started_at.elapsed());
-        PairingNow::new(self.started_wall_ms.saturating_add(elapsed_ms), elapsed_ms)
+        PairingNow::new(
+            system_time_ms(SystemTime::now()),
+            duration_ms(self.started_at.elapsed()),
+        )
     }
 }
 

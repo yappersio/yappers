@@ -118,8 +118,80 @@ impl StoreConfig {
         self.allowed_accounts.is_empty()
     }
 
+    /// Lowers every store-wide budget together so that they fit `room`, the bytes this store may
+    /// hold on its disk (free space and its own files). The reference profile adds up to more
+    /// than a small server has, and then the defences that start near a full budget never start
+    /// before the disk is full. `inbox_reserve_bytes` stays free, or half the room on a small
+    /// disk. Never raises a budget.
+    pub fn fit_to_disk(&mut self, room: u64) {
+        let budgets = [
+            self.control_bytes,
+            self.record_bytes,
+            self.terminal_bytes,
+            self.resident_body_bytes,
+        ];
+        let wanted = budgets.iter().map(|bytes| u128::from(*bytes)).sum::<u128>();
+        let usable =
+            u128::from((room.saturating_sub(self.inbox_reserve_bytes) / 10 * 9).max(room / 2));
+        if wanted == 0 || usable >= wanted {
+            return;
+        }
+        let fit = |bytes: u64| u64::try_from(u128::from(bytes) * usable / wanted).unwrap_or(bytes);
+        self.control_bytes = fit(self.control_bytes);
+        self.record_bytes = fit(self.record_bytes);
+        self.request_pool_bytes = fit(self.request_pool_bytes);
+        self.terminal_bytes = fit(self.terminal_bytes);
+        self.resident_body_bytes = fit(self.resident_body_bytes);
+    }
+
     /// Normal initial certificate profile, separately bounded by the supported ceiling.
     pub fn initial_plan(&self) -> Plan {
         Plan::DEFAULT_CERTIFICATE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    fn budgets(config: &StoreConfig) -> [u64; 5] {
+        [
+            config.control_bytes,
+            config.record_bytes,
+            config.request_pool_bytes,
+            config.terminal_bytes,
+            config.resident_body_bytes,
+        ]
+    }
+
+    #[test]
+    fn budgets_fit_the_disk_and_never_grow() {
+        let reference = StoreConfig::reference(
+            StoreId::from_bytes([1; 16]),
+            Ed25519PublicKey::from_bytes([2; 32]),
+            Ed25519PublicKey::from_bytes([3; 32]),
+        );
+        let mut large = reference.clone();
+        large.fit_to_disk(400 * GIB);
+        assert_eq!(budgets(&large), budgets(&reference));
+        for room in [10, 45, 62] {
+            let mut config = reference.clone();
+            config.fit_to_disk(room * GIB);
+            let held = config.control_bytes
+                + config.record_bytes
+                + config.terminal_bytes
+                + config.resident_body_bytes;
+            assert!(held <= room * GIB, "{room} GiB");
+            assert!(
+                room == 10 || held + config.inbox_reserve_bytes <= room * GIB,
+                "{room} GiB"
+            );
+            assert!(held >= room * GIB / 2 - 8, "{room} GiB is used");
+            assert!(config.request_pool_bytes < config.record_bytes);
+            // Every budget keeps its part of the whole.
+            assert_eq!(config.record_bytes / 1024, held / 6 / 1024);
+        }
     }
 }

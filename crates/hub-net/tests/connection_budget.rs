@@ -166,8 +166,10 @@ async fn a_large_blob_still_crosses_at_full_speed() {
     sender_store.shutdown().await.unwrap();
 }
 
-/// Forwards one dialer's first QUIC Initial to `server` and nothing it sends
-/// after, while passing back everything the server answers: the server's
+/// The datagrams a dialer's TLS hello takes: iroh 1.7's post-quantum key share does not fit one.
+const HELLO_DATAGRAMS: usize = 2;
+
+/// Forwards one dialer's TLS hello to `server` and nothing it sends after, while passing back everything the server answers: the server's
 /// TLS accept can never complete.
 async fn stalling_proxy(server: SocketAddr) -> SocketAddr {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
@@ -175,7 +177,7 @@ async fn stalling_proxy(server: SocketAddr) -> SocketAddr {
     tokio::spawn(async move {
         let mut buffer = vec![0_u8; 65_536];
         let mut dialer: Option<SocketAddr> = None;
-        let mut forwarded = false;
+        let mut forwarded = 0;
         loop {
             let Ok((len, from)) = socket.recv_from(&mut buffer).await else {
                 return;
@@ -188,8 +190,8 @@ async fn stalling_proxy(server: SocketAddr) -> SocketAddr {
             }
             dialer = Some(from);
             let initial = len > 0 && buffer[0] & 0xf0 == 0xc0;
-            if initial && !forwarded {
-                forwarded = true;
+            if initial && forwarded < HELLO_DATAGRAMS {
+                forwarded += 1;
                 let _ = socket.send_to(&buffer[..len], server).await;
             }
         }

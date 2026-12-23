@@ -27,6 +27,7 @@ import "./mobileShell.css";
 import "./MobileGeometry.css";
 import "./MobileList.css";
 import "./MobileTitles.css";
+import "./MobileThreads.css";
 import { MobileThemeChrome } from "./MobileThemeChrome";
 import { MobileVoiceBar } from "./MobileVoiceBar";
 import { MobileHeaderSearchContext, type MobileHeaderSearchState } from "./MobileHeaderSearch";

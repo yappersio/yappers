@@ -1,0 +1,59 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Book club",
+  "description": "A quiet place for the monthly read.",
+  "locale": "en",
+  "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2n1cAAAAASUVORK5CYII=",
+  "accent": "#4f7cff",
+  "categories": ["Info", "Reading"],
+  "channels": [
+    {
+      "name": "welcome",
+      "kind": "text",
+      "category": "Info",
+      "read_only_for": ["@everyone"],
+      "topic": "Start here."
+    },
+    { "name": "general", "kind": "text", "category": "Info" },
+    {
+      "name": "spoilers",
+      "kind": "forum",
+      "category": "Reading",
+      "slow_mode": 60,
+      "forum_tags": ["Theory", "Finished"]
+    }
+  ],
+  "roles": [
+    {
+      "name": "Host",
+      "color": "#c9a227",
+      "permissions": ["manage_space", "send_message", "view_channel"],
+      "hoist": true
+    }
+  ],
+  "automod": {
+    "link_mode": "allow",
+    "link_action": "hold",
+    "link_exempt_role": "Host",
+    "link_domains": ["example.com"],
+    "mention_limit": 8,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20,
+    "exempt_roles": ["Host"]
+  },
+  "join_guard": { "lockdown": false, "max_joins": 20, "per_minutes": 10 },
+  "welcome": "Welcome! Say hello in #general.",
+  "suggested_bots": [
+    {
+      "name": "Echo",
+      "source": "github:yappersio/yappers/bots/examples/echo",
+      "why": "Repeats a line for testing."
+    }
+  ],
+  "sticker_packs": [
+    "https://github.com/yappersio/stickers/tree/main/party-animals"
+  ]
+}

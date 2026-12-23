@@ -169,7 +169,7 @@ const PUSH_SET_MAX_BYTES: usize = 10
 mailbox_body! {
     /// Updates only the authenticated slot's existing R5 registration.
     PushSet, max=PUSH_SET_MAX_BYTES, ext=32, {
-        /// Nonzero monotonic owner decision, shared by enable and disable.
+        /// Nonzero monotonic decision, shared by enable and disable.
         decision_version: u64,
         /// Exact current canonical R5 blob, or absent to clear it.
         registration: Option<BoundedBytes<{ SEALED_PUSH_REGISTRATION_BODY_BYTES }>>,

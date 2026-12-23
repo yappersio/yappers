@@ -1,4 +1,4 @@
-//! Channel and Space settings (ADR 0055 plan slice S41c, owner decisions
+//! Channel and Space settings (ADR 0055 plan slice S41c, decisions
 //! 69 to 72): renaming a channel and setting its topic and its icon (test
 //! round 1, T10), deleting a channel, renaming the Space and deleting it.
 //!
@@ -60,7 +60,7 @@ use crate::StateInvalidationScope;
 
 impl ScopedRoomUseCases {
     /// Renames `channel_id` and/or sets its topic and/or its icon
-    /// (`CHANNEL_UPDATED`, ADR 0055 owner decision 70; the icon since test
+    /// (`CHANNEL_UPDATED`, ADR 0055 decision 70; the icon since test
     /// round 1, T10): `name`, `topic` and `icon` are each left as they are
     /// when `None`, an empty `topic` clears the topic and `Some(None)` clears
     /// the icon. At least one must be given. Needs `manage_channels` and
@@ -180,7 +180,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Deletes `channel_id` for everyone (`CHANNEL_ARCHIVED`, ADR 0055
-    /// owner decision 71): terminal, see the module doc's "Deletion". Needs
+    /// decision 71): terminal, see the module doc's "Deletion". Needs
     /// `manage_channels` and access to the channel. Returns the deletion's
     /// own operation id.
     pub fn archive_channel(
@@ -225,7 +225,7 @@ impl ScopedRoomUseCases {
         Ok(archived)
     }
 
-    /// Renames the Space (`SPACE_UPDATED`, ADR 0055 owner decision 70).
+    /// Renames the Space (`SPACE_UPDATED`, ADR 0055 decision 70).
     /// Needs `manage_space`, which the reducer decides; see the module doc
     /// for every other refusal. Returns the rename's own operation id.
     pub fn rename_space(
@@ -566,7 +566,7 @@ impl ScopedRoomUseCases {
 }
 
 /// Refuses anything written to, or read from, a Space its owner deleted
-/// (ADR 0055 owner decision 72): [`ScopedRoomError::SpaceArchived`] once
+/// (ADR 0055 decision 72): [`ScopedRoomError::SpaceArchived`] once
 /// `state` holds its `SPACE_ARCHIVED`.
 pub(super) fn require_live_space(state: &GovernanceState) -> Result<(), ScopedRoomError> {
     if state.is_archived() {
@@ -579,7 +579,7 @@ pub(super) fn require_live_space(state: &GovernanceState) -> Result<(), ScopedRo
 
 /// [`require_live_space`], then [`ScopedRoomError::ChannelArchived`] once
 /// `state` holds an effective `CHANNEL_ARCHIVED` of `channel_id` (ADR 0055
-/// owner decision 71): the refusal every write to, and every read of the
+/// decision 71): the refusal every write to, and every read of the
 /// content of, a deleted channel meets.
 pub(super) fn require_live_channel(
     state: &GovernanceState,

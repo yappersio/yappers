@@ -46,7 +46,7 @@ HOOKS=/etc/letsencrypt/renewal-hooks
 # Where the run stages downloads; not /tmp, which may be noexec.
 WORK_PARENT=/root
 # The relay and pkarr server version the release workflow builds (deploy/release/build-server-binaries.sh).
-IROH_SERVERS_VERSION=1.3.0
+IROH_SERVERS_VERSION=1.7.0
 SSHD_DROPIN=/etc/ssh/sshd_config.d/10-yappers-harden.conf
 BASE_FIREWALL=/etc/nftables.conf
 # A pkarr key no one publishes: a GET through nginx answers 404 when the chain works.
@@ -202,15 +202,15 @@ cert_mode = "Manual"
 manual_cert_path = "$RELAY_CERTS/default.crt"
 manual_key_path = "$RELAY_CERTS/default.key"
 
-# iroh-relay 1.3.0 enforces receive bytes per client connection only.
+# iroh-relay 1.7.0 enforces receive bytes per client connection only.
 # This is neither a total connection cap nor an aggregate egress budget.
-# The project nodes' bandwidth is included in the VPS price (#67, owner 2026-12): 8 MiB/s
-# with a 32 MiB burst, so a screen share or file over the relay is not throttled into the
+# The project nodes' bandwidth is included in the VPS price (#67): 8 MiB/s
+# with a 16 MiB burst, so a screen share or file over the relay is not throttled into the
 # relay-queue stall that drops other relayed links (review L1). Self-hosted installers keep
 # 2 MiB/s. iroh-relay has no load-adaptive per-client rate; that needs our own relay build.
 [limits.client.rx]
 bytes_per_second = 8388608
-max_burst_bytes = 33554432
+max_burst_bytes = 16777216
 EOF
 }
 
@@ -248,15 +248,40 @@ bind_addr = "$PKARR_METRICS"
 EOF
 }
 
+# A client takes four or five tracked flows: the usual 65,536 are gone at about 15,000 clients,
+# and then every new connection to this host is dropped, SSH included.
+node_sysctl() {
+    cat <<'EOF'
+# Written by deploy/selfhost/relay-node.sh; a re-run rewrites it.
+net.netfilter.nf_conntrack_max = 524288
+net.netfilter.nf_conntrack_tcp_timeout_established = 7200
+EOF
+}
+
 node_nginx_limits() {
     cat <<'EOF'
-# Written by deploy/selfhost/relay-node.sh. pkarr per client IP: writes 1/s with a burst of 60
-# (many devices starting behind one IP), reads 10/s with a burst of 100. Clients pace their
-# writes to a share of this (hub-net short_code_registry RELAY_IP_WRITE_*): keep them in step.
-map $request_method $yappers_pkarr_put_key { PUT $binary_remote_addr; default ""; }
-map $request_method $yappers_pkarr_get_key { PUT ""; default $binary_remote_addr; }
+# Written by deploy/selfhost/relay-node.sh. pkarr per client, an IPv4 address or an IPv6 /64:
+# writes 1/s with a burst of 60 (many devices starting behind one IP), reads 50/s with a burst
+# of 500 (a carrier's phones share one address). Clients pace their writes to a share of this
+# (hub-net short_code_registry RELAY_IP_WRITE_*): keep them in step. An IPv6 /48 holds 65,536
+# /64s, so it has a limit of its own, 10/s.
+map $remote_addr $yappers_client {
+    "~^(?<yappers_p64>(?:[0-9a-f]+:){4})" $yappers_p64;
+    "~^(?<yappers_short>(?:[0-9a-f]+:){1,3}):" $yappers_short;
+    default $remote_addr;
+}
+map $remote_addr $yappers_site {
+    "~^(?<yappers_p48>(?:[0-9a-f]+:){3})" $yappers_p48;
+    "~^(?<yappers_tiny>(?:[0-9a-f]+:){1,2}):" $yappers_tiny;
+    default "";
+}
+map $request_method $yappers_pkarr_put_key { PUT $yappers_client; default ""; }
+map $request_method $yappers_pkarr_get_key { PUT ""; default $yappers_client; }
+map $request_method $yappers_pkarr_put_site { PUT $yappers_site; default ""; }
 limit_req_zone $yappers_pkarr_put_key zone=yappers_pkarr_put:10m rate=1r/s;
-limit_req_zone $yappers_pkarr_get_key zone=yappers_pkarr_get:10m rate=10r/s;
+limit_req_zone $yappers_pkarr_put_site zone=yappers_pkarr_put_site:10m rate=10r/s;
+limit_req_zone $yappers_pkarr_get_key zone=yappers_pkarr_get:10m rate=50r/s;
+client_header_timeout 10s;
 EOF
 }
 
@@ -282,7 +307,8 @@ ${http2_line:+$http2_line
     access_log off;
     location / {
         limit_req zone=yappers_pkarr_put burst=60 nodelay;
-        limit_req zone=yappers_pkarr_get burst=100 nodelay;
+        limit_req zone=yappers_pkarr_put_site burst=300 nodelay;
+        limit_req zone=yappers_pkarr_get burst=500 nodelay;
         limit_req_status 429;
         proxy_pass http://127.0.0.1:$PKARR_HTTP_PORT;
         proxy_http_version 1.1;
@@ -329,7 +355,9 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-LimitNOFILE=65536
+LimitNOFILE=1048576
+# Full send queues can hold gigabytes; the mailbox beside it must outlive that.
+MemoryMax=55%
 
 [Install]
 WantedBy=multi-user.target
@@ -387,6 +415,7 @@ ProtectHome=true
 ReadWritePaths=$MAILBOX_DATA
 PrivateTmp=true
 LimitNOFILE=65536
+MemoryHigh=40%
 
 [Install]
 WantedBy=multi-user.target
@@ -652,6 +681,16 @@ write_node_configs() {
     write_unit "$PKARR_UNIT" < <(node_pkarr_unit)
     version=$(nginx -v 2>&1 | sed -n 's|.*nginx/\([0-9.]*\).*|\1|p')
     node_nginx_limits | write_file "$NGINX_LIMITS" 0644 root root || true
+    # Debian's 768 connections a worker is less than one address may open.
+    sed -i -E 's/^([[:space:]]*worker_connections)[[:space:]]+[0-9]+;/\1 16384;/' /etc/nginx/nginx.conf
+    # In nginx's own file, which a reload applies; a unit's limit waits for a restart.
+    grep -q '^worker_rlimit_nofile' /etc/nginx/nginx.conf ||
+        sed -i '1i worker_rlimit_nofile 65536;' /etc/nginx/nginx.conf
+    # The limits exist only while the module is loaded, and at boot nftables loads it too late.
+    printf 'nf_conntrack\n' | write_file /etc/modules-load.d/yappers.conf 0644 root root || true
+    modprobe nf_conntrack || true
+    node_sysctl | write_file /etc/sysctl.d/60-yappers.conf 0644 root root || true
+    sysctl --quiet --load /etc/sysctl.d/60-yappers.conf || warn "the connection-tracking limits were not applied"
     node_nginx_site "$DOMAIN" "$names" "${version:-0}" | write_file "$NGINX_SITE" 0644 root root || true
     ln -sfn "$NGINX_SITE" "$NGINX_ENABLED/yappers-pkarr"
     rm -f "$NGINX_ENABLED/default"

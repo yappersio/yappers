@@ -55,11 +55,11 @@ export interface ScopedChannelAccessEditTarget {
 
 /**
  * A channel's access rule in a dialog (design-system 10.6, ADR 0055 plan
- * slice S36c; owner 2026-10-03: the list holds only the rules, "Add rule"
+ * slice S36c; decision 2026-10-03: the list holds only the rules, "Add rule"
  * and each rule's Edit open this). Adding asks who -- everyone, a role or a
  * member no live grant names yet, as a combobox -- the permission, and for a
  * member or a role "Can see earlier messages" (ADR 0055 plan slice S35d,
- * owner decision 55), checked by default when the Space's own history
+ * decision 55), checked by default when the Space's own history
  * policy keeps history (read when the dialog opens; checked while that read
  * is pending or fails). A grant to everyone has no such choice and sends no
  * explicit history. The combobox and the select carry no caption, only

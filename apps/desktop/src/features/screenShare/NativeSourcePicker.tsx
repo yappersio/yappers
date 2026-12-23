@@ -1,4 +1,4 @@
-// Change source for a Windows native share (owner 2026-11-21): the app's own picker as a dialog
+// Change source for a Windows native share (decision 2026-11-21): the app's own picker as a dialog
 // of its own. The share controller asks with `pickNativeSource`, which opens the dialog and
 // resolves with the chosen source's id, or `null` when it is closed. One pick at a time: a new
 // ask closes the open one as `null`, and the share's end closes it too (`closeNativeSourcePicker`),

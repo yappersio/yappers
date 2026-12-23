@@ -1,4 +1,4 @@
-//! Owner decision 2026-12-05: after any restore -- from the words alone, a backup file, or a
+//! Decision 2026-12-05: after any restore -- from the words alone, a backup file, or a
 //! friend's copy -- every restored friend gets exactly one "Request history" on its own. The
 //! friend still approves it on their side. A 0.0.3 export can silently omit rows, even in a
 //! sequence without missing parts. No saved coverage timestamp proves a continuous range.

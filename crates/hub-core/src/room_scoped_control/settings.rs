@@ -2,7 +2,7 @@ use super::*;
 use crate::giphy::GiphyRating;
 
 /// Fresh random per-avatar content-encryption key (ADR 0055 plan slice S24a,
-/// owner decision 22). It travels in the clear inside the signed
+/// decision 22). It travels in the clear inside the signed
 /// `SPACE_AVATAR_SET` governance action -- every current member, and an
 /// invitee during its join exchange, sees the operation and therefore this
 /// key -- so the ciphertext blob alone reveals nothing to anyone else. The
@@ -32,7 +32,7 @@ impl fmt::Debug for RoomScopedSpaceAvatarKey {
     }
 }
 
-/// Members-only Space avatar image (ADR 0055 plan slice S24a, owner decision
+/// Members-only Space avatar image (ADR 0055 plan slice S24a, decision
 /// 22). Only its ciphertext is ever stored or transferred as a blob; the
 /// plaintext legacy image reference and the key that opens it travel solely
 /// inside the signed `SPACE_AVATAR_SET` governance action.
@@ -44,7 +44,7 @@ pub struct RoomScopedSpaceAvatar {
     /// is plaintext in every member's governance log and in what an invitee
     /// receives before joining. Deliberate for an avatar invitees must see,
     /// and for the Space banner ([`RoomScopedCover`] in `SPACE_UPDATED`),
-    /// which is public-style by owner decision (2026-11-30) and shown on the
+    /// which is public-style by decision (2026-11-30) and shown on the
     /// onboarding welcome screen; a channel cover's key travels only in its
     /// channel's own authority scope, so only that channel's readers see it.
     /// Never reuse the pattern for content only members may see (emoji packs,
@@ -124,7 +124,7 @@ impl RoomScopedCover {
 }
 
 /// Sets or clears the members-only Space avatar (ADR 0055 plan slice S24a,
-/// owner decision 22). A `None` avatar is an ordinary overwrite to "no
+/// decision 22). A `None` avatar is an ordinary overwrite to "no
 /// avatar", folded by the same plain-overwrite rule [`RoomCategoryUpdatedAction`]
 /// already uses for concurrent Space-governance writes -- see
 /// `hub_room::scoped_space`'s reducer for the exact fold.
@@ -145,7 +145,7 @@ impl RoomSpaceAvatarSetAction {
 }
 
 /// Sets the Space's join policy: how a non-member becomes a member (ADR 0055
-/// plan slice S25a, owner decision 23). A Space reads as `INVITE_ONLY` until
+/// plan slice S25a, decision 23). A Space reads as `INVITE_ONLY` until
 /// its first `SPACE_JOIN_POLICY_SET` is admitted -- see
 /// `hub_room::scoped_space::ScopedSpaceState::join_policy` -- so this action
 /// has no "unset" representation of its own to carry or validate: every

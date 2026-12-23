@@ -10,6 +10,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { useGroupCallPlace } from "../groups/useGroupCallPlace";
 import { fetchScopedSpaceChannels } from "../scopedSpaces/scopedSpaceQueries";
 import {
   SCOPED_SPACE_LIST_KEY,
@@ -25,7 +26,7 @@ import { scopedVoiceStore, useScopedVoiceStore } from "../scopedSpaces/scopedVoi
 const MAX_FACES = 5;
 
 /**
- * Home's voice card (owner 2026-09-28): while this device takes part in a voice
+ * Home's voice card (decision 2026-09-28): while this device takes part in a voice
  * channel, the top of "Needs attention" says where -- the channel and the
  * Space, the participants with their speaking rings -- with "Go to room",
  * which opens the channel, and Leave, the voice panel's own leave action. It
@@ -80,7 +81,8 @@ function ConnectedVoiceCard({ accountId, channel }: { accountId: string; channel
       ? speakers.speakers.map((speaker) => speaker.accountId)
       : [],
   );
-  const place =
+  const group = useGroupCallPlace(accountId, channel.spaceId);
+  const place = group !== null ? group.label :
     channelName !== null && spaceName !== null
       ? messages.voice.channelInSpace(channelName, spaceName)
       : (channelName ?? spaceName ?? messages.voice.connected);
@@ -146,7 +148,7 @@ function ConnectedVoiceCard({ accountId, channel }: { accountId: string; channel
           variant="secondary"
           size="sm"
           onClick={() =>
-            void navigate(buildSpaceChannelRoute(channel.spaceId, channel.channelId), {
+            void navigate(group?.target ?? buildSpaceChannelRoute(channel.spaceId, channel.channelId), {
               state: productLocationState(accountId),
             })
           }

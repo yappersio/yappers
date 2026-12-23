@@ -290,7 +290,7 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await?;
-        // R4-A-01: the global lock covers the binding check alone; the
+        // review R4-A-01: the global lock covers the binding check alone; the
         // scan of every copy runs under the content barrier, off the async
         // worker, and the binding is checked again before the result goes out.
         {
@@ -349,7 +349,7 @@ impl DesktopState {
     }
 
     /// Holds custody to the committed policy, best effort, without `operations`
-    /// (R4-A-01): the pass reads every copy and may release many, so
+    /// (review R4-A-01): the pass reads every copy and may release many, so
     /// other commands must not wait for it. It reads the durable policy itself,
     /// so a newer commit meanwhile is the one enforced. Actual custody is always
     /// re-read; the earlier preview was an estimate.

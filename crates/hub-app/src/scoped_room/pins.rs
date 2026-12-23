@@ -1,4 +1,4 @@
-//! Pins (ADR 0055 plan slice S42c, owner decision 76): pinning and
+//! Pins (ADR 0055 plan slice S42c, decision 76): pinning and
 //! unpinning a message and listing a channel's pinned messages.
 //!
 //! A channel's pins are an observed-remove set in its authority scope: a
@@ -57,7 +57,7 @@ pub struct ScopedPinnedPage {
 
 impl ScopedRoomUseCases {
     /// Pins the message `message_id` names in `channel_id`
-    /// (`MESSAGE_PINNED`, ADR 0055 owner decision 76). Refused before
+    /// (`MESSAGE_PINNED`, ADR 0055 decision 76). Refused before
     /// anything is signed, as a typed [`ScopedRoomError`]: a device whose
     /// account is no member or does not read the channel, a deleted channel
     /// or Space, a message this device does not show
@@ -133,7 +133,7 @@ impl ScopedRoomUseCases {
 
     /// Unpins the message `message_id` names in `channel_id`: one
     /// `MESSAGE_UNPINNED` for every live pin of it, in one batch (ADR 0055
-    /// owner decision 76), a deleted message's included. Refused like
+    /// decision 76), a deleted message's included. Refused like
     /// [`Self::pin_message`], and with [`ScopedRoomError::MessageNotPinned`]
     /// when no pin of it is live here. Returns the unpins' own operation
     /// ids, in the order they were authored.
@@ -293,7 +293,7 @@ impl ScopedRoomUseCases {
     }
 
     /// How many of `channel_id`'s live pins currently show with their
-    /// content (ADR 0055 owner decision 76, ADR 0055 plan slice S46e):
+    /// content (ADR 0055 decision 76, ADR 0055 plan slice S46e):
     /// [`Self::pin_window`]'s indexed count, so this can never disagree
     /// with what [`Self::pinned_messages`] lists over all its pages (review
     /// round 2). `pub(super)`:

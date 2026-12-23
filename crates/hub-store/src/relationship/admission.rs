@@ -58,7 +58,7 @@ fn catalog_documents(
     Ok(documents)
 }
 
-/// Never brick (owner 2026-11-29): the user's own growth toward a peer fits while the rows
+/// Never brick (decision 2026-11-29): the user's own growth toward a peer fits while the rows
 /// that are the user's -- every live row but others' unanswered requests, which live in their
 /// own window -- stay within the friend slots once it lands. `own_rows` counts them now,
 /// `target_counted` says whether the target's row is already one of them.

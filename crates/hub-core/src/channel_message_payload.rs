@@ -1,5 +1,5 @@
 //! Framed message plaintext: text plus attachment references (ADR 0055 plan
-//! slice S23, owner decision 21).
+//! slice S23, decision 21).
 //!
 //! Before this slice, a `MESSAGE_CREATED`/`MESSAGE_EDITED` channel object's
 //! encrypted plaintext was the canonical identity prefix
@@ -99,7 +99,7 @@ pub const CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES: usize =
 /// rarely wants more attachments than a typical single album/gallery share
 /// -- re-derived independently here rather than importing that constant:
 /// this type belongs to the ADR 0055 scoped protocol this slice is building,
-/// not the plaintext `RoomMessageAction` world owner decision 21 supersedes,
+/// not the plaintext `RoomMessageAction` world decision 21 supersedes,
 /// and the two bounds' lifecycles should not be coupled.
 pub const CHANNEL_MESSAGE_ATTACHMENT_REFS: usize = 8;
 
@@ -162,14 +162,14 @@ const _: () = assert!(
 /// [`ChannelMessageBody`]'s own name in a [`CanonicalWireError`].
 const CHANNEL_MESSAGE_BODY_NAME: &str = "channel-message-body-v1";
 
-/// A message's own text, framed instead of bare UTF-8 (owner decision 21).
+/// A message's own text, framed instead of bare UTF-8 (decision 21).
 pub type ChannelMessageText = BoundedString<CHANNEL_MESSAGE_TEXT_BYTES>;
 
 /// A message's bounded attachment-reference list.
 pub type ChannelMessageAttachmentRefs =
     BoundedVec<ChannelMessageAttachmentReference, CHANNEL_MESSAGE_ATTACHMENT_REFS>;
 
-/// A message's framed plaintext (owner decision 21): the canonical identity
+/// A message's framed plaintext (decision 21): the canonical identity
 /// prefix still comes first on the wire and is authenticated entirely
 /// outside this type (see the module doc comment), so a value of this type
 /// is only ever the bytes *after* that prefix.

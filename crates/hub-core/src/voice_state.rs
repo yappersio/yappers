@@ -1,4 +1,4 @@
-//! Plan milestone M12 (ADR 0055 owner decision 43): the device-signed voice
+//! Plan milestone M12 (ADR 0055 decision 43): the device-signed voice
 //! state one participant of a Space voice channel announces to the channel's
 //! other readers -- presence, not media.
 //!
@@ -322,7 +322,7 @@ impl VoiceStateUnsigned {
         Ok(())
     }
 
-    /// The gossip topic this state travels on (ADR 0055 owner decision 37):
+    /// The gossip topic this state travels on (ADR 0055 decision 37):
     /// its channel's authority scope id.
     pub fn topic(&self) -> Result<RoomScopeId, CanonicalWireError> {
         derive_room_scope_id(&RoomScopeIdBody {

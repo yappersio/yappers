@@ -225,3 +225,66 @@ fn a_frame_of_the_wrong_size_is_refused() {
     );
     chain.process(&tone(LOUD), false).unwrap();
 }
+
+/// Playback goes on while the microphone is muted, so the echo canceller's queue of
+/// far-end blocks fills up. The first frame after the pause must not leave it 160 ms behind:
+/// from then on the chain must answer exactly as one whose queue never filled.
+#[test]
+fn a_pause_does_not_leave_the_echo_reference_behind() {
+    const PAUSED_FRAMES: usize = 25;
+    const FRAMES: usize = 200;
+    /// 100 ms from the mix to the microphone: device buffers and the air.
+    const ECHO_FRAMES: usize = 5;
+    let echo_only = VoiceProcessingConfig {
+        echo_cancellation: true,
+        noise_suppression: None,
+        ai_noise_suppression: false,
+        automatic_gain_control: false,
+        high_pass_filter: false,
+    };
+    // Noise in bursts, so no block predicts a later one.
+    let mut state = 0x2545_f491_u32;
+    let far_end: Vec<Vec<i16>> = (0..FRAMES)
+        .map(|frame| {
+            let loud = frame % 15 < 9;
+            (0..FRAME_SAMPLES_PER_CHANNEL)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    if loud {
+                        ((state % 16_001) as i32 - 8_000) as i16
+                    } else {
+                        0
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let run = |fed_while_paused: bool| {
+        let mut chain = CaptureChain::new(echo_only).unwrap();
+        let mut heard = Vec::new();
+        for frame in 0..FRAMES {
+            let paused = frame < PAUSED_FRAMES;
+            // The first frame after the pause clears the queue, its own reference included, so
+            // the other chain gets none for that frame either.
+            if fed_while_paused || frame > PAUSED_FRAMES {
+                chain.feed_render(&far_end[frame]);
+            }
+            if paused {
+                continue;
+            }
+            let microphone: Vec<i16> = far_end[frame - ECHO_FRAMES]
+                .iter()
+                .map(|sample| sample / 4)
+                .collect();
+            let out = chain.process(&microphone, frame == PAUSED_FRAMES).unwrap();
+            heard.extend_from_slice(&out.pcm);
+        }
+        heard
+    };
+    assert!(
+        run(true) == run(false),
+        "the echo reference still lags after the pause"
+    );
+}

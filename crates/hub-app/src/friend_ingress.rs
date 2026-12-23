@@ -351,7 +351,7 @@ impl FriendRequestIngress {
         request: (&[u8; 16], u64),
         now_ms: u64,
     ) -> bool {
-        // Owner 2026-11-22: about 200 requests an hour per stranger sender, halved by each of its
+        // Decision 2026-11-22: about 200 requests an hour per stranger sender, halved by each of its
         // strikes; past it the sender's request is dropped and struck, never another sender's.
         if !self
             .app
@@ -1235,7 +1235,7 @@ mod work_verdict_tests {
     use super::work_verdict_is_forged;
     use crate::friend_request_policy::BASE_WORK_BITS;
 
-    /// Owner 2026-11-22: honest work for a lower level is not a strike; work that misses even
+    /// Decision 2026-11-22: honest work for a lower level is not a strike; work that misses even
     /// the base level is.
     #[test]
     fn only_work_below_the_base_level_is_forged() {

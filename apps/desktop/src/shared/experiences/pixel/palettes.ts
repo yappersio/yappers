@@ -1,5 +1,5 @@
 // Pixel City's palettes (design-system 4.5, 11.3, 11.7; the mockup's
-// PEOPLE colours). People are 12 x 12 sprites. By owner decision D18 a
+// PEOPLE colours). People are 12 x 12 sprites. By decision D18 a
 // sprite is composed from non-identity traits only, and every sprite of a
 // look has the one stylised skin tone below (a warm cream by day, a
 // lamp-lit tone at night, both from the Pixel palette), so a hash never

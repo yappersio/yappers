@@ -108,7 +108,7 @@
 //! denial of an owner it faces -- the owner of the latest link it had seen,
 //! or of a later link whose frontier does not hold it, so a lagging chain's
 //! kick of the new owner, or a leave from the heir's own lagging device,
-//! meets the owner too (ADR 0055 owner decision 91 as amended) -- and a role
+//! meets the owner too (ADR 0055 decision 91 as amended) -- and a role
 //! assigned to the owner the assignment had seen have no effect. No loss
 //! cuts an acceptance, and an acceptance keeps the join it rests on from
 //! every denial it had not seen. Admin appointments and removals, offers and
@@ -233,7 +233,7 @@
 //! `NoEffect(UnknownToThisBuild)` when its author stands as a member there,
 //! so every record resting on it is judged as usual and keeps the member
 //! list, bans and key epochs moving. A critical one (an odd code or a
-//! critical field) is no different (owner decision 2026-11-29, never-brick
+//! critical field) is no different (decision 2026-11-29, never-brick
 //! SP-3): it lacks effect itself, changes no other record's verdict and never
 //! stops a device from signing, so no single record can freeze a Space. Only key management
 //! waits, for every device but the owner's, while one stands whose author

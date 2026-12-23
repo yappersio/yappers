@@ -911,7 +911,7 @@ impl IndexBatch<'_> {
     /// Whether this batch keeps no object for the stored publication
     /// `operation_id`: a create a moderation rule covers, or an edit of one
     /// (P-MODERATION-SCALE: admission stores no object for content without
-    /// effect), and any publication no anchor covers (P-SPACE-AUTHZ section
+    /// effect), one dated ahead of this device's clock, and any publication no anchor covers (P-SPACE-AUTHZ section
     /// 1), so a flood written under no anchor costs no more than one over
     /// the rate limit.
     pub(in crate::scoped_room) fn object_moderated(
@@ -922,6 +922,11 @@ impl IndexBatch<'_> {
             return Ok(false);
         };
         if row.standing == ContentStanding::NoEffect(ScopedRejectReason::Unanchored) {
+            return Ok(true);
+        }
+        // Dated ahead of this device's clock: the operation is stored, so what its author writes
+        // next is not held back, but its object only once its time comes.
+        if row.standing == ContentStanding::NotDue && row.created_at_ms > self.due_bound()? {
             return Ok(true);
         }
         let (create_id, create) = match row.kind {

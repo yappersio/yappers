@@ -1,4 +1,4 @@
-//! In-memory sender signals the store never persists (owner decision
+//! In-memory sender signals the store never persists (decision
 //! 2026-11-22): per-IP-prefix load and a refusal-ratio spam signal, kept for
 //! the current hour only and dropped when it ends. IP-derived state is
 //! personal data, so it never reaches disk.

@@ -93,7 +93,7 @@ describe("Connected peers presentation", () => {
   });
   it("names servers by role, separates them from people and counts only people", () => {
     const friend = peer("c", ["direct"], { accountId: "f".repeat(64), kind: "person", purpose: "friend",
-      purposeAccountId: "f".repeat(64), displayName: "sam" });
+      purposeAccountId: "f".repeat(64), displayName: "serhan" });
     const mailbox = peer("d", ["relayed"], { kind: "mailbox", purpose: "mailbox",
       relayHosts: ["eu-1.relay.yappers.io"] });
     const mirror = peer("e", ["relayed"], { kind: "mirror", purpose: "mirror",
@@ -104,8 +104,8 @@ describe("Connected peers presentation", () => {
     expect(groups.people.map((row) => row.kind)).toEqual(["person"]);
     expect(groups.servers.map((row) => row.kind)).toEqual(["mailbox", "mirror"]);
     expect(groups.other.map((row) => row.kind)).toEqual(["unknown"]);
-    const names = connectedPeerNames(data, en, (accountId) => accountId === "f".repeat(64) ? "sam" : null);
-    expect([...names.values()]).toEqual(["sam", en.connectedServerMailbox,
+    const names = connectedPeerNames(data, en, (accountId) => accountId === "f".repeat(64) ? "serhan" : null);
+    expect([...names.values()]).toEqual(["serhan", en.connectedServerMailbox,
       en.connectedServerMirror("Book club"), en.connectedUnknown]);
     const html = render(data);
     expect(html).toContain(en.connectedCount(1, false));

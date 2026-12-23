@@ -1,5 +1,5 @@
 //! Per-device origin of every Space this device holds (ADR 0055 plan slice
-//! S37a, owner decision 67): whether the local account created the Space,
+//! S37a, decision 67): whether the local account created the Space,
 //! joined it, or this device obtained it by syncing from the account's own
 //! devices, and when this device first admitted the Space's genesis. A Space
 //! obtained by sync counts the messages created before that first admission

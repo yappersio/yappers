@@ -14,7 +14,7 @@
 //! on a mid-range phone), and one bit more for each doubling of the asks one
 //! requester account (or one endpoint) made past [`WORK_TRIGGER_ASKS`] in the
 //! last ten minutes, up to [`MAX_JOIN_WORK_BITS`] (about a minute). The level
-//! is mostly the requester's own (owner 2026-11-22): only a requester that
+//! is mostly the requester's own (decision 2026-11-22): only a requester that
 //! keeps asking pays its full rise. A Space-wide part stays, so a flood of
 //! fresh accounts still costs: the Space's level counts every ask past
 //! [`SPACE_WORK_TRIGGER_ASKS`] the same way, and a requester pays at least that
@@ -1553,7 +1553,7 @@ mod tests {
         );
     }
 
-    /// Owner 2026-11-22: a flood of other requesters raises the work an honest
+    /// Decision 2026-11-22: a flood of other requesters raises the work an honest
     /// joiner holding a member's link pays only to the Space's level less two
     /// bits; its own asks take it to the most.
     #[test]

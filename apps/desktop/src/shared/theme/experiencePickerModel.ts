@@ -232,7 +232,7 @@ export const CARD_ACCENT_MS = 180;
 /** Past this much preparation the switch happens without its flourish. */
 export const PREPARE_LIMIT_MS = 1_500;
 /**
- * The system's light or dark applies this long after its last change (#29d, owner 2026-10-18): at
+ * The system's light or dark applies this long after its last change (#29d, decision 2026-10-18): at
  * once to the eye, but a mode that flaps within a second never flickers the app.
  */
 export const OS_SCHEME_DEBOUNCE_MS = 1_000;

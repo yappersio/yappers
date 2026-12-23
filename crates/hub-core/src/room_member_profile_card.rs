@@ -3,7 +3,7 @@
 //! since test round 1, T9 its small profile photo, as on Discord (owner
 //! decision, 2026-09-28).
 //!
-//! Owner decision R-FRIEND-1 (2026-10-06): a card carries no friend code. A
+//! Decision R-FRIEND-1 (2026-10-06): a card carries no friend code. A
 //! member asks another for its friend invite over the Space session instead
 //! (`RoomScopedFrameKind::MemberInviteRequest`).
 //!
@@ -224,7 +224,7 @@ impl RoomMemberProfileCardUnsigned {
         Ok(())
     }
 
-    /// The gossip topic this card travels on (ADR 0055 owner decision 37):
+    /// The gossip topic this card travels on (ADR 0055 decision 37):
     /// its Space's governance scope id.
     pub fn topic(&self) -> Result<RoomScopeId, CanonicalWireError> {
         derive_room_scope_id(&RoomScopeIdBody {

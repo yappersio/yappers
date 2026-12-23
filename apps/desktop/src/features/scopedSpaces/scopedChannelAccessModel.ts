@@ -1,5 +1,5 @@
 // Pure view-model helpers for a channel's access list (ADR 0055 plan slice
-// S36c, owner decisions 32 and 34): the access choice a new channel takes,
+// S36c, decisions 32 and 34): the access choice a new channel takes,
 // which members and roles a picker offers, the order the access list shows
 // its grants in, and a grantee's display name. No React, no store or bridge
 // calls -- plain functions over already-fetched data, like

@@ -755,7 +755,7 @@ async fn losing_read_access_clears_a_channel_s_typers() {
     peer.stop().await;
 }
 
-/// Plan slice S45b, owner decision 83: with typing indicators off this
+/// Plan slice S45b, decision 83: with typing indicators off this
 /// device neither sends its typing nor shows anyone's.
 #[tokio::test(start_paused = true)]
 async fn typing_indicators_off_neither_send_nor_show() {

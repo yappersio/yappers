@@ -3,7 +3,7 @@
 use std::{num::NonZeroUsize, time::Duration};
 
 /// Store-wide concurrency, sized from the host's cores or the operator's
-/// configured count (owner decision 2026-11-22: no fixed single-lane
+/// configured count (decision 2026-11-22: no fixed single-lane
 /// signups). Signups, stranger requests and invitations run in parallel; only
 /// Argon2 verification is bounded by cores, per purpose so an attack on one
 /// purpose leaves the other its share.
@@ -33,7 +33,8 @@ impl Limits {
         Self {
             operations,
             ordinary: operations / 4 * 3,
-            control: (operations / 8).max(4),
+            // Sign-ins, acknowledgements and grants: a restart brings every client back at once.
+            control: (operations / 4).max(16),
             public: strangers,
             invitation: strangers,
             signup: strangers,
@@ -79,7 +80,7 @@ pub(super) const MAX_SOURCE_OPERATIONS: usize = 4;
 /// ([`hub_net::SourceAddress::block`]): keying a carrier-grade NAT's users by their /24 made them
 /// one source, so each address has its own share and the /24 only a looser ceiling.
 pub(super) const BLOCK_SOURCES: usize = 4;
-/// Owner decision 2026-11-29: a PUBLIC mailbox rate-limits unauthenticated
+/// Decision 2026-11-29: a PUBLIC mailbox rate-limits unauthenticated
 /// operations per direct source (IPv4 address, IPv6 /64) in memory only: never
 /// stored, never a lasting block, and never for relayed connections, whose
 /// IP the mailbox cannot see. Generous, because a carrier NAT puts many real
@@ -131,7 +132,7 @@ mod tests {
         let four = Limits::for_cores(4);
         assert_eq!(
             (four.operations, four.ordinary, four.control, four.signup),
-            (32, 24, 4, 8)
+            (32, 24, 16, 8)
         );
         assert_eq!(four.verifications, 2);
         let eight = Limits::for_cores(8);
@@ -142,7 +143,7 @@ mod tests {
                 eight.public,
                 eight.verifications
             ),
-            (64, 8, 16, 4)
+            (64, 16, 16, 4)
         );
         assert!(Limits::configured(None).operations >= 32);
         assert_eq!(Limits::configured(NonZeroUsize::new(8)), eight);

@@ -1,4 +1,4 @@
-// The first-run facts and hints (owner 2026-11-27): whether the dock's
+// The first-run facts and hints (decision 2026-11-27): whether the dock's
 // create-Space tile and the People entry pulse, and the small benefit-first
 // card each shows on hover or keyboard focus. The flags are this device's
 // own; the pulses stop on the first press or as soon as their condition is

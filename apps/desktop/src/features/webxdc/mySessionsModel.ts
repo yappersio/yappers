@@ -12,7 +12,7 @@ type SessionCopy = Pick<
 >;
 
 /**
- * Where `session` lives: "with Sam", "#general in Busy Lounge", "in Book club". `friend` names
+ * Where `session` lives: "with Serhan", "#general in Busy Lounge", "in Book club". `friend` names
  * a DM's peer as the app already names them; null when this device has no name for them yet.
  */
 export function sessionWhere(session: MyYappSession, copy: SessionCopy, friend: string | null): string | null {

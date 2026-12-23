@@ -161,7 +161,7 @@
 }
 
 /* Stickers: personal, favourite and Space-pack tiles (design slice D8), laid out as Telegram's
-   panel (owner 2026-12-04): search with two icon actions, a sideways row of pack tabs, then the
+   panel: search with two icon actions, a sideways row of pack tabs, then the
    packs as one list of three-column sections. The list takes the room the picker has left and
    scrolls itself; with a fixed height it used to overflow the body, which clips, so a short
    window showed no stickers at all and nothing to scroll. */

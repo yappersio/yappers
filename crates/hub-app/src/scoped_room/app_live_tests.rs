@@ -1069,7 +1069,7 @@ async fn empty_frames_under_rotating_live_ids_stay_bounded() {
     peer_b.stop().await;
 }
 
-/// Owner decision 2026-11-26: a block only hides, so a blocked member's frames are delivered
+/// Decision 2026-11-26: a block only hides, so a blocked member's frames are delivered
 /// and forwarded like anyone's and the app's live state stays one for every member.
 #[tokio::test(start_paused = true)]
 async fn a_blocked_members_frames_are_delivered_and_forwarded_here() {

@@ -89,6 +89,26 @@ pub struct AccountBackupAdoption {
 }
 
 impl AccountBackupAdoption {
+    /// Adds what a second copy of the same backup owner brought after this one: the counts of
+    /// both, and its preferences where this one carried none.
+    pub(crate) fn add(&mut self, other: Self) {
+        self.contacts += other.contacts;
+        self.contacts_waiting += other.contacts_waiting;
+        self.contacts_failed += other.contacts_failed;
+        self.omitted_records = self.omitted_records.saturating_add(other.omitted_records);
+        self.omitted_preferences = self
+            .omitted_preferences
+            .saturating_add(other.omitted_preferences);
+        self.omitted_metadata = self.omitted_metadata.saturating_add(other.omitted_metadata);
+        self.blocks += other.blocks;
+        self.spaces += other.spaces;
+        self.account_records_merged += other.account_records_merged;
+        self.account_records_left += other.account_records_left;
+        self.lanes_merged += other.lanes_merged;
+        self.lanes_left += other.lanes_left;
+        self.preferences = self.preferences.take().or(other.preferences);
+    }
+
     /// Whether all reported evidence was covered. An incomplete install or merge needs its
     /// encrypted source retained for another attempt or repair.
     #[must_use]

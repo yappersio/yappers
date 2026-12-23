@@ -62,6 +62,8 @@ pub(crate) fn incoming_history_suppressed(
             created_at_ms: signed_created_at_ms,
             admitted_at_ms: original_observed_at_ms,
         },
+        // Its notice shows in the conversation, so a clear hides it. The message itself is judged
+        // when it is admitted, where the floor holds back copies only.
         true,
     )
     .map(|proof| proof.is_some())

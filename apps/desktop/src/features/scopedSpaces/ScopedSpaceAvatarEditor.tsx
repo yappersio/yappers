@@ -27,7 +27,7 @@ import { spaceIconSpec } from "./spaceIconPhoto";
 import { currentAvatarOperationId, useSpaceImage } from "./spaceImages";
 
 /**
- * The Space icon (design-system 10.5, ADR 0055 plan slice S7b2c, owner decision 22; test round 1,
+ * The Space icon (design-system 10.5, ADR 0055 plan slice S7b2c, decision 22; test round 1,
  * T9): a large preview, Set icon -- any picture, opened in the crop dialog and cropped square,
  * written as a PNG or JPEG (the only types the backend takes) -- and Remove behind a confirmation.
  * Shown to whoever holds `manage_space` (the owner and the Admins), which is who the backend lets

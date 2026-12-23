@@ -13,7 +13,7 @@
 //! animation. It never decodes pixels; the webview that shows the picture
 //! does that.
 //!
-//! Owner 2026-10-13: a friend request's preview of its sender's photo
+//! Decision 2026-10-13: a friend request's preview of its sender's photo
 //! (the bounded thumbnail bytes) is a small avatar of at most
 //! [`FRIEND_SMALL_AVATAR_BYTES`] bytes and
 //! [`FRIEND_SMALL_AVATAR_MAX_DIMENSION`] pixels a side, which
@@ -459,7 +459,7 @@ mod tests {
         assert_eq!(inspect_small_avatar(&[]), Err(SmallAvatarError::Empty));
     }
 
-    /// Owner 2026-10-13: a request's preview is a small avatar within its
+    /// Decision 2026-10-13: a request's preview is a small avatar within its
     /// own, smaller bounds; past either it is refused.
     #[test]
     fn a_request_preview_is_bounded_to_a_thumbnail() {

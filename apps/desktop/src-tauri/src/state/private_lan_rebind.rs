@@ -1,4 +1,4 @@
-//! Privacy mode's LAN sockets follow the network (owner decision 2026-11-13).
+//! Privacy mode's LAN sockets follow the network (decision 2026-11-13).
 //!
 //! A privacy-mode endpoint binds one socket on each private interface address
 //! (`hub_net::endpoint`'s `private_lan`), fixed at bind: after a move to another Wi-Fi the
@@ -6,7 +6,8 @@
 //! there. When the device's private addresses change ([`hub_net::PrivateLanWatch`]), a
 //! running privacy-mode network restarts the way a changed setting restarts it
 //! ([`DesktopState::restart_network_for_settings`]) and binds on the new ones. A burst of
-//! interface changes restarts it once, [`QUIET`] after its last change. The public mode
+//! interface changes restarts it once, [`QUIET`] after its last change, and not before a running
+//! call, screen share or file transfer ended. The public mode
 //! binds every interface itself and never restarts here.
 
 use std::time::Duration;
@@ -28,6 +29,10 @@ impl DesktopState {
         };
         while watch.changed().await.is_some() {
             settle(&mut watch).await;
+            // The restart would end a running call or transfer, which keeps going over the relay.
+            if self.network.lock().await.endpoint_mode() == EndpointMode::RelayOnly {
+                self.wait_for_live_connections().await;
+            }
             if let Some(revision) = self.rebind_privacy_network("private_lan_changed").await {
                 on_rebind(revision);
             }

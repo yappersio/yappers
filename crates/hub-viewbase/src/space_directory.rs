@@ -1,4 +1,4 @@
-//! The account's Space directory (ADR 0055 plan slice S37a, owner decision
+//! The account's Space directory (ADR 0055 plan slice S37a, decision
 //! 61): which Spaces the account belongs to, as navigation data every device
 //! of the account learns through account sync. The Space's own operations
 //! remain the only membership authority.

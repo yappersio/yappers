@@ -1,5 +1,5 @@
 //! A conversation read on a sibling device dismisses this device's notices of it, for as long as
-//! the account runs (owner decision 2026-11-21). Every host follows the same event: the desktop
+//! the account runs (decision 2026-11-21). Every host follows the same event: the desktop
 //! removes the conversation's system notifications (`system_notification`), Android its notices in
 //! the notification centre (`AndroidNotificationEngine.kt`), iOS the delivered notices whose
 //! thread names it (`IOSPush.swift`).

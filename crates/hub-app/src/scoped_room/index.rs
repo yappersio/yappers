@@ -595,9 +595,12 @@ impl ContentKind {
     }
 
     /// OR-3: whether it changes what a channel shows, so waits for its time
-    /// when dated ahead: a create, edit or tombstone.
+    /// when dated ahead: a create, edit, attachment, tombstone or app update.
     const fn waits_for_its_time(self) -> bool {
-        matches!(self, Self::Create | Self::Edit | Self::Tombstone)
+        matches!(
+            self,
+            Self::Create | Self::Edit | Self::Attachment | Self::Tombstone | Self::AppUpdate
+        )
     }
 }
 
@@ -3562,13 +3565,6 @@ impl<'a> IndexBatch<'a> {
         operation: &SignedRoomScopedOperation,
     ) -> Result<ContentJudgment, ScopedRoomError> {
         let body = &operation.unsigned.id_body;
-        if matches!(
-            body.operation_kind,
-            RoomOperationKind::MESSAGE | RoomOperationKind::METADATA
-        ) && body.created_at_ms > self.due_bound()?
-        {
-            return Ok(ContentJudgment::Reject(ScopedRejectReason::InvalidPayload));
-        }
         if body.scope.kind != RoomScopeKind::WRITER_LANE {
             return Ok(ContentJudgment::Reject(
                 ScopedRejectReason::InvalidWriterLaneScope,
@@ -4835,6 +4831,10 @@ impl<'a> IndexBatch<'a> {
             .put(Table::Content, &content_key(operation_id), row.encode());
         if was_not_due != (standing == ContentStanding::NotDue) {
             self.keep_due_row(operation_id, &row, !was_not_due);
+            // Its object was not kept while it was dated ahead: now it is wanted.
+            if was_not_due {
+                self.want_object(row.chain.lane_scope, operation_id)?;
+            }
         }
         match row.kind {
             ContentKind::Create => {

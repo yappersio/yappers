@@ -55,7 +55,7 @@ export interface CatalogImage {
 }
 
 /**
- * Whether a set's full-size backdrops are softened (owner, 2026-10-22: about 2 CSS px hides
+ * Whether a set's full-size backdrops are softened (decision, 2026-10-22: about 2 CSS px hides
  * generation artifacts). Pixel art stays crisp wherever it is shown; thumbnails never soften.
  */
 export const SET_SOFTENED: Readonly<Record<CatalogSet,boolean>> = {

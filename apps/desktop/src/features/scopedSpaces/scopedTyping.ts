@@ -1,5 +1,5 @@
 // Typing indicators in a Space channel (test round 1, T29d; plan slices S45b
-// and S45c, ADR 0055 owner decisions 66 and 67): what a composer tells the
+// and S45c, ADR 0055 decisions 66 and 67): what a composer tells the
 // backend while its user types, and what the line above the composer says of
 // the people who type in the channel. No React, store or bridge calls: plain
 // functions over the composer's text and the naming a Space view holds.

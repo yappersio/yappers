@@ -1,4 +1,4 @@
-//! Never-brick R4 (owner decision 2026-11-29): the outbox never fills with work no one will
+//! Never-brick R4 (decision 2026-11-29): the outbox never fills with work no one will
 //! take. A message (generic packet: user content) still pending [`UNDELIVERED_AFTER_MS`] after
 //! it was queued becomes `DeadLetter` ("not delivered"): it leaves the queue and frees its share
 //! of the pending quota, and the conversation shows it as not delivered so the person can send

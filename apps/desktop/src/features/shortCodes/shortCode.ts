@@ -13,7 +13,7 @@
 // out in its displayed form.
 //
 // Every shared code rides in the fragment of one link,
-// `https://yapp.contact/#` (owner decision 2026-11-17): a short code as
+// `https://yapp.contact/#` (decision 2026-11-17): a short code as
 // `XXXXX-XXXXX`, a lookup code as its 26-character body (no `YAPPERS:`), and
 // a long invite exactly as it stands. A fragment never reaches a server, so
 // Space names and device addresses stay out of server logs. Nothing is

@@ -1,4 +1,4 @@
-// The video devices of this computer (owner 2026-11-20, "OBS as a source"): the cameras the webview
+// The video devices of this computer (decision 2026-11-20, "OBS as a source"): the cameras the webview
 // lists (`enumerateDevices`, `videoinput`), virtual ones such as OBS Virtual Camera included, and
 // the camera this account chose for its calls.
 //

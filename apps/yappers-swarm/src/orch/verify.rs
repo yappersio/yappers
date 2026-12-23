@@ -164,7 +164,7 @@ fn final_texts(item: &ItemRecord) -> Vec<String> {
 /// `emoji -> accounts that reacted` (certain) and the emojis whose outcome
 /// is unknown. In a Space (`space`), a reaction counts only while its
 /// reactor is a member at the end: a leave, kick or ban removes its
-/// reactions everywhere (owner decision 2026-10-19, #51), and one who
+/// reactions everywhere (decision 2026-10-19, #51), and one who
 /// rejoined is counted for what it reacted after the rejoin.
 fn expected_reactions(
     item: &ItemRecord,
@@ -2498,7 +2498,7 @@ mod tests {
         assert_eq!(result.hard_count(), 1);
     }
 
-    /// #51, owner decision 2026-10-19: a departed reactor's reactions are
+    /// #51, decision 2026-10-19: a departed reactor's reactions are
     /// expected nowhere; one who rejoined is expected for what followed.
     #[test]
     fn a_departed_reactors_reactions_are_not_expected() {

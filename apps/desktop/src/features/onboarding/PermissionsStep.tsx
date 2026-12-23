@@ -1,4 +1,4 @@
-// The phone's permissions step (owner, 2026-10-25): after the chat mode and before the account,
+// The phone's permissions step (decision, 2026-10-25): after the chat mode and before the account,
 // the microphone and notifications are asked for here once, so the first call or message does
 // not stop on a system prompt. Each row shows its grant: Allow while the system can still ask,
 // Open Settings once it no longer does. Nothing is required; Continue always goes on. A row the

@@ -1,5 +1,6 @@
 import { useOffline } from "../../app/shell/connectivityModel";
 import { voiceStatusKind } from "./voiceStatusModel";
+import { useGroupCallPlace } from "../groups/useGroupCallPlace";
 import { useActiveCallOwner } from "../calls/useCallMedia";
 import { CameraIconButton } from "../calls/CameraViews";
 import { CallStripPortal } from "../calls/CallStripPortal";
@@ -213,11 +214,13 @@ function ConnectedVoicePanel({
 
   const channels = channelsEntry?.kind === "channels" ? channelsEntry.channels : [];
   const self = participants.find((participant) => participant.isLocal);
-  const channelName = channels.find((item) => item.channelId === channel.channelId)?.name ?? null;
+  const group = useGroupCallPlace(accountId, channel.spaceId);
+  const channelName = group?.label ??
+    channels.find((item) => item.channelId === channel.channelId)?.name ?? null;
   const openStage = () => {
     // On a Canvas the floating call panel is the call's place; elsewhere its voice stage is.
     if (openCanvasCallIfActive()) return;
-    void navigate(buildSpaceChannelRoute(channel.spaceId, channel.channelId), {
+    void navigate(group?.target ?? buildSpaceChannelRoute(channel.spaceId, channel.channelId), {
       state: productLocationState(accountId),
     });
   };

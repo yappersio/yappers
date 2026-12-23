@@ -1,5 +1,5 @@
 //! Delivery watermarks for the scoped protocol's double tick (ADR 0055 plan
-//! slice M07e1, owner decision 57): per chain of one of the local account's
+//! slice M07e1, decision 57): per chain of one of the local account's
 //! devices in one of its writer lanes -- (room, writer scope, author device,
 //! device generation) -- the highest `author_seq` a device of another
 //! account is known to hold together with every seq below it. A chain's

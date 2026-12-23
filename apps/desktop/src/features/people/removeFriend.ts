@@ -1,4 +1,4 @@
-// Remove friend (THEME2, owner 2026-09-28): ending a friendship from People
+// Remove friend (THEME2, decision 2026-09-28): ending a friendship from People
 // (an accepted contact's More and context menus) and from a Space member's
 // menu for a friend. The backend ends it on both sides (`remove_friend`);
 // either person may send a new request later, which the confirmation says

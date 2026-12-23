@@ -55,6 +55,9 @@ targets:
         CFBundleDisplayName: Yappers
         CFBundleShortVersionString: 0.0.3
         CFBundleVersion: "4"
+        # The owner's answer to App Store Connect (2026-12-23): only standard algorithms, not
+        # distributed in France, so no export documents are needed. Answer again before adding France.
+        ITSAppUsesNonExemptEncryption: false
         CFBundleURLTypes:
           - CFBundleURLName: io.yappers.app
             CFBundleURLSchemes: [yappers, yapjoin1]
@@ -73,6 +76,8 @@ targets:
     settings:
       base:
         ENABLE_BITCODE: false
+        # netdev (iroh) reads the system resolver's servers.
+        OTHER_LDFLAGS: $(inherited) -lresolv
         # Alternate app icons per look (lane app-icon, 2026-11-19). The
         # asset catalog supplies setAlternateIconName's names and Info.plist.
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIconSkyDark AppIconNightDark AppIconLensLight AppIconLensDark AppIconHorizonDark AppIconPixelLight AppIconPixelDark AppIconRelayDark AppIconTerminalDark"

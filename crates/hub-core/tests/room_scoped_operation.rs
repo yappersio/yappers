@@ -141,7 +141,7 @@ fn scoped_authority_excludes_private_public_refs_and_binds_writer_grants() {
     invalid.authority.authorizing_grant.operation_id = Some(RoomOperationId::from_bytes([6; 32]));
     assert!(invalid.validate_shape().is_err());
     // A writer lane names its author's membership incarnation, a public
-    // operation, never a channel operation (ADR 0055 owner decision 31).
+    // operation, never a channel operation (ADR 0055 decision 31).
     invalid = writer.clone();
     invalid.authority.authorizing_grant.kind = RoomScopedGrantKind::CHANNEL_OPERATION;
     assert!(invalid.validate_shape().is_err());

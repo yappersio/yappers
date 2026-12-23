@@ -36,7 +36,7 @@ describe.each(["en", "tr"] as const)("InlineAttachmentBody (%s)", (locale) => {
     expect(byRole(html, "button", locale === "en" ? "Play" : "Oynat")).not.toBeNull();
     expect(hasPart(render(), "inline-attachment", "poster")).toBe(false);
   });
-  // Owner 2026-12-14: a video with no poster is one centred Play over the well, never a file glyph
+  // Decision 2026-12-14: a video with no poster is one centred Play over the well, never a file glyph
   // beside it; the glyph stands alone only while nothing can play.
   it("marks a video without a poster with one centred Play, or the glyph alone when it cannot play", () => {
     const html = render();
@@ -77,7 +77,7 @@ describe("imageFrame", () => {
   });
 });
 
-// Owner 2026-12-04: a video or picture still arriving is one clean tile -- the well, and the
+// Decision 2026-12-04: a video or picture still arriving is one clean tile -- the well, and the
 // file's card as the tile's own footer with one caption line, the cancel at that line's end and
 // the download as a slim bar on the tile's bottom edge; no Play floats over it while it arrives.
 describe("a picture or video still arriving", () => {

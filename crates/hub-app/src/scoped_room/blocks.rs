@@ -24,7 +24,7 @@
 //! - **Presence and typing** from a blocked account are filtered: its
 //!   presence reads as a member's that hides its status, and it is never
 //!   shown typing.
-//! - **Yapps** (owner decision 2026-11-26): a block never filters a shared
+//! - **Yapps** (decision 2026-11-26): a block never filters a shared
 //!   Yapp's state or realtime: a blocked member's app updates apply and its
 //!   frames are delivered and forwarded like anyone's, so the state stays one
 //!   for every member. It only hides the card's summary line from that

@@ -31,7 +31,7 @@ use crate::{
     wire::{Ed25519Signature, WireVersion},
 };
 
-/// The most emoji one reactor's state holds on one message (owner decision
+/// The most emoji one reactor's state holds on one message (decision
 /// on #51).
 ///
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.

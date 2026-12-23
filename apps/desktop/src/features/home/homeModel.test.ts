@@ -43,12 +43,12 @@ function delivery(id: string, peer: string, atMs: number,
 describe("Home recent activity", () => {
   it("folds one person's alike deliveries into one line with a count, newest first", () => {
     const groups = groupRecentActivity([
-      delivery("1", "sam", 10), delivery("2", "sam", 30), delivery("3", "aiko", 20),
-      delivery("4", "sam", 40, "sent", "outgoing"), delivery("5", "sam", 5),
+      delivery("1", "serhan", 10), delivery("2", "serhan", 30), delivery("3", "aiko", 20),
+      delivery("4", "serhan", 40, "sent", "outgoing"), delivery("5", "serhan", 5),
     ], 6);
     expect(groups.map((group) => [group.peerAccountId, group.direction, group.count,
       group.latestMs])).toEqual([
-      ["sam", "outgoing", 1, 40], ["sam", "incoming", 3, 30], ["aiko", "incoming", 1, 20],
+      ["serhan", "outgoing", 1, 40], ["serhan", "incoming", 3, 30], ["aiko", "incoming", 1, 20],
     ]);
   });
 

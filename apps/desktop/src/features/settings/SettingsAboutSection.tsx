@@ -12,6 +12,9 @@ import emojiNotices from "../../shared/emoji/EMOJI-NOTICES.txt?raw";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { BUILTIN_STICKER_PACKS } from "../expressions/builtinStickerPacks";
 import { SettingsGroup, SettingsPage, SettingsTabs } from "./SettingsPage";
+import { quitApp } from "../../bridge/quitBridge";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { SettingsWindowsStartup } from "./SettingsWindowsStartup";
 import { SettingsUpdates } from "../updates/SettingsUpdates";
 import { SettingsExportLogs } from "./SettingsExportLogs";
@@ -54,6 +57,10 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
         </dl>
       </SettingsGroup>
       <SettingsWindowsStartup />
+      {!isMobileRuntime() && <SettingsGroup title={text.quitTitle}>
+        <p data-type="caption">{text.quitHint}</p>
+        <HubButton onClick={() => void quitApp()}>{text.quitAction}</HubButton>
+      </SettingsGroup>}
       </> },
       { id: "licences", label: text.tabLicences, content: <>
       <SettingsGroup title={text.fontsTitle}>

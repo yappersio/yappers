@@ -133,7 +133,7 @@ mod channel_access_tests;
 // by one, which only a private channel still leaves anyone out of.
 #[cfg(test)]
 mod channel_members;
-// ADR 0055 plan slice S41c, owner decisions 69 to 72: renaming a channel and
+// ADR 0055 plan slice S41c, decisions 69 to 72: renaming a channel and
 // setting its topic, deleting a channel, renaming and deleting the Space.
 mod channel_settings;
 #[cfg(test)]
@@ -152,10 +152,10 @@ mod edit_extension_tests;
 mod text_refs;
 #[cfg(test)]
 mod text_refs_tests;
-// ADR 0055 plan slice M07e1, owner decision 57: the delivery evidence behind
+// ADR 0055 plan slice M07e1, decision 57: the delivery evidence behind
 // the double tick, from authenticated sessions, and the watermarks it raises.
 mod delivery;
-// ADR 0055 plan slices S31b and S34a, owner decisions 28 and 33: kick, ban,
+// ADR 0055 plan slices S31b and S34a, decisions 28 and 33: kick, ban,
 // unban and leave, and the loss batches every revocation is authored in --
 // a Space revocation and its channel cutoff records as one batch.
 mod denial;
@@ -179,7 +179,7 @@ mod maintenance;
 // ADR 0055 plan slice S17b: the issuing device's dialable address a scoped
 // invite ticket and a scoped join link carry.
 mod endpoint_hint;
-// ADR 0055 plan slice S32, owner decision 20: a channel's key epochs, and
+// ADR 0055 plan slice S32, decision 20: a channel's key epochs, and
 // their rotation when a member loses access.
 mod epoch_rotation;
 #[cfg(test)]
@@ -192,7 +192,7 @@ mod hostile_receiver_tests;
 mod key_bundle;
 mod key_bundle_holders;
 mod key_bundle_sources;
-// ADR 0055 plan slices M11c and M11d, owner decision 36: live fan-out by
+// ADR 0055 plan slices M11c and M11d, decision 36: live fan-out by
 // PlumTree over the room's sessions, the only live fan-out since M11d.
 mod gossip;
 #[cfg(test)]
@@ -239,7 +239,7 @@ mod join;
 // 6e E2 and E3: the work and surge mode of joins through this device's links.
 mod join_catch_up;
 mod join_guard;
-// ADR 0055 plan slice S25b2, owner decision 23: creating a join link;
+// ADR 0055 plan slice S25b2, decision 23: creating a join link;
 // the session exchange itself lives in `join` and `session_runtime`.
 mod join_link;
 #[cfg(test)]
@@ -247,7 +247,7 @@ mod join_link_tests;
 // Test round 1, T8: a link holder's Space join preview, asked of the link's
 // device before any join and answered by it.
 mod join_preview;
-// ADR 0055 plan slice S25b1, owner decision 23: the join policy and the
+// ADR 0055 plan slice S25b1, decision 23: the join policy and the
 // device-local join request book's use cases.
 mod join_request;
 mod key_wanted;
@@ -316,7 +316,7 @@ mod purge;
 // publications without, by entitlement or loss, and whose objects a peer
 // may be sent.
 mod objects;
-// ADR 0055 plan slice S42c, owner decision 76: pinning, unpinning and listing
+// ADR 0055 plan slice S42c, decision 76: pinning, unpinning and listing
 // a channel's pinned messages.
 mod connected_peers;
 mod dashboard;
@@ -351,7 +351,7 @@ mod projection_tests;
 // channel objects a reader holds publications without.
 #[cfg(test)]
 mod pull_tests;
-// ADR 0055 plan slice S42c, owner decisions 73 to 75: reacting to a message,
+// ADR 0055 plan slice S42c, decisions 73 to 75: reacting to a message,
 // its reactors, and the reaction chips and pinned flag every message read
 // carries.
 mod reaction_states;
@@ -388,7 +388,7 @@ mod repair;
 mod replies;
 #[cfg(test)]
 mod replies_tests;
-// ADR 0055 plan slice S33b, owner decision 30: defining, assigning and
+// ADR 0055 plan slice S33b, decision 30: defining, assigning and
 // removing roles, and appointing and removing system Admins.
 mod roles;
 #[cfg(test)]
@@ -410,7 +410,7 @@ mod session_runtime;
 mod session_runtime_tests;
 #[cfg(test)]
 mod session_tests;
-// ADR 0055 plan slice S24b, owner decision 22: the members-only Space
+// ADR 0055 plan slice S24b, decision 22: the members-only Space
 // avatar's authoring, local custody and read -- its own sibling of
 // `attachment_authoring`/`attachment_export`/`attachment_permit`/`read_marker`
 // for the same reason those already are: a distinct concern riding the same
@@ -427,14 +427,14 @@ mod space_covers_tests;
 mod space_sounds;
 #[cfg(test)]
 mod space_sounds_tests;
-// ADR 0055 plan slices S37c and S37d, owner decisions 61, 62 and 67: the
+// ADR 0055 plan slices S37c and S37d, decisions 61, 62 and 67: the
 // account's Space directory this device keeps, the Spaces a LEFT from a
 // sibling hides, and how this device came to hold each Space.
 mod infrastructure;
 mod space_directory;
 #[cfg(test)]
 mod space_message_budget_tests;
-// Plan slice S44e (ADR 0055 owner decisions 77 to 81): who of a Space's
+// Plan slice S44e (ADR 0055 decisions 77 to 81): who of a Space's
 // members is online and when each was last seen -- device-signed presence
 // states held in memory and forwarded over the Space's sessions -- and the
 // link this device holds with them.
@@ -445,7 +445,7 @@ mod space_presence_tests;
 mod sticker_authoring;
 #[cfg(test)]
 mod sticker_tests;
-// ADR 0055 plan slice S34d, owner decisions 29, 32 and 33: the sweep that
+// ADR 0055 plan slice S34d, decisions 29, 32 and 33: the sweep that
 // completes, in a channel, the keys, records and rotations a batch admitted
 // from elsewhere could not carry there.
 mod sweep;
@@ -465,7 +465,7 @@ mod targeted_invites;
 pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
-// Plan slice S45b (ADR 0055 owner decisions 82 and 83): who is typing in
+// Plan slice S45b (ADR 0055 decisions 82 and 83): who is typing in
 // which text channel -- device-signed signals held in memory for seconds and
 // forwarded over the Space's sessions to the channel's readers.
 mod typing;
@@ -474,7 +474,7 @@ mod typing_tests;
 // P-PRESENCE-SCALE D2 and section 5: what this device has on screen, the
 // channel each session peer views, and the viewers of a channel.
 mod viewing;
-// Plan milestone M12, slice V5b (ADR 0055 owner decisions 43, 48 and 50):
+// Plan milestone M12, slice V5b (ADR 0055 decisions 43, 48 and 50):
 // this device's voice links to the other participants of its voice channel,
 // and the voice session its attached media runs over them.
 mod voice_links;
@@ -483,7 +483,7 @@ mod voice_links_tests;
 // P-VOICE-FORWARDERS: large calls end to end, many devices in one process.
 #[cfg(test)]
 mod voice_forward_tests;
-// Plan milestone M12, slice V4 (ADR 0055 owner decisions 43 and 45): who is
+// Plan milestone M12, slice V4 (ADR 0055 decisions 43 and 45): who is
 // in which voice channel -- device-signed voice states held in memory and
 // forwarded over the room's sessions to the channel's readers -- and this
 // device's own joins, leaves and flags.
@@ -940,7 +940,7 @@ pub enum ScopedRoomError {
         room_id: RoomId,
         account_id: AccountId,
     },
-    /// ADR 0055 plan slice S31b, owner decision 28: an effective ban holds
+    /// ADR 0055 plan slice S31b, decision 28: an effective ban holds
     /// `account_id` (`hub_room::GovernanceState::is_banned`) -- refused,
     /// before anything is signed, for an invite naming it, its own
     /// acceptance, a join request it makes, and a second ban of it. Only an
@@ -960,7 +960,7 @@ pub enum ScopedRoomError {
         room_id: RoomId,
         account_id: AccountId,
     },
-    /// ADR 0055 plan slice S33b, owner decision 30: `role_id` names no role
+    /// ADR 0055 plan slice S33b, decision 30: `role_id` names no role
     /// that stands in this device's local state -- never defined here, its
     /// definition without effect, or deleted -- refused before anything is
     /// signed by every role use case that names a role, the same "names
@@ -1012,7 +1012,7 @@ pub enum ScopedRoomError {
     },
     /// Plan slice V4: [`ScopedRoomUseCases::join_voice`]'s refusal, before
     /// anything is signed, when `account_id` has no voice standing in
-    /// `channel_id` (ADR 0055 owner decision 43,
+    /// `channel_id` (ADR 0055 decision 43,
     /// [`hub_room::GovernanceState::voice_standing`]): the channel is no
     /// voice channel this device knows, the account does not read it, or it
     /// lacks `join_voice`.
@@ -1340,7 +1340,7 @@ pub enum ScopedRoomError {
     /// Polls: a poll body failed its own shape check.
     #[error(transparent)]
     Poll(#[from] hub_core::direct_message::DirectMessagePollError),
-    /// ADR 0055 plan slice S41c, owner decision 71: `channel_id` is deleted
+    /// ADR 0055 plan slice S41c, decision 71: `channel_id` is deleted
     /// here, so nothing is written to it or read of its content any more
     /// (`channel_settings::require_live_channel`).
     #[error("room {room_id:?} channel {channel_id:?} is deleted")]
@@ -1348,7 +1348,7 @@ pub enum ScopedRoomError {
         room_id: RoomId,
         channel_id: RoomChannelId,
     },
-    /// ADR 0055 plan slice S41c, owner decision 72: the Space is deleted
+    /// ADR 0055 plan slice S41c, decision 72: the Space is deleted
     /// here, so nothing is written to it or read of its channels any more,
     /// beside leaving it (`channel_settings::require_live_space`).
     #[error("room {room_id:?} is deleted")]
@@ -1595,18 +1595,18 @@ pub enum ScopedRoomError {
         room_id: RoomId,
         channel_id: RoomChannelId,
     },
-    /// ADR 0055 plan slice S24b, owner decision 22:
+    /// ADR 0055 plan slice S24b, decision 22:
     /// [`space_avatar::ScopedRoomUseCases::set_space_avatar`]'s own image
     /// validation failure (`hub_net::validate_room_avatar`) -- format, size,
     /// dimensions or trailing-data violations, checked before any blob work.
     #[error(transparent)]
     SpaceAvatarImage(#[from] hub_net::RoomAvatarValidationError),
-    /// ADR 0055 plan slice S24b, owner decision 22: a fault encrypting or
+    /// ADR 0055 plan slice S24b, decision 22: a fault encrypting or
     /// opening a Space avatar's ciphertext
     /// ([`hub_crypto::encrypt_space_avatar`]/[`hub_crypto::open_space_avatar`]).
     #[error(transparent)]
     SpaceAvatarCrypto(#[from] hub_crypto::SpaceAvatarCryptoError),
-    /// ADR 0055 plan slice S24b, owner decision 22:
+    /// ADR 0055 plan slice S24b, decision 22:
     /// [`space_avatar::ScopedRoomUseCases::space_avatar_image`]'s own typed
     /// refusal when `room_id`'s Space has a current avatar but this device
     /// has not fetched its ciphertext yet -- the avatar counterpart of
@@ -1772,7 +1772,7 @@ impl ScopedRoomUseCases {
     /// Creates a brand-new Space: `SPACE_CREATED` as this device's first
     /// operation in the Space's own governance scope, with a fresh
     /// entropy-drawn nonce so no other account can claim the derived room
-    /// id (G1/owner decision 13). Default member permissions are view plus
+    /// id (G1/decision 13). Default member permissions are view plus
     /// send (G5); the owner itself holds every assignable bit
     /// (`GovernanceState::permission_of`), not a mask stored here.
     pub fn create_space(
@@ -1909,7 +1909,7 @@ impl ScopedRoomUseCases {
 
     /// Creates an open channel: [`Self::create_channel_with_access`] with a
     /// read-write grant to everyone, so every current and future member
-    /// reads and writes it (ADR 0055 plan slice S34d, owner decision 32).
+    /// reads and writes it (ADR 0055 plan slice S34d, decision 32).
     pub fn create_channel(
         &self,
         device: &DeviceKeyBundle,
@@ -1954,7 +1954,7 @@ impl ScopedRoomUseCases {
     /// the Admin class, the creator and the members and role holders
     /// `access` names read it, and no other member learns it exists. A grant
     /// to everyone read-only beside a role's read-write one makes an
-    /// announcement channel (owner decision 34).
+    /// announcement channel (decision 34).
     ///
     /// Refused before anything is signed, as a typed [`ScopedRoomError`]: a
     /// device whose account is no member ([`ScopedRoomError::NotSpaceMember`]);
@@ -1978,7 +1978,7 @@ impl ScopedRoomUseCases {
         self.create_channel_of_type(device, room_id, name, text, None, access, now_ms)
     }
 
-    /// Creates a voice channel (plan milestone M12, ADR 0055 owner decision
+    /// Creates a voice channel (plan milestone M12, ADR 0055 decision
     /// 43): exactly [`Self::create_channel_with_access`]'s batch, open or
     /// private by the same rule, for a channel whose type is voice for good.
     /// Its readers take part in it by their voice standing
@@ -3850,7 +3850,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Builds and signs the invited account's own `TARGET_INVITE_ACCEPTED`
-    /// operation from `ticket` and `request` (G3/owner decision 16: the
+    /// operation from `ticket` and `request` (G3/decision 16: the
     /// invited account authors its own acceptance), without reading or
     /// mutating any local scoped-room state and without committing
     /// anything. Unlike [`Self::accept_join`], this never goes through
@@ -4001,7 +4001,7 @@ impl ScopedRoomUseCases {
     /// Opens this device's writer lane for `channel_id`
     /// (`WRITER_LANE_CONTROL` OPENED): the lane of the caller's own current
     /// membership incarnation, while it holds access to the channel (ADR 0055
-    /// plan slice S34b, owner decision 31). Idempotent, matching the "ensure"
+    /// plan slice S34b, decision 31). Idempotent, matching the "ensure"
     /// naming: a lane this device's local state already shows open is
     /// reported as success without authoring anything. The reducer itself
     /// would admit a second `OPENED` as a no-op (ADR 0055 plan slice S28b),
@@ -4159,6 +4159,18 @@ impl ScopedRoomUseCases {
                         .iter()
                         .map(|acceptance| acceptance.operation_id),
                 );
+            // What it writes after a lifted timeout rests on the lift: a member that does not
+            // hold it yet waits for it instead of judging the message still timed out.
+            // One still in force needs no basis: nothing is written under it.
+            let moderation = state.moderation();
+            let lifted = moderation
+                .timeout_until_at(lane.account_id, now_ms)
+                .is_none();
+            let timeouts = moderation
+                .timeouts_of(lane.account_id)
+                .iter()
+                .filter(|_| lifted)
+                .map(|timeout| timeout.operation_id);
             let losses = hub_room::lane_losses(state, &lane);
             for loss in losses
                 .into_iter()
@@ -4168,6 +4180,7 @@ impl ScopedRoomUseCases {
                 .chain(filters)
                 .chain(pacing)
                 .chain(onboarding)
+                .chain(timeouts)
             {
                 if stale {
                     break;
@@ -4198,11 +4211,11 @@ impl ScopedRoomUseCases {
     }
 
     /// Frames `text` as a [`ChannelMessagePayload`] (ADR 0055 plan slice
-    /// S23, owner decision 21; see [`channel_message_payload`]) and encrypts
+    /// S23, decision 21; see [`channel_message_payload`]) and encrypts
     /// that framed body as one channel object (S2, at most 32 KiB), authors
     /// the `MESSAGE` operation carrying its `MESSAGE_CREATED` publication in
     /// the author's writer lane, and commits it with no per-message key
-    /// grant at all (ADR 0055 owner decision 20): the content key is
+    /// grant at all (ADR 0055 decision 20): the content key is
     /// instead derived from the channel's current epoch key
     /// ([`hub_crypto::derive_channel_message_key`], via
     /// [`hub_crypto::encrypt_channel_object_with_epoch`]), which every
@@ -5589,7 +5602,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Resolves this device's own usable key for `epoch_id` in `channel_id`
-    /// (ADR 0055 owner decision 20): the process-local cache
+    /// (ADR 0055 decision 20): the process-local cache
     /// (`registry::ScopedRoomRuntime::cached_channel_epoch_key`) if this
     /// process has already opened it this run, else a compact grant sealed to
     /// this device by a writer-lane `KEYS_SEALED` (P-KEY-BUNDLE D4) or a
@@ -6143,7 +6156,7 @@ impl ScopedRoomUseCases {
     }
 
     /// The local account's other active devices (ADR 0055 plan slice S37d,
-    /// owner decision 63), each with its dialable endpoint, by device id: the
+    /// decision 63), each with its dialable endpoint, by device id: the
     /// local account's current manifest without the device `device_id` at
     /// `generation`, this one.
     pub(super) fn sibling_devices(
@@ -6893,7 +6906,7 @@ fn sent_by_receipt(
 }
 
 /// Builds this slice's own [`ChannelMessagePayload`] from a caller's plain
-/// `text` (ADR 0055 plan slice S23, owner decision 21), for the text-only
+/// `text` (ADR 0055 plan slice S23, decision 21), for the text-only
 /// authoring behind [`ScopedRoomUseCases::send_text`],
 /// [`ScopedRoomUseCases::send_reply`] and [`ScopedRoomUseCases::edit_text`],
 /// so `attachments` is always empty here: a message with attachments is
@@ -7025,7 +7038,7 @@ fn accepted_authority_with_history(
 }
 
 /// Refuses content in a voice channel before anything is signed (plan
-/// milestone M12, ADR 0055 owner decision 43), with the reason the content
+/// milestone M12, ADR 0055 decision 43), with the reason the content
 /// index would reject it with: a voice channel carries no messages, edits,
 /// attachments, reactions or tombstones. Content in a deleted channel or
 /// Space is refused first (ADR 0055 plan slice S41c,

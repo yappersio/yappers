@@ -1,4 +1,4 @@
-//! Owner 2026-11-22: a holder keeps a full 16 MiB backup for every friend it trusts, with no
+//! Decision 2026-11-22: a holder keeps a full 16 MiB backup for every friend it trusts, with no
 //! total across them, and refuses only on a full disk, telling the owner so.
 use super::*;
 use hub_core::account_backup::{AccountBackupVersion, MAX_ACCOUNT_BACKUP_BYTES};

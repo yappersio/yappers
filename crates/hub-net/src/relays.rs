@@ -28,6 +28,7 @@
 mod fallback;
 mod last_resort;
 mod liveness;
+mod stranded;
 pub(crate) mod trusted;
 pub(crate) mod unreachable;
 
@@ -353,7 +354,7 @@ impl RelayChoice {
 }
 
 /// The operator's relays the build ships with (plan milestone M15): the
-/// project's own `iroh-relay` 1.3.0 on its regional nodes, named
+/// project's own `iroh-relay` 1.7.0 on its regional nodes, named
 /// `<region>-<n>.relay.yappers.io` (`deploy/selfhost/relay-node.sh`), Europe
 /// first. Each serves HTTPS on 443 and QUIC address discovery on the default
 /// port. iroh homes a device on the one with the lowest recent latency.
@@ -363,7 +364,7 @@ pub const BUNDLED_RELAY_URLS: &[&str] = &[
 ];
 
 /// The operator's pkarr relays the build ships with: the project's own
-/// `iroh-dns-server` 1.3.0 on each regional node, serving pkarr over HTTPS on
+/// `iroh-dns-server` 1.7.0 on each regional node, serving pkarr over HTTPS on
 /// port 8443 behind nginx, and the only ones the build uses. Every public
 /// endpoint publishes its address record to each and looks peers up on all
 /// of them at once (`crate::endpoint`), and short codes are written to each

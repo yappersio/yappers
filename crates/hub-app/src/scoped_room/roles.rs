@@ -34,7 +34,7 @@
 //! Admin no longer reads.
 //!
 //! An assignment or an appointment gives its subject channels too (ADR 0055
-//! plan slice S34d, owner decision 32), so its batch carries the keys: an
+//! plan slice S34d, decision 32), so its batch carries the keys: an
 //! assignment seals the current epoch of every channel this device reads
 //! that the assigned role's grant opens to the subject -- every retained
 //! epoch when that grant gives the whole history (plan slice S35) -- and an

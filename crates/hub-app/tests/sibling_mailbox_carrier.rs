@@ -1324,7 +1324,7 @@ async fn a_returning_sibling_lists_a_space_its_account_joined_while_it_was_away(
     .expect("a returning sibling's Space catch-up must not hang");
 }
 
-/// Owner decision 2026-11-21: a phone and a desktop rarely online together. d1 reads a Space
+/// Decision 2026-11-21: a phone and a desktop rarely online together. d1 reads a Space
 /// channel while d2 is away, then goes away itself; d2 comes back alone and shows the channel
 /// read, from the account's own mailbox alone: no sibling was online to sync it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

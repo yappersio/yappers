@@ -1,4 +1,4 @@
-// The startup picker (#156, owner decision 2026-11-15): when no account opens
+// The startup picker (#156, decision 2026-11-15): when no account opens
 // by itself the app starts here, with every account listed, its state line,
 // its "Open at start" checkbox and Add account. It reuses the account row
 // pieces of the switcher and renders in the pre-product frame, so every look

@@ -76,7 +76,7 @@ export function resizeSeedWords(words: readonly string[], count: number): string
 }
 
 /**
- * What the import screen flags while words go in (F03: typing is progress, not a mistake):
+ * What the import screen flags while words go in (review F03: typing is progress, not a mistake):
  * a word that cannot be a recovery word once its field is left (never the one being typed), and
  * the 12-or-24 rule once Continue is pressed or a phrase is pasted (`countChecked`), or at once
  * when a paste brought more words than the fields hold.

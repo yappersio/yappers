@@ -182,7 +182,7 @@ export const HomeRoute = memo(function HomeRoute({
             </HubButton>}
           </div>
         </HomeHero>
-        {/* Needs attention leads the row (owner 2026-09-29: the call, requests and unread Spaces
+        {/* Needs attention leads the row (decision 2026-09-29: the call, requests and unread Spaces
             come first); with something to show it takes the whole row (styles/features/home.css). */}
         <div data-scope="home" data-part="panels"
           className="hub-has-scope hub-scope-home hub-has-part hub-part-panels"

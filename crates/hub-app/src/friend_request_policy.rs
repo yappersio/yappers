@@ -1,5 +1,5 @@
 //! Backlog item 7h: who may send this account a friend request, and the proof of work asked
-//! of strangers (owner decision, 2026-10-07).
+//! of strangers (decision, 2026-10-07).
 //!
 //! ## Who may send
 //!
@@ -9,7 +9,7 @@
 //!   through its friend invite -- a friend code, a link or a QR code;
 //! - members of Spaces we share: a current member of a Space this account is a member of.
 //!   Its request is judged by this switch alone, whatever route it came by: member cards carry
-//!   no friend code (owner decision R-FRIEND-1, 2026-10-06), and a co-member fetches the friend
+//!   no friend code (decision R-FRIEND-1, 2026-10-06), and a co-member fetches the friend
 //!   invite from this account's device over the Space session, which hands it out only while
 //!   this switch is on (`account_short_codes::member_friend_invite`). US-01: a Space counts
 //!   only while its members hold fewer than 32 of the requests waiting here
@@ -48,7 +48,7 @@
 //! sender nothing, so the level asked is the same for every stranger: a sender is never held to
 //! a level it cannot read.
 //!
-//! Per sender (owner 2026-11-22): a receiver has no request budget of its own, so a popular
+//! Per sender (decision 2026-11-22): a receiver has no request budget of its own, so a popular
 //! person receives from any number of distinct senders, and the sender pays the work. Each
 //! stranger sender gets [`REQUESTS_PER_SENDER_PER_HOUR`] requests an hour and
 //! [`VERIFICATIONS_PER_SENDER`] verifications a minute. A strike is a request with forged work
@@ -93,7 +93,7 @@ pub const RAISE_GRACE_MS: u64 = 10 * 60 * 1_000;
 /// Verifications one sender account gets per window.
 pub const VERIFICATIONS_PER_SENDER: u16 = 4;
 const VERIFICATION_WINDOW_MS: u64 = 60_000;
-/// Requests one stranger sender gets here an hour without strikes (owner 2026-11-22: about 200
+/// Requests one stranger sender gets here an hour without strikes (decision 2026-11-22: about 200
 /// an hour per sender; the mailbox applies the same rule, with a smaller share for a new
 /// account).
 pub const REQUESTS_PER_SENDER_PER_HOUR: u16 = 200;
@@ -772,7 +772,7 @@ mod tests {
         assert!(FriendRequestSources::default().needs_space(BASE_WORK_BITS));
     }
 
-    /// Owner 2026-11-22: verifications and requests are limited per sender only; any number of
+    /// Decision 2026-11-22: verifications and requests are limited per sender only; any number of
     /// distinct senders are verified in the same minute.
     fn account(marker: u32) -> AccountId {
         let mut bytes = [0_u8; 32];
@@ -780,7 +780,7 @@ mod tests {
         AccountId::from_bytes(bytes)
     }
 
-    /// Owner 2026-11-22: verifications and requests are limited per sender only; any number of
+    /// Decision 2026-11-22: verifications and requests are limited per sender only; any number of
     /// distinct senders are counted, and none escapes its counter however many there are.
     #[test]
     fn per_sender_counters_never_evict_or_let_a_sender_bypass() {

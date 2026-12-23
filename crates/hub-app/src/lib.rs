@@ -967,7 +967,7 @@ pub struct HubApp {
     content_reconciliation_owner: tokio::sync::Mutex<()>,
     content_reconciliation_wake: tokio::sync::Notify,
     physical_gc_recovery_cursor: Mutex<Option<hub_store::PhysicalBlobKey>>,
-    /// Owner decision 2026-10-24: the cache limits held as copies arrive.
+    /// Decision 2026-10-24: the cache limits held as copies arrive.
     content_custody_arrivals: content_resource_policy::CustodyArrivals,
     /// R6-I-06: the channels whose cards showed each file available.
     content_custody_shown: content_resource_policy::ShownCopies,

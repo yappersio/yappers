@@ -1,4 +1,4 @@
-//! Plan slice S45b (ADR 0055 owner decisions 82 and 83): who is typing in
+//! Plan slice S45b (ADR 0055 decisions 82 and 83): who is typing in
 //! which text channel. Typing signals are ephemeral: every one lives in this
 //! app's memory ([`ScopedTyping`], held by the registry) for seconds, and
 //! nothing of them is ever stored.
@@ -135,7 +135,7 @@ impl Default for ScopedTyping {
 }
 
 struct TypingBook {
-    /// The typing-indicator setting (owner decision 83).
+    /// The typing-indicator setting (decision 83).
     enabled: bool,
     rooms: BTreeMap<RoomId, RoomTyping>,
     /// The creation time of this device's last signal.
@@ -615,7 +615,7 @@ pub(super) fn drop_lost_standing(app: &Arc<HubApp>, room_id: RoomId) {
 
 impl ScopedRoomUseCases {
     /// This device types in `channel_id` of `room_id` or stops (plan slice
-    /// S45b, ADR 0055 owner decision 82; see `typing`'s module doc): while
+    /// S45b, ADR 0055 decision 82; see `typing`'s module doc): while
     /// `typing`, a signal at most once per [`TYPING_REPEAT_DUE_MS`], for a
     /// caller asking every [`TYPING_REPEAT_MS`]; when not, one `STOPPED`
     /// signal after a typing one. Each goes to every session whose
@@ -775,7 +775,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Whether this device sends and shows typing (plan slice S45b, ADR 0055
-    /// owner decision 83); on until [`Self::set_typing_indicators`] turns it
+    /// decision 83); on until [`Self::set_typing_indicators`] turns it
     /// off.
     #[must_use]
     pub fn typing_indicators(&self) -> bool {
@@ -783,7 +783,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Turns the typing-indicator setting on or off (plan slice S45b, ADR
-    /// 0055 owner decision 83). Off, this device sends nothing and shows
+    /// 0055 decision 83). Off, this device sends nothing and shows
     /// nothing: every channel showing typers is told it has none, and its
     /// own signals end on their peers' deadlines.
     pub fn set_typing_indicators(&self, enabled: bool) {

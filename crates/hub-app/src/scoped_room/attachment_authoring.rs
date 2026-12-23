@@ -415,7 +415,7 @@ struct StagedAttachment {
 
 impl ScopedRoomUseCases {
     /// Sends a message with `text` and/or `attachments` (ADR 0055 plan
-    /// slice S23b2, owner decision 21): [`Self::stage_attachments`] then
+    /// slice S23b2, decision 21): [`Self::stage_attachments`] then
     /// [`Self::commit_staged_attachments`], back to back (ADR 0055 plan
     /// slice S23d), for a caller with no lock of its own to release between
     /// the two. Every attachment is encrypted under the channel's current

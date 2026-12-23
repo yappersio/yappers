@@ -23,7 +23,7 @@ export const onboardingMessages = {
   experienceTitle: "Choisis ton ambiance",
   experienceSubtitle: "Tu pourras changer d'apparence dans les réglages.",
   continue: "Continuer",
-  // Permissions (phone only, owner 2026-10-25): asked once here, before the first call or message.
+  // Permissions (phone only, decision 2026-10-25): asked once here, before the first call or message.
   permissionsTitle: "Autorise le micro et les notifications",
   permissionsLead: "Les appels et les salons vocaux ont besoin du micro, et les notifications t'avertissent des nouveaux messages. Tu pourras changer les deux plus tard dans les réglages.",
   permissionMicrophone: "Microphone",
@@ -174,8 +174,8 @@ export const onboardingMessages = {
   comparisonJoinerStep: "Ton autre appareil affiche quatre mots. Continue seulement s'ils sont identiques.",
   comparisonJoinerAccount: "Adhésion à",
   comparisonNoName: "Aucun nom",
-  comparisonMatch: "Ils correspondent",
-  comparisonMismatch: "Ils ne correspondent pas",
+  comparisonMatch: "Identiques",
+  comparisonMismatch: "Différents",
   comparisonJoinerConfirmed: "Confirme maintenant sur ton autre appareil.",
   comparisonWhy: "Pourquoi des mots ?",
   comparisonWhyBody:

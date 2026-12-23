@@ -176,7 +176,7 @@ impl DesktopAudioBridge for HubDesktopAudioBridge {
 
     fn submit_capture(&mut self, frame: DesktopAudioCaptureFrame) -> bool {
         let (pcm, _, discontinuous) = frame.into_parts();
-        let timestamp = self.media.next_capture_timestamp_us();
+        let timestamp = self.media.next_capture_timestamp_us(discontinuous);
         let Ok(frame) = AudioCaptureFrame::new(pcm, timestamp) else {
             return false;
         };

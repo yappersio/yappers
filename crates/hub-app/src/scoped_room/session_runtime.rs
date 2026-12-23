@@ -21,7 +21,7 @@
 //!   most 128 members, wrapping once, before eligibility filters. Private
 //!   reader candidates come directly from a cover cached by the committed
 //!   governance revision, so a rare reader can enter beyond that sample.
-//! - Under a bound (ADR 0055 plan slice S27, owner decision 24; see
+//! - Under a bound (ADR 0055 plan slice S27, decision 24; see
 //!   [`ScopedSessionFanout`]'s own `Default` impl), this device does
 //!   **not** dial every other current member -- see [`reconcile_targets`]'s
 //!   own doc for the full bounded selection: per room, at most 5
@@ -81,7 +81,7 @@
 //!   irrelevant for the responder role, see that function's own doc) drives
 //!   either the join exchange or the ordinary sync loop as appropriate --
 //!   this runtime never has to branch on that itself. The one exception
-//!   (ADR 0055 plan slice S27, owner decision 24): a peer this handshake
+//!   (ADR 0055 plan slice S27, decision 24): a peer this handshake
 //!   classifies an ordinary `Member`, in a room whose member places on this
 //!   device are full -- 15 accounts ([`ScopedSessionFanout::inbound_limit_per_room`]),
 //!   twice that many devices (SW-18) -- is refused a typed `BUSY` close
@@ -306,7 +306,7 @@
 //! or removal another device of the account recorded -- is hidden unless it
 //! needs sync: its sessions end, dials to it land in nothing, its sweep
 //! watcher stops, and it is dialed for no more, a fetch's targeted dial
-//! included; this device leaves its voice channel there. Owner decision
+//! included; this device leaves its voice channel there. Decision
 //! (2026-10-25): it must look like a Space this device never held, so any
 //! other account dialing for it, member or not, runs the governance
 //! catch-up a Space this device holds nothing of gets, blind to what it
@@ -596,8 +596,8 @@ const DORMANT_RETRY: Duration = Duration::from_secs(6 * 60 * 60);
 const PROTOCOL_RETRY: Duration = REDIAL_BACKOFF_CAP;
 
 /// Bounds on how many members of a Space this device keeps sessions with,
-/// per room (ADR 0055 plan slice S27, owner decision 24 -- read
-/// `docs/adr/0055-public-mvp-protocol.md`, item 24 under "Owner decisions").
+/// per room (ADR 0055 plan slice S27, decision 24 -- read
+/// `docs/adr/0055-public-mvp-protocol.md`, item 24 under "Decisions").
 ///
 /// Before this slice, [`reconcile_targets`] dialed *every* other current
 /// member of every Space, so a device in a large Space held one session per
@@ -615,9 +615,9 @@ const PROTOCOL_RETRY: Duration = REDIAL_BACKOFF_CAP;
 /// across restarts and membership churn, never this type itself.
 ///
 /// This bounded set is also the exact transport iroh-gossip's `proto`
-/// PlumTree runs over since milestone M11 (owner decision 36, see
+/// PlumTree runs over since milestone M11 (decision 36, see
 /// [`super::gossip`]), with this dialing choosing the active view in
-/// HyParView's place; see the ADR's own text for owner decision 24.
+/// HyParView's place; see the ADR's own text for decision 24.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ScopedSessionFanout {
     /// How many *other* current members of a room this device keeps a
@@ -657,7 +657,7 @@ impl Default for ScopedSessionFanout {
     }
 }
 
-/// ADR 0055 plan slice M11f (owner decision 35 as the M11 design amends
+/// ADR 0055 plan slice M11f (decision 35 as the M11 design amends
 /// it): how many live sessions with fellow readers each private channel this
 /// device reads keeps -- or all of its other readers, when it has fewer. See
 /// [`PrivateChannelCover`].
@@ -704,7 +704,7 @@ struct Introduction {
     accounts: Vec<AccountId>,
 }
 
-/// ADR 0055 plan slice S34f (owner decisions 32 and 35): the introductions
+/// ADR 0055 plan slice S34f (decisions 32 and 35): the introductions
 /// use cases ask of each local account's session runtime. A channel's scope
 /// and grants travel only to its readers, so an account newly given a
 /// private channel learns it exists only from a session with one of them,
@@ -878,7 +878,7 @@ impl ScopedIntroductions {
 }
 
 /// The private channels of one room this device reads, each by its other
-/// current readers (ADR 0055 plan slice M11f, owner decisions 35 and 37):
+/// current readers (ADR 0055 plan slice M11f, decisions 35 and 37):
 /// only a channel's readers may relay it, so each keeps
 /// [`PRIVATE_CHANNEL_COVER`] live sessions whose peer reads it too -- or all
 /// of its other readers, when it has fewer. [`reconcile_targets`] dials the
@@ -1110,7 +1110,7 @@ pub enum ScopedInviteRedemptionError {
 }
 
 /// Outcome of [`ScopedRoomSessionRuntime::redeem_join_link`] (ADR 0055 plan
-/// slice S25b2, owner decision 23).
+/// slice S25b2, decision 23).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopedJoinLinkRedemption {
     /// The link device admitted this account as a member in this same
@@ -1121,7 +1121,7 @@ pub enum ScopedJoinLinkRedemption {
     Joined(RoomId),
     /// The request was stored durably on the link device; nothing was
     /// installed here. This account learns the outcome only by redeeming
-    /// the same link again later (owner decision 23: nothing is pushed to
+    /// the same link again later (decision 23: nothing is pushed to
     /// a non-member).
     RequestPending(RoomId),
     /// 0.0.1 test #165: no member answered the link, so the join is queued
@@ -1264,7 +1264,7 @@ enum RuntimeCommand {
         cancel: CancellationToken,
         reply: oneshot::Sender<Result<RoomId, ScopedInviteRedemptionError>>,
     },
-    /// ADR 0055 plan slice S25b2, owner decision 23: redeem a join link --
+    /// ADR 0055 plan slice S25b2, decision 23: redeem a join link --
     /// see [`ScopedRoomSessionRuntime::redeem_join_link`]'s own doc. Unlike
     /// `RedeemInvite`, this carries no account id at all: a join link names
     /// only a room and an endpoint, so there is nothing to key an in-flight
@@ -1275,7 +1275,7 @@ enum RuntimeCommand {
         cancel: CancellationToken,
         reply: oneshot::Sender<Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError>>,
     },
-    /// ADR 0055 plan slice S23c2a, owner decision 21: forward a requester's
+    /// ADR 0055 plan slice S23c2a, decision 21: forward a requester's
     /// attachment-permit request onto `peer_account_id`'s own live session
     /// in `room_id`, if one currently exists -- see
     /// [`ScopedRoomSessionRuntime::request_attachment_permit`]'s own doc.
@@ -1314,7 +1314,7 @@ enum RuntimeCommand {
         peer_account_id: AccountId,
         reply: oneshot::Sender<Result<RoomScopedMemberInviteCard, sync::ScopedMemberInviteError>>,
     },
-    /// ADR 0055 plan slice S27, owner decision 24: ensure a session with one
+    /// ADR 0055 plan slice S27, decision 24: ensure a session with one
     /// specific `(room_id, peer_account_id)`, outside the ordinary fan-out
     /// target and ignoring any retry cooldown -- see
     /// [`ScopedRoomSessionRuntime::ensure_session_with`]'s own doc and the
@@ -1770,7 +1770,7 @@ impl ScopedRoomSessionClient {
         .await
     }
 
-    /// ADR 0055 plan slice S23c2a, owner decision 21: requests a one-use
+    /// ADR 0055 plan slice S23c2a, decision 21: requests a one-use
     /// scoped attachment permit from `peer_account_id`'s own live session in
     /// `room_id`, over that exact authenticated session -- forwarded into
     /// this runtime's own loop the same way [`Self::redeem_invite`] is (see
@@ -1937,7 +1937,7 @@ impl ScopedRoomSessionClient {
         reply_rx.await.unwrap_or_default()
     }
 
-    /// ADR 0055 plan slice S27, owner decision 24: ensures this account
+    /// ADR 0055 plan slice S27, decision 24: ensures this account
     /// holds a live session with `peer_account_id` in `room_id`, dialing one
     /// now if none is already live or already in flight -- outside this
     /// room's ordinary fan-out target
@@ -2575,7 +2575,7 @@ const MAX_MEMBER_DEVICE_SESSIONS: usize = 2;
 /// new session before it may be reaped.
 const EVICTION_GRACE: Duration = Duration::from_secs(30);
 
-/// Per-room session accounting behind owner decision 24's inbound cap
+/// Per-room session accounting behind decision 24's inbound cap
 /// ([`ScopedSessionFanout::inbound_limit_per_room`]), shared between `run`
 /// and every [`run_inbound_accept`] task it spawns (ADR 0055 plan slices S27
 /// and S27c). A room counts its member places by account and by device
@@ -3109,7 +3109,7 @@ async fn run(
     // ADR 0055 plan slice S27: the most recent instant this runtime
     // installed a session with each pair, in either direction -- the
     // candidate order [`reconcile_targets`] prefers before falling back to
-    // a random pick among the rest (owner decision 24: "preferring members
+    // a random pick among the rest (decision 24: "preferring members
     // it recently completed a session with"). Disconnected history is bounded per room;
     // live pairs keep their preference until their last slot ends.
     let mut recent: BTreeMap<SessionKey, Instant> = BTreeMap::new();
@@ -4432,7 +4432,7 @@ async fn run(
                     // is no member to fetch from, and a blocked account's
                     // devices are dialed for nothing (plan slice S40), nor is
                     // anyone for a Space the account's directory hides here
-                    // (owner decision 2026-10-25).
+                    // (decision 2026-10-25).
                     Some(RuntimeCommand::EnsureSession {
                         room_id,
                         peer_account_id,
@@ -5062,7 +5062,7 @@ fn note_local_authority_change(
 /// ADR 0055 plan slice S37c: ends every session of a Space `directory`
 /// hides (`space_directory::space_hidden`): a leave or removal another
 /// device of the local account recorded. No retry follows: the reconcile
-/// pass dials nobody for a hidden Space. Owner decision (2026-10-25): this
+/// pass dials nobody for a hidden Space. Decision (2026-10-25): this
 /// device leaves its voice channel there too, so its voice links answer for
 /// the Space as for one it never held.
 async fn stop_hidden_space_sessions(
@@ -5246,7 +5246,7 @@ async fn stop_off_screen_excess_sessions(
 }
 
 /// [`space_hidden_here`] by [`directory_now`]: a Space it hides is dialed
-/// for nothing, whatever asks (owner decision 2026-10-25).
+/// for nothing, whatever asks (decision 2026-10-25).
 fn hidden_here(
     app: &Arc<HubApp>,
     local_account_id: AccountId,
@@ -5260,7 +5260,7 @@ fn hidden_here(
 
 /// The runtime's last Space directory read, else one read now: until the
 /// runtime's own read succeeds -- its first can fail -- the accept path and a
-/// targeted dial still hide what the directory hides (owner decision
+/// targeted dial still hide what the directory hides (decision
 /// 2026-10-25). `None` only while no read succeeds.
 fn directory_now(
     app: &Arc<HubApp>,
@@ -6987,7 +6987,7 @@ fn log_sibling_window_reset(key: SessionKey, attempts: u32) {
     }
 }
 
-/// Multi-account Seeder (owner decision 2026-11-20): how many outbound sessions a serving-only
+/// Multi-account Seeder (decision 2026-11-20): how many outbound sessions a serving-only
 /// app keeps in a Space: the off-screen target in a Space its owner mirrors, none elsewhere,
 /// where it only answers whoever dials it.
 pub(super) const fn seeder_outbound_target(mirrored: bool) -> usize {
@@ -7604,7 +7604,7 @@ async fn redeem_over_dial(
 }
 
 /// One caller-driven [`ScopedRoomSessionRuntime::redeem_join_link`] attempt
-/// (ADR 0055 plan slice S25b2, owner decision 23) -- mirrors
+/// (ADR 0055 plan slice S25b2, decision 23) -- mirrors
 /// [`run_redemption_attempt`] closely (dial the full address the link's own
 /// hint carries, ADR 0055 plan slice S17b, then run a
 /// dial/handshake/join-link sequence bounded by
@@ -7875,7 +7875,7 @@ async fn run_inbound_accept_inner(
     // ADR 0055 plan slice S37c: a Space the account's directory hides takes
     // no session from a device of the account itself, as this device dials
     // nobody for it. Any other account's handshake classed it `Hidden`
-    // (owner decision 2026-10-25): its catch-up below answers it as a Space
+    // (decision 2026-10-25): its catch-up below answers it as a Space
     // this device never held, with no refusal of its own.
     let hidden = peer_account_id == local_account_id
         && current_directory
@@ -7894,7 +7894,7 @@ async fn run_inbound_accept_inner(
         let _ = sync::refuse_inbound_unauthorized(&link).await;
         return None;
     }
-    // ADR 0055 plan slices S27 and S27c, owner decision 24: an ordinary
+    // ADR 0055 plan slices S27 and S27c, decision 24: an ordinary
     // `Member` is admitted only while its room holds fewer than
     // `inbound_limit_per_room` sessions on this device (see
     // `RoomSessionSlots` for exactly what that counts), and is refused
@@ -7985,7 +7985,7 @@ async fn run_inbound_accept_inner(
     ) {
         allowance.grant_join_exchange();
     }
-    // ADR 0055 plan slice S25b2, owner decision 23: a `Requester` peer runs
+    // ADR 0055 plan slice S25b2, decision 23: a `Requester` peer runs
     // the join-link exchange instead of `establish_and_join_scoped_session`
     // -- that function's own dispatch only ever fires for `Invitee`, so a
     // `Requester` reaching it would fall straight through to the ordinary

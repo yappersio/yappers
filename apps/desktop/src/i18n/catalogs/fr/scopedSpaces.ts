@@ -154,7 +154,7 @@ export const scopedSpacesMessages = {
 
   editedMarker: "(modifié)",
   arrivedAfterRemoval: "arrivé après le retrait",
-  // The Space double tick (plan slice M07e2, owner decision 57): never a
+  // The Space double tick (plan slice M07e2, decision 57): never a
   // claim that the message was read.
   messageSent: "Envoyé",
   messageDelivered: "Livré",
@@ -410,7 +410,7 @@ export const scopedSpacesMessages = {
   joinRateWindowChoice: (minutes: number) =>
     minutes === 60 ? "1 heure" : minutes === 1 ? "1 minute" : `${minutes} minutes`,
 
-  // Roles and the Admin class (S36b, owner decision 30).
+  // Roles and the Admin class (S36b, decision 30).
   adminBadge: "Admin",
   memberRolesLabel: (name: string) => `Rôles de ${name}`,
   moreRoles: (names: string) => `Autres rôles : ${names}`,
@@ -575,7 +575,7 @@ export const scopedSpacesMessages = {
     }
   },
 
-  // Private, read-only and announcement channels (S36c, owner decisions 32 and 34).
+  // Private, read-only and announcement channels (S36c, decisions 32 and 34).
   privateChannel: "Salon privé",
   channelGranteesLegend: "Qui peut lire et écrire",
   granteeEveryone: "Tout le monde",
@@ -688,7 +688,7 @@ export const scopedSpacesMessages = {
   joining: "Adhésion…",
   close: "Fermer",
 
-  // Join policy, join link and requests (S7b2c, brief item 3, owner decision 23).
+  // Join policy, join link and requests (S7b2c, brief item 3, decision 23).
   spaceSettings: "Réglages du Space",
   mirrorOnDevice: "Miroir sur cet appareil",
   mirrorBadge: "Miroir",
@@ -806,7 +806,7 @@ export const scopedSpacesMessages = {
     return `Raid possible : ${joinsText} dans la dernière heure. Les adhésions par lien nécessitent une approbation jusqu'à ${until}.`;
   },
 
-  // New member history policy (S35d, owner decision 55).
+  // New member history policy (S35d, decision 55).
   historyPolicyHeading: "Historique des messages",
   historyPolicyLoading: "Chargement du réglage d'historique…",
   historyPolicyLabel: "Montrer l'historique aux nouveaux membres",
@@ -866,7 +866,7 @@ export const scopedSpacesMessages = {
   searchShowMore: "Afficher plus",
   removeGrantee: (name: string) => `Retirer ${name}`,
 
-  // Space avatar (S7b2c, brief item 4, owner decision 22).
+  // Space avatar (S7b2c, brief item 4, decision 22).
   spaceAvatarLabel: (name: string) => `Icône de ${name}`,
   setAvatar: "Définir l'icône",
   changeAvatar: "Changer d'icône",
@@ -888,7 +888,7 @@ export const scopedSpacesMessages = {
   moveChannelDown: "Déplacer le salon vers le bas",
   moveChannelToCategory: "Déplacer dans une catégorie",
 
-  // Text and voice channels (plan slice V9, owner decision 43); the type cards' own words are in
+  // Text and voice channels (plan slice V9, decision 43); the type cards' own words are in
   // `createForms` (`channelKindLabel`).
   channelTypeLegend: "Type de salon",
 

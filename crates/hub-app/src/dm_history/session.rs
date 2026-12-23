@@ -166,6 +166,9 @@ pub(super) async fn run(
         ext: Default::default(),
     });
     queue(&writer, outstanding.as_ref().expect("first pull")).await?;
+    // A slow link ends the batch while what it moved can still be reported as progress; the
+    // hard session timeout would count it as a failure and wait out a growing backoff.
+    let wind_down = tokio::time::Instant::now() + config.session_timeout / 2;
     let mut served_through = None;
     let mut served_after = None;
     let mut served_final = false;
@@ -181,6 +184,11 @@ pub(super) async fn run(
                     Err(error) => return Err(error),
                     Ok(()) => return Err(DmHistoryError::Writer),
                 }
+            }
+            () = tokio::time::sleep_until(wind_down), if has_progress(&report, cursor) => {
+                return finish_budget(app, identity, device, &context, writer,
+                    &mut task, &mut recv, report, cursor,
+                    config.max_session_bytes.saturating_sub(budget.used_bytes())).await;
             }
             frame = read_frame_with_byte_budget(recv.recv_mut(),
                 &[MessageType::DmHistoryWant, MessageType::DmHistoryPage],

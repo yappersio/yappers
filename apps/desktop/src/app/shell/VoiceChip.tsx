@@ -12,6 +12,7 @@
 import { AudioLines, MicOff, Mic, PhoneOff } from "lucide-react";
 
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import { useGroupCallPlace } from "../../features/groups/useGroupCallPlace";
 import { scopedChannelsKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { leaveScopedVoiceChannel, toggleScopedVoiceFlag } from "../../features/scopedSpaces/scopedVoiceActions";
@@ -31,6 +32,7 @@ export function VoiceChip({ accountId, spaces }: { accountId: string; spaces: re
   const pending = useScopedVoiceStore((state) => state.pending);
   const speaking = useScopedVoiceStore((state) => state.speakers.speakers.length > 0);
   const channels = useScopedSpaceQuery(accountId, scopedChannelsKey(channel?.spaceId ?? ""));
+  const group = useGroupCallPlace(accountId, channel?.spaceId ?? null);
   if (channel === null) return null;
 
   const channelName =
@@ -38,7 +40,7 @@ export function VoiceChip({ accountId, spaces }: { accountId: string; spaces: re
       ? (channels.channels.find((candidate) => candidate.channelId === channel.channelId)?.name ?? null)
       : null;
   const spaceName = spaces.find((space) => space.spaceId === channel.spaceId)?.name ?? null;
-  const place =
+  const place = group !== null ? group.label :
     channelName !== null && spaceName !== null
       ? messages.voice.channelInSpace(channelName, spaceName)
       : (channelName ?? spaceName ?? messages.voice.panelLabel);

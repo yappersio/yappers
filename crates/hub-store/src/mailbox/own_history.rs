@@ -25,7 +25,7 @@ pub struct PreparedOwnHistory {
 enum Effect {
     History(Box<crate::message_archive::PreparedCopiedHistory>),
     /// The account's own Space read positions: no archive change; the application adopts them
-    /// after the commit (owner decision 2026-11-21).
+    /// after the commit (decision 2026-11-21).
     SpaceReads(Box<hub_core::sibling_wake::SiblingWakeReads>),
     Park(crate::ParkedUnknown),
     NotAddressed,

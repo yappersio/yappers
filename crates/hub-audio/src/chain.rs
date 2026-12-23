@@ -110,6 +110,9 @@ impl CaptureChain {
         }
         if discontinuous {
             self.processor.reset_ai_noise_suppression();
+            // Playback went on through the pause: what queued up meanwhile would leave the echo
+            // reference up to 160 ms behind for the rest of the call.
+            self.render_fifo.clear();
         }
         let mut frame = None;
         let mut sum_of_squares = 0.0_f32;

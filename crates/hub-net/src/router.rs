@@ -747,6 +747,93 @@ struct BoundedProtocolHandler<H> {
     /// The router's handshake admission, which learns the direct addresses
     /// known peers connect from.
     admission: Arc<Mutex<HandshakeAdmission>>,
+    /// The live connections that may have to give way, oldest first within their kind.
+    yielding: Yielding,
+}
+
+/// Which connections compete for the same places: the standing, and the address of a direct one.
+type YieldKind = (bool, Option<IpAddr>);
+
+/// The live connections of a protocol whose oldest gives way
+/// ([`crate::ProtocolLimits::oldest_gives_way`]).
+#[derive(Clone, Debug, Default)]
+struct Yielding(Arc<Mutex<YieldingState>>);
+
+#[derive(Debug, Default)]
+struct YieldingState {
+    next: u64,
+    kinds: HashMap<YieldKind, std::collections::BTreeMap<u64, (Instant, Connection)>>,
+}
+
+/// Forgets a connection when its handler ends.
+struct YieldingGuard {
+    yielding: Yielding,
+    kind: YieldKind,
+    place: u64,
+}
+
+impl Drop for YieldingGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .yielding
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(kind) = state.kinds.get_mut(&self.kind) {
+            kind.remove(&self.place);
+            if kind.is_empty() {
+                state.kinds.remove(&self.kind);
+            }
+        }
+    }
+}
+
+impl Yielding {
+    /// How long a connection keeps its place whoever asks: a sign-in is done by then.
+    const SETTLED: Duration = Duration::from_secs(10);
+    /// How long a newcomer waits for the place of the one that gives way.
+    const WAIT: Duration = Duration::from_secs(1);
+
+    fn enter(&self, kind: YieldKind, connection: Connection) -> YieldingGuard {
+        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let place = state.next;
+        state.next += 1;
+        state
+            .kinds
+            .entry(kind)
+            .or_default()
+            .insert(place, (Instant::now(), connection));
+        YieldingGuard {
+            yielding: self.clone(),
+            kind,
+            place,
+        }
+    }
+
+    /// Closes the oldest settled connection of `kind`; false when there is none.
+    fn close_oldest(&self, kind: YieldKind) -> bool {
+        let oldest = {
+            let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(connections) = state.kinds.get_mut(&kind) else {
+                return false;
+            };
+            // Taken out here, so the next newcomer closes another one.
+            match connections.first_key_value() {
+                Some((_, (since, _))) if since.elapsed() >= Self::SETTLED => connections
+                    .pop_first()
+                    .map(|(_, (_, connection))| connection),
+                _ => None,
+            }
+        };
+        let Some(oldest) = oldest else {
+            return false;
+        };
+        oldest.close(
+            iroh::endpoint::VarInt::from_u32(INBOUND_ENDED_CLOSE_CODE),
+            b"idle connection gave way",
+        );
+        true
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -783,8 +870,47 @@ impl<H> BoundedProtocolHandler<H> {
             connection_events,
             authority_transfer_resources,
             admission,
+            yielding: Yielding::default(),
         }
     }
+
+    /// Admits a connection, in the place of the oldest of its kind when its share is full and
+    /// the protocol says so.
+    async fn admit(
+        &self,
+        endpoint_id: iroh::EndpointId,
+        direct_ip: Option<IpAddr>,
+        standing: crate::PeerStanding,
+    ) -> Result<crate::resources::InboundConnectionPermit, ProtocolResourceError> {
+        let acquire = || {
+            self.runtime
+                .try_acquire_inbound_connection_as(endpoint_id, direct_ip, standing)
+        };
+        let full = |result: &Result<_, ProtocolResourceError>| {
+            matches!(
+                result,
+                Err(ProtocolResourceError::StrangerConnectionLimit
+                    | ProtocolResourceError::SpaceMemberConnectionLimit)
+            )
+        };
+        let mut result = acquire();
+        if !full(&result)
+            || !self.runtime.limits().oldest_gives_way
+            || !self.yielding.close_oldest(yield_kind(standing, direct_ip))
+        {
+            return result;
+        }
+        let deadline = Instant::now() + Yielding::WAIT;
+        while full(&result) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            result = acquire();
+        }
+        result
+    }
+}
+
+fn yield_kind(standing: crate::PeerStanding, direct_ip: Option<IpAddr>) -> YieldKind {
+    (standing == crate::PeerStanding::SpaceMember, direct_ip)
 }
 
 impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
@@ -825,11 +951,10 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
             known_peers.note_direct_connection(connection.remote_id(), ip, Instant::now());
         }
         let standing = known_peers.standing(&connection.remote_id());
-        let permit = match self.runtime.try_acquire_inbound_connection_as(
-            connection.remote_id(),
-            direct_ip,
-            standing,
-        ) {
+        let permit = match self
+            .admit(connection.remote_id(), direct_ip, standing)
+            .await
+        {
             Ok(permit) => permit,
             Err(error) => {
                 // R-NET-1: refused with a reason the dialer sees at once.
@@ -846,6 +971,12 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
                 return Err(iroh::protocol::AcceptError::from_err(error));
             }
         };
+        let _yielding = (self.runtime.limits().oldest_gives_way
+            && standing != crate::PeerStanding::Account)
+            .then(|| {
+                self.yielding
+                    .enter(yield_kind(standing, direct_ip), connection.clone())
+            });
         // Kept to close the connection with a reason when the handler fails.
         let ended = connection.clone();
         crate::resources::apply_connection_limits(&connection, self.runtime.limits());

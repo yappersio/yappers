@@ -20,7 +20,7 @@
 // swaps the slots at Settle); otherwise a new place fades in over the old one,
 // whole -- its frost, tint, rim and shadow under every surface -- before the
 // slots swap, so the panels look as they do at rest all the way through (a
-// page switch never shows them bare, owner 2026-10-24). Panes follow their surfaces through a
+// page switch never shows them bare, decision 2026-10-24). Panes follow their surfaces through a
 // ResizeObserver and the title strip's pills through a mutation observer,
 // coalesced outside the animation clock. Lock and page visibility changes
 // can leave every layout dimension intact. Keep the last visible layout

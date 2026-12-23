@@ -1,4 +1,4 @@
-//! Idle reclaim on a PUBLIC mailbox (owner decisions 2026-11-29, review
+//! Idle reclaim on a PUBLIC mailbox (decisions 2026-11-29, review
 //! 2026-11-30).
 //!
 //! Days are service days (`standing.rs`): accumulated uptime, never wall

@@ -180,6 +180,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "set_background_notify_policy",
     "set_main_window_background",
     "set_tray_locale",
+    "quit_app",
     "show_system_notification",
     "summon_main_window",
     "sync_status",

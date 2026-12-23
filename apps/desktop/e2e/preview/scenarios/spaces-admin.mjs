@@ -94,7 +94,7 @@ export const SPACES_ADMIN_SCENARIOS = [
       { kind: "wait", ms: 700 },
     ],
   },
-  // Owner 2026-10-24: who an account is where the reader decides about it (`AccountIdentity`).
+  // Decision 2026-10-24: who an account is where the reader decides about it (`AccountIdentity`).
   {
     id: "identity-join-requests",
     world: "default",

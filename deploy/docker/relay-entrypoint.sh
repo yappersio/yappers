@@ -78,7 +78,7 @@ https_bind_addr = "$https_bind"
 quic_bind_addr = "$quic_bind"
 $cert_block
 
-# iroh-relay 1.3.0 limits receive bytes per client connection only.
+# iroh-relay 1.7.0 limits receive bytes per client connection only.
 [limits.client.rx]
 bytes_per_second = $rx_bytes
 max_burst_bytes = $rx_burst

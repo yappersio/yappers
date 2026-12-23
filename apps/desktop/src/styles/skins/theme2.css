@@ -1,5 +1,5 @@
 /*
- * THEME2 (owner 2026-09-28): the cross-look polish every experience shares, in hub.skins after
+ * THEME2 (decision 2026-09-28): the cross-look polish every experience shares, in hub.skins after
  * every pack's skin (styles/imports/theme2.css comes last), so a rule here settles what the six
  * packs drew differently: the empty stage header, the spacing standard of page headers and lists
  * (tokens/foundation.css), and the one calm focus ring. Rules keep the experience-neutral anatomy
@@ -47,7 +47,7 @@ html .hub-scope-shell.hub-part-stage > .hub-scope-shell.hub-part-stage-header[da
 
 /* ------------------------------------------------------------------------------------------ */
 /* The channel start's mark: each look's own motif at 40 px beside two short lines, never a    */
-/* hero (the owner, 2026-09-28: no giant heading, no row repeating the same facts)             */
+/* hero (the decision, 2026-09-28: no giant heading, no row repeating the same facts)             */
 
 html .hub-scope-space-channel.hub-part-start-mark > .hub-scope-channel-start.hub-part-root {
   position: relative;
@@ -159,7 +159,7 @@ html .hub-scope-space-channel .hub-scope-channel-start.hub-part-mark {
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* The spacing standard on page headers (owner 2026-09-28): People, Activity, Devices and the  */
+/* The spacing standard on page headers (decision 2026-09-28): People, Activity, Devices and the  */
 /* Messages chooser start their title where their content starts, at the page inset, on one    */
 /* header row of the look's header height; the context toggle keeps its own end padding. The */
 /* Spaces dashboard (T18) follows the same row.                                              */
@@ -223,7 +223,7 @@ html .hub-scope-people-stage.hub-part-search {
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Presence rides the avatar's own corner (owner 2026-09-28): the ring takes the surface the   */
+/* Presence rides the avatar's own corner (decision 2026-09-28): the ring takes the surface the   */
 /* avatar sits on; the square looks keep it square.                                            */
 
 .hub-scope-identity-strip.hub-part-root {

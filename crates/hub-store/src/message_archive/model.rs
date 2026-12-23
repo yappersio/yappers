@@ -458,7 +458,7 @@ pub enum MessageArchiveHistoryEntry {
         peer_account_id: AccountId,
         update: ArchivedAppUpdate,
     },
-    /// The account's own newest Space read positions (owner decision 2026-11-21), read from
+    /// The account's own newest Space read positions (decision 2026-11-21), read from
     /// the read-marker table when the row is served: latest-state, never a log of reads.
     SpaceReads {
         history_seq: u64,

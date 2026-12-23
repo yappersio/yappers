@@ -26,12 +26,12 @@ import { useScopedNaming } from "./useScopedNaming";
 
 /**
  * A channel's Access section (design-system 10.6, ADR 0055 plan slice S36c,
- * owner decisions 32 and 34), for an account holding `manage_channels`:
+ * decisions 32 and 34), for an account holding `manage_channels`:
  * whether the channel is open or private, every live grant -- everyone,
  * then roles, then members -- with its mode, Edit, and a danger Remove behind
  * the confirmation naming the grantee (`useScopedRevokeAccess`), then "Add
  * rule". Adding and editing happen in `ScopedChannelAccessRuleDialog`, so the
- * section grows only by its rules (owner 2026-10-03). `entry` is the channel's access entry,
+ * section grows only by its rules (decision 2026-10-03). `entry` is the channel's access entry,
  * which every `spaceChannel` invalidation of the channel refetches; a
  * failed refresh keeps the list with its error line.
  */

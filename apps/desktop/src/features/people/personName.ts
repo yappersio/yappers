@@ -1,4 +1,4 @@
-// The name People shows for a contact (owner, 2026-09-28): a blocked,
+// The name People shows for a contact (decision, 2026-09-28): a blocked,
 // ignored or pending contact often carries no profile of its own, so People
 // falls back to the best name the UI already holds. A friend keeps the name
 // their own profile gives (the name the reader knows them by, as every Space

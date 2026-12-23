@@ -1,4 +1,4 @@
-// The Spaces route's two dialogs (owner 2026-09-30): the switcher's create button reaches the
+// The Spaces route's two dialogs (decision 2026-09-30): the switcher's create button reaches the
 // first-Space window and its join button Join a Space, and neither ever opens the other's. The
 // dialogs are replaced by markers that say whether they are open, and with which link.
 

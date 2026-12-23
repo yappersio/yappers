@@ -2014,7 +2014,7 @@ async fn digest_topics_equal_the_visible_scopes_topics_and_read_no_lane() {
 /// A message whose text sits exactly at `CHANNEL_MESSAGE_TEXT_BYTES` -- the
 /// largest text `send_text` will ever accept now that a message's plaintext
 /// is a framed `ChannelMessagePayload` rather than bare UTF-8 (ADR 0055 plan
-/// slice S23, owner decision 21), so this is the largest message a user can
+/// slice S23, decision 21), so this is the largest message a user can
 /// actually author -- must still reach a live peer and be readable there.
 /// Before the wire's own per-object ceiling
 /// (`ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES`) was derived from the
@@ -2128,7 +2128,7 @@ const S26_BURST_MESSAGES: usize = ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH;
 /// short, unique, orderable marker padded with filler up to
 /// [`CHANNEL_MESSAGE_TEXT_BYTES`] -- `send_text`'s own text ceiling now that
 /// a message's plaintext is a framed `ChannelMessagePayload` rather than
-/// bare UTF-8 (ADR 0055 plan slice S23, owner decision 21), and so the
+/// bare UTF-8 (ADR 0055 plan slice S23, decision 21), and so the
 /// largest channel object every one of [`S26_BURST_MESSAGES`] can produce
 /// through this slice's own (attachment-free) authoring today. Smaller than
 /// the object's own raw ceiling (`MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES`, 16
@@ -2733,7 +2733,7 @@ async fn live_edit_and_delete_reach_connected_peer() {
 }
 
 // ---------------------------------------------------------------------------
-// ADR 0055 plan slice S23c1, owner decision 21: the provider side of a
+// ADR 0055 plan slice S23c1, decision 21: the provider side of a
 // scoped attachment permit, driven directly over a raw stream -- one side
 // runs the real sync loop (`sync::spawn_scoped_sync`, the provider under
 // test), the other keeps its own `sync::establish_sync_stream` result raw
@@ -3224,7 +3224,7 @@ async fn attachment_permit_refuses_after_message_deleted() {
 }
 
 // ---------------------------------------------------------------------------
-// ADR 0055 plan slice S23c2a, owner decision 21: the requester side of
+// ADR 0055 plan slice S23c2a, decision 21: the requester side of
 // attachment transfer -- sending an `AttachmentPermitRequest` on a live
 // session through `sync::ScopedSyncHandle::request_attachment_permit`/
 // `sync::AttachmentPermitRequester`, and closing S23c1's own recorded
@@ -3977,7 +3977,7 @@ async fn attachment_permit_grant_survives_a_cold_epoch_key_cache() {
 }
 
 /// A permit is reserved for exactly the chunk ranges its request names (ADR
-/// 0055 owner decision 21), so a retry after a partial download -- whose Blob
+/// 0055 decision 21), so a retry after a partial download -- whose Blob
 /// GET asks for the missing remainder alone -- redeems the fresh permit it
 /// requested for those ranges, while the first attempt's whole-blob permit
 /// (spent by its own GET) is of no use to it, and the new permit is of none
@@ -4096,7 +4096,7 @@ async fn retry_after_partial_download_still_redeems_a_fresh_permit() {
 }
 
 // ---------------------------------------------------------------------------
-// ADR 0055 plan slice S24b, owner decision 22: the Space-avatar counterpart
+// ADR 0055 plan slice S24b, decision 22: the Space-avatar counterpart
 // of the scoped attachment permit tests above
 // (`attachment_permit::ScopedRoomUseCases::resolve_scoped_attachment_permit`'s
 // own avatar branch), reached once `origin_operation_id` fails to resolve to
@@ -4745,7 +4745,7 @@ async fn a_relayed_authority_without_budget_room_is_asked_again_later() {
 }
 
 // ---------------------------------------------------------------------------
-// ADR 0055 plan slice M07e1 (owner decision 57): delivery evidence and the
+// ADR 0055 plan slice M07e1 (decision 57): delivery evidence and the
 // double tick.
 // ---------------------------------------------------------------------------
 

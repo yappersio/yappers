@@ -148,6 +148,10 @@ const DesktopHubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
   const committedValue = value === undefined ? uncontrolledValue : String(value ?? "");
   const [draftValue, setDraftValue] = useState(committedValue);
   const [activeIndex, setActiveIndex] = useState(0);
+  const draftRef = useRef(draftValue);
+  const committedRef = useRef(committedValue);
+  draftRef.current = draftValue;
+  committedRef.current = committedValue;
   const entries = useMemo<ComboboxOption[]>(() => {
     const query = draftValue.trim();
     const suggestions = options
@@ -178,8 +182,10 @@ const DesktopHubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
 
   const floating = useHubFloating("combobox", {
     open: listShown && !staticSpecimen,
-    onOpenChange: (next) => {
-      if (!next) cancelDraft();
+    onOpenChange: (next, _event, reason) => {
+      if (next) return;
+      if (reason === "escape-key") cancelDraft();
+      else leave();
     },
   });
 
@@ -187,7 +193,7 @@ const DesktopHubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
     kind: "combobox",
     element: () => floating.refs.floating.current,
     inside: (target) => rootRef.current?.contains(target) ?? false,
-    onDismiss: () => cancelDraft(),
+    onDismiss: (reason) => (reason === "escape" ? cancelDraft() : leave()),
     opener: inputRef.current,
   });
 
@@ -216,11 +222,24 @@ const DesktopHubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
     setOpen(false);
   }
 
-  function select(option: ComboboxOption) {
-    if (value === undefined) setUncontrolledValue(option.value);
-    updateDraft(option.value, "select");
-    onValueChange?.(option.value);
+  /** Leaves the field: where a value of one's own is welcome, what was typed stays. */
+  function leave() {
+    const typed = draftRef.current.trim();
+    if (useCustomLabel !== undefined && typed !== "" && typed !== committedRef.current.trim()) commit(typed);
+    else cancelDraft();
+  }
+
+  function commit(next: string) {
+    draftRef.current = next;
+    committedRef.current = next;
+    if (value === undefined) setUncontrolledValue(next);
+    updateDraft(next, "select");
+    onValueChange?.(next);
     setOpen(false);
+  }
+
+  function select(option: ComboboxOption) {
+    commit(option.value);
     inputRef.current?.focus({ preventScroll: true });
   }
 
@@ -340,7 +359,7 @@ const DesktopHubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
 "onBlur": (event) => {
             onBlur?.(event);
             requestAnimationFrame(() => {
-              if (!rootRef.current?.contains(document.activeElement)) cancelDraft();
+              if (!rootRef.current?.contains(document.activeElement)) leave();
             });
           },
 "onChange": (event) => {
@@ -384,7 +403,7 @@ const DesktopHubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
               event.preventDefault();
               select(entries[activeIndex]);
             } else if (event.key === "Tab" && listShown) {
-              cancelDraft();
+              leave();
             }
             onKeyDown?.(event);
           }

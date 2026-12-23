@@ -6,7 +6,7 @@
 //! position are literally the same coordinate, never two independent
 //! notions of "where am I".
 //!
-//! Read state syncs across the account's own devices (owner decision 2026-11-21): signed
+//! Read state syncs across the account's own devices (decision 2026-11-21): signed
 //! account-private read receipts derived from these positions travel by own-account sync,
 //! never Space dissemination, and a sibling's newer position is adopted here through
 //! [`Store::adopt_room_scoped_read_markers_if_evidence_current`], max-merged like any read.
@@ -252,7 +252,7 @@ impl Store {
         )
     }
 
-    /// Adopts read positions a sibling device of the same account signed (owner decision
+    /// Adopts read positions a sibling device of the same account signed (decision
     /// 2026-11-21): [`Self::mark_room_scoped_channels_read_if_evidence_current`], except that a
     /// channel's late-unread rows are cleared only when the sibling's position moves this
     /// device's marker. An older or equal position changes nothing: a sibling never un-reads,
@@ -377,7 +377,7 @@ impl Store {
 
 /// `account`'s newest read positions in `table` (the read-marker table), at most
 /// [`hub_core::sibling_wake::MAX_WAKE_READS`], sorted by room and channel: the latest-state
-/// Space reads row of the DM history log (owner decision 2026-11-21). A row that does not
+/// Space reads row of the DM history log (decision 2026-11-21). A row that does not
 /// decode is skipped. One pass over the account's markers.
 pub(crate) fn newest_read_positions(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
@@ -717,7 +717,7 @@ mod tests {
         assert_eq!(late_row(late.as_slice()), None);
     }
 
-    /// A sibling's read (owner decision 2026-11-21) moves the marker and clears the channel's
+    /// A sibling's read (decision 2026-11-21) moves the marker and clears the channel's
     /// late rows only when it is newer; an older or equal position leaves both, so a sibling
     /// never un-reads and an echo never clears a later arrival.
     #[test]

@@ -362,12 +362,12 @@ fn local_space_cap_survives_restart_and_ingress_above_cap_without_exempting_left
 
 /// Reads the message `operation_id` back out of `app`'s own writer-lane
 /// scope, resolves the key of the channel epoch its publication binds from
-/// `app`'s own store (ADR 0055 owner decision 20 and plan slice S32: the
+/// `app`'s own store (ADR 0055 decision 20 and plan slice S32: the
 /// content key is derived from that epoch's key, never sealed per message)
 /// via a grant sealed to `recipient_device` by a writer-lane `KEYS_SEALED`
 /// (ADR 0055 plan slice S46a), opened fresh or read from the process cache,
 /// decrypts the channel object, and decodes its framed [`ChannelMessagePayload`]
-/// (ADR 0055 plan slice S23, owner decision 21), returning its `text`.
+/// (ADR 0055 plan slice S23, decision 21), returning its `text`.
 /// Panics if the stored payload does not decode: every call site here reads
 /// back exactly what `send_text`/`edit_text` itself just wrote through the
 /// same honest authoring path, so a decode failure here would itself be the
@@ -831,7 +831,7 @@ fn modified_peer_space_content_shows_four_thousand_and_one_characters() {
     }
 }
 
-/// ADR 0055 plan slice S23, owner decision 21: `send_text` frames its
+/// ADR 0055 plan slice S23, decision 21: `send_text` frames its
 /// plaintext as a `ChannelMessagePayload` now, so the bound on a message's
 /// own text is that payload's `CHANNEL_MESSAGE_TEXT_BYTES` -- not the old
 /// bare-UTF8 format's implicit `MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES` object
@@ -923,7 +923,7 @@ fn send_text_accepts_exact_text_bound_and_rejects_one_byte_over() {
     );
 }
 
-/// Owner decision 2026-10-24: a new message is at most
+/// Decision 2026-10-24: a new message is at most
 /// [`hub_core::limits::MESSAGE_TEXT_CHARS`] characters, counted as code
 /// points: 4,000 Turkish letters send, one ASCII character more is refused
 /// with [`LimitError::Characters`] before anything is signed.
@@ -2075,7 +2075,7 @@ fn non_member_import_is_rejected() {
     // runs, so the outsider's own accepted account authority must be
     // registered here for the forged-grant rejection below to be reached at
     // all (an unregistered author would otherwise be pending, never
-    // rejected -- owner decision 17).
+    // rejected -- decision 17).
     owner.app.scoped_rooms().register_account_authority(
         outsider
             .app
@@ -2440,7 +2440,7 @@ fn unknown_author_authority_is_pending_not_rejected() {
     ));
 }
 
-/// ADR 0055 plan slice S37b, owner decision 64: an operation signed under a
+/// ADR 0055 plan slice S37b, decision 64: an operation signed under a
 /// manifest the author's registered authority lacks waits for a newer
 /// authority of that account rather than being rejected.
 #[test]
@@ -4337,7 +4337,7 @@ fn pending_message_keeps_object_until_admitted() {
     );
 }
 
-// ADR 0055 owner decision 20 (slice K2b): channel epoch keys instead of
+// ADR 0055 decision 20 (slice K2b): channel epoch keys instead of
 // per-message key grants.
 
 #[test]
@@ -4643,7 +4643,7 @@ fn new_member_with_history_reads_earlier_messages() {
     assert_eq!(plaintext, Some("before you joined".to_string()));
 }
 
-/// Proves the scaling fix owner decision 20 exists for: five messages
+/// Proves the scaling fix decision 20 exists for: five messages
 /// authored into a channel with three authorized devices (the owner's own,
 /// plus one each for two invited members) must leave exactly three stored
 /// epoch key grants -- one per device -- never one per message.

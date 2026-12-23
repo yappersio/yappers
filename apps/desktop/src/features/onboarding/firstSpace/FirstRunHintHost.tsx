@@ -1,4 +1,4 @@
-// The two first-run hints beside the dock (owner 2026-11-27): a soft pulsing
+// The two first-run hints beside the dock (decision 2026-11-27): a soft pulsing
 // ring on the create-Space tile and the People entry, and one small
 // benefit-first card while either is hovered or focused. The ring is drawn by
 // CSS outside the layout; this component owns the card, its placement and the

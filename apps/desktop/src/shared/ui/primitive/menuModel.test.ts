@@ -159,7 +159,7 @@ describe("menu keyboard", () => {
   });
 });
 
-describe("one root menu at a time (owner 2026-10-03)", () => {
+describe("one root menu at a time", () => {
   it("closes the menu that was open when another opens, and only once", () => {
     const menus = createMenuExclusivity();
     const closed: string[] = [];

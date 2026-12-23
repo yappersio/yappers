@@ -1,4 +1,4 @@
-// Home's first-run host (owner 2026-11-27): once, after onboarding, when the
+// Home's first-run host (decision 2026-11-27): once, after onboarding, when the
 // account has no Space, it opens "Create your first Space". The close, the
 // join link and the Discord row all dismiss the automatic offer for good; the
 // dock still opens the same window on demand. The welcome and its two exits

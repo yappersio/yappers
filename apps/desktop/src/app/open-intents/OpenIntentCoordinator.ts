@@ -37,18 +37,18 @@ export class OpenIntentCoordinator {
   private readonly seen = new Map<string, number>();
   private activeAccountId: string | null = null;
 
-  constructor(private readonly retainMobileJoin = isMobileRuntime()) {}
+  constructor(private readonly mobile = isMobileRuntime()) {}
 
   setGate(gate: OpenIntentGate): void {
     const nextAccountId = gate.mode === "ready" ? gate.accountId : null;
     if (
       this.activeAccountId !== null &&
       nextAccountId !== this.activeAccountId &&
-      (!this.retainMobileJoin || gate.mode !== "launching")
+      (!this.mobile || gate.mode !== "launching")
     ) {
       this.clearPending();
       this.handlers?.onClearEphemeral();
-      if (this.retainMobileJoin) this.activeAccountId = null;
+      if (this.mobile) this.activeAccountId = null;
     }
     if (nextAccountId !== null) this.activeAccountId = nextAccountId;
     this.gate = gate;
@@ -57,12 +57,9 @@ export class OpenIntentCoordinator {
       gate.mode === "backup-pending" ||
       gate.mode === "recovery"
     ) {
-      const retained = this.retainMobileJoin
-        ? this.pending.filter(intent => intent.kind === "join-space")
-        : [];
+      const retained = this.pending.filter(waitsForAccount);
       if (retained.length !== this.pending.length) {
-        if (this.retainMobileJoin) this.pending = retained;
-        else this.clearPending();
+        this.pending = retained;
         this.handlers?.onRejected("account-not-ready");
       }
       this.handlers?.onClearEphemeral();
@@ -93,7 +90,7 @@ export class OpenIntentCoordinator {
       (this.gate.mode === "uninitialized" ||
         this.gate.mode === "backup-pending" ||
         this.gate.mode === "recovery") &&
-      !(this.retainMobileJoin && intent.kind === "join-space")
+      !waitsForAccount(intent)
     ) {
       this.handlers?.onRejected("account-not-ready");
       return "rejected";
@@ -161,6 +158,14 @@ export class OpenIntentCoordinator {
       this.seen.delete(this.seen.keys().next().value!);
     }
   }
+}
+
+/**
+ * An invite or friend link is often what brings a person here, so it waits for the account they
+ * are making (or restoring) and opens once it is ready. It never opens before that.
+ */
+function waitsForAccount(intent: AppOpenIntent): boolean {
+  return intent.kind === "join-space" || intent.kind === "add-friend";
 }
 
 function intentAllowed(

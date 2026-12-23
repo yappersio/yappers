@@ -1,4 +1,4 @@
-//! Channel epoch key identity (ADR 0055 owner decision 20).
+//! Channel epoch key identity (ADR 0055 decision 20).
 //!
 //! This is pre-key metadata only: an identity that lets every replica agree
 //! on which epoch is current. No key material, publication, or authority

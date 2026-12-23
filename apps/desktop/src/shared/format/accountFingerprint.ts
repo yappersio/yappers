@@ -1,4 +1,4 @@
-// An account's code as people compare it (owner, 2026-10-24: "we can't trust a nickname"): the
+// An account's code as people compare it (decision, 2026-10-24: "we can't trust a nickname"): the
 // first 16 hex digits of its account id, in four groups of four. 64 bits cannot be ground to match a
 // chosen account, and the code is the start of the full id, so either can be checked against the
 // other. Every place a person decides about someone else's account shows it the same way.

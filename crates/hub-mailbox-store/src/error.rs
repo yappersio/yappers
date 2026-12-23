@@ -151,6 +151,10 @@ impl StoreError {
         if self.disk_full() {
             return codes::STORE_FULL;
         }
+        // The service opens its database again after one of these: the next try finds it well.
+        if self.is_storage_failure() {
+            return codes::RETRY_LATER;
+        }
         match self {
             Self::AllocationClosed => codes::ALLOCATION_CLOSED,
             Self::AccountNotAllowed => codes::ACCOUNT_NOT_ALLOWED,

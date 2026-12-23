@@ -34,7 +34,7 @@
   }
 
   /* Invite sits on the name's row, centred on the name rather than on name and counts together
-     (owner 2026-10-24). */
+    . */
   .hub-scope-space-nav.hub-part-actions > .hub-scope-icon-button.hub-part-root:not([aria-haspopup]) {
     grid-area: 1 / 3;
     align-self: center;

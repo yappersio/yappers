@@ -19,7 +19,7 @@ fn enabled_policy() -> ContentResourcePolicy {
     }
 }
 
-/// Test round 1, T38 (owner, 2026-09-29: "on, with sensible limits").
+/// Test round 1, T38 (decision, 2026-09-29: "on, with sensible limits").
 #[test]
 fn default_is_revision_zero_and_on_with_sensible_limits() {
     let temp = tempfile::tempdir().unwrap();

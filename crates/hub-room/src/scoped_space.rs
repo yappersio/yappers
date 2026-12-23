@@ -221,7 +221,7 @@ impl ScopedHistoryAnchor {
     }
 }
 
-/// One admitted channel key epoch (ADR 0055 owner decision 20): no key
+/// One admitted channel key epoch (ADR 0055 decision 20): no key
 /// material, just its identity, number, key commitment and announcement --
 /// enough for a caller to know which epoch to encrypt with, which one an
 /// object was encrypted under, which sealed key is the announced one (plan
@@ -325,7 +325,7 @@ pub struct ScopedCoverState {
     pub cover: RoomScopedCover,
 }
 
-/// One Space role as it stands (ADR 0055 plan slice S33a, owner decision
+/// One Space role as it stands (ADR 0055 plan slice S33a, decision
 /// 30): its id, which is its `ROLE_DEFINED` operation's, and the name, mask
 /// and look its writes resolve to -- of its definition and updates, those no
 /// other one covers intersect their masks, and the one of them with the

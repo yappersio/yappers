@@ -108,7 +108,7 @@ describe("MessageMarkup structure", () => {
     expect(chip?.attrs["data-channel-id"]).toBe("trading");
   });
 
-  // Owner 2026-12-03: a member mention was a plain span of the text as sent: no click, and the
+  // Decision 2026-12-03: a member mention was a plain span of the text as sent: no click, and the
   // old name after a rename. It is a button that names the member as they are called now.
   describe("a member mention", () => {
     const references: MessageTextReference[] = [{ start: 3, end: 7, kind: "member", id: "acct-ada" }];

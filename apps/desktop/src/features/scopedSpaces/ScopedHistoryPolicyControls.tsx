@@ -20,7 +20,7 @@ export function otherScopedHistoryPolicy(policy: ScopedHistoryPolicy): ScopedHis
 
 /**
  * Sets the Space's history policy through the bridge (ADR 0055 plan slice
- * S35d, owner decision 55). Colocated here rather than in
+ * S35d, decision 55). Colocated here rather than in
  * `scopedSpaceSettingsActions.ts` -- that file is `scopedJoinBridge.ts`'s own
  * sibling for the join policy/link/request commands (S7b2c) and is out of
  * this slice's own file scope -- and this setting has nothing cached in the
@@ -42,7 +42,7 @@ export async function setScopedHistoryPolicyAction(
 
 /**
  * The Space's history policy for new members (design-system 10.5, ADR 0055
- * plan slice S35d, owner decision 55): one switch, "New members see earlier
+ * plan slice S35d, decision 55): one switch, "New members see earlier
  * messages" (`all_retained`, the default), with its hint; busy while a
  * change round-trips, snapping back on a refusal shown in the reserved
  * line. The policy is read straight from the bridge into local state on

@@ -2771,7 +2771,7 @@ fn a_sessions_answers_stop_at_its_budget() {
     assert_eq!(budget.take(10_000, much_later), 512, "never past the burst");
 }
 
-/// Owner decision 2026-10-19: a reactor who leaves or is kicked loses its
+/// Decision 2026-10-19: a reactor who leaves or is kicked loses its
 /// reactions on every device, in either arrival order -- the owner held the
 /// state before the departure and drops it, the observer learns of the
 /// departure first and refuses the state -- and both end with equal

@@ -293,13 +293,6 @@ impl StreamCarrier for DirectCarrier {
     }
 
     fn stats(&self) -> VoiceLinkStats {
-        let connection = self.session.connection();
-        VoiceLinkStats {
-            path: connection.selected_transport().path,
-            rtt: connection.selected_rtt(),
-            congestion_window_bytes: None,
-            lost_packets: 0,
-            sent_bytes: 0,
-        }
+        self.session.connection().link_stats()
     }
 }

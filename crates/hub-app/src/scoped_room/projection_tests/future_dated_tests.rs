@@ -49,7 +49,7 @@ fn unread(reader: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> u
 /// The signed future bound limits custody as well as display. Once the
 /// publication falls inside the bound, retransmission can be admitted normally.
 #[test]
-fn far_future_publications_are_not_stored_or_acknowledged() {
+fn a_far_future_publication_is_held_without_its_object() {
     let owner = TestAccount::create("or3-owner-1");
     let member = TestAccount::create("or3-member-1");
     let (room, channel) = setup_shared_channel(&owner, &member, 1_000);
@@ -93,14 +93,8 @@ fn far_future_publications_are_not_stored_or_acknowledged() {
         .import_operations(room, operations.clone(), objects.clone())
         .unwrap();
     assert!(
-        report
-            .rejected
-            .iter()
-            .any(|rejection| rejection.operation_id == ahead)
-    );
-    assert!(
-        !report.admitted.contains(&ahead),
-        "custody must not be acknowledged"
+        report.admitted.contains(&ahead),
+        "its author's later operations rest on it"
     );
     assert!(
         owner
@@ -111,7 +105,7 @@ fn far_future_publications_are_not_stored_or_acknowledged() {
                 ahead
             )
             .unwrap()
-            .is_none()
+            .is_some()
     );
     assert!(
         owner

@@ -223,7 +223,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  background: color-mix(in srgb, var(--hub-surface-chrome-solid) 55%, transparent);
+  background: color-mix(in srgb, var(--hub-surface-reading-solid) 55%, transparent);
 }
 
 .hub-scope-channel-header.hub-part-cover[data-ready] { opacity: 1; }

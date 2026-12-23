@@ -37,7 +37,7 @@ open_u16_registry!(
 /// The operation must belong to the named scopes and retained closure.
 /// Genesis is only the still-current public genesis owner's authority. A
 /// writer lane names its author's membership incarnation as a public
-/// operation (ADR 0055 owner decision 31).
+/// operation (ADR 0055 decision 31).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedGrantReference {
     pub kind: RoomScopedGrantKind,
@@ -183,7 +183,7 @@ impl RoomScopedOperationIdBody {
                     return Err(RoomScopedOperationShapeError::InvalidScope);
                 }
                 // A writer lane belongs to its author's membership
-                // incarnation (ADR 0055 owner decision 31): a Space-scope
+                // incarnation (ADR 0055 decision 31): a Space-scope
                 // operation, the Space genesis for the owner. It still writes
                 // under its channel, so it carries that channel's scope.
                 if self.scope.kind == RoomScopeKind::WRITER_LANE

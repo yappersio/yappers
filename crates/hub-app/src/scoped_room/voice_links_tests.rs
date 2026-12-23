@@ -1001,7 +1001,7 @@ async fn a_device_revoked_in_a_voice_channel_loses_its_links() {
     }
 }
 
-/// Plan slice V5b, owner decision 43: a participant whose standing is Listen
+/// Plan slice V5b, decision 43: a participant whose standing is Listen
 /// is linked like any other and hears, but is server-muted -- it sends
 /// nothing -- and nothing it says is played.
 #[tokio::test(start_paused = true)]
@@ -1349,7 +1349,7 @@ async fn speaking_follows_voiced_frames_and_never_a_muted_device() {
     // Give the queued media work a turn at the instant of each capture.
     // The first packet may be comfort noise, so judge the second frame.
     let submit_tone = || {
-        let frame = AudioCaptureFrame::new(tone(), a_media.next_capture_timestamp_us())
+        let frame = AudioCaptureFrame::new(tone(), a_media.next_capture_timestamp_us(false))
             .expect("a well-formed capture frame");
         assert_eq!(a_media.submit_capture(frame), crate::MediaQueuePush::Queued);
     };

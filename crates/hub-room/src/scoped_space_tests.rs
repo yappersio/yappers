@@ -301,7 +301,7 @@ fn channel_scope(room: RoomId, channel: RoomChannelId) -> RoomScopeIdBody {
 }
 
 /// `account`'s writer lane in `channel` under its membership incarnation
-/// `membership` (ADR 0055 plan slice S34b, owner decision 31).
+/// `membership` (ADR 0055 plan slice S34b, decision 31).
 fn writer_scope(
     room: RoomId,
     channel: RoomChannelId,
@@ -2519,7 +2519,7 @@ fn assert_folds_order_independently_and_extends_exactly(
 }
 
 /// The property kicks, bans, unbans, leaves and their records in channels
-/// rest on (ADR 0055 plan slice S31a, owner decisions 28 and 33), over
+/// rest on (ADR 0055 plan slice S31a, decisions 28 and 33), over
 /// random histories that mix them into every other governance and content
 /// kind (see [`assert_folds_order_independently_and_extends_exactly`]).
 #[test]
@@ -2584,7 +2584,7 @@ fn is_access_revocation(operation: &SignedRoomScopedOperation) -> bool {
 }
 
 /// The property roles and the Admin class rest on (ADR 0055 plan slices
-/// S33a and S34a, owner decisions 30 and 33), over random histories that
+/// S33a and S34a, decisions 30 and 33), over random histories that
 /// also define, update, delete, assign and unassign roles and appoint and
 /// remove Admins beside every denial, governance and content kind (see
 /// [`assert_folds_order_independently_and_extends_exactly`]): members use

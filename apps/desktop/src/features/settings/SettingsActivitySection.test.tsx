@@ -83,7 +83,7 @@ describe("the activity settings", () => {
     expect(html).toContain("Checked");
   });
 
-  // Owner 2026-12-04: the preview is the profile card other people see, with the activity line
+  // Decision 2026-12-04: the preview is the profile card other people see, with the activity line
   // as they read it, and the check time and Check now as that card's own footer.
   it("draws the live preview as the profile card others see, with its footer", () => {
     const html = render(ON, STATUS);

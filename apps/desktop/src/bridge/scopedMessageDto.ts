@@ -10,7 +10,7 @@ import type { StickerPackRef } from "./backend";
 // `ScopedMessageContentDto`/`ScopedMessageAttachmentDto`/
 // `ScopedAttachmentStateDto` in `src-tauri/src/state/scoped_spaces.rs`
 // exactly (ADR 0055 plan slice S7b2a), plus that same file's
-// `ScopedMessageDeliveryDto` (ADR 0055 plan slice M07e2, owner decision 57),
+// `ScopedMessageDeliveryDto` (ADR 0055 plan slice M07e2, decision 57),
 // `ScopedReactionDto` with the pinned flag (ADR 0055 plan slice S42d), the
 // blocked-author flag (plan slice S40), the reply reference,
 // `ScopedMessageReplyDto` (test round 1, T20), and why a message waits for

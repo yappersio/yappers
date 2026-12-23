@@ -30,7 +30,7 @@ export const homeMessages = {
   voicePeople: "Na sala",
   voicePeopleMore: (count: number) => `+${count}`,
   voiceGoToRoom: "Ir para a sala",
-  /** The unread Spaces under the attention items (owner 2026-09-29). */
+  /** The unread Spaces under the attention items (decision 2026-09-29). */
   unreadSpacesTitle: "Não lidas nos Spaces",
   unreadSpacesAll: "Ver tudo",
   unreadSpacesMoreChannels: (count: number) => `+${count}`,

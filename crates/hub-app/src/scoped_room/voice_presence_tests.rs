@@ -699,7 +699,7 @@ async fn voice_state_reaches_a_third_device_through_a_line() {
     }
 }
 
-/// Plan slice V4, owner decision 37: a member outside a private voice
+/// Plan slice V4, decision 37: a member outside a private voice
 /// channel never hears of a state in it -- not a forwarded state, not a
 /// heartbeat, not an answer to a request of its own -- while the owner, a
 /// reader, holds the participant's state.

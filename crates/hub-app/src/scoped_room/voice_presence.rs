@@ -1,4 +1,4 @@
-//! Plan milestone M12, slice V4 (ADR 0055 owner decisions 37, 43 and 45):
+//! Plan milestone M12, slice V4 (ADR 0055 decisions 37, 43 and 45):
 //! who is in which voice channel. Presence is ephemeral: every state lives in
 //! this app's memory ([`ScopedVoicePresence`], held by the registry) and
 //! nothing of it enters the log, the outbox, a mailbox or the store.
@@ -260,7 +260,7 @@ struct RoomPresence {
     /// it expires.
     held: BTreeMap<AccountId, HeldState>,
     /// Every held state's expiry, by time: the next deadline is the first
-    /// entry, so a wake never walks the whole book (R3-C-01).
+    /// entry, so a wake never walks the whole book (review R3-C-01).
     expiries: BTreeSet<(u64, AccountId)>,
     /// The Space's live sessions, oldest first.
     sessions: Vec<VoiceSession>,
@@ -580,7 +580,7 @@ impl ScopedVoicePresence {
             .unwrap_or_default()
     }
 
-    /// Plan slice S44e (ADR 0055 owner decision 81): the path and round-trip
+    /// Plan slice S44e (ADR 0055 decision 81): the path and round-trip
     /// time of this device's newest live session with `peer` in `room_id`,
     /// read now; `None` without one, or when its link cannot tell.
     pub(super) fn peer_link(
@@ -1546,7 +1546,7 @@ fn publish_local_change(
 
 impl ScopedRoomUseCases {
     /// Joins `channel_id`, a voice channel of `room_id`, on this device
-    /// (plan slice V4, ADR 0055 owner decisions 43 and 45; see
+    /// (plan slice V4, ADR 0055 decisions 43 and 45; see
     /// `voice_presence`'s module doc): leaves the voice channel it is in
     /// first, keeping its mute and deafen flags, authors the first state of
     /// a new participation, sends it to every session whose peer reads the

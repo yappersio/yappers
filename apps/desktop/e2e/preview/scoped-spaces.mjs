@@ -472,7 +472,7 @@ export function spaceHandlers(context) {
         bots: sorted.filter((member) => member.automated === true).length,
       };
     },
-    // Which of the reader's Spaces list each asked account, in the order asked (owner, 2026-10-24).
+    // Which of the reader's Spaces list each asked account, in the order asked (decision, 2026-10-24).
     scoped_shared_spaces(args) {
       const local = context.localAccountId();
       if (!Array.isArray(args.accountIds) || args.accountIds.length > 500) refuse("scoped_invalid_input");

@@ -226,7 +226,7 @@ impl<'store> PhysicalBlobRepository<'store> {
     }
 
     /// [`Self::remove_owner`] for every owner of every removal, in one write
-    /// transaction (R4-A-01): a pass over many copies costs one commit
+    /// transaction (review R4-A-01): a pass over many copies costs one commit
     /// per batch, not one per copy. An owner already gone, or a blob this
     /// store no longer records, is nothing to remove; a blob used after
     /// `now_ms` is released at its last use. Any other refusal

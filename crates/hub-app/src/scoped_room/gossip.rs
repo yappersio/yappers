@@ -1,4 +1,4 @@
-//! ADR 0055 plan slices M11c and M11d (owner decisions 36-38): live fan-out
+//! ADR 0055 plan slices M11c and M11d (decisions 36-38): live fan-out
 //! for a scoped Space, run by one gossip driver per room over the sessions
 //! decision 24's runtime already keeps. It is the only live fan-out: every
 //! session registers with its room's driver (`super::sync`'s step 6), and
@@ -1019,7 +1019,7 @@ impl Drop for SessionGossip {
     }
 }
 
-/// Plan slice V4: a room's topic neighbours (ADR 0055 owner decision 37) --
+/// Plan slice V4: a room's topic neighbours (ADR 0055 decision 37) --
 /// the topics each registered peer may read, as the room's sessions seed them
 /// and its driver keeps them current -- held apart from any one session.
 #[derive(Clone)]

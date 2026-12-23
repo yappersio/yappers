@@ -4,7 +4,7 @@ import { createActivityActionScope, groupWaitingActivity } from "./activityDeliv
 import { activityNeedsAttention } from "./activityFilters";
 import { createActivityStore } from "./activityStore";
 
-const waiting = (id: string, peer = "sam"): ActivityItemSnapshot => ({
+const waiting = (id: string, peer = "serhan"): ActivityItemSnapshot => ({
   deliveryId: id, packetId: id, localDeviceId: "device", localDeviceGeneration: 1,
   direction: "outgoing", peerAccountId: peer, deliveryRevision: 1, packetKind: "generic",
   contentType: "text/plain", byteCount: 1, createdAtMs: 100, state: "retrying",
@@ -19,7 +19,7 @@ describe("Activity delivery facts", () => {
     const items = Array.from({ length: 6 }, (_, i) => waiting(`message-${i}`));
     const grouped = groupWaitingActivity(items);
     expect(grouped).toHaveLength(1);
-    expect(grouped[0]).toMatchObject({ kind: "waiting", peerAccountId: "sam" });
+    expect(grouped[0]).toMatchObject({ kind: "waiting", peerAccountId: "serhan" });
     if (grouped[0].kind === "waiting") expect(grouped[0].items.map(item => item.deliveryId)).toEqual(items.map(item => item.deliveryId));
     expect(items.some(activityNeedsAttention)).toBe(false);
   });

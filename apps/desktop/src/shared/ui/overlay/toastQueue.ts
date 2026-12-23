@@ -59,7 +59,7 @@ export const EMPTY_DECK: ToastDeckState = { toasts: [] };
 /** At most this many toasts are visible; older ones wait (design-system 7.6). */
 export const MAX_VISIBLE_TOASTS = 3;
 
-/** Every toast closes after this long (owner decision, 2026-11-05). */
+/** Every toast closes after this long (decision, 2026-11-05). */
 export const TOAST_DURATION_MS = 2_000;
 
 /**

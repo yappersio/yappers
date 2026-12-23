@@ -1,4 +1,4 @@
-// Window controls (design-system 9.4, owner decision D1): minimise,
+// Window controls (design-system 9.4, decision D1): minimise,
 // maximise or restore, and close (which hides to the tray through the
 // existing Rust close handler), 46 px wide with Lucide's rounded glyphs (the
 // concepts' caption marks: nothing native). They are tab stops at the end of

@@ -150,7 +150,7 @@
     background: var(--hub-bg-window);
   }
 
-  /* The world: the current place's picture, full bleed under the panels (owner, 2026-10-05). */
+  /* The world: the current place's picture, full bleed under the panels (decision, 2026-10-05). */
   .hub-scope-world.hub-part-picture {
     position: absolute;
     inset: 0;

@@ -302,7 +302,7 @@ extensions! {
 
 /// One Space membership incarnation of the owning account, recorded in its
 /// account core so every device of the account learns its Spaces (ADR 0055
-/// plan slice S37a, owner decision 61). Navigation data only: the Space's
+/// plan slice S37a, decision 61). Navigation data only: the Space's
 /// own operations remain the only membership authority. The directory folds
 /// as a set of joined incarnations minus left ones, so the record carries no
 /// causal parents; one naming a left record in `ext.relists_left` lists its

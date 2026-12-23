@@ -1,4 +1,4 @@
-// Discarding a message that failed to send (test round 1, the last UI step; owner 2026-09-29:
+// Discarding a message that failed to send (test round 1, the last UI step; decision 2026-09-29:
 // every action that loses data asks first). A failed row is the only copy of what the person
 // wrote -- the composer cleared when the send queue took it -- so its Discard asks through the
 // shared confirm before the queue drops it, in the Space channels and in the direct messages

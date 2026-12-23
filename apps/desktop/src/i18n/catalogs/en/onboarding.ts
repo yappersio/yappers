@@ -23,7 +23,7 @@ export const onboardingMessages = {
   experienceTitle: "Pick your experience",
   experienceSubtitle: "You can change your look in Settings.",
   continue: "Continue",
-  // Permissions (phone only, owner 2026-10-25): asked once here, before the first call or message.
+  // Permissions (phone only, decision 2026-10-25): asked once here, before the first call or message.
   permissionsTitle: "Allow the microphone and notifications",
   permissionsLead: "Calls and voice rooms need the microphone, and notifications bring new messages. You can change both later in Settings.",
   permissionMicrophone: "Microphone",

@@ -126,6 +126,16 @@ pub enum ServeError {
     LinkPreview(#[from] FetchError),
 }
 
+/// What the store may hold in `directory`: the free space and what its files take already.
+fn store_room(directory: &std::path::Path) -> Result<u64, std::io::Error> {
+    let held = [MESSAGE_FILE, LEDGER_FILE]
+        .iter()
+        .filter_map(|name| std::fs::metadata(directory.join(name)).ok())
+        .map(|file| file.len())
+        .sum::<u64>();
+    Ok(crate::mailbox::native_capacity_probe(directory)?.saturating_add(held))
+}
+
 /// SRV-05 operator path: with the service stopped, trust the host's current
 /// clock again even though it is behind the persisted floor (a far-future boot
 /// left it there). Item deadlines and replay fences stay as they are. A steady
@@ -136,7 +146,8 @@ pub fn acknowledge_clock_correction(
     let clock = crate::system_clock();
     let sample = clock().ok_or(ServeError::Clock)?;
     let config = identity.service_config(clock)?;
-    let store_config = config.store_config(identity.store_id());
+    let mut store_config = config.store_config(identity.store_id());
+    store_config.fit_to_disk(store_room(identity.directory())?);
     let mut incarnation = [0; 16];
     getrandom::fill(&mut incarnation).map_err(|_| ServeError::Entropy)?;
     if incarnation == [0; 16] {
@@ -218,6 +229,7 @@ impl HostedService {
             .stats_geoip(geoip);
         let mut store_config = config.store_config(identity.store_id());
         store_config.cache_bytes = options.cache_bytes;
+        store_config.fit_to_disk(store_room(identity.directory())?);
         let message = identity.directory().join(MESSAGE_FILE);
         let ledger = identity.directory().join(LEDGER_FILE);
         let mut incarnation = [0; 16];

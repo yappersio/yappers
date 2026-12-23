@@ -142,7 +142,7 @@ pub(super) async fn republish_pass(
     only: Option<&[KeptKey]>,
     now_ms: u64,
 ) -> RepublishPass {
-    // Owner 2026-11-22: requests unanswered past their lifetime leave the pending window, so
+    // Decision 2026-11-22: requests unanswered past their lifetime leave the pending window, so
     // the level the codes publish below already reflects it.
     match crate::run_store_work(|| {
         app.friend_private_decisions()

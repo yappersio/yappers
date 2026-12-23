@@ -1,4 +1,4 @@
-/* The add tile (owner 2026-11-26): with Spaces in the dock, one quiet "+" slot opens the Add a
+/* The add tile (decision 2026-11-26): with Spaces in the dock, one quiet "+" slot opens the Add a
  * Space dialog (AddSpaceDialog.tsx). Nothing splits on hover or tap. The empty dock keeps the
  * two whole New and Join items it always showed. The dialog's two cards use the same look tokens
  * as the tile: this file is the one place their borders, type and accents live. */

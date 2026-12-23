@@ -65,7 +65,12 @@ async fn approver_preparation_binds_offer_to_current_local_authority() {
     );
 
     assert!(matches!(
-        app.prepare_pairing_transcript(&node, &qr, 10_000, &mut PatternEntropy(91)),
+        app.prepare_pairing_transcript(
+            &node,
+            &qr,
+            10_000 + hub_core::limits::ALLOWED_CLOCK_SKEW_MS,
+            &mut PatternEntropy(91)
+        ),
         Err(PairingRuntimeError::ExpiredOffer)
     ));
     node.shutdown().await;

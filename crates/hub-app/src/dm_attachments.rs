@@ -10,7 +10,7 @@
 //!   fresh key, imports and pins it (`OutgoingTransfer`) before the DM is queued. Every device
 //!   that holds a DM file serves it (`crate::content_serve`), whatever the contribution
 //!   settings say, but only to the DM's two accounts (`crate::dm_attachment_audience`).
-//! - **Every device of both accounts** gets the files (owner decision 2026-10-05). A fetch
+//! - **Every device of both accounts** gets the files (decision 2026-10-05). A fetch
 //!   asks, at most [`MAX_FETCH_SOURCES`]: the providing device the DM names, this account's
 //!   other devices, then the peer's other devices, the peer's only while it is an accepted
 //!   contact. A later try of a fetch that failed resumes after the last device it reached

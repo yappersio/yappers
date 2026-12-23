@@ -16,7 +16,7 @@
 //! - **Keeping.** [`enforce_content_custody`] releases copies of others'
 //!   Space attachments and avatars, the least recently used first, until
 //!   they fit `max_disk_bytes` and `max_content_count`: a cache with no age
-//!   limit (owner, 2026-10-24). The user's own uploads, every file of a
+//!   limit (decision, 2026-10-24). The user's own uploads, every file of a
 //!   mirrored Space and every DM file, received ones included (their sender
 //!   may be gone, so they could not be fetched again), are never released
 //!   and do not count against the limits. A pass runs at startup, on a

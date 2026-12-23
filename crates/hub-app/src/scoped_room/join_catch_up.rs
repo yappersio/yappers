@@ -280,7 +280,7 @@ pub(super) fn member_opening(frame: &RoomScopedFrame) -> bool {
 /// it only lists, whose history must hold one of the required listed memberships -- asked for
 /// by id -- or nothing of it is admitted.
 ///
-/// `blind` (owner decision 2026-10-25), for a Space the account's directory hides here: the
+/// `blind` (decision 2026-10-25), for a Space the account's directory hides here: the
 /// attempt reads the Space as one this device holds nothing of -- no operation held, no
 /// member, invitee or past member -- after the same reads, and admits nothing, so the peer
 /// sees what a Space this device never held shows it.

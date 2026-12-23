@@ -378,7 +378,7 @@ pub async fn scoped_space_members_by_id(
         .map_err(Into::into)
 }
 
-/// Which of the reader's Spaces list each of a batch of accounts (owner, 2026-10-24).
+/// Which of the reader's Spaces list each of a batch of accounts (decision, 2026-10-24).
 #[tauri::command]
 pub async fn scoped_shared_spaces(
     account_ids: Vec<String>,

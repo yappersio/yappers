@@ -97,7 +97,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               <circle data-part="window" cx={node.x} cy={node.y} r={r}
                 className="hub-has-part hub-part-window"
               />
-              {/* The dot sits in the ring's centre (owner, 2026-10-05: an offset read as a fault). */}
+              {/* The dot sits in the ring's centre (decision, 2026-10-05: an offset read as a fault). */}
               <circle data-part="crown" cx={node.x} cy={node.y} r={r * 0.45}
                 className="hub-has-part hub-part-crown"
               />

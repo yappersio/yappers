@@ -1859,3 +1859,18 @@ impl fmt::Debug for Fixture {
         formatter.write_str("Fixture([REDACTED])")
     }
 }
+
+/// A device that slept: the monotonic clock stood still, the wall clock did not.
+#[test]
+fn the_system_clock_follows_the_wall_after_a_sleep() {
+    let clock = crate::SystemPairingClock {
+        // As far from the wall as a service that has run for an hour and slept since.
+        started_at: std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(1))
+            .unwrap(),
+    };
+    let before = hub_core::time::unix_now_ms_saturating();
+    let now = crate::PairingClock::now(&clock);
+    assert!(now.wall_ms() >= before && now.wall_ms() <= before + 5_000);
+    assert!((1_000..6_000).contains(&now.monotonic_ms()));
+}

@@ -1,3 +1,4 @@
+import { announcePanelDrawn } from "./usePanelWanted";
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { layerStack, useLayer } from "../shared/ui/overlay/layerStack";
 import { mobileDrawerOpeningPoint } from "./nativeMetrics";
@@ -103,6 +104,7 @@ export function useMobileDrawer(enabled = true) {
       if (!target) return;
       current.width = target.getBoundingClientRect().width;
       if (current.width === 0) return;
+      if (current.side === "right") announcePanelDrawn();
       settling.current.left?.stop(); settling.current.right?.stop();
       if (leftRef.current) leftRef.current.dataset.settling = "false";
       if (rightRef.current) rightRef.current.dataset.settling = "false";

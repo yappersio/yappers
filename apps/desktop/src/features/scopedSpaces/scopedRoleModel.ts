@@ -1,12 +1,12 @@
 // Pure view-model helpers for Space roles and the system Admin class (ADR
-// 0055 plan slice S36b, owner decision 30): the role dialog's permission
+// 0055 plan slice S36b, decision 30): the role dialog's permission
 // groups, the role-name check it runs before calling the bridge, a role's
 // short permission summary, and which role and Admin controls a member row
 // offers the local account. No React, no store or bridge calls -- the same
 // "no mocking required" precedent as `scopedSpaceViewModel.ts` and
 // `scopedSearchModel.ts`.
 //
-// The rules are owner decision 30's, which hub-app's own use cases refuse
+// The rules are decision 30's, which hub-app's own use cases refuse
 // before signing (`crates/hub-app/src/scoped_room/roles.rs`): an issuer puts
 // into a role, and assigns a role carrying, only bits it holds; raising one's
 // own permission has no effect. The owner changes its own roles; the owner

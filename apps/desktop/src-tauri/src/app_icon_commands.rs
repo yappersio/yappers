@@ -1,4 +1,4 @@
-//! The app icon follows the active look (lane app-icon, owner 2026-11-19).
+//! The app icon follows the active look (lane app-icon, decision 2026-11-19).
 //! One PNG per look is built from that look's brand mark and colour tokens by
 //! `scripts/generate-app-icons.mjs`. Desktop replaces the icon on every window
 //! and, on macOS, the dock icon; Android enables the look's activity alias and

@@ -413,7 +413,7 @@ export function scopedAttachmentCardState(state: ScopedAttachmentState): Attachm
   }
 }
 
-/** The Space double tick: only the reader's own messages carry one (owner decision 57). */
+/** The Space double tick: only the reader's own messages carry one (decision 57). */
 export function scopedDeliveryTick(message: ScopedMessage): DeliveryTickState | null {
   return spaceDeliveryTick(message.delivery);
 }

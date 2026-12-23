@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,8 @@ if (config.identifier !== 'io.yappers.app') throw Error('Play package must be io
 if (process.argv.length > 2) throw Error('build:android-play takes no arguments');
 const env = { ...process.env, CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR ?? path.resolve(desktop, '../../target'),
   CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? '4', CARGO_NET_OFFLINE: 'true',
+  // As the direct APK (scripts/mobile-release.ps1): no symbols, which no phone needs.
+  CARGO_PROFILE_RELEASE_DEBUG: '0', CARGO_PROFILE_RELEASE_STRIP: 'symbols',
   ORG_GRADLE_PROJECT_hubDistribution: 'play', ORG_GRADLE_PROJECT_hubReleaseBenchmark: 'false' };
 delete env.ORG_GRADLE_PROJECT_hubUpdaterTestApplicationId;
 delete env.TAURI_CONFIG;
@@ -23,7 +25,10 @@ function run(command, args, cwd) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 console.log(`Preparing Play AAB: ${version.name} (${version.code}), upload signing, arm64`);
-run(process.platform === 'win32' ? 'cmd.exe' : './gradlew', process.platform === 'win32'
+// Tauri writes this file in its first build: a fresh checkout has nothing Gradle could read yet, and
+// the release tasks run the same validation themselves.
+if (existsSync(path.join(android, 'tauri.settings.gradle')))
+  run(process.platform === 'win32' ? 'cmd.exe' : './gradlew', process.platform === 'win32'
   ? ['/d', '/c', '.\\gradlew.bat', '--offline', '--console=plain', ':app:validatePlayRelease']
   : ['--offline', '--console=plain', ':app:validatePlayRelease'], android);
 run(process.execPath, [path.join(desktop, 'node_modules/@tauri-apps/cli/tauri.js'),

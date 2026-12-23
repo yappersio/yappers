@@ -1,4 +1,4 @@
-//! Plan slice S44a (ADR 0055 owner decision 82): the device-signed typing
+//! Plan slice S44a (ADR 0055 decision 82): the device-signed typing
 //! signal one member's device sends to the other readers of a text channel
 //! while its user types there.
 //!
@@ -120,7 +120,7 @@ impl TypingSignalUnsigned {
         Ok(())
     }
 
-    /// The gossip topic this signal travels on (ADR 0055 owner decision 37):
+    /// The gossip topic this signal travels on (ADR 0055 decision 37):
     /// its channel's authority scope id.
     pub fn topic(&self) -> Result<RoomScopeId, CanonicalWireError> {
         derive_room_scope_id(&RoomScopeIdBody {

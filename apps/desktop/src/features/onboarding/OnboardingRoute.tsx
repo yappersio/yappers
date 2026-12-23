@@ -10,7 +10,7 @@ import { clearOnboardingProgress, readOnboardingProgress, saveOnboardingProgress
 // start, then Entry, create (through the optional password step of test
 // round 1, T30) and backup (with its resume after a restart), import,
 // pairing, and the profile setup every ready account without a display name
-// goes through, however it arrived (owner, 2026-10-22). The steps before
+// goes through, however it arrived (decision, 2026-10-22). The steps before
 // Entry (the picker, the connection, a phone's chat mode and permissions)
 // are local UI state, kept across a restart shortly after their last answer
 // (`onboardingProgress`); everything else follows the backend's onboarding

@@ -73,7 +73,7 @@ export interface ScopedPinnedPanelProps {
 
 /**
  * A channel's pinned messages in the context column (ADR 0055 plan slice
- * S42d, owner decision 76), opened from the channel header's Pinned button:
+ * S42d, decision 76), opened from the channel header's Pinned button:
  * every pin, newest first, a page at a time as `scoped_pinned_messages` reads them, with
  * "Show more" while older pins remain.
  * Each row is the search result's (author, time, the start of the text) and

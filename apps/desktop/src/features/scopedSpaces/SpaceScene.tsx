@@ -78,6 +78,8 @@ import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { useSpaceArt } from "../../state/appearance/spaceArtStore";
 import { SpaceReplyJumpProvider } from "../messageBody/replyJump";
 import { ScopedSharedContent } from "../messages/sharedContent/ScopedSharedContent";
+import { usePanelWanted } from "../../mobile/usePanelWanted";
+import { useScopedAuthorMembers } from "./scopedAuthorMembers";
 import { scopedSharedSignal } from "../messages/sharedContent/sharedRows";
 
 import { ScopedChannelHeader, ScopedChannelHeaderSkeleton } from "./ScopedChannelHeader";
@@ -341,7 +343,14 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const requestsEntry = useScopedSpaceQuery(accountId, scopedJoinRequestsKey(spaceId));
   const rolesEntry = useScopedSpaceQuery(accountId, scopedRolesKey(spaceId));
   const loadedMembers = membersEntry?.kind === "members" ? membersEntry.members : null;
-  const memberNames = useMemo(() => scopedMemberNames(loadedMembers ?? []), [loadedMembers]);
+  // A large Space loads its members by the page: the authors on screen beyond it are read by id.
+  const authorIds = useMemo(
+    () => messagesEntry?.kind === "messages"
+      ? messagesEntry.messages.map((message) => message.authorAccountId) : [],
+    [messagesEntry],
+  );
+  const namedMembers = useScopedAuthorMembers(accountId, spaceId, loadedMembers, authorIds);
+  const memberNames = useMemo(() => scopedMemberNames(namedMembers ?? []), [namedMembers]);
   const naming = useMemo<ScopedAuthorNaming>(
     () => ({ localAccountId: accountId, localName, youLabel: text.authorYou, contacts, memberNames }),
     [accountId, contacts, localName, memberNames, text.authorYou],
@@ -406,6 +415,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   // The route's own panel buttons (Members, shared content) and the title bar's toggle work the
   // same column; the wiring also clears a column left hidden by an earlier, unrelated visit.
   const contextColumn = useContextColumn();
+  const panelWanted = usePanelWanted(contextColumn.shown);
   const membersShown = resolved === "members" && contextColumn.shown;
 
   // A search belongs to its channel; channel settings close once their channel leaves the list.
@@ -434,38 +444,43 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   // at a time): the panel stays chosen under the hidden column, so the column closes with its
   // content in it and the next header button chooses again.
   const closePanel = useCallback(() => contextColumn.hide(), [contextColumn]);
+  // A phone shows these buttons inside the panel itself, where they choose what it shows: pressing
+  // the current one again keeps the panel open (its X, a swipe or Back closes it).
+  const pressCurrentPanel = useCallback(() => {
+    if (!isMobileRuntime()) closePanel();
+  }, [closePanel]);
 
   const toggleMembers = useCallback(() => {
     if (membersShown) {
-      closePanel();
+      pressCurrentPanel();
     } else {
       setPanel({ kind: "members" });
       contextColumn.reveal();
     }
-  }, [closePanel, contextColumn, membersShown]);
+  }, [contextColumn, pressCurrentPanel, membersShown]);
 
   const pinsShown = panel.kind === "pins" && panel.channelId === shownId && contextColumn.shown;
   const togglePins = useCallback(() => {
     if (shownId === null) return;
     if (pinsShown) {
-      closePanel();
+      pressCurrentPanel();
       return;
     }
     setPanel({ kind: "pins", channelId: shownId });
     contextColumn.reveal();
-  }, [closePanel, contextColumn, pinsShown, shownId]);
+  }, [contextColumn, pressCurrentPanel, pinsShown, shownId]);
 
   // The channel's media, files and links (test round 1, T23), opened by the header's button or Ctrl+Shift+F.
   const sharedShown = panel.kind === "shared" && panel.channelId === shownId && contextColumn.shown;
   const toggleShared = useCallback(() => {
     if (shownId === null) return;
     if (sharedShown) {
-      closePanel();
+      pressCurrentPanel();
       return;
     }
     setPanel({ kind: "shared", channelId: shownId });
     contextColumn.reveal();
-  }, [closePanel, contextColumn, sharedShown, shownId]);
+  }, [contextColumn, pressCurrentPanel, sharedShown, shownId]);
   const sharedSignal = useMemo(
     () => scopedSharedSignal(messagesEntry?.kind === "messages" ? messagesEntry.messages : []),
     [messagesEntry],
@@ -488,13 +503,13 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const toggleThreads = useCallback(() => {
     if (shownId === null) return;
     if (threadsShown) {
-      closePanel();
+      pressCurrentPanel();
       return;
     }
     setThreadFull(false);
     setPanel({ kind: "threads", channelId: shownId });
     contextColumn.reveal();
-  }, [closePanel, contextColumn, shownId, threadsShown]);
+  }, [contextColumn, pressCurrentPanel, shownId, threadsShown]);
   const requestThread = useCallback(
     (request: NonNullable<typeof pendingThread>) => {
       // A forum's list of threads is its own main view: there is no panel to open for it.
@@ -1270,7 +1285,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     case "members":
       context = {
         title: text.memberPanelTitle,
-        node: (
+        node: !panelWanted ? null : (
           <ScopedMemberPanel
             spaceId={spaceId}
             isOwner={isOwner}

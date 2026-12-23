@@ -2863,7 +2863,7 @@ fn voice_frames_reject_zero_topics() {
 }
 
 // ---------------------------------------------------------------------------
-// Plan slice M07e1 (ADR 0055 owner decision 57): delivery evidence.
+// Plan slice M07e1 (ADR 0055 decision 57): delivery evidence.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -2944,7 +2944,7 @@ fn ops_admitted_needs_a_writer_lane_and_sorted_unique_nonzero_ids() {
 }
 
 // ---------------------------------------------------------------------------
-// Plan slice S44a (ADR 0055 owner decisions 77, 78 and 82): presence and
+// Plan slice S44a (ADR 0055 decisions 77, 78 and 82): presence and
 // typing frames.
 // ---------------------------------------------------------------------------
 
@@ -2990,7 +2990,7 @@ fn presence_and_typing_frame_tags_are_twenty_seven_to_twenty_nine() {
 }
 
 // ---------------------------------------------------------------------------
-// Plan slice S37f (ADR 0055 owner decision 68): JoinAlreadyMember.
+// Plan slice S37f (ADR 0055 decision 68): JoinAlreadyMember.
 // ---------------------------------------------------------------------------
 
 #[test]

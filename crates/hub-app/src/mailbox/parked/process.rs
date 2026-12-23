@@ -98,7 +98,7 @@ pub(super) fn issue(error: &MailboxError) -> ReplayIssue {
         _ => ReplayIssue::Invalid,
     }
 }
-/// What a committed own-history copy asks of this device beyond its archive (owner decision
+/// What a committed own-history copy asks of this device beyond its archive (decision
 /// 2026-11-21): a sibling's DM read dismisses that conversation's notices here, and a sibling's
 /// Space read positions are adopted as account sync's are. An adoption fault leaves them to
 /// account sync, which carries them too.

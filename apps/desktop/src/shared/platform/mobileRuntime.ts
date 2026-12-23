@@ -39,3 +39,24 @@ export function installMobileViewportMetrics(): () => void {
     root.style.removeProperty("--hub-mobile-keyboard-inset");
   };
 }
+
+/**
+ * Marks the root while the person navigates by touch. The WebView counts a control focused after
+ * typing (a search button that gets the focus back) as keyboard focus and would draw its ring; the
+ * ring belongs to a hardware keyboard, whose Tab or arrow keys take the mark away.
+ */
+export function installTouchFocus(root: HTMLElement = document.documentElement): () => void {
+  if (!isMobileRuntime()) return () => undefined;
+  const touch = () => { root.dataset.hubTouch = ""; };
+  const key = (event: KeyboardEvent) => {
+    if (event.key === "Tab" || event.key.startsWith("Arrow")) delete root.dataset.hubTouch;
+  };
+  touch();
+  window.addEventListener("pointerdown", touch, true);
+  window.addEventListener("keydown", key, true);
+  return () => {
+    window.removeEventListener("pointerdown", touch, true);
+    window.removeEventListener("keydown", key, true);
+    delete root.dataset.hubTouch;
+  };
+}

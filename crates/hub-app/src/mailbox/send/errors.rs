@@ -64,10 +64,9 @@ pub fn refuse(
             // still have committed, so its exact-copy uncertainty stays open.
             if matches!(
                 error.code,
-                ErrorCode::UNSUPPORTED
-                    | ErrorCode::UPDATE_REQUIRED
-                    | ErrorCode::INTEGRITY_FAILURE
-                    | ErrorCode::WORK_REQUIRED
+                // An integrity failure is tried again after its backoff: a store answers it
+                // for one failed disk write too, and is well again seconds later.
+                ErrorCode::UNSUPPORTED | ErrorCode::UPDATE_REQUIRED | ErrorCode::WORK_REQUIRED
             ) || !error.code.is_known()
                 || error.code == ErrorCode::MALFORMED && other_committed
             {

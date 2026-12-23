@@ -2544,7 +2544,7 @@ fn friend_subject(friend: &FriendCodes) -> Option<CodeSubject> {
 
 /// Publishes `chunks` as the records `seed_of` names, side by side: at most
 /// [`SHORT_CODE_MAX_CHUNKS`], so a silent relay's timeout is not paid once per chunk
-/// (R3-A-01). The first failure ends the publish, as before.
+/// (review R3-A-01). The first failure ends the publish, as before.
 /// REL-19: publishes a short code's ticket under today's record root, so whoever asked gets
 /// a code that resolves at once, and owes `owed` the other record days of a ticket sealed as of
 /// `now_ms` that expires at `expires_at_ms` (`hub_crypto::short_code_publish_days`), which the

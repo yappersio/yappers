@@ -851,6 +851,40 @@ fn a_create_signed_far_ahead_does_not_hold_the_lane_until_its_date() {
     assert_eq!(owner.texts(room_id, channel_id), shown);
 }
 
+/// A member's clock is an hour ahead for one message and is then put right. A reader
+/// whose own clock is right must still take what the member wrote after it: only the message
+/// dated ahead waits for its time. [`a_create_signed_far_ahead_does_not_hold_the_lane_until_its_date`]
+/// sets no clock on its reader, so there nothing is ever dated ahead.
+#[test]
+fn a_reader_with_a_right_clock_takes_what_follows_a_far_ahead_message() {
+    const HOUR_MS: u64 = 3_600_000;
+    let owner = TestAccount::create("p2p3-1-owner");
+    let member = TestAccount::create("p2p3-1-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    member.send(room_id, channel_id, "first", 20_000);
+    member.send(room_id, channel_id, "ahead", 20_000 + HOUR_MS);
+    member.send(room_id, channel_id, "after", 21_000);
+
+    governance::set_admission_clock(&owner.app, 21_000);
+    let member_lane = lane_of(&member, room_id, channel_id, member.account_id());
+    let operations = authoring::fetch_scope_operations(member.app.store(), member_lane)
+        .expect("read the member's lane");
+    let objects = objects_of(&member, &operations);
+    // Offered twice, as every later heads round offers it.
+    for _ in 0..2 {
+        owner
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, operations.clone(), objects.clone())
+            .expect("import the member's lane");
+    }
+    assert_eq!(
+        owner.texts(room_id, channel_id),
+        texts(&["first", "after"]),
+        "the message dated ahead must not hold back the ones after it"
+    );
+}
+
 /// `account`'s chain of `scope`, oldest first, re-signed by its device as a
 /// client skipping anchoring writes it: its `OPENED` naming no anchor, its
 /// `ANCHORED` operations left out, and every other operation linked after

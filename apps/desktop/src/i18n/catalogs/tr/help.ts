@@ -119,11 +119,11 @@ export const helpMessages: MessageCatalog["help"] = {
         },
         restoreMessages: {
           q: "Kelimelerle geri yüklersen mesajlar geri gelir mi",
-          a: "Kelimeler hesabını geri getirir, sohbetlerini değil. Mesajlar yalnızca başka bir cihazda, geçmişi paylaşan bir arkadaşta ya da bir Space üyesinde varsa geri gelir; yedek dosyasında hiçbiri yoktur.",
+          a: "Kelimeler hesabını geri getirir, sohbetlerini değil. Mesajlar yalnızca başka bir cihazda, geçmişi paylaşan bir arkadaşta ya da bir Space üyesinde varsa geri gelir; dışa aktardığın yedek dosyası da özel mesajlarını geri getirir.",
         },
         backupSize: {
           q: "Yedeğin ne kadar büyük olduğunu merak edersen",
-          a: "Bir yedek dosyası en fazla 16 MiB'dir. Arkadaşlarını, Space'lerini, engellediklerini, profilini ve ayarlarını tutar; mesaj ya da ek içermez. Boyutu, kaç arkadaşın ya da Space'in olduğunu göstermesin diye doldurulur.",
+          a: "Dışa aktardığın yedek dosyası arkadaşlarını, Space'lerini, engellediklerini, profilini, ayarlarını ve özel mesajlarını tutar; ekleri ve Space mesajlarını tutmaz. Sohbetlerin arttıkça büyür ve yalnızca kurtarma kelimelerinle açılır. Güvendiğin arkadaşın tuttuğu kopya en fazla 16 MiB'dir ve mesaj içermez.",
         },
         buddyMutual: {
           q: "Bir arkadaşın yedeğini tutmak isterse",

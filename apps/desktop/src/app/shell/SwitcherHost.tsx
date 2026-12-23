@@ -1,4 +1,4 @@
-// The switcher's host (design-system 9.5, owner decision D12 as amended:
+// The switcher's host (design-system 9.5, decision D12 as amended:
 // Spaces only): builds the items from the Dock document, the Space list and
 // what the stores know, and hands the active skin (`SpaceSwitcher` slot)
 // everything it renders -- items, roving focus and per-item bindings -- so
@@ -13,7 +13,7 @@
 // Spaces and folders (switcherDrag.ts: beside an item, into a folder, onto a
 // Space to make a folder, or to the end), marking the drop target as it goes. A skin with more Spaces
 // than it can show scrolls them, with `create` and `join` pinned after the
-// scroll (useSwitcherScroller; owner 2026-09-29).
+// scroll (useSwitcherScroller; decision 2026-09-29).
 
 import { Building2, ChevronDown } from "lucide-react";
 import {
@@ -240,7 +240,7 @@ export function SwitcherHost({ accountId, data, render, firstRunHint = true }: {
   const firstRunSpaces = firstRunHint && spacesPulse;
   const expandedItems = useMemo(() => expandSwitcherFolders(data.items, openFolders), [data.items, openFolders]);
   const hasSpaces = expandedItems.some(item => item.kind === "space" || item.kind === "group");
-  // With Spaces, Create and Join are one add tile (owner 2026-11-26); the empty dock keeps both.
+  // With Spaces, Create and Join are one add tile (decision 2026-11-26); the empty dock keeps both.
   const items = useMemo(() => addSpaceDockItems(expandedItems, hasSpaces), [expandedItems, hasSpaces]);
   const horizontalMenu = getThemePack(experience).navOrientation !== "vertical" && orientation === "horizontal";
   const compactSwitcher = horizontalMenu && width === "compact" && hasSpaces;

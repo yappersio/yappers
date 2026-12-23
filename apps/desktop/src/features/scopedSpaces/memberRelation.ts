@@ -1,4 +1,4 @@
-// A Space member's person actions for every reader (owner, 2026-09-28,
+// A Space member's person actions for every reader (decision, 2026-09-28,
 // Discord-like): Message a friend, Add friend when there is no friendship
 // and no request pending, and Block, or Unblock once blocked. They sit in
 // every other member's row menu (More and the context menu), before the

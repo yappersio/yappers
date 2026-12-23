@@ -235,7 +235,7 @@ export function ArrivalSlot({
 const NAME_SLOT = "\u0001";
 
 /**
- * The start of a history (owner 2026-12-04): one quiet line like a date divider, a thin rule with
+ * The start of a history (decision 2026-12-04): one quiet line like a date divider, a thin rule with
  * short centred text ("Start of #rules"), in the timeline's head. It takes the date divider's
  * look in every skin. `phrase` builds the sentence, around `name` (user text) when it names it.
  */

@@ -1,5 +1,5 @@
 //! Channel key epochs and their rotation when a member loses access (ADR
-//! 0055 owner decision 20, plan slice S32).
+//! 0055 decision 20, plan slice S32).
 //!
 //! [`ScopedRoomUseCases::author_channel_epoch`] authors a channel's next
 //! epoch: its first (`INITIAL`) for a channel that has none, else a
@@ -60,7 +60,7 @@
 //! recovers. Readers simply wait for a manager's send or sweep.
 //!
 //! A deleted channel, and every channel of a deleted Space, never rotates or
-//! reseals in any of these (ADR 0055 plan slice S41c, owner decision 71):
+//! reseals in any of these (ADR 0055 plan slice S41c, decision 71):
 //! nothing is ever encrypted there again.
 //!
 //! # Concurrent rotations
@@ -81,7 +81,7 @@
 //!
 //! Who reads a channel's whole retained history -- every admitted epoch of
 //! it -- is [`history_readers`] (ADR 0055 plan slice S35): the owner and
-//! every Admin (owner decision 32), and every member whose history there is
+//! every Admin (decision 32), and every member whose history there is
 //! `ALL_RETAINED` (`hub_room::GovernanceState::channel_history`), as the
 //! Space's history policy gives a joiner by default. Such a reader is sealed
 //! every retained epoch it lacks by the batch that gives it the channel --
@@ -97,7 +97,7 @@
 //! current epoch alone, exactly as before any rotation, and every later one
 //! as a reader.
 //!
-//! # Devices (ADR 0055 plan slice S37e, owner decisions 65 and 66)
+//! # Devices (ADR 0055 plan slice S37e, decisions 65 and 66)
 //!
 //! Every rule above counts accounts. An account's devices change on their
 //! own -- a device paired, recovered from the seed or revoked -- and each
@@ -356,7 +356,7 @@ pub(super) fn unsealed_readers(
 
 /// Every current member of `state` that reads `channel_id`'s whole retained
 /// history, every admitted epoch of it, each under the membership
-/// incarnation it reads the channel under (ADR 0055 owner decision 32, plan
+/// incarnation it reads the channel under (ADR 0055 decision 32, plan
 /// slice S35; see [`reads_whole_history`]): the owner, every effective Admin
 /// and every member whose history there is `ALL_RETAINED`
 /// ([`ScopedRoomUseCases::seal_retained_epochs`]), save one this device
@@ -664,7 +664,7 @@ impl EpochDeviceHolders {
     }
 }
 
-/// ADR 0055 plan slice S37e, owner decision 66: whether `channel_id`'s current
+/// ADR 0055 plan slice S37e, decision 66: whether `channel_id`'s current
 /// epoch in `state` reached a device of `account_id` that `devices`, its
 /// account's devices by this device, holds inactive -- revoked: the channel
 /// then rotates. `holders` are the channel's grants in `state`. A device this
@@ -1757,7 +1757,7 @@ impl ScopedRoomUseCases {
 
     /// `channel_id`'s current epoch in `state` sealed as `author`'s `device`
     /// to every current device of each of `recipients`, under the membership
-    /// incarnation named beside it (ADR 0055 owner decisions 20 and 31): the
+    /// incarnation named beside it (ADR 0055 decisions 20 and 31): the
     /// grants a reseal ([`Self::refresh_channel_epoch`]), an access grant
     /// ([`Self::grant_channel_access`]) or a join's issuer
     /// ([`Self::seal_open_channels`]) carries. Seals nothing for a channel
@@ -1808,7 +1808,7 @@ impl ScopedRoomUseCases {
     /// sealed as `author`'s `device` to every current device of each of
     /// `recipients` that no admitted sealed key of that epoch targets yet,
     /// under the membership incarnation named beside it (ADR 0055 plan slice
-    /// S34d, owner decision 32): the retained history the owner and every
+    /// S34d, decision 32): the retained history the owner and every
     /// Admin read, which an Admin appointment's batch (`super::roles`) and
     /// the sweep (`super::sweep`) carry. Seals nothing of an epoch this
     /// device cannot open, and nothing to a recipient whose authority it
@@ -2020,7 +2020,7 @@ pub(super) fn served_devices(
 
 /// `epoch_key` sealed as `grantor`'s `device` to every served device of
 /// `recipient`, under its membership incarnation
-/// `recipient_membership_operation_id` (ADR 0055 owner decisions 20, 26 and
+/// `recipient_membership_operation_id` (ADR 0055 decisions 20, 26 and
 /// 31): one compact grant per device (P-KEY-BUNDLE), for
 /// [`authoring::author_keys_sealed_operations`] to carry as `KEYS_SEALED`.
 pub(super) fn seal_epoch_to_account(

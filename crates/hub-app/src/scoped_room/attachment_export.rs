@@ -1,5 +1,5 @@
 //! Exports one locally available attachment to a plaintext file (ADR 0055
-//! plan slice S23b2, owner decision 21): the local path's other half from
+//! plan slice S23b2, decision 21): the local path's other half from
 //! [`super::attachment_authoring`] -- decrypts with the channel's
 //! epoch-derived key, verifies the identity prefix and the ciphertext's own
 //! authentication, and writes only the resulting file bytes to a

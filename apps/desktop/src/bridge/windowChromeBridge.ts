@@ -1,4 +1,4 @@
-// Window chrome bridge (design-system 9.4 and 9.10, owner decisions D1 and
+// Window chrome bridge (design-system 9.4 and 9.10, decisions D1 and
 // D1b): the custom title strip's window controls and window menu, the
 // maximise-state listener, and the hidden-until-painted reveal. Wraps
 // `@tauri-apps/api/window` with only the permissions `capabilities/main.json`
@@ -15,7 +15,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 /**
- * Owner decision D1 is approved: the window has no native decorations and
+ * Decision D1 is approved: the window has no native decorations and
  * the title strip draws its own controls and window menu. With `false`, the
  * native bar stays above the strip and neither is rendered.
  */

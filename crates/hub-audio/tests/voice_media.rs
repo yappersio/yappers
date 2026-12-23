@@ -471,6 +471,10 @@ fn one_encode_serves_every_link_and_pauses_advance_the_sequence() {
 
 #[test]
 fn slow_link_lowers_bitrate_to_the_floor_then_is_dropped_and_retried() {
+    let pressed = |sequence| ReceiverReport {
+        send_pressure_drops: 1,
+        ..report(sequence, 0)
+    };
     let slow = VoiceLinkId::new(1);
     let fast = VoiceLinkId::new(2);
     let mut sender = sender_with_links(&[slow, fast]);
@@ -483,19 +487,18 @@ fn slow_link_lowers_bitrate_to_the_floor_then_is_dropped_and_retried() {
     // 32 kbit/s down to the 16 kbit/s floor: four steps, one a report from the second on.
     for index in 1..=5 {
         sender
-            .apply_receiver_report(slow, report(index * 25, 5))
+            .apply_receiver_report(slow, pressed(index * 25))
             .unwrap();
         sender
             .apply_receiver_report(fast, report(index * 25, 0))
             .unwrap();
     }
     assert_eq!(sender.encoder_settings().bitrate_bps, MIN_BITRATE_BPS);
-    assert!(sender.encoder_settings().fec);
     assert!(sender.is_sending_to(slow));
 
     for index in 6..=6 {
         sender
-            .apply_receiver_report(slow, report(index * 25, 5))
+            .apply_receiver_report(slow, pressed(index * 25))
             .unwrap();
         sender
             .apply_receiver_report(fast, report(index * 25, 0))
@@ -1040,4 +1043,43 @@ fn send_pressure_lowers_the_bitrate_and_leaves_fec_off() {
     assert!(settings.bitrate_bps < INITIAL_BITRATE_BPS);
     assert!(!settings.fec, "send pressure alone is no loss");
     assert_eq!(settings.packet_loss_percent, 0);
+}
+
+/// A frame overtaken on the way can be all one report interval received, so the next
+/// report names the same highest sequence. That is no fault of the link and must not end it.
+#[test]
+fn a_report_that_advances_nothing_is_ignored() {
+    let link = VoiceLinkId::new(1);
+    let mut sender = sender_with_links(&[link]);
+    sender.apply_receiver_report(link, report(25, 0)).unwrap();
+    let late_only = ReceiverReport {
+        received_frames: 1,
+        ..report(25, 0)
+    };
+    assert_eq!(sender.apply_receiver_report(link, late_only), Ok(()));
+}
+
+/// A listener losing one frame in eight still hears speech at the floor with FEC. It
+/// must keep getting frames, not lose the speaker for 10 s and then for up to 160 s.
+#[test]
+fn a_lossy_link_keeps_hearing_the_speaker_at_the_floor() {
+    let lossy = VoiceLinkId::new(1);
+    let clean = VoiceLinkId::new(2);
+    let mut sender = sender_with_links(&[lossy, clean]);
+    sender
+        .encode(&tone(700, 8_000.0), timestamp(0), false)
+        .unwrap()
+        .unwrap();
+    for index in 1..=20 {
+        sender
+            .apply_receiver_report(lossy, report(index * 25, 3))
+            .unwrap();
+        sender
+            .apply_receiver_report(clean, report(index * 25, 0))
+            .unwrap();
+        assert!(
+            sender.is_sending_to(lossy),
+            "the lossy link was cut off after report {index}"
+        );
+    }
 }

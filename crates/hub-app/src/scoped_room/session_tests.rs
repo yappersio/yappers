@@ -1184,7 +1184,7 @@ fn stands_in_union(
         .any(|entry| entry.device_id == device.device_id())
 }
 
-/// ADR 0055 plan slice S37b, owner decision 64: a peer presenting its
+/// ADR 0055 plan slice S37b, decision 64: a peer presenting its
 /// account's governance from before a device's revocation cannot pass that
 /// device off as active to a device that knows the revocation, while a
 /// device that knows less takes the presented governance.
@@ -1285,7 +1285,7 @@ fn branch_authority(
         .expect("accepted branch authority")
 }
 
-/// ADR 0055 plan slice S37b, owner decision 64: when the governance this
+/// ADR 0055 plan slice S37b, decision 64: when the governance this
 /// device holds for an account and the governance a peer presents diverge
 /// -- each holds an operation the other lacks -- the handshake checks the
 /// peer device against their union, merged and reduced again: a device only

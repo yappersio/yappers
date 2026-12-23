@@ -1,4 +1,4 @@
-// The first-Space window's frame (owner 2026-11-27): each look's own art on
+// The first-Space window's frame (decision 2026-11-27): each look's own art on
 // the left, the chooser or the details on the right, one footer. The
 // connected dialog owns the state and the creation; this view only renders.
 

@@ -16,7 +16,7 @@ pub const MAX_DERIVED_MANIFESTS: usize = 256;
 pub(super) const MAX_DERIVED_STATES: usize = 4 * MAX_DERIVED_MANIFESTS;
 
 /// Every earlier manifest the account of `complete` held that its governance
-/// history shows (ADR 0055 plan slice S37d, owner decision 64): the manifest
+/// history shows (ADR 0055 plan slice S37d, decision 64): the manifest
 /// every earlier state of its governance reduces to. A state is a down-set of
 /// the accepted operations -- every operation of it with all its parents --
 /// whose heads are the manifest's governance heads, a single operation's

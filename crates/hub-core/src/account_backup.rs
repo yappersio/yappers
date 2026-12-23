@@ -1,7 +1,7 @@
 //! Root-signed encrypted account export vocabulary (P-ACCOUNT-BACKUP).
 //!
 //! A backup file is one or more sealed parts back to back: the account-state part first, then
-//! the account's own DM history in parts (owner decision 2026-12-05), each part its own
+//! the account's own DM history in parts (decision 2026-12-05), each part its own
 //! root-signed envelope and ciphertext under one backup version. The file has no network
 //! message identifier; backup buddies carry its state part alone, whole, in
 //! `account_backup_buddy` chunk frames. Snapshot schema ownership and verified adoption remain

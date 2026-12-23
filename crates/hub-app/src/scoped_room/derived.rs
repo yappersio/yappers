@@ -989,7 +989,7 @@ impl Worker<'_> {
         let old = stored.counted_entries();
         let governance = self.governance()?;
         if governance.membership(reactor) != Some(stored.record.unsigned.membership_operation_id) {
-            // Owner decision 2026-10-19: a reactor who left, was kicked or
+            // Decision 2026-10-19: a reactor who left, was kicked or
             // was banned loses its reactions on every device -- the state's
             // incarnation is no longer the reactor's current one, rejoined
             // or not -- and a device that gets the state later refuses it,

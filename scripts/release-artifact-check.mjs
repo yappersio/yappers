@@ -193,7 +193,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   }
 
   // The app link file names the one certificate installed apps accept updates from.
-  const [{ target }] = JSON.parse(readFileSync(path.join(root, "apps/site/src/contact/assetlinks.json"), "utf8"));
+  const [{ target }] = JSON.parse(readFileSync(path.join(root, "deploy/android/assetlinks.json"), "utf8"));
   assert.equal(target.sha256_cert_fingerprints.length, 1, "assetlinks.json must name one certificate");
   const apk = androidPackage(version);
   checkApkSigner(androidTool(values["build-tools"], "apksigner", ["verify", "--print-certs", at(apk)]),

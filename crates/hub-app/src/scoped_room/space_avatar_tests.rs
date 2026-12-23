@@ -1,4 +1,4 @@
-//! In-process tests for ADR 0055 plan slice S24b, owner decision 22: the
+//! In-process tests for ADR 0055 plan slice S24b, decision 22: the
 //! members-only Space avatar's local path -- authoring, local custody and
 //! projection -- exercised purely through [`super::ScopedRoomUseCases`] and
 //! a real [`FilesystemBlobStore`] on a temp directory, the same way
@@ -462,7 +462,7 @@ async fn replacing_the_avatar_shows_the_new_one() {
     assert_eq!(image.encoded, second);
 }
 
-/// Owner decision 2026-10-24: the author's replaced and cleared avatars are
+/// Decision 2026-10-24: the author's replaced and cleared avatars are
 /// released; the current one stays.
 #[tokio::test]
 async fn replaced_and_cleared_avatars_are_released() {

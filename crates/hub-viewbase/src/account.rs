@@ -566,9 +566,9 @@ mod tests {
         // encoder at the old maximum and a realistic 3000-peer projection.
         // P-2: the byte ceilings no longer admit or refuse a relationship;
         // the count limits bind, and the encoder still bounds the body.
-        // Owner 2026-11-22: a full friend list (two devices a side) fits the snapshot bytes, so
+        // Decision 2026-11-22: a full friend list (two devices a side) fits the snapshot bytes, so
         // the count binds, never the encoder.
-        // Owner 2026-11-29: a full friend list beside a full window of strangers' pending
+        // Decision 2026-11-29: a full friend list beside a full window of strangers' pending
         // requests still builds; the requests take no friend slot.
         for (peer_count, heads_per_pair, pending) in [
             (1024usize, 64usize, 0usize),

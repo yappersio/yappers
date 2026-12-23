@@ -2194,7 +2194,7 @@ impl ShortCodeRegistry for SlowRegistry {
     }
 }
 
-/// R3-A-01: a code's chunks publish side by side, so a slow relay's
+/// review R3-A-01: a code's chunks publish side by side, so a slow relay's
 /// wait is paid once, not once per chunk.
 #[tokio::test(start_paused = true)]
 async fn a_codes_chunks_publish_side_by_side() {

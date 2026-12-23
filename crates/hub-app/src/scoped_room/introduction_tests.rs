@@ -240,7 +240,7 @@ async fn space_of(label: &str, members: usize) -> (TestAccount, Vec<TestAccount>
     (owner, accounts, room_id)
 }
 
-/// `account`'s own session runtime over `network`, under owner decision
+/// `account`'s own session runtime over `network`, under decision
 /// 24's default fan-out.
 fn spawn_runtime(network: &MemoryNetwork, account: &TestAccount) -> ScopedRoomSessionRuntime {
     ScopedRoomSessionRuntime::spawn(
@@ -386,7 +386,7 @@ enum Opening {
 }
 
 /// In a Space of twelve members, each on its own session runtime under
-/// owner decision 24's default fan-out, a private channel of three readers
+/// decision 24's default fan-out, a private channel of three readers
 /// -- the owner and two members -- holds a message. Twelve keeps every
 /// device's sessions (at most eleven) below the room's cap of fifteen, so
 /// the cap can never drop the owner's introduction dial. An outsider the

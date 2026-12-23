@@ -199,7 +199,7 @@ pub fn clear_system_notifications(app: AppHandle, history: NotificationHistory) 
 
 /// Dismisses this device's delivered notices of `history`'s conversation: after a read here
 /// ([`clear_system_notifications`]) or a sibling's that moved this device's read state
-/// ([`dismiss_read_elsewhere`], owner decision 2026-11-21). Windows removes the conversation's
+/// ([`dismiss_read_elsewhere`], decision 2026-11-21). Windows removes the conversation's
 /// toasts. macOS and Linux keep theirs: the plugin that shows them keeps no handle to remove one
 /// by. The phones dismiss theirs in `reads_elsewhere`.
 pub(crate) fn dismiss(app: &AppHandle, history: NotificationHistory) {
@@ -635,7 +635,7 @@ mod tests {
         }
     }
 
-    /// A sibling's read (owner decision 2026-11-21) names the conversation exactly as the page
+    /// A sibling's read (decision 2026-11-21) names the conversation exactly as the page
     /// keyed its notices, so dismissing it removes those and no other's.
     #[test]
     fn a_siblings_read_dismisses_the_notices_the_page_keyed_for_its_conversation() {

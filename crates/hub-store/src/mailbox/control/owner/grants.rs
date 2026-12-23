@@ -38,7 +38,7 @@ impl MailboxRepository<'_> {
             .map_err(Into::into)
     }
     /// Whether `store`'s plan already holds its most active grants of `account`: a new grant
-    /// there would be refused by the store, so the client authors none (owner 2026-11-22: a full
+    /// there would be refused by the store, so the client authors none (decision 2026-11-22: a full
     /// plan is its own answer, never a stalled replay).
     pub fn own_grants_full(&self, account: AccountId, store: StoreId) -> MailboxResult<bool> {
         let Some(control) = self.store_control(account, store)? else {

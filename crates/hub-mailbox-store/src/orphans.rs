@@ -1,4 +1,4 @@
-//! Cleanup instead of caps (owner decision 2026-11-22): bounded maintenance
+//! Cleanup instead of caps (decision 2026-11-22): bounded maintenance
 //! reclaims the cost counters of past buckets (`work_floor.rs`), the age
 //! rows of senders unseen for 30 days (a front scan of their last-day
 //! index), and every allocation that signed up but never activated within

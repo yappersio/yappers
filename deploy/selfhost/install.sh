@@ -304,7 +304,7 @@ EOF
     fi
     cat <<EOF
 
-# iroh-relay 1.3.0 enforces receive bytes per client connection only.
+# iroh-relay 1.7.0 enforces receive bytes per client connection only.
 # This is neither a total connection cap nor an aggregate egress budget.
 [limits.client.rx]
 bytes_per_second = 2097152
@@ -369,11 +369,29 @@ table inet yappers {
     set quic_v6 { type ipv6_addr; size 262144; flags dynamic, timeout; timeout 1m; }
     set mailbox_v4 { type ipv4_addr; size 262144; flags dynamic, timeout; timeout 1m; }
     set mailbox_v6 { type ipv6_addr; size 262144; flags dynamic, timeout; timeout 1m; }
+    set web_open_v4 { type ipv4_addr; size 65535; flags dynamic; }
+    set web_open_v6 { type ipv6_addr; size 65535; flags dynamic; }
+    set web_open_v6_site { type ipv6_addr; size 65535; flags dynamic; }
+    set web_bytes_v4 { type ipv4_addr; size 262144; flags dynamic, timeout; timeout 1m; }
+    set web_bytes_v6 { type ipv6_addr; size 262144; flags dynamic, timeout; timeout 1m; }
+    set quic_all_v4 { type ipv4_addr; size 262144; flags dynamic, timeout; timeout 1m; }
+    set quic_all_v6 { type ipv6_addr; size 262144; flags dynamic, timeout; timeout 1m; }
 
     chain input {
         type filter hook input priority filter - 10; policy accept;
-        tcp dport { $web_ports } ct state new update @web_v4 { ip saddr limit rate over 30/second burst 60 packets } drop
+        tcp dport { $web_ports } ct state new update @web_v4 { ip saddr limit rate over 100/second burst 300 packets } drop
         tcp dport { $web_ports } ct state new update @web_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 30/second burst 60 packets } drop
+        # Open connections: the relay keeps a silent one for good, so a rate alone lets one
+        # source take every socket. An IPv4 address may stand for a carrier's many phones.
+        tcp dport { $web_ports } ct state new add @web_open_v4 { ip saddr ct count over 1024 } reject with tcp reset
+        tcp dport { $web_ports } ct state new add @web_open_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: ct count over 256 } reject with tcp reset
+        tcp dport { $web_ports } ct state new add @web_open_v6_site { ip6 saddr & ffff:ffff:ffff:: ct count over 2048 } reject with tcp reset
+        # Bytes: the relay limits each connection, this one source's connections together.
+        tcp dport 443 update @web_bytes_v4 { ip saddr limit rate over 24 mbytes/second burst 64 mbytes } drop
+        tcp dport 443 update @web_bytes_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 24 mbytes/second burst 64 mbytes } drop
+        # Every packet, not only new flows: one socket can start any number of handshakes.
+        udp dport $QUIC_PORT update @quic_all_v4 { ip saddr limit rate over 1000/second burst 2000 packets } drop
+        udp dport $QUIC_PORT update @quic_all_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 200/second burst 400 packets } drop
         udp dport $QUIC_PORT ct state new update @quic_v4 { ip saddr limit rate over 50/second burst 100 packets } drop
         udp dport $QUIC_PORT ct state new update @quic_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 50/second burst 100 packets } drop
         udp dport $MAILBOX_PORT ct state new update @mailbox_v4 { ip saddr limit rate over 20/second burst 40 packets } drop

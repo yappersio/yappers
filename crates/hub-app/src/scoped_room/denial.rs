@@ -1,6 +1,6 @@
-//! Kick, ban, unban and leave (ADR 0055 plan slice S31b, owner decision 28),
+//! Kick, ban, unban and leave (ADR 0055 plan slice S31b, decision 28),
 //! and the loss batches every revocation of a permission is authored in
-//! (plan slice S34a, owner decision 33): the app half of the Space denials
+//! (plan slice S34a, decision 33): the app half of the Space denials
 //! and channel records of plan slices S31a and S34a.
 //!
 //! [`ScopedRoomUseCases::kick_member`], [`ScopedRoomUseCases::ban_member`]

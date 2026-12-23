@@ -1,4 +1,4 @@
-//! Voice links (plan milestone M12, ADR 0055 owner decisions 19, 43, 45 and
+//! Voice links (plan milestone M12, ADR 0055 decisions 19, 43, 45 and
 //! 48): the connection between two participating devices of a Space voice
 //! channel, on its own ALPN `/hub/voice-link/1` beside the scoped room
 //! session, so voice links stay outside decision 24's session bound.
@@ -89,6 +89,7 @@ pub use memory::{
     MEMORY_VOICE_LINK_DATAGRAM_BYTES, MemoryVoiceLinkDialer, MemoryVoiceLinkListener,
     MemoryVoiceNetwork,
 };
+pub(crate) use transport::connection_stats;
 pub use transport::{
     IrohVoiceLinkAcceptHandler, IrohVoiceLinkDialer, MAX_QUEUED_VOICE_DATAGRAMS,
     VOICE_DATAGRAM_BUFFER_BYTES, VoiceLinkDatagramError, VoiceLinkDialer, VoiceLinkFailure,

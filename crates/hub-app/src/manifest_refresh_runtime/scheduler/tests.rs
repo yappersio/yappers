@@ -552,7 +552,7 @@ async fn recovery_preserves_contact_exhaustion_and_rearms_ticket_acquisition() {
     }
 }
 
-/// R3-B-01: shutdown cancels a refresh still dialing instead of waiting it out, and
+/// review R3-B-01: shutdown cancels a refresh still dialing instead of waiting it out, and
 /// keeps one that already finished.
 #[tokio::test(start_paused = true)]
 async fn shutdown_cancels_an_in_flight_refresh_instead_of_draining_it() {

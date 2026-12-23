@@ -1,4 +1,4 @@
-// Horizon's travel (0.0.1 test #124, owner 2026-11-07): a calm fade for every
+// Horizon's travel (0.0.1 test #124, decision 2026-11-07): a calm fade for every
 // Space travel, the quick one and the handoff from onboarding. No art moves:
 // phase A fades the old content out where it stands (and, for the handoff,
 // the onboarding cover); at `coverAt` the route changes; phase B brings the

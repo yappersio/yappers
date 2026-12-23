@@ -136,14 +136,14 @@ impl RoomPermissions {
     }
 
     /// Every bit both masks hold: how concurrent masks for one role resolve
-    /// (ADR 0055 owner decision 5).
+    /// (ADR 0055 decision 5).
     #[must_use]
     pub const fn intersection(self, other: Self) -> Self {
         Self(self.0 & other.0)
     }
 
     /// Every bit this mask holds and `other` does not: what a role update
-    /// takes from the mask it replaces (ADR 0055 owner decision 33).
+    /// takes from the mask it replaces (ADR 0055 decision 33).
     #[must_use]
     pub const fn difference(self, other: Self) -> Self {
         Self(self.0 & !other.0)

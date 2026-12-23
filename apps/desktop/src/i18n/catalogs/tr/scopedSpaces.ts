@@ -354,7 +354,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinRateWindowChoice: (minutes: number) =>
     minutes === 60 ? "1 saat" : minutes === 1 ? "1 dakika" : `${minutes} dakika`,
 
-  // Roles and the Admin class (S36b, owner decision 30).
+  // Roles and the Admin class (S36b, decision 30).
   adminBadge: "Yönetici",
   memberRolesLabel: (name: string) => `${name} için roller`,
   moreRoles: (names: string) => `Diğer roller: ${names}`,
@@ -512,7 +512,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
     }
   },
 
-  // Private, read-only and announcement channels (S36c, owner decisions 32 and 34).
+  // Private, read-only and announcement channels (S36c, decisions 32 and 34).
   privateChannel: "Özel kanal",
   channelGranteesLegend: "Kimler okuyup yazabilir",
   granteeEveryone: "Herkes",
@@ -624,7 +624,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joining: "Katılınıyor…",
   close: "Kapat",
 
-  // Join policy, join link and requests (S7b2c, brief item 3, owner decision 23).
+  // Join policy, join link and requests (S7b2c, brief item 3, decision 23).
   spaceSettings: "Space ayarları",
   mirrorOnDevice: "Bu cihazı ayna yap",
   mirrorBadge: "Ayna",
@@ -771,7 +771,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   searchShowMore: "Daha fazla göster",
   removeGrantee: (name: string) => `Kaldır: ${name}`,
 
-  // Space avatar (S7b2c, brief item 4, owner decision 22).
+  // Space avatar (S7b2c, brief item 4, decision 22).
   spaceAvatarLabel: (name: string) => `${name} simgesi`,
   setAvatar: "Simge ayarla",
   changeAvatar: "Simgeyi değiştir",
@@ -790,7 +790,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   moveChannelDown: "Kanalı aşağı taşı",
   moveChannelToCategory: "Kategoriye taşı",
 
-  // Text and voice channels (plan slice V9, owner decision 43); the type cards' own words are in
+  // Text and voice channels (plan slice V9, decision 43); the type cards' own words are in
   // `createForms` (`channelKindLabel`).
   channelTypeLegend: "Kanal türü",
 

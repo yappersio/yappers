@@ -2,7 +2,7 @@
 //! authorized device rather than sealing a fresh grant per message. Shape
 //! validation establishes no authority. The AAD binds the recipient's
 //! membership incarnation, which its writer lanes belong to (ADR 0055 plan
-//! slice S34b, owner decision 31).
+//! slice S34b, decision 31).
 //!
 //! # Compact grants (P-KEY-BUNDLE, P-SPACE-SCALE D2)
 //!

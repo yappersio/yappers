@@ -141,7 +141,7 @@ fn unresolved_recovered_alternatives_cannot_be_projected_as_one_ticket() {
     ));
 }
 
-/// Owner 2026-11-22: a large circle's received tickets all sync. Past the old 4,096 rows the
+/// Decision 2026-11-22: a large circle's received tickets all sync. Past the old 4,096 rows the
 /// read keeps every current ticket, and only past one per relationship peer is it refused.
 #[test]
 fn received_tickets_of_a_full_friend_list_all_sync() {

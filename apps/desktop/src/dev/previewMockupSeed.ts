@@ -23,7 +23,7 @@ const MOCKUP_PEOPLE_FOLDER_ID = "mockup-people";
  * authors, voice participants and the member panel all need them to show a
  * real name instead of an account id prefix (`fixtures/mockups.mjs`'s own
  * comment). `DesktopShell`'s own mount effect still reconciles every accepted
- * contact into the Dock (design-system 9.5, owner decision D12: the Dock
+ * contact into the Dock (design-system 9.5, decision D12: the Dock
  * merges into the switcher) -- that is real product behaviour, not a preview
  * seam this module can skip -- so the best this seed can do is keep that
  * reconcile from scattering them across the rail: it pre-claims each Space

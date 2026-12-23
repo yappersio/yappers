@@ -450,3 +450,33 @@ fn under_pressure_records_go_to_established_allocations() {
         Err(StoreError::Full)
     ));
 }
+
+/// A young account holds at most 8 MiB of records, and past the pressure line still what
+/// restores an average account, while an established one keeps growing.
+#[test]
+fn young_accounts_cannot_carry_the_records_to_the_pressure_line() {
+    const MIB: u64 = 1024 * 1024;
+    let f = Fixture::with_config(1, |config| {
+        config.record_bytes = config.request_pool_bytes + 100 * MIB;
+    });
+    let mut global = GlobalUsage::empty();
+    let mut own = AllocationUsage::empty();
+    own.record_bytes = 7 * MIB;
+    global.record_bytes = 7 * MIB;
+    budget(&f, MIB, 0, &global, &own).unwrap();
+    assert!(matches!(
+        budget(&f, 2 * MIB, 0, &global, &own),
+        Err(StoreError::RetryLater)
+    ));
+    global.record_bytes = 85 * MIB;
+    own.record_bytes = 0;
+    budget(&f, 256 * 1024, 0, &global, &own).unwrap();
+    assert!(matches!(
+        budget(&f, 300 * 1024, 0, &global, &own),
+        Err(StoreError::RetryLater)
+    ));
+    f.establish();
+    own.record_bytes = 7 * MIB;
+    global.record_bytes = 55 * MIB;
+    budget(&f, 10 * MIB, 0, &global, &own).unwrap();
+}

@@ -1,4 +1,4 @@
-// This device's first-run onboarding choices (owner 2026-11-27): the Home
+// This device's first-run onboarding choices (decision 2026-11-27): the Home
 // window was dismissed, and each dock hint stopped after its button was
 // pressed or its condition became false. One strict JSON document in the
 // account's storage, read synchronously when this module loads and written on

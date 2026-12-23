@@ -1,5 +1,5 @@
 // This device's presence choices (test round 1, T29e; plan slices S44f and
-// S45c, ADR 0055 owner decisions 64 and 67): whether it shows when the account
+// S45c, ADR 0055 decisions 64 and 67): whether it shows when the account
 // is online (and when it was last seen), and whether it sends and shows
 // typing. The backend holds them, per device, in `presence-settings.json`; this
 // store reads them for Settings > Privacy and writes a change through

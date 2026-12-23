@@ -474,6 +474,10 @@ pub struct ProtocolLimits {
     /// IPv4 source by its address under its /24's looser ceiling ([`SourceAddress::host`]),
     /// so the users behind one carrier-grade NAT block are not one source.
     pub hosted_sources: bool,
+    /// Whether a stranger or middle-group connection that finds its share full takes the place
+    /// of the oldest one of its own kind (the same standing, and relayed or from the same
+    /// address) instead of being refused, so silent connections never keep newcomers out.
+    pub oldest_gives_way: bool,
     /// BE-01: the protocol grants [`Self::max_uni_streams`] and
     /// [`Self::receive_window_bytes`] only once its handshake authenticated
     /// the peer ([`HubConnection::handshake_succeeded`]); until then the
@@ -843,6 +847,7 @@ impl ProtocolLimits {
             space_member_connections: None,
             space_members_as_strangers: false,
             hosted_sources: false,
+            oldest_gives_way: false,
             streams_after_handshake: false,
             post_alpn_accept_timeout: Duration::from_secs(handshake_seconds),
             handler_timeout: Some(Duration::from_secs(connection_seconds)),
@@ -934,21 +939,29 @@ impl ProtocolLimits {
     pub const fn mailbox_service() -> Self {
         // Every connection may hold its four streams: streams are never the bottleneck
         // before connections are (MB-7).
-        let mut limits = Self::new_long_lived(4_096, 8, 4_096 * 4, 2, 60, 15, 15);
+        let mut limits = Self::new_long_lived(12_288, 8, 12_288 * 4, 2, 60, 15, 15);
         limits.max_inbound_connections_per_ip = Some(256);
         limits.max_inbound_connections_per_source = Some(256);
-        limits.max_inbound_connections_per_path = Some(3_072);
+        limits.max_inbound_connections_per_path = Some(10_240);
         limits.max_bi_streams = 4;
-        // MB-7: endpoints that have not authenticated on this mailbox before hold at most
-        // half the connections, 64 from one IPv4 address or IPv6 /48 (256 from one IPv4
-        // /24) and 1,024 relayed, so each path share keeps room too; the established ones
-        // (the mailbox handler names them once they authenticate) keep a lane no flood of
-        // fresh ids reaches.
+        // MB-7: endpoints that have not authenticated on this mailbox lately hold at most a
+        // quarter of the connections, 64 from one IPv4 address or IPv6 /48 (256 from one
+        // IPv4 /24) and 2,048 relayed, so each path share keeps room too. Accounts too
+        // young to be established have their own share once they signed in (named as the
+        // middle group), so fresh ids never keep a new user out; the established ones keep
+        // the rest, which neither reaches. The mailbox handler names both groups and holds
+        // each account to a few connections.
+        limits.oldest_gives_way = true;
         limits.hosted_sources = true;
         limits.stranger_connections = Some(StrangerConnections {
-            total: 2_048,
+            total: 3_072,
             per_source: 64,
-            relayed: 1_024,
+            relayed: 2_048,
+        });
+        limits.space_member_connections = Some(StrangerConnections {
+            total: 8_192,
+            per_source: 256,
+            relayed: 7_168,
         });
         limits
     }
@@ -972,6 +985,7 @@ impl ProtocolLimits {
             per_source: 16,
             relayed: 256,
         });
+        limits.space_members_as_strangers = true;
         limits.receive_window_bytes = Some(
             (2 * (hub_core::link_preview::LINK_PREVIEW_REQUEST_BODY_BYTES + FRAME_HEADER_LEN))
                 as u32,
@@ -3377,6 +3391,13 @@ impl HubConnection {
     #[must_use]
     pub fn close_reason(&self) -> Option<iroh::endpoint::ConnectionError> {
         self.inner.close_reason()
+    }
+
+    /// The selected path's statistics, read now: what a screen share on this connection judges
+    /// its upload by, as a voice link does.
+    #[must_use]
+    pub fn link_stats(&self) -> crate::voice_link::VoiceLinkStats {
+        crate::voice_link::connection_stats(&self.inner)
     }
 
     /// Current RTT estimate for the selected direct or relay path.

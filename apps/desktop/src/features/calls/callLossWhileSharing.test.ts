@@ -17,7 +17,7 @@ import {
 
 import { watchVoiceLoss } from "./voiceLossNotice";
 
-// The last UI step (owner, 2026-09-29): a conflicting state resolves predictably, with a notice.
+// The last UI step (decision, 2026-09-29): a conflicting state resolves predictably, with a notice.
 // Someone who is kicked, or whose Space is deleted, while they share their screen in its call loses
 // two things at once: the call, which the voice notice tells, and the share, which the share's own
 // desk keeps silent since the call ending is what ended it. The person hears it once.

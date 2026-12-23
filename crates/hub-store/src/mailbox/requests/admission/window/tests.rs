@@ -188,7 +188,7 @@ fn the_last_inbound_peer_fits_and_a_pending_peer_replaces_its_request() {
         128
     ));
     assert!(has_room_within(&full, existing, request_id(241), 128));
-    // Owner 2026-11-22: 128 unanswered requests no longer turn a distinct sender away.
+    // Decision 2026-11-22: 128 unanswered requests no longer turn a distinct sender away.
     assert!(has_room(
         &full,
         AccountId::from_bytes([241; 32]),

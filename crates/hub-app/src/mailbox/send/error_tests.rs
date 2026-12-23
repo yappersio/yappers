@@ -185,41 +185,46 @@ fn malformed_stops_the_uncommitted_intent_and_work_required_never_solves_a_conta
 }
 
 #[test]
-fn update_required_and_integrity_failure_are_scoped_while_the_other_store_completes() {
-    for code in [ErrorCode::UPDATE_REQUIRED, ErrorCode::INTEGRITY_FAILURE] {
-        let row = tests::row(false);
-        let primary = StoreId::from_bytes([1; 16]);
-        let secondary = StoreId::from_bytes([2; 16]);
-        let refusal = refuse(&row, primary, &error(code), 6000, 1000).unwrap();
-        assert!(
-            refusal.row.destinations.as_slice()[0]
-                .decode()
-                .unwrap()
-                .unavailable
-        );
-        assert!(
-            !refusal.row.destinations.as_slice()[1]
-                .decode()
-                .unwrap()
-                .unavailable
-        );
-        assert!(
-            next_work(&refusal.row, opportunity(7000))
-                .unwrap()
-                .contains(&SendWork::Put(secondary))
-        );
-        let committed = reduce_evidence(
-            &refusal.row,
-            SendEvidence::StoreCommitted {
-                store: secondary,
-                observed_at_ms: 7000,
-            },
-        )
-        .unwrap();
-        assert_eq!(committed.progress, DeliveryProgress::SENT);
-        assert!(!committed.hard_complete);
-        assert_frozen(&row, &committed);
-    }
+fn update_required_is_scoped_while_the_other_store_completes() {
+    let row = tests::row(false);
+    let primary = StoreId::from_bytes([1; 16]);
+    let secondary = StoreId::from_bytes([2; 16]);
+    let refusal = refuse(
+        &row,
+        primary,
+        &error(ErrorCode::UPDATE_REQUIRED),
+        6000,
+        1000,
+    )
+    .unwrap();
+    assert!(
+        refusal.row.destinations.as_slice()[0]
+            .decode()
+            .unwrap()
+            .unavailable
+    );
+    assert!(
+        !refusal.row.destinations.as_slice()[1]
+            .decode()
+            .unwrap()
+            .unavailable
+    );
+    assert!(
+        next_work(&refusal.row, opportunity(7000))
+            .unwrap()
+            .contains(&SendWork::Put(secondary))
+    );
+    let committed = reduce_evidence(
+        &refusal.row,
+        SendEvidence::StoreCommitted {
+            store: secondary,
+            observed_at_ms: 7000,
+        },
+    )
+    .unwrap();
+    assert_eq!(committed.progress, DeliveryProgress::SENT);
+    assert!(!committed.hard_complete);
+    assert_frozen(&row, &committed);
 }
 
 #[test]
@@ -328,4 +333,32 @@ fn malformed_is_scoped_to_its_destination_when_the_other_store_has_the_same_froz
             .contains(&SendWork::Put(primary))
     );
     assert_frozen(&row, &refusal.row);
+}
+
+/// A store that failed one disk write is asked again after the backoff, not left out for good.
+#[test]
+fn a_store_that_failed_once_is_tried_again() {
+    let row = tests::row(false);
+    let primary = StoreId::from_bytes([1; 16]);
+    let refusal = refuse(
+        &row,
+        primary,
+        &error(ErrorCode::INTEGRITY_FAILURE),
+        6000,
+        5000,
+    )
+    .unwrap();
+    let destination = refusal.row.destinations.as_slice()[0].decode().unwrap();
+    assert!(!destination.unavailable);
+    let put = SendWork::Put(primary);
+    assert!(
+        !next_work(&refusal.row, opportunity(7000))
+            .unwrap()
+            .contains(&put)
+    );
+    assert!(
+        next_work(&refusal.row, opportunity(destination.retry_at_ms))
+            .unwrap()
+            .contains(&put)
+    );
 }

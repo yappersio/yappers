@@ -87,7 +87,7 @@ export function unblockContact(peerAccountId: string): Promise<AppSnapshot> {
 }
 
 /**
- * Ends the friendship with an accepted contact on both sides (THEME2, owner 2026-09-28). Nothing
+ * Ends the friendship with an accepted contact on both sides (THEME2, decision 2026-09-28). Nothing
  * is blocked: either side may send a new request later. Refused with `contact_not_friend` when the
  * contact is not an accepted friend; otherwise with block's error codes.
  */

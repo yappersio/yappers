@@ -1,4 +1,4 @@
-// Chat timeline scroll cost (owner 2026-12-06: a busy Space channel stutters while scrolling).
+// Chat timeline scroll cost (decision 2026-12-06: a busy Space channel stutters while scrolling).
 // Opens the crowd Space's 600-message `#general` in the preview (dev server, or a preview-mode
 // production build served by `vite preview`), loads a given number of history pages, then wheels
 // up through the history and back down while it reads the main thread's own time (CDP

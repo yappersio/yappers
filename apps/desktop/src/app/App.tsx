@@ -2,6 +2,7 @@ import { useI18n } from "../i18n/I18nProvider";
 import { toast } from "../shared/ui/overlay/toast";
 import { ConfirmHost } from "../shared/ui/overlay/ConfirmHost";
 import { ErrorState } from "./AppStates";
+import { useLateSettingsReads } from "./startup/lateSettingsReads";
 import { LockFrame } from "../features/lock/LockScreen";
 import { unlockController } from "../features/lock/lockRuntime";
 import {
@@ -41,7 +42,7 @@ import { ForwardOwner } from "../features/forward/ForwardOwner";
 import { SalvageOwner } from "../features/recovery/SalvageFlow";
 
 /**
- * The window is created hidden (owner decision D1b, design-system 2.4 step
+ * The window is created hidden (decision D1b, design-system 2.4 step
  * 5) and shown once the chosen experience is on screen, painted in the
  * look's window colour. First the active experience's kits load (the pack's
  * layout and decor replace the default before anyone sees it), waited for at
@@ -138,6 +139,8 @@ export function App() {
   const acceptSnapshot = useCanonicalStore((store) => store.acceptSnapshot);
   const locked = useAppLockCovers();
   useEffect(() => { void loadConnectionPrivacy(); }, []);
+  useLateSettingsReads(state.kind === "ready" && state.snapshot.account.state === "ready"
+    ? state.snapshot.account.accountId : null);
   useEffect(() => { void linkPreviewsStore.getState().load(); }, []);
   // The main window leaves Tauri's native file drop off so HTML5 drops reach the page. A file
   // dropped where no composer takes it (a locked chat, a read-only channel, the lock screen)

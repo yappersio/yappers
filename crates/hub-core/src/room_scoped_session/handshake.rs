@@ -35,7 +35,7 @@ pub type RoomScopedCheckpointAttestations =
 pub type RoomScopedAuthorityEnvelopes =
     BoundedVec<GovernanceEnvelope, ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES>;
 
-/// ADR 0055 plan slice S25b2, owner decision 23: a join-link requester's
+/// ADR 0055 plan slice S25b2, decision 23: a join-link requester's
 /// bounded, self-asserted display name -- see [`RoomScopedFrameKind::JoinLinkRequest`].
 /// Bytes alone are bounded here; [`RoomScopedFrameKind::validate_shape`] additionally
 /// requires it nonempty with no control characters, the same split
@@ -214,7 +214,7 @@ impl RoomScopedOpeningCatalogPage {
 }
 
 /// One detached-object push: a commitment plus its exact inline ciphertext.
-/// Up to 32 KiB per owner decision item 10 ("the author grants keys to every
+/// Up to 32 KiB per decision item 10 ("the author grants keys to every
 /// current authorized device"); this carrier proves neither authority to
 /// publish nor that any device actually holds the matching content key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,7 +283,7 @@ impl RoomScopedCloseCode {
 }
 
 /// Lower/upper bound for `Close`'s `retry_after_ms` when `code == BUSY`
-/// (ADR 0055 owner decision item 12 / gap G14).
+/// (ADR 0055 decision item 12 / gap G14).
 pub const ROOM_SCOPED_SESSION_CLOSE_RETRY_AFTER_MS: std::ops::RangeInclusive<u32> = 250..=5_000;
 
 /// What a device's build supports in a scoped session, a bit set. A bit this
@@ -334,7 +334,7 @@ pub struct RoomScopedHello {
     pub device_signing_public_key: Ed25519PublicKey,
     /// The scopes the sender wants to synchronize in this room session.
     /// Manifest authority itself is exchanged separately through the
-    /// existing manifest-authority pages (owner decision "Authority
+    /// existing manifest-authority pages (decision "Authority
     /// exchange" -- G11), not embedded here.
     pub requested_scopes: RoomScopedSessionScopes,
     pub nonce: RoomScopedSessionNonce,

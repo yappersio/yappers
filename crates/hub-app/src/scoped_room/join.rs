@@ -45,7 +45,7 @@
 //! 3. **Invitee -> issuer:** [`RoomScopedFrameKind::JoinAccepted`], the
 //!    invitee's own self-authored `TARGET_INVITE_ACCEPTED` operation
 //!    ([`super::ScopedRoomUseCases::sign_target_invite_acceptance`]) --
-//!    owner decision 16: the invited account authors its own acceptance,
+//!    decision 16: the invited account authors its own acceptance,
 //!    never the issuer. Built without any local admission (a first-time
 //!    joiner has no local Space state to authorize against); this
 //!    device's own copy is admitted later, the same way any other
@@ -77,7 +77,7 @@
 //!    to the new member's own local store (its own copy of every operation
 //!    above, plus every message's already-durable channel object).
 //!
-//! ## Channel epoch key grants reach the new member too (owner decisions 20, 26)
+//! ## Channel epoch key grants reach the new member too (decisions 20, 26)
 //!
 //! Step 4's epoch key grants are committed to the issuer's own store as
 //! ordinary writer-lane `KEYS_SEALED` operations in the issuer's own lane of
@@ -148,7 +148,7 @@
 //! missed its account's removal still dials as a member, and is served the
 //! removal notice instead (below).
 //!
-//! ## Already a member (plan slice S37f, ADR 0055 owner decision 68)
+//! ## Already a member (plan slice S37f, ADR 0055 decision 68)
 //!
 //! A device of an account that still belongs to the Space -- recovered from
 //! its seed, or holding no state of the Space -- may redeem a link or an
@@ -305,7 +305,7 @@ pub enum ScopedJoinError {
     #[error(transparent)]
     Limit(#[from] hub_core::bounded::LimitError),
     /// The link device answered `JoinLinkResponse::Refused` (ADR 0055 plan
-    /// slice S25b2, owner decision 23).
+    /// slice S25b2, decision 23).
     #[error("the link device refused the join request: {0:?}")]
     LinkRefused(RoomScopedJoinLinkRefusal),
     /// 6e E1: the proof of a join link's key could not be signed.
@@ -385,7 +385,7 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
     }
     // G3-04: a peer admitted to the governance catch-up alone opens as a member, or is
     // refused; it never reaches a join exchange or the sync loop. A `Hidden` one runs it blind
-    // (owner decision 2026-10-25): as for a Space this device holds nothing of.
+    // (decision 2026-10-25): as for a Space this device holds nothing of.
     if local_role == RoomScopedSessionRole::RESPONDER
         && matches!(
             visibility,
@@ -1349,7 +1349,7 @@ async fn run_invitee_join(
 }
 
 // ---------------------------------------------------------------------------
-// ADR 0055 plan slice S25b2, owner decision 23: approval joins, session half.
+// ADR 0055 plan slice S25b2, decision 23: approval joins, session half.
 // A link holder (visibility `Requester`, or `Invitee` reconnecting after
 // approval with no ticket of its own) asks the link's own device to join.
 // See `session.rs`'s own "Visibility" section for exactly which peer lands
@@ -1479,7 +1479,7 @@ struct LinkPeer {
 }
 
 /// The link-device (issuer) side of one `JoinLinkRequest` from a genuine
-/// `Requester` peer (ADR 0055 plan slice S25b2, owner decision 23; 6e E1).
+/// `Requester` peer (ADR 0055 plan slice S25b2, decision 23; 6e E1).
 ///
 /// The request must carry the proof that its sender holds the key of an
 /// effective join link of the room: the link key's signature over the
@@ -2003,7 +2003,7 @@ async fn reply_join_link(
 /// Ends a join-link session cleanly: a normal `DONE` close, never an error
 /// close code -- `RequestStored`/`Refused` are themselves the answer, already
 /// sent as the preceding `JoinLinkResponse`, so there is nothing left for
-/// this session to do (ADR 0055 plan slice S25b2, owner decision 23) -- then
+/// this session to do (ADR 0055 plan slice S25b2, decision 23) -- then
 /// lingers while the requester reads it.
 async fn end_join_link_session(
     send: &mut ScopedSendStream,
@@ -2033,7 +2033,7 @@ async fn linger(recv: &mut ScopedRecvStream) {
 /// What [`establish_and_redeem_join_link`] leaves behind: joined and syncing
 /// exactly like a redeemed invite ticket's own session (ADR 0055 plan slice
 /// S15), or pending -- the session already ended cleanly, and the caller
-/// learns the outcome only by reconnecting later (owner decision 23:
+/// learns the outcome only by reconnecting later (decision 23:
 /// nothing is pushed to a non-member).
 pub(super) enum ScopedJoinLinkRequesterOutcome {
     Joined(ScopedSyncHandle),

@@ -1,5 +1,5 @@
 // Aperture's Home hero (design-system 4.3.1 "HomeHero"): your lens, name and the greeting on the
-// sheet. The pill aperture onto your Home place that once topped it is gone (owner, 2026-10-05):
+// sheet. The pill aperture onto your Home place that once topped it is gone (decision, 2026-10-05):
 // the backdrop behind the panels already shows the place.
 
 import type { HomeHeroProps } from "../../../theme/decorSlots";

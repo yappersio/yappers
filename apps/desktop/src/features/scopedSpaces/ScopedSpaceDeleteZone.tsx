@@ -7,7 +7,7 @@ import { useScopedSpaceDelete, type ScopedSpaceDeleteGuard } from "./scopedSpace
 
 /**
  * "Delete this Space", at the foot of the Space settings and for the owner
- * only (test round 1, T29a; owner, 2026-09-29: "as Discord does"). The button
+ * only (test round 1, T29a; decision, 2026-09-29: "as Discord does"). The button
  * asks first (`scopedSpaceDelete.ts`): what it does and that it cannot be
  * undone, the Space's exact name typed, and -- once T30 lands -- the app
  * password, through `guard`. The Space itself then leaves the list, and the

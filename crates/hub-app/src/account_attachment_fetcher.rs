@@ -82,7 +82,7 @@ impl AccountAttachmentFetcher {
         }
     }
 
-    /// ADR 0055 plan slice S23c2b, owner decision 21: downloads one scoped
+    /// ADR 0055 plan slice S23c2b, decision 21: downloads one scoped
     /// `ATTACHMENT` this device has not fetched yet -- `origin_operation_id`,
     /// referenced from `create_operation_id`'s own decrypted payload in
     /// `channel_id` -- turning its projection from
@@ -229,7 +229,7 @@ impl AccountAttachmentFetcher {
         waits
     }
 
-    /// ADR 0055 plan slice S24b, owner decision 22: downloads `room_id`'s
+    /// ADR 0055 plan slice S24b, decision 22: downloads `room_id`'s
     /// current members-only Space avatar ciphertext, the avatar counterpart
     /// of [`Self::fetch_scoped_attachment`], turning its projection from
     /// unavailable to available on success. Needs no signing device: the

@@ -33,7 +33,7 @@ public func iosClearNotifications() {
   }
 }
 
-/// A read here or on a sibling device (owner decision 2026-11-21): the conversation's delivered
+/// A read here or on a sibling device (decision 2026-11-21): the conversation's delivered
 /// notices go. A notice's thread is the target the page posted it with; `tag` names the
 /// conversation as Android's engine tags it (`direct:<peer>`, `channel:<space>/<channel>`). An
 /// account switch clears every notice, so the delivered ones are the account's own.

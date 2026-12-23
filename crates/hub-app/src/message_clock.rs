@@ -489,7 +489,18 @@ async fn keep(
         if let (true, Some(relay)) = (due, relay) {
             due = false;
             if let Some(last) = last_round {
-                tokio::time::sleep_until(last + MIN_ROUND_GAP).await;
+                // The relay stays watched while this waits: one that drops and returns is a
+                // network change, which wakes the mailbox.
+                tokio::select! {
+                    changed = homes.updated() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        due = true;
+                        continue;
+                    }
+                    () = tokio::time::sleep_until(last + MIN_ROUND_GAP) => {}
+                }
             }
             last_round = Some(tokio::time::Instant::now());
             let round = sample(&app, &endpoint, &relay).await;

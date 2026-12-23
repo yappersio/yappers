@@ -1381,6 +1381,7 @@ pub(crate) const FREE: &[&str] = &[
     "set_relay_settings",
     "set_start_with_windows",
     "set_tray_locale",
+    "quit_app",
     "show_pairing_code",
     "skip_restore_backup_search",
     "add_personal_sound",

@@ -538,7 +538,7 @@ fn set_sender_row(fixture: &Fixture, tag: u8, sender: [u8; 32], bucket: u64, cou
         .into_outcome();
 }
 
-/// Owner decision 2026-11-22: the budget sits on the sender. A sender past
+/// Decision 2026-11-22: the budget sits on the sender. A sender past
 /// its free share pays rising work it solves itself, up to the wire ceiling,
 /// and stops at 200 an hour; a quiet sender to the same target pays nothing.
 #[test]

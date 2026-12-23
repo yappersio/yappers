@@ -1,4 +1,4 @@
-//! The runtime of an inactive account (owner, 2026-11-15; multi-account Seeder 2026-11-20).
+//! The runtime of an inactive account (decision, 2026-11-15; multi-account Seeder 2026-11-20).
 //!
 //! An inactive account keeps one small runtime in the mode its owner chose
 //! ([`crate::account_slots::WhileInactive`]). Light: the account endpoint with its DM/call ingress
@@ -395,7 +395,7 @@ impl InactiveRuntime {
         sink: Arc<dyn LightNoticeSink>,
         seeder: Option<SeederStart>,
     ) -> Result<Self, InactiveRuntimeError> {
-        // Owner decision 2026-11-20: every inactive runtime authors nothing, Light too.
+        // Decision 2026-11-20: every inactive runtime authors nothing, Light too.
         state.app().set_serving_only();
         let serving = match seeder {
             Some(seeder) => Serving::Seeder(start_seeder(&state, seeder).await?),

@@ -46,7 +46,7 @@
   .hub-scope-switcher.hub-part-item[data-switcher-item] .hub-part-label {
     max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* The open Space is marked by a short bar under its name, the dock's tab underline, and its
-     name in full ink (owner 2026-12-04: the always-on box read as a heavy button). The box
+     name in full ink (2026-12-04: the always-on box read as a heavy button). The box
      outline is the keyboard focus's alone. */
   .hub-scope-switcher.hub-part-item[aria-current="page"] {
     padding-inline: var(--hub-space-1); background: none; box-shadow: none;

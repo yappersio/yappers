@@ -595,7 +595,7 @@ async fn blocked_peer_receives_only_the_queued_removal_through_retry_after_resta
     sender.shutdown().await;
 }
 
-/// Owner, 2026-09-28 ("adding a friend has no unfriend"): removing a friend
+/// Decision, 2026-09-28 ("adding a friend has no unfriend"): removing a friend
 /// ends the friendship on both sides with the removal a block sends, and
 /// records no block; removing again, or removing a non-friend, is refused.
 #[tokio::test]

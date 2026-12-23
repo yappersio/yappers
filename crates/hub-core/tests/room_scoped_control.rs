@@ -1065,7 +1065,7 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     ));
 }
 
-// ADR 0055 plan slice S34c, owner decision 32: channel access grants to a
+// ADR 0055 plan slice S34c, decision 32: channel access grants to a
 // member incarnation, a role or everyone, and their revocations.
 
 /// Member `[8; 32]`'s membership incarnation `[11; 32]`.
@@ -1556,7 +1556,7 @@ fn space_avatar_set_kind_code_is_fifteen() {
     assert!(RoomScopedControlKind::from_code(15).is_ok());
 }
 
-// ADR 0055 plan slice S25a, owner decision 23: the Space join policy.
+// ADR 0055 plan slice S25a, decision 23: the Space join policy.
 
 /// Every [`RoomScopedJoinPolicy`] code is a single-byte Postcard varint, so
 /// unlike `maximal_space_avatar`'s fixture there is no smaller/larger valid
@@ -1658,7 +1658,7 @@ fn retired_channel_key_epoch_sealed_code_seventeen_is_reserved() {
     assert!(!matches!(decoded, Err(CanonicalWireError::Unknown(_))));
 }
 
-// ADR 0055 plan slice S33a, owner decision 30: roles and the system Admin
+// ADR 0055 plan slice S33a, decision 30: roles and the system Admin
 // class.
 
 fn role_name(name: &str) -> RoomChannelName {

@@ -7,7 +7,7 @@
 //! clock directly). Gated `#[cfg(all(test, windows))]` at this file's own
 //! `mod` declaration in `lib.rs`, matching every other real-iroh test in
 //! this crate, all of which are windows-only. ADR 0055 plan slice S24b,
-//! owner decision 22 adds a second, sibling test for the members-only Space
+//! decision 22 adds a second, sibling test for the members-only Space
 //! avatar, sharing this file's own owner/member/session setup
 //! ([`RealIrohOwner`]/[`RealIrohMember`]/[`bootstrap_mutual_membership`]/
 //! [`establish_real_scoped_session`]) rather than repeating it.
@@ -89,7 +89,7 @@
 //! paths in memory).
 //!
 //! ## What the Space-avatar test proves, and what it does not (ADR 0055
-//! plan slice S24b, owner decision 22)
+//! plan slice S24b, decision 22)
 //!
 //! Proves: an owner sets a real PNG Space avatar; a member, having received
 //! the `SPACE_AVATAR_SET` governance operation over the same real sync
@@ -1574,7 +1574,7 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
 
     // Space membership alone grants no channel visibility -- the owner
     // must separately grant the member access to `channel_id` (ADR 0055
-    // owner decision 20 also seals the channel's current epoch key to the
+    // decision 20 also seals the channel's current epoch key to the
     // member's device in this same call, which covers the message already
     // sent above: the channel never rotated), or neither real sync nor
     // `messages()` would ever show the member anything in this channel.
@@ -1744,7 +1744,7 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
     with_timeout(owner.mailbox_endpoint.close()).await;
 }
 
-/// ADR 0055 plan slice S24b, owner decision 22, and test round 1, T9's end
+/// ADR 0055 plan slice S24b, decision 22, and test round 1, T9's end
 /// to end trace of the Space image. See this module's own doc for the full
 /// shape and exactly what this does and does not cover.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1890,7 +1890,7 @@ async fn member_fetches_owner_space_avatar_over_real_iroh_then_sees_it_cleared()
     with_timeout(owner.mailbox_endpoint.close()).await;
 }
 
-/// ADR 0055 plan slice S27, owner decision 24: "targeted dial for fetches".
+/// ADR 0055 plan slice S27, decision 24: "targeted dial for fetches".
 /// A bounded device may hold no session at all with the exact member
 /// holding an attachment's ciphertext -- here, `fetcher` starts connected
 /// only to `relay`, a fellow Space/channel member that has never downloaded

@@ -67,6 +67,8 @@ export interface CallTile {
   key: string | null;
   peer: StreamPeer | null;
   personKey: string;
+  /** Whose tile it is: the seed of their avatar, as everywhere else. */
+  accountId: string;
   name: string;
   /** The person whose screen it is; `false` on a camera tile. */
   screen: boolean;
@@ -196,14 +198,14 @@ export function callStageTiles(input: CallStageInput): CallTile[] {
     if (own) {
       if (input.ownCamera) {
         tiles.push({
-          id: "self:camera", kind: "camera", key: null, peer: null, personKey: person.key,
+          id: "self:camera", kind: "camera", key: null, peer: null, personKey: person.key, accountId: person.accountId,
           name: person.name, screen: false, state: "own-camera", session: 0, canvasVersion: 0,
           pinned: input.pinned === "self:camera", focused: false, sound: false, alternate: false,
           media: null, offPage: false,
         });
       } else {
         tiles.push({
-          id: "self:camera", kind: "camera", key: null, peer: null, personKey: person.key,
+          id: "self:camera", kind: "camera", key: null, peer: null, personKey: person.key, accountId: person.accountId,
           name: person.name, screen: false, state: "camera-off", session: 0, canvasVersion: 0,
           pinned: false, focused: false, sound: false, alternate: false, media: null,
           offPage: false,
@@ -216,7 +218,7 @@ export function callStageTiles(input: CallStageInput): CallTile[] {
         !input.visibleCameras.has(key);
       tiles.push({
         id: key, kind: "camera", key: cameraStream === undefined ? null : key, peer,
-        personKey: person.key, name: person.name, screen: false,
+        personKey: person.key, accountId: person.accountId, name: person.name, screen: false,
         state: cameraTileState(media, cameraStream !== undefined),
         session: media?.session ?? 0, canvasVersion: media?.canvasVersion ?? 0,
         pinned: input.pinned === key, focused: false, sound: false, alternate: false,
@@ -225,7 +227,7 @@ export function callStageTiles(input: CallStageInput): CallTile[] {
     }
     if (own && input.ownScreen) {
       tiles.push({
-        id: "self:screen", kind: "screen", key: null, peer: null, personKey: person.key,
+        id: "self:screen", kind: "screen", key: null, peer: null, personKey: person.key, accountId: person.accountId,
         name: person.name, screen: true, state: "own-screen", session: 0, canvasVersion: 0,
         pinned: false, focused: false, sound: false, alternate: false, media: null,
         offPage: false,
@@ -236,7 +238,7 @@ export function callStageTiles(input: CallStageInput): CallTile[] {
         const media = input.media.get(key) ?? (stream.info === undefined ? undefined : undefined);
         const watched = input.watchedScreen === key;
         tiles.push({
-          id: key, kind: "screen", key, peer: stream.sharer, personKey: person.key,
+          id: key, kind: "screen", key, peer: stream.sharer, personKey: person.key, accountId: person.accountId,
           name: person.name, screen: true, state: screenTileState(media, watched),
           session: media?.session ?? 0, canvasVersion: media?.canvasVersion ?? 0,
           pinned: false, focused: false, sound: stream.info.sound,

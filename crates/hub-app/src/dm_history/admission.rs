@@ -1,6 +1,6 @@
 //! Live sibling history admission revalidates its authenticated context before effects.
 //! Mailbox own-history uses its separate atomic repository receiver. A backup file's history
-//! (owner decision 2026-12-05) is the account's own log too and lands here the same way.
+//! (decision 2026-12-05) is the account's own log too and lands here the same way.
 use hub_core::{
     codec::CanonicalWireError,
     dm_history::{DecodedDmHistoryEntry, DmHistoryEntry},

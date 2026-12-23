@@ -43,7 +43,7 @@ pub use hub_core::device_route_state::{DeviceRouteInstallOutcome, DeviceRouteSta
 /// bound: live -- routes of the active devices of held accounts; rows of unlisted generations and
 /// retired peers are dropped (A6/ST-01).
 pub const MAX_DEVICE_ROUTES_PER_ACCOUNT: usize = 1_024;
-/// Every relationship peer's devices (a few each): owner 2026-11-22, a full friend list never
+/// Every relationship peer's devices (a few each): decision 2026-11-22, a full friend list never
 /// fills the route store. Bound label (never-brick A6): class = live state; a retired peer's
 /// rows go with its retirement unless another local account still holds that peer.
 ///

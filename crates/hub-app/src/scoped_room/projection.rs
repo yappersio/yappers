@@ -122,7 +122,7 @@
 //!
 //! Each of the local account's own messages carries its ticks,
 //! [`ScopedMessageView::delivery`]: sent, or delivered once a device of
-//! another account is known to hold it (owner decision 57; see
+//! another account is known to hold it (decision 57; see
 //! `super::delivery`). A page reads the delivery watermarks its own messages
 //! need in one store read, never one per message.
 //!
@@ -214,7 +214,7 @@ pub const MAX_SCOPED_CHANNEL_UNREAD_COUNT: u32 = MAX_SCOPED_MESSAGE_PAGE_MESSAGE
 /// at all in a deleted Space. `avatar` is `None` for both
 /// "never set" and "explicitly cleared", the same contract
 /// `hub_room::GovernanceState::space_avatar` itself already has (ADR 0055
-/// plan slice S24b, owner decision 22).
+/// plan slice S24b, decision 22).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceSummary {
     pub room_id: RoomId,
@@ -223,7 +223,7 @@ pub struct ScopedSpaceSummary {
     pub is_owner: bool,
     pub is_member: bool,
     /// The local account's own permission mask (ADR 0055 plan slice S33b,
-    /// owner decision 30): the Space's default member mask united with its
+    /// decision 30): the Space's default member mask united with its
     /// roles', every assignable bit for the owner and for an Admin
     /// (`hub_room::GovernanceState::permission_of`), empty for a
     /// non-member.
@@ -262,7 +262,7 @@ pub enum ScopedSyncingState {
 
 /// One Space the local account's directory lists live under a membership
 /// this device has not admitted, and that the Space list does not show (ADR
-/// 0055 plan slices S37c and S37f, owner decision 61): it is being fetched
+/// 0055 plan slices S37c and S37f, decision 61): it is being fetched
 /// from the account's other devices or a member. It shows no name, which
 /// only the Space's own state carries. `since_ms` is when the account's
 /// directory first recorded the membership; `last_attempt_ms` when this
@@ -279,7 +279,7 @@ pub struct ScopedSyncingSpace {
 }
 
 /// The Space's current avatar, summarised for a Space list/detail view (ADR
-/// 0055 plan slice S24b, owner decision 22). `media_type`/`pixel_width`/
+/// 0055 plan slice S24b, decision 22). `media_type`/`pixel_width`/
 /// `pixel_height`/`encoded_bytes` mirror the admitted image reference's own
 /// plaintext facts (never the ciphertext's); `available` is the same custody
 /// check [`ScopedAttachmentState::Available`]/`NotDownloaded` uses for an
@@ -306,7 +306,7 @@ pub struct ScopedSpaceAvatarSummary {
 /// because it is cheap (a map lookup on state this method already reads)
 /// and genuinely useful to a caller (for example, to resolve "when/how did
 /// this member join"). No join timestamp exists on the data model; roles do
-/// since ADR 0055 plan slice S33b (owner decision 30), read from the same
+/// since ADR 0055 plan slice S33b (decision 30), read from the same
 /// governance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceMember {
@@ -383,7 +383,7 @@ const SPACE_MEMBER_SEARCH_QUERY_BYTES: usize = 64;
 const ACCOUNT_PREFIX_MIN: usize = 4;
 
 /// One of a Space's roles, summarised for a role list (ADR 0055 plan slice
-/// S33b, owner decision 30): its id -- its definition's operation id, which
+/// S33b, decision 30): its id -- its definition's operation id, which
 /// every assignment names -- its name, mask and look as its concurrent
 /// updates resolve them (`hub_room::ScopedSpaceRole`), and how many current
 /// members hold it.
@@ -445,27 +445,27 @@ pub struct ScopedChannelSummary {
     /// The channel's current name (ADR 0055 plan slice S41c): its latest
     /// rename, else the one its creation named.
     pub name: RoomChannelName,
-    /// The channel's topic (ADR 0055 plan slice S41c, owner decision 70),
+    /// The channel's topic (ADR 0055 plan slice S41c, decision 70),
     /// `None` while none is set or since an empty one cleared it.
     pub topic: Option<RoomChannelTopic>,
     /// The icon shown before the channel's name (test round 1, T10): its
     /// latest update's, else the one its creation named; `None` for none.
     pub icon: Option<RoomIconId>,
     /// How many of the channel's messages this device shows as pinned (ADR
-    /// 0055 plan slice S42c, owner decision 76): the live pins naming a
+    /// 0055 plan slice S42c, decision 76): the live pins naming a
     /// message the local account's history shows with its content, each
     /// message once -- see `super::pins`.
     pub pinned_count: u32,
     /// Whether the channel is private: no live grant to everyone reaches it
-    /// (ADR 0055 plan slice S36c, owner decision 32;
+    /// (ADR 0055 plan slice S36c, decision 32;
     /// [`hub_room::GovernanceState::is_private`]).
     pub is_private: bool,
     /// How the local account may use the channel (ADR 0055 plan slice S34d,
-    /// owner decision 32; [`hub_room::GovernanceState::channel_access`]):
+    /// decision 32; [`hub_room::GovernanceState::channel_access`]):
     /// read-write, or read-only, where
     /// [`super::ScopedRoomUseCases::send_text`] refuses to post.
     pub mode: RoomChannelAccessMode,
-    /// The channel's type (plan milestone M12, ADR 0055 owner decision 43),
+    /// The channel's type (plan milestone M12, ADR 0055 decision 43),
     /// text or voice, the one its creation named for good.
     pub channel_type: RoomChannelType,
     /// How the local account may take part in a voice channel now
@@ -561,7 +561,7 @@ pub struct ScopedMemberPresence {
 }
 
 /// The link of this device's newest live session with a member (plan slice
-/// S44e, ADR 0055 owner decision 81), read from the connection when asked:
+/// S44e, ADR 0055 decision 81), read from the connection when asked:
 /// its path, and its round-trip time when the link has one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScopedPeerLink {
@@ -569,7 +569,7 @@ pub struct ScopedPeerLink {
     pub rtt_ms: Option<u32>,
 }
 
-/// One voice link of this device (plan slice V5b, ADR 0055 owner decision
+/// One voice link of this device (plan slice V5b, ADR 0055 decision
 /// 50): the device another participant of its voice channel takes part
 /// from, and how this device's link to it stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -730,7 +730,7 @@ pub enum ScopedMessageContent {
     /// The encrypted channel object and this device's own detached key
     /// grant were both present locally, decrypted successfully, and the
     /// decrypted bytes decoded as a well-formed
-    /// [`ChannelMessagePayload`] (ADR 0055 plan slice S23, owner decision
+    /// [`ChannelMessagePayload`] (ADR 0055 plan slice S23, decision
     /// 21). For a message with a current edit (ADR 0055 plan slice S21,
     /// [`ScopedMessageView::edited`]), this is the *edit's* payload,
     /// resolved from the edit's own object -- never the original create's.
@@ -819,7 +819,7 @@ pub enum ScopedMessageContent {
 }
 
 /// One attachment's binding, read back out of a decoded
-/// [`ChannelMessagePayload`] (ADR 0055 plan slice S23, owner decision 21),
+/// [`ChannelMessagePayload`] (ADR 0055 plan slice S23, decision 21),
 /// resolved against locally admitted state (ADR 0055 plan slice S23b2). A
 /// read-side mirror of [`ChannelMessageAttachmentReference`] -- not that
 /// type itself, so that this slice's own [`state`](Self::state) field, and
@@ -930,7 +930,7 @@ pub enum ScopedAttachmentState {
 }
 
 /// How far one of the local account's own messages got (ADR 0055 plan slice
-/// M07e1, owner decision 57): the double tick. Never whether it was read.
+/// M07e1, decision 57): the double tick. Never whether it was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopedMessageDelivery {
     /// Authored and committed on a device of the local account; no device of
@@ -1763,7 +1763,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Who is in `channel_id` of `room_id` now (plan slice V4, ADR 0055
-    /// owner decision 45): every live voice state this device holds for the
+    /// decision 45): every live voice state this device holds for the
     /// channel, in account order, this device's own participation included
     /// with the flags it last asked for (see `super::voice_presence`). Only
     /// for a reader of the channel, refused with
@@ -2217,7 +2217,7 @@ impl ScopedRoomUseCases {
         }
     }
 
-    /// `room_id`'s roles (ADR 0055 plan slice S33b, owner decision 30) in the
+    /// `room_id`'s roles (ADR 0055 plan slice S33b, decision 30) in the
     /// Space's role order ([`Self::space_role_order`]), each with its current
     /// name, mask and look and how many current members hold it. A deleted
     /// role is left out. Requires the local account to currently be a Space
@@ -2313,7 +2313,7 @@ impl ScopedRoomUseCases {
         Ok(ordered.into_iter().map(|(_, role)| role).collect())
     }
 
-    /// `channel_id`'s access list (ADR 0055 plan slice S36c, owner decision
+    /// `channel_id`'s access list (ADR 0055 plan slice S36c, decision
     /// 32): every live access grant of the channel -- one no revocation with
     /// effect names -- with its grantee and mode, keyed by the grant's own
     /// operation id, the one [`Self::revoke_channel_access`] names, as
@@ -2722,7 +2722,7 @@ impl ScopedRoomUseCases {
         Ok(messages)
     }
 
-    /// ADR 0055 plan slice S23c2b, owner decision 21: resolves exactly one
+    /// ADR 0055 plan slice S23c2b, decision 21: resolves exactly one
     /// message's current view by its own create operation id -- the same
     /// reads [`Self::messages`] itself builds from (channel access required,
     /// every writer lane included so its tombstone and current edit answer
@@ -3391,7 +3391,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Opens one message revision's object and decodes its framed body (ADR
-    /// 0055 plan slice S23, owner decision 21; with its reply reference, test
+    /// 0055 plan slice S23, decision 21; with its reply reference, test
     /// round 1, T20): [`MessageBodyRead::ContentPending`] while the object
     /// has not arrived, [`MessageBodyRead::KeyPending`] while this device
     /// cannot resolve the epoch key the publication binds, and
@@ -3409,7 +3409,7 @@ impl ScopedRoomUseCases {
     /// message's bytes must never make every other message in the same page
     /// unreadable.
     ///
-    /// ADR 0055 owner decision 20: a message's content key is derived from
+    /// ADR 0055 decision 20: a message's content key is derived from
     /// its channel's epoch key plus its own identity
     /// ([`hub_crypto::open_channel_object_with_epoch`]), never sealed per
     /// message. The key is the one of the epoch the publication binds (ADR
@@ -3603,7 +3603,7 @@ impl ScopedRoomUseCases {
         Ok(self.app.store().physical_blobs().is_held(key)?)
     }
 
-    /// ADR 0055 plan slice S23c1, owner decision 21: whether at least one
+    /// ADR 0055 plan slice S23c1, decision 21: whether at least one
     /// message in `channel_id` that shows, undeleted, references
     /// `origin_operation_id` from inside its current revision's encrypted
     /// payload -- the exact fact a permit grant's "the attachment is still

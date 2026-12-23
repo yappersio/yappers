@@ -133,7 +133,7 @@ pub(super) enum LogSubject {
         instance: hub_core::webxdc::WebxdcInstanceId,
         local_serial: u64,
     },
-    /// The account's own newest Space read positions (owner decision 2026-11-21): one subject
+    /// The account's own newest Space read positions (decision 2026-11-21): one subject
     /// per account, so a newer read move replaces the row and the sibling carrier's intent.
     SpaceReads { account_id: AccountId },
 }

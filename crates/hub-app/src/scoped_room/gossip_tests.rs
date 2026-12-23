@@ -795,7 +795,7 @@ async fn space_of(
     (owner, accounts, room_id, channel_id)
 }
 
-/// `account`'s own session runtime over `network`, under owner decision
+/// `account`'s own session runtime over `network`, under decision
 /// 24's default fan-out.
 fn spawn_runtime(network: &MemoryNetwork, account: &TestAccount) -> ScopedRoomSessionRuntime {
     ScopedRoomSessionRuntime::spawn(
@@ -1279,7 +1279,7 @@ fn channel_invalidations(
 }
 
 /// ADR 0055 plan slice M11c: a Space of 20 members (the owner plus 19), each
-/// on its own session runtime under owner decision 24's default fan-out,
+/// on its own session runtime under decision 24's default fan-out,
 /// delivers the owner's messages to every member at no more than 1.3
 /// admissions per member per message -- under the flood gossip replaced, a
 /// member admitted each about once per session it held. An admission is one
@@ -2148,7 +2148,7 @@ fn reads_text(
 }
 
 /// ADR 0055 plan slices S34e and M11f: in a Space of twenty members, each on
-/// its own session runtime under owner decision 24's default fan-out, a
+/// its own session runtime under decision 24's default fan-out, a
 /// private channel of three readers -- the owner and two members it grants
 /// -- keeps them connected: each holds live sessions with both others,
 /// dialing past its five random dials if it must, and a message the owner
@@ -3204,7 +3204,7 @@ async fn nothing_queued_for_a_banned_member_is_written() {
     );
 }
 
-/// Owner decision 2026-11-19 (SEC-1): a kick stops honest peers serving the
+/// Decision 2026-11-19 (SEC-1): a kick stops honest peers serving the
 /// removed member at once -- it is in no visible scope -- and the writer
 /// drops every frame queued for it.
 #[tokio::test(start_paused = true)]

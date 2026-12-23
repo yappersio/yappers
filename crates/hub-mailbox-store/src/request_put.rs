@@ -226,7 +226,7 @@ impl Store {
             limit,
         };
         // The budget is the sender's, never the target's; one spammer
-        // exhausts only its own (owner decision 2026-11-22).
+        // exhausts only its own (decision 2026-11-22).
         if !crate::work_floor::request_available(tx, admission.stranger(context), now)? {
             return Err(StoreError::RetryLater);
         }

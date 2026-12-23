@@ -149,6 +149,80 @@ impl TrayLocale {
     }
 }
 
+impl TrayLocale {
+    /// Says, the first time the window is closed, where the app went and how to end it.
+    #[cfg(not(target_os = "macos"))]
+    fn closed_to_tray(self) -> (&'static str, &'static str) {
+        match self {
+            Self::En => (
+                "Yappers is still running",
+                "Messages and calls keep coming. Open it from the tray icon, or quit it there or in Settings > About.",
+            ),
+            Self::Tr => (
+                "Yappers çalışmaya devam ediyor",
+                "Mesajlar ve aramalar gelmeye devam eder. Tepsi simgesinden açabilir, oradan ya da Ayarlar > Hakkında'dan çıkabilirsin.",
+            ),
+            Self::De => (
+                "Yappers läuft weiter",
+                "Nachrichten und Anrufe kommen weiter an. Öffne es über das Symbol in der Taskleiste. Beenden kannst du es dort oder unter Einstellungen > Über.",
+            ),
+            Self::Es => (
+                "Yappers sigue abierto",
+                "Seguirás recibiendo mensajes y llamadas. Ábrelo desde el icono de la bandeja; puedes salir desde ahí o en Ajustes > Acerca de.",
+            ),
+            Self::Fr => (
+                "Yappers reste ouvert",
+                "Les messages et les appels continuent d'arriver. Ouvre-le depuis l'icône de la zone de notification ; tu peux le quitter là ou dans Réglages > À propos.",
+            ),
+            Self::PtBr => (
+                "O Yappers continua aberto",
+                "Mensagens e chamadas continuam chegando. Abra pelo ícone da bandeja; você pode sair por lá ou em Configurações > Sobre.",
+            ),
+        }
+    }
+}
+
+/// The language the interface last chose for the tray, for a notice the host shows itself.
+struct ChosenTrayLocale(std::sync::Mutex<TrayLocale>);
+
+/// The file whose presence says this computer was told once that closing keeps the app running.
+#[cfg(not(target_os = "macos"))]
+const CLOSED_TO_TRAY_TOLD: &str = "closed-to-tray-told";
+
+/// Shows [`TrayLocale::closed_to_tray`] on the first close on this computer. On macOS an app
+/// that outlives its window is what people expect. A notice that could not be noted as shown is
+/// still shown: twice is better than never.
+#[cfg(not(target_os = "macos"))]
+fn tell_closed_to_tray_once(app: &AppHandle) {
+    let locale = *app
+        .state::<ChosenTrayLocale>()
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(directory) = app.path().app_local_data_dir() {
+            let told = directory.join(CLOSED_TO_TRAY_TOLD);
+            if told.exists() {
+                return;
+            }
+            if let Err(error) =
+                std::fs::create_dir_all(&directory).and_then(|()| std::fs::write(&told, b""))
+            {
+                tracing::warn!(%error, "the close-to-tray notice could not be noted as shown");
+            }
+        }
+        let (title, body) = locale.closed_to_tray();
+        crate::system_notification::show_host_notice(&app, title, body);
+    });
+}
+
+/// Quits the app as the tray's Quit does: the one way out where a desktop shows no tray.
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    request_quit(&app);
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrayLabels {
@@ -160,6 +234,10 @@ pub struct TrayLabels {
 /// Read back the native menu texts so an isolated native client can verify the update.
 #[tauri::command]
 pub fn set_tray_locale(app: AppHandle, locale: TrayLocale) -> Result<TrayLabels, String> {
+    *app.state::<ChosenTrayLocale>()
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = locale;
     let items = app.state::<TrayMenuItems>();
     let (open, quit) = locale.labels();
     items
@@ -180,6 +258,7 @@ pub fn install(app: &mut App) -> tauri::Result<()> {
     app.manage(QuitCoordinator::default());
     app.manage(RevealLatch::default());
     app.manage(TrayHidden::default());
+    app.manage(ChosenTrayLocale(std::sync::Mutex::new(TrayLocale::En)));
     let open = MenuItem::with_id(app, OPEN_MENU_ID, "Open Yappers", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT_MENU_ID, "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
@@ -332,6 +411,8 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                 let _ = window.hide();
             }
+            #[cfg(not(target_os = "macos"))]
+            tell_closed_to_tray_once(app);
             refresh_dormancy(app);
         }
         RunEvent::WindowEvent {
@@ -598,6 +679,11 @@ mod tests {
             let (open, quit) = locale.labels();
             assert!(!open.trim().is_empty());
             assert!(!quit.trim().is_empty());
+            #[cfg(not(target_os = "macos"))]
+            {
+                let (title, body) = locale.closed_to_tray();
+                assert!(!title.is_empty() && !body.is_empty());
+            }
         }
         assert!(matches!(
             serde_json::from_str::<TrayLocale>("\"pt-BR\""),

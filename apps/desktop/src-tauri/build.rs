@@ -180,12 +180,15 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Foundation");
         // The app target's Swift defines these (`@_cdecl`) and Xcode links the staticlib
         // against it; the cdylib Cargo also builds never meets the Swift objects.
-        for symbol in [
-            "hub_ios_background_task_begin",
-            "hub_ios_background_task_end",
-            "hub_ios_clear_notifications",
-            "hub_ios_set_transfer_assertion",
-        ] {
+        // Read from the Swift sources, so a function added there is never missing here.
+        let sources = std::path::Path::new("gen/apple/Sources");
+        println!("cargo:rerun-if-changed={}", sources.display());
+        let symbols = swift_symbols(sources);
+        assert!(
+            !symbols.is_empty(),
+            "no @_cdecl function in gen/apple/Sources"
+        );
+        for symbol in symbols {
             println!("cargo:rustc-link-arg-cdylib=-Wl,-U,_{symbol}");
         }
     }
@@ -507,4 +510,30 @@ fn emit_bundled_yapps(manifest_dir: &Path) {
     source.push_str("];\n");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     fs::write(out.join("bundled_yapps.rs"), source).expect("write the bundled Yapps list");
+}
+
+/// The names the app target's Swift gives its functions for Rust: every `@_cdecl("hub_ios_...")`
+/// below `directory`.
+fn swift_symbols(directory: &std::path::Path) -> std::collections::BTreeSet<String> {
+    let mut symbols = std::collections::BTreeSet::new();
+    let entries = std::fs::read_dir(directory).expect("the iOS app target's Swift sources");
+    for entry in entries {
+        let path = entry.expect("a readable Swift source").path();
+        if path.is_dir() {
+            symbols.extend(swift_symbols(&path));
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "swift")
+        {
+            let text = std::fs::read_to_string(&path).expect("a readable Swift source");
+            symbols.extend(
+                text.split("@_cdecl(\"")
+                    .skip(1)
+                    .filter_map(|rest| rest.split('"').next())
+                    .filter(|name| name.starts_with("hub_ios_"))
+                    .map(str::to_owned),
+            );
+        }
+    }
+    symbols
 }

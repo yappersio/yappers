@@ -78,7 +78,7 @@
             </intent-filter>
         </activity>
 
-        <!-- App icon per look (owner 2026-11-19): one launcher alias per look id,
+        <!-- App icon per look (decision 2026-11-19): one launcher alias per look id,
              switched by AppIconSwitch with DONT_KILL_APP. The default alias is the
              shipped icon; sky-light is the same approved icon. Only one is enabled. -->
         <activity-alias

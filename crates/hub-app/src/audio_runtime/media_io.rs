@@ -2,7 +2,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
 };
 
@@ -152,9 +152,16 @@ pub enum MediaQueuePush {
     IgnoredMuted,
 }
 
+/// The call's sample clock and when it last advanced.
+#[derive(Debug, Default)]
+struct CaptureClock {
+    timestamp_us: u64,
+    advanced_at: Option<Instant>,
+}
+
 pub struct LiveAudioMediaHandle {
     /// The call owns the hardware capture timeline, across worker replacements.
-    capture_clock: AtomicU64,
+    capture_clock: Mutex<CaptureClock>,
     capture: Arc<BoundedQueue<AudioCaptureFrame>>,
     playout: Arc<BoundedQueue<AudioPlayoutFrame>>,
     muted: Arc<AtomicBool>,
@@ -176,7 +183,7 @@ pub struct LiveAudioMediaIo {
     muted: Arc<AtomicBool>,
     deafened: Arc<AtomicBool>,
     /// Set while the local participant may only listen (a Space voice
-    /// channel's server mute, ADR 0055 owner decision 43): nothing is sent,
+    /// channel's server mute, ADR 0055 decision 43): nothing is sent,
     /// whatever the handle's own mute says.
     server_muted: Arc<AtomicBool>,
     transmit_gate: Arc<Mutex<()>>,
@@ -224,7 +231,7 @@ pub fn live_audio_media_channel() -> (LiveAudioMediaHandle, LiveAudioMediaIo) {
     let settings = VoiceMediaSettings::new(stop.clone());
     (
         LiveAudioMediaHandle {
-            capture_clock: AtomicU64::new(0),
+            capture_clock: Mutex::default(),
             capture: Arc::clone(&capture),
             playout: Arc::clone(&playout),
             muted: Arc::clone(&muted),
@@ -282,12 +289,26 @@ fn apply_deafen(flag: &AtomicBool, playout: &BoundedQueue<AudioPlayoutFrame>, de
 }
 
 impl LiveAudioMediaHandle {
-    /// Advances the call's sample clock by one hardware frame. Pauses are signalled
-    /// separately by discontinuities; replacing a worker never resets this clock.
-    pub fn next_capture_timestamp_us(&self) -> u64 {
-        self.capture_clock
-            .fetch_add(hub_audio::FRAME_TIMESTAMP_STEP_US, Ordering::Relaxed)
-            .saturating_add(hub_audio::FRAME_TIMESTAMP_STEP_US)
+    /// Advances the call's sample clock to the next hardware frame: by one frame, or, for a
+    /// `discontinuous` one, by the time that really passed since the last. A receiver then knows
+    /// how long a mute or a device switch was. Replacing a worker never resets this clock.
+    pub fn next_capture_timestamp_us(&self, discontinuous: bool) -> u64 {
+        let now = Instant::now();
+        let mut clock = self
+            .capture_clock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let paused_us = clock
+            .advanced_at
+            .filter(|_| discontinuous)
+            .map_or(0, |last| {
+                u64::try_from(now.duration_since(last).as_micros()).unwrap_or(u64::MAX)
+            });
+        clock.timestamp_us = clock
+            .timestamp_us
+            .saturating_add(paused_us.max(hub_audio::FRAME_TIMESTAMP_STEP_US));
+        clock.advanced_at = Some(now);
+        clock.timestamp_us
     }
 
     pub fn submit_capture(&self, frame: AudioCaptureFrame) -> MediaQueuePush {

@@ -976,7 +976,7 @@ fn poll_history_entries_round_trip_under_even_kinds() {
     assert!(refused.validate_shape().is_err());
 }
 
-/// The own-account Space reads row (owner decision 2026-11-21): kind 18, even so an older
+/// The own-account Space reads row (decision 2026-11-21): kind 18, even so an older
 /// sibling skips it, a [`hub_core::sibling_wake::SiblingWakeReads`] payload, and fixed bytes.
 /// A build that does not know it pages past it as an unknown kind (P-FORWARD-COMPAT), and an
 /// unknown even field in its payload is ignored.

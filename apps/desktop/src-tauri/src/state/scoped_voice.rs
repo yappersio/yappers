@@ -1,4 +1,4 @@
-//! Voice channel commands' state (plan slice V8; ADR 0055 owner decisions
+//! Voice channel commands' state (plan slice V8; ADR 0055 decisions
 //! 43, 45, 48, 50 and 52): joining and leaving a voice channel, the device's
 //! own mute and deafen, push-to-talk, the audio devices, and what a voice UI
 //! shows -- the local voice state, a channel's participants with this

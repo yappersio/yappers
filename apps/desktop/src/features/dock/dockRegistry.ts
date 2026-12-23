@@ -12,7 +12,7 @@ export interface SpaceDockTarget {
 }
 
 /**
- * What the Dock document may hold (owner decision D12, amended 2026-09-26):
+ * What the Dock document may hold (decision D12, amended 2026-09-26):
  * Spaces and Space groups only. People and devices have their own
  * destinations; `reconcileLayoutEligibility` drops any such entry left in a
  * stored document.

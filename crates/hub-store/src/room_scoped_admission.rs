@@ -228,7 +228,7 @@ pub struct RoomScopedAdmissionObject {
 /// atomically. Each operation is a [`VerifiedRoomScopedOperation`] token its
 /// caller already proved (ADR 0055 plan slice S46d), so the commit never
 /// verifies a signature under the write lock. A sealed channel epoch key is
-/// an ordinary operation (ADR 0055 plan slice S27b2, owner decision 26), so
+/// an ordinary operation (ADR 0055 plan slice S27b2, decision 26), so
 /// it travels in `operations` like any other.
 #[derive(Clone, Debug)]
 pub struct RoomScopedAdmissionBatch {
@@ -833,7 +833,7 @@ impl Store {
     /// is applied (ADR 0055 plan slice S46d); and the room's scoped revision
     /// counter is bumped exactly once iff an operation or object changed
     /// anything -- index rows alone never bump it. A sealed channel epoch key
-    /// is an ordinary operation (ADR 0055 plan slice S27b2, owner decision
+    /// is an ordinary operation (ADR 0055 plan slice S27b2, decision
     /// 26), admitted through the same operation path as any other. Any
     /// failure aborts the whole transaction: nothing from this batch is ever
     /// partially durable. The batch is on disk, with every commit before it,

@@ -1,4 +1,4 @@
-// Place choices on this device (design-system 11.2, owner decision D14): a map
+// Place choices on this device (design-system 11.2, decision D14): a map
 // of Space id to `PlaceRef` in `hub.space-art.v1`, with the reserved key
 // `home` for the Home place. At most 512 entries; invalid entries are
 // dropped on read. Kept in the open account's storage; nothing here is synced.
@@ -28,7 +28,7 @@ export function lookDefaultPlace(look: LookId): PlaceRef {
 
 /**
  * Onboarding and the lock screen: Copenhagen in the look's own set; Open Sky, and a set without
- * cities (Aperture, Horizon), its own default picture (owner, 2026-10-24: each look's own art).
+ * cities (Aperture, Horizon), its own default picture (decision, 2026-10-24: each look's own art).
  */
 export function onboardingPlace(look: LookId): PlaceRef {
   const id = `${lookSet(look)}-copenhagen`;

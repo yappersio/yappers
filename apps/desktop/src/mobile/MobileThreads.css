@@ -1,0 +1,13 @@
+@layer hub.mobile {
+  /* The panel's bar already names the list, so the list's own header holds only "New thread". It
+     stands at the panel's foot, as wide as the tabs, not alone in an otherwise empty row above them. */
+  .mobile-context-body:has(.hub-scope-space-threads.hub-part-root),
+  .mobile-context-body :is([data-mobile-host="context"], [data-mobile-retained-region="context"], .hub-part-parked-frame):has(.hub-scope-space-threads.hub-part-root) { display: flex; flex-direction: column; flex: 1; min-block-size: 0; min-inline-size: 0; overflow: hidden; }
+  .mobile-context-body .hub-scope-space-threads.hub-part-root { flex: 1; block-size: auto; grid-template-rows: auto minmax(0, 1fr) auto; }
+  .mobile-context-body .hub-scope-space-threads.hub-part-tabs { order: 0; padding: 12px 16px; }
+  .mobile-context-body .hub-scope-space-threads.hub-part-body { order: 1; }
+  .mobile-context-body .hub-scope-space-threads.hub-part-header { order: 2; block-size: auto; padding: 8px 16px 12px; }
+  .mobile-context-body .hub-scope-space-threads.hub-part-header:not(:has(button)),
+  .mobile-context-body .hub-scope-space-threads.hub-part-title { display: none; }
+  .mobile-context-body .hub-scope-space-threads.hub-part-header > .hub-scope-button.hub-part-root { flex: 1; min-block-size: 48px; justify-content: center; }
+}

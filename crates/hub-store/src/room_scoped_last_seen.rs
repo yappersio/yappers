@@ -1,5 +1,5 @@
 //! Last-seen evidence for the scoped protocol's online presence (ADR 0055
-//! plan slice S44c, owner decisions 79 and 80): per (room, account), a
+//! plan slice S44c, decisions 79 and 80): per (room, account), a
 //! reduced record of the account's newest valid presence state -- its
 //! identity and ordering fields, the flags, and the last-seen time this
 //! device derived from it (the state's creation time clamped to receipt).

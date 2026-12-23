@@ -114,6 +114,11 @@ pub(super) async fn get<T: FetchTransport, R: FetchReceiver>(
         {
             return Err(FetchError::Protocol);
         }
+        if reply.state == GetState::BUDGET_EXHAUSTED {
+            // It waits on the store and did not fit this turn: another turn takes it now, not
+            // the next push or poll.
+            turn.report.stop = FetchStop::Bytes;
+        }
         if reply.state == GetState::BODY {
             let copy = reply.copy.ok_or(FetchError::Protocol)?;
             remaining = remaining

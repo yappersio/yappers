@@ -24,7 +24,7 @@ function render(open: boolean) {
   );
 }
 
-// Owner 2026-10-03: a rejected query's message ("Enter a search query.") hung below the field,
+// Decision 2026-10-03: a rejected query's message ("Enter a search query.") hung below the field,
 // clipped under the header's neighbours. It now shows in the tooltip layer, and the field keeps
 // only a visually hidden status for assistive technology, which takes no box below the field.
 describe("the channel search field's rejection message", () => {

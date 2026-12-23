@@ -171,7 +171,7 @@ export function useScopedChannelMoves(
 }
 
 /** Alt+ArrowUp/ArrowDown on a focused channel row moves it, the accessible
- * equivalent of dragging it (owner decision, 2026-09-28): no visible button,
+ * equivalent of dragging it (decision, 2026-09-28): no visible button,
  * same moves, same toast on failure and live-region announcement on success
  * (`useScopedChannelMoves`'s own `run`). */
 export function handleChannelMoveKeyDown(event: KeyboardEvent<HTMLElement>, moves: ScopedChannelMoves): void {
@@ -202,7 +202,7 @@ export interface RowDragEvents {
 }
 
 /**
- * Starts a channel row's drag from the row itself (owner decisions,
+ * Starts a channel row's drag from the row itself (decisions,
  * 2026-09-28): nothing on the row shows a move control, on hover, focus or
  * selection. Only the primary button starts it, and a press that travels
  * less than `DRAG_START_PX` stays a click: the link still opens the channel

@@ -134,7 +134,7 @@ header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-brand {
   padding: 0;
 }
 
-/* The app's mark (owner 2026-11-16): the look's bird alone, in the same square box as the search
+/* The app's mark (decision 2026-11-16): the look's bird alone, in the same square box as the search
    and the bell, on the header's centre line, at the bar's own start padding. Every look keeps its
    own bird art but no size or offset of its own; the bird is `--hub-icon-2xl` (HEADER_MARK_PX). */
 header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-home-mark {

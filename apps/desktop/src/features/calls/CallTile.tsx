@@ -223,14 +223,14 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
         return <RemotePicture tile={tile} />;
       case "connecting":
         return <span className="call-tile-avatar">
-          <HubAvatar seed={tile.peer?.accountId ?? tile.personKey} name={tile.name}
+          <HubAvatar seed={tile.accountId} name={tile.name}
             size="stage" stage standalone={false} />
         </span>;
       case "reconnecting":
         return <>
           <RemotePicture tile={tile} />
           <span className="call-tile-avatar call-tile-over" data-dim="">
-            <HubAvatar seed={tile.peer?.accountId ?? tile.personKey} name={tile.name}
+            <HubAvatar seed={tile.accountId} name={tile.name}
               size="stage" stage standalone={false} />
           </span>
         </>;
@@ -239,7 +239,7 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
       case "cannot-play":
       case "camera-off":
         return <span className="call-tile-avatar">
-          <HubAvatar seed={tile.peer?.accountId ?? tile.personKey} name={tile.name}
+          <HubAvatar seed={tile.accountId} name={tile.name}
             size="stage" stage standalone={false} />
         </span>;
       case "screen-not-watched":

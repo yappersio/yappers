@@ -50,12 +50,12 @@
 //! panic. Message edit and delete (ADR 0055 plan slice S21) *are*
 //! implemented: see [`authorize_message_edited`] and [`authorize_moderation`].
 //! So is an attachment's own origin admission (ADR 0055 plan slice S23,
-//! owner decision 21): see [`authorize_attachment`] for what that is -- and,
+//! decision 21): see [`authorize_attachment`] for what that is -- and,
 //! just as importantly, is not. So are kick, ban, unban and leave (plan
-//! slice S31a, owner decision 28): see "Denials" below. So are roles and the
-//! system Admin class (plan slice S33a, owner decision 30): see "Roles and
+//! slice S31a, decision 28): see "Denials" below. So are roles and the
+//! system Admin class (plan slice S33a, decision 30): see "Roles and
 //! the Admin class" below. Writer lanes belong to membership incarnations
-//! (plan slice S34b, owner decision 31): see "Writer lanes" below. A
+//! (plan slice S34b, decision 31): see "Writer lanes" below. A
 //! channel's access list and private channels (plan slice S34c, owner
 //! decision 32): see "Channel access" below. So are voice channels (plan
 //! milestone M12): see "Voice channels" below. So are Space mailbox routes
@@ -101,7 +101,7 @@
 //!
 //! # Denials
 //!
-//! A kick, ban or leave (ADR 0055 owner decision 28) ends its subject's
+//! A kick, ban or leave (ADR 0055 decision 28) ends its subject's
 //! membership incarnation. A Space-scope operation of the subject keeps the
 //! permission it had where the denial had seen it -- at or below the top of
 //! its chain in the denial's causal past -- and loses it above. A channel's
@@ -154,7 +154,7 @@
 //!
 //! # Roles and the Admin class
 //!
-//! A role (ADR 0055 plan slice S33a, owner decision 30) is a named
+//! A role (ADR 0055 plan slice S33a, decision 30) is a named
 //! permission mask in the Space scope, defined, updated and deleted by
 //! `manage_roles` holders and assigned to one membership incarnation of a
 //! member, with which the assignment ends. A system Admin holds every
@@ -190,7 +190,7 @@
 //! # Losses in channels
 //!
 //! A channel's operations cannot show whether a Space-scope revocation had
-//! seen them (ADR 0055 plan slice S34a, owner decision 33): no governance
+//! seen them (ADR 0055 plan slice S34a, decision 33): no governance
 //! operation names another scope's operation as a dependency (see
 //! [`validate_governance_dependencies`]). So every loss reaches a channel by
 //! its signed time (ADR 0066): an operation of the subject there that needs
@@ -218,7 +218,7 @@
 //! # Writer lanes
 //!
 //! A writer lane belongs to its author's membership incarnation (ADR 0055
-//! plan slice S34b, owner decision 31): its scope names the operation that
+//! plan slice S34b, decision 31): its scope names the operation that
 //! founded the incarnation -- the Space genesis for the owner, the accepting
 //! `TARGET_INVITE_ACCEPTED` for anyone else -- and its authority names that
 //! same operation as a public one. A lane naming anything but an incarnation
@@ -234,7 +234,7 @@
 //! # Channel access
 //!
 //! A channel's access list lives in its own scope (ADR 0055 plan slice S34c,
-//! owner decision 32): `CHANNEL_ACCESS_GRANTED` names one membership
+//! decision 32): `CHANNEL_ACCESS_GRANTED` names one membership
 //! incarnation of a member, a role or everyone, read-write or read-only, and
 //! `CHANNEL_ACCESS_REVOKED` ends one such grant. An account has access to a
 //! channel when it is the owner, an effective Admin, or a member whose
@@ -556,9 +556,9 @@ impl Standing {
 pub const MAX_SCOPED_SPACE_OPERATIONS: usize = crate::MAX_SCOPED_LOG_ACTIONS;
 
 /// One admitted `ATTACHMENT` publication's writer scope (ADR 0055 plan
-/// slice S23, owner decision 21): the exact (channel, account, membership
+/// slice S23, decision 21): the exact (channel, account, membership
 /// incarnation) triple [`writer_lane_context`] resolved when this origin was
-/// admitted (plan slice S34b, owner decision 31) -- the same shape
+/// admitted (plan slice S34b, decision 31) -- the same shape
 /// [`ScopedSpaceState::writer_lane_devices`] already keys on. This is the
 /// entire admission fact this reducer keeps about an attachment; see
 /// [`authorize_attachment`]'s doc comment for what it deliberately does not
@@ -571,7 +571,7 @@ pub struct ScopedAttachmentOrigin {
 }
 
 /// The Space's current join-policy operation (ADR 0055 plan slice S25a,
-/// owner decision 23): the exact `SPACE_JOIN_POLICY_SET` operation id that
+/// decision 23): the exact `SPACE_JOIN_POLICY_SET` operation id that
 /// set the current policy, alongside the policy value itself.
 /// `SPACE_JOIN_POLICY_SET` folds by the same plain-overwrite rule as
 /// `CategoryUpdated`/`ChannelPlacementSet`/`SpaceAvatarSet` (see
@@ -598,7 +598,7 @@ struct ScopedPin {
     unpins: BTreeSet<RoomOperationId>,
 }
 
-/// One admitted denial with effect (ADR 0055 owner decision 28): a kick,
+/// One admitted denial with effect (ADR 0055 decision 28): a kick,
 /// ban or leave of `subject_account_id`, the tops of the subject's
 /// Space-scope chains in its causal past, and the membership incarnations
 /// it ends.
@@ -763,7 +763,7 @@ impl ScopedSpacePlace {
 }
 
 /// One role write with effect, its definition or an update (ADR 0055 plan
-/// slice S33a, owner decision 30), with the look it sets beside the name
+/// slice S33a, decision 30), with the look it sets beside the name
 /// (test round 1, T10).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ScopedRoleWrite {
@@ -1017,7 +1017,7 @@ fn frontier_mask(writes: &[(RoomOperationId, &ScopedRoleWrite)]) -> RoomPermissi
 }
 
 /// One role assignment or Admin appointment with effect (ADR 0055 plan
-/// slice S33a, owner decision 30): the role, `None` for an appointment, and
+/// slice S33a, decision 30): the role, `None` for an appointment, and
 /// the subject's membership incarnation it names, with which it ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ScopedRoleGrant {
@@ -1028,7 +1028,7 @@ struct ScopedRoleGrant {
 }
 
 /// One role unassignment or Admin removal with effect (ADR 0055 plan slice
-/// S33a, owner decision 30): the role and subject of the grant it names, the
+/// S33a, decision 30): the role and subject of the grant it names, the
 /// role `None` for an Admin removal. It ends every grant of that role to
 /// that subject that does not follow it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1179,7 +1179,7 @@ pub struct ScopedSpaceState {
     /// [`ScopedSpaceState::membership`]).
     memberships: BTreeMap<AccountId, RoomOperationId>,
     /// Every effective membership incarnation's founding operation to its
-    /// account, ended or not (ADR 0055 owner decision 28).
+    /// account, ended or not (ADR 0055 decision 28).
     incarnations: BTreeMap<RoomOperationId, AccountId>,
     invites: BTreeMap<RoomOperationId, ScopedSpaceInvite>,
     /// Each invite a loss of its issuer left without effect -- a denial or a
@@ -1211,7 +1211,7 @@ pub struct ScopedSpaceState {
     channel_creations: BTreeMap<(AccountId, DeviceId, u32), BTreeSet<(u64, RoomOperationId)>>,
     /// (channel, account, membership incarnation) to the set of that writer
     /// lane's device lanes that have an admitted `OPENED` (ADR 0055 plan
-    /// slice S34b, owner decision 31).
+    /// slice S34b, decision 31).
     writer_lanes: BTreeMap<(RoomChannelId, AccountId, RoomOperationId), BTreeSet<(DeviceId, u32)>>,
     /// Every admitted channel key epoch of every channel, keyed by its id
     /// (ADR 0055 plan slice S32): an epoch stays once admitted, current or
@@ -1234,7 +1234,7 @@ pub struct ScopedSpaceState {
     space_banner: Option<ScopedCoverState>,
     /// The Space's current join policy, once at least one
     /// `SPACE_JOIN_POLICY_SET` has been admitted (ADR 0055 plan slice S25a,
-    /// owner decision 23). `None` means the implicit `INVITE_ONLY` default
+    /// decision 23). `None` means the implicit `INVITE_ONLY` default
     /// still holds -- see [`ScopedSpaceState::join_policy`].
     join_policy: Option<ScopedSpaceJoinPolicyState>,
     infrastructure: Option<(RoomOperationId, RoomSpaceInfrastructureSetAction)>,
@@ -1300,19 +1300,19 @@ pub struct ScopedSpaceState {
     /// [`extend_scoped_space`] calls.
     message_edits: BTreeMap<RoomOperationId, (u64, RoomOperationId)>,
     /// Every admitted `ATTACHMENT` publication's origin (ADR 0055 plan slice
-    /// S23, owner decision 21), keyed by its own operation id. Admission
+    /// S23, decision 21), keyed by its own operation id. Admission
     /// only -- see [`authorize_attachment`]'s doc comment for the exact
     /// boundary between what this reducer decides about an attachment and
     /// what it leaves entirely to the layer that decrypts message payloads.
     attachment_origins: BTreeMap<RoomOperationId, ScopedAttachmentOrigin>,
     /// Every admitted denial with effect: kicks, bans and leaves (ADR 0055
-    /// owner decision 28).
+    /// decision 28).
     denials: BTreeMap<RoomOperationId, ScopedSpaceDenial>,
     /// Each ban an admitted unban with effect observed, to those unbans: a
     /// ban no unban observed is effective.
     unbans: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
     /// Every role whose definition has effect, keyed by role id, with its
-    /// writes and deletions (ADR 0055 plan slice S33a, owner decision 30).
+    /// writes and deletions (ADR 0055 plan slice S33a, decision 30).
     roles: BTreeMap<RoomOperationId, ScopedRoleRecord>,
     /// Every sound whose add has effect, keyed by sound id, with its writes
     /// and removals (soundboard design 2.3).
@@ -1554,7 +1554,7 @@ impl ScopedSpaceState {
     /// `account` owns the latest link the record had seen, or a later one
     /// that had not seen the record -- a record from a chain that never saw
     /// a transfer to its subject meets the new owner all the same (ADR 0055
-    /// owner decision 91). No denial races a handover: by causal facts a
+    /// decision 91). No denial races a handover: by causal facts a
     /// lagging or backdated denial is one concurrent with it (security hunt
     /// 2026-11-12, #2).
     fn owner_facing(&self, place: &ScopedSpacePlace, account: AccountId) -> bool {
@@ -1627,7 +1627,7 @@ impl ScopedSpaceState {
 
     /// The account's current membership incarnation: the latest, by time
     /// then id, of its incarnations no kick, ban or leave ended, while no
-    /// effective ban holds the account (ADR 0055 owner decision 28; deep
+    /// effective ban holds the account (ADR 0055 decision 28; deep
     /// audit 2026-11-12, H1).
     #[must_use]
     pub fn membership(&self, account_id: AccountId) -> Option<RoomOperationId> {
@@ -1703,7 +1703,7 @@ impl ScopedSpaceState {
     }
 
     /// Every account the loss `revocation_id` takes something from (ADR 0055
-    /// plan slice S34a, owner decision 33): the subject of a denial, of an
+    /// plan slice S34a, decision 33): the subject of a denial, of an
     /// unassignment's assignment and of an Admin removal's appointment, and
     /// every holder of a role a deletion or a mask reduction took from; for a
     /// channel access revocation (plan slice S34c) the subject of a member
@@ -1785,7 +1785,7 @@ impl ScopedSpaceState {
     }
 
     /// The account's current permission mask (ADR 0055 plan slice S33a,
-    /// owner decision 30): every assignable bit for the owner and for a
+    /// decision 30): every assignable bit for the owner and for a
     /// system Admin, and for any other current member
     /// [`ScopedSpaceGenesis::default_member_permissions`] united with the
     /// masks of the roles it holds ([`ScopedSpaceState::member_roles`]);
@@ -1838,7 +1838,7 @@ impl ScopedSpaceState {
     }
 
     /// Whether the account is a system Admin (ADR 0055 plan slice S33a,
-    /// owner decision 30): a current member with an Admin appointment of its
+    /// decision 30): a current member with an Admin appointment of its
     /// current membership incarnation that no Admin removal ended. The owner
     /// is a class of its own, never an Admin. An Admin reads every channel's
     /// retained history; plan slice S34 grants it channels without an access
@@ -1857,7 +1857,7 @@ impl ScopedSpaceState {
     }
 
     /// Every role the account holds, by role id (ADR 0055 plan slice S33a,
-    /// owner decision 30): each one assigned to its current membership
+    /// decision 30): each one assigned to its current membership
     /// incarnation by an assignment no unassignment ended, and not deleted.
     /// Empty for a non-member.
     #[must_use]
@@ -1881,7 +1881,7 @@ impl ScopedSpaceState {
             .collect()
     }
 
-    /// One role as it stands (ADR 0055 plan slice S33a, owner decision 30):
+    /// One role as it stands (ADR 0055 plan slice S33a, decision 30):
     /// `None` for an id no definition with effect founded, and for a deleted
     /// role.
     #[must_use]
@@ -2144,7 +2144,7 @@ impl ScopedSpaceState {
     }
 
     /// How the account may take part in the voice channel now (plan
-    /// milestone M12, ADR 0055 owner decisions 30 and 32; see "Voice
+    /// milestone M12, ADR 0055 decisions 30 and 32; see "Voice
     /// channels" in the module documentation): `Speak` when it reads and
     /// writes the channel and holds `join_voice` and `speak`, `Listen` when it
     /// reads the channel and holds `join_voice` but lacks read-write access or
@@ -2203,7 +2203,7 @@ impl ScopedSpaceState {
     }
 
     /// The membership incarnation the account writes under in the channel
-    /// now (ADR 0055 plan slices S34b, S34c and S34d, owner decisions 31 and
+    /// now (ADR 0055 plan slices S34b, S34c and S34d, decisions 31 and
     /// 32): its current membership incarnation, while it holds access there
     /// through any source [`ScopedSpaceState::channel_access`] counts -- the
     /// owner, the Admin class, a member grant, a role grant or a grant to
@@ -2242,7 +2242,7 @@ impl ScopedSpaceState {
     }
 
     /// How the account may use the channel now (ADR 0055 plan slice S34c,
-    /// owner decision 32): `READ_WRITE` for the owner and an effective
+    /// decision 32): `READ_WRITE` for the owner and an effective
     /// Admin, and for any other current member the strongest mode of the
     /// live grants there that reach it -- a member grant naming its current
     /// membership incarnation, a role grant naming a role it holds, a grant
@@ -2484,7 +2484,7 @@ impl ScopedSpaceState {
 
     /// The devices with an admitted `OPENED` in the account's writer lane
     /// of its membership incarnation `membership_operation_id` in the
-    /// channel (ADR 0055 plan slice S34b, owner decision 31).
+    /// channel (ADR 0055 plan slice S34b, decision 31).
     #[must_use]
     pub fn writer_lane_devices(
         &self,
@@ -2631,7 +2631,7 @@ impl ScopedSpaceState {
 
     /// The exact `SPACE_JOIN_POLICY_SET` operation id that set the Space's
     /// current join policy, if at least one has been admitted (ADR 0055 plan
-    /// slice S25a, owner decision 23). `None` means the policy is still the
+    /// slice S25a, decision 23). `None` means the policy is still the
     /// implicit `INVITE_ONLY` default [`ScopedSpaceState::join_policy`]
     /// returns for a Space no such operation has ever touched.
     #[must_use]
@@ -2736,7 +2736,7 @@ impl ScopedSpaceState {
 
     /// Whether `operation_id` is an admitted `ATTACHMENT` publication, and if
     /// so, the exact channel and writer scope it was admitted in (ADR 0055
-    /// plan slice S23, owner decision 21). `None` covers both "never
+    /// plan slice S23, decision 21). `None` covers both "never
     /// admitted" and "not yet folded", the same contract every other point
     /// accessor on this type already has (see
     /// [`ScopedSpaceState::channel`]'s doc comment).
@@ -4432,7 +4432,7 @@ fn issuer_invites_at(
 
 /// Whether a kick or ban of `invitation`'s issuer that ends the incarnation
 /// it was issued under (see [`route_incarnation`]) had not seen `acceptance`
-/// (owner decision 2026-11-20), as the evaluator's
+/// (decision 2026-11-20), as the evaluator's
 /// `Ctx::issuer_removed_unseen` reads it: a removed member's earlier invites
 /// and join links stop working, and a join the removal had seen keeps its
 /// effect. A leave ends no invite.
@@ -4459,7 +4459,7 @@ fn issuer_removed_unseen(
 }
 
 /// Whether a join may found a membership despite denials of the joining
-/// account (ADR 0055 owner decision 28). A join its denials' own authors had
+/// account (ADR 0055 decision 28). A join its denials' own authors had
 /// already admitted -- at or below every denial's cutoff for its chain --
 /// stands, and those denials end it. A join that had seen a denial stands
 /// only through an invite issued after it, so no invite from before a kick,
@@ -4643,7 +4643,7 @@ fn authorize_target_invite_cancelled(
 /// a role, or every member.
 ///
 /// A member grant's membership must be the subject's latest incarnation, or
-/// one a denial ended (ADR 0055 owner decision 28; see [`grant_membership`]):
+/// one a denial ended (ADR 0055 decision 28; see [`grant_membership`]):
 /// a grant concurrent with a kick, ban or leave of that incarnation is still
 /// admitted -- its issuer may already have built on it -- but it never gives
 /// the subject a current lane, and the lanes of that incarnation keep only
@@ -4820,7 +4820,7 @@ fn is_founding_self_grant(
 }
 
 /// Revokes one access grant of its own channel (ADR 0055 plan slice S34c,
-/// owner decision 32). The grant must be admitted -- `Pending` until it is,
+/// decision 32). The grant must be admitted -- `Pending` until it is,
 /// in the channel's own scope, where it lives -- and bind as an access grant
 /// of this channel ([`validate_channel_access_revocation_context`]), and the
 /// revocation must causally follow it, since it names only a grant its author
@@ -4870,7 +4870,7 @@ fn authorize_channel_access_revoked(
 
 /// Whether `membership` founds an incarnation of `subject` that a channel
 /// access grant, a role assignment or an Admin appointment `operation` may
-/// name (ADR 0055 owner decisions 28 and 30): `Pending` until it is
+/// name (ADR 0055 decisions 28 and 30): `Pending` until it is
 /// admitted; its latest incarnation, or one a denial ended, which the grant
 /// then never outlives; without effect for a membership that has none
 /// itself; otherwise a mismatch.
@@ -4902,7 +4902,7 @@ fn grant_membership(
     }
 }
 
-/// Announces a channel key epoch (ADR 0055 owner decision 20).
+/// Announces a channel key epoch (ADR 0055 decision 20).
 ///
 /// The channel must exist, else `Reject(UnknownChannel)`: like channel
 /// access grants, an epoch id names no operation a `Pending` could point
@@ -5143,7 +5143,7 @@ fn authorize_category_archived(
 /// against [`ScopedSpaceState::category`] here, whether the id is unknown
 /// to this reduction or names an archived category.
 ///
-/// Owner decision 17 (ADR 0055, "scoped dependencies") forces `Pending`
+/// Decision 17 (ADR 0055, "scoped dependencies") forces `Pending`
 /// only for a same-scope structural reference -- an operation's own
 /// `previous_operation_id` or same-scope `causal_parents`, which
 /// [`validate_governance_dependencies`] already applies uniformly to every
@@ -5186,7 +5186,7 @@ fn authorize_channel_placement_set(
 }
 
 /// Sets or clears the Space's members-only avatar (ADR 0055 plan slice S24a,
-/// owner decision 22). Unlike `authorize_category_created`/
+/// decision 22). Unlike `authorize_category_created`/
 /// `authorize_channel_created`, no dedicated context validator is needed:
 /// `RoomSpaceAvatarSetAction` embeds no room-bound identity of its own to
 /// bind (its `avatar`, when present, carries only the legacy image
@@ -5211,7 +5211,7 @@ fn authorize_space_avatar_set(
     )
 }
 
-/// Sets the Space's join policy (ADR 0055 plan slice S25a, owner decision
+/// Sets the Space's join policy (ADR 0055 plan slice S25a, decision
 /// 23). Unlike `authorize_category_created`/`authorize_channel_created`, no
 /// dedicated context validator is needed: `RoomSpaceJoinPolicySetAction`
 /// embeds no room-bound identity of its own to bind -- it carries only a
@@ -6144,7 +6144,7 @@ fn require_channel_permission(
 }
 
 /// How a governance operation's author stands at the operation's own
-/// position (ADR 0055 owner decisions 28, 30 and 33). The owner holds every
+/// position (ADR 0055 decisions 28, 30 and 33). The owner holds every
 /// assignable bit: in a channel's scope the owner of the chain the previous
 /// pass enforced, in the Space scope an author the ownership stands for at
 /// the operation (plan slice S38, see [`ScopedSpaceState::owned_link`]). In
@@ -6211,7 +6211,7 @@ fn governance_standing(
 }
 
 /// A Space-scope governance operation's author's membership at the
-/// operation's own position (ADR 0055 owner decision 28), for an author the
+/// operation's own position (ADR 0055 decision 28), for an author the
 /// ownership does not stand for there.
 enum MembershipAt {
     /// No effective membership, there or ever.
@@ -6227,7 +6227,7 @@ enum MembershipAt {
 }
 
 /// `operation`'s author's membership at a Space-scope operation's own
-/// position (ADR 0055 owner decision 28). An account no denial names is a
+/// position (ADR 0055 decision 28). An account no denial names is a
 /// member there exactly when it is a current member, as before any denial
 /// existed. For a denied account that ever held an effective membership, an
 /// operation at or below every denial's cutoff for its chain was admitted by
@@ -6299,7 +6299,7 @@ struct Granted {
 }
 
 /// What `author` holds at the Space-scope operation `view` judges at (ADR
-/// 0055 plan slice S33a, owner decision 30): the Space's default member
+/// 0055 plan slice S33a, decision 30): the Space's default member
 /// mask, every assignable bit for an Admin appointment, and a role's mask
 /// there (see [`RoleView::role_mask`]) for a role assignment -- counting only
 /// grants of its incarnations outside `ended`. `had` counts every such
@@ -6347,7 +6347,7 @@ fn granted_at(
 
 /// Where a Space-scope governance operation stands against the role writes
 /// and the role and Admin revocations the fold knows of (ADR 0055 plan slice
-/// S33a, owner decision 30).
+/// S33a, decision 30).
 ///
 /// A revocation -- an unassignment, a role deletion, an Admin removal --
 /// takes a grant away from the operation unless its own author had seen the
@@ -6438,7 +6438,7 @@ impl<'a> RoleView<'a> {
 }
 
 /// Every account's sources of permission and the losses that took them (ADR
-/// 0055 plan slice S34a, owner decision 33): what judging an operation in a
+/// 0055 plan slice S34a, decision 33): what judging an operation in a
 /// channel against its author's losses reads, instead of walking causal
 /// history. Built at most once for each state the fold reaches
 /// ([`LossIndexCache`]) from the membership incarnations, role definitions,
@@ -7153,7 +7153,7 @@ impl ChainPosition {
 
 /// How `operation`'s author, other than the owner, stands in `channel_id`'s
 /// authority scope at the operation's own position (ADR 0055 plan slice
-/// S34a, owner decision 33; see "Losses in channels" in the module
+/// S34a, decision 33; see "Losses in channels" in the module
 /// documentation).
 ///
 /// A denial whose record here cuts the operation ends its membership, unless
@@ -7390,7 +7390,7 @@ fn grant_seen_at(
 }
 
 /// Whether `account` is an Admin to the operation at `place` acting on it
-/// (ADR 0055 plan slice S33a, owner decision 30): whether that operation had
+/// (ADR 0055 plan slice S33a, decision 30): whether that operation had
 /// seen an Admin appointment of it and nothing that ended the appointment
 /// (see [`grant_seen_at`]). An Admin appointed concurrently with the
 /// operation is none to it, as a revoke beats a concurrent grant.
@@ -7435,7 +7435,7 @@ fn author_is_admin(state: &ScopedSpaceState, operation: &SignedRoomScopedOperati
 /// Whether an unassignment of `role_id` (an Admin removal for `None`) from
 /// `account` the fold knows of is concurrent with the addition at `place`:
 /// neither had seen the other, and removal beats a concurrent addition (ADR
-/// 0055 plan slice S33a, owner decision 30).
+/// 0055 plan slice S33a, decision 30).
 fn removed_concurrently(
     state: &ScopedSpaceState,
     place: &ScopedSpacePlace,
@@ -7492,7 +7492,7 @@ fn holds_position(
 }
 
 /// Whether `account_id` joined only through a membership that has no effect
-/// (ADR 0055 owner decision 28): an admitted acceptance of its own that a
+/// (ADR 0055 decision 28): an admitted acceptance of its own that a
 /// denial or a join refusal left without effect.
 fn joined_without_effect(state: &ScopedSpaceState, account_id: AccountId) -> bool {
     state.ineffective.keys().any(|operation_id| {
@@ -7642,7 +7642,7 @@ fn has_ineffective_access_grant(
 }
 
 /// A kick (`GRANT_REVOKED`), ban (`ACCOUNT_BANNED`) or leave (`MEMBER_LEFT`)
-/// in the Space scope (ADR 0055 owner decision 28).
+/// in the Space scope (ADR 0055 decision 28).
 ///
 /// A kick or ban is authored by someone other than its subject, a leave by
 /// its subject ([`validate_scoped_denial_context`]); one of an owner it faces
@@ -7656,7 +7656,7 @@ fn has_ineffective_access_grant(
 /// only its author's membership at that position; a denial whose author lost
 /// that permission to a denial of its own has no effect, and so has a kick or
 /// ban of an Admin its author had seen by anyone but the owner (plan slice
-/// S33a, owner decision 30). A denial decodes in the Space scope only; a
+/// S33a, decision 30). A denial decodes in the Space scope only; a
 /// channel's own access ends through a `CHANNEL_ACCESS_REVOKED` there (plan
 /// slice S34c, see [`authorize_channel_access_revoked`]).
 fn authorize_denial(
@@ -7720,7 +7720,7 @@ fn authorize_denial(
     verdict
 }
 
-/// An unban (ADR 0055 owner decision 28): names 1-128 bans it saw, every
+/// An unban (ADR 0055 decision 28): names 1-128 bans it saw, every
 /// one of them an admitted ban of its subject in its own causal past, and
 /// needs `unban`. It lifts exactly those bans, so a concurrent ban it never
 /// saw stays in force, and it restores no membership: the account joins
@@ -7767,7 +7767,7 @@ fn authorize_observed_unban(
     )
 }
 
-/// Defines a role (ADR 0055 plan slice S33a, owner decision 30): needs
+/// Defines a role (ADR 0055 plan slice S33a, decision 30): needs
 /// `manage_roles`, and has no effect when its author does not hold every bit
 /// it puts into the role at the definition's own position.
 fn authorize_role_defined(
@@ -7800,7 +7800,7 @@ fn authorize_role_updated(
     require_grant(state, operation, action.permissions.union(held))
 }
 
-/// Deletes a role (ADR 0055 plan slice S33a, owner decision 30): the role
+/// Deletes a role (ADR 0055 plan slice S33a, decision 30): the role
 /// must stand for the deletion (see [`role_standing`]) -- a concurrent
 /// deletion does not change that, so two concurrent ones are both admitted
 /// -- and it needs `manage_roles`.
@@ -7820,7 +7820,7 @@ fn authorize_role_deleted(
 }
 
 /// Assigns a role to one membership incarnation of its subject (ADR 0055
-/// plan slice S33a, owner decision 30). The role must stand for the
+/// plan slice S33a, decision 30). The role must stand for the
 /// assignment (see [`role_standing`]) and the membership must be one it may
 /// name (see [`grant_membership`]). It needs `manage_roles`, and has no
 /// effect when its author does not hold every bit of the role's mask at its
@@ -7866,7 +7866,7 @@ fn authorize_role_assigned(
     ScopedAuthorization::Admit
 }
 
-/// Unassigns a role (ADR 0055 plan slice S33a, owner decision 30), naming
+/// Unassigns a role (ADR 0055 plan slice S33a, decision 30), naming
 /// the assignment it had seen: `Pending` until that is admitted, rejected
 /// when it is no assignment of this room or the unassignment had not seen
 /// it, and without effect when the assignment has none. It needs
@@ -7912,7 +7912,7 @@ fn authorize_role_unassigned(
     verdict
 }
 
-/// Appoints an Admin (ADR 0055 plan slice S33a, owner decision 30):
+/// Appoints an Admin (ADR 0055 plan slice S33a, decision 30):
 /// owner-only (see [`not_owner`]), naming a membership an appointment may
 /// name (see [`grant_membership`]), and without effect when it names the
 /// owner, its own author, or when an Admin removal of its subject is
@@ -7940,7 +7940,7 @@ fn authorize_admin_appointed(
     ScopedAuthorization::Admit
 }
 
-/// Removes an Admin (ADR 0055 plan slice S33a, owner decision 30):
+/// Removes an Admin (ADR 0055 plan slice S33a, decision 30):
 /// owner-only (see [`not_owner`]), naming the appointment it had seen --
 /// `Pending` until that is admitted, rejected when it is no appointment of
 /// this room or the removal had not seen it, and without effect when the
@@ -8002,7 +8002,7 @@ fn removal_standing(
 
 /// How the role `role_id` stands for `operation`, a `ROLE_UPDATED`,
 /// `ROLE_DELETED` or `ROLE_ASSIGNED` at `place` naming it (ADR 0055 plan
-/// slice S33a, owner decision 30), returning the role as the fold knows it:
+/// slice S33a, decision 30), returning the role as the fold knows it:
 /// `Pending` until an operation of that id is admitted; rejected when that
 /// is no role definition of this room, when the operation had not seen it,
 /// or when it had seen the role's deletion; and without effect when the
@@ -8096,7 +8096,7 @@ fn authorize_space_sound_changed(
 /// [`require_permission`] for `manage_roles`, then that the author holds
 /// every bit of `bits` at the operation's own position: an operation that
 /// would grant a bit its author lacks there has no effect (ADR 0055 plan
-/// slice S33a, owner decision 30).
+/// slice S33a, decision 30).
 fn require_grant(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -8174,7 +8174,7 @@ fn held_incarnations(
 }
 
 /// Common writer-lane context for every content operation (ADR 0055 plan
-/// slice S34b, owner decision 31): resolves the exact (channel, account,
+/// slice S34b, decision 31): resolves the exact (channel, account,
 /// membership incarnation) triple the operation's `WRITER_LANE` scope
 /// claims, distinguishing genuinely missing evidence (an incarnation never
 /// seen anywhere in this reduction, reported in the Space scope it belongs
@@ -8211,7 +8211,7 @@ fn writer_lane_context(
 }
 
 /// How a content operation stands in its own lane at its own position (ADR
-/// 0055 owner decisions 28, 31, 32 and 33): the content judge's
+/// 0055 decisions 28, 31, 32 and 33): the content judge's
 /// [`judge::lane_permission_at`] in the `Kept` reading, the fold's own,
 /// returning its author's standing there.
 fn lane_standing(
@@ -8594,7 +8594,7 @@ fn authorize_message(
             authorize_message_edited(state, operation, &publication)
         }
         // Attachments ride this same MESSAGE operation kind as a distinct
-        // publication kind (ADR 0055 plan slice S23, owner decision 21): see
+        // publication kind (ADR 0055 plan slice S23, decision 21): see
         // `authorize_attachment`.
         ChannelPublicationKind::ATTACHMENT => authorize_attachment(state, operation, &publication),
         // A mini app update (webxdc, note 33) is judged exactly as a new
@@ -8664,7 +8664,7 @@ fn authorize_message_created(
 /// anywhere else in this reducer, adds a field to any signed carrier that
 /// would expose a reference (its file name, media type or size) in
 /// plaintext: that would leak those facts outside the message key, which
-/// owner decision 21 forbids. Deleting an attachment origin itself is
+/// decision 21 forbids. Deleting an attachment origin itself is
 /// likewise out of scope here -- a tombstone only ever targets a
 /// `MESSAGE_CREATED` (see [`authorize_moderation`] and
 /// `hub_core::channel_tombstone`) -- so a message's references, not the
@@ -8703,7 +8703,7 @@ fn authorize_attachment(
 ///    `authorize_channel_access_granted`'s member `membership_operation_id`
 ///    already resolve against [`ScopedSpaceState::admitted`]: absent means
 ///    "not in this reduction yet", not "wrong", so this is `Pending` naming
-///    the exact id, never a hard `Reject`. Owner decision 17 (ADR 0055,
+///    the exact id, never a hard `Reject`. Decision 17 (ADR 0055,
 ///    "scoped dependencies") only *forces* `Pending` for a same-scope
 ///    structural reference (`previous_operation_id`/same-scope
 ///    `causal_parents`); it does not reach a cross-carrier semantic
@@ -8957,7 +8957,7 @@ fn apply_admitted_operation(
 }
 
 /// Admits an operation `authorize_scoped_operation` found to have no effect
-/// (ADR 0055 owner decision 28): it joins the admitted set, so every
+/// (ADR 0055 decision 28): it joins the admitted set, so every
 /// operation naming it still resolves, and nothing else changes.
 fn apply_ineffective_operation(
     state: &mut ScopedSpaceState,
@@ -9012,7 +9012,7 @@ fn lost_to_a_loss(reason: ScopedRejectReason) -> bool {
 /// last edit applied overwrite the rest the way `CategoryUpdated`'s fields
 /// do, makes the winner the same whatever order the edits fold in -- across
 /// [`extend_scoped_space`] calls as much as within one canonical order.
-/// `ATTACHMENT` (ADR 0055 plan slice S23, owner decision 21) records its own
+/// `ATTACHMENT` (ADR 0055 plan slice S23, decision 21) records its own
 /// origin: a plain first-write, since `authorize_attachment` already
 /// required a fresh `WRITER_LANE` operation id, which cannot collide with
 /// one already admitted.

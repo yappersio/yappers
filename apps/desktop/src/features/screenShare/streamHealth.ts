@@ -1,4 +1,4 @@
-// How a stream is doing, as the LIVE badge's dot says it (owner decision, 2026-11-05): no toast
+// How a stream is doing, as the LIVE badge's dot says it (decision, 2026-11-05): no toast
 // repeats "weak connection" while a stream runs; the dot inside the badge is good, weak or bad,
 // and hovering it says what is wrong. Pure.
 //

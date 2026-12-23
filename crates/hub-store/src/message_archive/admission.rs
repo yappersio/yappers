@@ -825,7 +825,7 @@ fn apply_prepared_in_write(
             message.delivery_id,
             message.created_at_ms,
             message.admitted_at_ms,
-            true,
+            copied,
         )? {
             super::changes::discard_pending_in_write(
                 write,
@@ -924,7 +924,10 @@ fn apply_prepared_in_write(
         message.delivery_id,
         message.created_at_ms,
         message.admitted_at_ms,
-        copied || message.direction != LocalMessageDirection::Outgoing,
+        // A clear's time floor keeps out copies of what was cleared. A message that arrives live
+        // was never shown here, whatever its date: only the exact list of cleared ones, which
+        // is always read, may keep it out.
+        copied,
     )? {
         super::changes::discard_pending_in_write(
             write,

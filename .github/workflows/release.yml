@@ -43,10 +43,10 @@ jobs:
       started_at: ${{ steps.check.outputs.started_at }}
     steps:
       # Everyone with write access can dispatch a workflow; a release is the owner's.
-      - name: Refuse anyone but the repository owner
-        if: github.actor != github.repository_owner || github.triggering_actor != github.repository_owner
+      - name: Refuse anyone but the project owner
+        if: github.actor != 'executionreverted' || github.triggering_actor != 'executionreverted'
         run: |
-          echo "::error::only $GITHUB_REPOSITORY_OWNER starts or reruns a release"
+          echo "::error::only the project owner starts or reruns a release"
           exit 1
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0

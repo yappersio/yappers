@@ -13,7 +13,7 @@ import { ActivityWaitingGroup } from "./ActivityWaitingGroup";
 
 const item: ActivityItemSnapshot = {
   deliveryId: "one", packetId: "packet", localDeviceId: "device", localDeviceGeneration: 1,
-  direction: "outgoing", peerAccountId: "sam", deliveryRevision: 1, packetKind: "generic",
+  direction: "outgoing", peerAccountId: "serhan", deliveryRevision: 1, packetKind: "generic",
   contentType: "text/plain", byteCount: 1, createdAtMs: 100, state: "retrying",
   localDelivery: { attemptCount: 6, lastAttemptAtMs: 100, nextRetryAtMs: 200, terminalAtMs: null,
     progress: null, mailboxStored: false },
@@ -22,14 +22,14 @@ const item: ActivityItemSnapshot = {
 };
 function details(value = item, locale: "en" | "tr" = "en") {
   return renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}>
-    <ActivityDetails item={value} peerName="sam" onChanged={() => {}} />
+    <ActivityDetails item={value} peerName="serhan" onChanged={() => {}} />
   </I18nProvider>);
 }
 
 function rowAndDetails(value: ActivityItemSnapshot, locale: "en" | "tr") {
   return renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}>
-    <ActivityRow item={value} peerName="sam" />
-    <ActivityDetails item={value} peerName="sam" onChanged={() => {}} />
+    <ActivityRow item={value} peerName="serhan" />
+    <ActivityDetails item={value} peerName="serhan" onChanged={() => {}} />
   </I18nProvider>);
 }
 
@@ -54,7 +54,7 @@ describe("Activity details' reads and words (review R3-07)", () => {
         <ActivityDetails item={{ ...item, direction: "incoming", state: "unavailable", localDelivery: null,
           issue: { reason: "local_receipt_missing", source: "local_state", retryAvailable: false,
             cancelAvailable: false, needsUserAction: false, recovery: "check_other_device" } }}
-          peerName="sam" onChanged={() => {}} />
+          peerName="serhan" onChanged={() => {}} />
       </MemoryRouter>
     </I18nProvider>);
     expect(byRole(html, "link", en.openConversation)).not.toBeNull();
@@ -115,9 +115,9 @@ describe("Activity status and capabilities", () => {
   it("uses one accessible disclosure for six waiting messages and states the bounded page scope", () => {
     const html = renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}>
       <ActivityWaitingGroup items={Array.from({ length: 6 }, (_, index) => ({ ...item, deliveryId: String(index) }))}
-        peerName="sam" morePages selectedDeliveryId={null} onSelect={() => {}} />
+        peerName="serhan" morePages selectedDeliveryId={null} onSelect={() => {}} />
     </I18nProvider>);
-    expect(html).toContain("At least 6 messages to sam are waiting");
+    expect(html).toContain("At least 6 messages to serhan are waiting");
     expect(html).toContain('aria-expanded="false"');
     expect(html).toContain("Open the group to see each delivery");
   });
@@ -165,7 +165,7 @@ describe("Activity timestamp resilience", () => {
   it.each([NaN, Infinity, -Infinity, 9e18])("renders unknown time instead of throwing for hostile timestamp %s", (time) => {
     expect(formatRelativeTime(time, "en-US")).toBe("–");
     expect(() => renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}>
-      <ActivityRow item={{ ...item, createdAtMs: time }} peerName="sam" />
+      <ActivityRow item={{ ...item, createdAtMs: time }} peerName="serhan" />
       <ProviderActivityRow item={{ sequence: 1, occurredAtMs: time, direction: "inbound", outcome: "accepted",
         byteCount: 1, contentIdPrefix: null, ciphertextHashPrefix: "hash", endpointIdPrefix: null, authorizedPeerAccountId: null }} />
     </I18nProvider>)).not.toThrow();

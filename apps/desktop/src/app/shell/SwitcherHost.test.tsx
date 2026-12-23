@@ -1,4 +1,4 @@
-// What the switcher host gives its create and join buttons (owner 2026-09-30): each its full name,
+// What the switcher host gives its create and join buttons (decision 2026-09-30): each its full name,
 // and each its own way in -- the Spaces route with a typed intent, which opens Create a Space or
 // Join a Space there (`SpacesDialogsHost`). The host is rendered under a capturing skin, and the
 // bindings it hands the buttons are driven the way a click and a key press drive them.

@@ -134,6 +134,24 @@ describe("open-intent coordinator", () => {
     }
   });
 
+  it("keeps an invite or friend link opened before the account exists", () => {
+    const links = [
+      { kind: "join-space", link: "yappers://spaces/join?link=a" },
+      { kind: "add-friend", invite: "invite-a" },
+    ] as AppOpenIntent[];
+    const coordinator = new OpenIntentCoordinator(false);
+    const handlers = handlerFixture();
+    coordinator.accept(links[0]!, 100);
+    coordinator.setGate({ mode: "uninitialized" });
+    coordinator.accept(links[1]!, 200);
+    coordinator.setGate({ mode: "backup-pending" });
+    coordinator.registerHandlers(handlers);
+    expect(handlers.onIntent).not.toHaveBeenCalled();
+    coordinator.setGate({ mode: "ready", accountId: "owner-a", contacts: [] });
+    for (const link of links) expect(handlers.onIntent).toHaveBeenCalledWith(link);
+    expect(handlers.onRejected).not.toHaveBeenCalled();
+  });
+
   it("clears pending and ephemeral state on account change", () => {
     const coordinator = new OpenIntentCoordinator();
     const handlers = handlerFixture();

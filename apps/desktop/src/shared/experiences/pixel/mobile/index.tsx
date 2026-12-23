@@ -45,7 +45,9 @@ export const pixelMobileKit: MobileKit = {
     pop: [{ transform: "translate3d(-12px,0,0)", opacity: .5 }, { transform: "translate3d(0,0,0)", opacity: 1 }],
     tab: [{ transform: "translate3d(0,8px,0)", opacity: .5 }, { transform: "translate3d(0,0,0)", opacity: 1 }],
     sheet: [{ transform: "translate3d(0,100%,0)" }, { transform: "translate3d(0,0,0)" }],
-    durations: { route: 200, tab: 160, sheet: 240 }, easing: "steps(4, jump-end)",
+    // Whole screens move smoothly: four steps over a phone's width read as dropped frames. Steps
+    // stay on small things (sprites, ticks, clouds).
+    durations: { route: 200, tab: 160, sheet: 240 }, easing: "cubic-bezier(.16,1,.3,1)",
     spring: PIXEL_MOTION.springs.standard,
   },
   spaceSwitch, haptics: { tab: "toggle", switch: "toggle" },

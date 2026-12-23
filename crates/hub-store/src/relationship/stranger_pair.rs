@@ -349,7 +349,7 @@ mod tests {
         AccountId::from_bytes(bytes)
     }
 
-    /// Owner 2026-11-29: strangers' pending pairs live in their own window beside the friend
+    /// Decision 2026-11-29: strangers' pending pairs live in their own window beside the friend
     /// slots. A user with one friend slot left and a full window of strangers' requests can
     /// still add a friend; the reservation bound refuses only past both.
     #[test]

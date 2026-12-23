@@ -23,7 +23,7 @@ export const onboardingMessages = {
   experienceTitle: "Wähle dein Erlebnis",
   experienceSubtitle: "Du kannst deinen Look in den Einstellungen ändern.",
   continue: "Weiter",
-  // Permissions (phone only, owner 2026-10-25): asked once here, before the first call or message.
+  // Permissions (phone only, decision 2026-10-25): asked once here, before the first call or message.
   permissionsTitle: "Erlaube Mikrofon und Benachrichtigungen",
   permissionsLead: "Anrufe und Sprachräume brauchen das Mikrofon, und Benachrichtigungen bringen neue Nachrichten. Du kannst beides später in den Einstellungen ändern.",
   permissionMicrophone: "Mikrofon",
@@ -171,8 +171,8 @@ export const onboardingMessages = {
   comparisonJoinerStep: "Dein anderes Gerät zeigt vier Wörter. Fahre nur fort, wenn sie gleich sind.",
   comparisonJoinerAccount: "Beitritt",
   comparisonNoName: "Kein Name festgelegt",
-  comparisonMatch: "Wörter stimmen überein",
-  comparisonMismatch: "Wörter stimmen nicht überein",
+  comparisonMatch: "Gleich",
+  comparisonMismatch: "Verschieden",
   comparisonJoinerConfirmed: "Bestätige jetzt auf deinem anderen Gerät.",
   comparisonWhy: "Warum Wörter?",
   comparisonWhyBody:

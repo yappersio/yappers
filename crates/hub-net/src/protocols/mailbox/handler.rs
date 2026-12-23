@@ -40,6 +40,7 @@ pub struct MailboxHandler<S> {
     receive: ReceiveBudget,
     response: ResponseBudget,
     established: Established,
+    signed_in: Established,
     authenticated: Option<super::AuthenticatedEndpoints>,
 }
 
@@ -57,6 +58,7 @@ impl<S: MailboxService> Clone for MailboxHandler<S> {
             receive: self.receive.clone(),
             response: self.response.clone(),
             established: self.established.clone(),
+            signed_in: self.signed_in.clone(),
             authenticated: self.authenticated.clone(),
         }
     }
@@ -69,14 +71,17 @@ impl<S: MailboxService> MailboxHandler<S> {
             receive: ReceiveBudget::default(),
             response: ResponseBudget::default(),
             established: Established::default(),
+            signed_in: Established::signed_in(),
             authenticated: None,
         }
     }
     /// MB-7: names every endpoint that authenticates an allocation here in `known` (the
-    /// router's known peers), so its later connections use the established lane.
+    /// router's known peers), so its later connections use the established lane, or the
+    /// signed-in one while the allocation is too young for it.
     #[must_use]
     pub fn with_known_peers(mut self, known: crate::KnownPeerEndpoints) -> Self {
-        self.established = self.established.with_known(known);
+        self.established = self.established.with_known(known.clone());
+        self.signed_in = self.signed_in.with_known(known);
         self
     }
     /// Names every endpoint that authenticates a session here in `authenticated`, whatever
@@ -111,6 +116,20 @@ impl<S: MailboxService> MailboxHandler<S> {
         let admission = self
             .established
             .admit(remote, |account| self.service.is_established(account));
+        // A signed-in allocation that is not established: the ordinary reserves, but no more
+        // than its few connections.
+        let signed_in = match &admission {
+            established::Admission::Ordinary => self.signed_in.admit(remote, |_| true),
+            _ => established::Admission::Ordinary,
+        };
+        let _signed_in = match signed_in {
+            established::Admission::Full => {
+                link.close(0, b"mailbox account connections full");
+                return Ok(());
+            }
+            established::Admission::Established(guard) => Some(guard),
+            established::Admission::Ordinary => None,
+        };
         let (receive, response, _guard) = match admission {
             established::Admission::Full => {
                 link.close(0, b"mailbox established connections full");
@@ -136,25 +155,34 @@ impl<S: MailboxService> MailboxHandler<S> {
             ),
         };
         let noted = std::sync::atomic::AtomicBool::new(false);
+        let unproven_until = Instant::now() + super::policy::UNPROVEN_LIFETIME;
         let session = self.service.session(binding);
         let active = ActiveRequests::default();
         let mut streams = FuturesUnordered::new();
         loop {
-            if streams.len() >= super::policy::ACCEPTED_STREAMS {
+            // A connection past its unproven time finishes what it asked and takes no more.
+            let expired = !noted.load(std::sync::atomic::Ordering::Acquire)
+                && Instant::now() >= unproven_until;
+            if streams.len() >= super::policy::ACCEPTED_STREAMS || expired && !streams.is_empty() {
                 streams.next().await;
                 continue;
             }
             if streams.is_empty() {
-                let stream =
-                    match timeout(super::policy::IDLE_TIMEOUT, link.accept_bi_controlled()).await {
-                        Ok(Ok(stream)) => stream,
-                        Ok(Err(crate::ScopedLinkError::StreamRefused)) => continue,
-                        Ok(Err(error)) => return finish_accept_error(error, &mut streams).await,
-                        Err(_) => {
-                            link.close(0, b"mailbox idle");
-                            return Ok(());
-                        }
-                    };
+                // A signup solves its work on this connection without a word.
+                let until = if noted.load(std::sync::atomic::Ordering::Acquire) {
+                    Instant::now() + super::policy::IDLE_TIMEOUT
+                } else {
+                    unproven_until
+                };
+                let stream = match timeout_at(until, link.accept_bi_controlled()).await {
+                    Ok(Ok(stream)) => stream,
+                    Ok(Err(crate::ScopedLinkError::StreamRefused)) => continue,
+                    Ok(Err(error)) => return finish_accept_error(error, &mut streams).await,
+                    Err(_) => {
+                        link.close(0, b"mailbox idle");
+                        return Ok(());
+                    }
+                };
                 streams.push(self.serve(
                     &session,
                     &active,
@@ -210,9 +238,13 @@ impl<S: MailboxService> MailboxHandler<S> {
                     },
                 );
             }
-            self.established.note(account, remote, |candidate| {
-                self.service.is_established(candidate)
-            });
+            if self.service.is_established(account) {
+                self.established.note(account, remote, |candidate| {
+                    self.service.is_established(candidate)
+                });
+            } else {
+                self.signed_in.note(account, remote, |_| true);
+            }
         }
         if matches!(result, Err(ClientError::Capacity)) {
             let _ = send.as_mut().get_mut().reset(super::BACKPRESSURE_CODE);

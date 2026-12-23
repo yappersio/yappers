@@ -103,7 +103,7 @@
   inset: 0;
 }
 
-/* Every look's world sits 10% darker under its 90% panels (owner, 2026-10-05), so the panels
+/* Every look's world sits 10% darker under its 90% panels (decision, 2026-10-05), so the panels
  * read on it; the shade never moves and takes no pointer. */
 .hub-scope-world.hub-part-root::after {
   content: "";

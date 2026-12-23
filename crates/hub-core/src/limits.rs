@@ -129,7 +129,7 @@ const _: () = assert!(
         <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "a channel key epoch announcement must fit its control carrier"
 );
-/// Owner decision: a targeted Space invite lives thirty days.
+/// Decision: a targeted Space invite lives thirty days.
 pub const ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 pub const FRIEND_REQUEST_REJECTION_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const MEDIA_ADMISSION_LEASE_UNSIGNED_BYTES: usize = 254 + crate::limits::SMALL_EXTENSION_BYTES;
@@ -365,7 +365,7 @@ pub const ROOM_SCOPED_CONTROL_ACTION_BYTES: usize =
 /// byte + one-byte Postcard varint action kind + a maximal anchor = 1 + 1 +
 /// 258 = 260.
 pub const ROOM_SCOPED_WRITER_ANCHORED_ACTION_BYTES: usize = 1 + 1 + ROOM_SCOPED_ANCHOR_BYTES;
-/// Exact maximum canonical `DENIAL` body (ADR 0055 owner decision 28): V1
+/// Exact maximum canonical `DENIAL` body (ADR 0055 decision 28): V1
 /// byte + closed denial kind byte + 32-byte subject + Option tag byte and
 /// 32-byte membership incarnation = 1 + 1 + 32 + 33 = 67.
 pub const ROOM_SCOPED_DENIAL_ACTION_BYTES: usize = 1 + 1 + 32 + 33;
@@ -468,7 +468,7 @@ pub const ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES: usize = 67;
 /// 1 + 1 + 141 = 143.
 pub const ROOM_SPACE_AVATAR_SET_ACTION_BYTES: usize = 143;
 /// Exact maximum canonical `SPACE_JOIN_POLICY_SET` body (ADR 0055 plan slice
-/// S25a, owner decision 23): V1 byte + one closed `RoomScopedJoinPolicy` code
+/// S25a, decision 23): V1 byte + one closed `RoomScopedJoinPolicy` code
 /// byte (`INVITE_ONLY`/`APPROVAL`/`OPEN` are 1/2/3, every one of them well
 /// inside Postcard's one-byte varint range, same as every other closed-kind
 /// byte counted elsewhere in this file) = 1 + 1 = 2. Every valid encoding is
@@ -567,7 +567,7 @@ const _: () = assert!(
     "a role's colour must stay a four-byte Postcard varint and an icon id's length one byte"
 );
 /// Exact maximum canonical `ROLE_DEFINED` body (ADR 0055 plan slice S33a,
-/// owner decision 30): V1 byte + a role name bounded like a channel's (a
+/// decision 30): V1 byte + a role name bounded like a channel's (a
 /// one-byte Postcard varint length prefix, `ROOM_CHANNEL_NAME_BYTES` being
 /// under 128, then at most that many bytes) + the permission mask + the
 /// role's look (`ROOM_ROLE_LOOK_BYTES`) = 1 + 1 + 100 + 10 + 56 = 168.
@@ -740,7 +740,7 @@ const _: () = assert!(
     "a forum tag list must fit the scoped control body budget"
 );
 /// Exact maximum canonical `CHANNEL_ACCESS_GRANTED` body (ADR 0055 plan slice
-/// S34c, owner decision 32): V1 byte + the grantee's closed tag byte and its
+/// S34c, decision 32): V1 byte + the grantee's closed tag byte and its
 /// largest payload, a member's 32-byte account and 32-byte membership
 /// incarnation (a role's 32-byte id and everyone's empty payload are
 /// smaller), then the closed history entitlement byte and the closed access
@@ -949,7 +949,7 @@ const _: () = assert!(
     "the AutoMod settings must fit the scoped control body budget"
 );
 // --- ADR 0055 plan slice S46j: the governance record header (wire only), ---
-// --- owner decision 91.                                                 ---
+// --- decision 91.                                                 ---
 /// Bound on `GovernanceHeader.writes`: an acceptance alone already writes
 /// two subjects (`MEMBER` and `INVITE`); three leaves room for a kind that
 /// touches one more.
@@ -1068,7 +1068,7 @@ pub const ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES: usize = ROOM_SCOPED_SESSION_HELL
 pub const ROOM_SCOPED_SESSION_PROOF_BYTES: usize = 192 + crate::limits::FRAME_EXTENSION_BYTES + 1;
 pub const ROOM_SCOPED_SESSION_CONTROL_TTL_MS: u64 = 30_000;
 
-/// ADR 0055 plan slice S25b2, owner decision 23: a join-link requester's
+/// ADR 0055 plan slice S25b2, decision 23: a join-link requester's
 /// bounded, self-asserted display name (`JoinLinkRequest`), shown to the
 /// member deciding whether to approve the request. Never authenticated --
 /// this only bounds and shapes it.
@@ -1244,7 +1244,7 @@ pub const ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS: usize = 32;
 ///
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_WANT_OPERATIONS: usize = 64;
-/// ADR 0055 plan slice M07e1 (owner decision 57): `OpsAdmitted` names at most
+/// ADR 0055 plan slice M07e1 (decision 57): `OpsAdmitted` names at most
 /// this many admitted operation ids per frame, like `WantOps`.
 ///
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
@@ -1254,7 +1254,7 @@ pub const ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS: usize = 64;
 ///
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH: usize = 32;
-/// Per-object inline wire ciphertext ceiling (ADR 0055 owner decision item
+/// Per-object inline wire ciphertext ceiling (ADR 0055 decision item
 /// 10, 32 KiB inline). Deliberately not the round `32 * 1_024` of the
 /// plaintext ceiling: `CHANNEL_OBJECT_PLAINTEXT_BYTES` bounds the *plaintext*
 /// `hub_crypto::channel_object::encrypt_channel_object` accepts, and
@@ -1363,7 +1363,7 @@ const _: () = assert!(
     "room scoped authority response-page bound must fit inside the dominant frame-kind ceiling"
 );
 
-/// ADR 0055 plan slice M11b (owner decision 36): the highest delivery round a
+/// ADR 0055 plan slice M11b (decision 36): the highest delivery round a
 /// gossip frame carries. PlumTree counts a push's hops from the device that
 /// broadcast it, and the fan-out core (`hub_net::room_gossip`'s own
 /// `ROOM_GOSSIP_MAX_ROUND`) clamps rounds to this same value, so a larger one
@@ -1429,7 +1429,7 @@ const _: () = assert!(
     "every fixed-shape gossip frame must fit the scoped session frame budget"
 );
 
-/// ADR 0055 plan slice M07e1 (owner decision 57): exact maximum canonical
+/// ADR 0055 plan slice M07e1 (decision 57): exact maximum canonical
 /// `OpsAdmitted` frame: V1 byte + tag byte + a writer-lane scope body (V1
 /// byte, kind byte, 32-byte room id and three option-tagged 32-byte
 /// selectors = 133) + one-byte length prefix + 64 operation ids of 32 bytes =
@@ -1445,7 +1445,7 @@ const _: () = assert!(
     "the ops-admitted frame must fit the scoped session frame budget"
 );
 
-/// Plan milestone M12 (ADR 0055 owner decision 43): the oldest a signed voice
+/// Plan milestone M12 (ADR 0055 decision 43): the oldest a signed voice
 /// state may be and still count as fresh. A participant repeats its state
 /// every 30 seconds and a receiver expires it after 75 without one, so a
 /// state older than this is a replay or a stale copy.
@@ -1487,7 +1487,7 @@ const _: () = assert!(
     "every voice presence frame must fit the scoped session frame budget"
 );
 
-/// Plan slice S44a (ADR 0055 owner decision 77) and P-PRESENCE-SCALE D1: the
+/// Plan slice S44a (ADR 0055 decision 77) and P-PRESENCE-SCALE D1: the
 /// shortest interval at which a device whose status sharing is on renews its
 /// presence state in a Space, the interval up to
 /// [`PRESENCE_RENEWAL_MEMBERS`] members.
@@ -1586,7 +1586,7 @@ pub const ROOM_SCOPED_SESSION_PRESENCE_QUERY_FRAME_BYTES: usize =
 pub const ROOM_SCOPED_SESSION_PRESENCE_QUERY_ANSWER_FRAME_BYTES: usize =
     1 + 1 + 32 + 5 + 1 + ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS * 32;
 
-/// Plan slice S44a (ADR 0055 owner decision 82): a device repeats its typing
+/// Plan slice S44a (ADR 0055 decision 82): a device repeats its typing
 /// signal at most this often while its user types.
 pub const TYPING_REPEAT_MS: u64 = 5_000;
 /// A receiver shows a typing signal this long after its receipt, unless a
@@ -1850,7 +1850,7 @@ const _: () = assert!(
     "every topic pull frame must fit the scoped session frame budget"
 );
 
-/// Plan milestone M12 (ADR 0055 owner decisions 19 and 48): maximum canonical
+/// Plan milestone M12 (ADR 0055 decisions 19 and 48): maximum canonical
 /// `VoiceLinkHello` core: V1 byte + 32-byte room, channel, account and device
 /// ids + five-byte device generation + 32-byte manifest id + 32-byte signing
 /// key + 16-byte join id + 32-byte nonce + two ten-byte times = 266, plus the
@@ -1939,8 +1939,10 @@ pub const VOICE_LINK_KEY_ROTATION_MS: u64 = 60_000;
 /// How often each side of a voice link sends a heartbeat.
 pub const VOICE_LINK_HEARTBEAT_INTERVAL_MS: u64 = 5_000;
 /// How long a voice link waits for any control frame before it counts the
-/// peer gone: three missed heartbeats.
-pub const VOICE_LINK_HEARTBEAT_TIMEOUT_MS: u64 = 3 * VOICE_LINK_HEARTBEAT_INTERVAL_MS;
+/// peer gone: five missed heartbeats. Longer than the 15 s after which a dead
+/// direct path gives way to the relay, so the link outlives the switch, and
+/// shorter than the connection's own 30 s.
+pub const VOICE_LINK_HEARTBEAT_TIMEOUT_MS: u64 = 5 * VOICE_LINK_HEARTBEAT_INTERVAL_MS;
 
 /// T13 (`docs/design/screen-share.md`): exact maximum canonical
 /// `StreamControl`: tag byte + track byte + the largest kind's body, a stream
@@ -2085,12 +2087,12 @@ pub const VIDEO_MAX_FPS: u8 = 60;
 /// signature and AAD domains bind.
 pub const ROOM_SYNC_BODY_BYTES: usize = DEVICE_SYNC_CONTROL_BODY_BYTES;
 pub const INLINE_HUB_CARD_BYTES: usize = 65_536;
-/// Owner 2026-10-13: the most bytes a friend request's preview of its sender's photo may take
+/// Decision 2026-10-13: the most bytes a friend request's preview of its sender's photo may take
 /// (`crate::profile_avatar::inspect_request_preview`), a thumbnail, so a request a stranger
 /// leaves in an offline recipient's mailbox stays small. A contact gets the full photo by
 /// reference once the request is accepted.
 pub const FRIEND_SMALL_AVATAR_BYTES: usize = 4_096;
-/// Owner 2026-10-13: the most pixels a friend request's preview may have a side.
+/// Decision 2026-10-13: the most pixels a friend request's preview may have a side.
 ///
 /// bound: object -- the size of one item; nothing accumulates.
 pub const FRIEND_SMALL_AVATAR_MAX_DIMENSION: u32 = 96;
@@ -2105,7 +2107,7 @@ pub const AUDIO_CONTROL_TTL_MS: u64 = 120_000;
 ///
 /// bound: object -- one time window or age; nothing accumulates.
 pub const AUDIO_MAX_DURATION_MS: u64 = 7 * 24 * 60 * 60_000;
-/// The longest DM call this build authors: owner decision 2026-10-24, a day.
+/// The longest DM call this build authors: decision 2026-10-24, a day.
 /// Authoring and the UI use this; readers accept any signed lifetime up to
 /// [`AUDIO_MAX_DURATION_MS`].
 ///
@@ -2144,7 +2146,7 @@ pub const RECIPIENT_SLOTS: usize = ACTIVE_DEVICES;
 pub const GOVERNANCE_HEADS_PARENTS: usize = 32;
 /// bound: object -- bounds one record, page, frame or call; nothing accumulates.
 pub const ACCOUNT_OPERATION_CAUSAL_REFS: usize = 32;
-/// ADR 0055 plan slice S37a, owner decision 61; owner decision 2026-11-23: bound on the live
+/// ADR 0055 plan slice S37a, decision 61; decision 2026-11-23: bound on the live
 /// incarnations one account's Space directory lists. Local admission refuses to create or join
 /// past it with a clear error; sync is never refused. If an old or racing sibling nevertheless
 /// pushes more, the reduction keeps the newest entries and reports the rest as overflow, which
@@ -2287,7 +2289,7 @@ pub const TRUSTED_RELATIONSHIP_LANE_HEADS: usize = MAX_RELATIONSHIP_PEERS * 64;
 /// reader of them: the account view's contacts and peer-governance frontiers and the device
 /// catalog's peer summaries. Space members and other peers met without a relationship never count.
 ///
-/// Owner 2026-11-22: a large circle never hits a wall. No action refuses a friend below this
+/// Decision 2026-11-22: a large circle never hits a wall. No action refuses a friend below this
 /// representation bound (the old 3,000 soft cap is gone), and it sits over three times above the
 /// largest comparable friend cap (5,000). Every per-friend cost is per peer row: one friend's
 /// change reduces and writes that friend's row alone (`hub-store` account view rows).
@@ -2295,14 +2297,14 @@ pub const TRUSTED_RELATIONSHIP_LANE_HEADS: usize = MAX_RELATIONSHIP_PEERS * 64;
 /// bound: live -- the user's friend slots (accepted friends and own pending requests); a polite
 /// refuse, freed when a friend is removed; strangers' requests have their own window (R1).
 pub const MAX_RELATIONSHIP_PEERS: usize = 16_384;
-/// Owner 2026-11-22: unanswered requests from others awaiting a local decision. A storage bound
+/// Decision 2026-11-22: unanswered requests from others awaiting a local decision. A storage bound
 /// on strangers' requests, never a rate; the oldest of the hottest source is forgotten for a
 /// newcomer, and every one is forgotten when it expires.
 ///
 /// bound: stranger -- strangers' requests; a polite refuse, freed when a request is answered or
 /// expires.
 pub const MAX_PENDING_INBOUND_REQUESTS: usize = 4_096;
-/// Owner 2026-11-29 (never brick): the live relationship rows one account holds. Strangers
+/// Decision 2026-11-29 (never brick): the live relationship rows one account holds. Strangers
 /// never take the user's own capacity: the [`MAX_RELATIONSHIP_PEERS`] friend slots (accepted
 /// friends and the user's own pending requests) are the user's, and unanswered inbound requests
 /// live only in their own [`MAX_PENDING_INBOUND_REQUESTS`] window beside them. A request takes

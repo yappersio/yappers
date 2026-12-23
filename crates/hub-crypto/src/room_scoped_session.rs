@@ -2,7 +2,7 @@
 //! [`hub_net::scoped_link::ScopedLink`] exporter secret (ADR 0055 "Scoped
 //! room session carriers", S8/S11a). Shape and exporter/transcript binding
 //! are checked here; manifest/account authority is exchanged separately over
-//! the scoped session (owner decision "Authority exchange" -- G11) and is
+//! the scoped session (decision "Authority exchange" -- G11) and is
 //! never embedded in the Hello.
 
 use std::fmt;

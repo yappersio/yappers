@@ -213,7 +213,7 @@ export function assertClosedValue<Value extends string>(
 
 /**
  * Every assignable Space permission (`RoomPermissions` in
- * `crates/hub-core/src/room_permissions.rs`, ADR 0055 owner decision 30) by
+ * `crates/hub-core/src/room_permissions.rs`, ADR 0055 decision 30) by
  * the stable snake_case name it crosses the bridge under, in ascending name
  * order: `state/scoped_roles.rs`'s own `SCOPED_PERMISSION_NAMES`, and the
  * order every permission list crosses the bridge in, both ways (ADR 0055
@@ -270,7 +270,7 @@ export function parseScopedPermissionList(value: unknown, field: string): Scoped
 
 /**
  * How an account may use a channel (`RoomChannelAccessMode` in
- * `crates/hub-core/src/room_scoped_control.rs`, ADR 0055 owner decision 32)
+ * `crates/hub-core/src/room_scoped_control.rs`, ADR 0055 decision 32)
  * by the name it crosses the bridge under (`state/scoped_channel_access.rs`,
  * ADR 0055 plan slice S36c). Shared here, like `SCOPED_PERMISSIONS`, because
  * both `scopedSpacesBridge.ts` (a channel summary's own mode) and

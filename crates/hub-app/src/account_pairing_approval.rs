@@ -528,7 +528,17 @@ impl AccountNetworkSupervisor {
         };
 
         drop(endpoint);
-        self.refresh_pairing_routes().await?;
+        // The device is authorized: a refresh put off for a passing reason retries by itself and
+        // must not report the pairing as failed while the new device joins.
+        match self.refresh_pairing_routes().await {
+            Err(AccountNetworkSupervisorError::RefreshDeferred { failure }) => tracing::warn!(
+                ?failure,
+                "device pairing: authorized; the route refresh is deferred and retried"
+            ),
+            refresh => {
+                refresh?;
+            }
+        }
         let (endpoint, device) = {
             let runtime = self.active_runtime()?;
             (runtime.endpoint().clone(), runtime.signing_device())

@@ -261,6 +261,9 @@ export const settingsMessages: MessageCatalog["settings"] = {
 
   voiceKeyboardTitle: "Klavye",
   aboutTitle: "Hakkında ve tanılama",
+  quitTitle: "Çıkış",
+  quitHint: "Pencereyi kapatınca Yappers mesaj ve aramalar için çalışmaya devam eder.",
+  quitAction: "Yappers'tan çık",
   windowsStartupTitle: "Başlangıç",
   startWithWindows: "Windows ile başlat",
   windowsStartupFailed: "Başlangıç ayarı okunamadı ya da değiştirilemedi. Tekrar dene.",

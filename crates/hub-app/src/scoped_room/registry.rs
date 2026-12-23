@@ -107,7 +107,7 @@ pub(super) const MAX_PENDING_IMPORT_OBJECT_BYTES: usize =
 /// reducer ends up rejecting instead of admitting never becomes one of
 /// these (its objects are dropped, exactly as an outright rejection already
 /// dropped the operation itself). A sealed channel epoch key is an ordinary
-/// operation now (ADR 0055 plan slice S27b2, owner decision 26), so it
+/// operation now (ADR 0055 plan slice S27b2, decision 26), so it
 /// needs no separate carry-forward treatment here: it is authorized and
 /// admitted exactly like any other operation.
 #[derive(Clone, Debug)]
@@ -679,7 +679,7 @@ pub(crate) struct ScopedRoomRuntime {
     /// rather than an error (`broadcast::Sender::send` failing only means
     /// nobody is currently listening).
     live: Mutex<BTreeMap<RoomId, broadcast::Sender<ScopedLiveAdmission>>>,
-    /// K2b (owner decision 20): this device's own already-opened channel
+    /// K2b (decision 20): this device's own already-opened channel
     /// epoch keys, by epoch id. `ChannelEpochKey` is not `Clone` (hub-crypto
     /// deliberately exposes no way to duplicate or read out one's raw
     /// bytes), so entries are kept behind an `Arc`, the same "shared
@@ -701,7 +701,7 @@ pub(crate) struct ScopedRoomRuntime {
     /// known scope; see
     /// [`super::ScopedRoomUseCases::note_channel_caught_up_on_exchange`].
     caught_up_topics: Mutex<BTreeSet<(RoomId, RoomScopeId)>>,
-    /// ADR 0055 plan slice S23c1, owner decision 21: one-use permits this
+    /// ADR 0055 plan slice S23c1, decision 21: one-use permits this
     /// device has granted for a scoped `ATTACHMENT` Blob GET, memory-only
     /// and TTL-bound. Kept here -- reached through `HubApp` (via
     /// `super::sync`'s grant path) exactly the way `channel_epoch_keys`
@@ -726,13 +726,13 @@ pub(crate) struct ScopedRoomRuntime {
     /// ADR 0055 plan slice S34f: the introductions use cases ask of this
     /// app's session runtimes; see [`Self::introductions`].
     introductions: super::session_runtime::ScopedIntroductions,
-    /// Plan slice V4 (ADR 0055 owner decision 45): who is in which voice
+    /// Plan slice V4 (ADR 0055 decision 45): who is in which voice
     /// channel, in memory only; see [`Self::voice_presence`].
     voice_presence: super::voice_presence::ScopedVoicePresence,
-    /// Plan slice S44e (ADR 0055 owner decisions 77 to 81): who of each
+    /// Plan slice S44e (ADR 0055 decisions 77 to 81): who of each
     /// Space's members is online, in memory; see [`Self::space_presence`].
     space_presence: super::space_presence::ScopedSpacePresence,
-    /// Plan slice S45b (ADR 0055 owner decisions 82 and 83): who is typing
+    /// Plan slice S45b (ADR 0055 decisions 82 and 83): who is typing
     /// in which text channel, in memory only; see [`Self::typing`].
     typing: super::typing::ScopedTyping,
     /// Plan slice S47b (ADR 0039): the Spaces this app asked for member

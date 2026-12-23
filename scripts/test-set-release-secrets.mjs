@@ -70,7 +70,7 @@ const p8 = "-----BEGIN PRIVATE KEY-----\nMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMAD
 test("a value reaches gh over stdin exactly, and only names are printed", { skip }, () => {
   const { status, output, sent } = run({ "RELEASES_TOKEN.txt": `\ufeff  ${SENTINEL} \r\n`, "APPLE_ID.txt": "REPLACE_ME with it\n" });
   assert.equal(status, 0, output);
-  assert.equal(sent, `secret set RELEASES_TOKEN -R executionreverted/the-web | ${Buffer.from(SENTINEL).toString("base64")}\n`);
+  assert.equal(sent, `secret set RELEASES_TOKEN -R yappersio/yappers | ${Buffer.from(SENTINEL).toString("base64")}\n`);
   assert.match(output, /set {6}RELEASES_TOKEN/);
   assert.match(output, /skipped {2}APPLE_ID/);
   assert.doesNotMatch(output, new RegExp(SENTINEL));
@@ -117,8 +117,8 @@ test("-Check lists names and the accounts with write access, and changes nothing
   assert.doesNotMatch(ready.output, /a-reader/);
   assert.match(ready.output, /^Ready/m);
   assert.deepEqual(ready.sent.split("\n").filter(Boolean), [
-    "secret list -R executionreverted/the-web --json name | ",
-    "api repos/executionreverted/the-web/collaborators?per_page=100 | ",
+    "secret list -R yappersio/yappers --json name | ",
+    "api repos/yappersio/yappers/collaborators?per_page=100 | ",
   ]);
   // The accounts are information: they do not decide whether a release can start.
   const unlisted = run(null, { secrets, accountsExit: 1 });

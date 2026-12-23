@@ -1,5 +1,5 @@
 //! Online presence and typing on the desktop (plan slices S44f and S45c, ADR
-//! 0055 owner decisions 77 to 83; see `hub_app`'s `space_presence` and
+//! 0055 decisions 77 to 83; see `hub_app`'s `space_presence` and
 //! `typing` modules).
 //!
 //! ## The settings

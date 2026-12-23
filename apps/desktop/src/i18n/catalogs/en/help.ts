@@ -123,11 +123,11 @@ export const helpMessages = {
         },
         restoreMessages: {
           q: "If you restore with your words, do messages come back",
-          a: "The words restore your account, not your chats. Messages come back only if another device, a friend who shares the history, or a Space member still has them; a backup file contains none.",
+          a: "The words restore your account, not your chats. Messages come back only if another device, a friend who shares the history, or a Space member still has them; a backup file you exported brings back your direct messages.",
         },
         backupSize: {
           q: "If you wonder how big a backup is",
-          a: "A backup file is at most 16 MiB. It holds friends, Spaces, blocks, profile and settings, never messages or attachments, and it is padded so its size doesn't show how many you have.",
+          a: "A backup file you export holds your friends, Spaces, blocks, profile, settings and direct messages, but no attachments or Space messages. It grows with your chats and opens only with your recovery words. The copy a trusted friend keeps is at most 16 MiB and holds no messages.",
         },
         buddyMutual: {
           q: "If a friend wants to keep your backup",

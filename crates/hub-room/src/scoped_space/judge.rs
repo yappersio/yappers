@@ -323,7 +323,7 @@ impl LaneChainId {
 }
 
 /// One position of a writer lane chain: what a loss's window
-/// judges (ADR 0055 owner decisions 28 and 33, plan slice S46b).
+/// judges (ADR 0055 decisions 28 and 33, plan slice S46b).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LanePosition {
     pub chain: LaneChainId,
@@ -619,7 +619,7 @@ pub fn grant_reaches_position<G: GovernanceView>(
 }
 
 /// How a content operation stands in its own lane at its own position (ADR
-/// 0055 owner decisions 28, 31, 32 and 33), returning its author's standing
+/// 0055 decisions 28, 31, 32 and 33), returning its author's standing
 /// there.
 ///
 /// A lane of a membership incarnation without effect has none either. The
@@ -797,7 +797,7 @@ fn lane_holds<G: GovernanceView>(
 }
 
 /// Whether a content operation in `chain` holds access to the channel at its
-/// own position (ADR 0055 plan slices S34b and S34c, owner decisions 31 and
+/// own position (ADR 0055 plan slices S34b and S34c, decisions 31 and
 /// 32), where its incarnation's sources give it `access` (see
 /// [`channel_access`]). Access is not part of the lane's identity: a source
 /// gives it from the grant's time on (ADR 0066), and a loss of that source
@@ -829,7 +829,7 @@ fn lane_access<G: GovernanceView>(
 }
 
 /// The access `sources` give one position, whose losses `verdict` judges
-/// (ADR 0055 plan slice S34c, owner decision 32): the strongest source no
+/// (ADR 0055 plan slice S34c, decision 32): the strongest source no
 /// loss took, for sure where every loss it waits on resolves.
 pub(super) fn channel_access(
     sources: &[AccessSource],
@@ -965,7 +965,7 @@ impl ChannelAccess {
 }
 
 /// Where an operation's author stands at the operation's own position (ADR
-/// 0055 owner decisions 28, 30 and 33): `kept` is the permission it holds
+/// 0055 decisions 28, 30 and 33): `kept` is the permission it holds
 /// there for sure, `None` for no membership held for sure; `reach` the
 /// permission it holds there should every channel record it waits for keep
 /// it, `None` for no membership even then; and `had` the one it would hold
@@ -1322,7 +1322,7 @@ impl GrantLosses {
 
 impl PermissionLayer<'_> {
     /// What this grant gives an operation whose losses' records `verdict`
-    /// reads (ADR 0055 owner decision 33): a loss whose record cuts the
+    /// reads (ADR 0055 decision 33): a loss whose record cuts the
     /// operation takes its bits, one without a record in its channel leaves
     /// them only within reach, and a mask reduction whose record keeps the
     /// operation gives back what it dropped, where no other loss takes it.

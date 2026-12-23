@@ -1,5 +1,5 @@
 //! The account's Space directory, kept by this device (ADR 0055 plan slices
-//! S37c and S37d, owner decisions 61, 62 and 67): the Spaces the local
+//! S37c and S37d, decisions 61, 62 and 67): the Spaces the local
 //! account belongs to, as `SPACE_DIRECTORY_JOINED` and `SPACE_DIRECTORY_LEFT`
 //! records in the account core that account sync carries to every device of
 //! the account. The Space's own operations stay the only membership
@@ -284,7 +284,7 @@ fn explicit_rejoin_at(
 /// Whether this device's state shows the local account left or was removed
 /// from `room_id`, or the directory hides the Space here ([`space_hidden`]):
 /// a Space code of it joins nobody, and a hidden Space must look like one this
-/// device never held (owner decision 2026-10-25). A Space this device holds
+/// device never held (decision 2026-10-25). A Space this device holds
 /// nothing of, or whose state or directory cannot be read, shows no departure.
 pub(crate) fn departed_here(app: &HubApp, room_id: RoomId) -> bool {
     let Ok(local) = app.scoped_room_runtime.local_account_id(app.store()) else {

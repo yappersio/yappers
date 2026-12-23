@@ -1,4 +1,4 @@
-//! Reactions (ADR 0055 plan slice S42c, owner decisions 73 to 75; #51):
+//! Reactions (ADR 0055 plan slice S42c, decisions 73 to 75; #51):
 //! reacting to a message, listing who reacted with one emoji, and the
 //! reaction chips and pinned flag every read of a message carries.
 //!
@@ -52,7 +52,7 @@ use crate::StateInvalidationScope;
 /// naming a larger `limit` is clamped down to this, never rejected.
 pub const MAX_SCOPED_MESSAGE_REACTORS: usize = 100;
 
-/// The most distinct emoji one message shows (ADR 0055 owner decision 74).
+/// The most distinct emoji one message shows (ADR 0055 decision 74).
 pub const MAX_SCOPED_REACTION_CHIPS: usize = 20;
 
 /// A reaction state's own id: what [`ScopedRoomUseCases::set_reaction`]

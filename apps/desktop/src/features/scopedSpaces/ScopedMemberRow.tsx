@@ -85,7 +85,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
   const text = messages.scopedSpaces;
   const admin = messages.spaceAdmin;
   const presenceOf = usePersonPresenceLookup(context.readerAccountId);
-  // A friend's name on someone who is not that friend (owner, 2026-10-24).
+  // A friend's name on someone who is not that friend (decision, 2026-10-24).
   const notFriend = useNotFriendMark(view.accountId, view.nameKind === "member" ? view.name : null);
   const register = context.register;
   const ref = useCallback((element: HTMLElement | null) => register(itemKey, element), [itemKey, register]);

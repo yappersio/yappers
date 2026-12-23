@@ -1,4 +1,4 @@
-//! Owner decision 2026-12-05: a backup file carries the account's own DM history after its
+//! Decision 2026-12-05: a backup file carries the account's own DM history after its
 //! state part, as root-sealed history parts of at most one part's ceiling each. The rows are
 //! this device's history log in log order, encoded as a sibling's history sync encodes them,
 //! so an import replays them through the same admission. Files ride by reference only.

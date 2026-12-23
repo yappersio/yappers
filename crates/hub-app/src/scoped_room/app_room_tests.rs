@@ -495,7 +495,7 @@ async fn a_reader_delivers_the_verified_sender() {
     );
 }
 
-/// Owner decision 2026-11-26: a block only hides. In an app room where the owner blocks bob,
+/// Decision 2026-11-26: a block only hides. In an app room where the owner blocks bob,
 /// bob's updates apply on every member's device in either arrival order, so the owner, bob and
 /// carol hold the same rows, before and after the unblock.
 #[tokio::test]
@@ -570,7 +570,7 @@ async fn a_blocked_members_updates_keep_one_state_in_an_app_room() {
     }
 }
 
-/// Owner decision 2026-11-26: a blocked author's update applies but raises no summary line on
+/// Decision 2026-11-26: a blocked author's update applies but raises no summary line on
 /// the card; the line comes back on the unblock.
 #[tokio::test]
 async fn a_blocked_authors_update_applies_but_shows_no_summary() {
@@ -1189,7 +1189,7 @@ fn import_lane_report(
 }
 
 /// YI-2 (review): an app update dated past this device's clock plus the allowed skew is
-/// refused at admission (`IndexBatch::judge`, "refuse custody of far-future publications"),
+/// held without its object until its time (`ContentStanding::NotDue`),
 /// so it never takes effect early nor stands through a purge made before its time. Delivered
 /// again once due, it takes effect as an update made after the purge.
 #[tokio::test]
@@ -1223,7 +1223,7 @@ async fn an_app_update_dated_ahead_never_takes_effect_before_its_time() {
         authoring::channel_scope(room_id, channel_id),
     );
     let report = import_lane_report(&bob, &owner, room_id, channel_id);
-    assert_eq!(report.rejected.len(), 1, "{report:?}");
+    assert!(report.rejected.is_empty(), "{report:?}");
     let rooms = owner.app.scoped_rooms();
     let bobs = |held: Vec<(AccountId, u64, bool, Vec<u8>)>| {
         held.into_iter()

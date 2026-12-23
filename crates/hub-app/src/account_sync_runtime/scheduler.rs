@@ -470,6 +470,8 @@ async fn run_runtime(
         };
     }
     pending.queue(routes.keys().copied());
+    // The siblings whose last pass failed.
+    let mut away = BTreeSet::new();
     spawn_routes!(AccountSyncTrigger::Startup);
 
     loop {
@@ -594,7 +596,23 @@ async fn run_runtime(
                         if !cancelled {
                             // DM-only offline changes do not alter account_core. A successful
                             // sibling exchange still wakes its separate durable history cursor.
-                            if completion.report.succeeded > 0 && completion.report.failed == 0
+                            // So does one that left an unchanged catalog to the sibling, when the
+                            // sibling was out of reach until now.
+                            let was_away = away.remove(&completion.key);
+                            if completion.report.failed > 0 {
+                                away.retain(|key| routes.contains_key(key));
+                                away.insert(completion.key);
+                            }
+                            let reached = completion.report.succeeded > 0
+                                || completion.report.left_to_peer > 0
+                                    && (was_away
+                                        || matches!(
+                                            completion.trigger,
+                                            AccountSyncTrigger::Startup
+                                                | AccountSyncTrigger::RouteUpsert
+                                                | AccountSyncTrigger::SiblingAhead
+                                        ));
+                            if reached && completion.report.failed == 0
                                 && let Some(app) = app.upgrade() {
                                     app.notify_dm_history_peer_ready(
                                         identity.account_id(), completion.key.1, completion.key.2,
@@ -929,6 +947,9 @@ async fn sync_routes(
                     report.succeeded = report.succeeded.saturating_add(1);
                 } else {
                     report.deferred = report.deferred.saturating_add(1);
+                    report.left_to_peer = report.left_to_peer.saturating_add(u32::from(
+                        sync.disposition == crate::AccountSyncDisposition::DeferredToPeer,
+                    ));
                 }
                 report.skipped_contacts = report
                     .skipped_contacts

@@ -1,5 +1,5 @@
 /*
- * The switcher's folders and drag and drop in every look (owner 2026-10-03, Discord's
+ * The switcher's folders and drag and drop in every look (decision 2026-10-03, Discord's
  * conventions; no concept mockup draws a folder): a closed folder is the look's own item shape
  * holding a 2 x 2 grid of its Spaces in the folder's colour; an open folder is a soft pill of
  * that colour behind its head and its Spaces, its ends the items' own radius, no outline. While

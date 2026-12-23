@@ -123,11 +123,11 @@ export const helpMessages = {
         },
         restoreMessages: {
           q: "Si restauras con tus palabras, ¿vuelven los mensajes?",
-          a: "Las palabras restauran tu cuenta, no tus chats. Los mensajes solo vuelven si otro dispositivo, un amigo que comparte el historial o un miembro del Space aún los tiene; un archivo de copia de seguridad no contiene ninguno.",
+          a: "Las palabras restauran tu cuenta, no tus chats. Los mensajes solo vuelven si otro dispositivo, un amigo que comparte el historial o un miembro del Space aún los tiene; un archivo de copia de seguridad que exportaste recupera tus mensajes directos.",
         },
         backupSize: {
           q: "Si te preguntas cuánto ocupa una copia de seguridad",
-          a: "Un archivo de copia de seguridad ocupa como máximo 16 MiB. Contiene amigos, Spaces, bloqueos, perfil y ajustes, nunca mensajes ni adjuntos, y se rellena para que su tamaño no revele cuántos tienes.",
+          a: "Un archivo de copia de seguridad exportado contiene tus amigos, Spaces, bloqueos, perfil, ajustes y mensajes directos, pero no adjuntos ni mensajes de Spaces. Crece con tus chats y solo se abre con tus palabras de recuperación. La copia que guarda un amigo de confianza ocupa como máximo 16 MiB y no contiene mensajes.",
         },
         buddyMutual: {
           q: "Si un amigo quiere guardar tu copia de seguridad",

@@ -1,4 +1,4 @@
-//! Never-brick R4 (owner decision 2026-11-29): undeliverable work never fills the outbox.
+//! Never-brick R4 (decision 2026-11-29): undeliverable work never fills the outbox.
 //!
 //! - A message still pending [`hub_store::UNDELIVERED_AFTER_MS`] (30 days) after it was queued,
 //!   and a friend control (or any other kind) still pending

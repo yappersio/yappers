@@ -1,4 +1,4 @@
-//! One Space voice link (plan slices V5b and V5c, ADR 0055 owner decisions
+//! One Space voice link (plan slices V5b and V5c, ADR 0055 decisions
 //! 43 and 48) as a link of a voice session, beside the DIRECT call's
 //! [`super::transport::DirectLink`].
 //!

@@ -4,7 +4,7 @@ import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { scopedUnreadDisplay } from "./scopedSpaceViewModel";
 
 /**
- * The unread circle (test round 1, T40; owner, 2026-09-29: "show how many new
+ * The unread circle (test round 1, T40; decision, 2026-09-29: "show how many new
  * messages a channel has in a small circle, in every look"): the count of the
  * messages a channel, or a folded category, holds that the reader has not seen,
  * capped at "100+" as the backend counts (`scopedUnreadDisplay`). One digit is

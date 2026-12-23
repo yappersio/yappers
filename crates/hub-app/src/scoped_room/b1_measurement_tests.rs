@@ -1421,7 +1421,7 @@ async fn settle() {
 /// BFS-reachable from the owner (`accounts[0]`) over it, bounded by `bound`
 /// real time. Reachable here means reachable at all, possibly through other
 /// members, not only directly from the owner: ADR 0055 plan slice S27's
-/// bounded fan-out (owner decision 24) caps every device at 5 outbound and
+/// bounded fan-out (decision 24) caps every device at 5 outbound and
 /// 15 member sessions per Space, so once a run has more members than that a
 /// member can only ever be settled through a relay. Panics naming exactly
 /// which accounts never became reachable and every runtime's own
@@ -2106,7 +2106,7 @@ async fn measure_delivery(
 /// typing bytes one online device writes per second.
 const PRESENCE_BUDGET_BYTES_PER_SECOND: f64 = 20_000.0;
 
-/// Plan slice S44g (ADR 0055 owner decisions 77 and 78): for each Space
+/// Plan slice S44g (ADR 0055 decisions 77 and 78): for each Space
 /// size in `HUB_B1_PRESENCE_ONLINE`, every member online, builds the Space
 /// ([`prepare_space`]), starts every member's full runtime over one
 /// [`MemoryNetwork`] whose write tap counts what each device writes

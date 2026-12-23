@@ -1,5 +1,5 @@
 //! Tests for members-only Space avatar encryption (ADR 0055 plan slice
-//! S24a, owner decision 22).
+//! S24a, decision 22).
 
 use hub_core::{
     ids::{RoomBrandingBlobHash, RoomId},

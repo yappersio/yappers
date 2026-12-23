@@ -106,7 +106,7 @@ fn validate_role_look(
     Ok(())
 }
 
-/// Defines a Space role (ADR 0055 plan slice S33a, owner decision 30): its
+/// Defines a Space role (ADR 0055 plan slice S33a, decision 30): its
 /// display name, the permission mask it gives every holder, and its look --
 /// the colour and badge its holders' names show, each optional, and whether
 /// the member list shows its holders as a group of their own (`hoist`). The
@@ -162,7 +162,7 @@ impl RoomRoleUpdatedAction {
     }
 }
 
-/// Deletes a role (ADR 0055 plan slice S33a, owner decision 30): terminal,
+/// Deletes a role (ADR 0055 plan slice S33a, decision 30): terminal,
 /// ending every assignment of it, and an assignment concurrent with the
 /// deletion has no effect.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,7 +182,7 @@ impl RoomRoleDeletedAction {
 }
 
 /// Assigns a role to one membership incarnation of its subject (ADR 0055
-/// plan slice S33a, owner decision 30): the subject's `TARGET_INVITE_ACCEPTED`
+/// plan slice S33a, decision 30): the subject's `TARGET_INVITE_ACCEPTED`
 /// operation, as a channel access grant names it. The assignment ends with
 /// that incarnation, so a rejoin needs a new one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,7 +206,7 @@ impl RoomRoleAssignedAction {
     }
 }
 
-/// Removes a role from its subject (ADR 0055 plan slice S33a, owner decision
+/// Removes a role from its subject (ADR 0055 plan slice S33a, decision
 /// 30), naming the assignment it saw. It ends every assignment of that role
 /// to that subject it does not causally precede, so an assignment concurrent
 /// with it has no effect and only a later one, which follows it, stands.
@@ -227,7 +227,7 @@ impl RoomRoleUnassignedAction {
 }
 
 /// Makes one membership incarnation of its subject a system Admin (ADR 0055
-/// plan slice S33a, owner decision 30): every assignable permission and
+/// plan slice S33a, decision 30): every assignable permission and
 /// every channel's retained history. Owner-only; the appointment ends with
 /// the incarnation it names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,7 +249,7 @@ impl RoomAdminAppointedAction {
     }
 }
 
-/// Ends an Admin appointment (ADR 0055 plan slice S33a, owner decision 30),
+/// Ends an Admin appointment (ADR 0055 plan slice S33a, decision 30),
 /// naming the appointment it saw; like [`RoomRoleUnassignedAction`] it ends
 /// every appointment of that subject it does not causally precede.
 /// Owner-only.

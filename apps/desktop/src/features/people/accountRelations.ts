@@ -1,5 +1,5 @@
 // What this device can vouch for about someone else's account, wherever the reader decides about it
-// (owner, 2026-10-24: a join request showed only a self-chosen name and note, and "we can't trust
+// (decision, 2026-10-24: a join request showed only a self-chosen name and note, and "we can't trust
 // a nickname"): a friendship, a block, the signed invite link a join request came through, the
 // Spaces the reader shares with them, and the Space's own record of a ban or a removal. Each hint is
 // what the reader's own records say, never what the person wrote about themselves; nothing is

@@ -21,12 +21,12 @@ pub(crate) const ROOM_SCOPED_ADMISSION_OBJECTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_admission_objects");
 pub(crate) const ROOM_SCOPED_READ_MARKERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_read_markers");
-// ADR 0055 plan slice M07e1, owner decision 57: the highest author sequence of
+// ADR 0055 plan slice M07e1, decision 57: the highest author sequence of
 // each of the local account's writer-lane chains another account is known to
 // hold (schema 67).
 pub(crate) const ROOM_SCOPED_DELIVERY_WATERMARKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_delivery_watermarks");
-// ADR 0055 plan slice S25b1, owner decision 23: the device-local pending
+// ADR 0055 plan slice S25b1, decision 23: the device-local pending
 // join-request book (schema 58).
 pub(crate) const ROOM_SCOPED_JOIN_REQUESTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_join_requests");
@@ -37,11 +37,11 @@ pub(crate) const ROOM_SCOPED_JOIN_DENIALS: TableDefinition<&[u8], &[u8]> =
 // (`room_scoped_join_request`).
 pub(crate) const ROOM_SCOPED_JOIN_REFUSALS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_join_refusals");
-// ADR 0055 plan slice S44c, owner decision 79: each member account's
+// ADR 0055 plan slice S44c, decision 79: each member account's
 // last-seen evidence, by room and account (schema 69).
 pub(crate) const ROOM_SCOPED_LAST_SEEN: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_last_seen");
-// ADR 0055 plan slice S37a, owner decision 67: how this device came to hold
+// ADR 0055 plan slice S37a, decision 67: how this device came to hold
 // each Space and when it first admitted its genesis, by room (schema 69).
 pub(crate) const ROOM_SCOPED_ROOM_ORIGIN: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_room_origin");

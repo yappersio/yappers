@@ -265,6 +265,9 @@ export const settingsMessages = {
 
   voiceKeyboardTitle: "Teclado",
   aboutTitle: "Acerca de y diagnóstico",
+  quitTitle: "Salir",
+  quitHint: "Al cerrar la ventana, Yappers sigue abierto para recibir mensajes y llamadas.",
+  quitAction: "Salir de Yappers",
   windowsStartupTitle: "Inicio",
   startWithWindows: "Iniciar con Windows",
   windowsStartupFailed: "No se pudo leer o cambiar el inicio con Windows. Inténtalo de nuevo.",

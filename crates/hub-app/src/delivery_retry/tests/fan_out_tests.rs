@@ -1,6 +1,6 @@
 //! P-MULTI-DEVICE-DM D1: a delivery attempt dials every current device of the peer at once;
 //! each answers with its own receipt, and a device left without one gets a mailbox copy.
-//! Owner, 2026-10-14: that copy starts alongside the dials once no receipt came in time.
+//! Decision, 2026-10-14: that copy starts alongside the dials once no receipt came in time.
 use std::{
     collections::BTreeMap,
     sync::{
@@ -767,7 +767,7 @@ fn assert_due(at: Duration, due: Duration) {
     assert!(at >= due && at < due + SLACK, "{at:?} is not {due:?}");
 }
 
-/// Owner, 2026-10-14: a peer with a live link whose devices give no receipt (gone offline) gets
+/// Decision, 2026-10-14: a peer with a live link whose devices give no receipt (gone offline) gets
 /// its mailbox copy once the hedge delay passed, while the dials still wait for their connect
 /// timeout; before the hedge the copy waited for that timeout.
 #[tokio::test(start_paused = true)]
@@ -1014,7 +1014,7 @@ fn connection_queued(listener: &std::net::TcpListener) -> bool {
     false
 }
 
-/// R7-4 (owner decision 2026-10-25): in privacy mode a peer whose route names only a relay
+/// R7-4 (decision 2026-10-25): in privacy mode a peer whose route names only a relay
 /// this device does not trust (one the peer chose) is unreachable live. Each device's dial,
 /// the friend packet protocol's own, leaves that relay out and never connects to it, and
 /// the message goes to the peer's mailbox with the dials, as for an offline peer: pending,

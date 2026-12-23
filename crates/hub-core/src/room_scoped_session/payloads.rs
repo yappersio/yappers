@@ -1,7 +1,7 @@
 use super::*;
 
 open_u16_registry!(
-    /// ADR 0055 plan slice S23c1, owner decision 21: refusal registry for
+    /// ADR 0055 plan slice S23c1, decision 21: refusal registry for
     /// `RoomScopedFrameKind::AttachmentPermitResponse`. Each value names exactly
     /// one failed grant condition -- see `hub_app::scoped_room`'s own provider
     /// grant path for exactly how each is decided; this carrier only shapes and
@@ -14,7 +14,7 @@ open_u16_registry!(
         NOT_AN_ATTACHMENT = 1,
         /// The origin resolves to an admitted `ATTACHMENT` publication, but its
         /// writer scope is not among the requesting peer's currently visible
-        /// scopes (owner decision 21: "the same visibility the sync session
+        /// scopes (decision 21: "the same visibility the sync session
         /// already computes for the attachment's writer scope").
         SCOPE_NOT_VISIBLE = 2,
         /// The origin is valid and visible, but this device holds no local
@@ -37,7 +37,7 @@ open_u16_registry!(
 );
 
 /// ADR 0055 plan slice S23c1: what a grant hands the requester -- exactly
-/// enough to issue the Blob GET itself (owner decision 21: "carrying what
+/// enough to issue the Blob GET itself (decision 21: "carrying what
 /// the requester needs to issue the Blob GET: at least the blob hash and
 /// size"). `content_id` rides along too, redundant with what the
 /// requester's own already-decrypted message reference claims, so it can
@@ -139,7 +139,7 @@ impl<'de> Deserialize<'de> for RoomScopedAttachmentPermitResult {
 }
 
 open_u16_registry!(
-    /// ADR 0055 plan slice S25b2, owner decision 23: refusal registry for
+    /// ADR 0055 plan slice S25b2, decision 23: refusal registry for
     /// `RoomScopedFrameKind::JoinLinkResponse`. Each value names exactly one
     /// reason a link device declined a `JoinLinkRequest` -- see
     /// `hub_app::scoped_room`'s own join-link issuer path for exactly how each is
@@ -181,7 +181,7 @@ pub enum RoomScopedJoinLinkResult {
     /// anything -- see `hub_app::scoped_room::join`'s own requester path.
     InviteIssued(SignedRoomScopedOperation),
     /// The request was stored durably; the requester learns the outcome by
-    /// reconnecting later (owner decision 23: nothing is pushed to it).
+    /// reconnecting later (decision 23: nothing is pushed to it).
     RequestStored,
     Refused(RoomScopedJoinLinkRefusal),
     /// 6e E2: the request must carry proof of work of this difficulty, bound
@@ -366,7 +366,7 @@ pub struct RoomScopedAuthorityResponsePage {
     pub last: bool,
 }
 
-/// ADR 0055 plan slice M11b (owner decision 36): one eagerly pushed operation
+/// ADR 0055 plan slice M11b (decision 36): one eagerly pushed operation
 /// and the delivery round its sender pushes it at, one entry of a
 /// [`RoomScopedFrameKind::GossipPush`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -594,7 +594,7 @@ impl RoomScopedHeadsDigest {
 /// BLAKE3 derive-key context of [`derive_room_scoped_heads_digest`].
 pub const ROOM_SCOPED_HEADS_DIGEST_CONTEXT: &str = "hub.room-scoped-heads-digest.v1";
 
-/// ADR 0055 plan slice M11b (owner decision 36): the live fan-out topic an
+/// ADR 0055 plan slice M11b (decision 36): the live fan-out topic an
 /// operation in `scope` travels on, which also names the unit a
 /// [`RoomScopedFrameKind::HeadsDigest`] covers. A Space's governance scope is
 /// its own topic; a channel's authority scope and every writer lane in that

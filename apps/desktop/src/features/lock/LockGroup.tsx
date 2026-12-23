@@ -1,4 +1,4 @@
-// Settings > Privacy > Lock (owner, 2026-10-19): label left, switch right, results as toasts.
+// Settings > Privacy > Lock (decision, 2026-10-19): label left, switch right, results as toasts.
 //   1. "Ask for password when opening": the app password, as a switch. On opens the set form,
 //      off the remove form (with the current password), each in a dialog.
 //   2. "Use fingerprint or face" (phone): shown when strong biometrics are enrolled and 1 is on.
@@ -34,7 +34,7 @@ const setPasswordListeners = new Set<() => void>();
 
 /**
  * Opens the mounted lock group's set-password form: the action of the toast a deadhand trigger
- * shows when it is tapped without an app password (owner, 2026-10-22).
+ * shows when it is tapped without an app password (decision, 2026-10-22).
  */
 export function requestSetPassword(): void {
   for (const listener of setPasswordListeners) listener();

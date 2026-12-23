@@ -190,26 +190,28 @@ impl HubApp {
             root.release();
             return outcome;
         }
-        let preview = crate::run_store_work(|| -> Result<_, AccountBackupImportError> {
-            let mut previews = copies
-                .iter()
-                .map(|blob| self.preview_account_backup_merge(root.session(), blob));
-            let mut preview = previews
-                .next()
-                .unwrap_or(Err(AccountBackupImportError::Changed))?;
-            for other in previews {
-                union_preview(&mut preview, other?);
-            }
-            Ok(preview)
+        // A copy this device cannot read (a newer app sealed it) is no copy for it; the other
+        // slot's is still offered.
+        let (copies, previews): (Vec<_>, Vec<_>) = crate::run_store_work(|| {
+            copies
+                .into_iter()
+                .filter_map(
+                    |blob| match self.preview_account_backup_merge(root.session(), &blob) {
+                        Ok(preview) => Some((blob, preview)),
+                        Err(error) => {
+                            tracing::warn!(?error, "backup: a friend's copy does not read here");
+                            None
+                        }
+                    },
+                )
+                .unzip()
         });
         root.release();
-        let preview = match preview {
-            Ok(preview) => preview,
-            Err(error) => {
-                // A copy this device cannot read is no copy for it.
-                tracing::warn!(?error, "backup: the friend's copy does not read here");
-                return RestoreBackupAskOutcome::NoCopy;
-            }
+        let Some(preview) = previews.into_iter().reduce(|mut merged, other| {
+            union_preview(&mut merged, other);
+            merged
+        }) else {
+            return RestoreBackupAskOutcome::NoCopy;
         };
         tracing::info!(
             ?holder,
@@ -266,13 +268,16 @@ impl HubApp {
                         self.check_merge_preview(root.session(), blob, &offer.review.preview)?;
                     }
                 }
-                let mut first = None;
+                let mut merged: Option<AccountBackupAdoption> = None;
                 for blob in &offer.blobs {
                     let adoption =
                         self.merge_reviewed_copy(root.session(), blob, &offer.review.preview)?;
-                    first.get_or_insert(adoption);
+                    match &mut merged {
+                        Some(merged) => merged.add(adoption),
+                        None => merged = Some(adoption),
+                    }
                 }
-                first.ok_or(AccountBackupImportError::Changed)
+                merged.ok_or(AccountBackupImportError::Changed)
             });
             root.release();
             merged
@@ -434,6 +439,79 @@ mod tests {
                 .ciphertext_hash
         );
         assert!(app.merge_offer().pending.is_none());
+    }
+
+    /// A friend keeps two copies, and the person confirms what both add together. The
+    /// answer must count what both added, not only what the first one did.
+    #[tokio::test]
+    async fn a_merge_of_two_copies_reports_what_both_added() {
+        use hub_core::account_state_export::{
+            ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport, ExportContact,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let password = VaultPassword::new("disposable merge offer test");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let root = app
+            .open_local_root_with_password(password, unix_now_ms_saturating())
+            .await
+            .unwrap();
+        let first = app
+            .export_account_state(Some(&root), preferences(), &mut OsEntropy)
+            .unwrap();
+        // The other slot: a copy that also lists a friend this device does not have.
+        let mut snapshot: AccountStateExport = hub_core::codec::decode_canonical_body(
+            &root.open_account_backup(first.bytes()).unwrap(),
+        )
+        .unwrap();
+        snapshot.contacts = BoundedVec::new(vec![ExportContact {
+            peer_account: AccountId::from_bytes([23; 32]),
+            state: hub_core::wire::ContactState::ACCEPTED,
+            request_id: None,
+        }])
+        .unwrap();
+        let mut version = hub_core::account_backup::decode_account_backup(first.bytes())
+            .unwrap()
+            .envelope
+            .unsigned
+            .metadata
+            .backup_version;
+        version.counter += 1;
+        let second = root
+            .seal_account_backup(
+                version,
+                ACCOUNT_STATE_EXPORT_SCHEMA,
+                &hub_core::codec::encode_canonical_body(&snapshot).unwrap(),
+                &mut OsEntropy,
+            )
+            .unwrap();
+        let mut preview = app
+            .preview_account_backup_merge(&root, first.bytes())
+            .unwrap();
+        union_preview(
+            &mut preview,
+            app.preview_account_backup_merge(&root, &second).unwrap(),
+        );
+        assert_eq!(preview.friends.len(), 1, "the person confirms one friend");
+        let id = "a".repeat(64);
+        app.merge_offer().publish(MergeOffer {
+            id: id.clone(),
+            blobs: vec![first.bytes().to_vec(), second],
+            review: BackupMergeReview {
+                holder_name: None,
+                preview,
+            },
+        });
+        let (merged, matched) =
+            HubApp::with_backup_merge_offer(id, app.merge_reviewed_backup()).await;
+        assert_eq!(matched, Some(true));
+        let merged = merged.unwrap().unwrap();
+        assert_eq!(
+            merged.contacts + merged.contacts_waiting,
+            1,
+            "the friend the second copy brought back is missing from the answer"
+        );
     }
 
     #[tokio::test]

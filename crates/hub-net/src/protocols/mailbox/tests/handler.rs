@@ -248,3 +248,27 @@ async fn duplicate_id_is_reserved_before_a_second_request_waits_for_eof() {
     session.0.link.close(0, b"test done");
     task.await.unwrap();
 }
+
+/// A connection that never proves an account is closed in the end, however regularly it asks,
+/// so free endpoint ids cannot hold the strangers' places with a frame a minute.
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_never_proves_an_account_is_closed() {
+    let (session, link, _) = pair(8192).await;
+    let handler = MailboxHandler::new(Echo::default());
+    let task = tokio::spawn(async move {
+        handler.accept_link(endpoint(23), link).await.unwrap();
+    });
+    let started = tokio::time::Instant::now();
+    let mut answered = 0;
+    while session
+        .exchange(frame(FrameKind::PENDING, [answered + 1; 16], &pending()), 1)
+        .await
+        .is_ok()
+    {
+        answered += 1;
+        assert!(answered < 10, "still open after {:?}", started.elapsed());
+        tokio::time::sleep(std::time::Duration::from_secs(50)).await;
+    }
+    assert_eq!(answered, 4, "a signup's work offer fits in its time");
+    task.await.unwrap();
+}

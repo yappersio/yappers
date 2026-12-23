@@ -148,7 +148,7 @@ pub(super) async fn mentions(exec: &Exec) -> Result<(), String> {
         })
         .await?;
     }
-    // Read state syncs across the account's own devices (owner decision 2026-11-21): a read
+    // Read state syncs across the account's own devices (decision 2026-11-21): a read
     // on one device clears the sibling too, also when the sibling was offline at the time.
     let sibling = exec.fleet.slot(&b.devices[1]).ok_or("missing sibling")?;
     exec.fleet.quit(&sibling, Duration::from_secs(3)).await;

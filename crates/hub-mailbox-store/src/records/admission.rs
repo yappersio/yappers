@@ -20,6 +20,15 @@ use hub_core::mailbox::{
     },
 };
 
+/// What a record write replaces.
+#[derive(Clone, Copy, Default)]
+struct Replaced {
+    /// The bytes the current record and its replacement both hold until it completes.
+    credit: u64,
+    /// The replacement, so far, is no larger than the current record.
+    no_larger: bool,
+}
+
 impl Store {
     pub(super) fn put_publication_page(
         &self,
@@ -81,7 +90,11 @@ impl Store {
                 return Err(StoreError::Quota);
             }
             let reserved = policy::HEAD_CHARGE;
-            if !self.make_record_room(tx, allocation, plan, head.kind, reserved, current_charge)? {
+            let replaced = Replaced {
+                credit: current_charge,
+                no_larger: current_charge >= reserved,
+            };
+            if !self.make_record_room(tx, allocation, plan, head.kind, reserved, replaced)? {
                 return Ok(RecordMutation::Deferred);
             }
             self.reserve_record(tx, allocation, head.kind, head.record_id, reserved)?;
@@ -114,16 +127,22 @@ impl Store {
         {
             return Err(StoreError::Malformed);
         }
-        // The page's own bytes, reserved now that they are here. What the
-        // current record still holds beyond this candidate's reservation is
-        // the only replacement credit the fair share gives it.
+        // The page's own bytes, reserved now that they are here. The fair share judges what
+        // stays once the replacement is complete: the larger of the current record and what
+        // has arrived of this one.
         let page_charge = (request.page.len() as u64)
             .checked_add(policy::PAGE_CHARGE)
             .ok_or(StoreError::Malformed)?;
-        let credit = self
-            .current_charge(tx, allocation, head.kind)?
-            .saturating_sub(candidate.reserved_charge);
-        if !self.make_record_room(tx, allocation, plan, head.kind, page_charge, credit)? {
+        let arrived = candidate
+            .reserved_charge
+            .checked_add(page_charge)
+            .ok_or(StoreError::Integrity)?;
+        let current = self.current_charge(tx, allocation, head.kind)?;
+        let replaced = Replaced {
+            credit: current.min(arrived),
+            no_larger: arrived <= current,
+        };
+        if !self.make_record_room(tx, allocation, plan, head.kind, page_charge, replaced)? {
             return Ok(RecordMutation::Deferred);
         }
         self.grow_reservation(tx, allocation, head.kind, page_charge)?;
@@ -278,7 +297,7 @@ impl Store {
         plan: &Plan,
         kind: RecordKind,
         charge: u64,
-        replaced: u64,
+        replaced: Replaced,
     ) -> Result<bool> {
         let constraints = || -> Result<()> {
             let pointer = pointer(tx, allocation, kind)?;
@@ -296,8 +315,8 @@ impl Store {
                 return Err(StoreError::Quota);
             }
             let global = counters::global(tx)?;
-            let credit = if kind == RecordKind::ACCOUNT_AUTHORITY {
-                0
+            let Replaced { credit, no_larger } = if kind == RecordKind::ACCOUNT_AUTHORITY {
+                Replaced::default()
             } else {
                 replaced
             };
@@ -311,6 +330,10 @@ impl Store {
                 .is_none_or(|used| used.saturating_sub(credit) > self.config.record_bytes)
             {
                 return Err(StoreError::Full);
+            }
+            // Keeping a record current at its size is no growth: no share refuses it.
+            if no_larger {
+                return Ok(());
             }
             policy::global_budget(tx, allocation, charge, credit, &global, &usage)
         };

@@ -76,7 +76,7 @@ describe("the full emoji picker", () => {
     expect(rows.filter((cell) => cell.attrs.tabindex === "0")).toHaveLength(1);
     expect(rows.slice(0, 2).map(textContent)).toEqual(stored.recents);
   });
-  it("opens on Recent, filled with the popular set when nothing was used, and searches across All (owner 2026-10-03)", () => {
+  it("opens on Recent, filled with the popular set when nothing was used, and searches across All", () => {
     stored.recents = ["\u{1F525}"];
     expect(byRole(render(), "button", "Recently used")?.attrs["aria-pressed"]).toBe("true");
     stored.recents = [];

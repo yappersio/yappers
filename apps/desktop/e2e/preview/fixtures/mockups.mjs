@@ -1,5 +1,5 @@
 // Fixture content mirroring the six concept mockups 1:1
-// (docs/design/mockups/<exp>/index.html, owner decision of 2026-09-25), for
+// (docs/design/mockups/<exp>/index.html, decision of 2026-09-25), for
 // the mockup-<exp>-chat and mockup-<exp>-voice scenarios (scenarios/mockups.mjs).
 // Content is read from each mockup's own PEOPLE/SPACES/VOICE_PEOPLE script
 // data, never invented, then passed through two filters:

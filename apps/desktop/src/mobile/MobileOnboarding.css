@@ -176,7 +176,7 @@
   :root[data-mobile-runtime][data-mobile-keyboard="open"] .hub-scope-onboarding.hub-part-profile-preview {
     display: none;
   }
-  /* The permissions step (owner, 2026-10-25): one row a grant, its control at the end. */
+  /* The permissions step (decision, 2026-10-25): one row a grant, its control at the end. */
   :root[data-mobile-runtime] .onboarding-permissions { display: grid; gap: var(--hub-space-3); margin: 0; padding: 0; list-style: none; }
   :root[data-mobile-runtime] .onboarding-permission {
     display: grid;

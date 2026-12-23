@@ -31,14 +31,14 @@
 //! so; a join link under an invite-only policy, or on a device whose account
 //! left the Space, is revoked. A Space the account's directory hides here (a
 //! leave or removal another device of the account recorded) is unknown,
-//! after the same reads, as one this device never held (owner decision
+//! after the same reads, as one this device never held (decision
 //! 2026-10-25). Only a link that can join is answered with the details. The
 //! answering device need not be the inviter's own: any
 //! member device the link names answers from the same state, which is all
 //! a link can reach, since it names exactly one device.
 //!
 //! The preview carries no icon: the Space avatar is members-only (ADR 0055
-//! owner decision 22), and a preview is answered to a non-member.
+//! decision 22), and a preview is answered to a non-member.
 //!
 //! ## Privacy (M-06)
 //!

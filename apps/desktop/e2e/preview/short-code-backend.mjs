@@ -14,7 +14,7 @@ import { findMember } from "./scoped-state.mjs";
 
 /** `ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS`: a targeted invite code lives thirty days. */
 const INVITE_CODE_LIFETIME_MS = 30 * 24 * 60 * 60 * 1_000;
-/** A join-link code lives seven days (owner decision #74 covers targeted invites only). */
+/** A join-link code lives seven days (decision #74 covers targeted invites only). */
 const JOIN_CODE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1_000;
 /** The most live codes a device shares for one Space (`space_codes_full` past it). */
 const MAX_CODES = 8;

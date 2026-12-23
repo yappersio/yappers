@@ -1,4 +1,4 @@
-// Deleting a Space, as its owner (test round 1, T29a; owner, 2026-09-29: "as
+// Deleting a Space, as its owner (test round 1, T29a; decision, 2026-09-29: "as
 // Discord does"): a confirmation that says it cannot be undone and waits for
 // the Space's exact name typed, then deletes it for everyone. Like the
 // moderation confirmations, the request is pure and the hook runs it through

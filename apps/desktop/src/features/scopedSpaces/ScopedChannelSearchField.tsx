@@ -29,7 +29,7 @@ import {
 } from "./scopedSearchModel";
 import { scopedSearchStore, searchScopedChannelMessages, useScopedSearchQuery } from "./scopedSearchQuery";
 
-/** How long a rejected query's message stays before it goes on its own (owner 2026-10-03). */
+/** How long a rejected query's message stays before it goes on its own (decision 2026-10-03). */
 export const REJECTION_SHOWN_MS = 4000;
 
 export interface ScopedChannelSearchFieldHandle {

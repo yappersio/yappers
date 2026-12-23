@@ -335,7 +335,7 @@
   display: none;
 }
 
-/* The lifted row while dragging (owner decision 2026-09-28): raised above
+/* The lifted row while dragging (decision 2026-09-28): raised above
  * its siblings in the look's own elevation language (each skin's own
  * surface and shadow tokens), following the pointer while the drop line
  * marks where it lands. */
@@ -1245,7 +1245,7 @@
   margin-block-end: var(--hub-space-3);
 }
 
-/* Nothing to say: no dead band between the header and the cards (owner 2026-10-03). */
+/* Nothing to say: no dead band between the header and the cards (decision 2026-10-03). */
 .hub-scope-spaces-dashboard.hub-part-feedback:empty {
   min-block-size: 0;
   margin-block-end: 0;

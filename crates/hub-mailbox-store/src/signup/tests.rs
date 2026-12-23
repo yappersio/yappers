@@ -385,7 +385,7 @@ fn options(id: u8) -> SignupOptions {
     }
 }
 
-/// Owner decision 2026-11-22: load never refuses a signup. Past the old
+/// Decision 2026-11-22: load never refuses a signup. Past the old
 /// 1,000-a-day budget (here 1,000 in this hour alone) the store asks for
 /// work, not "retry later", and the floor keeps rising with load up to its
 /// maximum; a signup with the work asked of it succeeds.
@@ -395,10 +395,13 @@ fn signups_past_the_old_daily_budget_succeed_with_work() {
     let endpoint = f.context(0, 20).remote_endpoint;
     let floor = |f: &Fixture| f.store.signup_work_floor(&endpoint, f.clock).unwrap();
     assert_eq!(floor(&f), 0);
-    fill_signup_hour(&f, 64);
-    assert_eq!(floor(&f), 4);
+    // A launch day's hour asks nothing more.
     fill_signup_hour(&f, 1_000);
-    assert_eq!(floor(&f), 13);
+    assert_eq!(floor(&f), 0);
+    fill_signup_hour(&f, 1_024);
+    assert_eq!(floor(&f), 4);
+    fill_signup_hour(&f, 2_048);
+    assert_eq!(floor(&f), 8);
     fill_signup_hour(&f, 1_000_000);
     assert_eq!(floor(&f), crate::work_floor::SIGNUP_LOAD_MAX_BITS);
 
@@ -553,7 +556,7 @@ fn signup_work_is_clamped_to_fourteen_bits() {
     );
 }
 
-/// Owner decision 2026-11-29: a PUBLIC mailbox always asks signup work (the
+/// Decision 2026-11-29: a PUBLIC mailbox always asks signup work (the
 /// reference profile never asks zero) and asks more as it fills; a PRIVATE
 /// one admits only its allowlisted owners and asks none.
 #[test]
@@ -591,7 +594,7 @@ fn a_public_mailbox_always_asks_signup_work_and_a_private_one_never() {
     ));
     let mut full = Fixture::new(1);
     full.store.config.signup_min_bits = crate::work_floor::SIGNUP_MIN_BITS;
-    // Its fullest budget at 55 %: 12 bits.
+    // Its fullest budget at 55 %: 10 bits.
     full.store.config.control_bytes = full
         .store
         .read(crate::counters::global)
@@ -601,7 +604,7 @@ fn a_public_mailbox_always_asks_signup_work_and_a_private_one_never() {
         / 55;
     assert_eq!(
         full.store.signup_work_floor(&endpoint, full.clock).unwrap(),
-        12
+        10
     );
     struct Entropy;
     impl hub_crypto::EntropySource for Entropy {
@@ -629,7 +632,7 @@ fn f_key() -> hub_core::wire::Ed25519PublicKey {
     hub_crypto::mailbox::MailboxSigningKey::from_seed([80; 32].into()).public_key()
 }
 
-/// Owner decision 2026-11-29: a signup wave (a five-minute window far above
+/// Decision 2026-11-29: a signup wave (a five-minute window far above
 /// the hour's baseline) adds bits on top of the load and fill terms, and the
 /// term decays one bit per window once the wave passes.
 #[test]
@@ -646,7 +649,7 @@ fn a_signup_wave_raises_work_and_decays_slowly() {
                     &crate::work_floor::wave_key(window),
                     &hub_core::mailbox::storage_types::control_rows::ControlCounter {
                         bucket: window,
-                        count: 40,
+                        count: 2_000,
                         ext: Default::default(),
                     },
                 )
@@ -662,7 +665,7 @@ fn a_signup_wave_raises_work_and_decays_slowly() {
         let now = sample.wall_ms;
         crate::work_floor::wave_bits(&f.store.ledger.begin_read().unwrap(), now).unwrap()
     };
-    // 40 signups against the 4-signup floor of a quiet hour: ten times, 6 bits.
+    // 2,000 signups against the 200-signup floor of a quiet hour: ten times, 6 bits.
     assert_eq!(wave(at(0)), 6);
     assert_eq!(wave(at(1)), 5);
     assert_eq!(wave(at(5)), 1);
@@ -675,7 +678,8 @@ fn a_signup_wave_raises_work_and_decays_slowly() {
             .store
             .signup_work_floor(&endpoint, quiet.clock)
             .unwrap(),
-        crate::work_floor::SIGNUP_MIN_BITS + 6
+        crate::work_floor::SIGNUP_LOAD_MAX_BITS,
+        "a wave never asks more than a slow phone solves"
     );
 }
 
@@ -689,7 +693,7 @@ fn a_signup_burst_never_lifts_the_floor_past_the_phone_ceiling() {
     f.store.config.signup_min_bits = crate::work_floor::SIGNUP_MIN_BITS;
     let now = f.store.time(f.clock, false).unwrap();
     let window = now / crate::work_floor::WINDOW_MS;
-    for count in [64, 256] {
+    for count in [64, 2_000, 20_000] {
         {
             let _writer = f.store.lock_writer().unwrap();
             f.store
@@ -710,12 +714,13 @@ fn a_signup_burst_never_lifts_the_floor_past_the_phone_ceiling() {
         }
         let bits = f.store.signup_work_floor(&[7; 32], f.clock).unwrap();
         assert!(
-            bits <= crate::work_floor::SIGNUP_MAX_BITS,
+            bits <= crate::work_floor::SIGNUP_LOAD_MAX_BITS,
             "after {count} signups a newcomer is asked for {bits} bits"
         );
-        assert!(
+        assert_eq!(
             bits > crate::work_floor::SIGNUP_MIN_BITS,
-            "the wave still raises the cost"
+            count > 64,
+            "a real wave raises the cost, a good hour does not"
         );
     }
 }

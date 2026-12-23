@@ -20,7 +20,7 @@ const CONTACT_GRANT_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// device of the account is offline takes eight or more contacts. A sender past its grant's share
 /// keeps the mail in its outbox until a device fetches; none is lost. `None` when the share does
 /// not fit a grant's fields.
-/// Wake budget a contact grant asks for (owner 2026-11-23: a reasonable level, not a tight cap):
+/// Wake budget a contact grant asks for (decision 2026-11-23: a reasonable level, not a tight cap):
 /// a friend can wake this device for up to 300 messages and 100 calls an hour; past that the
 /// copies still arrive, only extra wakes are skipped. The gateway's own buckets stay the ceiling.
 pub(crate) const CONTACT_MESSAGE_WAKES_PER_HOUR: u16 = 300;

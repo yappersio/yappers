@@ -168,7 +168,7 @@ describe("parseScopedMessage: marker content kinds", () => {
   });
 });
 
-describe("parseScopedMessage: delivery (ADR 0055 plan slice M07e2, owner decision 57)", () => {
+describe("parseScopedMessage: delivery (ADR 0055 plan slice M07e2, decision 57)", () => {
   it('accepts "sent", "delivered" and null', () => {
     expect(parseScopedMessage(baseMessage({ kind: "deleted" }, "sent")).delivery).toBe("sent");
     expect(parseScopedMessage(baseMessage({ kind: "deleted" }, "delivered")).delivery).toBe(

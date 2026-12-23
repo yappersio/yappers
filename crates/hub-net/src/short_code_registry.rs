@@ -580,7 +580,7 @@ pub struct PkarrShortCodeRegistry {
 impl PkarrShortCodeRegistry {
     /// Sends `packet` to every relay at once, as a short code's record goes,
     /// and returns once one took it: a slow relay's answer is not waited for
-    /// (R3-A-01). The relays still answering finish in the background,
+    /// (review R3-A-01). The relays still answering finish in the background,
     /// each bounded by its timeout and its line's patience; the report names
     /// the relays that failed by then.
     async fn publish_signed(
@@ -1820,7 +1820,7 @@ mod tests {
             started.elapsed()
         );
 
-        // R3-A-01: the publish returns once the healthy relay took the
+        // review R3-A-01: the publish returns once the healthy relay took the
         // record, not after the silent one's timeout, which runs out in the
         // background.
         let started = tokio::time::Instant::now();

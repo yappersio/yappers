@@ -1,5 +1,5 @@
 // Scoped-protocol bridge: the Space's history policy for new members (ADR
-// 0055 plan slice S35d, owner decision 55). Mirrors the two `scoped_*` Tauri
+// 0055 plan slice S35d, decision 55). Mirrors the two `scoped_*` Tauri
 // commands registered from `src-tauri/src/scoped_settings_commands.rs` whose
 // own state methods live in `src-tauri/src/state/scoped_space_settings.rs`:
 // `scoped_history_policy`, `scoped_set_history_policy`. Its own sibling

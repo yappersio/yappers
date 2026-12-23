@@ -101,7 +101,7 @@
 //!    this build does not know never reaches admission: the frame's read
 //!    leaves it out ([`read_next_frame`]), its repairs close, and the session
 //!    asks its peer for it no more ([`PeerKnowledge::note_not_understood`]).
-//! 5. **Anti-entropy by digest (ADR 0055 plan slice M11e, owner decisions
+//! 5. **Anti-entropy by digest (ADR 0055 plan slice M11e, decisions
 //!    37 and 39):** every [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`] (a
 //!    [`tokio::time::interval`], so a paused-clock test can drive it), send
 //!    one [`RoomScopedFrameKind::HeadsDigest`] with `request` unset per topic
@@ -141,7 +141,7 @@
 //!    admission, and the rest are admitted as in step 4, chase and authority
 //!    relay included ([`handle_gossip_push`]); a `GossipIHave`, `GossipGraft`
 //!    or `GossipPrune` goes to the driver as it is.
-//! 7. **Voice presence (plan slice V4, owner decisions 37 and 45):** every
+//! 7. **Voice presence (plan slice V4, decisions 37 and 45):** every
 //!    session also registers with its room's voice presence book
 //!    ([`voice_presence::SessionVoice`]) before its loop reads a frame and,
 //!    right after step 1's heads, asks its peer for the states of every
@@ -152,7 +152,7 @@
 //!    forwarding it; a `VoiceStateRequest` is answered with the channel's
 //!    live states when the peer may read it. Both travel on the control
 //!    class (see `voice_presence`'s module doc).
-//! 8. **Delivery evidence (plan slice M07e1, ADR 0055 owner decision 57):**
+//! 8. **Delivery evidence (plan slice M07e1, ADR 0055 decision 57):**
 //!    once admitting a push of step 4 or 6 has committed, this side sends
 //!    its peer one [`RoomScopedFrameKind::OpsAdmitted`] per writer lane of
 //!    the peer's that the admission newly filled, naming what it newly
@@ -163,7 +163,7 @@
 //!    turn its messages' ticks from sent to delivered -- only when the peer
 //!    is another account. See [`delivery`]'s module doc.
 //! 9. **Online presence, viewing and typing (plan slices S44e and S45b, ADR
-//!    0055 owner decisions 77 to 83, P-PRESENCE-SCALE D1 and D2):** every
+//!    0055 decisions 77 to 83, P-PRESENCE-SCALE D1 and D2):** every
 //!    session also registers with its Space's presence book
 //!    ([`space_presence::SessionPresence`]) and viewing book
 //!    ([`viewing::SessionViewing`]) before its loop reads a frame and greets
@@ -313,13 +313,13 @@
 //! members relaying, charging every peer for the whole buffer let a few
 //! unobtainable references end about 600 sessions in two minutes.
 //!
-//! ## Inbound admission control (G14, owner decisions 12 and 24)
+//! ## Inbound admission control (G14, decisions 12 and 24)
 //!
 //! Nothing in this module limits how many sessions a room serves: a session
 //! holds no budget permit, and [`establish_sync_stream`] simply accepts the
 //! responder's stream. Admission is decided before this module runs, by
 //! `session_runtime.rs`'s own `run_inbound_accept`, right after the S11a
-//! handshake classifies the peer: an ordinary `Member` beyond owner decision
+//! handshake classifies the peer: an ordinary `Member` beyond decision
 //! 24's per-room inbound cap
 //! (`super::session_runtime::ScopedSessionFanout::inbound_limit_per_room`)
 //! is refused by [`refuse_inbound_member_busy`] with
@@ -391,7 +391,7 @@
 //! until every S11b2 frame is already drained or delivered. A
 //! `JoinRequest`/`JoinAccepted` reaching this match arm is therefore never a
 //! leftover from this session's own join phase. Since plan slice S37f (ADR
-//! 0055 owner decision 68) it is a peer this side holds for a member asking
+//! 0055 decision 68) it is a peer this side holds for a member asking
 //! to join all the same -- a device of the account recovered from its seed,
 //! or holding no state of the Space, redeeming a link -- and is answered
 //! `JoinAlreadyMember`, followed by this side's heads, while the session goes
@@ -412,7 +412,7 @@
 //! `send_text`/`messages`), which lazily opens and process-locally caches a
 //! device's own grant the first time it is actually needed.
 //!
-//! ## Attachment permit requests (ADR 0055 plan slice S23c2a, owner decision 21)
+//! ## Attachment permit requests (ADR 0055 plan slice S23c2a, decision 21)
 //!
 //! The requester-side counterpart to [`serve_attachment_permit_request`]'s
 //! own provider duty (S23c1): [`ScopedSyncHandle::request_attachment_permit`]
@@ -450,7 +450,7 @@
 //!
 //! ## Member invite requests (R-FRIEND-1)
 //!
-//! Member cards carry no friend code (owner decision R-FRIEND-1,
+//! Member cards carry no friend code (decision R-FRIEND-1,
 //! 2026-10-06), so a member asks another for its account's friend invite
 //! over their session: [`MemberInviteRequester::request`] sends a
 //! `MemberInviteRequest` through the same command channel as a permit
@@ -463,7 +463,7 @@
 //! this account lets members of Spaces it shares send it requests, `None`
 //! for every refusal alike, so the answer never tells the setting.
 //!
-//! ## Account authority relay (ADR 0055 plan slice S27a, owner decisions
+//! ## Account authority relay (ADR 0055 plan slice S27a, decisions
 //! 17, 19, 24)
 //!
 //! An admission batch this loop runs (step 4, [`handle_ops_push`] ->
@@ -665,7 +665,7 @@ pub const SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS: u32 = 8;
 /// forever -- from spinning indefinitely.
 pub const SCOPED_SYNC_MAX_TOTAL_CHASE_ROUNDS: u32 = 256;
 /// `retry_after_ms` [`refuse_inbound_member_busy`] issues on a `BUSY` close
-/// (gap G14 / owner decisions 12 and 24), bounded well inside the carrier's
+/// (gap G14 / decisions 12 and 24), bounded well inside the carrier's
 /// own `250..=5_000` range. A refused dialer waits at least this long before
 /// dialing the refusing device again (see the module doc's "Inbound
 /// admission control").
@@ -699,7 +699,7 @@ const SCOPED_SYNC_BUSY_LINGER_TIMEOUT: Duration = Duration::from_secs(5);
 /// exists purely so an unanticipated stall ends the session with a typed
 /// `Protocol` error at a specific step instead of hanging silently.
 const SCOPED_SYNC_LOOP_STEP_TIMEOUT: Duration = Duration::from_secs(90);
-/// ADR 0055 plan slice S23c2a, owner decision 21: bound on one requester-side
+/// ADR 0055 plan slice S23c2a, decision 21: bound on one requester-side
 /// [`ScopedSyncHandle::request_attachment_permit`] call awaiting its own
 /// `AttachmentPermitResponse`. Generous relative to an ordinary round trip --
 /// the provider's own grant decision walks its whole room's scopes to
@@ -804,7 +804,7 @@ const SCOPED_SYNC_ATTACHMENT_PERMIT_COMMAND_CAPACITY: usize =
 /// authority relay") before giving up on that account for this session's
 /// own lifetime -- a refusal or a retry-interval timeout each count as one
 /// attempt. Small: another connected session may hold the account's
-/// authority even when this one's own peer does not (owner decision 24's
+/// authority even when this one's own peer does not (decision 24's
 /// bounded fan-out means a device can have several sessions open at once),
 /// so this bound only ever stops one session from asking the *same* peer
 /// the *same* question forever, never the room's overall chance of
@@ -995,7 +995,7 @@ impl ScopedSyncError {
     }
 }
 
-/// ADR 0055 plan slice S23c2a, owner decision 21: what a successful
+/// ADR 0055 plan slice S23c2a, decision 21: what a successful
 /// [`ScopedSyncHandle::request_attachment_permit`] hands its caller --
 /// enough to issue the later Blob GET (S23c2b does the fetching itself):
 /// the wire grant's own hash and size
@@ -1232,7 +1232,7 @@ impl MemberInviteRequester {
 /// bounded by [`SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT`] -- the shared
 /// implementation behind [`ScopedSyncHandle::request_attachment_permit`]
 /// and [`AttachmentPermitRequester::request`]. Generates this request's own
-/// nonce itself: the requester is exactly who owner decision 21 makes
+/// nonce itself: the requester is exactly who decision 21 makes
 /// responsible for it (see [`RoomScopedAttachmentPermitNonce`]'s own doc),
 /// and nothing above this function has any other use for one. On a
 /// timeout, best-effort sends [`SessionRequestCommand::Cancel`] so the
@@ -1518,7 +1518,7 @@ impl ScopedSyncHandle {
         self.task.is_finished()
     }
 
-    /// ADR 0055 plan slice S23c2a, owner decision 21: sends an
+    /// ADR 0055 plan slice S23c2a, decision 21: sends an
     /// `AttachmentPermitRequest` for `origin_operation_id` and the
     /// `chunk_ranges` of the Blob GET the caller is about to send on this
     /// live session and awaits the matching grant or refusal -- see
@@ -1829,7 +1829,7 @@ pub(super) fn spawn_from_established_stream(
 }
 
 /// Refuses an ordinary member over this room's inbound fan-out cap (ADR
-/// 0055 plan slices S27 and S27c, owner decision 24:
+/// 0055 plan slices S27 and S27c, decision 24:
 /// `super::session_runtime::ScopedSessionFanout::inbound_limit_per_room`).
 /// Accepts this module's own second bidirectional stream -- the peer, per
 /// [`establish_sync_stream`]'s `INITIATOR` branch, already opens it right
@@ -3022,7 +3022,7 @@ async fn handle_inbound_frame(
             .await?;
             Ok(LoopControl::Continue)
         }
-        // ADR 0055 plan slice S23c2a, owner decision 21: the answer to one
+        // ADR 0055 plan slice S23c2a, decision 21: the answer to one
         // of this session's own outbound `AttachmentPermitRequest`s,
         // correlated by `nonce` alone (never `origin_operation_id`: see
         // `RoomScopedAttachmentPermitNonce`'s own doc on why the nonce is
@@ -3616,7 +3616,7 @@ async fn handle_inbound_frame(
             );
             Ok(LoopControl::Continue)
         }
-        // Plan slice S37f (ADR 0055 owner decision 68): a peer this side
+        // Plan slice S37f (ADR 0055 decision 68): a peer this side
         // holds for a member asks to join -- a device of the account
         // recovered from its seed, or holding no state of the Space,
         // redeeming a link. It is told so, and gets this side's heads again
@@ -3741,7 +3741,7 @@ async fn handle_inbound_frame(
     }
 }
 
-/// Plan slice S37f (ADR 0055 owner decision 68): answers a `JoinRequest` or
+/// Plan slice S37f (ADR 0055 decision 68): answers a `JoinRequest` or
 /// `JoinLinkRequest` from this session's peer with `JoinAlreadyMember` while
 /// this device holds the peer's account for a current member of the room,
 /// then sends this side's heads again -- the joiner drops every frame before
@@ -3817,7 +3817,7 @@ async fn answer_join_from_member(
     send_all_heads(app, room_id, peer_account_id, queue).await
 }
 
-/// ADR 0055 plan slice S23c1, owner decision 21: answers one inbound
+/// ADR 0055 plan slice S23c1, decision 21: answers one inbound
 /// `AttachmentPermitRequest` -- this device's own provider duty; the
 /// requesting side (sending a request, awaiting this response) is this same
 /// module's [`ScopedSyncHandle::request_attachment_permit`] as of ADR 0055
@@ -3932,7 +3932,7 @@ fn serve_member_invite_request(
     Ok(())
 }
 
-/// ADR 0055 plan slice S27a, owner decisions 17/19/24: answers one inbound
+/// ADR 0055 plan slice S27a, decisions 17/19/24: answers one inbound
 /// `AuthorityRequest` by relaying `account_id`'s accepted authority -- this
 /// device's own local authority, or a durable/registered peer authority it
 /// already holds ([`super::ScopedRoomUseCases::resolve_authority`]) -- as
@@ -4523,7 +4523,7 @@ fn visible_governance_scopes(
         return Vec::new();
     }
     let space_scope = authoring::space_scope(room_id);
-    // ADR 0055 plan slice S41c, owner decision 72: a deleted Space serves its
+    // ADR 0055 plan slice S41c, decision 72: a deleted Space serves its
     // Space scope alone, which carries the deletion itself.
     if state.is_archived() {
         return vec![space_scope];
@@ -4573,7 +4573,7 @@ pub(super) fn writer_lane_visible(
 /// Whether the writer lanes of `channel_id` are among what `peer_account_id`
 /// may see by `state` ([`visible_scopes_for_peer`]): a member's of a Space
 /// not deleted, reading a channel not deleted. ADR 0055 plan slice S41c,
-/// owner decision 71: a deleted channel serves its authority scope alone, so
+/// decision 71: a deleted channel serves its authority scope alone, so
 /// the deletion still spreads, and none of its content.
 fn lanes_visible(state: &GovernanceState, channel_id: RoomChannelId, peer: AccountId) -> bool {
     state.is_member(peer)
@@ -8971,7 +8971,7 @@ fn note_delivery_evidence(result: Result<(), ScopedRoomError>) {
     }
 }
 
-/// Plan slice M07e1 (ADR 0055 owner decision 57): acknowledges to this
+/// Plan slice M07e1 (ADR 0055 decision 57): acknowledges to this
 /// session's peer what admitting one of its pushes newly admitted of the
 /// peer's own operations in its writer lanes -- `report`'s commit has
 /// returned, so never a pending, rejected or duplicate operation -- as

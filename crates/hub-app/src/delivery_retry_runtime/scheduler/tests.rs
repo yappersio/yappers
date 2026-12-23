@@ -840,7 +840,7 @@ fn an_unanswered_direct_send_asks_for_the_friends_restore_locator() {
     assert!(!asks_friend_recovery(&DeliveryRetryRuntimeReport::default()));
 }
 
-/// Owner 2026-11-29: a full friend list with a full window of strangers' pending requests --
+/// Decision 2026-11-29: a full friend list with a full window of strangers' pending requests --
 /// the strangers queued first -- still queues a retry for every friend.
 #[test]
 fn pending_strangers_never_push_a_friend_out_of_the_retry_queue() {

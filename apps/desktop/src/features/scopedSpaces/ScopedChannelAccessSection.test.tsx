@@ -163,7 +163,7 @@ describe("ScopedChannelAccessSection", () => {
     expect(html).toMatch(/<span(?=[^>]*data-mode="read_only")[^>]*>Read only<\/span>/);
     expect(html).toMatch(/<span(?=[^>]*data-mode="read_write")[^>]*>Read and write<\/span>/);
     expect(html).toContain("Every member can read this channel.");
-    // Each rule is edited in the dialog now: no "remove and add again" hint (owner 2026-10-03).
+    // Each rule is edited in the dialog now: no "remove and add again" hint (decision 2026-10-03).
     expect(html).not.toContain("To change a permission");
   });
 
@@ -204,7 +204,7 @@ describe("ScopedChannelAccessSection", () => {
     expect(html).not.toContain(">Member or role<");
     expect(html).toMatch(/data-part="label"[^>]*data-visibility="hidden"[^>]*>Permission</);
     expect(html).toContain("Read and write");
-    // The history choice (ADR 0055 plan slice S35d, owner decision 55), checked by default before
+    // The history choice (ADR 0055 plan slice S35d, decision 55), checked by default before
     // the Space's own history policy is read (no effects run in this markup tier).
     expect(html).toContain("Can see earlier messages");
     expect(html).toContain('checked=""');

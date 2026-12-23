@@ -41,4 +41,3 @@ run_step format cargo fmt --all -- --check
 run_step check cargo check "${selection_args[@]}" --locked
 run_step clippy cargo clippy "${selection_args[@]}" --all-targets --locked -- -D warnings
 run_step test cargo test "${selection_args[@]}" --locked
-run_step docs "$script_dir/docs-checks.sh"

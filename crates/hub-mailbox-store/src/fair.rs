@@ -39,6 +39,10 @@ use hub_core::mailbox::{
 /// Percent of a budget at which admission starts prioritising.
 pub(crate) const PRESSURE_PERCENT: u64 = 80;
 
+/// The records an allocation that is not established holds at most, many times an average
+/// account's, so a few fresh accounts cannot carry the record budget to the pressure line.
+const YOUNG_RECORD_BYTES: u64 = 8 * 1024 * 1024;
+
 /// One store-wide budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Budget {
@@ -93,7 +97,9 @@ impl Budget {
     pub(crate) fn floor(self) -> u64 {
         match self {
             Self::Control => crate::slots::control_charge_of_empty().saturating_add(64 * 1024),
-            Self::Records => 64 * 1024,
+            // An average account's recovery and authority records, twice over: a new user can
+            // still keep what restores the account while strangers hold the rest.
+            Self::Records => 256 * 1024,
             Self::Terminal => 256,
             Self::Bodies => 256 * 1024,
         }
@@ -189,7 +195,16 @@ pub(crate) fn check(
     if used.saturating_sub(credit) > recorded.total {
         return Err(StoreError::Full);
     }
-    if !recorded.public || !under_pressure(used.saturating_sub(credit), recorded.total) {
+    if !recorded.public {
+        return Ok(());
+    }
+    if !under_pressure(used.saturating_sub(credit), recorded.total) {
+        if budget == Budget::Records
+            && new.saturating_sub(credit) > YOUNG_RECORD_BYTES
+            && !standing::established(tx, allocation)?
+        {
+            return Err(budget.refusal());
+        }
         return Ok(());
     }
     // MBX-01: past the line an allocation that is not established still

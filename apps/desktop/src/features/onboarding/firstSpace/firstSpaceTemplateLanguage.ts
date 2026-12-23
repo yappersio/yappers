@@ -1,4 +1,4 @@
-// The template language picker's rules (owner 2026-11-29): the chosen
+// The template language picker's rules (decision 2026-11-29): the chosen
 // language loads that locale's template file, and its suggested name replaces
 // the field only while the person has not edited the name themselves. The
 // interface language never changes here.

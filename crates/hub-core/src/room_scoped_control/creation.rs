@@ -378,7 +378,7 @@ impl RoomChannelPlacementSetAction {
 /// Announces which channel epoch key is now current and why. The enclosing
 /// scoped operation supplies room, channel and issuer proof; this payload
 /// carries no key material -- only the metadata every replica needs to agree
-/// on the current epoch (ADR 0055 owner decision 20) and, since ADR 0055
+/// on the current epoch (ADR 0055 decision 20) and, since ADR 0055
 /// plan slice S46a (decision 95), a commitment to the key itself
 /// (`hub_crypto::derive_channel_epoch_key_commitment`: BLAKE3 derive-key
 /// `hub.channel-epoch-key-commitment.v1` over the epoch id and the key), so a

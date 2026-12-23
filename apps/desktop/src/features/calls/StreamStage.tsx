@@ -147,6 +147,7 @@ export function WatchedScreenStage({ peer, name, onStopWatching }: {
     key,
     peer,
     personKey: `${peer.accountId}:${peer.deviceId}`,
+    accountId: peer.accountId,
     name,
     screen: true,
     state: state.phase === "idle" ? "connecting"

@@ -35,6 +35,7 @@ pub struct PendingAccountStateExport {
     history: Vec<Vec<u8>>,
     binding: hub_store::OwnAccountBackupExportBinding,
     partial: bool,
+    awaits_friends_only: bool,
 }
 impl PendingAccountStateExport {
     /// The state part: the whole copy backup buddies hold, never more than one part.
@@ -44,6 +45,12 @@ impl PendingAccountStateExport {
     /// Whether the export budget omitted recoverable state.
     pub fn is_partial(&self) -> bool {
         self.partial
+    }
+    /// Whether it holds all this device has. The only thing an otherwise complete copy may lack
+    /// is the signed friendship of a restored friend that has not answered since: this device
+    /// never had it, so waiting for it would end the backups to friends for good.
+    pub fn holds_all_known(&self) -> bool {
+        !self.partial || self.awaits_friends_only
     }
     /// The sealed history parts, in file order; empty for a buddy-only backup.
     pub fn history_parts(&self) -> &[Vec<u8>] {
@@ -201,7 +208,7 @@ pub enum AccountStateExportError {
 }
 impl HubApp {
     /// [`Self::export_account_state`] for a backup FILE: the state part, then the account's own
-    /// DM history in parts sealed under the same version (owner decision 2026-12-05). `device`
+    /// DM history in parts sealed under the same version (decision 2026-12-05). `device`
     /// opens the history rows it holds.
     pub fn export_account_backup_file(
         &self,
@@ -484,6 +491,14 @@ impl HubApp {
         // its retry material, and count the missing signed relationship separately.
         let uncovered = u32::try_from(accepted.difference(&carried).count())
             .map_err(|_| AccountStateExportError::Incomplete)?;
+        let awaited: HashSet<_> = pending_friends
+            .iter()
+            .map(|row| row.contact.peer_account)
+            .collect();
+        let awaited_uncovered = accepted
+            .difference(&carried)
+            .all(|peer| awaited.contains(peer))
+            .then_some(uncovered);
         let applied_checkpoint = prepared
             .applied_checkpoint
             .as_ref()
@@ -788,6 +803,10 @@ impl HubApp {
                 .ext
                 .omitted_relationships
                 .is_some_and(|count| count != 0);
+        let awaits_friends_only = snapshot.omitted == Default::default()
+            && awaited_uncovered.is_some_and(|count| {
+                count > 0 && snapshot.ext.omitted_relationships == Some(count)
+            });
         // Canonical encoder measures before allocating its large output; plaintext is zeroized.
         let plaintext = Zeroizing::new(encode_canonical_body(&snapshot).map_err(
             |error| match error {
@@ -872,6 +891,7 @@ impl HubApp {
             history,
             binding,
             partial,
+            awaits_friends_only,
         })
     }
     fn require_export_authority(

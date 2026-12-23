@@ -274,7 +274,7 @@ const ACTION_PX = 40;
 const ACTION_GAP_PX = 8;
 
 /**
- * The centre x of the add tile (create and join share it, owner 2026-11-25): the arc's next slot
+ * The centre x of the add tile (create and join share it, decision 2026-11-25): the arc's next slot
  * after the last beacon in sight, as far from it as two beacons are from each other (0.0.1 test
  * #125).
  */

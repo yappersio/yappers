@@ -7,7 +7,7 @@
 //! the caller decides what an unknown window means (a restored device that adopted nothing
 //! keeps its backups held back).
 //!
-//! Beside it (owner decision 2026-12-05): the sealed DM-history parts of a backup file picked
+//! Beside it (decision 2026-12-05): the sealed DM-history parts of a backup file picked
 //! for a restore, until they are imported, and the restore's history asks -- one "Request
 //! history" per restored friend.
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,5 +1,5 @@
 //! Local action admission only. Sync/ingress update occupancy but never consult soft caps.
-//! Friends have no soft cap (owner 2026-11-22: a large circle never hits a wall).
+//! Friends have no soft cap (decision 2026-11-22: a large circle never hits a wall).
 use crate::{HubApp, RebuildAccountViewError, ScopedRoomError};
 use hub_core::ids::{AccountId, RoomId};
 use hub_viewbase::ValidatedAccountViewCheckpoint;

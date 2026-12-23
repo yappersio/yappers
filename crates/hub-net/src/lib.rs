@@ -96,8 +96,8 @@ pub use blobs::{
 pub use connection_observer::{
     ConnectedEndpointObservation, ConnectionPurpose, ConnectionPurposeKind, DirectPathClass,
     EndpointConnectionSnapshot, clear_endpoint_purpose, direct_live_connections,
-    endpoint_connection_snapshot, endpoint_purpose, relay_host_label, tag_endpoint_purpose,
-    tag_unverified_endpoint_purpose,
+    endpoint_connection_snapshot, endpoint_purpose, live_connections, relay_host_label,
+    tag_endpoint_purpose, tag_unverified_endpoint_purpose,
 };
 #[cfg(feature = "swarm-hooks")]
 pub use connection_observer::{
@@ -120,6 +120,8 @@ pub use frame_io::{
     read_frame_with_byte_budget, read_wire_body, write_frame, write_frame_generic,
     write_frame_until, write_wire_body,
 };
+/// A handle of a connection that does not keep it open.
+pub use iroh::endpoint::WeakConnectionHandle;
 pub use mailbox_probe::{
     ProbeError as MailboxProbeError, ProbeOutcome, ProbeRequest, probe_mailbox,
 };

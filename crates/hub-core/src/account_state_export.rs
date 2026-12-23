@@ -431,7 +431,7 @@ impl CanonicalBody for AccountStateExport {
         Ok(())
     }
 }
-/// The payload schema of a history part of an account backup file (owner decision
+/// The payload schema of a history part of an account backup file (decision
 /// 2026-12-05): the account's own DM history, sealed in parts after the state part.
 pub const ACCOUNT_HISTORY_EXPORT_SCHEMA: u32 = 2;
 /// bound: object -- the size of one item; nothing accumulates.

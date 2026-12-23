@@ -1,4 +1,4 @@
-// "Built-in screen capture" in Settings > Voice (Windows, owner 2026-11-21): on by default, the
+// "Built-in screen capture" in Settings > Voice (Windows, decision 2026-11-21): on by default, the
 // app captures and encodes the screen itself, which keeps windows and games smooth. Off, a share
 // captures in the page, as before; for a machine where the built-in capture fails. Shown only
 // where the host has the switch (`ScreenShareSettings.nativeCapture` is not `null`). A change

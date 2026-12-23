@@ -12,6 +12,9 @@ import {
   type MediaRegistryDependencies,
 } from "./watchController";
 
+// Minutes of a watch in steps of 100 ms: seconds of work on a busy machine.
+vi.setConfig({ testTimeout: 60_000 });
+
 const AIKO = { accountId: "account-aiko", deviceId: "device-aiko" };
 const KENJI = { accountId: "account-kenji", deviceId: "device-kenji" };
 const SCREEN = mediaKey(AIKO, "screen");

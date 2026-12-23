@@ -1,7 +1,7 @@
 //! Durable local contribution settings: what this device keeps and serves of
 //! other people's encrypted files (test round 1, T38). A value of 0 means
 //! never: no copies kept, no upload, no concurrent transfer. Copies are a
-//! cache bounded by size and count alone (owner, 2026-10-24): none is
+//! cache bounded by size and count alone (decision, 2026-10-24): none is
 //! released by age.
 
 use redb::{ReadableDatabase, ReadableTable};
@@ -102,7 +102,7 @@ impl ContentResourcePolicy {
     }
 }
 
-/// The contribution settings a device starts with (owner, 2026-09-29: "on,
+/// The contribution settings a device starts with (decision, 2026-09-29: "on,
 /// with sensible limits"): resharing on, 2 GiB and 10,000 files for
 /// copies of others' files, two concurrent uploads at 1 MiB/s, paused on a
 /// metered network or on battery.

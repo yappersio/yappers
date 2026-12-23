@@ -1,4 +1,4 @@
-//! Privacy mode's direct paths on the local network (owner decision 2026-11-13: "a peer
+//! Privacy mode's direct paths on the local network (decision 2026-11-13: "a peer
 //! learns at most a private address").
 //!
 //! A [`super::EndpointMode::RelayOnly`] endpoint binds a UDP socket on each private

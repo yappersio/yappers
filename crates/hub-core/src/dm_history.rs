@@ -306,7 +306,7 @@ impl DmHistoryEntryKind {
     pub const POLL_VOTE: Self = Self(14);
     /// Polls: a DM poll end. Even, so an older sibling skips it.
     pub const POLL_END: Self = Self(16);
-    /// The account's own newest Space read positions (owner decision 2026-11-21), latest-state:
+    /// The account's own newest Space read positions (decision 2026-11-21), latest-state:
     /// a [`crate::sibling_wake::SiblingWakeReads`] whose row names the account itself as its
     /// `peer`, since it is about no conversation. Even, so an older sibling skips it.
     pub const SPACE_READS: Self = Self(18);

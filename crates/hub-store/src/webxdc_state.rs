@@ -3125,6 +3125,25 @@ pub(crate) fn apply_copied_update_in_write(
     update
         .validate_shape()
         .map_err(|_| WebxdcStateError::InvalidUpdate)?;
+    // The own device this copy comes from judged the author's updates in their order. What it
+    // holds no row for between two of them was released by a checkpoint or judged out, and no
+    // copy can ever bring it: the copy's own update is the next one due here.
+    if entry.author_account != account
+        && let Some(record) = instance_in_write(write, account, &update.instance)?
+        && record.dm_peer().is_some()
+        && !record.mode.waiting_for_state()
+    {
+        let pace_key = cursor_key(
+            account,
+            &update.instance,
+            entry.author_account,
+            entry.author_device,
+        );
+        let (next, times) = dm_pace_in_write(write, &pace_key)?;
+        if update.serial > next {
+            write_dm_pace_in_write(write, &pace_key, update.serial, &times)?;
+        }
+    }
     // An update written while its author was blocked is judged out in its place by the append,
     // as at the original receipt: no row, here as there.
     append_update_in_write(
@@ -6099,6 +6118,65 @@ mod tests {
             WebxdcUpdateOutcome::TooFast
         );
         assert_eq!(history_updates(&store).len() as u64, burst);
+    }
+
+    /// A friend's checkpoint releases the friend's earlier updates and their history
+    /// rows, so the log a later device or a restored backup copies starts at the checkpoint.
+    /// Every row of it must land there: nothing the log still holds can come before it.
+    #[test]
+    fn a_copied_log_that_starts_at_a_friends_checkpoint_lands_whole() {
+        const CHECKPOINT: u64 = 4;
+        const LAST: u64 = CHECKPOINT + 62;
+        let entry = |serial: u64| {
+            let named = if serial >= CHECKPOINT { CHECKPOINT } else { 0 };
+            let body = hub_core::webxdc::DirectMessageAppUpdate::encode(
+                *INSTANCE,
+                serial,
+                format!(r#"{{"n":{serial}}}"#).as_bytes(),
+                "",
+                Vec::new(),
+                named,
+            )
+            .unwrap();
+            let body = hub_core::codec::decode_canonical_body(&body).unwrap();
+            hub_core::dm_history::DmHistoryAppUpdate::new(PEER, OTHER_DEVICE, serial * 2_000, &body)
+                .unwrap()
+        };
+        let (first, _first_temp) = open();
+        for serial in 1..=LAST {
+            assert!(matches!(
+                first
+                    .webxdc_state()
+                    .apply_copied_update(test_key(), ACCOUNT, &entry(serial), 200_000)
+                    .unwrap(),
+                WebxdcUpdateOutcome::Inserted { .. }
+            ));
+        }
+        let log = history_updates(&first);
+        assert_eq!(
+            log.iter()
+                .map(|row| row.update().unwrap().serial)
+                .collect::<Vec<_>>(),
+            (CHECKPOINT..=LAST).collect::<Vec<_>>(),
+            "the released updates have no history rows"
+        );
+
+        let (fresh, _fresh_temp) = open();
+        let refused: Vec<_> = log
+            .iter()
+            .filter_map(|row| {
+                let serial = row.update().unwrap().serial;
+                match fresh
+                    .webxdc_state()
+                    .apply_copied_update(test_key(), ACCOUNT, row, 200_000)
+                {
+                    Ok(WebxdcUpdateOutcome::Inserted { .. }) => None,
+                    other => Some(format!("{serial}: {other:?}")),
+                }
+            })
+            .collect();
+        assert!(refused.is_empty(), "updates that never landed: {refused:?}");
+        assert_eq!(history_updates(&fresh).len(), log.len());
     }
 
     /// A copied update by a third account is not this conversation's.

@@ -5,6 +5,10 @@
 //! bounded per allocation (endpoints and live connections) and in allocations (least
 //! recently used first), and it forgets any allocation the store no longer counts as
 //! established, so fresh accounts can never squat the lane until a restart.
+//!
+//! A second registry of the same kind names the accounts that signed in but are too young to
+//! be established. Their share of connections is apart from the strangers', so endpoint ids
+//! that never sign in cannot fill it, and each account holds only its devices' worth of it.
 
 use std::{
     collections::BTreeMap,
@@ -32,6 +36,9 @@ struct Registry {
     owners: BTreeMap<[u8; 32], [u8; 32]>,
     tick: u64,
 }
+
+/// The most connections one signed-in allocation, not established yet, holds at once.
+pub(super) const MAX_SIGNED_IN_CONNECTIONS_PER_ACCOUNT: usize = 8;
 
 /// What a newly accepted connection is to the registry.
 pub(super) enum Admission {
@@ -61,19 +68,33 @@ impl Drop for ConnectionGuard {
 #[derive(Clone)]
 pub(super) struct Established {
     known: Option<crate::KnownPeerEndpoints>,
+    /// The router's group these endpoints are named in.
+    group: crate::KnownPeerGroup,
     registry: Arc<Mutex<Registry>>,
     capacity: usize,
+    connections: usize,
 }
 impl Default for Established {
     fn default() -> Self {
         Self {
             known: None,
+            group: crate::KnownPeerGroup::Account,
             registry: Arc::default(),
             capacity: MAX_ESTABLISHED_ACCOUNTS,
+            connections: MAX_ESTABLISHED_CONNECTIONS_PER_ACCOUNT,
         }
     }
 }
 impl Established {
+    /// The accounts that signed in and are not established yet: the router's middle group.
+    pub(super) fn signed_in() -> Self {
+        Self {
+            group: crate::KnownPeerGroup::Spaces,
+            connections: MAX_SIGNED_IN_CONNECTIONS_PER_ACCOUNT,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn with_known(mut self, known: crate::KnownPeerEndpoints) -> Self {
         self.known = Some(known);
         self
@@ -148,9 +169,9 @@ impl Established {
                 forgotten.push(oldest);
             }
         }
-        Self::unname(known, forgotten);
+        self.unname(known, forgotten);
         if let Ok(id) = iroh::EndpointId::from_bytes(&endpoint) {
-            known.update(crate::KnownPeerGroup::Account, [], [id]);
+            known.update(self.group, [], [id]);
         }
     }
 
@@ -172,7 +193,7 @@ impl Established {
         if !established(account) {
             let forgotten = Self::drop_account(&mut registry, account);
             drop(registry);
-            Self::unname(known, forgotten);
+            self.unname(known, forgotten);
             return Admission::Ordinary;
         }
         registry.tick += 1;
@@ -180,7 +201,7 @@ impl Established {
         let Some(entry) = registry.accounts.get_mut(&account) else {
             return Admission::Ordinary;
         };
-        if entry.connections >= MAX_ESTABLISHED_CONNECTIONS_PER_ACCOUNT {
+        if entry.connections >= self.connections {
             return Admission::Full;
         }
         entry.connections += 1;
@@ -201,13 +222,13 @@ impl Established {
         entry.endpoints
     }
 
-    fn unname(known: &crate::KnownPeerEndpoints, endpoints: Vec<[u8; 32]>) {
+    fn unname(&self, known: &crate::KnownPeerEndpoints, endpoints: Vec<[u8; 32]>) {
         let ids = endpoints
             .iter()
             .filter_map(|endpoint| iroh::EndpointId::from_bytes(endpoint).ok())
             .collect::<Vec<_>>();
         if !ids.is_empty() {
-            known.update(crate::KnownPeerGroup::Account, ids, []);
+            known.update(self.group, ids, []);
         }
     }
 }
@@ -248,6 +269,33 @@ mod tests {
         assert!((0..256).all(|marker| !is_known(&known, marker)));
         established.note(real, endpoint(9_999), is_established);
         assert!(is_known(&known, 9_999));
+    }
+
+    /// A signed-in account that is not established has the middle standing, apart from both
+    /// strangers and established accounts, and at most its few connections.
+    #[test]
+    fn a_signed_in_young_account_has_its_own_lane_and_few_places_in_it() {
+        let known = crate::KnownPeerEndpoints::default();
+        let signed_in = Established::signed_in().with_known(known.clone());
+        let id = iroh::EndpointId::from_bytes(&endpoint(1)).unwrap();
+        assert_eq!(known.standing(&id), crate::PeerStanding::Stranger);
+        signed_in.note(account(1), endpoint(1), |_| true);
+        assert_eq!(known.standing(&id), crate::PeerStanding::SpaceMember);
+        let guards = (0..MAX_SIGNED_IN_CONNECTIONS_PER_ACCOUNT)
+            .map(|_| match signed_in.admit(endpoint(1), |_| true) {
+                Admission::Established(guard) => guard,
+                _ => panic!("a signed-in connection"),
+            })
+            .collect::<Vec<_>>();
+        assert!(matches!(
+            signed_in.admit(endpoint(1), |_| true),
+            Admission::Full
+        ));
+        drop(guards);
+        // Once established, the account's own lane counts.
+        let established = Established::default().with_known(known.clone());
+        established.note(account(1), endpoint(1), |_| true);
+        assert_eq!(known.standing(&id), crate::PeerStanding::Account);
     }
 
     /// Accounts that squatted the registry and then stopped being established (reclaimed,

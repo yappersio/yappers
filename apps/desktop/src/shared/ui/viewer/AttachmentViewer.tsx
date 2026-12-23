@@ -1,4 +1,4 @@
-// The attachment viewer (owner, 2026-09-29: "a downloaded file must open a
+// The attachment viewer (decision, 2026-09-29: "a downloaded file must open a
 // preview"): a draggable modal window over `HubDialog` that shows one
 // downloaded attachment by its kind -- text, code, an image, audio, video --
 // or, for anything else, a card with its type, size and Save. The header

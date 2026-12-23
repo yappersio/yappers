@@ -177,7 +177,7 @@ async fn the_content_limit_counts_copies_only() {
     assert!(!held(&app, 1) && held(&app, 2) && held(&app, 3));
 }
 
-/// Owner, 2026-10-24: copies are a cache bounded by size alone. A copy
+/// Decision, 2026-10-24: copies are a cache bounded by size alone. A copy
 /// unused for years stays while the copies fit the limits.
 #[tokio::test]
 async fn copies_have_no_age_limit() {
@@ -198,7 +198,7 @@ async fn copies_have_no_age_limit() {
     assert!(!held(&app, 1) && held(&app, 2) && held(&app, 3));
 }
 
-/// Owner, 2026-10-24: the uploader keeps their own files and a mirror keeps
+/// Decision, 2026-10-24: the uploader keeps their own files and a mirror keeps
 /// everything, past every limit and any age.
 #[tokio::test]
 async fn own_uploads_and_mirrored_files_outlast_every_cache_limit() {
@@ -236,7 +236,7 @@ async fn own_uploads_and_mirrored_files_outlast_every_cache_limit() {
     );
 }
 
-/// R4-A-01: releases commit in batches, and every planned copy goes.
+/// review R4-A-01: releases commit in batches, and every planned copy goes.
 #[tokio::test]
 async fn releases_more_copies_than_one_batch_holds() {
     let (_directory, app) = open();
@@ -264,7 +264,7 @@ async fn releases_more_copies_than_one_batch_holds() {
     assert_eq!(usage(&app, 0).unwrap().content_count, 4);
 }
 
-/// R4-A-01: a batch of owner removals commits whole or not at all; an
+/// review R4-A-01: a batch of owner removals commits whole or not at all; an
 /// owner already gone, or a blob no longer recorded, is nothing to remove.
 #[test]
 fn a_batch_of_owner_removals_commits_whole_or_not_at_all() {
@@ -660,7 +660,7 @@ async fn dry_run_checks_policy_again_after_waiting_for_physical_custody() {
     );
 }
 
-/// Owner decision 2026-10-24: files arriving over the cache limit are
+/// Decision 2026-10-24: files arriving over the cache limit are
 /// released without a restart, by one pass however many arrived, and the
 /// next pass waits at least the delay.
 #[tokio::test(start_paused = true)]

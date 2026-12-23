@@ -1,5 +1,5 @@
 //! Item 1 lane host-perf round 3: the per-peer account view at 1,000 / 3,000 / 10,000 real
-//! friends (owner 2026-11-22: a large circle never hits a wall, and one friend's action costs
+//! friends (decision 2026-11-22: a large circle never hits a wall, and one friend's action costs
 //! the same at 10,000 friends as at 1,000).
 //!
 //! A release `#[ignore]` measurement. It builds real accepted friendships -- a signed mailbox

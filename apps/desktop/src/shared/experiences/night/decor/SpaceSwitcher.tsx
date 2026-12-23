@@ -15,7 +15,7 @@ import { anatomyProps } from "../../../ui/anatomy";
 // only).
 //
 // Behaviour is the host's: every item spreads `useSwitcherItem` on its one
-// button. More stations than the bar holds scroll (owner 2026-09-29,
+// button. More stations than the bar holds scroll (decision 2026-09-29,
 // useSwitcherScroller): the wheel runs the line sideways, its ends fade where
 // it goes on, and the current station scrolls into view. Each Space's world
 // bakes at idle, so a travel never waits for it.

@@ -7,7 +7,7 @@ const { readFileSync } = (await import(/* @vite-ignore */ nodeFs)) as {
 };
 
 // The states of the switcher's create and join buttons in the looks that draw them with words
-// (owner 2026-09-30): each button has a hover, a pressed and a focus state of its own, Relay's
+// (decision 2026-09-30): each button has a hover, a pressed and a focus state of its own, Relay's
 // dashed "+ JOIN" tile is gone, and a button's glyph sits on its label's middle.
 
 function stylesheet(name: string): string {
@@ -90,7 +90,7 @@ describe("a button's icon slot", () => {
   });
 });
 
-describe("the add tile (owner 2026-11-26)", () => {
+describe("the add tile", () => {
   it("is one quiet + slot with Spaces, never a split pair", () => {
     expect(DOCK_ACTIONS).not.toContain("data-actions-open");
     expect(DOCK_ACTIONS).not.toContain("--hub-dock-add");

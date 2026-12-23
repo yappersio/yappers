@@ -2986,7 +2986,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// Whether `node`, a denial, faces `account` as the Space's owner (ADR
-    /// 0055 owner decision 91 as amended by ADR 0063), judged against the
+    /// 0055 decision 91 as amended by ADR 0063), judged against the
     /// ownership chain: `account` owns the latest link the denial had seen,
     /// or a later one whose frontier does not hold the denial -- a denial
     /// from a chain that never saw a handover to its subject meets the new
@@ -3196,7 +3196,7 @@ impl<'a> Ctx<'a> {
     /// not only the one it names, as a ban does (deep audit 2026-11-12, H1):
     /// no second incarnation outlives it. A ban ends a concurrent join as a
     /// kick does, so an unban, which restores no membership, never revives
-    /// it (ADR 0055 owner decision 28; deep audit 2026-11-12, L3).
+    /// it (ADR 0055 decision 28; deep audit 2026-11-12, L3).
     #[cfg(test)]
     pub(super) fn ends(&self, denial: NodeId, incarnation: NodeId) -> bool {
         let Action::Denial(action) = &self.record(denial).action else {
@@ -4666,7 +4666,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// How the valid records of the loss `loss` in `channel` for `account`
-    /// judge `node` (ADR 0055 owner decision 33): it keeps what the loss
+    /// judge `node` (ADR 0055 decision 33): it keeps what the loss
     /// takes only inside every record's frontier, and the channel holding
     /// none, it waits. A record of the loss authored by its own subject is
     /// judged against the loss's other records, or only itself where there
@@ -4696,7 +4696,7 @@ impl<'a> Ctx<'a> {
         if judged.channel() == Some(channel) && self.anchor_head_holds(node, loss) {
             return Kept::Cuts;
         }
-        // Latest-state (owner decision 2026-11-25): a record signed more
+        // Latest-state (decision 2026-11-25): a record signed more
         // than the shared clock skew past the loss is refused; a record at or
         // inside the window keeps what the loss does not take by normal
         // permission arithmetic.
@@ -5426,7 +5426,7 @@ impl<'a> Ctx<'a> {
     /// `node` either and refuses it by its own values (a lockdown, or a later
     /// generation) refuses it, so a join backdated under a lockdown gains
     /// nothing (as a lagging kick of an issuer voids a join it had not seen,
-    /// owner decision 2026-11-20). Read from the guard's subject, so a guard
+    /// decision 2026-11-20). Read from the guard's subject, so a guard
     /// arriving later judges the reader again; a causal walk only for a
     /// version signed after `node`'s claimed time.
     ///
@@ -6137,7 +6137,7 @@ impl<'a> Ctx<'a> {
                 self.governance_checkpoint(node, checkpoint)
             }
             Action::Unknown(_) => {
-                // Owner decision 2026-11-29 (never-brick SP-3): a record this
+                // Decision 2026-11-29 (never-brick SP-3): a record this
                 // build cannot apply, critical or not, only lacks effect
                 // itself. It changes no other record's verdict and never
                 // stops a device from signing.
@@ -6408,7 +6408,7 @@ impl<'a> Ctx<'a> {
 
     /// Whether a kick or ban of `invite`'s issuer that ends the incarnation
     /// the invite was issued under had not seen the acceptance `acceptance`
-    /// (owner decision 2026-11-20); for a join link, its creator and an
+    /// (decision 2026-11-20); for a join link, its creator and an
     /// invite minted through it: a removed member's earlier invites stop
     /// working, whatever the acceptance names or however it is dated, so an
     /// accomplice account never joins through them after the removal. A join

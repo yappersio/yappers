@@ -162,6 +162,14 @@ impl DesktopState {
         }
     }
 
+    /// Waits while the running account endpoint carries a call, a screen share or a file
+    /// transfer on any path.
+    pub(super) async fn wait_for_live_connections(&self) {
+        if let Some(local) = self.running_endpoint_id().await {
+            wait_while_live(|| hub_net::live_connections(local)).await;
+        }
+    }
+
     async fn running_endpoint_id(&self) -> Option<IrohEndpointId> {
         let identity = self.network.lock().await.running_identity()?;
         IrohEndpointId::from_bytes(identity.iroh_endpoint_id().as_bytes()).ok()
@@ -273,14 +281,19 @@ async fn follow_dead_relays<Idle, Rebind>(
 /// Waits while the endpoint `local` carries a call, a screen share or a file transfer on a
 /// direct path, for those connections to close, and looks again; at once without one.
 async fn wait_while_direct_live(local: IrohEndpointId) {
+    wait_while_live(|| hub_net::direct_live_connections(local)).await;
+}
+
+/// Waits until `live` names no connection.
+async fn wait_while_live(live: impl Fn() -> Vec<hub_net::WeakConnectionHandle>) {
     loop {
-        let live = hub_net::direct_live_connections(local);
+        let live = live();
         if live.is_empty() {
             return;
         }
         tracing::info!(
             connections = live.len(),
-            "relays: the rebind waits for the calls and transfers on direct paths to end"
+            "the rebind waits for the running calls and transfers to end"
         );
         let closes: Vec<_> = live.iter().map(|handle| handle.closed()).collect();
         for closed in closes {

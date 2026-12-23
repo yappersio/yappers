@@ -5,3 +5,5 @@
 /proguard-tauri.pro
 /tauri.properties
 /src/main/assets/mailbox-catalog.json
+# Copied by the build.
+/src/main/assets/soundboard/

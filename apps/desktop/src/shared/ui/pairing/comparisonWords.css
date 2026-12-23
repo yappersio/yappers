@@ -78,6 +78,7 @@
 
   .hub-scope-pairing.hub-part-comparison-actions {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: var(--hub-space-2);
   }

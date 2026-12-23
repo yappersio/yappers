@@ -13,7 +13,7 @@ use super::mailbox_body;
 use crate::codec::CanonicalBytes;
 
 /// Maximum active write and authority-read grants in one store allocation:
-/// room for a large circle (owner decision 2026-11-22: no friend-count wall).
+/// room for a large circle (decision 2026-11-22: no friend-count wall).
 /// The store charges every grant's bytes to the allocation's control budget,
 /// so bytes, not this count, are the working bound.
 ///

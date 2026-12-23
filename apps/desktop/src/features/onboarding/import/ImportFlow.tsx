@@ -2,7 +2,7 @@
 // the word count hint, up to three error lines in a reserved area that never
 // grows, Show/Hide (every field at once, hidden by default), Clear (asks
 // first once words are typed) and Import. Typing is progress, not a mistake
-// (F03): a word is marked once its field is left, and the 12-or-24
+// (review F03): a word is marked once its field is left, and the 12-or-24
 // rule shows once Continue is pressed or a whole phrase is pasted. The note
 // says what import does and how the Spaces come back: from the account's
 // other devices as they sync, or, when none is reachable, through any

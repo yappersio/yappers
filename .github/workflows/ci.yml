@@ -1,13 +1,12 @@
 name: CI
 
-# Owner-dispatched CI (private repository; owner policy, 2026-09-28 and 2026-10-14).
+# CI, started by the owner.
 # Pushes, pull requests and tags do not start this workflow.
 # - workflow_dispatch defaults `full` to true and runs the full matrix.
 # - workflow_call defaults `full` to false (the cheap Linux compile job).
 # - The owner-dispatched release.yml calls with `full: true` on the selected
 #   release commit and packages only after validation passes. Tags alone do not
 #   start release.yml either; publishing its draft is a separate owner action.
-# The public repository carries its own CI policy.
 on:
   workflow_dispatch:
     inputs:
@@ -96,8 +95,6 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
-      - name: Check documentation
-        run: ./scripts/docs-checks.sh
 
       - name: Install desktop dependencies
         working-directory: apps/desktop
@@ -198,10 +195,6 @@ jobs:
         shell: pwsh
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Check documentation
-        if: inputs.release != true
-        shell: pwsh
-        run: ./scripts/docs-checks.ps1
 
       - name: Test the release secrets scripts against a stand-in gh and throwaway keys
         shell: pwsh

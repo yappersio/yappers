@@ -335,7 +335,7 @@ fn reporting_sibling_copies_of_own_reports_take_no_rate_slot() {
     assert!(store.private_report_meta(room, id).unwrap().is_some());
 }
 
-/// #49 (owner decision): the owner, Admins and moderators cannot be
+/// #49 (decision): the owner, Admins and moderators cannot be
 /// reported as members; a plain member stays reportable.
 #[test]
 fn reporting_staff_targets_are_refused_with_their_own_error() {

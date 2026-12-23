@@ -134,7 +134,7 @@ impl ScopedRoomUseCases {
     /// and that device is not seen online. Only the mention refs, the reply
     /// author, the role holders and the channel's ALL set are looked up.
     ///
-    /// #69 (owner decision 2026-12-14): a sleeping phone is woken whether or not
+    /// #69 (decision 2026-12-14): a sleeping phone is woken whether or not
     /// another device of the same account is online; that phone, once awake,
     /// shows only what is still unread on the account (read positions sync
     /// between the account's devices). Each device's registration answers for

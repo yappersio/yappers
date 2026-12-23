@@ -1,5 +1,5 @@
 //! Per-Space consent before an AI model (an MCP client) may read anything through this bot
-//! (docs/design/bot-mcp.md 5.8, owner decision 2026-11-29).
+//! (docs/design/bot-mcp.md 5.8, decision 2026-11-29).
 //!
 //! The members of a Space accepted the bot as a member; they did not necessarily accept that what
 //! they write is sent to a model provider. So, before any MCP read in a Space, a Space owner or

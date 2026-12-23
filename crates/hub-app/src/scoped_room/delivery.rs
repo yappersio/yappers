@@ -1,5 +1,5 @@
 //! Delivery evidence for the Space double tick (ADR 0055 plan slice M07e1,
-//! owner decision 57): which of the local account's own messages a device of
+//! decision 57): which of the local account's own messages a device of
 //! another account holds.
 //!
 //! ## The rule

@@ -953,7 +953,7 @@
   }
 
   /* Icon-only rows centre their glyph in the narrow rail instead of starting after a
-     name's padding (owner 2026-12-01). */
+     name's padding. */
   .hub-exp-horizon .hub-scope-sysnav[data-nav-mode="icons"] .hub-scope-sysnav.hub-part-item,
   .hub-exp-horizon
     .hub-scope-sysnav[data-nav-mode="icons"]

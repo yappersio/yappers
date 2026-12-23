@@ -628,7 +628,7 @@ struct ScopedSpaceAvatarSummaryDto {
 }
 
 /// What a channel carries, by its stable wire name (plan milestone M12, ADR
-/// 0055 owner decision 43): messages, live voice, or -- plan slice S1, run
+/// 0055 decision 43): messages, live voice, or -- plan slice S1, run
 /// since webxdc S6 -- an app room. Its creation names it for good.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -789,7 +789,7 @@ pub(super) struct ScopedSpaceMemberDto {
 }
 
 /// `delivery` is the double tick (ADR 0055 plan slices M07e1 and M07e2,
-/// owner decision 57): `null` for a message another account authored,
+/// decision 57): `null` for a message another account authored,
 /// `"sent"` for the local account's own message once committed on this
 /// device, `"delivered"` once a device of another account is known to hold
 /// it. Never a claim that it was read. `reactions` are the message's
@@ -1072,7 +1072,7 @@ enum ScopedAttachmentStateDto {
     Invalid,
 }
 
-/// ADR 0055 plan slice M07e2, owner decision 57: the wire form of
+/// ADR 0055 plan slice M07e2, decision 57: the wire form of
 /// [`ScopedMessageDelivery`] the message DTO's `delivery` field carries.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -2012,7 +2012,7 @@ fn scoped_invite_redemption_error_kind(error: &ScopedInviteRedemptionError) -> S
 }
 
 /// The channels a new Space starts with, in creation order (plan slice T15,
-/// owner 2026-09-29): a text channel and a voice channel, open to every
+/// decision 2026-09-29): a text channel and a voice channel, open to every
 /// member. The names are the same in every language.
 const DEFAULT_CHANNELS: [(&str, ScopedChannelType); 2] = [
     ("general-chat", ScopedChannelType::Text),
@@ -4568,7 +4568,7 @@ mod tests {
         ));
     }
 
-    /// ADR 0055 plan slice M07e2, owner decision 57: `scoped_message_dto`
+    /// ADR 0055 plan slice M07e2, decision 57: `scoped_message_dto`
     /// maps both `ScopedMessageDelivery` variants to their own wire string
     /// and no delivery (another account's message) to `null`, directly --
     /// without the async admission path
