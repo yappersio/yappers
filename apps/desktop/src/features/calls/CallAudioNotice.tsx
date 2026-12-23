@@ -2,13 +2,16 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { canOpenAppSettings, openAppSettings } from "../../shared/platform/appSettings";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { HubPopover } from "../../shared/ui/primitive/HubPopover";
 import { useDmCallStore } from "../messages/calls/dmCallStore";
 import { ScopedVoiceSettings } from "../scopedSpaces/ScopedVoiceSettings";
 import { scopedVoiceDeviceFeedbackElements } from "../scopedSpaces/useScopedVoiceDeviceFeedback";
 import { retryScopedVoiceMedia } from "../scopedSpaces/scopedVoiceActions";
 import { scopedVoiceStore, useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
-import { callAudioNoticeState, callAudioNoticeText } from "./callAudioNoticeModel";
+import {
+  callAudioNoticeState, callAudioNoticeText, type CallAudioNoticeState,
+} from "./callAudioNoticeModel";
 import type { CallStripModel } from "./useCallStrip";
 
 /**
@@ -19,8 +22,6 @@ import type { CallStripModel } from "./useCallStrip";
  * microphone, the system's privacy page).
  */
 export function CallAudioNotice({ model }: { model: CallStripModel }) {
-  const { messages } = useI18n();
-  const text = messages.calls;
   const voice = useScopedVoiceStore(state => state.voice);
   const retrying = useScopedVoiceStore(state => state.pending === "devices");
   const dm = useDmCallStore(state => state.state);
@@ -28,7 +29,14 @@ export function CallAudioNotice({ model }: { model: CallStripModel }) {
     ? { mediaError: dm.mediaError, deviceState: dm.deviceState }
     : { mediaError: voice?.mediaError ?? null, deviceState: voice?.deviceState ?? null };
   const notice = callAudioNoticeState(input, canOpenAppSettings());
-  if (notice === null) return null;
+  return notice && <CallAudioNoticeView notice={notice} retrying={retrying} />;
+}
+
+export function CallAudioNoticeView({ notice, retrying }: {
+  notice: CallAudioNoticeState; retrying: boolean;
+}) {
+  const { messages } = useI18n();
+  const text = messages.calls;
   const actions = notice.actions.length === 0 ? undefined : <>
     {notice.actions.includes("retry") && (
       <HubButton size="sm" variant="secondary" data-call-part="audio-retry"
@@ -49,9 +57,15 @@ export function CallAudioNotice({ model }: { model: CallStripModel }) {
         closeLabel={messages.voice.closeSettings}
         trigger={{
           render: props => (
-            <HubButton {...props} size="sm" variant="ghost" data-call-part="audio-settings">
-              {text.audioSettings}
-            </HubButton>
+            // The popover takes a plain button only; anything else ends the whole view.
+            <button {...props} {...anatomyProps("button", {
+              type: "button", className: "hub-button", "data-scope": "button", "data-part": "root",
+              "data-variant": "ghost", "data-size": "sm", "data-call-part": "audio-settings",
+            })}>
+              <span {...anatomyProps("span", {
+                "data-scope": "button", "data-part": "label", "data-type": "button", "data-truncate": "",
+              })}>{text.audioSettings}</span>
+            </button>
           ),
         }}
         renderContent={() => <ScopedVoiceSettings />} />
