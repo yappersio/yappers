@@ -300,7 +300,10 @@ async fn run(
                             trigger: completed.trigger, report, degraded: true,
                         }));
                     }
-                    Ok(_) | Err(_) => {
+                    result @ (Ok(_) | Err(_)) => {
+                        if let Err(error) = &result {
+                            tracing::debug!(?error, "authority publication pass failed");
+                        }
                         let count = failed.map_or(0, |failed| failed.count).saturating_add(1);
                         failed = Some(FailedAttempts {
                             source: completed.source,
@@ -439,6 +442,22 @@ async fn publish_authority(
             system_now_ms()?,
         )
         .await?;
+    if !report.complete() {
+        // Without this a pass that only waits (for a store, a sibling's control state) is silent.
+        tracing::debug!(
+            attempt,
+            stores = report.stores,
+            published = report.published,
+            recovered = report.recovered,
+            pages = report.pages,
+            control_progress = report.control_progress,
+            authority_changed = report.authority_changed,
+            owner_sync_needed = report.owner_sync_needed,
+            union_pending = report.union_pending,
+            stopped = report.stopped.len(),
+            "authority publication pass is incomplete"
+        );
+    }
     if report.authority_changed {
         return Ok(RoutePublicationReport {
             route_generation: prepared.route.unsigned.route_generation,

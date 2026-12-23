@@ -65,6 +65,12 @@ pub(super) async fn gather(
             control_progress |= progressed;
             owner_sync |=
                 reconciled == hub_store::mailbox::control::OwnerReconciliation::RefreshControl;
+            if reconciled == hub_store::mailbox::control::OwnerReconciliation::RefreshControl {
+                tracing::debug!(
+                    progressed,
+                    "the store's roster or grants differ from this device's; its records wait"
+                );
+            }
             let mut route =
                 reconcile::resolve(store, resources, opportunity, connection, target, now).await?;
             route.write_ready =
@@ -79,7 +85,7 @@ pub(super) async fn gather(
                 park::record(resources, service, scope, &error)?;
                 tracing::debug!(?error, "authority source remains pending");
             }
-            Err(_) => {}
+            Err(_) => tracing::debug!("authority source did not answer in time"),
         }
     }
     Ok((connections, routes, control_progress, owner_sync))
