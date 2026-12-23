@@ -129,6 +129,24 @@ pub(super) fn run_check(
             app.queue_friend_resync(Check::All(local, Some(*last)));
         }
     }
+    if only.is_none() && after.is_none() {
+        // At the start: a removal whose older friendship was not ended before the last stop.
+        // It hides that friendship, so no accepted contact leads here.
+        let accepted = checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .filter(|contact| contact.state == ContactState::ACCEPTED)
+            .map(|contact| contact.peer_account)
+            .collect::<BTreeSet<_>>();
+        peers.extend(revisions.keys().copied().filter(|peer| {
+            !accepted.contains(peer)
+                && crate::relationship_authoring::pair_holds_removal(app, local, *peer, None)
+                    .unwrap_or(true)
+        }));
+    }
     for peer in peers {
         if cancel.is_cancelled() {
             break;

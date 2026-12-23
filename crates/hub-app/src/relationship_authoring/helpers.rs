@@ -291,7 +291,7 @@ pub(crate) fn outlived_friendships_in_view(
     let requests = accepted
         .iter()
         .filter(|event| event.kind == Requested)
-        .map(|event| (event.request_id, event.created_at_ms))
+        .map(|event| (event.event_id, event.created_at_ms))
         .collect::<BTreeMap<_, _>>();
     // Each ended acceptance with its removal, by their signed times.
     let endings = accepted
@@ -308,7 +308,8 @@ pub(crate) fn outlived_friendships_in_view(
         .iter()
         .filter(|event| event.kind == Accepted)
         .filter(|event| {
-            let requested = requests.get(&event.request_id);
+            // By the request's own event: its sender may use one request id again.
+            let requested = event.referenced_event_id.and_then(|id| requests.get(&id));
             endings.iter().any(|(ended, removed)| {
                 event.created_at_ms <= *ended
                     && requested.is_some_and(|requested| requested < removed)

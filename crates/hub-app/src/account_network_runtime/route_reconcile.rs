@@ -10,6 +10,8 @@ const UNRESOLVED_RETRY_FIRST_MS: u64 = 2_000;
 const UNRESOLVED_RETRY_MAX_MS: u64 = 300_000;
 /// Most relationship heads an ended pair retires with (as `retire_ended`).
 const MAX_RETIREMENT_HEADS: usize = 32;
+/// How long an ended pair whose retirement failed waits for the next try.
+const RETIREMENT_RETRY_MS: u64 = 300_000;
 
 #[derive(Default)]
 struct RemovalScan {
@@ -717,11 +719,18 @@ async fn reconcile_inner(
                 Ok(_) => {
                     runtime.route_reconcile.retirement_settled.insert(peer);
                 }
-                Err(error) => tracing::debug!(
-                    ?error,
-                    ?peer,
-                    "relationship retirement deferred; signed history retained"
-                ),
+                Err(error) => {
+                    tracing::debug!(
+                        ?error,
+                        ?peer,
+                        "relationship retirement deferred; signed history retained"
+                    );
+                    // An unchanged peer is skipped, so forget what was applied and come back.
+                    runtime.route_reconcile.states.remove(&peer);
+                    runtime
+                        .route_reconcile
+                        .deadline(peer, now.saturating_add(RETIREMENT_RETRY_MS));
+                }
             }
         }
     }
