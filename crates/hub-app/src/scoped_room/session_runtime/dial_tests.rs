@@ -165,3 +165,59 @@ fn online_members_rank_before_seen_ones_and_those_before_strangers() {
     assert!(dial_rank(Some(&recently)) < dial_rank(Some(&long_ago)));
     assert!(dial_rank(Some(&long_ago)) < dial_rank(None));
 }
+
+/// Which of `siblings` each of `dials` passes dials for one Space, every dial failing
+/// `dial_time` after it started: what a device does while none of them answers.
+fn failing_sibling_dials(siblings: &[DeviceId], dials: usize, dial_time: Duration) -> Vec<usize> {
+    let room_id = RoomId::from_bytes([0x46; 32]);
+    let mut retries = BTreeMap::new();
+    let mut now = Instant::now();
+    let mut dialed = Vec::new();
+    while dialed.len() < dials {
+        let choice = {
+            let idle = |key: &SessionKey| {
+                retries
+                    .get(key)
+                    .is_none_or(|retry: &RetryState| retry.ready(now))
+            };
+            sibling_dial(
+                room_id,
+                siblings,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                &retries,
+                &idle,
+            )
+        };
+        let Some(key) = choice else {
+            now += Duration::from_secs(1);
+            continue;
+        };
+        dialed.push(
+            siblings
+                .iter()
+                .position(|sibling| key.1 == SessionPeer::Sibling(*sibling))
+                .unwrap(),
+        );
+        now += dial_time;
+        schedule_retry(&mut retries, key, now, None);
+        // The wait is random; its longest is still shorter than another sibling's dial.
+        now += REDIAL_BACKOFF_BASE;
+    }
+    dialed
+}
+
+/// 0.0.3: a newly paired device showed "Syncing Space" for minutes, because the account's
+/// offline devices were dialed again and again before the online one's first turn.
+#[test]
+fn an_offline_sibling_is_not_redialed_before_every_other_had_its_turn() {
+    let siblings = [0x47, 0x48, 0x49, 0x4a].map(|byte| DeviceId::from_bytes([byte; 32]));
+    let dialed = failing_sibling_dials(&siblings, 12, SCOPED_SESSION_ESTABLISH_DEADLINE);
+    for (round, turn) in dialed.chunks(siblings.len()).enumerate() {
+        let mut turn = turn.to_vec();
+        turn.sort_unstable();
+        assert_eq!(turn, [0, 1, 2, 3], "round {round} of {dialed:?}");
+    }
+    assert_eq!(dialed[..4], [0, 1, 2, 3], "the ring order breaks a tie");
+}
