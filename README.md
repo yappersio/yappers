@@ -27,7 +27,7 @@ change, and the code has not had an external security audit.
   that friends can keep for you.
 - **Private connection mode**, which keeps your IP address from other people.
 - **Self-hosting** of the relay, the mailbox and the bot server.
-- Seven looks and six languages, on Windows, macOS, Linux, Android and iOS.
+- Seven looks and six languages, on Windows, macOS, Linux and Android. iOS is coming through TestFlight.
 
 ## How it works
 

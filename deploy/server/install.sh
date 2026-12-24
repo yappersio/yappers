@@ -1,8 +1,8 @@
 #!/bin/sh
 # Install yappers-server and, optionally, its systemd service.
 #
-# curl -fsSL https://github.com/yappersio/yappers-releases/releases/latest/download/install.sh | sh
-# curl -fsSL https://github.com/yappersio/yappers-releases/releases/latest/download/install.sh | sudo sh -s -- --systemd --timer
+# curl -fsSL https://raw.githubusercontent.com/yappersio/yappers/main/deploy/server/install.sh | sh
+# curl -fsSL https://raw.githubusercontent.com/yappersio/yappers/main/deploy/server/install.sh | sudo sh -s -- --systemd --timer
 set -eu
 
 RELEASES_BASE='https://github.com/yappersio/yappers-releases/releases/latest/download'
@@ -23,8 +23,8 @@ usage() {
 Install yappers-server.
 
 Usage:
-  curl -fsSL https://github.com/yappersio/yappers-releases/releases/latest/download/install.sh | sh
-  curl -fsSL https://github.com/yappersio/yappers-releases/releases/latest/download/install.sh | sudo sh -s -- --systemd --timer
+  curl -fsSL https://raw.githubusercontent.com/yappersio/yappers/main/deploy/server/install.sh | sh
+  curl -fsSL https://raw.githubusercontent.com/yappersio/yappers/main/deploy/server/install.sh | sudo sh -s -- --systemd --timer
 
 Options:
   --systemd     install and enable the systemd service (requires root)

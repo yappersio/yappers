@@ -74,25 +74,25 @@ installation. Run as root or configure non-interactive sudo for the package
 manager. This flag leaves signature verification unchanged.
 
 ```sh
-curl -fsSL https://github.com/yappersio/yappers-releases/releases/latest/download/install.sh | sudo sh -s -- --install-deps
+curl -fsSL https://raw.githubusercontent.com/yappersio/yappers/main/deploy/server/install.sh | sudo sh -s -- --install-deps
 ```
 
 As root, into `/usr/local/bin`:
 
 ```sh
-curl -fsSL https://github.com/yappersio/yappers-releases/releases/latest/download/install.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/yappersio/yappers/main/deploy/server/install.sh | sudo sh
 ```
 
 As yourself, into `~/.local/bin`:
 
 ```sh
-curl -fsSL https://github.com/yappersio/yappers-releases/releases/latest/download/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/yappersio/yappers/main/deploy/server/install.sh | sh
 ```
 
 With the systemd service and the weekly update check:
 
 ```sh
-curl -fsSL https://github.com/yappersio/yappers-releases/releases/latest/download/install.sh | sudo sh -s -- --systemd --timer
+curl -fsSL https://raw.githubusercontent.com/yappersio/yappers/main/deploy/server/install.sh | sudo sh -s -- --systemd --timer
 ```
 
 `--systemd` creates the `yappers` system user and `/var/lib/yappers-server/{config,data}`,
