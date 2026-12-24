@@ -40,7 +40,9 @@ class MainActivity : TauriActivity() {
   /** A routed notification's slot, kept until the page can switch to it (a cold start). */
   @Volatile private var pendingRoutedSlot: String? = null
   private var lastHaptic = 0L
-  private var drawerGesturesWanted=false
+  /** The edges whose swipe opens a drawer; an edge not wanted is the system Back along its whole height. */
+  private var leftDrawerWanted=false
+  private var rightDrawerWanted=false
   @Volatile private var drawerBandJson="{}"
   private val drawerLayout=View.OnLayoutChangeListener { view,_,_,_,_,_,_,_,_ ->
     if(view===activeWebView)updateDrawerGestureRects(view as WebView)
@@ -56,9 +58,11 @@ class MainActivity : TauriActivity() {
     val height=minOf((198*density).toInt(),bottom-top)
     val start=(view.height*.42f-height/2).toInt().coerceIn(top,maxOf(top,bottom-height))
     val edge=minOf((24*density).toInt(),view.width/2)
-    val enabled=drawerGesturesWanted&&insets?.isVisible(WindowInsetsCompat.Type.ime())!=true&&height>0&&edge>0&&!isDestroyed
-    view.systemGestureExclusionRects=if(enabled)listOf(Rect(0,start,edge,start+height),Rect(view.width-edge,start,view.width,start+height))else emptyList()
+    val enabled=(leftDrawerWanted||rightDrawerWanted)&&insets?.isVisible(WindowInsetsCompat.Type.ime())!=true&&height>0&&edge>0&&!isDestroyed
+    view.systemGestureExclusionRects=if(enabled)listOfNotNull(Rect(0,start,edge,start+height).takeIf{leftDrawerWanted},
+      Rect(view.width-edge,start,view.width,start+height).takeIf{rightDrawerWanted})else emptyList()
     drawerBandJson=JSONObject().put("api",Build.VERSION.SDK_INT).put("reserved",enabled)
+      .put("left",leftDrawerWanted).put("right",rightDrawerWanted)
       .put("top",start/density).put("bottom",(start+height)/density).put("edge",edge/density).toString()
   }
 
@@ -116,7 +120,8 @@ class MainActivity : TauriActivity() {
       previous.removeOnLayoutChangeListener(drawerLayout)
       if(Build.VERSION.SDK_INT>=29)previous.systemGestureExclusionRects=emptyList()
     }
-    drawerGesturesWanted=false
+    leftDrawerWanted=false
+    rightDrawerWanted=false
     activeWebView = view
     view.addOnLayoutChangeListener(drawerLayout)
     view.settings.textZoom = (resources.configuration.fontScale * 100).toInt().coerceAtLeast(1)
@@ -124,7 +129,7 @@ class MainActivity : TauriActivity() {
       @JavascriptInterface fun insets(): String = insetJson
       @JavascriptInterface fun distribution(): String = BuildConfig.HUB_DISTRIBUTION
       @JavascriptInterface fun drawerBand():String=drawerBandJson
-      @JavascriptInterface fun drawers(active:Boolean){runOnUiThread{if(view===activeWebView){drawerGesturesWanted=active;updateDrawerGestureRects(view)}}}
+      @JavascriptInterface fun drawers(left:Boolean,right:Boolean){runOnUiThread{if(view===activeWebView){leftDrawerWanted=left;rightDrawerWanted=right;updateDrawerGestureRects(view)}}}
       @JavascriptInterface fun language(value: String) {
         val locale = NativeLocale.resolve(value) ?: return
         val preferences = applicationContext.getSharedPreferences("voice_ui", MODE_PRIVATE)
@@ -384,7 +389,8 @@ class MainActivity : TauriActivity() {
     notificationEngine?.close()
     qrScope?.close()
     microphone?.close()
-    drawerGesturesWanted=false
+    leftDrawerWanted=false
+    rightDrawerWanted=false
     activeWebView?.let { view ->view.removeOnLayoutChangeListener(drawerLayout);if(Build.VERSION.SDK_INT>=29)view.systemGestureExclusionRects=emptyList() }
     activeWebView = null
     previewWebView?.destroy()
