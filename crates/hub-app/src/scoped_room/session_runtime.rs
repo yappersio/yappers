@@ -6265,8 +6265,11 @@ fn sibling_ring(
 
 /// ADR 0055 plan slice S37d: the sibling dial `room_id` needs this pass, if
 /// any: none while an outbound session with a sibling is live or being
-/// dialed there, else the first of `siblings`, in ring order, with no
-/// session, no dial and no retry to wait out. Sessions a sibling dialed in
+/// dialed there, else the one of `siblings` whose dials failed the least,
+/// the first in ring order of several, with no session, no dial and no retry
+/// to wait out: an offline one's short first waits end while the next one's
+/// dial still runs, and it must not take the turn of an online one not yet
+/// tried. Sessions a sibling dialed in
 /// are all accepted and none displaces another ([`SessionPeer`]), so every
 /// device keeps one outbound sibling session per Space and the account's
 /// devices stay connected however many there are. A device already joined
@@ -6291,7 +6294,8 @@ fn sibling_dial(
     siblings
         .iter()
         .map(|device_id| (room_id, SessionPeer::Sibling(*device_id)))
-        .find(|key| idle(key) && !(joined && retries.get(key).is_some()))
+        .filter(|key| idle(key) && !(joined && retries.get(key).is_some()))
+        .min_by_key(|key| retries.get(key).map_or(0, |retry| retry.attempts))
 }
 
 /// Dials, at the endpoint it joined through, the issuer of each Space this device joined
