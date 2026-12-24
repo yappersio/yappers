@@ -236,17 +236,16 @@
 }
 
 @layer hub.mobile-skins {
-  /* The Space header's action plates stand left of its 48 px Space menu, never under it. */
-  :root:is(.hub-exp-horizon, .hub-exp-night, .hub-exp-relay)[data-mobile-runtime] .mobile-nav .hub-scope-space-nav.hub-part-actions {
-    inset-inline-end: calc(48px + 2 * var(--hub-space-2));
-  }
-  /* Night's keys keep the cover's 16 px corner offset, the Space menu last in the same row. */
+  /* The Space header's keys end at the cover's corner, the Space menu last in the same row:
+     Night's keep the cover's 16 px corner offset. */
   :root.hub-exp-night[data-mobile-runtime] .mobile-nav .hub-scope-space-nav.hub-part-actions {
     inset-inline-end: var(--hub-space-4);
   }
+  /* Horizon's desktop row is 30px high, less than a phone key. */
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-nav .hub-scope-space-nav.hub-part-actions { height: auto; }
   /* Relay's desktop plates were 26px apart; each mobile plate owns its full 48px hit box. */
   :root.hub-exp-relay[data-mobile-runtime] .mobile-nav .hub-scope-space-header.hub-part-top { inset-block-start: var(--hub-space-2); inset-inline: var(--hub-space-2); }
-  :root.hub-exp-relay[data-mobile-runtime] .mobile-nav .hub-scope-space-nav.hub-part-actions { inset-block-start: var(--hub-space-2); }
+  :root.hub-exp-relay[data-mobile-runtime] .mobile-nav .hub-scope-space-nav.hub-part-actions { inset-block-start: var(--hub-space-2); inset-inline-end: var(--hub-space-2); padding: 0; }
   :root.hub-exp-relay[data-mobile-runtime] .mobile-nav :is(.hub-scope-space-header.hub-part-top, .hub-scope-space-nav.hub-part-actions) .hub-scope-icon-button.hub-part-root { inline-size: 48px; block-size: 48px; min-inline-size: 48px; min-block-size: 48px; }
 }
 
