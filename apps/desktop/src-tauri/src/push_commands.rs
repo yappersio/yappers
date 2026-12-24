@@ -79,7 +79,19 @@ struct Host {
 }
 impl PushHost for Host {
     fn native_enable(&self) -> PushFuture<'_, Result<(), PushAttemptError>> {
-        Box::pin(push_native_enable(&self.app))
+        Box::pin(async {
+            // The native side asks the registry whether any slot wants push. Push is on by default
+            // on a phone, so the registry learns it here, not only from the Settings switch.
+            if let Err(error) = self
+                .app
+                .state::<crate::account_host::AccountHost>()
+                .note_push_on(&self.slot)
+            {
+                tracing::warn!(code = error.code(), "push: the account list could not be written; will retry");
+                return Err(PushAttemptError::Retry);
+            }
+            push_native_enable(&self.app).await
+        })
     }
     fn native_disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
         Box::pin(async move {
