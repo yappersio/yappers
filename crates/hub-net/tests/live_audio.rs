@@ -53,6 +53,8 @@ enum ServerBehavior {
     WrongSession,
     WrongEpoch,
     WrongExporter,
+    /// Answers the hello only after this long.
+    Slow(Duration),
 }
 
 struct MarkerEntropy(u8);
@@ -189,6 +191,7 @@ impl LiveAudioResponderService for TestResponder {
         responder.connection_nonce = AudioSessionNonce::from_bytes([0x22; 32]);
         match self.behavior {
             ServerBehavior::Valid | ServerBehavior::WrongExporter => {}
+            ServerBehavior::Slow(delay) => tokio::time::sleep(delay).await,
             ServerBehavior::WrongEndpoint => {
                 responder.parameters.answerer.endpoint_id = IrohEndpointId::from_bytes([0x99; 32]);
             }
@@ -725,6 +728,67 @@ async fn strangers_hold_at_most_their_share_of_live_audio_connections() {
     for stranger in strangers {
         stranger.close().await;
     }
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+/// A caller gives a peer only so long to answer a dial, yet lets one that answered finish its
+/// handshake: a phone behind a slow relay is not dialed over and over in vain.
+#[tokio::test]
+async fn a_short_reach_ends_a_silent_dial_and_leaves_a_slow_handshake_alone() {
+    let (server, client, fixture) = endpoints_and_fixture().await;
+    let reach = Duration::from_secs(1);
+    let commits = Arc::new(AtomicUsize::new(0));
+    // The responder keeps the session while it waits for a datagram.
+    let (datagram, _received) = oneshot::channel();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::LiveAudio,
+            LiveAudioProtocolHandler::new(
+                fixture.parameters.answerer.endpoint_id,
+                TestResponder {
+                    fixture: fixture.clone(),
+                    behavior: ServerBehavior::Slow(reach * 2),
+                    commits: commits.clone(),
+                    datagram: Mutex::new(Some(datagram)),
+                    video: Mutex::new(None),
+                },
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let audio = LiveAudioClient::new(
+        fixture.parameters.offerer.endpoint_id,
+        Arc::new(TestInitiator {
+            fixture: fixture.clone(),
+            commits,
+            wrong_secret: false,
+        }),
+    );
+    let started = std::time::Instant::now();
+    audio
+        .connect_within(
+            &client,
+            router.endpoint().addr(),
+            fixture.initiator_hello(),
+            reach,
+        )
+        .await
+        .expect("the peer answered in time, its handshake took longer");
+    assert!(started.elapsed() >= reach * 2);
+
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let nobody = iroh::EndpointAddr::new(SecretKey::from_bytes(&[250; 32]).public())
+        .with_ip_addr(silent.local_addr().unwrap());
+    let started = std::time::Instant::now();
+    assert!(
+        audio
+            .connect_within(&client, nobody, fixture.initiator_hello(), reach)
+            .await
+            .is_err()
+    );
+    assert!(started.elapsed() < reach * 2, "{:?}", started.elapsed());
     client.close().await;
     router.shutdown().await.unwrap();
 }
