@@ -1520,7 +1520,11 @@ mod tests {
                 .flat_map(|account| (1..=devices).map(move |device| key(1, account, device)))
                 .collect();
             let batches = sealed_key_batches(group_sealed_keys(keys).unwrap());
-            assert_eq!(batches.len(), operations, "{accounts} accounts of {devices}");
+            assert_eq!(
+                batches.len(),
+                operations,
+                "{accounts} accounts of {devices}"
+            );
             let mut sealed = Vec::new();
             for (epoch_id, groups) in batches {
                 sealed.extend(groups.iter().flat_map(|group| {
