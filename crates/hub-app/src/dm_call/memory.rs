@@ -3,7 +3,10 @@
 //! is a pair of signal channels; closing a side is dropping it, and media
 //! runs until either side stops it.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::{
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
 
 use hub_core::{
     ids::{AccountId, AudioSessionId, DeviceId},
@@ -64,6 +67,17 @@ struct MemoryDevice {
     lacks_call_protocol: bool,
     /// Holds the caller's side of a ring to this device back until notified.
     held_dial: Option<Arc<Notify>>,
+    /// How long a dial to this device waits for an answer while it is offline.
+    silence: Duration,
+    /// The dials to this device: all, those running, and the most that ran at once.
+    dials: DialCount,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DialCount {
+    pub(crate) started: usize,
+    pub(crate) running: usize,
+    pub(crate) most_at_once: usize,
 }
 
 impl MemoryNetwork {
@@ -83,6 +97,8 @@ impl MemoryNetwork {
             online: true,
             lacks_call_protocol: false,
             held_dial: None,
+            silence: Duration::ZERO,
+            dials: DialCount::default(),
         });
         app.dm_calls()
             .attach(DmCallTransport::Memory(MemoryTransport {
@@ -150,6 +166,31 @@ impl MemoryNetwork {
         held
     }
 
+    /// Makes a dial to `device_id` while it is offline go unanswered for `silence` before it
+    /// fails, as a real one does.
+    pub(crate) fn answer_nothing_for(&self, device_id: DeviceId, silence: Duration) {
+        self.change(device_id, |device| device.silence = silence);
+    }
+
+    /// The dials to `device_id` so far.
+    pub(crate) fn dials(&self, device_id: DeviceId) -> DialCount {
+        self.devices()
+            .iter()
+            .find(|device| device.device_id == device_id)
+            .map(|device| device.dials)
+            .unwrap_or_default()
+    }
+
+    fn change(&self, device_id: DeviceId, change: impl FnOnce(&mut MemoryDevice)) {
+        if let Some(device) = self
+            .devices()
+            .iter_mut()
+            .find(|device| device.device_id == device_id)
+        {
+            change(device);
+        }
+    }
+
     /// F4: `device` of `account` signs `holds` as its latest ring-holds record.
     pub(crate) fn publish_ring_holds(
         &self,
@@ -169,6 +210,33 @@ impl MemoryNetwork {
         self.devices
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// One running dial, counted on its device until it is dropped.
+struct Dialing {
+    network: Arc<MemoryNetwork>,
+    device_id: DeviceId,
+}
+
+impl Dialing {
+    fn start(network: &Arc<MemoryNetwork>, device_id: DeviceId) -> Self {
+        network.change(device_id, |device| {
+            device.dials.started += 1;
+            device.dials.running += 1;
+            device.dials.most_at_once = device.dials.most_at_once.max(device.dials.running);
+        });
+        Self {
+            network: Arc::clone(network),
+            device_id,
+        }
+    }
+}
+
+impl Drop for Dialing {
+    fn drop(&mut self) {
+        self.network
+            .change(self.device_id, |device| device.dials.running -= 1);
     }
 }
 
@@ -222,11 +290,22 @@ impl MemoryTransport {
         device_id: DeviceId,
         video: bool,
     ) -> Result<RingSession, RingDialFailure> {
+        let _dialing = Dialing::start(&self.network, device_id);
+        let silence = self
+            .network
+            .devices()
+            .iter()
+            .find(|device| device.device_id == device_id && !device.online)
+            .map(|device| device.silence);
+        if let Some(silence) = silence {
+            tokio::time::sleep(silence).await;
+            return Err(RingDialFailure::Unreachable);
+        }
         let (app, held_dial) = {
             let devices = self.network.devices();
             let device = devices
                 .iter()
-                .find(|device| device.device_id == device_id && device.online)
+                .find(|device| device.device_id == device_id)
                 .ok_or(RingDialFailure::Unreachable)?;
             if device.lacks_call_protocol {
                 return Err(RingDialFailure::PeerLacksProtocol);

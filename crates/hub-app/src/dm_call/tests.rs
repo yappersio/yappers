@@ -534,6 +534,66 @@ async fn a_callee_back_online_during_the_ring_rings() {
     );
 }
 
+/// A phone that wakes for the call comes onto the network some seconds into
+/// the ring, while a dial that nobody answered may still wait: it rings within
+/// a few seconds of that, and is never dialed twice at once.
+#[tokio::test(start_paused = true)]
+async fn a_phone_that_wakes_during_the_ring_rings_within_seconds_by_one_dial_at_a_time() {
+    for wakes_after in [4, 9, 17].map(Duration::from_secs) {
+        let network = Arc::new(MemoryNetwork::default());
+        let alice = device(&network, 1, 11);
+        let bob = device(&network, 2, 21);
+        network.go_offline(device_id(21));
+        network.answer_nothing_for(device_id(21), REACH_TIMEOUT);
+
+        let (_alice_media, alice_io) = live_audio_media_channel();
+        let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
+        tokio::time::sleep(wakes_after).await;
+        assert!(bob.app.dm_calls().current().is_none());
+        network.go_online(device_id(21));
+        let awake = Instant::now();
+        let ring = view_until(&bob, ringing).await.unwrap();
+        assert!(
+            awake.elapsed() <= Duration::from_secs(4),
+            "awake {wakes_after:?} into the ring, it rang {:?} later",
+            awake.elapsed()
+        );
+        assert_eq!(ring.call_id, started.call_id);
+        view_until(&alice, |view| view.is_some_and(|view| view.peer_ringing)).await;
+
+        // The ring stays the one ring: nothing dials the device again.
+        let dials = network.dials(device_id(21));
+        assert_eq!(dials.most_at_once, 1, "{dials:?}");
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        assert_eq!(network.dials(device_id(21)).started, dials.started);
+        assert!(bob.records.borrow().is_empty(), "no second ring was busy");
+        assert!(ringing(bob.app.dm_calls().current()));
+        alice.app.dm_calls().hang_up();
+        records_until(&alice, 1).await;
+    }
+}
+
+/// A handshake through a slow relay takes longer than the wait for a dial's
+/// answer and than several redials: the device is not dialed again beside it.
+#[tokio::test(start_paused = true)]
+async fn a_slow_handshake_is_left_to_finish() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    let handshake = network.hold_dials(device_id(21));
+
+    let (_alice_media, alice_io) = live_audio_media_channel();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    view_until(&bob, ringing).await;
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    handshake.notify_one();
+    view_until(&alice, |view| view.is_some_and(|view| view.peer_ringing)).await;
+    assert_eq!(network.dials(device_id(21)).started, 1);
+    assert!(bob.records.borrow().is_empty(), "no second ring was busy");
+    alice.app.dm_calls().hang_up();
+    records_until(&alice, 1).await;
+}
+
 /// D7: a callee device whose build lacks the call protocol refuses the dial
 /// in the handshake. With no device rung, the call is unavailable and says
 /// the callee needs to update, an offline device beside it or not.

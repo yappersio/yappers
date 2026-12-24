@@ -17,9 +17,11 @@
 //!
 //! The caller rings for [`DM_CALL_RING_TIMEOUT`]; a callee device rings a
 //! little longer, for a caller that vanished. A callee device that could not
-//! be reached is dialed again at [`DM_CALL_REDIALS`] within the ring, so a
-//! call to a friend who is offline says "calling" until the ring ends and
-//! then ends unavailable; nothing is queued past the ring. A callee with no
+//! be reached is dialed again every [`REDIAL_UNREACHED`] within the ring, one
+//! dial at a time, so a phone that wakes for the call rings soon after it is
+//! on the network, and a call to a friend who is offline says "calling" until
+//! the ring ends and then ends unavailable; nothing is queued past the ring.
+//! A callee with no
 //! device at all, a busy one, and one whose build lacks the call protocol
 //! end the call at once.
 //!
@@ -91,9 +93,21 @@ use crate::{
 /// How long a call rings before its caller gives up.
 pub const DM_CALL_RING_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// #8: when, after the call starts, a callee device that could not be
-/// reached is dialed again (see the module doc's "Calls").
-const DM_CALL_REDIALS: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(20)];
+/// #8: how long after the start of a dial that did not reach its device the
+/// next one starts (see the module doc's "Calls"). A dial that waits out
+/// [`REACH_TIMEOUT`] is followed after [`REDIAL_PAUSE`] instead. An
+/// unanswered dial costs a few small packets, so ten of them in a ring weigh
+/// nothing beside the call the caller's app already holds open; the callee's
+/// closed phone sees none of them.
+const REDIAL_UNREACHED: Duration = Duration::from_secs(3);
+
+/// The least pause between two dials of one device.
+const REDIAL_PAUSE: Duration = Duration::from_secs(1);
+
+/// #8: the same for a device that answered and refused the ring, or did not
+/// finish its handshake: asking it often gains nothing, yet a phone that just
+/// woke may refuse only while it starts.
+const REDIAL_REFUSED: Duration = Duration::from_secs(5);
 
 /// How much longer a callee device rings than its caller, for a caller that
 /// vanished without a word.
@@ -103,7 +117,14 @@ const CALLEE_RING_GRACE: Duration = Duration::from_secs(5);
 /// `CANCEL` ends may have rung here and still count as unanswered.
 const CALLER_TIMEOUT_TOLERANCE: Duration = Duration::from_secs(2);
 
-/// How long dialing one callee device may take.
+/// How long a callee device has to answer a dial at all. A transport resends
+/// its first packet ever more rarely, so a long dial finds a phone that came
+/// online meanwhile later than a new one does; this still leaves a first
+/// contact through a relay 400 ms away, about six round trips, twice the
+/// time it needs.
+const REACH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long dialing one callee device may take, its handshake included.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A DM call's id: the live-audio session id every device it rings shares.
@@ -133,8 +154,11 @@ pub enum DmCallEndReason {
 /// Why one callee device was not rung.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RingDialFailure {
-    /// Not reached, not in time, or the ring was refused.
+    /// The device did not answer the dial.
     Unreachable,
+    /// The device, or this one's own authority, refused the ring, or its
+    /// handshake took too long.
+    Refused,
     /// The device's build does not speak the call protocol (D7).
     PeerLacksProtocol,
 }
@@ -407,7 +431,7 @@ impl LiveTransport {
             Ok(prepared) => prepared,
             Err(error) => {
                 tracing::debug!(?error, "dm call: a ring was not prepared");
-                return Err(RingDialFailure::Unreachable);
+                return Err(RingDialFailure::Refused);
             }
         };
         let destination =
@@ -416,7 +440,7 @@ impl LiveTransport {
             LiveAudioClient::new(prepared.local_endpoint_id, Arc::new(prepared.authorization));
         match timeout(
             DIAL_TIMEOUT,
-            client.connect(&self.endpoint, destination, prepared.hello),
+            client.connect_within(&self.endpoint, destination, prepared.hello, REACH_TIMEOUT),
         )
         .await
         {
@@ -427,13 +451,17 @@ impl LiveTransport {
                 tracing::debug!(?error, "dm call: a callee device lacks the call protocol");
                 Err(RingDialFailure::PeerLacksProtocol)
             }
-            Ok(Err(error)) => {
+            Ok(Err(LiveAudioConnectError::Connect(error))) => {
                 tracing::debug!(?error, "dm call: a callee device was not reached");
                 Err(RingDialFailure::Unreachable)
             }
+            Ok(Err(LiveAudioConnectError::Handshake(error))) => {
+                tracing::debug!(?error, "dm call: a callee device refused the ring");
+                Err(RingDialFailure::Refused)
+            }
             Err(_) => {
-                tracing::debug!("dm call: dialing a callee device timed out");
-                Err(RingDialFailure::Unreachable)
+                tracing::debug!("dm call: a callee device's handshake timed out");
+                Err(RingDialFailure::Refused)
             }
         }
     }
@@ -1163,7 +1191,17 @@ struct Call {
     link_authorities: BTreeMap<LinkId, HubAudioAuthority>,
     end_reason: Option<DmCallEndReason>,
     pending_dials: usize,
+    /// Outgoing: the devices to dial again, and when. A device is here or
+    /// being dialed, never both.
+    redials: Vec<(Instant, RingTarget)>,
     lost_ring_authority: bool,
+}
+
+/// How one dial ended.
+struct Dialed {
+    target: RingTarget,
+    started: Instant,
+    session: Result<RingSession, RingDialFailure>,
 }
 
 impl Call {
@@ -1203,6 +1241,7 @@ impl Call {
             link_authorities: BTreeMap::new(),
             end_reason: None,
             pending_dials: 0,
+            redials: Vec::new(),
             lost_ring_authority: false,
         }
     }
@@ -1284,16 +1323,25 @@ impl Call {
         }
         self.lost_ring_authority |= !invalid.is_empty();
     }
-    fn dial_finished(
-        &mut self,
-        target: RingTarget,
-        session: Result<RingSession, RingDialFailure>,
-        unreached: &mut Vec<RingTarget>,
-    ) {
+    fn dial_finished(&mut self, dialed: Dialed) {
+        let Dialed {
+            target,
+            started,
+            session,
+        } = dialed;
         self.pending_dials -= 1;
-        self.peer_lacks_protocol |= matches!(session, Err(RingDialFailure::PeerLacksProtocol));
-        if matches!(session, Err(RingDialFailure::Unreachable)) {
-            unreached.push(target);
+        let again = match &session {
+            Ok(_) => None,
+            Err(RingDialFailure::PeerLacksProtocol) => {
+                self.peer_lacks_protocol = true;
+                None
+            }
+            Err(RingDialFailure::Unreachable) => Some(REDIAL_UNREACHED),
+            Err(RingDialFailure::Refused) => Some(REDIAL_REFUSED),
+        };
+        if let Some(after) = again {
+            let at = (started + after).max(Instant::now() + REDIAL_PAUSE);
+            self.redials.push((at, target));
         }
         if let Ok(session) = session {
             if session
@@ -1389,7 +1437,7 @@ impl Call {
         &mut self,
         transport: &Arc<DmCallTransport>,
         targets: Vec<RingTarget>,
-        dialed: &mpsc::UnboundedSender<(RingTarget, Result<RingSession, RingDialFailure>)>,
+        dialed: &mpsc::UnboundedSender<Dialed>,
     ) {
         self.pending_dials += targets.len();
         for target in targets {
@@ -1401,10 +1449,25 @@ impl Call {
                 self.view.video,
             );
             let dialed = dialed.clone();
+            let started = Instant::now();
             self.dials.push(tokio::spawn(async move {
-                let _ = dialed.send((target, dial.await));
+                let _ = dialed.send(Dialed {
+                    target,
+                    started,
+                    session: dial.await,
+                });
             }));
         }
+    }
+
+    /// Takes the devices whose next dial is due.
+    fn take_due_redials(&mut self) -> Vec<RingTarget> {
+        let now = Instant::now();
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.redials)
+            .into_iter()
+            .partition(|(at, _)| *at <= now);
+        self.redials = later;
+        due.into_iter().map(|(_, target)| target).collect()
     }
 
     async fn run_outgoing(
@@ -1418,11 +1481,7 @@ impl Call {
             return;
         }
         let (dialed_sender, mut dialed) = mpsc::unbounded_channel();
-        let started = Instant::now();
-        let deadline = started + DM_CALL_RING_TIMEOUT;
-        let mut redials = DM_CALL_REDIALS.iter().map(|after| started + *after);
-        let mut next_redial = redials.next();
-        let mut unreached = Vec::new();
+        let deadline = Instant::now() + DM_CALL_RING_TIMEOUT;
         self.dial_all(&transport, targets, &dialed_sender);
         // Only the dials hold the transport from here on; a redial finds it
         // gone once the network detached.
@@ -1448,10 +1507,11 @@ impl Call {
                 }
                 // #8: an unreached device keeps the call calling until the
                 // ring ends; with none to dial again it ends now.
-                if self.lost_ring_authority || unreached.is_empty() {
+                if self.lost_ring_authority || self.redials.is_empty() {
                     break DmCallOutcome::Unavailable;
                 }
             }
+            let next_redial = self.redials.iter().map(|(at, _)| *at).min();
             tokio::select! {
                 peer=self.peer_authority.recv(),if self.peer_authority_open=>{
                     if let Err(outcome)=self.peer_changed(peer){break outcome;}
@@ -1461,8 +1521,8 @@ impl Call {
                 }
                 dial = dialed.recv(), if self.pending_dials > 0 => {
                     if let Err(outcome)=self.recheck(None){break outcome;}
-                    if let Some((target, session)) = dial {
-                        self.dial_finished(target, session, &mut unreached);
+                    if let Some(dial) = dial {
+                        self.dial_finished(dial);
                     } else {
                         self.pending_dials = 0;
                     }
@@ -1483,8 +1543,7 @@ impl Call {
                 () = sleep_until(next_redial.unwrap_or(deadline)),
                     if self.winner.is_none() && next_redial.is_some() =>
                 {
-                    next_redial = redials.next();
-                    let again = std::mem::take(&mut unreached);
+                    let again = self.take_due_redials();
                     match transport.upgrade() {
                         Some(transport) => self.dial_all(&transport, again, &dialed_sender),
                         None => break DmCallOutcome::Unavailable,
