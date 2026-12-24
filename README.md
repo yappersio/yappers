@@ -7,7 +7,7 @@ server that holds your messages. Devices talk to each other directly over
 two devices reach each other, and an optional mailbox holds encrypted direct
 messages for a device that is offline.
 
-Yappers is beta software (version 0.0.3). Wire and storage formats may still
+Yappers is beta software (version 0.0.4). Wire and storage formats may still
 change, and the code has not had an external security audit.
 
 ## Features

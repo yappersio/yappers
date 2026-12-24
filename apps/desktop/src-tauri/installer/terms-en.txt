@@ -10,6 +10,6 @@ What you share can be kept. People you send messages to, and members of a Space,
 
 Be decent. Don't use Yappers for illegal content or to harm others. Space moderators can remove you from their Spaces.
 
-Alpha software. Yappers is provided "as is", without warranty. Use it at your own risk.
+Beta software. Yappers is provided "as is", without warranty. Use it at your own risk.
 
 By continuing you agree to these terms. The full terms will be published at yappers.io.
