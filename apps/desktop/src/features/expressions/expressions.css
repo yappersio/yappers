@@ -513,7 +513,11 @@
   object-fit: contain;
 }
 
+/* The row shrinks to fit its content, and a paused box has no image to fit: the box carries the
+   picture's own width, or it collapses off screen and the list jumps when it comes into view. */
 .hub-scope-sticker-message.hub-part-root .hub-sticker-image {
+  inline-size: min(160px, var(--hub-sticker-width, 160px), calc(160px * var(--hub-sticker-ratio, 1)));
+  max-inline-size: 100%;
   aspect-ratio: var(--hub-sticker-ratio, 1);
   max-block-size: 160px;
 }
