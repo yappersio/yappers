@@ -51,14 +51,15 @@ function fixture() {
   let streams: AnnouncedStream[] = [];
   const registry = fakeRegistry();
   const start = vi.fn(async (_current: () => boolean) => true);
+  const camera = { failed: false };
   const stop = vi.fn(async () => undefined);
   const runtime = createCallMediaRuntime({ registry: registry.api, start, stop,
-    cameraShared: () => start.mock.calls.length > stop.mock.calls.length,
+    cameraShared: () => !camera.failed && start.mock.calls.length > stop.mock.calls.length,
     text: () => enCatalog.screenShare, notify: vi.fn(), device: () => "desktop" });
   const facts = () => ({ streams, available, visible });
   let releaseStage = runtime.holdStage("a:dm:c");
   let binding = bindDmCallMedia(store, runtime, facts);
-  return { store, state, runtime, start, stop, registry,
+  return { store, state, runtime, camera, start, stop, registry,
     hideStage() { releaseStage(); },
     showStage() { releaseStage = runtime.holdStage("a:dm:c"); },
     connect() { store.setState({ state: { ...store.getState().state,
@@ -93,7 +94,7 @@ it.each([true, false])("incoming video requires disclosed-video accept: %s", asy
 it.each(["off", "failed", "unavailable", "unknown", "voice", "cancel", "hangUp", "background",
   "account", "remount"])("consumes local camera intent: %s", async exit => {
   const f = fixture();
-  if (exit === "failed") f.start.mockResolvedValue(false);
+  if (exit === "failed") { f.start.mockResolvedValue(false); f.camera.failed = true; }
   if (exit === "unavailable") f.capability(false);
   if (exit === "unknown") f.capability(null);
   if (exit === "voice") {
@@ -115,7 +116,9 @@ it.each(["off", "failed", "unavailable", "unknown", "voice", "cancel", "hangUp",
   if (exit === "remount") f.remount();
   if (exit === "failed") { f.visibility(false); f.visibility(true); }
   f.capability(true); f.refresh(); await settle();
-  expect(f.start).toHaveBeenCalledTimes(exit === "unknown" ? 1 : expected);
+  // The background only pauses the camera: it comes back with the app.
+  const resumed = exit === "background" ? 2 : expected;
+  expect(f.start).toHaveBeenCalledTimes(exit === "unknown" ? 1 : resumed);
   f.dispose(); await settle();
 });
 

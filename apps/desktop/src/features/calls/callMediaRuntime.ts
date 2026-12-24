@@ -294,6 +294,19 @@ export function createCallMediaRuntime(deps: Dependencies = {
       session.ready && session.mayShare && session.current());
   }
 
+  /**
+   * The camera the background stopped comes back with the app, in the same call and once its stop
+   * has finished; a call that may not send one any more says that it is off.
+   */
+  async function resumeCamera() {
+    const held = lease;
+    await capture.drained();
+    if (held === null || held !== lease || !visible || !session?.current()) return;
+    if (capture.active() || deps.cameraShared()) return;
+    if (session.ready && !session.cancelled && session.mayShare && session.available) beginCapture();
+    else deps.notify({ tone: "info", title: deps.text().cameraBackground, key: "camera-background" });
+  }
+
   function cancelCapture(consume = true) {
     if (consume && intent !== null) intent = { ...intent, consumed: true };
     capture.stop();
@@ -358,8 +371,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
       if (!shown && (session?.granted || capture.active())) cancelCapture();
       if (shown && backgroundStopped) {
         backgroundStopped = false;
-        if (session?.current()) deps.notify({ tone: "info",
-          title: deps.text().cameraBackground, key: "camera-background" });
+        void resumeCamera();
       }
       sync();
     },
@@ -418,7 +430,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
       intent = { callId: requestKey, consumed: false };
       update(session);
     },
-    cameraOff() { cancelCapture(); return capture.drained(); },
+    cameraOff() { backgroundStopped = false; cancelCapture(); return capture.drained(); },
     cameraOn() {
       cancelCapture();
       if (!visible || !session?.ready || session.cancelled || !session.mayShare ||

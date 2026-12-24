@@ -84,15 +84,16 @@ function fixture(overrides: Partial<CallMediaSession> = {}) {
   const start = vi.fn(async (_current: () => boolean, _call: { oneToOne: boolean }) => true);
   const stop = vi.fn(async () => undefined);
   const notify = vi.fn();
+  const shared = { on: false };
   const runtime = createCallMediaRuntime({
-    registry: fake.api, start, stop, cameraShared: () => false,
+    registry: fake.api, start, stop, cameraShared: () => shared.on,
     text: () => enCatalog.screenShare, notify, device: () => "desktop",
   });
   runtime.holdStage("account:request");
   runtime.setVisible(true);
   const base = session(overrides);
   const lease = runtime.enter(base);
-  return { runtime, lease, session: base, ...fake, start, stop, notify };
+  return { runtime, lease, session: base, ...fake, start, stop, notify, shared };
 }
 
 it("asks only the visible camera tiles, two of them main on a desktop", async () => {
@@ -190,6 +191,45 @@ it("consumes capture consent and stops the camera when the window hides", async 
   f.runtime.setVisible(false);
   expect(f.stop).toHaveBeenCalledTimes(1);
   f.lease.release();
+});
+
+it("brings the camera back with the app, in the same call only", async () => {
+  const f = fixture({ granted: true });
+  f.shared.on = true;
+  f.runtime.setVisible(false);
+  f.shared.on = false;
+  f.runtime.setVisible(true);
+  await settle();
+  expect(f.start).toHaveBeenCalledTimes(1);
+  expect(f.notify).not.toHaveBeenCalled();
+
+  // Turned off by hand meanwhile: it stays off.
+  f.shared.on = true;
+  f.runtime.setVisible(false);
+  await f.runtime.cameraOff();
+  f.shared.on = false;
+  f.runtime.setVisible(true);
+  await settle();
+  expect(f.start).toHaveBeenCalledTimes(1);
+
+  // No right to send one any more: it says so instead.
+  f.shared.on = true;
+  f.runtime.setVisible(false);
+  f.shared.on = false;
+  f.lease.update({ ...f.session, mayShare: false });
+  f.runtime.setVisible(true);
+  await settle();
+  expect(f.start).toHaveBeenCalledTimes(1);
+  expect(f.notify).toHaveBeenCalledWith(expect.objectContaining({ key: "camera-background" }));
+
+  // The call ended in the background: nothing opens.
+  f.shared.on = true;
+  f.runtime.setVisible(false);
+  f.shared.on = false;
+  f.lease.release();
+  f.runtime.setVisible(true);
+  await settle();
+  expect(f.start).toHaveBeenCalledTimes(1);
 });
 
 it("tells why a screen watch ended once, while the stage shows", async () => {
