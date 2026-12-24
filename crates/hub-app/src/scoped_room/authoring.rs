@@ -1094,6 +1094,35 @@ pub(super) fn group_sealed_keys(
     Ok(groups)
 }
 
+/// Deals `groups` ([`group_sealed_keys`]'s) into what each `KEYS_SEALED`
+/// carries: groups of one epoch, at most [`ROOM_SCOPED_KEYS_SEALED_GROUPS`]
+/// and no account twice, as the action's shape asks. An account with more
+/// devices than one group holds has its second group in a second operation,
+/// beside every other account's second one, and so on.
+fn sealed_key_batches(
+    groups: Vec<(ChannelKeyEpochId, CompactKeyGrantGroup)>,
+) -> Vec<(ChannelKeyEpochId, Vec<CompactKeyGrantGroup>)> {
+    let mut turns: BTreeMap<(ChannelKeyEpochId, usize), Vec<CompactKeyGrantGroup>> =
+        BTreeMap::new();
+    let mut last: Option<(ChannelKeyEpochId, AccountId)> = None;
+    let mut turn = 0;
+    for (epoch_id, group) in groups {
+        let owner = (epoch_id, group.target_account_id);
+        turn = if last == Some(owner) { turn + 1 } else { 0 };
+        last = Some(owner);
+        turns.entry((epoch_id, turn)).or_default().push(group);
+    }
+    turns
+        .into_iter()
+        .flat_map(|((epoch_id, _), groups)| {
+            groups
+                .chunks(ROOM_SCOPED_KEYS_SEALED_GROUPS)
+                .map(|chunk| (epoch_id, chunk.to_vec()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// Where one writer-lane operation goes: its `author_seq`, previous
 /// operation and causal parents ([`next_step_after`]).
 pub(super) type WriterStep = (u64, Option<RoomOperationId>, RoomOperationCausalParents);
@@ -1352,17 +1381,7 @@ pub(super) fn author_keys_sealed_operations_with_root(
         chain.push(opened.clone());
         operations.push(opened);
     }
-    let mut by_epoch: BTreeMap<ChannelKeyEpochId, Vec<CompactKeyGrantGroup>> = BTreeMap::new();
-    for (epoch_id, group) in groups {
-        by_epoch.entry(epoch_id).or_default().push(group);
-    }
-    let chunks = by_epoch.into_iter().flat_map(|(epoch_id, groups)| {
-        groups
-            .chunks(ROOM_SCOPED_KEYS_SEALED_GROUPS)
-            .map(|chunk| (epoch_id, chunk.to_vec()))
-            .collect::<Vec<_>>()
-    });
-    for (epoch_id, chunk) in chunks {
+    for (epoch_id, chunk) in sealed_key_batches(groups) {
         let action = RoomScopedWriterKeysSealedAction {
             version: WireVersion::new(),
             kind: RoomScopedWriterActionKind::KEYS_SEALED,
@@ -1489,6 +1508,44 @@ mod tests {
             vec![(1, 4, vec![1, 3]), (1, 6, vec![2]), (2, 4, vec![1])]
         );
         assert!(group_sealed_keys(Vec::new()).unwrap().is_empty());
+    }
+
+    /// 0.0.3: an account with a sixth device had two groups in one operation, whose shape
+    /// refuses an account named twice, so no channel could be keyed at all. Every batch is a
+    /// valid action, and together they carry each device once.
+    #[test]
+    fn an_account_with_more_devices_than_a_group_is_sealed_over_several_operations() {
+        for (accounts, devices, operations) in [(1, 5, 1), (1, 6, 2), (3, 12, 3), (70, 6, 4)] {
+            let keys: Vec<SealedEpochKey> = (1..=accounts)
+                .flat_map(|account| (1..=devices).map(move |device| key(1, account, device)))
+                .collect();
+            let batches = sealed_key_batches(group_sealed_keys(keys).unwrap());
+            assert_eq!(batches.len(), operations, "{accounts} accounts of {devices}");
+            let mut sealed = Vec::new();
+            for (epoch_id, groups) in batches {
+                sealed.extend(groups.iter().flat_map(|group| {
+                    group
+                        .devices
+                        .as_slice()
+                        .iter()
+                        .map(|device| (group.target_account_id, device.device_id))
+                }));
+                RoomScopedWriterKeysSealedAction {
+                    version: WireVersion::new(),
+                    kind: RoomScopedWriterActionKind::KEYS_SEALED,
+                    epoch_id,
+                    groups: BoundedVec::new(groups).unwrap(),
+                    ext: Default::default(),
+                }
+                .validate_shape()
+                .unwrap();
+            }
+            let every = sealed.len();
+            sealed.sort_unstable();
+            sealed.dedup();
+            assert_eq!(every, usize::from(accounts) * usize::from(devices));
+            assert_eq!(sealed.len(), every);
+        }
     }
 
     /// Small deterministic generator, so the randomised move tests replay.
