@@ -361,9 +361,20 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
       ? 0
       : Math.max(0, state.lastKept + intervalUs(state) * FRAME_INTERVAL_SLACK - timestamp);
 
-  /** `frame` at `state.size`, scaled with the canvas path when it differs. */
+  /** Whether `frame`'s pixels lie turned or mirrored: an encoder keeps them so, and the encoded
+   *  frames carry no rotation of their own. */
+  const turned = (frame: VideoFrame): boolean => {
+    const { rotation = 0, flip = false } = frame as VideoFrame & { rotation?: number; flip?: boolean };
+    return rotation !== 0 || flip;
+  };
+
+  /** `frame` upright at `state.size`, drawn through the canvas when it is not already. */
   const fitted = (state: EncodingState, frame: VideoFrame): VideoFrame => {
-    if (frame.displayWidth === state.size.width && frame.displayHeight === state.size.height) {
+    if (
+      !turned(frame) &&
+      frame.displayWidth === state.size.width &&
+      frame.displayHeight === state.size.height
+    ) {
       return frame;
     }
     if (scope.OffscreenCanvas === undefined) return frame;

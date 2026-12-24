@@ -63,7 +63,7 @@ import {
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { cameraCapture } from "./cameraCapture";
-import { cameraFrames, selectCameraFramePath, type CameraFramePath } from "./cameraFrames";
+import { cameraFrames, cameraFramesHideRotation, selectCameraFramePath, type CameraFramePath } from "./cameraFrames";
 import {
   CAMERA_SMALL_SIZE,
   presetOf,
@@ -247,7 +247,7 @@ export interface ShareControllerDependencies {
   getDisplayMedia(options: DisplayMediaStreamOptions): Promise<MediaStream>;
   getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
   /** The frames of a capture track, for the encode worker. */
-  readFrames(track: MediaStreamTrack): ReadableStream<VideoFrame>;
+  readFrames(track: MediaStreamTrack, path?: CameraFramePath): ReadableStream<VideoFrame>;
   createEncoder(handlers: EncodeHandlers): EncodeClient;
   errorCode(error: unknown): string;
   setTimeout(callback: () => void, ms: number): number;
@@ -639,11 +639,12 @@ export function createPublisher(
     const path = selectCameraFramePath({
       workerTrackProcessor: capabilities.trackProcessor,
       pageTrackProcessor: trackProcessorConstructor() !== undefined,
+      hideRotation: surface === "camera" && cameraFramesHideRotation(),
     });
     console.info(`screen share: camera frames read by ${path}`);
     return path === "worker"
       ? { input: { cameraTrack: capturedTrack }, path }
-      : { input: { readable: dependencies.readFrames(capturedTrack) }, path };
+      : { input: { readable: dependencies.readFrames(capturedTrack, path) }, path };
   };
 
   /** The encoders the page runs, for the host's lifecycle log (test 0.0.1 #47). */
@@ -1267,8 +1268,8 @@ function browserDependencies(track: MediaTrack): ShareControllerDependencies {
     start: (settings, handlers, encoder) => startPublication(track, settings, handlers, encoder),
     getDisplayMedia: (options) => navigator.mediaDevices.getDisplayMedia(options),
     getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
-    readFrames: (track) => {
-      const Processor = trackProcessorConstructor();
+    readFrames: (track, path) => {
+      const Processor = path === "video" ? undefined : trackProcessorConstructor();
       return Processor === undefined ? cameraFrames(track) : new Processor({ track }).readable;
     },
     createEncoder: (handlers) => createEncodeClient(handlers),
