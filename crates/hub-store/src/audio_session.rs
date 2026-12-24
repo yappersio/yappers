@@ -18,8 +18,8 @@
 //! count only sessions inside their horizon: those still active and the recently ended ones
 //! that still fence their controls.
 //!
-//! The live-audio responder takes a session id without a row for a DM call ring
-//! (`hub-app`'s `audio_runtime`). A dropped id gains nothing there: a ring is admitted on its
+//! The live-audio responder takes a session id without a row, or whose row is an offer nobody
+//! answered, for a DM call ring (`hub-app`'s `audio_runtime`). A dropped id gains nothing there: a ring is admitted on its
 //! own terms, the same as under any fresh id the caller could pick.
 
 use hub_core::{

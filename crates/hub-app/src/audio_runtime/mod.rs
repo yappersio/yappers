@@ -4,8 +4,9 @@
 //! A DIRECT session is admitted against its durable accepted audio controls,
 //! or -- a DM call ring (`ring_admission.rs`, `docs/design/dm-calls.md`) --
 //! against the accepted contact before anyone answers. The responder tells
-//! them apart by the store: a session id with a durable audio session record
-//! is the former, any other the latter.
+//! them apart by the store: a session id whose durable audio session record
+//! was answered is the former, any other the latter. An offer nobody answered
+//! admits no session, so it must not stand in the way of a ring either.
 
 pub(crate) mod admission;
 mod media_crypto;
@@ -111,7 +112,7 @@ use hub_net::{
         AudioSessionResponderAuth, PreparedAudioResponder,
     },
 };
-use hub_store::{AudioSessionRecord, AudioSessionRole};
+use hub_store::{AudioSessionRecord, AudioSessionRole, AudioSessionState};
 
 use crate::HubApp;
 
@@ -182,13 +183,13 @@ impl AudioSessionResponderAuthService {
     }
 
     /// Whether `session_id` is a DM call ring: no durable audio session is
-    /// recorded for it (see the module doc).
+    /// recorded for it, or only an offer (see the module doc).
     fn is_ring(&self, session_id: AudioSessionId) -> Result<bool, AudioHandshakeError> {
         self.app
             .store()
             .audio_sessions()
             .get(self.local_account_id, session_id)
-            .map(|record| record.is_none())
+            .map(|record| record.is_none_or(|record| record.state == AudioSessionState::Offered))
             .map_err(|_| AudioHandshakeError::Rejected("audio authority unavailable"))
     }
 
