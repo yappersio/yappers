@@ -110,7 +110,8 @@ const REDIAL_PAUSE: Duration = Duration::from_secs(1);
 
 /// #8: the same for a device that answered and refused the ring, or did not
 /// finish its handshake: asking it often gains nothing, yet a phone that just
-/// woke may refuse only while it starts.
+/// woke may refuse only while it starts, and waits ten seconds for its ring
+/// (`push_registration`'s `CALL_RING_WAIT`).
 const REDIAL_REFUSED: Duration = Duration::from_secs(5);
 
 /// How much longer a callee device rings than its caller, for a caller that
@@ -489,6 +490,8 @@ impl LiveTransport {
 pub(crate) struct DmCallRuntime {
     state: Mutex<DmCallState>,
     view: watch::Sender<Option<DmCallView>>,
+    /// Told of every ring this device answered without ringing.
+    turned_away: watch::Sender<()>,
 }
 
 impl Default for DmCallRuntime {
@@ -496,6 +499,7 @@ impl Default for DmCallRuntime {
         Self {
             state: Mutex::default(),
             view: watch::Sender::new(None),
+            turned_away: watch::Sender::new(()),
         }
     }
 }
@@ -784,6 +788,12 @@ impl DmCallUseCases {
     #[must_use]
     pub fn subscribe(&self) -> watch::Receiver<Option<DmCallView>> {
         self.runtime().view.subscribe()
+    }
+
+    /// Follows the rings this device turns away without ringing: from a
+    /// caller it holds off, or while it is in another call.
+    pub(crate) fn subscribe_turned_away(&self) -> watch::Receiver<()> {
+        self.runtime().turned_away.subscribe()
     }
 
     /// Runs `join` -- joining a Space voice channel -- unless a DM call
@@ -1100,6 +1110,7 @@ fn incoming_ring(
         .is_some_and(|transport| runtime.ring_refused(app, transport, peer_account_id))
     {
         link::answer(session, CallSignal::Decline);
+        runtime.turned_away.send_replace(());
         return;
     }
     let now_ms = wall_ms();
@@ -1155,6 +1166,7 @@ fn incoming_ring(
     };
     let Some(receiver) = receiver else {
         link::answer(session, CallSignal::Busy);
+        runtime.turned_away.send_replace(());
         // L4: a peer ringing again and again through this device's call is
         // held off after the first busy answer.
         runtime

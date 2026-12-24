@@ -594,6 +594,138 @@ async fn a_slow_handshake_is_left_to_finish() {
     records_until(&alice, 1).await;
 }
 
+/// `bob`'s account network as a push wake finds it, without a mailbox.
+async fn wake_network(
+    bob: &Device,
+    account_id: AccountId,
+) -> crate::push_registration::PushNetwork {
+    crate::push_registration::PushNetwork {
+        app: Arc::clone(&bob.app),
+        endpoint: EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[92; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap(),
+        device: Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap()),
+        account_id,
+        poll: None,
+    }
+}
+
+/// The push comes before the ring: the caller dials the phone only once its
+/// push woke it.
+#[tokio::test(start_paused = true)]
+async fn a_call_wake_returns_the_ring_that_comes_seconds_later() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    let wake = wake_network(&bob, account(2)).await;
+    let woken = Instant::now();
+    let ring = async {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        alice
+            .app
+            .dm_calls()
+            .start(account(2), live_audio_media_channel().1)
+            .unwrap()
+    };
+    let (outcome, started) = tokio::join!(
+        wake.handle_push_wake(hub_core::push::PushWakeClass::CALL, Duration::from_secs(25)),
+        ring
+    );
+    let call = outcome.incoming_call.expect("the wake waits for the ring");
+    assert_eq!(call.call_id, started.call_id);
+    assert!(!outcome.timed_out);
+    let waited = woken.elapsed();
+    assert!(
+        (Duration::from_secs(5)..Duration::from_secs(6)).contains(&waited),
+        "it returns with the ring, not at its bound: {waited:?}"
+    );
+
+    // A second push finds the ring here and returns at once.
+    let again = Instant::now();
+    let outcome = wake
+        .handle_push_wake(hub_core::push::PushWakeClass::CALL, Duration::from_secs(25))
+        .await;
+    assert_eq!(outcome.incoming_call.unwrap().call_id, started.call_id);
+    assert!(again.elapsed() < Duration::from_millis(100));
+
+    // The ring is another account's to a wake of this one.
+    let other = wake_network(&bob, account(9)).await;
+    let outcome = other
+        .handle_push_wake(hub_core::push::PushWakeClass::CALL, Duration::from_secs(1))
+        .await;
+    assert!(outcome.incoming_call.is_none());
+}
+
+/// A caller this phone holds off never rings it, and its push rings it no
+/// longer than it takes to turn the ring away.
+#[tokio::test(start_paused = true)]
+async fn a_call_wake_ends_with_the_ring_it_turns_away() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let alice_laptop = device(&network, 1, 12);
+    let bob = device(&network, 2, 21);
+    let wake = wake_network(&bob, account(2)).await;
+    let first = alice
+        .app
+        .dm_calls()
+        .start(account(2), live_audio_media_channel().1)
+        .unwrap();
+    view_until(&bob, ringing).await;
+    bob.app.dm_calls().decline(first.call_id).unwrap();
+    view_until(&bob, idle).await;
+
+    let woken = Instant::now();
+    let (outcome, ()) = tokio::join!(
+        wake.handle_push_wake(hub_core::push::PushWakeClass::CALL, Duration::from_secs(25)),
+        async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            alice_laptop
+                .app
+                .dm_calls()
+                .start(account(2), live_audio_media_channel().1)
+                .unwrap();
+        }
+    );
+    assert!(outcome.incoming_call.is_none());
+    assert!(!outcome.timed_out);
+    assert!(
+        woken.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        woken.elapsed()
+    );
+    assert_eq!(bob.records.borrow().len(), 1, "it left no call behind");
+}
+
+/// A caller that hung up before the phone was awake leaves it waiting only
+/// this long, and a shorter native budget less.
+#[tokio::test(start_paused = true)]
+async fn a_call_wake_without_a_ring_ends_within_its_bound() {
+    let network = Arc::new(MemoryNetwork::default());
+    let bob = device(&network, 2, 21);
+    let wake = wake_network(&bob, account(2)).await;
+    for (budget, bound) in [(25, 10), (3, 3)] {
+        let woken = Instant::now();
+        let outcome = wake
+            .handle_push_wake(
+                hub_core::push::PushWakeClass::CALL,
+                Duration::from_secs(budget),
+            )
+            .await;
+        let waited = woken.elapsed();
+        assert!(outcome.incoming_call.is_none());
+        assert!(!outcome.timed_out, "the fetch itself ended in time");
+        assert!(
+            waited >= Duration::from_secs(bound)
+                && waited < Duration::from_secs(bound) + Duration::from_millis(100),
+            "{waited:?}"
+        );
+    }
+}
+
 /// D7: a callee device whose build lacks the call protocol refuses the dial
 /// in the handshake. With no device rung, the call is unavailable and says
 /// the callee needs to update, an offline device beside it or not.

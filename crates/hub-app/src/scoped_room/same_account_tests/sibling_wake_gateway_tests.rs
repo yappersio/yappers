@@ -573,11 +573,11 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
     pc_net
         .push_network()
         .unwrap()
-        .handle_push_wake(PushWakeClass::CALL, Duration::from_secs(20))
+        .handle_push_wake(PushWakeClass::CALL, Duration::from_secs(1))
         .await;
     assert!(
         wake_started.elapsed() < Duration::from_secs(3),
-        "a call returns after its fetch, never waiting for a Space window"
+        "a call waits for its ring within its budget, never for a Space window"
     );
     assert!(
         !account_sync.has_changed().unwrap(),
