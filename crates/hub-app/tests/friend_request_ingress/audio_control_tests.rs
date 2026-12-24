@@ -28,6 +28,8 @@ use tokio::time::{sleep, timeout};
 
 #[path = "dm_call_authority_tests.rs"]
 mod dm_call_authority_tests;
+#[path = "dm_call_offer_tests.rs"]
+mod dm_call_offer_tests;
 
 struct AcceptedPair {
     _sender_dir: tempfile::TempDir,
@@ -1315,7 +1317,7 @@ async fn dm_call_to_an_offline_peer_ends_unavailable() {
     let (caller, callee) = (&pair.caller, &pair.callee);
 
     // Where the callee's only device cannot be found, the call keeps calling
-    // (test round #8: redials at 10 s and 20 s) and ends unavailable when the
+    // (test round #8: it is dialed again and again) and ends unavailable when the
     // 30 s ring ends; nothing rings on the callee.
     let _offline = caller.app.dm_calls().attach_network(
         caller.router.endpoint().clone(),

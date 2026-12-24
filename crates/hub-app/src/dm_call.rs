@@ -20,8 +20,10 @@
 //! be reached is dialed again every [`REDIAL_UNREACHED`] within the ring, one
 //! dial at a time, so a phone that wakes for the call rings soon after it is
 //! on the network, and a call to a friend who is offline says "calling" until
-//! the ring ends and then ends unavailable; nothing is queued past the ring.
-//! A callee with no
+//! the ring ends and then ends unavailable. Beside the rings the caller
+//! queues one offer, whose mailbox copy wakes the callee's closed devices
+//! (`offer.rs`); it is withdrawn when the call is answered or ends, so
+//! nothing is queued past the ring. A callee with no
 //! device at all, a busy one, and one whose build lacks the call protocol
 //! end the call at once.
 //!
@@ -53,6 +55,7 @@ mod cooldown;
 mod link;
 #[cfg(test)]
 mod memory;
+mod offer;
 mod sibling_holds;
 #[cfg(test)]
 mod tests;
@@ -64,7 +67,7 @@ use std::{
 };
 
 use hub_core::{
-    ids::{AccountId, AudioSessionId, DeviceId, IrohEndpointId},
+    ids::{AccountId, AudioSessionId, DeliveryId, DeviceId, IrohEndpointId},
     manifest::ActiveDeviceEntry,
     ring_holds::{RingHold, RingHolds},
 };
@@ -82,6 +85,7 @@ use tokio_util::sync::CancellationToken;
 
 use cooldown::{RingCooldowns, RingEnd};
 use link::{LinkCommand, LinkEvent, LinkId, RingSession};
+use offer::{CallOffer, WithdrawnOffers};
 
 use crate::{
     HubApp, HubAudioAuthority, LiveAudioMediaIo, StateInvalidation, StateInvalidationScope,
@@ -383,6 +387,20 @@ impl DmCallTransport {
         }
     }
 
+    /// Queues the offer that wakes `peer_account_id`'s closed devices.
+    fn wake_offer(&self, app: &Arc<HubApp>, peer_account_id: AccountId) -> Option<CallOffer> {
+        match self {
+            Self::Live(live) => Some(CallOffer::send(
+                app,
+                live.account_id,
+                Arc::clone(&live.device),
+                peer_account_id,
+            )),
+            #[cfg(test)]
+            Self::Memory(_) => None,
+        }
+    }
+
     /// Dials `target` for call `call_id` and rings it; fails when it
     /// cannot be reached, refuses the handshake or lacks the protocol.
     async fn dial(
@@ -493,6 +511,7 @@ struct DmCallState {
     incoming_cooldowns: RingCooldowns,
     /// US-04: callees this device does not dial for a while.
     outgoing_cooldowns: RingCooldowns,
+    withdrawn_offers: WithdrawnOffers,
 }
 
 type RecordSink = Arc<dyn Fn(DmCallRecord) + Send + Sync>;
@@ -624,6 +643,17 @@ impl DmCallRuntime {
                 }),
             wall,
         )
+    }
+
+    /// Remembers that `offer`'s call was answered or ended (`offer.rs`).
+    pub(crate) fn offer_withdrawn(&self, offer: DeliveryId) {
+        self.state().withdrawn_offers.add(offer);
+    }
+
+    /// Whether `offer`'s call was answered or ended, so no copy of it may
+    /// leave any more.
+    pub(crate) fn is_offer_withdrawn(&self, offer: DeliveryId) -> bool {
+        self.state().withdrawn_offers.contains(offer)
     }
 
     /// Hands a call that never ran to the sink.
@@ -1482,11 +1512,20 @@ impl Call {
         }
         let (dialed_sender, mut dialed) = mpsc::unbounded_channel();
         let deadline = Instant::now() + DM_CALL_RING_TIMEOUT;
+        let has_devices = !targets.is_empty();
         self.dial_all(&transport, targets, &dialed_sender);
+        let mut offer = has_devices
+            .then(|| transport.wake_offer(&self.app, self.view.peer_account_id))
+            .flatten();
         // Only the dials hold the transport from here on; a redial finds it
         // gone once the network detached.
         let transport = Arc::downgrade(&transport);
         let outcome = loop {
+            if self.winner.is_some()
+                && let Some(offer) = offer.take()
+            {
+                offer.withdraw(&self.app);
+            }
             if self.winner.is_none() && self.pending_dials == 0 && self.links.is_empty() {
                 if self.lost_ring_authority {
                     self.end_reason = Some(DmCallEndReason::AuthorityChanged);
@@ -1561,6 +1600,9 @@ impl Call {
                 }
             }
         };
+        if let Some(offer) = offer.take() {
+            offer.withdraw(&self.app);
+        }
         // Queued successful dials own connections too; release them before the
         // record sink performs any filesystem work.
         drop(dialed);

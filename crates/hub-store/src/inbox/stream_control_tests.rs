@@ -310,6 +310,7 @@ fn enqueue_audio_offer(
         fixture.answerer_account,
         &[],
         AudioControl::Offer(offer),
+        None,
         entropy,
         |allocation, entropy| {
             encrypt_control(

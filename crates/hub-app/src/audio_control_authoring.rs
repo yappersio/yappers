@@ -3,19 +3,26 @@ use std::sync::Arc;
 use hub_core::{
     audio::{
         AUDIO_ACCEPT_CONTENT_TYPE, AUDIO_OFFER_CONTENT_TYPE, AUDIO_REJECT_CONTENT_TYPE,
-        AUDIO_STOP_CONTENT_TYPE, AudioAccept, AudioOffer, AudioParticipant, AudioReject, AudioStop,
+        AUDIO_STOP_CONTENT_TYPE, AudioAccept, AudioCodecProfile, AudioOffer, AudioParticipant,
+        AudioReject, AudioScope, AudioScopeKind, AudioSessionContext, AudioStop,
     },
     codec::encode_canonical_body,
-    ids::AccountId,
-    manifest::ManifestProofBytes,
-    wire::{ContentType, PacketKind, PayloadClass},
+    ids::{AccountId, AudioSessionId},
+    limits::{
+        AUDIO_AUTHORING_MAX_DURATION_MS, AUDIO_CHANNELS, AUDIO_FRAME_DURATION_MS,
+        AUDIO_MAX_BITRATE_BPS, AUDIO_MIN_BITRATE_BPS, AUDIO_SAMPLE_RATE_HZ,
+    },
+    manifest::DeviceManifest,
+    wire::{ContentType, PacketKind, PayloadClass, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, PacketMetadata, encrypt_packet_for_devices};
-use hub_store::{AudioControl, OutboxDelivery, SenderSelector};
+use hub_store::{
+    AudioControl, OutboxDelivery, SenderSelector, mailbox::send_intent::PacketSendOptions,
+};
 
 use crate::{
-    HubApp,
-    friend_ingress::validate_manifest_proof,
+    HubApp, LocalManifestAuthority,
+    friend_ingress::validate_local_manifest_authority,
     friend_packet_authoring::{require_accepted_contact, validate_local_device},
 };
 
@@ -31,29 +38,133 @@ impl<'app> AudioControlAuthoring<'app> {
     pub fn offer<E: EntropySource>(
         &self,
         device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytes,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
         offer: AudioOffer,
         entropy: &mut E,
     ) -> Result<OutboxDelivery, AudioControlAuthoringError> {
         self.enqueue(
             device,
-            local_manifest_proof,
+            local_manifest_authority.into(),
             OutboundAudioControl::Offer(offer),
+            None,
             entropy,
         )
+    }
+
+    /// The offer that wakes `peer_account`'s closed devices for a DM call: it names one of the
+    /// peer's current devices and lives for `life_ms`. Its session id is its own, never the
+    /// call's: a callee keeps a row under an offer's id, and releases up to 0.0.3 refuse a ring
+    /// whose id has one.
+    pub(crate) fn call_offer<E: EntropySource>(
+        &self,
+        device: Arc<DeviceKeyBundle>,
+        local_account: AccountId,
+        peer_account: AccountId,
+        now_ms: u64,
+        life_ms: u64,
+        entropy: &mut E,
+    ) -> Result<OutboxDelivery, AudioControlAuthoringError> {
+        let local = self.app.current_manifest_authority(local_account)?;
+        let peer = self.peer_manifest(local_account, peer_account)?;
+        let answerer = peer
+            .id_body
+            .active_devices
+            .as_slice()
+            .first()
+            .ok_or(AudioControlAuthoringError::PeerRouteUnavailable)?;
+        let mut session_id = [0_u8; AudioSessionId::BYTE_LEN];
+        entropy
+            .fill(&mut session_id)
+            .map_err(hub_store::OutboxStoreError::from)?;
+        let offer = AudioOffer {
+            version: WireVersion::new(),
+            context: AudioSessionContext {
+                session_id: AudioSessionId::from_bytes(session_id),
+                offerer: AudioParticipant {
+                    account_id: local_account,
+                    device_id: device.device_id(),
+                    device_generation: device.generation(),
+                    manifest_id: local.manifest().manifest_id,
+                },
+                answerer: AudioParticipant {
+                    account_id: peer_account,
+                    device_id: answerer.device_id,
+                    device_generation: answerer.device_generation,
+                    manifest_id: peer.manifest_id,
+                },
+                scope: AudioScope {
+                    kind: AudioScopeKind::DIRECT,
+                    room_id: None,
+                    room_authority: None,
+                },
+                codec_profile: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
+                channels: AUDIO_CHANNELS,
+                sample_rate_hz: AUDIO_SAMPLE_RATE_HZ,
+                frame_duration_ms: AUDIO_FRAME_DURATION_MS,
+                min_bitrate_bps: AUDIO_MIN_BITRATE_BPS,
+                max_bitrate_bps: AUDIO_MAX_BITRATE_BPS,
+                max_duration_ms: AUDIO_AUTHORING_MAX_DURATION_MS,
+            },
+            created_at_ms: now_ms,
+            expires_at_ms: now_ms.saturating_add(life_ms),
+            ext: Default::default(),
+        };
+        let mut intent_seed = [0; 32];
+        entropy
+            .fill(&mut intent_seed)
+            .map_err(hub_store::OutboxStoreError::from)?;
+        let mailbox = PacketSendOptions {
+            intent_seed,
+            receipts_allowed: crate::mailbox::receipts::receipt_emission_enabled(
+                self.app.store(),
+                local_account,
+            )
+            .map_err(|error| hub_store::OutboxStoreError::Mailbox(Box::new(error)))?,
+        };
+        self.enqueue(
+            device,
+            local.into(),
+            OutboundAudioControl::Offer(offer),
+            Some(mailbox),
+            entropy,
+        )
+    }
+
+    /// The peer's current manifest from its governance, else the one its card carries.
+    fn peer_manifest(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) -> Result<DeviceManifest, AudioControlAuthoringError> {
+        if let Ok(manifest) = crate::delivery_retry::recipient_devices::current_manifest(
+            self.app,
+            local_account,
+            peer_account,
+        ) {
+            return Ok(manifest);
+        }
+        Ok(self
+            .app
+            .store()
+            .hub_cards()
+            .current(peer_account)?
+            .ok_or(AudioControlAuthoringError::PeerRouteUnavailable)?
+            .manifest()
+            .clone())
     }
 
     pub fn accept<E: EntropySource>(
         &self,
         device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytes,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
         accept: AudioAccept,
         entropy: &mut E,
     ) -> Result<OutboxDelivery, AudioControlAuthoringError> {
         self.enqueue(
             device,
-            local_manifest_proof,
+            local_manifest_authority.into(),
             OutboundAudioControl::Accept(accept),
+            None,
             entropy,
         )
     }
@@ -61,14 +172,15 @@ impl<'app> AudioControlAuthoring<'app> {
     pub fn reject<E: EntropySource>(
         &self,
         device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytes,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
         reject: AudioReject,
         entropy: &mut E,
     ) -> Result<OutboxDelivery, AudioControlAuthoringError> {
         self.enqueue(
             device,
-            local_manifest_proof,
+            local_manifest_authority.into(),
             OutboundAudioControl::Reject(reject),
+            None,
             entropy,
         )
     }
@@ -76,14 +188,15 @@ impl<'app> AudioControlAuthoring<'app> {
     pub fn stop<E: EntropySource>(
         &self,
         device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytes,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
         stop: AudioStop,
         entropy: &mut E,
     ) -> Result<OutboxDelivery, AudioControlAuthoringError> {
         self.enqueue(
             device,
-            local_manifest_proof,
+            local_manifest_authority.into(),
             OutboundAudioControl::Stop(stop),
+            None,
             entropy,
         )
     }
@@ -91,11 +204,12 @@ impl<'app> AudioControlAuthoring<'app> {
     fn enqueue<E: EntropySource>(
         &self,
         device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytes,
+        local_manifest_authority: LocalManifestAuthority,
         control: OutboundAudioControl,
+        mailbox: Option<PacketSendOptions>,
         entropy: &mut E,
     ) -> Result<OutboxDelivery, AudioControlAuthoringError> {
-        let local = validate_manifest_proof(&local_manifest_proof)?;
+        let local = validate_local_manifest_authority(local_manifest_authority)?;
         let local_account = local.manifest.id_body.account_id;
         validate_local_device(self.app, &local.manifest, &device)?;
         let local_participant = AudioParticipant {
@@ -106,12 +220,7 @@ impl<'app> AudioControlAuthoring<'app> {
         };
         let peer_account = control.peer_account(local_participant)?;
         require_accepted_contact(self.app, local_account, peer_account)?;
-        let peer_route = self
-            .app
-            .store()
-            .hub_cards()
-            .current(peer_account)?
-            .ok_or(AudioControlAuthoringError::PeerRouteUnavailable)?;
+        let peer_manifest = self.peer_manifest(local_account, peer_account)?;
         let payload = control.encode()?;
         let content_type = ContentType::new(control.content_type().to_owned())
             .map_err(|_| AudioControlAuthoringError::InvalidProtocolConstant)?;
@@ -124,19 +233,20 @@ impl<'app> AudioControlAuthoring<'app> {
             self.app,
             local_account,
             peer_account,
-            peer_route.manifest(),
+            &peer_manifest,
         );
         let delivery = self.app.store().outbox().enqueue_new_audio_control(
             sender,
             peer_account,
             local.manifest.id_body.governance_heads.as_slice(),
             control.as_store_control(),
+            mailbox,
             entropy,
             |allocation, entropy| {
                 encrypt_packet_for_devices(
                     &device,
                     &local.manifest,
-                    peer_route.manifest(),
+                    &peer_manifest,
                     &recipients,
                     PacketMetadata {
                         delivery_id: allocation.delivery_id,
@@ -256,6 +366,8 @@ pub enum AudioControlAuthoringError {
     #[error(transparent)]
     FriendIngress(#[from] crate::FriendIngressError),
     #[error(transparent)]
+    LocalAuthority(#[from] crate::ManifestAuthorityError),
+    #[error(transparent)]
     HubCard(#[from] hub_store::HubCardStoreError),
     #[error(transparent)]
     Outbox(#[from] hub_store::OutboxStoreError),
@@ -277,11 +389,7 @@ impl From<crate::FriendPacketAuthoringError> for AudioControlAuthoringError {
 
 #[cfg(test)]
 mod tests {
-    use hub_core::{
-        audio::{AudioScope, AudioSessionContext},
-        ids::AudioSessionId,
-        wire::{AudioCodecProfile, AudioScopeKind, WireVersion},
-    };
+    use hub_core::{ids::AudioSessionId, manifest::ManifestProofBytes, wire::WireVersion};
 
     use super::*;
     use crate::friend_private_decision::lifecycle_tests::{
@@ -308,7 +416,7 @@ mod tests {
         (operations, documents)
     }
 
-    /// P-ACCOUNT-LOG AL2: a call ring is an activity row, never an account operation: the
+    /// P-ACCOUNT-LOG AL2: a call ring is an index row, never an account operation: the
     /// account log, its documents and its stored view stay as they were.
     #[test]
     fn a_call_ring_writes_no_account_operation() {
@@ -377,8 +485,9 @@ mod tests {
             app.store().packet_activity().count(account).unwrap(),
             rows + 1
         );
+        // The index keeps its row, which the delivery's receipt is found by; no list shows it.
         assert!(
-            app.activity()
+            !app.activity()
                 .recent(account, 50)
                 .unwrap()
                 .iter()

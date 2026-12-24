@@ -1656,7 +1656,15 @@ impl<'app> DeliveryRetry<'app> {
             now_ms,
         } = tail;
         let mut report = DeliveryRetryReport::default();
-        let mut grace = Box::pin(tokio::time::sleep(DIRECT_RECEIPT_GRACE));
+        // A call rings for half a minute: its offer's copy, which wakes the friend's closed
+        // phone, waits for the silent devices only as long as a hedged copy does.
+        let wakes_for_call =
+            envelope.content_type.as_str() == hub_core::audio::AUDIO_OFFER_CONTENT_TYPE;
+        let mut grace = Box::pin(tokio::time::sleep(if wakes_for_call {
+            MAILBOX_HEDGE_DELAY
+        } else {
+            DIRECT_RECEIPT_GRACE
+        }));
         loop {
             let event = tokio::select! {
                 biased;
@@ -1699,10 +1707,13 @@ impl<'app> DeliveryRetry<'app> {
         }
         // A dial still silent when the grace ended reached no device in time: until its wait
         // ends, its device gets each packet by the mailbox copy, not by a dial of its own.
-        for silent in dials.iter().take(DIRECT_FAN_OUT_IN_FLIGHT) {
-            self.app
-                .unreachable_devices
-                .note_unreachable(silent.endpoint);
+        // The short wait of a call's offer proves no such thing.
+        if !wakes_for_call {
+            for silent in dials.iter().take(DIRECT_FAN_OUT_IN_FLIGHT) {
+                self.app
+                    .unreachable_devices
+                    .note_unreachable(silent.endpoint);
+            }
         }
         drop(dials);
         if leaves_unanswered_devices(&envelope, &answered) {

@@ -160,6 +160,12 @@ impl DeliveryRetry<'_> {
         envelope: &hub_core::packet::PacketEnvelope,
         now_ms: u64,
     ) -> Result<MailboxMaintenance, DeliveryRetryError> {
+        // A call's offer whose call was answered or ended wakes nobody any more.
+        if envelope.content_type.as_str() == hub_core::audio::AUDIO_OFFER_CONTENT_TYPE
+            && self.app.dm_calls.is_offer_withdrawn(envelope.delivery_id)
+        {
+            return Ok(MailboxMaintenance::NotDue);
+        }
         let direct_message = crate::message_history::is_direct_message_packet(envelope);
         let delivery = crate::latency_trace::Short(envelope.delivery_id.as_bytes());
         if direct_message {

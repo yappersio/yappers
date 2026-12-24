@@ -244,12 +244,16 @@ impl<'store> OutboxRepository<'store> {
         )
     }
 
+    /// Enqueues one audio control with its session row. `mailbox` lets a copy of it go to the
+    /// peer's mailbox too; without it the control travels only over a live connection.
+    #[allow(clippy::too_many_arguments)]
     pub fn enqueue_new_audio_control<E, F>(
         &self,
         sender: SenderSelector,
         to_account: AccountId,
         expected_frontier: &[GovernanceOpId],
         control: crate::AudioControl<'_>,
+        mailbox: Option<crate::mailbox::send_intent::PacketSendOptions>,
         entropy: &mut E,
         mut build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
@@ -269,7 +273,15 @@ impl<'store> OutboxRepository<'store> {
             None,
             Some(expected_frontier),
             Some(control),
-            None,
+            mailbox.map(|mailbox| EnqueueEffects {
+                profile_publication: None,
+                follow_up: None,
+                archive: None,
+                mailbox: Some(mailbox),
+                acceptance: None,
+                dm_history_share: None,
+                resync_answer: false,
+            }),
         )
     }
 
