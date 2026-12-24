@@ -337,6 +337,63 @@ describe("startDmCall", () => {
     expect(store.getState().state).toBe(before);
   });
 
+  it("answers the friend's own ring when both call at once", async () => {
+    const store = activeStore();
+    vi.mocked(dmCallStart).mockRejectedValue({ code: "already_in_call" });
+    vi.mocked(dmCallState).mockResolvedValue(state({ call: RING }));
+    vi.mocked(dmCallAccept).mockResolvedValue(state({ call: { ...IN_CALL, direction: "incoming" } }));
+    const { deps: value, notices } = deps();
+
+    await startDmCall(store, PEER, false, value);
+
+    expect(dmCallAccept).toHaveBeenCalledWith(CALL_ID, OWNER, false);
+    expect(notices).toEqual([]);
+    expect(store.getState().state.call?.phase).toBe("in_call");
+  });
+
+  it("answers the ring already showing when its caller is called", async () => {
+    const store = activeStore(state({ call: RING }));
+    vi.mocked(dmCallAccept).mockResolvedValue(state({ call: { ...IN_CALL, direction: "incoming" } }));
+    const { arbiter } = passThrough({ status: "noop" });
+    // Only the start finds the ring in the way; the accept goes through.
+    const { arbiter: accepts } = passThrough();
+    const { deps: value } = deps({ run: (intent, voice, act, current) =>
+      (intent.kind === "startDm" ? arbiter : accepts).run(intent, voice, act, current) });
+
+    await startDmCall(store, PEER, false, value);
+
+    expect(dmCallStart).not.toHaveBeenCalled();
+    expect(dmCallAccept).toHaveBeenCalledTimes(1);
+  });
+
+  it("still tells that another call is in the way", async () => {
+    const store = activeStore();
+    vi.mocked(dmCallStart).mockRejectedValue({ code: "already_in_call" });
+    vi.mocked(dmCallState).mockResolvedValue(state({ call: { ...RING, peerAccountId: "d".repeat(64) } }));
+    const { deps: value, notices } = deps();
+
+    await startDmCall(store, PEER, false, value);
+
+    expect(dmCallAccept).not.toHaveBeenCalled();
+    expect(notices).toEqual([{ tone: "warning", title: enCatalog.calls.errorMessage("already_in_call") }]);
+  });
+
+  it("does not answer a crossing ring once Cancel was pressed or the microphone was refused", async () => {
+    const store = activeStore();
+    vi.mocked(dmCallStart).mockImplementation(async () => {
+      cancelStartingDmCall(store);
+      throw { code: "already_in_call" };
+    });
+    vi.mocked(dmCallState).mockResolvedValue(state({ call: RING }));
+    await startDmCall(store, PEER, false, deps().deps);
+    expect(dmCallAccept).not.toHaveBeenCalled();
+
+    const refused = activeStore();
+    await startDmCall(refused, PEER, false,
+      deps(undefined, async () => ({ microphone: false, camera: false })).deps);
+    expect(dmCallAccept).not.toHaveBeenCalled();
+  });
+
   it("shows the declined try-later refusal and keeps the call button usable", async () => {
     const store = activeStore();
     vi.mocked(dmCallStart).mockRejectedValue({ code: "dm_call_declined_try_later" });

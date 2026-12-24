@@ -38,7 +38,7 @@ import { voiceSideOf } from "../../scopedSpaces/scopedVoiceActions";
 import { scopedVoiceToggledFlags } from "../../scopedSpaces/scopedVoiceModel";
 import { scopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
 
-import { dmCallHasControls, dmCallNeedsPermission } from "./dmCallModel";
+import { dmCallHasControls, dmCallNeedsPermission, dmCallStage } from "./dmCallModel";
 import { nextDmCallGeneration, type DmCallCommand, type DmCallStore } from "./dmCallStore";
 import { resolveDmCallOwner } from "./dmCallBinding";
 
@@ -100,7 +100,21 @@ async function runDmCallCommand(
   }
 }
 
-/** Calls a friend. A voice channel or another call in the way is ended first, after asking. */
+/** How a start is refused when the friend's own ring took the one call place first. */
+const CROSSED_REFUSALS: ReadonlySet<string> = new Set(["already_in_call", "dm_call_state_changed"]);
+
+/** The call `peerAccountId` rings this device with, unanswered here; else `null`. */
+function ringFrom(state: DmCallState, peerAccountId: string): string | null {
+  const { call } = state;
+  return call !== null && call.peerAccountId === peerAccountId && dmCallStage(call) === "incoming"
+    ? call.callId : null;
+}
+
+/**
+ * Calls a friend. A voice channel or another call in the way is ended first, after asking. Two
+ * people who call each other at once both want the same call: the friend's ring that got here
+ * first is answered instead of refused.
+ */
 export async function startDmCall(
   store: DmCallStore,
   peerAccountId: string,
@@ -109,6 +123,8 @@ export async function startDmCall(
 ): Promise<void> {
   let initiated: string | null = null;
   let cancelled = false;
+  /** This person wants the call and may speak in it: a ring from the friend is that call. */
+  let wanted = false;
   const started = await runDmCallCommand(store, deps, "start", async (current, owner) => {
     const result = await deps.arbiter.run(
       { kind: "startDm", peerAccountId },
@@ -128,7 +144,16 @@ export async function startDmCall(
         if (!current()) return null;
         store.getState().setAllow(null);
         if (!permission.microphone || !live()) return null;
-        const response = await dmCallStart(peerAccountId, owner, video && permission.camera);
+        wanted = true;
+        let response: Awaited<ReturnType<typeof dmCallStart>>;
+        try {
+          response = await dmCallStart(peerAccountId, owner, video && permission.camera);
+        } catch (error) {
+          if (!CROSSED_REFUSALS.has(commandErrorCode(error))) throw error;
+          const crossed = await dmCallState().catch(() => null);
+          if (!current() || crossed === null || ringFrom(crossed, peerAccountId) === null) throw error;
+          return crossed;
+        }
         if (!current()) return null;
         initiated = response.initiation.callId;
         store.getState().noteInitiated(response.initiation);
@@ -136,11 +161,17 @@ export async function startDmCall(
       },
       current,
     );
+    if (result.status === "noop") wanted = true;
     return result.status === "done" ? result.value : null;
   }).finally(() => {
     cancelled = store.getState().outgoing?.cancelled === true;
     store.getState().endOutgoing();
   });
+  const ring = ringFrom(store.getState().state, peerAccountId);
+  if (ring !== null) {
+    if (wanted && !cancelled) await acceptDmCall(store, ring, video, deps);
+    return;
+  }
   const call = store.getState().state.call;
   if (!started || call?.callId !== initiated || call?.direction !== "outgoing") return;
   // Cancel pressed while the start was on its way: the call it made ends at once.
