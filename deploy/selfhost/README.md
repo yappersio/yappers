@@ -44,15 +44,14 @@ To run the same services with Docker instead, see the
 ## Install
 
 ```bash
-v=v0.0.2 # the published release tag to install
+v=v0.0.3 # the published release tag to install
 b=https://github.com/yappersio/yappers-releases/releases/download/$v
 curl --proto '=https' --tlsv1.2 -fsSL -O "$b/selfhost-install.sh" -O "$b/SHA256SUMS" \
   && grep -E ' \*?selfhost-install\.sh$' SHA256SUMS | sha256sum -c - \
   && sudo bash selfhost-install.sh --version "$v" --domain relay.example.org --email you@example.org
 ```
 
-The downloads come from the public releases repository `yappersio/yappers-releases` (the
-source repository stays private until the beta ends); the installer is the only file you run
+The downloads come from the public releases repository `yappersio/yappers-releases`; the installer is the only file you run
 before its checksum is checked, and it checks every binary it fetches the same way. The
 one-liner stops at the first failed step, so a bad checksum runs nothing.
 
@@ -85,7 +84,7 @@ catalog source every time, and refreshes `/etc/yappers/server-link.txt`. The ins
 `qrencode` with the other packages; if it is missing, the command prints the text link alone.
 
 The mailbox accepts `HUB_MAILBOX_PUSH_GATEWAY` or `--push-gateway <https URL>`;
-`--no-push` disables wakes explicitly. The coordinator must pin the official default
+`--no-push` disables wakes explicitly. The app's build must pin the official default
 at `OFFICIAL_PUSH_GATEWAY` in the server CLI; until supplied, startup warns once when push is off.
 For a gateway on this host, see [the gateway installer](../hub-push-gateway/README.md).
 Delivery custody works without push. Startup emits `mailbox_store_id`, `mailbox_service_key`, `mailbox_endpoint_id`,
@@ -218,7 +217,7 @@ so copy the whole `deploy/selfhost` folder to the server:
 sudo bash relay-node.sh --domain us-1.relay.yappers.io --email ops@yappers.io --harden
 # With the mailbox, pinned to one release (or dir:<folder> for ready binaries):
 sudo bash relay-node.sh --domain eu-2.relay.yappers.io --email ops@yappers.io --with-mailbox \
-  --version v0.0.2
+  --version v0.0.3
 ```
 
 Project nodes are named `<region>-<n>.relay.yappers.io` (`eu-1`, `us-1`, `us-2`, `ap-1`); the
@@ -307,7 +306,7 @@ The installer keeps an existing managed chrony service, otherwise installs syste
 no answering source produces a warning. Inspect with `journalctl -u yappers-time-sync.service`.
 Mailbox signed timestamps require a synchronized host clock; its startup does not expose a time endpoint.
 
-The coordinator can apply exactly the same setup to an existing server with the standalone script:
+You can apply exactly the same setup to an existing server with the standalone script:
 `sudo bash deploy/selfhost/time-sync.sh install`. To request a resync and source/offset diagnostic once,
 run `sudo /usr/local/lib/yappers-selfhost/time-sync.sh resync`. These commands change the server's time service;
 creating this script does not deploy or run them.

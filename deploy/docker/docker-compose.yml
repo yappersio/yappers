@@ -1,6 +1,6 @@
 name: yappers-selfhost
 
-# Published images; no source needed. YAPPERS_VERSION is the release tag to run (v0.0.2) and
+# Published images; no source needed. YAPPERS_VERSION is the release tag to run (v0.0.3) and
 # YAPPERS_IMAGE_REGISTRY the registry path that holds them. Defaults: latest, and the
 # placeholder below, which the owner replaces with the real GHCR owner before publishing.
 # To build the images locally from the release binaries instead, add

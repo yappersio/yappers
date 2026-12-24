@@ -29,7 +29,7 @@ and the mailbox keeps its data in a named volume instead of `/var/lib/yappers-ma
 # Download docker-compose.yml (and server-link.sh) from the release or this folder, then:
 export DOMAIN=relay.example.org
 export EMAIL=you@example.org
-export YAPPERS_VERSION=v0.0.2   # the release tag; or put it in a .env file
+export YAPPERS_VERSION=v0.0.3   # the release tag; or put it in a .env file
 docker compose up -d
 docker compose ps
 ```
@@ -123,7 +123,7 @@ to `docker-compose.yml`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `YAPPERS_VERSION` | `latest` | Image tag to run, the release tag such as `v0.0.2`; pin it |
+| `YAPPERS_VERSION` | `latest` | Image tag to run, the release tag such as `v0.0.3`; pin it |
 | `YAPPERS_IMAGE_REGISTRY` | `ghcr.io/OWNER` | Registry path of the published images (placeholder until the owner publishes) |
 | `DOMAIN` | required | Public DNS name of the relay and mailbox |
 | `EMAIL` | empty | Let's Encrypt contact; required with `TLS_MODE=acme` |
@@ -275,7 +275,7 @@ image runs as root with only the capabilities it needs to drop to its bot users)
   same check as `deploy/server/install.sh`.
 
 ```bash
-YAPPERS_VERSION=v0.0.2 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+YAPPERS_VERSION=v0.0.3 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
 The build needs network access to github.com and the Debian mirrors. The base image is

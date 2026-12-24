@@ -10,7 +10,7 @@ Harassment, sexual advances, insults, threats, discriminatory behavior and
 publishing private information without permission are unacceptable. These
 standards apply in project spaces and when representing the project elsewhere.
 
-Report concerns privately to contact@yappers.io once the owner activates it.
+Report concerns privately to contact@yappers.io.
 Maintainers must protect reporters' privacy, investigate fairly and explain
 moderation decisions. They may remove inappropriate material and reject
 contributions.

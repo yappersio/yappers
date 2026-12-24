@@ -12,7 +12,7 @@
 # Both read the release's VERSION file, which the signatures cover, and refuse a release whose
 # VERSION is not the requested tag: a signed file of another release never passes for this one.
 #
-# Environment: VERSION (release tag such as v0.0.2), TARGETARCH (amd64 or arm64, set by
+# Environment: VERSION (release tag such as v0.0.3), TARGETARCH (amd64 or arm64, set by
 # buildx) and optionally RELEASES_REPO. The default below is the one place the Docker images
 # name the public releases repository; keep it equal to RELEASES_REPO in deploy/selfhost/install.sh.
 set -eu
@@ -31,9 +31,9 @@ fetch() {
         --max-filesize 209715200 -o "$2" "$1" || fail "download failed: $1"
 }
 
-: "${VERSION:?pass --build-arg VERSION=<release tag, for example v0.0.2>}"
+: "${VERSION:?pass --build-arg VERSION=<release tag, for example v0.0.3>}"
 printf '%s\n' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' ||
-    fail "VERSION '$VERSION' is no release tag such as v0.0.2"
+    fail "VERSION '$VERSION' is no release tag such as v0.0.3"
 printf '%s\n' "$RELEASES_REPO" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' ||
     fail "RELEASES_REPO '$RELEASES_REPO' is no owner/name"
 case ${TARGETARCH:-} in

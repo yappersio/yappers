@@ -187,7 +187,7 @@ verifies its signature with the update key, like the installer above.
 
 ```sh
 cd deploy/docker
-docker build --build-arg VERSION=v0.0.2 -f server.Dockerfile -t yappers/server .
+docker build --build-arg VERSION=v0.0.3 -f server.Dockerfile -t yappers/server .
 ```
 
 The image has no GUI libraries; it carries `node` and `python3` for bots. Create the key on
@@ -218,7 +218,7 @@ Or the `server` profile in `deploy/docker/docker-compose.yml` (put the key at
 
 ```sh
 cd deploy/docker
-export YAPPERS_VERSION=v0.0.2
+export YAPPERS_VERSION=v0.0.3
 DOMAIN=unused docker compose --profile server pull server
 DOMAIN=unused docker compose --profile server run --rm server init
 DOMAIN=unused docker compose --profile server up -d server
@@ -301,7 +301,7 @@ The update public key (`aQLkivKnkSRMANMAr2MIk+dQ8rTZwwOAdRgn1vw+DNI=`) is compil
 
 ```sh
 python deploy/server/sign-release.py --key /path/to/update-signing.key \
-  --version 0.0.2 --target x86_64-unknown-linux-gnu yappers-server
+  --version 0.0.3 --target x86_64-unknown-linux-gnu yappers-server
 ```
 
 Publish the binary and its `.sig` together.

@@ -2,9 +2,9 @@
 """Sign a yappers-server release binary for `yappers-server update`, or a release's SHA256SUMS.
 
 Usage:
-    python sign-release.py --key PATH/update-signing.key --version 0.0.2 \
+    python sign-release.py --key PATH/update-signing.key --version 0.0.3 \
         --target x86_64-unknown-linux-gnu yappers-server
-    python sign-release.py --key PATH/update-signing.key --version 0.0.2 --sums SHA256SUMS
+    python sign-release.py --key PATH/update-signing.key --version 0.0.3 --sums SHA256SUMS
 
 Writes `<file>.sig` next to the file: padded base64 of the raw 64-byte
 Ed25519 signature over

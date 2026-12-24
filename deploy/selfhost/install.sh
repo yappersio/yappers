@@ -14,8 +14,8 @@ umask 022
 
 # -- Release ----------------------------------------------------------------------------------
 
-# Where the binaries come from: the latest release of the public releases repository (the source
-# repository stays private until the beta ends), or --version. Each release carries hub-mailbox, iroh-relay and iroh-dns-server for Linux x86_64 and aarch64, built
+# Where the binaries come from: the latest release of the public releases repository,
+# or --version. Each release carries hub-mailbox, iroh-relay and iroh-dns-server for Linux x86_64 and aarch64, built
 # by its release workflow (which pins the relay's version), and SHA256SUMS over its files.
 RELEASES_REPO="${YAPPERS_RELEASES_REPO:-yappersio/yappers-releases}"
 
