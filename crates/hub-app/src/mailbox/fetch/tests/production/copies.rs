@@ -129,6 +129,79 @@ pub(crate) fn message_copies_at(
         encode_canonical_body(&packet).unwrap(),
     )
 }
+/// Copies of a peer's call offer that lives until `expires_at_ms`.
+pub(crate) fn offer_copies(
+    f: &Fixture,
+    id: u8,
+    created_at_ms: u64,
+    expires_at_ms: u64,
+) -> Vec<CanonicalBytes<Copy, 278762>> {
+    let participant = |account_id, device: &hub_crypto::DeviceKeyBundle, manifest_id| {
+        hub_core::audio::AudioParticipant {
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            manifest_id,
+        }
+    };
+    let offer = hub_core::audio::AudioOffer {
+        version: hub_core::wire::WireVersion::new(),
+        context: hub_core::audio::AudioSessionContext {
+            session_id: hub_core::ids::AudioSessionId::from_bytes([id; 16]),
+            offerer: participant(
+                f.peer.account(),
+                &f.peer.device,
+                f.peer.manifest().manifest_id,
+            ),
+            answerer: participant(
+                f.local.account(),
+                &f.local.device,
+                f.local.manifest().manifest_id,
+            ),
+            scope: hub_core::audio::AudioScope {
+                kind: hub_core::audio::AudioScopeKind::DIRECT,
+                room_id: None,
+                room_authority: None,
+            },
+            codec_profile: hub_core::audio::AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
+            channels: hub_core::limits::AUDIO_CHANNELS,
+            sample_rate_hz: hub_core::limits::AUDIO_SAMPLE_RATE_HZ,
+            frame_duration_ms: hub_core::limits::AUDIO_FRAME_DURATION_MS,
+            min_bitrate_bps: hub_core::limits::AUDIO_MIN_BITRATE_BPS,
+            max_bitrate_bps: hub_core::limits::AUDIO_MAX_BITRATE_BPS,
+            max_duration_ms: hub_core::limits::AUDIO_AUTHORING_MAX_DURATION_MS,
+        },
+        created_at_ms,
+        expires_at_ms,
+        ext: Default::default(),
+    };
+    let packet = hub_crypto::encrypt_mailbox_packet(
+        &f.peer.device,
+        f.peer.manifest(),
+        f.local.manifest(),
+        PacketMetadata {
+            delivery_id: DeliveryId::from_bytes([id; 16]),
+            delivery_revision: 1,
+            packet_seq: u64::from(id),
+            created_at_ms,
+            expires_at_ms: Some(expires_at_ms),
+            kind: PacketKind::GENERIC,
+            content_type: ContentType::new(hub_core::audio::AUDIO_OFFER_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            schema_version: 1,
+            payload_class: PayloadClass::SESSION_CONTROL,
+        },
+        &encode_canonical_body(&offer).unwrap(),
+        &mut hub_store::mailbox::test_support::Entropy(id.wrapping_add(100)),
+    )
+    .unwrap();
+    sealed_copies(
+        f,
+        1,
+        packet.delivery_id,
+        encode_canonical_body(&packet).unwrap(),
+    )
+}
 /// Copies whose authenticated inner artifact is not a decodable packet.
 pub(crate) fn malformed_packet_copies(f: &Fixture, id: u8) -> Vec<CanonicalBytes<Copy, 278762>> {
     sealed_copies(f, 1, DeliveryId::from_bytes([id; 16]), vec![0xff; 16])

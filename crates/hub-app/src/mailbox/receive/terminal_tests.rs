@@ -4,7 +4,7 @@
 use super::*;
 use crate::mailbox::fetch::{
     FetchCoordinator,
-    tests::production::{install, message_copies},
+    tests::production::{install, message_copies, message_copies_at, offer_copies},
 };
 use hub_core::mailbox::inbox::AckDisposition;
 use hub_store::mailbox::test_support::Fixture;
@@ -382,4 +382,123 @@ fn a_full_peer_share_still_rejects_a_non_contact() {
         plan.acknowledgements[0].decode().unwrap().disposition,
         AckDisposition::REJECTED
     );
+}
+
+/// A mailbox serves a call's offer for some minutes past the call. A phone that comes back then
+/// has the friend's messages from before and after it, in order, while the offer leaves nothing
+/// behind: no quarantined copy, no session, no row in Activity, and the mailbox may drop it.
+#[tokio::test]
+async fn an_offer_of_a_past_call_is_dropped_between_the_friends_messages() {
+    let f = Fixture::new();
+    install(&f);
+    let account = f.local.account();
+    let peer = f.peer.account();
+    let message = |id, text: &str, created_at_ms| {
+        message_copies_at(
+            &f,
+            1,
+            id,
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+            &hub_core::direct_message::DirectMessage::encode_text(
+                text,
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
+            created_at_ms,
+        )
+        .remove(0)
+    };
+    let source = Fixture::stores()[0];
+    let before = message(106, "call me", 1_000);
+    let offer = offer_copies(&f, 107, 1_000, 36_000).remove(0);
+    let after = message(108, "never mind", 2_000);
+    let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
+    let device = Arc::new(f.local.device);
+    let receive = |copy: &hub_core::codec::CanonicalBytes<_, 278762>| {
+        processing::receive(
+            &app,
+            account,
+            &device,
+            &[],
+            source,
+            copy.clone(),
+            processing::ReceiveTimes {
+                observed_at: 200_000,
+                now: 200_000,
+            },
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        receive(&before),
+        processing::Action::Committed { .. }
+    ));
+    assert!(matches!(receive(&offer), processing::Action::Done));
+    assert!(matches!(
+        receive(&after),
+        processing::Action::Committed { .. }
+    ));
+    let messages = app
+        .store()
+        .message_archive()
+        .page_at(account, peer, None, 64, 200_000)
+        .unwrap()
+        .messages;
+    let mut order = messages
+        .iter()
+        .map(|message| (message.created_at_ms(), message.delivery_id()))
+        .collect::<Vec<_>>();
+    order.sort_unstable();
+    let sent = |id| {
+        hub_store::dm_id_fixtures::fixture_delivery(
+            peer,
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+            [id; 16],
+        )
+    };
+    assert_eq!(order, [(1_000, sent(106)), (2_000, sent(108))]);
+
+    let held = app
+        .store()
+        .mailbox()
+        .claim_quarantine_page(
+            account,
+            230_000,
+            None,
+            QuarantineTrigger::Due,
+            64,
+            1024 * 1024,
+        )
+        .unwrap();
+    assert_eq!(held.scanned, 0, "nothing of the offer is kept");
+    let id = offer.decode().unwrap().header.decode().unwrap().copy_id;
+    let plan = app
+        .store()
+        .mailbox()
+        .plan_receive(account, source, &[id])
+        .unwrap();
+    assert!(plan.missing.is_empty(), "it is not fetched again");
+    let acknowledged = plan
+        .acknowledgements
+        .iter()
+        .map(|entry| entry.decode().unwrap())
+        .find(|entry| entry.copy_id == id)
+        .unwrap();
+    assert_eq!(
+        acknowledged.disposition,
+        AckDisposition::REJECTED,
+        "the mailbox may drop it"
+    );
+    assert!(
+        app.store()
+            .audio_sessions()
+            .get(
+                account,
+                hub_core::ids::AudioSessionId::from_bytes([107; 16])
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(app.activity().recent(account, 50).unwrap().len(), 2);
 }
