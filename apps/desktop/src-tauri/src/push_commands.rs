@@ -87,7 +87,10 @@ impl PushHost for Host {
                 .state::<crate::account_host::AccountHost>()
                 .note_push_on(&self.slot)
             {
-                tracing::warn!(code = error.code(), "push: the account list could not be written; will retry");
+                tracing::warn!(
+                    code = error.code(),
+                    "push: the account list could not be written; will retry"
+                );
                 return Err(PushAttemptError::Retry);
             }
             push_native_enable(&self.app).await
