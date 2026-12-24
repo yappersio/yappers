@@ -133,7 +133,9 @@ const EXTRACT = [
   [/\.AppImage$/, 'file=$(realpath "$1"); chmod +x "$file"; cd "$(mktemp -d)"; '
     + '"$file" --appimage-extract usr/bin/yappers >&2; cat squashfs-root/usr/bin/yappers'],
   [/\.deb$/, 'dpkg-deb --fsys-tarfile "$1" | tar -xO --wildcards "*usr/bin/yappers"'],
-  [/\.rpm$/, 'rpm2cpio "$1" | cpio --quiet -i --to-stdout "*usr/bin/yappers"'],
+  // rpm2cpio writes the whole payload of Tauri's rpm and still ends with 1, so rpm's own digest
+  // check says whether the package is intact.
+  [/\.rpm$/, 'rpm -K --nosignature "$1" >&2; { rpm2cpio "$1" || true; } | cpio --quiet -i --to-stdout "*usr/bin/yappers"'],
   [/\.apk$/, 'unzip -p "$1" lib/arm64-v8a/libhub_desktop_lib.so'],
 ];
 
