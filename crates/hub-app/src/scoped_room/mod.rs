@@ -90,8 +90,9 @@ pub use attachment_permit::ScopedAttachmentServeStats;
 mod attachment_retries;
 pub use attachment_retries::ScopedAttachmentRetryStats;
 pub(crate) use attachment_retries::{
-    AttachmentRetryRuntime, RetryFetchFuture, RetryOutcome, RetryRequest, RetrySource,
-    WaitAdmission, WaitProgress, fetched_elsewhere, interrupted, waits_for_holder,
+    AttachmentRetryRuntime, DmRetryFile, RetryFetchFuture, RetryFile, RetryOutcome, RetryRequest,
+    RetrySource, SpaceRetryFile, WaitProgress, begin_waiting, device_shows_online,
+    fetched_elsewhere, interrupted, read_again, waits_for_holder,
 };
 #[cfg(test)]
 mod attachment_tests;

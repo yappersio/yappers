@@ -21,6 +21,18 @@ pub enum AttachmentDownloadFile {
     Space(RoomOperationId),
 }
 
+impl From<ContentId> for AttachmentDownloadFile {
+    fn from(content_id: ContentId) -> Self {
+        Self::DirectMessage(content_id)
+    }
+}
+
+impl From<RoomOperationId> for AttachmentDownloadFile {
+    fn from(origin_operation_id: RoomOperationId) -> Self {
+        Self::Space(origin_operation_id)
+    }
+}
+
 /// One download running now and the ciphertext it fetches.
 #[derive(Clone, Copy, Debug)]
 pub struct RunningAttachmentDownload {

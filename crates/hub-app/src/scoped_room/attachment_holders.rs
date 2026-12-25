@@ -324,7 +324,8 @@ impl SessionHolders {
             .scoped_room_runtime
             .attachment_retries()
             .wake_where(tokio::time::Instant::now(), |request| {
-                request.room_id == room_id && news.contains(&request.content_id)
+                request.space().is_some_and(|file| file.room_id == room_id)
+                    && news.contains(&request.content_id)
             });
         // A mirror here fetches the files it waits for from the peer that holds some.
         self.app

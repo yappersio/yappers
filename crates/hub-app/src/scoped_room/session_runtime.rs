@@ -1404,6 +1404,17 @@ pub(crate) struct ScopedRoomSessionClient {
     app: std::sync::Weak<HubApp>,
 }
 
+#[cfg(test)]
+impl ScopedRoomSessionClient {
+    /// A client whose runtime is gone: every request it makes finds nobody.
+    pub(crate) fn disconnected(app: &Arc<HubApp>) -> Self {
+        Self {
+            commands: mpsc::channel(1).0,
+            app: Arc::downgrade(app),
+        }
+    }
+}
+
 impl std::ops::Deref for ScopedRoomSessionRuntime {
     type Target = ScopedRoomSessionClient;
 

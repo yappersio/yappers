@@ -12,9 +12,10 @@
 //!
 //! Every fetch a person asks for counts as a foreground fetch while it runs
 //! ([`crate::scoped_attachment_fetch::ForegroundFetches`]), and so does the
-//! retry of a Space file a person asked for that waits for a holder; the Space
+//! retry of a file a person asked for that waits for a holder; the Space
 //! mirror's own fetches ([`MirrorFileSource`]) and the retries of automatic
-//! downloads ([`RetrySource`], [`AccountAttachmentFetcher::wait_for_holder`])
+//! downloads ([`RetrySource`], [`AccountAttachmentFetcher::wait_for_holder`],
+//! [`AccountAttachmentFetcher::wait_for_direct_message_holder`])
 //! wait them out. A fetch that gets a file ends any wait of it.
 
 use std::sync::Arc;
@@ -26,6 +27,7 @@ use hub_core::ids::{
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{FilesystemBlobStore, IrohEndpoint};
 
+use crate::dm_attachment_retries::{self, DmAutomaticDownload};
 use crate::dm_attachments::{
     DirectMessageAttachmentFetchError, DirectMessageAttachmentFetchOutcome,
     fetch_direct_message_attachment,
@@ -35,12 +37,13 @@ use crate::scoped_attachment_fetch::{
     ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome, current_reference,
     discard_partial_ciphertext, fetch_scoped_attachment_ciphertext, fetch_scoped_cover_ciphertext,
     fetch_scoped_member_photo_ciphertext, fetch_scoped_space_avatar_ciphertext,
-    fetch_space_sound_clip, wake_projection,
+    fetch_space_sound_clip,
 };
 use crate::scoped_room::{
-    MirrorFetchFailure, MirrorFetchFuture, MirrorFetched, MirrorFileRequest, MirrorFileSource,
-    RetryFetchFuture, RetryOutcome, RetryRequest, RetrySource, ScopedRoomSessionClient,
-    WaitAdmission, WaitProgress, fetched_elsewhere, interrupted, waits_for_holder,
+    DmRetryFile, MirrorFetchFailure, MirrorFetchFuture, MirrorFetched, MirrorFileRequest,
+    MirrorFileSource, RetryFetchFuture, RetryFile, RetryOutcome, RetryRequest, RetrySource,
+    ScopedRoomSessionClient, SpaceRetryFile, WaitProgress, begin_waiting, fetched_elsewhere,
+    interrupted, read_again, waits_for_holder,
 };
 use crate::{
     AttachmentFetchIntent, AttachmentFetchMetadata, AttachmentFetchPurpose, HubApp,
@@ -196,25 +199,24 @@ impl AccountAttachmentFetcher {
         }) else {
             return false;
         };
-        let progress = wait_progress(blobs, reference.ciphertext_blob_hash, error).await;
-        let admission = self.app.scoped_room_runtime.attachment_retries().wait(
+        let progress =
+            wait_progress(blobs, reference.ciphertext_blob_hash, interrupted(error)).await;
+        let waits = begin_waiting(
+            &self.app,
             RetryRequest {
-                room_id,
-                channel_id,
-                create_operation_id,
-                origin_operation_id,
+                file: RetryFile::Space(SpaceRetryFile {
+                    room_id,
+                    channel_id,
+                    create_operation_id,
+                    origin_operation_id,
+                    uploader_account_id: reference.origin_account_id,
+                }),
                 content_id: reference.content_id,
                 ciphertext_blob_hash: reference.ciphertext_blob_hash,
-                uploader_account_id: reference.origin_account_id,
                 intent: intent.clone(),
             },
             progress,
-            tokio::time::Instant::now(),
         );
-        if let WaitAdmission::Displaced(displaced) = &admission {
-            wake_projection(&self.app, displaced.room_id, displaced.channel_id);
-        }
-        let waits = admission.waits();
         tracing::info!(
             waits,
             ?error,
@@ -223,9 +225,6 @@ impl AccountAttachmentFetcher {
             bytes = reference.ciphertext_bytes,
             "scoped attachment fetch: a holder is wanted"
         );
-        if waits {
-            wake_projection(&self.app, room_id, channel_id);
-        }
         waits
     }
 
@@ -564,7 +563,7 @@ impl AccountAttachmentFetcher {
             .blobs
             .as_ref()
             .ok_or(DirectMessageAttachmentFetchError::ContentUnavailable)?;
-        fetch_direct_message_attachment(
+        let result = fetch_direct_message_attachment(
             &self.app,
             &self.endpoint,
             blobs,
@@ -576,7 +575,62 @@ impl AccountAttachmentFetcher {
             content_id,
             intent,
         )
-        .await
+        .await;
+        if matches!(
+            result,
+            Ok(_) | Err(DirectMessageAttachmentFetchError::AlreadyAvailable)
+        ) {
+            dm_attachment_retries::fetched_elsewhere(&self.app, content_id);
+        }
+        result
+    }
+
+    /// After `error` ended a [`Self::fetch_direct_message_attachment`] of this file under
+    /// `intent`, makes it wait for a holder when `error` can pass, beside the Space files that
+    /// wait and by the same rules (see [`crate::dm_attachment_retries`]'s module doc): it is
+    /// fetched again without anyone asking, and its conversation shows that it waits. Whether it
+    /// waits now, also when it did already; otherwise `error` stands.
+    pub async fn wait_for_direct_message_holder(
+        &self,
+        peer_account_id: AccountId,
+        delivery_id: DeliveryId,
+        content_id: ContentId,
+        intent: &AttachmentFetchIntent,
+        error: &DirectMessageAttachmentFetchError,
+    ) -> bool {
+        let Some(blobs) = self.blobs.as_ref() else {
+            return false;
+        };
+        if !dm_attachment_retries::waits_for_holder(error) {
+            return false;
+        }
+        let Some(request) = dm_attachment_retries::retry_request(
+            &self.app,
+            &self.device,
+            self.account_id,
+            peer_account_id,
+            delivery_id,
+            content_id,
+            intent,
+        ) else {
+            return false;
+        };
+        let progress = wait_progress(
+            blobs,
+            request.ciphertext_blob_hash,
+            dm_attachment_retries::interrupted(error),
+        )
+        .await;
+        let waits = begin_waiting(&self.app, request, progress);
+        tracing::info!(
+            waits,
+            ?error,
+            purpose = ?intent.purpose,
+            interrupted = progress.interrupted,
+            received = progress.received_bytes,
+            "DM file: a holder is wanted"
+        );
+        waits
     }
 
     /// A Space mirror's fetch of `request` (`crate::scoped_room::MirrorFiles`): the ordinary
@@ -634,12 +688,20 @@ impl AccountAttachmentFetcher {
         fetched
     }
 
-    /// A retry of a Space file waiting for a holder: the ordinary scoped attachment fetch under
-    /// the intent its first fetch ran under, from the verified bytes already here. The retry
-    /// runtime counts one a person asked for as a foreground fetch itself.
+    /// A retry of a file waiting for a holder. A Space file's is the ordinary scoped attachment
+    /// fetch under the intent its first fetch ran under, from the verified bytes already here. The
+    /// retry runtime counts one a person asked for as a foreground fetch itself.
     async fn fetch_for_retry(&self, request: RetryRequest) -> RetryOutcome {
         let Some(blobs) = self.blobs.as_ref() else {
             return RetryOutcome::HoldersOffline(WaitProgress::default());
+        };
+        let file = match &request.file {
+            RetryFile::Space(file) => file,
+            RetryFile::DirectMessage(file) => {
+                return self
+                    .fetch_direct_message_for_retry(blobs, &request, file)
+                    .await;
+            }
         };
         match fetch_scoped_attachment_ciphertext(
             Arc::clone(&self.app),
@@ -648,23 +710,79 @@ impl AccountAttachmentFetcher {
             &self.sessions,
             &self.guards,
             &self.device,
-            request.room_id,
-            request.channel_id,
-            request.create_operation_id,
-            request.origin_operation_id,
+            file.room_id,
+            file.channel_id,
+            file.create_operation_id,
+            file.origin_operation_id,
             &request.intent,
         )
         .await
         {
             Ok(_) | Err(ScopedAttachmentFetchError::AlreadyAvailable) => RetryOutcome::Fetched,
             Err(error) if waits_for_holder(&error) => RetryOutcome::HoldersOffline(
-                wait_progress(blobs, request.ciphertext_blob_hash, &error).await,
+                wait_progress(blobs, request.ciphertext_blob_hash, interrupted(&error)).await,
             ),
             Err(error) => {
                 tracing::info!(
                     ?error,
                     "space file retry: the file is not fetchable any more"
                 );
+                RetryOutcome::Failed
+            }
+        }
+    }
+
+    /// A retry of a direct message's file waiting for a holder: the ordinary fetch under the
+    /// intent its first fetch ran under, which checks the message, the sender, the size and the
+    /// automatic budget afresh. An automatic one asks the host's rule first.
+    async fn fetch_direct_message_for_retry(
+        &self,
+        blobs: &FilesystemBlobStore,
+        request: &RetryRequest,
+        file: &DmRetryFile,
+    ) -> RetryOutcome {
+        let hash = request.ciphertext_blob_hash;
+        if request.intent.purpose == AttachmentFetchPurpose::Automatic {
+            match dm_attachment_retries::automatic_retry(
+                &self.app,
+                &self.device,
+                self.account_id,
+                file,
+            ) {
+                DmAutomaticDownload::Allowed => {}
+                DmAutomaticDownload::NotNow => {
+                    return RetryOutcome::HoldersOffline(wait_progress(blobs, hash, false).await);
+                }
+                DmAutomaticDownload::Never => return RetryOutcome::Failed,
+            }
+        }
+        match fetch_direct_message_attachment(
+            &self.app,
+            &self.endpoint,
+            blobs,
+            &self.guards,
+            &self.device,
+            self.account_id,
+            file.peer_account_id,
+            file.delivery_id,
+            request.content_id,
+            &request.intent,
+        )
+        .await
+        {
+            Ok(_) | Err(DirectMessageAttachmentFetchError::AlreadyAvailable) => {
+                RetryOutcome::Fetched
+            }
+            // This device could not check or keep it just now: nothing says the file is gone.
+            Err(DirectMessageAttachmentFetchError::ContentUnavailable) => {
+                RetryOutcome::HoldersOffline(wait_progress(blobs, hash, false).await)
+            }
+            Err(error) if dm_attachment_retries::waits_for_holder(&error) => {
+                let interrupted = dm_attachment_retries::interrupted(&error);
+                RetryOutcome::HoldersOffline(wait_progress(blobs, hash, interrupted).await)
+            }
+            Err(error) => {
+                tracing::info!(?error, "DM file retry: the file is not fetched any more");
                 RetryOutcome::Failed
             }
         }
@@ -696,16 +814,15 @@ impl Drop for SoundClipLoader {
     }
 }
 
-/// Where a Space file whose fetch ended with `error`, one that waits for a holder, stands: how
-/// many verified bytes of `hash` are here, and whether a holder was reached
-/// ([`crate::scoped_room::interrupted`]).
+/// Where a file whose fetch left it waiting for a holder stands: how many verified bytes of
+/// `hash` are here, and whether a holder was reached (`interrupted`).
 async fn wait_progress(
     blobs: &FilesystemBlobStore,
     hash: CiphertextBlobHash,
-    error: &ScopedAttachmentFetchError,
+    interrupted: bool,
 ) -> WaitProgress {
     WaitProgress {
-        interrupted: interrupted(error),
+        interrupted,
         received_bytes: blobs.space_blob_local_bytes(hash).await.unwrap_or(0),
     }
 }
@@ -716,7 +833,7 @@ impl RetrySource for AccountAttachmentFetcher {
     }
 
     fn changed(&self, request: &RetryRequest) {
-        wake_projection(&self.app, request.room_id, request.channel_id);
+        read_again(&self.app, request);
     }
 }
 

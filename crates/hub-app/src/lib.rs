@@ -110,6 +110,7 @@ mod direct_contacts;
 pub mod discord_template;
 mod dm_attachment_audience;
 mod dm_attachment_maintenance_runtime;
+mod dm_attachment_retries;
 mod dm_attachments;
 mod dm_call;
 mod dm_history;
@@ -464,6 +465,7 @@ pub use device_management::{
     AccountDevice, AccountDeviceList, DeviceAuthorityStatus, DeviceManagementError,
     DeviceManagementUseCases, DeviceRevokeReport, PreparedDeviceRevoke,
 };
+pub use dm_attachment_retries::DmAutomaticDownload;
 pub use dm_attachments::{
     DirectMessageAttachmentError, DirectMessageAttachmentExportOutcome,
     DirectMessageAttachmentFetchError, DirectMessageAttachmentFetchOutcome,
@@ -977,6 +979,8 @@ pub struct HubApp {
     dm_pin_cleanup_wake: tokio::sync::Notify,
     /// Where each DM file's next fetch resumes among the devices that may hold it.
     dm_fetch_rotations: dm_attachments::FetchRotations,
+    /// The host's rule for automatic downloads in direct messages.
+    dm_automatic_downloads: dm_attachment_retries::DmAutomaticDownloads,
     /// Test 0.0.1 #10: the attachment downloads running now, for their progress.
     attachment_downloads: attachment_downloads::AttachmentDownloads,
     /// Numbers the attachment downloads a person asked for; an automatic fetch
@@ -1297,6 +1301,7 @@ impl HubApp {
             dm_pin_cleanup_requested: std::sync::atomic::AtomicBool::new(true),
             dm_pin_cleanup_wake: tokio::sync::Notify::new(),
             dm_fetch_rotations: dm_attachments::FetchRotations::default(),
+            dm_automatic_downloads: dm_attachment_retries::DmAutomaticDownloads::default(),
             attachment_downloads: attachment_downloads::AttachmentDownloads::default(),
             manual_attachment_fetches: Arc::new(
                 scoped_attachment_fetch::ManualAttachmentFetches::default(),
@@ -1493,6 +1498,7 @@ impl HubApp {
         }
         if scopes.contains(&StateInvalidationScope::AccountProjection) {
             self.scoped_room_runtime.blocks().invalidate();
+            dm_attachment_retries::contacts_changed(self, account_id);
             // A sibling's interests may have changed; the wake runtime refolds only then.
             self.sibling_wake.changed.notify_one();
         }

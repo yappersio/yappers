@@ -587,8 +587,15 @@ async fn a_sibling_fetches_a_sent_file_from_the_sending_device_then_from_the_pee
     // received copy, which serves the sender's own account.
     sending_server.shutdown().await;
     sending.endpoint.close().await;
+    let asked = std::time::Instant::now();
     let outcome = fetch(&sibling, r, delivery, &attachments[1]).await.unwrap();
     assert_eq!(outcome.provider_endpoint_id, Some(peer.endpoint_id()));
+    // The offline device the DM names no longer costs its whole connect timeout first.
+    assert!(
+        asked.elapsed() < PROVIDER_CONNECT_TIMEOUT / 2,
+        "{:?}",
+        asked.elapsed()
+    );
     assert_eq!(
         pin_reasons(&sibling, &attachments[1]),
         [ContentPinReason::OutgoingTransfer]
@@ -944,6 +951,9 @@ mod downloads;
 
 #[path = "sibling_fetch_tests/new_device.rs"]
 mod new_device;
+
+#[path = "sibling_fetch_tests/retries.rs"]
+mod retries;
 
 /// A real signed DM can lie about size while naming the genuine hash of a large blob.
 #[tokio::test]

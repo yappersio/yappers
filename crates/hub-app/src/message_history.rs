@@ -200,6 +200,9 @@ pub struct ConversationAttachment {
     pub media_type: String,
     pub plaintext_bytes: u64,
     pub available: bool,
+    /// It waits for a holder and is fetched again without anyone asking
+    /// (`crate::dm_attachment_retries`); never set on an `available` one.
+    pub wait: Option<crate::ScopedAttachmentWait>,
 }
 
 /// One validated GIPHY reference a DM GIF carries: plain display strings, no
@@ -2233,12 +2236,16 @@ pub(crate) fn conversation_attachment(
     app: &HubApp,
     attachment: &DirectMessageAttachment,
 ) -> ConversationAttachment {
+    let available = direct_message_attachment_is_local(app, attachment);
     ConversationAttachment {
         content_id: attachment.content_id,
         file_name: attachment.file_name.as_str().to_owned(),
         media_type: attachment.media_type.as_str().to_owned(),
         plaintext_bytes: attachment.plaintext_bytes,
-        available: direct_message_attachment_is_local(app, attachment),
+        available,
+        wait: (!available)
+            .then(|| app.dm_attachment_wait(attachment.content_id))
+            .flatten(),
     }
 }
 

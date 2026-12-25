@@ -274,7 +274,8 @@ impl FriendPacketIngress {
                         hub_net::ConnectionPurpose::friend(sender),
                     );
                 }
-                self.app.note_direct_contact(local, sender, now_ms);
+                self.app
+                    .note_direct_contact(local, sender, sender_device, now_ms);
                 self.app.note_device_reached(peer.endpoint_id());
             }
             // #181: refused on the sender's authority -- a device this one does not hold, or

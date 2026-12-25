@@ -2064,6 +2064,7 @@ impl<'app> DeliveryRetry<'app> {
             self.app.note_direct_contact(
                 unsigned.sender_account,
                 unsigned.receiver_account,
+                receipt_device(receipt),
                 now_ms,
             );
         };
