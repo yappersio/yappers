@@ -218,7 +218,7 @@ async fn fetch_error(exec: &Exec, device: &str, item: &Item) -> Result<Option<St
 fn state_is_active(kind: Kind, state: &str) -> bool {
     match kind {
         Kind::Space => matches!(state, "waiting" | "pending" | "downloading"),
-        Kind::Dm => state == "downloading",
+        Kind::Dm => matches!(state, "waiting" | "downloading"),
     }
 }
 
@@ -479,6 +479,22 @@ async fn cancel(exec: &Exec, device: &str, item: &Item) -> Result<bool, String> 
                         .unwrap_or(false);
                     return Ok(cancelled);
                 }
+                if file["state"] == "waiting" {
+                    let cancelled = call(
+                        exec,
+                        device,
+                        "dm_wait_cancel",
+                        json!({
+                            "peer":item.peer_name,
+                            "deliveryId":row["deliveryId"],
+                            "contentId":file["contentId"],
+                        }),
+                    )
+                    .await?["cancelled"]
+                        .as_bool()
+                        .unwrap_or(false);
+                    return Ok(cancelled);
+                }
                 if tokio::time::Instant::now() >= deadline {
                     return Err("the DM download never published a fetch cancel id".into());
                 }
@@ -650,7 +666,7 @@ async fn holder_offline(
     exec.fleet.quit(&slot, Duration::from_secs(3)).await;
     // The transfer must stop while no holder exists; `waiting`/`pending` is
     // only accepted once the progress entry is gone. Then the app must bring
-    // the fetch back itself when the holder returns (Space), so a fetch left
+    // the fetch back itself when the holder returns, so a fetch left
     // stuck in its retry wait fails here.
     let stopped = wait_transfer_stopped(exec, device, item).await?;
     if stopped == "available" {
@@ -661,14 +677,7 @@ async fn holder_offline(
         return Err("the file completed while its only holder was still offline".into());
     }
     online(exec, holder, true).await?;
-    if item.kind == Kind::Dm {
-        // A DM fetch has no retry book of its own; a person asks again once
-        // the holder is back. Space fetches are retried by the channel.
-        start(exec, device, item).await?;
-        wait_after_a_restart(exec, device, item).await?;
-    } else {
-        wait_state(exec, device, item, "available").await?;
-    }
+    wait_state(exec, device, item, "available").await?;
     unthrottle(exec, device).await?;
     verify(exec, device, item).await?;
     exec.log.write(&json!({
@@ -917,5 +926,7 @@ mod tests {
         assert!(state_is_settled(Kind::Space, "not_downloaded"));
         assert!(!state_is_settled(Kind::Space, "waiting"));
         assert!(!state_is_settled(Kind::Space, "available"));
+        assert!(state_is_active(Kind::Dm, "waiting"));
+        assert!(!state_is_settled(Kind::Dm, "waiting"));
     }
 }

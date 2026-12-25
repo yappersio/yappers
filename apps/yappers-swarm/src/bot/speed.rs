@@ -175,7 +175,7 @@ async fn fetch(bot: &std::sync::Arc<Bot>, args: &Value) -> CmdResult {
                 content,
                 metadata,
             } => {
-                let _ = bot
+                let response = bot
                     .state
                     .dm_fetch_attachment(
                         peer.clone(),
@@ -185,6 +185,12 @@ async fn fetch(bot: &std::sync::Arc<Bot>, args: &Value) -> CmdResult {
                         metadata.clone(),
                     )
                     .await?;
+                if response.waits_for_holder() {
+                    return Err(CmdError::new(
+                        "waits_for_holder",
+                        "the DM file has no holder yet",
+                    ));
+                }
                 Ok(())
             }
         }

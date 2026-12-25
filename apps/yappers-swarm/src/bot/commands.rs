@@ -1368,6 +1368,13 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 )
                 .await?,
         })),
+        "dm_wait_cancel" => Ok(json!({
+            "cancelled": bot.state.dm_cancel_attachment_wait(
+                &a.str("peer")?,
+                &a.str("deliveryId")?,
+                &a.str("contentId")?,
+            )?,
+        })),
         "remove_download" => swarm_hooks::coverage::remove_download(
             &bot.state,
             args["target"].clone(),
@@ -2993,6 +3000,15 @@ async fn verify_inner(
                     )
                     .await
                 {
+                    // The app fetches it again on its own; this check asks once more itself.
+                    Ok(response) if response.waits_for_holder() => {
+                        if attempts >= 4 {
+                            return Err(CmdError::new(
+                                "waits_for_holder",
+                                "the DM file has no holder yet",
+                            ));
+                        }
+                    }
                     Ok(_) => break,
                     Err(error) => {
                         let error = CmdError::from(error);
