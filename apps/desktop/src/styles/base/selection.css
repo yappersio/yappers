@@ -6,3 +6,8 @@
 ::selection {
   background: var(--hub-selection-bg);
 }
+
+/* Threshold selects with a mid grey: its grey text would fade on it, so the ink stays full. */
+.hub-look-terminal-dark ::selection {
+  color: var(--hub-text-body);
+}

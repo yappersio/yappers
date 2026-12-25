@@ -55,6 +55,19 @@ describe("contrast pairs (design-system Appendix A)", () => {
     });
   }
 
+  it("Threshold's selected text stands out from the page and stays readable", () => {
+    const base = lookTokens("terminal-dark");
+    const colours = [base, ...BUILT_IN_THEMES.filter(({ theme }) => theme.base === "terminal").map(({ theme }) => ({
+      ...base,
+      ...Object.fromEntries(Object.entries(theme.colours).map(([name, value]) => [name.replace(/^--hub-/u, ""), value])),
+    }))];
+    expect(colours.length).toBeGreaterThan(1);
+    for (const tokens of colours) {
+      expect(colorOnTokenRatio(tokens["selection-bg"], "surface-reading", tokens)).toBeGreaterThan(2.4);
+      expect(colorOnTokenRatio(tokens["text-body"], "selection-bg", tokens)).toBeGreaterThan(4.5);
+    }
+  });
+
   it("prints the values table", () => {
     const rows = RESULTS.get(LOOK_IDS[0])!.map((result, index) => {
       const values = LOOK_IDS.map((look) => {

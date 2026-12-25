@@ -147,7 +147,7 @@
     "--hub-kbd-edge": "inset 0 0 0 1px #1d3022",
     "--hub-scrollbar-thumb": "#6b9f73",
     "--hub-scrollbar-thumb-hover": "#a9f7b4",
-    "--hub-selection-bg": "#1d3022",
+    "--hub-selection-bg": "#416347",
     "--hub-match-bg": "#a9f7b4",
     "--hub-match-fg": "#06100a",
     "--hub-skeleton": "#1d3022",
