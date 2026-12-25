@@ -238,6 +238,11 @@ export const screenShareMessages = {
   drawRevoked: "You can no longer draw on this screen",
   drawStop: (name: string) => `Stop ${name} drawing`,
   drawLayer: "Drawing on the shared screen",
+  // Who may draw on or control this device's shared screen.
+  permissionsTitle: "Allowed on your screen",
+  permissionDraw: "Can draw",
+  permissionControl: "Can control",
+  permissionStop: "Stop",
 
   // Remote control during a screen share.
   controlRequest: "Request control",

@@ -19,6 +19,7 @@ import { SoundboardCallButton } from "../soundboard/SoundboardCallButton";
 import { SoundboardPlayedChip } from "../soundboard/SoundboardPlayedChip";
 import { CameraIconButton } from "./CameraViews";
 import { useCamera } from "./cameraHooks";
+import { SharePermissionsButton } from "../screenShare/SharePermissions";
 import { ShareScreenIconButton } from "./ScreenSharePanelSection";
 import type { CallStripModel } from "./useCallStrip";
 
@@ -107,6 +108,9 @@ export function CallStageBar({ model, large, onToggleSize }: {
           canShare={model.ready}
           description={messages.screenShare.goLiveWith(model.name)}
         />
+        <SharePermissionsButton nameOf={(accountId) =>
+          model.people.find((person) => person.accountId === accountId)?.name
+            ?? messages.people.unnamedPerson(accountId.slice(0, 4).toUpperCase())} />
         {/* On a phone too: the strip that also holds it hides while the call's own page shows. */}
         <SoundboardCallButton model={model} barSize="md" />
         <ScopedVoiceSettingsPopover part="stage-settings" />

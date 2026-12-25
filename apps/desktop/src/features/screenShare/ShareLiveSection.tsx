@@ -16,6 +16,7 @@ import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { LiveBadge } from "./LiveBadge";
 import { QualityFields } from "./QualityFields";
 import { ShareLocalPreview } from "./ShareLocalPreview";
+import { SharePermissionsButton } from "./SharePermissions";
 import { ShareViewers } from "./ShareViewers";
 import type { PresetCapability } from "./capabilityProbe";
 import { offeredPresets } from "./goLiveModel";
@@ -346,6 +347,7 @@ export function ShareLiveView({
             {text.sharing}
           </span>
           <ShareViewers viewers={viewers} nameOf={nameOf} compact />
+          <SharePermissionsButton nameOf={nameOf} size="sm" />
           <HubIconButton
             size="sm"
             tone="danger"
@@ -390,6 +392,7 @@ export function ShareLiveView({
                 </p>
               )}
               <ShareViewers viewers={viewers} nameOf={nameOf} />
+              <SharePermissionsButton nameOf={nameOf} size="sm" />
             </div>
           </div>
           <div data-scope="share-live" data-part="actions" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-actions">

@@ -245,6 +245,11 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   drawRevoked: "Artık bu ekranda çizemezsin",
   drawStop: (name: string) => `${name} çizmeyi bıraksın`,
   drawLayer: "Paylaşılan ekranda çizim",
+  // Who may draw on or control this device's shared screen.
+  permissionsTitle: "Ekranında izni olanlar",
+  permissionDraw: "Çizebilir",
+  permissionControl: "Kontrol edebilir",
+  permissionStop: "Durdur",
 
   // Ekran paylaşımında uzaktan kontrol.
   controlRequest: "Kontrol iste",
