@@ -43,6 +43,10 @@ pub enum OwnerReconciliation {
     ReplayGrants,
     /// The store reports a higher/conflicting control floor; obtain current own authority.
     RefreshControl,
+    /// Roster, plan and control floor match exactly, every decision of this ledger was sent, and
+    /// the store's grant set still differs: it holds a grant decision only a sibling knows.
+    /// [`PreparedSlot::observe_auth`] never answers this; only a finished replay can tell.
+    GrantsDiffer,
     /// The store explicitly reports rebuilding; replay current owner control first.
     Rebuilding,
 }

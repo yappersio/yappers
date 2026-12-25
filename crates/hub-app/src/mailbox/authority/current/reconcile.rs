@@ -8,7 +8,10 @@ pub(super) struct Route {
     pub connection: SlotConnection,
     pub current: Option<Remote>,
     pub retry: bool,
+    /// The account authority record may be written.
     pub write_ready: bool,
+    /// The request policy and the recovery record may be written too.
+    pub support_ready: bool,
 }
 
 pub(super) async fn resolve(
@@ -101,6 +104,7 @@ pub(super) async fn resolve(
         current,
         retry,
         write_ready: true,
+        support_ready: true,
     })
 }
 
