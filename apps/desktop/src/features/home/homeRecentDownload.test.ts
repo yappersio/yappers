@@ -38,6 +38,7 @@ function entry(key: string, file: DownloadFile): DownloadEntry {
     receivedBytes: 2_048,
     bytesPerSecond: null,
     sample: null,
+    movedAt: null,
     startedAt: 0,
     endedAt: 1,
     savedTo: null,

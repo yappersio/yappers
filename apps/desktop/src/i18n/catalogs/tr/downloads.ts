@@ -17,4 +17,6 @@ export const downloadsMessages: MessageCatalog["downloads"] = {
   fromSpace: (space: string, channel: string) => `${space} · #${channel}`,
   speed: (size: string) => `${size}/sn`,
   percent: (value: string) => `%${value}`,
+  waitingFor: (name: string) => `${name} bekleniyor`,
+  waitingForOwnDevice: "Diğer cihazın bekleniyor",
 };

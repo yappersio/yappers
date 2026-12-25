@@ -28,11 +28,11 @@ const DOWNLOAD_METADATA = { fileName: "notes.txt", mediaType: "text/plain", plai
 
 /** A fetch that answers only when the test says so. */
 function manualFetch() {
-  const calls: { resolve(): void; reject(error: unknown): void }[] = [];
+  const calls: { resolve(waiting?: boolean): void; reject(error: unknown): void }[] = [];
   const fetch = vi.fn(
     (..._args: Parameters<DmTransferDependencies["fetch"]>) =>
-      new Promise<unknown>((resolve, reject) => {
-        calls.push({ resolve: () => resolve({ fetched: true }), reject });
+      new Promise<{ waiting: boolean }>((resolve, reject) => {
+        calls.push({ resolve: (waiting = false) => resolve({ waiting }), reject });
       }),
   );
   return { calls, fetch };
@@ -46,17 +46,21 @@ function transfers(overrides: Partial<DmTransferDependencies> = {}) {
   const exported = vi.fn<DmTransferDependencies["export"]>();
   const cancelId = vi.fn<DmTransferDependencies["cancelId"]>(async () => CANCEL_ID);
   const cancel = vi.fn<DmTransferDependencies["cancel"]>(async () => true);
+  const cancelWait = vi.fn<DmTransferDependencies["cancelWait"]>(async () => false);
+  const reread = vi.fn<DmTransferDependencies["reread"]>(async () => true);
   const wait = vi.fn<DmTransferDependencies["wait"]>(async () => undefined);
   const store = createDmTransfers({
     fetch: fetcher.fetch,
     cancelId,
     cancel,
+    cancelWait,
     wait,
     export: exported,
     settled,
+    reread,
     ...overrides,
   });
-  return { store, fetcher, settled, exported, cancelId, cancel, wait };
+  return { store, fetcher, settled, exported, cancelId, cancel, cancelWait, reread, wait };
 }
 
 const entry = (store: ReturnType<typeof transfers>["store"], contentId = TARGET.contentId) =>
@@ -315,6 +319,84 @@ describe("cancelling a DM file download", () => {
     fetcher.calls[0]?.resolve();
     await running;
     expect(entry(store)).toEqual({ kind: "available" });
+  });
+});
+
+describe("a DM file no device could serve", () => {
+  const key = (purpose: "manual" | "automatic") => dmTransferKey(TARGET, purpose, DOWNLOAD_METADATA);
+  const held = (store: ReturnType<typeof transfers>["store"], purpose: "manual" | "automatic") =>
+    store.store.getState().transfers.get(key(purpose));
+
+  it("waits, with no failure, and reads so until its message was read again; then the page speaks", async () => {
+    for (const purpose of ["manual", "automatic"] as const) {
+      let read = () => {};
+      const reread = vi.fn(() => new Promise<void>((resolve) => { read = resolve; }));
+      const { store, fetcher } = transfers({ reread });
+      const running = store.download(TARGET, purpose, DOWNLOAD_METADATA);
+      fetcher.calls[0]?.resolve(true);
+      await expect(running).resolves.toEqual({ kind: "waiting" });
+      expect(reread).toHaveBeenCalledWith(TARGET);
+      expect(effectiveDmAttachment(snapshot(), held(store, purpose))).toMatchObject({
+        state: "waiting", failure: null, wait: { receivedBytes: 0, retrying: false },
+      });
+      read();
+      await vi.waitFor(() => expect(held(store, purpose)).toBeUndefined());
+    }
+  });
+
+  it("is tried at once when the user asks, and a try that began meanwhile keeps its own word", async () => {
+    let read = () => {};
+    const { store, fetcher } = transfers({ reread: () => new Promise<void>((resolve) => { read = resolve; }) });
+    const first = store.download(TARGET, "manual", DOWNLOAD_METADATA);
+    fetcher.calls[0]?.resolve(true);
+    await first;
+    const again = store.download(TARGET, "manual", DOWNLOAD_METADATA);
+    expect(fetcher.fetch).toHaveBeenCalledTimes(2);
+    read();
+    await Promise.resolve();
+    expect(held(store, "manual")).toEqual({ kind: "downloading" });
+    fetcher.calls[1]?.resolve();
+    await expect(again).resolves.toEqual({ kind: "done" });
+  });
+
+  it("stops waiting on cancel, and is not fetched automatically again until the user asks", async () => {
+    const { store, fetcher, cancel, cancelWait, reread } = transfers({ cancelId: async () => null });
+    cancelWait.mockResolvedValue(true);
+    await expect(store.cancel(TARGET, DOWNLOAD_METADATA)).resolves.toEqual({ kind: "cancelled" });
+    expect(cancel).not.toHaveBeenCalled();
+    expect(cancelWait).toHaveBeenCalledExactlyOnceWith(TARGET.peerAccountId, TARGET.deliveryId, TARGET.contentId);
+    expect(reread).toHaveBeenCalledWith(TARGET);
+    await expect(store.download(TARGET, "automatic", DOWNLOAD_METADATA)).resolves.toEqual({ kind: "cancelled" });
+    expect(fetcher.fetch).not.toHaveBeenCalled();
+    const asked = store.download(TARGET, "manual", DOWNLOAD_METADATA);
+    fetcher.calls[0]?.resolve();
+    await expect(asked).resolves.toEqual({ kind: "done" });
+  });
+
+  it("ends the wait of a fetch that settled as its cancel came", async () => {
+    const { store, cancelWait } = transfers({ cancel: vi.fn(async () => false) });
+    cancelWait.mockResolvedValue(true);
+    await expect(store.cancel(TARGET, DOWNLOAD_METADATA)).resolves.toEqual({ kind: "cancelled" });
+  });
+
+  it("shows the page's wait over an older failure, a running try over the wait, and a cancel over a stale page", () => {
+    const waiting = snapshot({ state: "waiting", wait: { receivedBytes: 4, retrying: true } });
+    expect(effectiveDmAttachment(waiting, { kind: "failed", code: "dm_attachment_transfer_failed" })).toBe(waiting);
+    expect(effectiveDmAttachment(waiting, { kind: "waiting" }).wait).toEqual({ receivedBytes: 4, retrying: true });
+    expect(effectiveDmAttachment(waiting, { kind: "downloading" }).state).toBe("downloading");
+    expect(effectiveDmAttachment(waiting, { kind: "cancelled" })).toMatchObject({ state: "not_downloaded", wait: null });
+  });
+
+  it("forgets how an earlier download ended once another one starts", async () => {
+    const { store, fetcher } = transfers();
+    const failing = store.download(TARGET, "manual", DOWNLOAD_METADATA);
+    fetcher.calls[0]?.reject({ code: "dm_attachment_transfer_failed" });
+    await failing;
+    const automatic = store.download(TARGET, "automatic", DOWNLOAD_METADATA);
+    expect(held(store, "manual")).toBeUndefined();
+    expect(held(store, "automatic")).toEqual({ kind: "downloading" });
+    fetcher.calls[1]?.resolve();
+    await automatic;
   });
 });
 

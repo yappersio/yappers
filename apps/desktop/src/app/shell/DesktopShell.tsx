@@ -46,6 +46,7 @@ import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { uiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { NotificationOwner } from "../notifications/NotificationOwner";
 import { PokeOwner } from "../../features/messages/PokeOwner";
+import { reportDmPhotoDownloads } from "../../features/downloads/dmPhotoDownloads";
 import { OpenIntentDispatcher } from "../open-intents/OpenIntentOwners";
 import {
   productLocationState,
@@ -130,6 +131,9 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
   useScopedDeletedSpaces(account.accountId);
   // Join requests on both sides: this device waits for some and approves others.
   useScopedJoinsOwner(account.accountId);
+
+  // Which waiting photos of direct messages the app may fetch by itself.
+  useEffect(() => reportDmPhotoDownloads(), [account.accountId]);
 
   useEffect(() => {
     clearForumThumbCache();

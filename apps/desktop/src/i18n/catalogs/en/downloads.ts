@@ -20,4 +20,7 @@ export const downloadsMessages = {
   /** "4.2 MB/s". */
   speed: (size: string) => `${size}/s`,
   percent: (value: string) => `${value}%`,
+  /** A file that brings no bytes now: whose device it waits for. */
+  waitingFor: (name: string) => `Waiting for ${name}`,
+  waitingForOwnDevice: "Waiting for your other device",
 } as const;

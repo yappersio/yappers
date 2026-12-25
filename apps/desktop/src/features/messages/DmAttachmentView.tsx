@@ -6,7 +6,7 @@ import { dmExportAttachment, previewDmAttachment, type DmAttachmentSnapshot } fr
 import { mobileAttachmentRuntime, viewMobileExport } from "../../shared/platform/mobileAttachmentActions";
 import { loadStoredAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { attachmentSafetyKey, cachedAttachmentSafety, invalidateAttachmentSafety } from "../../bridge/attachmentSafetyBridge";
-import { formatBytes } from "../../i18n/format";
+import { formatBytes, formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { detectFileKind, displayFileName } from "../../shared/files/fileKind";
 import { LocalVideoAction } from "../../shared/ui/viewer/LocalVideoAction";
@@ -30,8 +30,9 @@ import { useAttachmentMenu } from "../../shared/ui/viewer/attachmentMenuEntries"
 import { useAttachmentFileMenu } from "../../shared/ui/viewer/useAttachmentFileMenu";
 import { startForward } from "../forward/forwardStart";
 import { downloadFraction, downloadKey, markDownloadSaved, type DownloadFile } from "../downloads/downloadsStore";
-import { downloadRunningLine } from "../downloads/downloadText";
+import { dmWaitingLine, downloadRunningLine } from "../downloads/downloadText";
 import { trackDownload, useDownloadEntry } from "../downloads/trackDownload";
+import { useRetryProgress } from "../downloads/useRetryProgress";
 
 import { dmAttachmentCardState, dmFetchRetryable } from "./dmAttachmentModel";
 import { dmTransfers, effectiveDmAttachment, useDmTransfer, type DmFileTarget } from "./dmAttachmentStore";
@@ -77,8 +78,11 @@ export function dmAttachmentNote(
  * pill, a small text file with its preview toggle, anything else one row. The action is an icon
  * button: `available` saves to a folder the user picks, `not_downloaded` downloads from the
  * sender's device, `downloading` cancels in the same box, and `failed` offers another try with the
- * known reason under the card. A downloaded file also opens the attachment viewer when the card
- * is pressed; a saved one says so in a toast.
+ * known reason under the card. A file no device could serve just now is `waiting`: the app fetches
+ * it by itself as soon as one can, and the card then fills in where it stands. Until then it looks
+ * like a file on its way, says whose device it waits for where a running one says its speed, is
+ * tried at once when pressed, and stops waiting from the same box. A downloaded file also opens the
+ * attachment viewer when the card is pressed; a saved one says so in a toast.
  *
  * The state is the page's, unless this session knows better (`effectiveDmAttachment`): a download
  * runs in the transfer store, so it survives the card and the conversation, and every card of the
@@ -123,6 +127,11 @@ export function DmAttachmentView({
   const file: DownloadFile = { kind: "dm", peerAccountId, deliveryId, contentId: attachment.contentId };
   const entry = useDownloadEntry(accountId, file);
   const running = shown.state === "downloading" && entry?.state === "running" ? entry : undefined;
+  // The app's own retry of a waiting file: how much of it came since it began to wait.
+  const waited = shown.state === "waiting" ? shown.wait ?? null : null;
+  const retry = useRetryProgress("dm", attachment.contentId, waited?.retrying === true);
+  const retried = retry !== null && waited !== null && retry.totalBytes > 0 && retry.receivedBytes > waited.receivedBytes
+    ? Math.min(1, retry.receivedBytes / retry.totalBytes) : null;
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState<{ tone: "danger"; text: string } | null>(null);
   const [viewer, setViewer] = useState<"never" | "open" | "closed">("never");
@@ -179,7 +188,8 @@ export function DmAttachmentView({
       plaintextBytes: metadata.plaintextBytes, senderName: senderName ?? peerName, received, source: { kind: "dm", peerName },
       listed: purpose === "manual" }, async () => {
       const result = await dmTransfers.download(target, purpose, metadata);
-      return result.kind === "done" ? "done" : result.kind;
+      // One that waits leaves the menu: the card says so.
+      return result.kind === "waiting" ? "dropped" : result.kind;
     });
     return outcome === "done";
   }
@@ -249,6 +259,7 @@ export function DmAttachmentView({
       );
       break;
     case "downloading":
+    case "waiting":
       action = (
         <HubIconButton
           label={text.cancelDownload}
@@ -277,12 +288,15 @@ export function DmAttachmentView({
   }
 
   // The size, then the status: on this device, or the share done and the speed while it downloads
-  // ("Downloading" until the Downloads menu reports them).
+  // ("Downloading" until the Downloads menu reports them), or whom it waits for.
   const meta = [
     formatBytes(attachment.plaintextBytes, localeTag, messages.common.units),
     shown.state === "available" ? text.savedOffline : "",
     running !== undefined ? downloadRunningLine(running, localeTag, messages.common.units, messages.downloads)
       : shown.state === "downloading" ? text.downloading : "",
+    shown.state !== "waiting" ? ""
+      : retried === null ? dmWaitingLine(peerName, received, messages.downloads)
+        : messages.downloads.percent(formatNumber(Math.floor(retried * 100), localeTag, 0)),
   ]
     .filter((part) => part.length > 0)
     .join(" \u{b7} ");
@@ -326,6 +340,16 @@ export function DmAttachmentView({
           className="hub-has-scope hub-scope-space-attachment hub-has-part hub-part-open"
         />
       )}
+      {shown.state === "waiting" && (
+        <button
+          type="button"
+          data-scope="space-attachment"
+          data-part="open"
+          aria-label={text.retryDownload}
+          onClick={download}
+          className="hub-has-scope hub-scope-space-attachment hub-has-part hub-part-open"
+        />
+      )}
       <HubAttachmentCard
         {...slots}
         tools={slots.tools ?? (getThemePack(effective.experience).attachmentRowTools === true && slots.variant === "row" && slots.lead === undefined
@@ -336,7 +360,7 @@ export function DmAttachmentView({
         meta={meta}
         state={dmAttachmentCardState(shown.state, retryable)}
         action={action}
-        progress={running === undefined ? null : downloadFraction(running)}
+        progress={running === undefined ? retried : downloadFraction(running)}
         message={note ?? dmAttachmentNote(shown, text)}
         messageContent={<AttachmentSafetyNotice fileName={attachment.fileName} safety={safety} compact />}
       />

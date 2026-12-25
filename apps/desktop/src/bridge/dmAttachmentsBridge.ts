@@ -12,15 +12,18 @@ import { BridgeValidationError } from "./commandErrors";
 //   naming a file by its DM's `deliveryId` and its own `contentId` (a
 //   conversation message's `attachments[].contentId`);
 // - `dm_cancel_attachment_fetch`, which has no Space twin: it stops a running
-//   fetch of one file;
+//   fetch of one file; `dm_cancel_attachment_wait` ends the wait of one no
+//   device could serve;
+// - `set_dm_photo_downloads`: what the reader's photo choice and the transport
+//   allow, which the app asks before it fetches a waiting photo by itself;
 // - `dm_shared_content` and `scoped_shared_content`: a DM conversation's or a
 //   Space channel's media, files or links, newest first, a page at a time.
 //
 // A DM's files ride on the conversation page itself
 // (`ConversationMessageSnapshot.attachments` in `./backend`). A file waits for
-// its sender's device: while that device is offline a fetch fails
-// `dm_attachment_sender_unreachable` and the file reads `failed` until a
-// later fetch succeeds. The preview answers with raw bytes, like the Space
+// a device that has it: while none can serve it a fetch answers `waiting` and
+// the file reads `waiting` until the app fetched it by itself, gave it up or
+// was told to stop. The preview answers with raw bytes, like the Space
 // one, and its two refusals end in the suffixes the viewer matches:
 // `dm_attachment_not_downloaded` and `dm_attachment_preview_too_large`.
 //
@@ -90,10 +93,17 @@ export interface DmAttachmentSelectionRef {
   allowUnstripped?: true;
 }
 
-/** `fetched` is true both when the call downloaded the file and when this device already held it. */
+/**
+ * `fetched` is true both when the call downloaded the file and when this device already held it;
+ * otherwise the file is `waiting` for a device that can serve it.
+ */
 export interface DmFetchAttachmentResponse {
   fetched: boolean;
+  waiting: boolean;
 }
+
+/** What the reader's photo choice and the transport come to (`DmPhotoDownloads`). */
+export type DmPhotoDownloads = "off" | "paused" | "friends" | "everyone";
 
 export interface DmExportAttachmentResponse {
   destination: string;
@@ -237,9 +247,10 @@ function parseScopedSharedContentPage(value: unknown): ScopedSharedContentPage {
 
 function parseDmFetchAttachmentResponse(value: unknown): DmFetchAttachmentResponse {
   const response = record(value, "DM fetch attachment response");
-  exactKeys(response, ["fetched"], "DM fetch attachment response");
+  exactKeys(response, ["fetched", "waiting"], "DM fetch attachment response");
   assertBoolean(response.fetched, "DM fetch attachment response fetched");
-  return { fetched: response.fetched };
+  assertBoolean(response.waiting, "DM fetch attachment response waiting");
+  return { fetched: response.fetched, waiting: response.waiting };
 }
 
 function parseDmExportAttachmentResponse(value: unknown): DmExportAttachmentResponse {
@@ -386,6 +397,24 @@ export async function dmCancelAttachmentFetch(
     assertBoolean(value, "DM cancel attachment fetch response");
     return value;
   });
+}
+
+/** Ends the wait of a file and its retry in flight; `false` when it did not wait any more. */
+export async function dmCancelAttachmentWait(
+  peerAccountId: string,
+  deliveryId: string,
+  contentId: string,
+): Promise<boolean> {
+  assertFileArguments(peerAccountId, deliveryId, contentId);
+  return invoke<unknown>("dm_cancel_attachment_wait", { peerAccountId, deliveryId, contentId }).then((value) => {
+    assertBoolean(value, "DM cancel attachment wait response");
+    return value;
+  });
+}
+
+/** Tells the app which waiting photos it may fetch by itself. */
+export async function setDmPhotoDownloads(choice: DmPhotoDownloads): Promise<void> {
+  await invoke("set_dm_photo_downloads", { choice });
 }
 
 /** Saves a file into a folder the user picks; `null` when the user cancelled the picker. */

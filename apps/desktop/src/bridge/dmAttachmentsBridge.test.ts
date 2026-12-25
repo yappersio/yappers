@@ -42,6 +42,7 @@ const attachment = {
   state: "not_downloaded",
   failure: null,
   fetchCancelId: null,
+  wait: null,
 };
 
 const selection = {
@@ -74,6 +75,17 @@ describe("parseDmAttachment", () => {
     ).toThrow();
     expect(() => parseDmAttachment({ ...attachment, state: "pending" })).toThrow();
     expect(() => parseDmAttachment({ ...attachment, extra: true })).toThrow();
+  });
+
+  it("reads how far a waiting file got, and only for a waiting one", () => {
+    const wait = { receivedBytes: 40, retrying: true };
+    const waiting = { ...attachment, state: "waiting", wait };
+    expect(parseDmAttachment(waiting)).toEqual(waiting);
+    expect(() => parseDmAttachment({ ...waiting, wait: null })).toThrow();
+    expect(() => parseDmAttachment({ ...attachment, wait })).toThrow();
+    for (const bad of [{ receivedBytes: 40 }, { ...wait, receivedBytes: -1 }, { ...wait, retrying: 1 }, { ...wait, extra: 1 }]) {
+      expect(() => parseDmAttachment({ ...waiting, wait: bad })).toThrow();
+    }
   });
 
   it("reads the id a running fetch can be cancelled by, and only a well-formed one", () => {
@@ -167,16 +179,16 @@ describe("a DM file", () => {
     await expect(dmFetchAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, "automatic", undefined as never)).rejects.toThrow();
     await expect(dmFetchAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, "manual", { ...expectedMetadata, path: "private" } as typeof expectedMetadata)).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();
-    vi.mocked(invoke).mockResolvedValue({ fetched: true });
+    vi.mocked(invoke).mockResolvedValue({ fetched: true, waiting: false });
     await dmFetchAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, "automatic", expectedMetadata);
     expect(invoke).toHaveBeenCalledWith("dm_fetch_attachment", { peerAccountId: PEER_ACCOUNT_ID,
       deliveryId: DELIVERY_ID, contentId: CONTENT_ID, purpose: "automatic", expectedMetadata });
   });
   it("fetches, saves and previews by delivery and content id", async () => {
-    vi.mocked(invoke).mockResolvedValue({ fetched: true });
+    vi.mocked(invoke).mockResolvedValue({ fetched: true, waiting: false });
     await expect(
       dmFetchAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, "manual", expectedMetadata),
-    ).resolves.toEqual({ fetched: true });
+    ).resolves.toEqual({ fetched: true, waiting: false });
     expect(invoke).toHaveBeenCalledWith("dm_fetch_attachment", {
       peerAccountId: PEER_ACCOUNT_ID,
       deliveryId: DELIVERY_ID,

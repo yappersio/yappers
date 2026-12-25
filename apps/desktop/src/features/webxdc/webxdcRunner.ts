@@ -3,13 +3,14 @@
 // every exit the UI sees (the close button, the chat or app locking, Remove). The host itself
 // closes it on an account swap, a wipe and quit.
 
+import { getConversationPageAround } from "../../bridge/backend";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { attachmentDownloadProgress } from "../../bridge/downloadsBridge";
 import { scopedChannelMessagesAround } from "../../bridge/scopedMessagesBridge";
 import { webxdcClose, webxdcOpen, type WebxdcChannelInstance, type WebxdcRect, type WebxdcStatus } from "../../bridge/webxdcBridge";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { attachmentMetadataSnapshot } from "../../shared/files/attachmentSafety";
-import { dmTransferKey, dmTransfers, type DmTransfer } from "../messages/dmAttachmentStore";
+import { dmTransferKey, dmTransfers, type DmFileTarget, type DmTransfer } from "../messages/dmAttachmentStore";
 import { cancelScopedAttachmentFetch, downloadScopedAttachment } from "../scopedSpaces/scopedAttachmentReceiveActions";
 import { clearWebxdcRunner, webxdcStore, type WebxdcRunner } from "./webxdcStore";
 
@@ -93,14 +94,34 @@ function existingDmTransfer(key: string, signal?: AbortSignal): Promise<DmTransf
   });
 }
 
-/** The backend owns holder discovery and retry. Read only this file's message, even off screen. */
+/** How a bundle stands in its message, and how much of it a wait holds; undefined once it is gone. */
+type BundleState = { state: string; wait?: { receivedBytes: number; retrying: boolean } | null; totalBytes?: number } | undefined;
+
+/** The bundle of a Space channel's message, read alone, even off screen. */
+async function spaceBundle({ roomId, channelId, operationId, bundleOriginId }: WebxdcChannelInstance): Promise<BundleState> {
+  const page = await scopedChannelMessagesAround(roomId, channelId, operationId, 1);
+  if (page.locked) throw { code: "chat_locked" };
+  const message = page.messages.find((row) => row.createOperationId === operationId);
+  const file = message?.content.kind === "available"
+    ? message.content.attachments.find((item) => item.originOperationId === bundleOriginId)
+    : undefined;
+  return file && { state: file.state, wait: file.wait, totalBytes: file.ciphertextBytes };
+}
+
+/** The bundle of a direct message, read alone, even off screen. */
+async function directBundle({ peerAccountId, deliveryId, contentId }: DmFileTarget): Promise<BundleState> {
+  const page = await getConversationPageAround(peerAccountId, deliveryId);
+  if (page.locked) throw { code: "chat_locked" };
+  return page.messages.find((row) => row.deliveryId === deliveryId)?.attachments.find((file) => file.contentId === contentId);
+}
+
+/** The backend owns holder discovery and retry: `read` says how the bundle stands until it is here. */
 async function waitForBundle(
   accountId: string,
-  source: WebxdcChannelInstance,
+  read: () => Promise<BundleState>,
   signal: AbortSignal,
   progress: ReturnType<typeof trackDownload>,
 ): Promise<void> {
-  const { roomId, channelId, operationId, bundleOriginId } = source;
   progress.waiting();
   for (;;) {
     checkAttempt(accountId, signal);
@@ -114,16 +135,11 @@ async function waitForBundle(
       signal.addEventListener("abort", wake);
     });
     checkAttempt(accountId, signal);
-    const page = await scopedChannelMessagesAround(roomId, channelId, operationId, 1);
+    const file = await read();
     checkAttempt(accountId, signal);
-    if (page.locked) throw { code: "chat_locked" };
-    const message = page.messages.find((row) => row.createOperationId === operationId);
-    const file = message?.content.kind === "available"
-      ? message.content.attachments.find((item) => item.originOperationId === bundleOriginId)
-      : undefined;
     if (file?.state === "available") return;
     if (file?.state !== "waiting") throw { code: "webxdc_bundle_missing" };
-    if (!file.wait?.retrying) progress.waiting(file.wait?.receivedBytes, file.ciphertextBytes);
+    if (!file.wait?.retrying) progress.waiting(file.wait?.receivedBytes, file.totalBytes);
   }
 }
 
@@ -159,7 +175,7 @@ export async function ensureWebxdcBundle(
       if (!result.ok) throw { code: result.errorCode };
       if (result.waiting) {
         if (!signal || !progress) throw { code: "webxdc_bundle_missing" };
-        await waitForBundle(accountId, space, signal, progress);
+        await waitForBundle(accountId, () => spaceBundle(space), signal, progress);
       }
     } else if (dm) {
       const result = await dmTransfers.download(dm, "manual", metadata);
@@ -167,7 +183,10 @@ export async function ensureWebxdcBundle(
         ? await existingDmTransfer(dmTransferKey(dm, "manual", metadata), signal)
         : result;
       if (settled?.kind === "failed") throw { code: settled.code };
-      if (settled?.kind !== "done" && settled?.kind !== "available") throw { code: "attachment_fetch_cancelled" };
+      if (settled?.kind === "waiting") {
+        if (!signal || !progress) throw { code: "webxdc_bundle_missing" };
+        await waitForBundle(accountId, () => directBundle(dm), signal, progress);
+      } else if (settled?.kind !== "done" && settled?.kind !== "available") throw { code: "attachment_fetch_cancelled" };
     }
     checkAttempt(accountId, signal);
   } finally {

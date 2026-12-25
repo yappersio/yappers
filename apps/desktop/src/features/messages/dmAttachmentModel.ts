@@ -17,6 +17,8 @@ export function dmAttachmentCardState(state: DmAttachmentState, retryable: boole
     case "available":
       return "available";
     case "downloading":
+    // On its way: the app fetches it as soon as a device can serve it.
+    case "waiting":
       return "transferring";
     case "not_downloaded":
       return "downloadable";
