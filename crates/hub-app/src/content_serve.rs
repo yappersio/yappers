@@ -1041,13 +1041,29 @@ async fn admit_generic_get(
     let (record, class, authority) = tokio::task::spawn_blocking(move || {
         let record = find_exact_live_pin(&checked_app, hash, now_ms).ok()??;
         let class = serve_class(&record, now_ms)?;
-        let authority = checked_context.authorize(endpoint, &record).ok()?;
-        Some((record, class, authority))
+        Some((
+            record.clone(),
+            class,
+            checked_context.authorize(endpoint, &record),
+        ))
     })
     .await
     .ok()
     .flatten()
     .ok_or(AbortReason::Permission)?;
+    // A refusal that may pass in a moment is answered "try again", any other "no": the two
+    // answers the blob protocol has. Neither serves a byte, and the check runs afresh next time.
+    let authority = authority.map_err(|refusal| {
+        tracing::info!(
+            ?refusal,
+            "content provider: a direct message file was not served"
+        );
+        if refusal.is_momentary() {
+            AbortReason::RateLimited
+        } else {
+            AbortReason::Permission
+        }
+    })?;
     transfer.bind_account(authority.requester())?;
     let mut admission = admit_content_get(
         app,
