@@ -637,13 +637,15 @@ async fn a_file_waiting_for_a_holder_reads_waiting_until_its_wait_is_cancelled()
 
     let origin = reference.origin_operation_id;
     let request = super::RetryRequest {
-        room_id: room,
-        channel_id: channel,
-        create_operation_id: sent.operation_id,
-        origin_operation_id: origin,
+        file: super::RetryFile::Space(super::SpaceRetryFile {
+            room_id: room,
+            channel_id: channel,
+            create_operation_id: sent.operation_id,
+            origin_operation_id: origin,
+            uploader_account_id: reference.origin_account_id,
+        }),
         content_id: reference.content_id,
         ciphertext_blob_hash: reference.ciphertext_blob_hash,
-        uploader_account_id: reference.origin_account_id,
         intent: AttachmentFetchIntent::manual(AttachmentFetchMetadata::from(&reference)),
     };
     let book = owner.app.scoped_room_runtime.attachment_retries();
@@ -818,13 +820,15 @@ fn waiting_file(
     uploader: hub_core::ids::AccountId,
 ) -> super::RetryRequest {
     let request = super::RetryRequest {
-        room_id: room,
-        channel_id: channel,
-        create_operation_id: RoomOperationId::from_bytes([0x31; 32]),
-        origin_operation_id: RoomOperationId::from_bytes([0x32; 32]),
+        file: super::RetryFile::Space(super::SpaceRetryFile {
+            room_id: room,
+            channel_id: channel,
+            create_operation_id: RoomOperationId::from_bytes([0x31; 32]),
+            origin_operation_id: RoomOperationId::from_bytes([0x32; 32]),
+            uploader_account_id: Some(uploader),
+        }),
         content_id: ContentId::from_bytes([0x33; 32]),
         ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([0x34; 32]),
-        uploader_account_id: Some(uploader),
         intent: AttachmentFetchIntent::manual(AttachmentFetchMetadata {
             file_name: "itinerary.pdf".into(),
             media_type: "application/pdf".into(),
@@ -906,7 +910,7 @@ async fn a_session_peer_announcing_a_waiting_file_wakes_its_wait() {
             .app
             .scoped_room_runtime
             .attachment_retries()
-            .is_waiting(request.origin_operation_id)
+            .is_waiting(request.key())
     );
     assert_eq!(
         owner
@@ -976,6 +980,7 @@ async fn the_uploader_coming_online_wakes_its_waiting_file() {
     use hub_core::ids::AccountId;
 
     let owner = TestAccount::create("perf-review-came-online").await;
+    let local = owner._identity.account_id();
     let (room, channel) = setup_owned_channel(&owner, 1_000);
     let uploader = AccountId::from_bytes([0x51; 32]);
     waiting_file(&owner, room, channel, uploader);
@@ -987,15 +992,16 @@ async fn the_uploader_coming_online_wakes_its_waiting_file() {
             .woken_early
     };
 
-    super::attachment_retries::holders_came_online(&owner.app, &BTreeSet::new());
+    super::attachment_retries::holders_came_online(&owner.app, local, &BTreeSet::new());
     super::attachment_retries::holders_came_online(
         &owner.app,
+        local,
         &BTreeSet::from([AccountId::from_bytes([0x52; 32])]),
     );
     assert_eq!(woken(), 0, "nobody who holds it came online");
-    super::attachment_retries::holders_came_online(&owner.app, &BTreeSet::from([uploader]));
+    super::attachment_retries::holders_came_online(&owner.app, local, &BTreeSet::from([uploader]));
     assert_eq!(woken(), 1);
-    super::attachment_retries::holders_came_online(&owner.app, &BTreeSet::from([uploader]));
+    super::attachment_retries::holders_came_online(&owner.app, local, &BTreeSet::from([uploader]));
     assert_eq!(woken(), 1, "a wait due already is not woken again");
 }
 

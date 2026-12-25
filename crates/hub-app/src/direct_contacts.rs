@@ -3,14 +3,19 @@
 //! who shares no Space with this account showed offline while chatting live.
 //! An authenticated packet the friend sent directly, or the friend's receipt
 //! for a direct send, proves the friend's app ran at that moment; the contact
-//! read counts it as online for [`DIRECT_CONTACT_ONLINE_MS`] after it. Memory
-//! only, never stored or sent; a mailbox copy never counts.
+//! read counts it as online for [`DIRECT_CONTACT_ONLINE_MS`] after it. The
+//! device that answered is kept beside it the same way: one answering after a
+//! silence wakes the files that wait for it (`crate::dm_attachment_retries`).
+//! Memory only, never stored or sent; a mailbox copy never counts.
 use std::{
     collections::BTreeMap,
     sync::{Mutex, PoisonError},
 };
 
-use hub_core::{ids::AccountId, limits::PRESENCE_RENEWAL_MIN_MS};
+use hub_core::{
+    ids::{AccountId, DeviceId},
+    limits::PRESENCE_RENEWAL_MIN_MS,
+};
 
 use crate::HubApp;
 
@@ -22,6 +27,8 @@ pub(crate) const DIRECT_CONTACT_ONLINE_MS: u64 = PRESENCE_RENEWAL_MIN_MS * 5 / 2
 #[derive(Default)]
 pub(crate) struct DirectContacts {
     seen: Mutex<BTreeMap<(AccountId, AccountId), u64>>,
+    /// The last direct answer of each friend's device, by its generation.
+    devices: Mutex<BTreeMap<(DeviceId, u32), u64>>,
 }
 
 impl DirectContacts {
@@ -35,6 +42,24 @@ impl DirectContacts {
         let at = seen.entry((local, peer)).or_insert(now_ms);
         *at = (*at).max(now_ms);
         connected
+    }
+
+    /// A friend's `device` answered directly at `now_ms`; whether it had not within the window
+    /// before. Answers past the window go.
+    fn record_device(&self, device: (DeviceId, u32), now_ms: u64) -> bool {
+        let mut devices = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+        devices.retain(|_, at| now_ms.saturating_sub(*at) < DIRECT_CONTACT_ONLINE_MS);
+        let last = devices.insert(device, now_ms);
+        last.is_none()
+    }
+
+    /// Whether a friend's `device` answered directly within the window before `now_ms`.
+    pub(crate) fn device_answered(&self, device: (DeviceId, u32), now_ms: u64) -> bool {
+        self.devices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&device)
+            .is_some_and(|at| now_ms.saturating_sub(*at) < DIRECT_CONTACT_ONLINE_MS)
     }
 
     /// Until when `peer`'s last direct answer to `local` shows it online,
@@ -53,11 +78,21 @@ impl DirectContacts {
 }
 
 impl HubApp {
-    /// `peer` answered `local` directly at `now_ms` (see [`DirectContacts`]).
-    /// A friend that connects is asked for a missing profile card (#58).
-    pub(crate) fn note_direct_contact(&self, local: AccountId, peer: AccountId, now_ms: u64) {
+    /// `peer`'s `device` answered `local` directly at `now_ms` (see [`DirectContacts`]).
+    /// A friend that connects is asked for a missing profile card (#58), and a device that
+    /// connects for the files waiting for it.
+    pub(crate) fn note_direct_contact(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        device: (DeviceId, u32),
+        now_ms: u64,
+    ) {
         if self.direct_contacts.record(local, peer, now_ms) {
             self.ask_profile_card(local, peer, crate::profile_card_asks::AskReason::Connect);
+        }
+        if self.direct_contacts.record_device(device, now_ms) {
+            crate::dm_attachment_retries::friend_connected(self, peer);
         }
     }
 
@@ -111,6 +146,22 @@ mod tests {
         assert!(!book.record(local, peer, 2_000));
         assert!(book.record(account(3), peer, 2_000));
         assert!(book.record(local, peer, 2_000 + DIRECT_CONTACT_ONLINE_MS));
+    }
+
+    /// A friend's second device connects on its own first answer, although the first one
+    /// already shows the friend online.
+    #[test]
+    fn each_device_of_a_friend_connects_on_its_own_first_answer() {
+        let book = DirectContacts::default();
+        let device = |byte: u8| (DeviceId::from_bytes([byte; DeviceId::BYTE_LEN]), 1);
+        assert!(book.record_device(device(1), 1_000));
+        assert!(!book.record_device(device(1), 2_000));
+        assert!(!book.device_answered(device(2), 2_000));
+        assert!(book.record_device(device(2), 2_000));
+        let silent = 2_000 + DIRECT_CONTACT_ONLINE_MS;
+        assert!(book.device_answered(device(1), silent - 1));
+        assert!(!book.device_answered(device(1), silent));
+        assert!(book.record_device(device(1), silent));
     }
 
     #[test]

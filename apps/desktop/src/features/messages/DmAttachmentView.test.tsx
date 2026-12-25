@@ -19,6 +19,7 @@ vi.mock("../../bridge/dmAttachmentsBridge", () => ({
   previewDmAttachment: vi.fn(),
   dmFetchAttachment: vi.fn(),
   dmCancelAttachmentFetch: vi.fn(),
+  dmCancelAttachmentWait: vi.fn(),
   dmExportAttachment: vi.fn(),
 }));
 vi.mock("./ConversationQueryAdapter", () => ({
@@ -47,7 +48,9 @@ function attachment(state: DmAttachmentState, failure: string | null = null): Dm
   };
 }
 
-function render(file: DmAttachmentSnapshot, locale: "en" | "tr" = "en") {
+type Locale = "en" | "tr" | "de" | "es" | "fr" | "pt-BR";
+
+function render(file: DmAttachmentSnapshot, locale: Locale = "en", received = true) {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
       <DmAttachmentView
@@ -55,7 +58,8 @@ function render(file: DmAttachmentSnapshot, locale: "en" | "tr" = "en") {
         peerAccountId={PEER_ID}
         deliveryId={DELIVERY_ID}
         attachment={file}
-        peerName="Aiko"
+        peerName="Hiroto"
+        received={received}
       />
     </I18nProvider>,
   );
@@ -103,6 +107,24 @@ describe("DmAttachmentView (test round 1, T29h)", () => {
     expect(html).toContain("Downloading\u{2026}");
     expect(html).toContain('data-state="transferring"');
     expect(html).not.toContain('data-part="open"');
+  });
+
+  it("a waiting file says whose device it waits for, is tried when pressed and stops from the same box", () => {
+    const waiting = { ...attachment("waiting"), wait: { receivedBytes: 0, retrying: false } };
+    const html = render(waiting);
+    expect(html).toContain("2 KB \u{b7} Waiting for Hiroto");
+    expect(html).not.toContain("B/s");
+    expect(html).toContain('data-state="transferring"');
+    expect(byRole(html, "button", "Cancel download")).not.toBeNull();
+    expect(byRole(html, "button", "Try again")).not.toBeNull();
+    expect(byRole(html, "button", "Download")).toBeNull();
+    expect(html).not.toContain('data-tone="danger"');
+    // The reader's own file waits for another device of theirs.
+    expect(render(waiting, "en", false)).toContain("Waiting for your other device");
+    for (const [locale, line] of [
+      ["tr", "Hiroto bekleniyor"], ["de", "Warte auf Hiroto"], ["es", "Esperando a Hiroto"],
+      ["fr", "En attente de Hiroto"], ["pt-BR", "Esperando Hiroto"],
+    ] as const) expect(render(waiting, locale)).toContain(line);
   });
 
   it("a cancelled download reads as not downloaded: Download again, with no failure", () => {

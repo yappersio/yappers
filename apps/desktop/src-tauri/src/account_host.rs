@@ -2091,6 +2091,19 @@ impl AccountHost {
             .map_err(|error| CommandError::from_code(slot_error_code(&error)))
     }
 
+    /// Records that `slot` has push on, writing only when the list does not say so already.
+    pub(crate) fn note_push_on(&self, slot: &SlotId) -> Result<(), CommandError> {
+        let noted = self
+            .slots
+            .lock_unpoisoned()
+            .as_ref()
+            .and_then(|slots| slots.entry(slot).map(|entry| entry.push_enabled));
+        if noted == Some(true) {
+            return Ok(());
+        }
+        self.set_push_enabled(slot, true)
+    }
+
     /// Whether any slot still has push on.
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     pub(crate) fn any_push_on(&self) -> bool {
@@ -4112,6 +4125,26 @@ mod tests {
         );
         assert_eq!(WakeRoute::ColdNotice.native_answer(), Some(String::new()));
         assert_eq!(WakeRoute::Handled.native_answer(), None);
+    }
+
+    /// 0.0.3, found by the owner: push is on by default, but a new slot says off until the
+    /// Settings switch is touched, so Android answered "no native push" and no call ever rang a
+    /// phone with the app closed. Enabling push notes it in the list first.
+    #[test]
+    fn a_new_slot_with_default_push_is_noted_before_the_native_side_asks() {
+        let (root, host, a, _b) = two_slots();
+        assert!(!host.any_push_on());
+        host.note_push_on(&a).unwrap();
+        assert!(host.any_push_on());
+        let file = root.path().join("push-routes.json");
+        let written = std::fs::read_to_string(&file).unwrap();
+        assert!(written.contains("\"notify\":true"));
+        std::fs::remove_file(&file).unwrap();
+        host.note_push_on(&a).unwrap();
+        assert!(!file.exists(), "nothing new is written twice");
+        // Turned off in Settings, it is off until push is enabled again.
+        host.set_push_enabled(&a, false).unwrap();
+        assert!(!host.any_push_on());
     }
 
     /// H4.3: the route reaches a registration and the native route file, and the

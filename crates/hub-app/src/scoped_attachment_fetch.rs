@@ -2125,7 +2125,7 @@ impl SwarmSource for HolderSwarm {
         matches!(
             failure,
             HolderFailure::Transfer(ScopedAttachmentTransferError::Blob(
-                BlobStoreError::SpaceBlobFetchInterrupted
+                BlobStoreError::SpaceBlobFetchInterrupted(_)
             ))
         )
     }
@@ -2135,7 +2135,7 @@ impl SwarmSource for HolderSwarm {
             failure,
             HolderFailure::Transfer(ScopedAttachmentTransferError::Blob(
                 BlobStoreError::SpaceBlobFetchIdleTimeout
-                    | BlobStoreError::SpaceBlobFetchInterrupted
+                    | BlobStoreError::SpaceBlobFetchInterrupted(_)
             ))
         )
     }

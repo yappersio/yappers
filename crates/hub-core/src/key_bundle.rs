@@ -34,7 +34,7 @@ use crate::{
     },
     limits::{
         KEY_BUNDLE_CHUNK_BYTES, KEY_BUNDLE_CHUNK_DEVICES, KEY_BUNDLE_HEADER_BYTES,
-        MAX_KEY_BUNDLE_CHUNKS, SMALL_EXTENSION_BYTES,
+        KEY_GRANT_DEVICES_PER_ACCOUNT, MAX_KEY_BUNDLE_CHUNKS, SMALL_EXTENSION_BYTES,
     },
     room_scoped_control::ChannelKeyBundleCommitment,
     wire::WireVersion,
@@ -230,6 +230,27 @@ pub struct KeyBundleEntry {
     pub device: CompactKeyGrantDevice,
 }
 
+/// `entries`, ascending by device, cut into what one chunk each may hold.
+fn chunked(entries: &[KeyBundleEntry]) -> Vec<&[KeyBundleEntry]> {
+    let mut slices = Vec::new();
+    let mut start = 0;
+    let mut devices: BTreeMap<AccountId, usize> = BTreeMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let full = index - start == KEY_BUNDLE_CHUNK_DEVICES
+            || devices.get(&entry.target_account_id) == Some(&KEY_GRANT_DEVICES_PER_ACCOUNT);
+        if full {
+            slices.push(&entries[start..index]);
+            start = index;
+            devices.clear();
+        }
+        *devices.entry(entry.target_account_id).or_default() += 1;
+    }
+    if start < entries.len() {
+        slices.push(&entries[start..]);
+    }
+    slices
+}
+
 /// What a bundle is sealed for and by, beside its entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyBundleIdentity {
@@ -250,7 +271,9 @@ pub struct KeyBundle {
 
 impl KeyBundle {
     /// Chunks `entries` by device id, at most [`KEY_BUNDLE_CHUNK_DEVICES`] a
-    /// chunk, and assembles the header over them. Every device must appear
+    /// chunk, and assembles the header over them. A chunk names an account
+    /// once, so it ends before one more device of an account than a group
+    /// holds ([`KEY_GRANT_DEVICES_PER_ACCOUNT`]). Every device must appear
     /// once.
     pub fn assemble(
         identity: KeyBundleIdentity,
@@ -266,7 +289,7 @@ impl KeyBundle {
         }
         let mut refs = Vec::new();
         let mut chunks = Vec::new();
-        for slice in entries.chunks(KEY_BUNDLE_CHUNK_DEVICES) {
+        for slice in chunked(&entries) {
             let (Some(first), Some(last)) = (slice.first(), slice.last()) else {
                 continue;
             };

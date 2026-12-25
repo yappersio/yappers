@@ -1409,6 +1409,8 @@ pub fn run() {
             dm_attachment_commands::dm_send_attachments,
             dm_attachment_commands::dm_fetch_attachment,
             dm_attachment_commands::dm_cancel_attachment_fetch,
+            dm_attachment_commands::dm_cancel_attachment_wait,
+            dm_attachment_commands::set_dm_photo_downloads,
             dm_attachment_commands::attachment_download_progress,
             dm_attachment_commands::dm_export_attachment,
             dm_attachment_commands::dm_preview_attachment,

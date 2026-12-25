@@ -85,18 +85,19 @@ pub use blobs::providers::{
     ProviderHealthSnapshot, ProviderSelectionError,
 };
 pub use blobs::{
-    BlobStoreError, CheckedCiphertext, CiphertextBlobLease, CiphertextBlobReader,
-    CiphertextBlobStatus, CiphertextGcGuard, CiphertextImport, CiphertextInventory, CiphertextSink,
-    ContentPin, ContentPinMutationObserver, FilesystemBlobStore, PhysicalBlobHash, PhysicalBlobPin,
-    PlannedSpaceBlobSpan, PreparedSpaceBlobFetch, PreparedSpaceBlobRange,
-    SPACE_BLOB_GET_IDLE_TIMEOUT, ScopedAttachmentPin, SpaceAttachmentPinInstall,
-    SpaceBlobFetchPreparation, SpaceBlobRangesPreparation, SpaceBlobSpanPreparation,
-    StoredCiphertextBlob, VerifiedSpaceBlobDownload,
+    BlobFetchInterruption, BlobStoreError, CheckedCiphertext, CiphertextBlobLease,
+    CiphertextBlobReader, CiphertextBlobStatus, CiphertextGcGuard, CiphertextImport,
+    CiphertextInventory, CiphertextSink, ContentPin, ContentPinMutationObserver,
+    FilesystemBlobStore, PhysicalBlobHash, PhysicalBlobPin, PlannedSpaceBlobSpan,
+    PreparedSpaceBlobFetch, PreparedSpaceBlobRange, SPACE_BLOB_GET_IDLE_TIMEOUT,
+    ScopedAttachmentPin, SpaceAttachmentPinInstall, SpaceBlobFetchPreparation,
+    SpaceBlobRangesPreparation, SpaceBlobSpanPreparation, StoredCiphertextBlob,
+    VerifiedSpaceBlobDownload,
 };
 pub use connection_observer::{
     ConnectedEndpointObservation, ConnectionPurpose, ConnectionPurposeKind, DirectPathClass,
     EndpointConnectionSnapshot, clear_endpoint_purpose, direct_live_connections,
-    endpoint_connection_snapshot, endpoint_purpose, live_connections, relay_host_label,
+    endpoint_connection_snapshot, endpoint_purpose, live_connections, live_peers, relay_host_label,
     tag_endpoint_purpose, tag_unverified_endpoint_purpose,
 };
 #[cfg(feature = "swarm-hooks")]

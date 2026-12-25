@@ -308,18 +308,16 @@ fn dm_provider_rejects_unrelated_accepted_account_knowing_the_hash_but_keeps_nam
             .requester(),
         fixture.peer.root.account_id()
     );
-    assert!(
-        fixture
+    // The log says why, and nothing about who asked.
+    for endpoint in [fixture.other.endpoint, IrohEndpointId::from_bytes([99; 32])] {
+        let refusal = fixture
             .context
-            .authorize(fixture.other.endpoint, &fixture.record)
-            .is_err()
-    );
-    assert!(
-        fixture
-            .context
-            .authorize(IrohEndpointId::from_bytes([99; 32]), &fixture.record)
-            .is_err()
-    );
+            .authorize(endpoint, &fixture.record)
+            .err()
+            .unwrap();
+        assert_eq!(refusal, ServeRefusal::PeerDevice);
+        assert!(!refusal.is_momentary());
+    }
     assert_eq!(
         fixture
             .context
@@ -487,6 +485,25 @@ fn block_unfriend_and_known_requester_device_revoke_stop_existing_dm_serve_autho
         )
         .unwrap();
     assert!(!authority.revalidate_if_due(&fixture.local.app));
+    // The contact's new device list left this account's own view to be rebuilt: until then the
+    // refusal says "try again", and the removed device still gets nothing.
+    let refused = || {
+        fixture
+            .context
+            .authorize(fixture.peer.endpoint, &fixture.record)
+            .err()
+            .expect("a removed device is never served")
+    };
+    assert_eq!(refused(), ServeRefusal::OwnViewRebuilding);
+    assert!(refused().is_momentary());
+    fixture
+        .local
+        .app
+        .rebuild_account_view(fixture.local.root.account_id())
+        .unwrap();
+    // The new list also ended the friendship its revoked device had granted.
+    assert_eq!(refused(), ServeRefusal::NotAContact);
+    assert!(!refused().is_momentary());
 }
 #[test]
 fn cleared_archive_preserves_pending_dm_audience_then_cancelled_last_source_refuses() {

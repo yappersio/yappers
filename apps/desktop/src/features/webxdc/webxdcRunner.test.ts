@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { getConversationPageAround } from "../../bridge/backend";
 import { attachmentDownloadProgress } from "../../bridge/downloadsBridge";
 import { scopedChannelMessagesAround } from "../../bridge/scopedMessagesBridge";
 import { webxdcClose, webxdcOpen } from "../../bridge/webxdcBridge";
@@ -8,6 +9,9 @@ import { cancelScopedAttachmentFetch, downloadScopedAttachment } from "../scoped
 import { openRunner } from "./webxdcRunner";
 import { activateWebxdcAccount, dismissBubble, minimizeYapp, requestWebxdcOpen, resumeYapp, retryWebxdcOpen, webxdcStore, type WebxdcRunner } from "./webxdcStore";
 
+vi.mock("../../bridge/backend", async (original) => ({
+  ...(await original<typeof import("../../bridge/backend")>()), getConversationPageAround: vi.fn(),
+}));
 vi.mock("../../bridge/downloadsBridge", () => ({ attachmentDownloadProgress: vi.fn() }));
 vi.mock("../../bridge/scopedMessagesBridge", () => ({ scopedChannelMessagesAround: vi.fn() }));
 vi.mock("../../bridge/webxdcBridge", async (original) => ({
@@ -127,6 +131,21 @@ it("does not treat a cancelled DM fetch as a completed download", async () => {
   vi.spyOn(dmTransfers, "download").mockResolvedValue({ kind: "cancelled" });
   await expect(start(direct)).rejects.toMatchObject({ code: "attachment_fetch_cancelled" });
   expect(webxdcOpen).not.toHaveBeenCalled();
+});
+
+it("waits for the friend's device and opens a direct message's instance once its file is here", async () => {
+  vi.spyOn(dmTransfers, "download").mockResolvedValue({ kind: "waiting" });
+  const page = (state: "waiting" | "available") => ({
+    messages: [{ deliveryId: "message", attachments: [{ ...direct.bundle, state, wait: null }] }],
+  }) as unknown as Awaited<ReturnType<typeof getConversationPageAround>>;
+  vi.mocked(getConversationPageAround).mockResolvedValueOnce(page("waiting")).mockResolvedValueOnce(page("available"));
+  const opening = start(direct);
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(progress).toHaveBeenCalledWith(expect.objectContaining({ waiting: true }));
+  expect(webxdcOpen).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(2500);
+  await opening;
+  expect(webxdcOpen).toHaveBeenCalledTimes(1);
 });
 
 it("follows an in-progress DM download to completion", async () => {

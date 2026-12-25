@@ -245,11 +245,36 @@ fn a_bundle_chunks_by_device_id_and_commits_to_its_header() {
     let header: KeyBundleHeader = decode_canonical_body(&bundle.header_bytes).unwrap();
     assert!(header_matches(&header, &bundle.header_bytes, &commitment));
 
-    // A sixth device of one account cannot be grouped into one chunk.
-    let six: Vec<KeyBundleEntry> = (0..6).map(|device| entry(0, device)).collect();
-    assert!(KeyBundle::assemble(identity(), six).is_err());
-    // Nor may one device appear twice.
+    // One device may not appear twice.
     assert!(KeyBundle::assemble(identity(), vec![entry(0, 1), entry(1, 1)]).is_err());
+}
+
+/// 0.0.3: one account's sixth device in a chunk failed the whole bundle, and with it the
+/// Space's key rotation. The chunk ends before it, and every device still finds its key.
+#[test]
+fn a_chunk_ends_before_an_accounts_sixth_device() {
+    // Account 0 has eleven devices among 200 accounts of one.
+    let entries: Vec<KeyBundleEntry> = (0..211)
+        .map(|device| entry(if device % 20 == 0 { 0 } else { device }, device))
+        .collect();
+    let bundle = KeyBundle::assemble(identity(), entries).unwrap();
+    assert_eq!(
+        bundle
+            .header
+            .chunks
+            .as_slice()
+            .iter()
+            .map(|chunk| chunk.devices)
+            .collect::<Vec<u16>>(),
+        vec![100, 100, 11]
+    );
+    let header: KeyBundleHeader = decode_canonical_body(&bundle.header_bytes).unwrap();
+    for device in 0..211 {
+        let index = header.chunk_for(device_id(device)).unwrap();
+        let chunk: KeyBundleChunk = decode_canonical_body(&bundle.chunks[index]).unwrap();
+        assert!(chunk.matches(&header, index, &bundle.chunks[index]));
+        assert!(chunk.entry(device_id(device)).is_some());
+    }
 }
 
 /// The chunk and header bounds are exact: a chunk of 128 one-device groups,

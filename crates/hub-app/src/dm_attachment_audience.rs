@@ -150,6 +150,44 @@ pub(crate) struct DmTransferAuthority {
     confirmed: Mutex<Confirmed>,
 }
 
+/// Why a file was not served, for the log: no account, name or message in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ServeRefusal {
+    /// Another account network serves by now.
+    Replaced,
+    /// The store could not be read.
+    Store,
+    /// This device is not, or no longer, the one the account's list of devices names.
+    LocalDevice,
+    /// This account's own view is being rebuilt.
+    OwnViewRebuilding,
+    /// This account's list of devices is behind its own governance.
+    OwnDevicesBehind,
+    /// No message kept here gives the asking device this file.
+    NoMessage,
+    /// The person stopped sharing it.
+    Unshared,
+    /// The asking account is no accepted contact.
+    NotAContact,
+    /// The contact's list of devices is being refreshed.
+    PeerRefreshing,
+    /// The contact's list of devices is not known here.
+    PeerUnknown,
+    /// The asking device is not on its account's list.
+    PeerDevice,
+}
+
+impl ServeRefusal {
+    /// Whether the refusal says nothing about who asks, only that this device cannot tell just
+    /// now: the same request may be served in a moment.
+    pub(crate) const fn is_momentary(self) -> bool {
+        matches!(
+            self,
+            Self::OwnViewRebuilding | Self::OwnDevicesBehind | Self::PeerRefreshing
+        )
+    }
+}
+
 impl DmServeContext {
     pub(crate) fn install(
         app: Arc<HubApp>,
@@ -439,52 +477,54 @@ impl DmServeContext {
         &self,
         requester: AccountId,
         endpoint: IrohEndpointId,
-    ) -> Result<Confirmed, ()> {
+    ) -> Result<Confirmed, ServeRefusal> {
         if !self.is_current() {
-            return Err(());
+            return Err(ServeRefusal::Replaced);
         }
         let identity = self
             .app
             .store()
             .local_identity()
-            .map_err(|_| ())?
-            .ok_or(())?;
+            .map_err(|_| ServeRefusal::Store)?
+            .ok_or(ServeRefusal::LocalDevice)?;
         if identity.account_id() != self.account
             || identity.device_id() != self.device.device_id()
             || identity.device_generation() != self.device.generation()
             || identity.iroh_endpoint_id() != self.provider_endpoint
         {
-            return Err(());
+            return Err(ServeRefusal::LocalDevice);
         }
         let view = self
             .app
             .store()
             .account_views()
             .current_view(self.account)
-            .map_err(|_| ())?
-            .ok_or(())?;
+            .map_err(|_| ServeRefusal::Store)?
+            .ok_or(ServeRefusal::OwnViewRebuilding)?;
         let manifest = view.manifest();
         let local_frontier = self
             .app
             .store()
             .governance()
             .persisted_frontier_token(self.account)
-            .map_err(|_| ())?;
-        if manifest.id_body.governance_heads.as_slice() != local_frontier.as_slice()
-            || !manifest
-                .id_body
-                .active_devices
-                .as_slice()
-                .iter()
-                .any(|entry| {
-                    entry.device_id == self.device.device_id()
-                        && entry.device_generation == self.device.generation()
-                        && entry.iroh_endpoint_id == self.provider_endpoint
-                        && entry.signing_public_key == self.device.signing_key().public_key()
-                        && entry.encryption_public_key == self.device.encryption_key().public_key()
-                })
+            .map_err(|_| ServeRefusal::Store)?;
+        if manifest.id_body.governance_heads.as_slice() != local_frontier.as_slice() {
+            return Err(ServeRefusal::OwnDevicesBehind);
+        }
+        if !manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| {
+                entry.device_id == self.device.device_id()
+                    && entry.device_generation == self.device.generation()
+                    && entry.iroh_endpoint_id == self.provider_endpoint
+                    && entry.signing_public_key == self.device.signing_key().public_key()
+                    && entry.encryption_public_key == self.device.encryption_key().public_key()
+            })
         {
-            return Err(());
+            return Err(ServeRefusal::LocalDevice);
         }
         let peer_frontier = if requester == self.account {
             if !manifest
@@ -494,7 +534,7 @@ impl DmServeContext {
                 .iter()
                 .any(|entry| entry.iroh_endpoint_id == endpoint)
             {
-                return Err(());
+                return Err(ServeRefusal::PeerDevice);
             }
             None
         } else {
@@ -502,19 +542,19 @@ impl DmServeContext {
                 .contact(requester)
                 .is_none_or(|contact| contact.state != ContactState::ACCEPTED)
             {
-                return Err(());
+                return Err(ServeRefusal::NotAContact);
             }
             let (snapshot, guard) = self
                 .app
                 .store()
                 .peer_governance()
                 .snapshot_with_guard(self.account, requester)
-                .map_err(|_| ())?;
-            let snapshot = snapshot.ok_or(())?;
+                .map_err(|_| ServeRefusal::Store)?;
+            let snapshot = snapshot.ok_or(ServeRefusal::PeerUnknown)?;
             if snapshot.frontier.refresh_required {
-                return Err(());
+                return Err(ServeRefusal::PeerRefreshing);
             }
-            let manifest = guard.current_manifest().ok_or(())?;
+            let manifest = guard.current_manifest().ok_or(ServeRefusal::PeerUnknown)?;
             if manifest.id_body.account_id != requester
                 || !manifest
                     .id_body
@@ -523,7 +563,7 @@ impl DmServeContext {
                     .iter()
                     .any(|entry| entry.iroh_endpoint_id == endpoint)
             {
-                return Err(());
+                return Err(ServeRefusal::PeerDevice);
             }
             Some(snapshot.frontier)
         };
@@ -589,25 +629,31 @@ impl DmServeContext {
         self: &Arc<Self>,
         endpoint: IrohEndpointId,
         record: &ContentPinRecord,
-    ) -> Result<Arc<DmTransferAuthority>, ()> {
+    ) -> Result<Arc<DmTransferAuthority>, ServeRefusal> {
         // A store directory has exactly one local identity. Its active own devices retain direct own-upload access.
-        if let Ok(confirmed) = self.confirm_participant(self.account, endpoint) {
-            return Ok(Arc::new(DmTransferAuthority {
-                context: Arc::clone(self),
-                requester: self.account,
-                endpoint,
-                source: AuthoritySource::OwnAccount,
-                confirmed: Mutex::new(confirmed),
-            }));
-        }
+        let mut refusal = match self.confirm_participant(self.account, endpoint) {
+            Ok(confirmed) => {
+                return Ok(Arc::new(DmTransferAuthority {
+                    context: Arc::clone(self),
+                    requester: self.account,
+                    endpoint,
+                    source: AuthoritySource::OwnAccount,
+                    confirmed: Mutex::new(confirmed),
+                }));
+            }
+            // No device of this account: a message must give it the file.
+            Err(ServeRefusal::PeerDevice) => ServeRefusal::NoMessage,
+            // This device cannot tell who asks, whoever it is.
+            Err(refusal) => return Err(refusal),
+        };
         if self
             .app
             .store()
             .storage_unshare()
             .is_content(record.content_id)
-            .map_err(|_| ())?
+            .map_err(|_| ServeRefusal::Store)?
         {
-            return Err(());
+            return Err(ServeRefusal::Unshared);
         }
         let pending = self
             .pending_lock()
@@ -640,21 +686,25 @@ impl DmServeContext {
                 .store()
                 .storage_unshare()
                 .is_direct_message(source.peer())
-                .map_err(|_| ())?
+                .map_err(|_| ServeRefusal::Store)?
             {
+                refusal = ServeRefusal::Unshared;
                 continue;
             }
-            if let Ok(confirmed) = self.confirm_participant(source.peer(), endpoint) {
-                return Ok(Arc::new(DmTransferAuthority {
-                    context: Arc::clone(self),
-                    requester: source.peer(),
-                    endpoint,
-                    source: AuthoritySource::Dm(source),
-                    confirmed: Mutex::new(confirmed),
-                }));
+            match self.confirm_participant(source.peer(), endpoint) {
+                Ok(confirmed) => {
+                    return Ok(Arc::new(DmTransferAuthority {
+                        context: Arc::clone(self),
+                        requester: source.peer(),
+                        endpoint,
+                        source: AuthoritySource::Dm(source),
+                        confirmed: Mutex::new(confirmed),
+                    }));
+                }
+                Err(refused) => refusal = refused,
             }
         }
-        Err(())
+        Err(refusal)
     }
 }
 impl DmTransferAuthority {

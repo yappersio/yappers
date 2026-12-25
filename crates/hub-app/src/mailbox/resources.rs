@@ -18,6 +18,9 @@ pub(crate) const SETUP_JOBS: usize = 2;
 pub(crate) struct GrantReplay {
     pub(crate) scope: ([u8; 32], [u8; 16], u64),
     pub(crate) after: Option<Vec<u8>>,
+    /// The store kept its own newer decision for a contact or wake grant of this ledger, so
+    /// this replay cannot make both sets equal.
+    pub(crate) differs: bool,
 }
 /// A foreground setup turn preserves time for each remaining approved store.
 /// The account's original deadline is never extended or restarted.

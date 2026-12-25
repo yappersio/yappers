@@ -180,12 +180,13 @@ export function StickerImage({
     if (reduced && !once) setOnce(true);
   };
   const ratio = source.width > 0 && source.height > 0 ? `${source.width} / ${source.height}` : "1";
+  const width = source.width > 0 ? `${source.width}px` : undefined;
   return (
     <span
       ref={box}
       className="hub-sticker-image"
       data-state={playing ? "playing" : "paused"}
-      style={{ "--hub-sticker-ratio": ratio } as CSSProperties}
+      style={{ "--hub-sticker-ratio": ratio, "--hub-sticker-width": width } as CSSProperties}
       onPointerEnter={playOnce}
       onClick={playOnce}
     >

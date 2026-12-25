@@ -1,17 +1,33 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cameraFrames, selectCameraFramePath } from "./cameraFrames";
+import { cameraFrames, cameraFramesHideRotation, selectCameraFramePath } from "./cameraFrames";
 
 describe("the camera frame path", () => {
   it("prefers the worker's own track processor, then the page's, then the video fallback", () => {
     expect(
-      selectCameraFramePath({ workerTrackProcessor: true, pageTrackProcessor: true }),
+      selectCameraFramePath({ workerTrackProcessor: true, pageTrackProcessor: true, hideRotation: false }),
     ).toBe("worker");
     expect(
-      selectCameraFramePath({ workerTrackProcessor: false, pageTrackProcessor: true }),
+      selectCameraFramePath({ workerTrackProcessor: false, pageTrackProcessor: true, hideRotation: false }),
     ).toBe("page");
     expect(
-      selectCameraFramePath({ workerTrackProcessor: false, pageTrackProcessor: false }),
+      selectCameraFramePath({ workerTrackProcessor: false, pageTrackProcessor: false, hideRotation: false }),
     ).toBe("video");
+  });
+
+  it("reads a phone's camera through a video element where its frames hide their rotation", () => {
+    expect(
+      selectCameraFramePath({ workerTrackProcessor: true, pageTrackProcessor: true, hideRotation: true }),
+    ).toBe("video");
+    const phone = (userAgent: string, frame: object) => {
+      vi.stubGlobal("navigator", { userAgent });
+      vi.stubGlobal("VideoFrame", { prototype: frame });
+      return cameraFramesHideRotation();
+    };
+    const named = { rotation: 0 };
+    expect(phone("Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X)", named)).toBe(true);
+    expect(phone("Mozilla/5.0 (Linux; Android 12) Chrome/120.0.0.0", {})).toBe(true);
+    expect(phone("Mozilla/5.0 (Linux; Android 16) Chrome/143.0.0.0", named)).toBe(false);
+    expect(phone("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", {})).toBe(false);
   });
 });
 
@@ -28,7 +44,7 @@ function setup(play = Promise.resolve()) {
   };
   const context = { drawImage: vi.fn() };
   const canvas = { width: 0, height: 0, getContext: vi.fn(() => context) };
-  vi.stubGlobal("document", { createElement: (tag: string) => tag === "canvas" ? canvas : video, body: { append: vi.fn() } });
+  vi.stubGlobal("document", { createElement: (tag: string) => tag === "canvas" ? canvas : video, body: { append: vi.fn() }, hidden: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
   vi.stubGlobal("MediaStream", class { constructor(readonly tracks: unknown[]) {} });
   const frames: { timestamp: number }[] = [];
   const sources: unknown[] = [];
@@ -60,6 +76,18 @@ describe("WebKit camera frames", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     await failed;
     expect(video.remove).toHaveBeenCalledOnce();
+  });
+  it("does not count the time a phone's page or camera is paused as a stall", async () => {
+    vi.useFakeTimers();
+    const { reader, track, video, frame } = setup();
+    const pending = reader.read();
+    Object.assign(track, { muted: true });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(video.remove).not.toHaveBeenCalled();
+    Object.assign(track, { muted: false });
+    frame(20_100);
+    expect((await pending).done).toBe(false);
+    await reader.cancel();
   });
   it("creates frames only for demand, at the camera's own rate", async () => {
     const { reader, video, frames, frame } = setup();

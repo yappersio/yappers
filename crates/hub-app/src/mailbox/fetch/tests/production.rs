@@ -5,7 +5,7 @@ use hub_store::mailbox::test_support::Fixture;
 use std::sync::Arc;
 mod copies;
 pub(crate) use copies::{
-    copies, install, malformed_packet_copies, message_copies, message_copies_at,
+    copies, install, malformed_packet_copies, message_copies, message_copies_at, offer_copies,
 };
 
 #[tokio::test]

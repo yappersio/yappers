@@ -42,6 +42,8 @@ export interface DownloadEntry {
   bytesPerSecond: number | null;
   /** The last report: when, and how many bytes it said. */
   sample: { at: number; bytes: number } | null;
+  /** When a report last said more bytes than the one before; null until one did. */
+  movedAt: number | null;
   startedAt: number;
   endedAt: number | null;
   /** Where the reader saved it, once saved. */
@@ -94,7 +96,7 @@ function update(key: string, change: (entry: DownloadEntry) => DownloadEntry): v
  * listed start lists an automatic one already running.
  */
 export function startDownload(
-  start: Omit<DownloadEntry, "key" | "state" | "receivedBytes" | "bytesPerSecond" | "sample" | "endedAt" | "savedTo" | "startedAt">,
+  start: Omit<DownloadEntry, "key" | "state" | "receivedBytes" | "bytesPerSecond" | "sample" | "movedAt" | "endedAt" | "savedTo" | "startedAt">,
   now = Date.now(),
 ): boolean {
   const key = downloadKey(start.accountId, start.file);
@@ -104,7 +106,7 @@ export function startDownload(
     return false;
   }
   const entry: DownloadEntry = { ...start, key, state: "running", receivedBytes: null, bytesPerSecond: null,
-    sample: null, startedAt: now, endedAt: null, savedTo: null };
+    sample: null, movedAt: null, startedAt: now, endedAt: null, savedTo: null };
   downloadsStore.setState((state) => ({
     entries: trim([entry, ...state.entries.filter((other) => other.key !== key)]),
   }));
@@ -145,12 +147,22 @@ export function progressedEntry(entry: DownloadEntry, report: DownloadProgressRe
   if (report.totalBytes <= 0) return entry;
   const ratio = Math.min(1, Math.max(0, report.receivedBytes / report.totalBytes));
   const bytes = Math.round(ratio * entry.plaintextBytes);
+  const moved = entry.sample !== null && bytes > entry.sample.bytes;
   let speed = entry.bytesPerSecond;
   if (entry.sample !== null && now > entry.sample.at) {
     const measured = (Math.max(0, bytes - entry.sample.bytes) * 1000) / (now - entry.sample.at);
     speed = speed === null ? measured : speed + SPEED_WEIGHT * (measured - speed);
   }
-  return { ...entry, receivedBytes: bytes, bytesPerSecond: speed, sample: { at: now, bytes } };
+  return { ...entry, receivedBytes: bytes, bytesPerSecond: speed, sample: { at: now, bytes },
+    movedAt: moved ? now : entry.movedAt };
+}
+
+/** How long a running download brings no bytes before it reads as waiting: longer than a short gap. */
+const STILL_MS = 2_000;
+
+/** Whether a running download has brought no bytes for a while, by its last report. */
+export function downloadStandsStill(entry: DownloadEntry): boolean {
+  return entry.sample !== null && entry.sample.at - (entry.movedAt ?? entry.startedAt) >= STILL_MS;
 }
 
 /** Applies one backend report to every running entry it names. */

@@ -13,12 +13,14 @@
 //! - **Every device of both accounts** gets the files (decision 2026-10-05). A fetch
 //!   asks, at most [`MAX_FETCH_SOURCES`]: the providing device the DM names, this account's
 //!   other devices, then the peer's other devices, the peer's only while it is an accepted
-//!   contact. A later try of a fetch that failed resumes after the last device it reached
-//!   ([`FetchRotations`]), so every device is asked in turn. A fetched copy is pinned in its
-//!   DM's direction and served like the original.
+//!   contact; those known to be reachable go first, in the same order, and an offline one holds
+//!   up the next for a moment only ([`dial_order`]). A later try of a fetch that failed resumes
+//!   with the first device it did not ask ([`FetchRotations`]), so every device is asked in
+//!   turn. A fetched copy is pinned in its DM's direction and served like the original.
 //! - **Offline peers.** The DM travels like text (direct or mailbox); its ciphertext never goes
 //!   through the mailbox, so a fetch while every holder is offline fails as
-//!   [`DirectMessageAttachmentFetchError::ProviderUnreachable`] and a later try resumes.
+//!   [`DirectMessageAttachmentFetchError::ProviderUnreachable`], waits and is fetched again
+//!   without anyone asking (`crate::dm_attachment_retries`), from the bytes already here.
 //! - **Refusals.** A received file is refused while its sender is not an accepted contact,
 //!   checked before the transfer and again before the copy is kept; the serving device must
 //!   still be active then.
@@ -28,13 +30,16 @@
 //!   trade-off.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::AtomicBool},
     time::Duration,
 };
 
+mod dial_order;
+
+use dial_order::{Reach, StaggeredDials, ask_order};
 use hub_core::time::unix_now_ms_saturating as system_now_ms;
 use hub_core::{
     content::ContentFileName,
@@ -74,13 +79,12 @@ use crate::{
     sticker_reuse::ReusableDmSticker,
 };
 
-/// How long a fetch waits to reach one device that may hold the file before
-/// it tries the next one.
+/// How long a fetch waits to reach one device that may hold the file.
 const PROVIDER_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The most devices one fetch asks (see this module's doc, "Every device of
-/// both accounts"), so a fetch with every holder offline ends within
-/// `MAX_FETCH_SOURCES` connect timeouts. A device without a known address
+/// both accounts"), so a fetch with every holder offline ends one stagger per
+/// device after a connect timeout. A device without a known address
 /// or contact standing is passed over without counting.
 const MAX_FETCH_SOURCES: usize = 6;
 
@@ -861,6 +865,20 @@ fn sticker_message_parts(
     Ok((marker, attachment.clone(), direction))
 }
 
+/// Whether the DM delivered as `delivery_id` is a sticker within its bound, whose file is fetched
+/// whatever the reader chose for photos.
+pub(crate) fn is_sticker_message(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    delivery_id: DeliveryId,
+) -> bool {
+    crate::run_store_work(|| {
+        sticker_message_parts(app, device, local_account, peer_account_id, delivery_id).is_ok()
+    })
+}
+
 /// The canonical WebP of the sticker DM delivered as `delivery_id` in the
 /// conversation with `peer_account_id` (review M4). The account's shared
 /// sticker store answers first, so an installed pack, a personal sticker or
@@ -1108,9 +1126,8 @@ pub(crate) async fn fetch_direct_message_attachment(
     let _content_operation = app
         .begin_content_operation()
         .map_err(|_| DirectMessageAttachmentFetchError::ContentUnavailable)?;
-    // FT-08: hold the phone's background window while the file crosses; this fetch has no
-    // retry book of its own, so a system expiry only suspends it and it carries on after
-    // resume while the process survives.
+    // FT-08: hold the phone's background window while the file crosses; a system expiry only
+    // suspends a first fetch, which carries on after resume while the process survives.
     let _transfer = app.begin_attachment_transfer();
     let local_endpoint = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
     // The archived DM is opened and decrypted, and the contact and local device checked, off
@@ -1373,6 +1390,33 @@ struct ServedBy {
     endpoint: IrohEndpointId,
 }
 
+/// What is known of `source`, which answers on `endpoint`, before it is dialed: a connection
+/// with it (`live`), an answer or an online state of its own lately, or a dial that just failed.
+fn source_reach(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    source: FetchSource,
+    endpoint: IrohEndpointId,
+    live: &BTreeSet<IrohEndpointId>,
+) -> Reach {
+    let device = source.device();
+    let account = match source {
+        FetchSource::Sibling { .. } => local_account,
+        FetchSource::Peer { .. } => peer_account_id,
+    };
+    if live.contains(&endpoint)
+        || app.direct_contacts.device_answered(device, system_now_ms())
+        || crate::scoped_room::device_shows_online(app, account, device.0)
+    {
+        Reach::Reachable
+    } else if app.unreachable_devices.is_waiting(endpoint.as_bytes()) {
+        Reach::Unreachable
+    } else {
+        Reach::Unknown
+    }
+}
+
 /// Everything a fetch captured before its transfer, which must still hold
 /// when the downloaded copy is kept.
 struct CapturedFetch<'a> {
@@ -1506,7 +1550,7 @@ fn fetch_sources(
 
 /// `sources` with the `named` ones first, then the others from `start` on,
 /// wrapping around: the order one fetch asks them in ([`FetchRotations`]).
-fn fetch_order(mut sources: Vec<FetchSource>, named: usize, start: usize) -> Vec<FetchSource> {
+fn fetch_order<T>(mut sources: Vec<T>, named: usize, start: usize) -> Vec<T> {
     let others = &mut sources[named..];
     if !others.is_empty() {
         let start = start % others.len();
@@ -1515,14 +1559,61 @@ fn fetch_order(mut sources: Vec<FetchSource>, named: usize, start: usize) -> Vec
     sources
 }
 
-/// Runs the fetch against [`fetch_sources`], one device at a time, until one
-/// serves the whole verified ciphertext or [`MAX_FETCH_SOURCES`] were asked;
-/// a failed fetch's next try resumes after the last device it reached
-/// ([`FetchRotations`]). Each attempt plans only what the
+/// Of two failed attempts' errors, the one the fetch ends with: a fault of this device's own (a
+/// full disk) meets every other device's bytes too, so it stands; a transfer that broke or a busy
+/// device says more about when to try again than a refusal, that more than a device out of
+/// reach, and any of them more than one that needs to update. The earlier one stands among equals.
+fn telling_error(
+    held: Option<DirectMessageAttachmentFetchError>,
+    next: DirectMessageAttachmentFetchError,
+) -> DirectMessageAttachmentFetchError {
+    use crate::dm_attachment_retries::{interrupted, waits_for_holder};
+    let rank = |error: &DirectMessageAttachmentFetchError| {
+        let transfer = matches!(error, DirectMessageAttachmentFetchError::Transfer(_));
+        match (waits_for_holder(error), transfer) {
+            (false, true) => 4,
+            (true, _) if interrupted(error) => 3,
+            (true, true) => 2,
+            (true, false) => 1,
+            (false, false) => 0,
+        }
+    };
+    match held {
+        Some(held) if rank(&held) >= rank(&next) => held,
+        _ => next,
+    }
+}
+
+/// Plans what the blob store still lacks of `attachment`.
+async fn plan_missing(
+    blobs: &FilesystemBlobStore,
+    attachment: &DirectMessageAttachment,
+) -> Result<SpaceBlobFetchPreparation, DirectMessageAttachmentFetchError> {
+    within(
+        AttachmentFetchPhase::Plan,
+        PLAN_DEADLINE,
+        async {
+            blobs
+                .prepare_space_blob_fetch(
+                    attachment.ciphertext_blob_hash,
+                    attachment.ciphertext_bytes,
+                )
+                .await
+                .map_err(DirectMessageAttachmentFetchError::from)
+        },
+        DirectMessageAttachmentFetchError::Stalled,
+    )
+    .await
+}
+
+/// Runs the fetch against [`fetch_sources`] until one device serves the whole verified
+/// ciphertext or [`MAX_FETCH_SOURCES`] were asked, dialing them as [`dial_order`] says; a failed
+/// fetch's next try resumes with the first device this one did not ask ([`FetchRotations`]).
+/// One device at a time is asked for the file, and each time only for what the
 /// blob store still lacks, so a transfer cut off half way resumes from the
 /// next device. A peer's device is asked only while the peer is an accepted
-/// contact. When every device fails, the error is the first transfer or
-/// connection failure, else why the provider could not be asked.
+/// contact. When every device fails, the error is the most telling transfer or
+/// connection failure ([`telling_error`]), else why the provider could not be asked.
 #[allow(clippy::too_many_arguments)]
 async fn fetch_from_sources(
     app: &HubApp,
@@ -1534,130 +1625,155 @@ async fn fetch_from_sources(
     direction: LocalMessageDirection,
     attachment: &DirectMessageAttachment,
 ) -> Result<(VerifiedSpaceBlobDownload, Option<ServedBy>), DirectMessageAttachmentFetchError> {
-    // `fetch_sources` validates this account's governance: store work.
-    let (sources, provider_error) = crate::run_store_work(|| {
-        fetch_sources(
+    let rotations = &app.dm_fetch_rotations;
+    // Complete already, whoever brought it: no device is asked.
+    if let SpaceBlobFetchPreparation::Local(verified) = plan_missing(blobs, attachment).await? {
+        rotations.forget(attachment.content_id);
+        return Ok((verified, None));
+    }
+    let live = hub_net::live_peers(endpoint.id());
+    let provider = (
+        attachment.provider_device_id,
+        attachment.provider_device_generation,
+    );
+    // `fetch_sources` validates this account's governance and every address reads its device's
+    // current route: store work.
+    let (candidates, start, named, provider_error) = crate::run_store_work(|| {
+        let (sources, provider_error) = fetch_sources(
             app,
             device,
             local_account,
             peer_account_id,
             direction,
             attachment,
-        )
+        );
+        let named = usize::from(
+            sources
+                .first()
+                .is_some_and(|source| source.device() == provider),
+        );
+        let start = rotations.start(attachment.content_id, sources.len() - named);
+        let candidates: Vec<_> = fetch_order(sources, named, start)
+            .into_iter()
+            .map(|source| {
+                (
+                    source,
+                    source_address(app, local_account, peer_account_id, source, system_now_ms()),
+                )
+            })
+            .collect();
+        (candidates, start, named, provider_error)
     });
-    let provider = (
-        attachment.provider_device_id,
-        attachment.provider_device_generation,
-    );
-    let named = usize::from(
-        sources
-            .first()
-            .is_some_and(|source| source.device() == provider),
-    );
-    let rotations = &app.dm_fetch_rotations;
-    let start = rotations.start(attachment.content_id, sources.len() - named);
-    let sources = fetch_order(sources, named, start);
+    let reach: Vec<Reach> = candidates
+        .iter()
+        .map(|(source, address)| {
+            address.as_ref().map_or(Reach::Unknown, |address| {
+                let endpoint = IrohEndpointId::from_bytes(*address.id.as_bytes());
+                source_reach(
+                    app,
+                    local_account,
+                    peer_account_id,
+                    *source,
+                    endpoint,
+                    &live,
+                )
+            })
+        })
+        .collect();
+    let mut passed = vec![false; candidates.len()];
+    let mut candidates: Vec<_> = candidates.into_iter().map(Some).collect();
+    let mut order = ask_order(&reach).into_iter();
     let mut transfer_error = None;
     let mut resolution_error = provider_error;
     let mut contact_error = None;
     let mut asked = 0;
-    let mut reached = 0;
-    for (index, source) in sources.into_iter().enumerate() {
-        if asked == MAX_FETCH_SOURCES {
-            break;
-        }
-        reached = index + 1;
-        if matches!(source, FetchSource::Peer { .. })
-            && let Err(error) = require_contact(app, local_account, peer_account_id)
-        {
-            contact_error.get_or_insert(DirectMessageAttachmentFetchError::from(error));
-            continue;
-        }
-        let address =
-            match source_address(app, local_account, peer_account_id, source, system_now_ms()) {
-                Ok(address) => address,
-                Err(error) => {
-                    resolution_error.get_or_insert(error);
+    let mut dials = StaggeredDials::new();
+    while let Some((source, address, dialed)) = dials
+        .next(|| {
+            while asked < MAX_FETCH_SOURCES {
+                let place = order.next()?;
+                passed[place] = true;
+                let (source, address) = candidates[place].take()?;
+                if matches!(source, FetchSource::Peer { .. })
+                    && let Err(error) = crate::run_store_work(|| {
+                        require_contact(app, local_account, peer_account_id)
+                    })
+                {
+                    contact_error.get_or_insert(DirectMessageAttachmentFetchError::from(error));
                     continue;
                 }
-            };
-        let prepared = match within(
-            AttachmentFetchPhase::Plan,
-            PLAN_DEADLINE,
-            async {
-                blobs
-                    .prepare_space_blob_fetch(
-                        attachment.ciphertext_blob_hash,
-                        attachment.ciphertext_bytes,
-                    )
-                    .await
-                    .map_err(DirectMessageAttachmentFetchError::from)
-            },
-            DirectMessageAttachmentFetchError::Stalled,
-        )
-        .await?
-        {
-            SpaceBlobFetchPreparation::Local(verified) => {
-                rotations.forget(attachment.content_id);
-                return Ok((verified, None));
+                match address {
+                    Ok(address) => {
+                        asked += 1;
+                        return Some(async move {
+                            let dialed =
+                                dial_device(endpoint, app.blob_connection_pool(), address.clone())
+                                    .await;
+                            (source, address, dialed)
+                        });
+                    }
+                    Err(error) => {
+                        resolution_error.get_or_insert(error);
+                    }
+                }
             }
-            SpaceBlobFetchPreparation::Remote(prepared) => prepared,
-        };
-        asked += 1;
+            None
+        })
+        .await
+    {
         let served = ServedBy {
             source,
             endpoint: IrohEndpointId::from_bytes(*address.id.as_bytes()),
         };
-        match fetch_from_device(
-            endpoint,
-            blobs,
-            app.blob_connection_pool(),
-            address,
-            prepared,
-            attachment.ciphertext_bytes,
-        )
-        .await
-        {
+        let fetched = match dialed {
+            Ok(connection) => match plan_missing(blobs, attachment).await? {
+                SpaceBlobFetchPreparation::Local(verified) => {
+                    rotations.forget(attachment.content_id);
+                    return Ok((verified, None));
+                }
+                SpaceBlobFetchPreparation::Remote(prepared) => {
+                    get_from_device(blobs, &connection, prepared, attachment.ciphertext_bytes).await
+                }
+            },
+            Err(error) => Err(error),
+        };
+        match fetched {
             Ok(verified) => {
                 rotations.forget(attachment.content_id);
                 return Ok((verified, Some(served)));
             }
             Err(error) => {
+                // Says whether the device refused, was busy or broke off, as far as the
+                // protocol tells (`hub_net::BlobFetchInterruption`), or was not reached.
                 tracing::info!(
                     ?source,
                     ?error,
                     "DM file: a device that may hold it did not serve it"
                 );
-                transfer_error.get_or_insert(error);
+                transfer_error = Some(telling_error(transfer_error.take(), error));
             }
         }
     }
-    if asked == 0
-        && let SpaceBlobFetchPreparation::Local(verified) = blobs
-            .prepare_space_blob_fetch(attachment.ciphertext_blob_hash, attachment.ciphertext_bytes)
-            .await?
-    {
-        rotations.forget(attachment.content_id);
-        return Ok((verified, None));
-    }
-    rotations.advance(attachment.content_id, start + reached.saturating_sub(named));
+    // The next try starts with the first device this one had no place for.
+    let others = &passed[named..];
+    let next = others
+        .iter()
+        .position(|passed| !passed)
+        .unwrap_or(others.len());
+    rotations.advance(attachment.content_id, start + next);
     Err(transfer_error
         .or(resolution_error)
         .or(contact_error)
         .unwrap_or(DirectMessageAttachmentFetchError::ProviderUnknown))
 }
 
-/// One attempt: gets the pooled connection to `address` within
-/// [`PROVIDER_CONNECT_TIMEOUT`] and runs the prepared GET.
-async fn fetch_from_device(
+/// The pooled connection to `address`, dialed within [`PROVIDER_CONNECT_TIMEOUT`].
+async fn dial_device(
     endpoint: &IrohEndpoint,
-    blobs: &FilesystemBlobStore,
     connections: &hub_net::BlobConnectionPool,
     address: IrohEndpointAddr,
-    prepared: PreparedSpaceBlobFetch,
-    ciphertext_bytes: u64,
-) -> Result<VerifiedSpaceBlobDownload, DirectMessageAttachmentFetchError> {
-    let connection = tokio::time::timeout(
+) -> Result<hub_net::PooledBlobConnection, DirectMessageAttachmentFetchError> {
+    tokio::time::timeout(
         PROVIDER_CONNECT_TIMEOUT,
         connections.connection(
             endpoint,
@@ -1671,13 +1787,19 @@ async fn fetch_from_device(
         hub_net::AlpnConnectError::PeerLacksProtocol(_) => {
             DirectMessageAttachmentFetchError::ProviderNeedsUpdate
         }
-        hub_net::AlpnConnectError::Connect(_) => {
+        hub_net::AlpnConnectError::Connect(_) | hub_net::AlpnConnectError::PoolFull => {
             DirectMessageAttachmentFetchError::ProviderUnreachable
         }
-        hub_net::AlpnConnectError::PoolFull => {
-            DirectMessageAttachmentFetchError::ProviderUnreachable
-        }
-    })?;
+    })
+}
+
+/// Runs the prepared GET on `connection`.
+async fn get_from_device(
+    blobs: &FilesystemBlobStore,
+    connection: &hub_net::PooledBlobConnection,
+    prepared: PreparedSpaceBlobFetch,
+    ciphertext_bytes: u64,
+) -> Result<VerifiedSpaceBlobDownload, DirectMessageAttachmentFetchError> {
     let _stream_slot = connection.stream_slot().await;
     let result = within(
         AttachmentFetchPhase::Transfer,

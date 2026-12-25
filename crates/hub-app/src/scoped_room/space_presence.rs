@@ -905,8 +905,8 @@ impl Effects {
             app.signal_delivery_retry(account_id, *peer);
         }
         // A Space file waiting for its uploader, or a mirror of its Space, is fetched now; so is
-        // one a mirror on this device waits for.
-        super::attachment_retries::holders_came_online(app, &self.holders);
+        // one a mirror on this device waits for, and a direct message file of theirs.
+        super::attachment_retries::holders_came_online(app, account_id, &self.holders);
         let mirrors = app.scoped_room_runtime.cached_mirrors();
         for room_id in &self.holder_rooms {
             mirrors.holder_back(*room_id);
@@ -2138,6 +2138,21 @@ impl ScopedSpacePresence {
                     && held.waker(now_ms)
                     && held.state.unsigned.device_generation == generation
             })
+    }
+
+    /// Whether `device_id` of `account_id` shows online in any Space at `now_ms`: one point
+    /// read per Space held.
+    pub(crate) fn device_online_in_any_space(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+        now_ms: u64,
+    ) -> bool {
+        self.state().rooms.values().any(|room| {
+            room.held
+                .get(&(account_id, device_id))
+                .is_some_and(|held| held.is_online(now_ms))
+        })
     }
 
     /// #69 (decision 2026-12-14): whether one device of `account_id` shows online in

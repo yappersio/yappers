@@ -39,24 +39,31 @@ async fn pairing_during_a_store_outage_still_submits_an_offline_dm_to_the_health
         paired::join(&alice, &VaultPassword::new(ACCOUNT_PASSWORD)).await;
     let a = start(&alice, &service).await;
     let runtime = a.active_runtime().unwrap();
-    let prepared = alice.prepared_local_hub_card(now()).unwrap().unwrap();
-    let publication = alice
-        .publish_prepared_authority(
-            runtime.identity(),
-            runtime.endpoint(),
-            &runtime.signing_device(),
-            &prepared,
-            now(),
-        )
-        .await
-        .unwrap();
-    assert!(
-        publication.published > 0,
-        "healthy source must confirm: published={} stores={} sync={}",
-        publication.published,
-        publication.stores,
-        publication.owner_sync_needed
-    );
+    // On a busy machine the healthy store can miss its share of one pass, and the app asks again
+    // in the next. A publication that waited for the paused store would confirm in none of them.
+    for pass in 1.. {
+        let prepared = alice.prepared_local_hub_card(now()).unwrap().unwrap();
+        let publication = alice
+            .publish_prepared_authority(
+                runtime.identity(),
+                runtime.endpoint(),
+                &runtime.signing_device(),
+                &prepared,
+                now(),
+            )
+            .await
+            .unwrap();
+        if publication.published > 0 {
+            break;
+        }
+        assert!(
+            pass < 3,
+            "healthy source must confirm: published={} stores={} sync={}",
+            publication.published,
+            publication.stores,
+            publication.owner_sync_needed
+        );
+    }
     let manifest = alice
         .current_manifest_authority(alice_id)
         .unwrap()

@@ -1,4 +1,6 @@
-//! Space file downloads that wait for a holder. A fetch -- one a person asked for or an
+//! File downloads that wait for a holder: a Space channel's files and, in the same book and by
+//! the same rules, the files of direct messages (`crate::dm_attachment_retries` says what is
+//! particular to those). A fetch -- one a person asked for or an
 //! automatic one -- whose holders are offline, hold no copy or have a full permit book ends
 //! without the file ([`waits_for_holder`]); instead of failing it waits in this app's
 //! [`AttachmentRetryBook`] and is fetched again without anyone asking.
@@ -55,7 +57,10 @@ use std::{
 };
 
 use hub_core::{
-    ids::{AccountId, CiphertextBlobHash, ContentId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{
+        AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId, RoomChannelId, RoomId,
+        RoomOperationId,
+    },
     room_scoped_session::RoomScopedAttachmentPermitRefusal,
 };
 use tokio::{
@@ -71,8 +76,8 @@ use super::{
     ScopedAttachmentPermitRequestError, ScopedRoomUseCases, voice_presence::presence_now_ms,
 };
 use crate::{
-    AttachmentFetchIntent, AttachmentFetchPhase, AttachmentFetchPurpose, HubApp,
-    ScopedAttachmentFetchError, ScopedAttachmentTransferError,
+    AttachmentDownloadFile, AttachmentFetchIntent, AttachmentFetchPhase, AttachmentFetchPurpose,
+    HubApp, ScopedAttachmentFetchError, ScopedAttachmentTransferError,
     scoped_attachment_fetch::ForegroundFetches,
 };
 
@@ -136,7 +141,7 @@ pub(crate) fn waits_for_holder(error: &ScopedAttachmentFetchError) -> bool {
             T::Blob(
                 BlobStoreError::IncompleteDownload
                     | BlobStoreError::SpaceBlobFetchIdleTimeout
-                    | BlobStoreError::SpaceBlobFetchInterrupted
+                    | BlobStoreError::SpaceBlobFetchInterrupted(_)
             ) | T::Connect
                 | T::Endpoint(_)
         ),
@@ -163,7 +168,7 @@ pub(crate) fn interrupted(error: &ScopedAttachmentFetchError) -> bool {
             T::Blob(
                 BlobStoreError::IncompleteDownload
                     | BlobStoreError::SpaceBlobFetchIdleTimeout
-                    | BlobStoreError::SpaceBlobFetchInterrupted
+                    | BlobStoreError::SpaceBlobFetchInterrupted(_)
             ) | T::Connect
         ),
         _ => false,
@@ -179,20 +184,73 @@ pub(crate) struct WaitProgress {
     pub(crate) received_bytes: u64,
 }
 
-/// One download waiting for a holder: what its fetch needs again.
-#[derive(Clone, Debug)]
-pub(crate) struct RetryRequest {
+/// A Space channel file: where its message is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SpaceRetryFile {
     pub(crate) room_id: RoomId,
     pub(crate) channel_id: RoomChannelId,
     pub(crate) create_operation_id: RoomOperationId,
     pub(crate) origin_operation_id: RoomOperationId,
+    /// The account that uploaded it: its coming online wakes the wait.
+    pub(crate) uploader_account_id: Option<AccountId>,
+}
+
+/// A file of a direct message: where its message is archived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DmRetryFile {
+    /// The conversation: one of this account's own devices coming online wakes the wait, and
+    /// so does any of this friend's.
+    pub(crate) peer_account_id: AccountId,
+    pub(crate) delivery_id: DeliveryId,
+    /// The friend sent it, so it is fetched only while the friend is a contact.
+    pub(crate) received: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RetryFile {
+    Space(SpaceRetryFile),
+    DirectMessage(DmRetryFile),
+}
+
+/// One download waiting for a holder: what its fetch needs again.
+#[derive(Clone, Debug)]
+pub(crate) struct RetryRequest {
+    pub(crate) file: RetryFile,
     pub(crate) content_id: ContentId,
     /// Its ciphertext: what a failed retry reads its progress from.
     pub(crate) ciphertext_blob_hash: CiphertextBlobHash,
-    /// The account that uploaded it: its coming online wakes the wait.
-    pub(crate) uploader_account_id: Option<AccountId>,
     /// The intent the first fetch ran under; every retry runs under it.
     pub(crate) intent: AttachmentFetchIntent,
+}
+
+impl RetryRequest {
+    /// What its card and the book know the file by.
+    pub(crate) fn key(&self) -> AttachmentDownloadFile {
+        match &self.file {
+            RetryFile::Space(file) => AttachmentDownloadFile::Space(file.origin_operation_id),
+            RetryFile::DirectMessage(_) => AttachmentDownloadFile::DirectMessage(self.content_id),
+        }
+    }
+
+    pub(crate) fn space(&self) -> Option<&SpaceRetryFile> {
+        match &self.file {
+            RetryFile::Space(file) => Some(file),
+            RetryFile::DirectMessage(_) => None,
+        }
+    }
+
+    pub(crate) fn direct_message(&self) -> Option<&DmRetryFile> {
+        match &self.file {
+            RetryFile::Space(_) => None,
+            RetryFile::DirectMessage(file) => Some(file),
+        }
+    }
+
+    /// Whether this is a file of `room_id`'s `channel_id`.
+    fn is_in_channel(&self, room_id: RoomId, channel_id: RoomChannelId) -> bool {
+        self.space()
+            .is_some_and(|file| file.room_id == room_id && file.channel_id == channel_id)
+    }
 }
 
 /// What [`AttachmentRetryBook::wait`] made of a download.
@@ -304,10 +362,10 @@ fn bump(counter: &AtomicU64, by: u64) {
     counter.fetch_add(by, Ordering::Relaxed);
 }
 
-/// This app's waiting downloads, by attachment origin (see the module doc).
+/// This app's waiting downloads, by file (see the module doc).
 #[derive(Default)]
 pub(crate) struct AttachmentRetryBook {
-    waiting: Mutex<BTreeMap<RoomOperationId, Waiting>>,
+    waiting: Mutex<BTreeMap<AttachmentDownloadFile, Waiting>>,
     /// Wakes the runtime when what is due next changed.
     wake: Notify,
     /// The next wait's generation.
@@ -316,7 +374,7 @@ pub(crate) struct AttachmentRetryBook {
 }
 
 impl AttachmentRetryBook {
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<RoomOperationId, Waiting>> {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<AttachmentDownloadFile, Waiting>> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -330,8 +388,9 @@ impl AttachmentRetryBook {
         now: Instant,
     ) -> WaitAdmission {
         let manual = request.intent.purpose == AttachmentFetchPurpose::Manual;
+        let key = request.key();
         let mut waiting = self.lock();
-        if let Some(entry) = waiting.get_mut(&request.origin_operation_id) {
+        if let Some(entry) = waiting.get_mut(&key) {
             if manual {
                 entry.request.intent = request.intent;
             }
@@ -347,9 +406,9 @@ impl AttachmentRetryBook {
                         && entry.request.intent.purpose == AttachmentFetchPurpose::Automatic
                 })
                 .min_by_key(|(_, entry)| entry.since)
-                .map(|(origin, _)| *origin);
+                .map(|(file, _)| *file);
             match oldest {
-                Some(origin) if manual => displaced = waiting.remove(&origin),
+                Some(file) if manual => displaced = waiting.remove(&file),
                 _ => {
                     drop(waiting);
                     bump(&self.counters.refused_full, 1);
@@ -358,7 +417,7 @@ impl AttachmentRetryBook {
             }
         }
         waiting.insert(
-            request.origin_operation_id,
+            key,
             Waiting {
                 request,
                 progress,
@@ -384,10 +443,10 @@ impl AttachmentRetryBook {
         }
     }
 
-    /// Whether the attachment `origin_operation_id` waits for a holder.
+    /// Whether `file` waits for a holder.
     #[cfg(test)]
-    pub(crate) fn is_waiting(&self, origin_operation_id: RoomOperationId) -> bool {
-        self.lock().contains_key(&origin_operation_id)
+    pub(crate) fn is_waiting(&self, file: impl Into<AttachmentDownloadFile>) -> bool {
+        self.lock().contains_key(&file.into())
     }
 
     /// Test support: runs the due retry as the worker would, with `during` happening while it
@@ -401,23 +460,21 @@ impl AttachmentRetryBook {
         let (request, _, generation) = self.take_due(now, false)?;
         during();
         self.finish(
-            request.origin_operation_id,
+            request.key(),
             generation,
             Some(RetryOutcome::HoldersOffline(WaitProgress::default())),
             now,
         );
-        self.lock()
-            .get(&request.origin_operation_id)
-            .map(|entry| entry.due)
+        self.lock().get(&request.key()).map(|entry| entry.due)
     }
 
-    /// How the attachment `origin_operation_id`'s wait for a holder reads, when it waits.
+    /// How `file`'s wait for a holder reads, when it waits.
     pub(crate) fn wait_status(
         &self,
-        origin_operation_id: RoomOperationId,
+        file: impl Into<AttachmentDownloadFile>,
     ) -> Option<super::ScopedAttachmentWait> {
         self.lock()
-            .get(&origin_operation_id)
+            .get(&file.into())
             .map(|entry| super::ScopedAttachmentWait {
                 received_bytes: entry.progress.received_bytes,
                 retrying: entry.running,
@@ -436,9 +493,8 @@ impl AttachmentRetryBook {
     ) -> bool {
         let mut waiting = self.lock();
         let Some(entry) = waiting
-            .get_mut(&origin_operation_id)
-            .filter(|entry| entry.request.room_id == room_id)
-            .filter(|entry| entry.request.channel_id == channel_id)
+            .get_mut(&origin_operation_id.into())
+            .filter(|entry| entry.request.is_in_channel(room_id, channel_id))
         else {
             return false;
         };
@@ -454,10 +510,10 @@ impl AttachmentRetryBook {
         true
     }
 
-    /// Another fetch -- a person's, or a mirror's -- holds the attachment `origin_operation_id`
-    /// now: its wait ends, and its retry in flight with it. The request it was, when it waited.
-    pub(crate) fn fetched(&self, origin_operation_id: RoomOperationId) -> Option<RetryRequest> {
-        let entry = self.lock().remove(&origin_operation_id)?;
+    /// Another fetch -- a person's, or a mirror's -- holds `file` now: its wait ends, and its
+    /// retry in flight with it. The request it was, when it waited.
+    pub(crate) fn fetched(&self, file: impl Into<AttachmentDownloadFile>) -> Option<RetryRequest> {
+        let entry = self.lock().remove(&file.into())?;
         entry.cancel.cancel();
         bump(&self.counters.recovered, 1);
         self.wake.notify_one();
@@ -476,12 +532,24 @@ impl AttachmentRetryBook {
         channel_id: RoomChannelId,
         origin_operation_id: RoomOperationId,
     ) -> Option<RetryRequest> {
+        self.cancel_where(origin_operation_id, |request| {
+            request.is_in_channel(room_id, channel_id)
+        })
+    }
+
+    /// Ends the wait of `file`, and its retry in flight, when `named` says it is the one meant;
+    /// the request it was, when it waited.
+    pub(crate) fn cancel_where(
+        &self,
+        file: impl Into<AttachmentDownloadFile>,
+        named: impl FnOnce(&RetryRequest) -> bool,
+    ) -> Option<RetryRequest> {
+        let file = file.into();
         let mut waiting = self.lock();
-        let entry = waiting.get(&origin_operation_id)?;
-        if entry.request.room_id != room_id || entry.request.channel_id != channel_id {
+        if !named(&waiting.get(&file)?.request) {
             return None;
         }
-        let entry = waiting.remove(&origin_operation_id)?;
+        let entry = waiting.remove(&file)?;
         drop(waiting);
         entry.cancel.cancel();
         bump(&self.counters.cancelled, 1);
@@ -517,7 +585,17 @@ impl AttachmentRetryBook {
     pub(crate) fn rooms(&self) -> BTreeSet<RoomId> {
         self.lock()
             .values()
-            .map(|entry| entry.request.room_id)
+            .filter_map(|entry| Some(entry.request.space()?.room_id))
+            .collect()
+    }
+
+    /// The friends whose files wait here.
+    pub(crate) fn senders(&self) -> BTreeSet<AccountId> {
+        self.lock()
+            .values()
+            .filter_map(|entry| entry.request.direct_message())
+            .filter(|file| file.received)
+            .map(|file| file.peer_account_id)
             .collect()
     }
 
@@ -563,21 +641,22 @@ impl AttachmentRetryBook {
         Some(taken)
     }
 
-    /// Records how the retry of `origin_operation_id`'s wait `generation` ended -- `None` when it
+    /// Records how the retry of `file`'s wait `generation` ended -- `None` when it
     /// was dropped before it did, which leaves it due as it was. The end of a retry of an earlier
     /// wait of the file, cancelled since, changes nothing. `true` when the download waits no
     /// more.
     fn finish(
         &self,
-        origin_operation_id: RoomOperationId,
+        file: impl Into<AttachmentDownloadFile>,
         generation: u64,
         outcome: Option<RetryOutcome>,
         now: Instant,
     ) -> bool {
+        let file = file.into();
         let mut waiting = self.lock();
         // Cancelled meanwhile: the cancel settled it.
         let Some(entry) = waiting
-            .get_mut(&origin_operation_id)
+            .get_mut(&file)
             .filter(|entry| entry.generation == generation)
         else {
             return false;
@@ -608,19 +687,19 @@ impl AttachmentRetryBook {
                 &self.counters.gave_up
             }
         };
-        waiting.remove(&origin_operation_id);
+        waiting.remove(&file);
         drop(waiting);
         bump(counter, 1);
         true
     }
 
-    /// The retry of `origin_operation_id`'s wait `generation` ended without an outcome -- its
+    /// The retry of `file`'s wait `generation` ended without an outcome -- its
     /// fetch panicked, or its task ended mid-retry: it runs no more, and is fetched again after
     /// its next backoff.
-    fn abandon(&self, origin_operation_id: RoomOperationId, generation: u64, now: Instant) {
+    fn abandon(&self, file: impl Into<AttachmentDownloadFile>, generation: u64, now: Instant) {
         let mut waiting = self.lock();
         if let Some(entry) = waiting
-            .get_mut(&origin_operation_id)
+            .get_mut(&file.into())
             .filter(|entry| entry.generation == generation && entry.running)
         {
             entry.running = false;
@@ -701,7 +780,7 @@ impl Drop for AttachmentRetryRuntime {
 /// ([`AttachmentRetryBook::abandon`]), so it never stays running.
 struct Attempt {
     book: Arc<AttachmentRetryBook>,
-    origin_operation_id: RoomOperationId,
+    file: AttachmentDownloadFile,
     generation: u64,
     finished: bool,
 }
@@ -710,8 +789,7 @@ impl Attempt {
     /// [`AttachmentRetryBook::finish`] for this retry.
     fn finish(mut self, outcome: Option<RetryOutcome>, now: Instant) -> bool {
         self.finished = true;
-        self.book
-            .finish(self.origin_operation_id, self.generation, outcome, now)
+        self.book.finish(self.file, self.generation, outcome, now)
     }
 }
 
@@ -719,7 +797,7 @@ impl Drop for Attempt {
     fn drop(&mut self) {
         if !self.finished {
             self.book
-                .abandon(self.origin_operation_id, self.generation, Instant::now());
+                .abandon(self.file, self.generation, Instant::now());
         }
     }
 }
@@ -801,7 +879,7 @@ async fn run_retries(
         source.changed(&request);
         let attempt = Attempt {
             book: Arc::clone(&book),
-            origin_operation_id: request.origin_operation_id,
+            file: request.key(),
             generation,
             finished: false,
         };
@@ -844,10 +922,9 @@ async fn run_retries(
             }
             Ran::Panicked(error) => {
                 tracing::warn!(
-                    room = ?request.room_id,
-                    origin = ?request.origin_operation_id,
+                    file = ?request.key(),
                     %error,
-                    "space file retry ended without an outcome"
+                    "file retry ended without an outcome"
                 );
                 drop(attempt);
                 source.changed(&request);
@@ -855,10 +932,9 @@ async fn run_retries(
             Ran::Ended(outcome) => {
                 if outcome.is_some_and(|outcome| outcome != RetryOutcome::Fetched) {
                     tracing::info!(
-                        room = ?request.room_id,
-                        origin = ?request.origin_operation_id,
+                        file = ?request.key(),
                         ?outcome,
-                        "space file retry did not fetch it"
+                        "file retry did not fetch it"
                     );
                 }
                 attempt.finish(outcome, Instant::now());
@@ -869,10 +945,11 @@ async fn run_retries(
 }
 
 /// The presence book's `holders` (`super::space_presence`), the accounts one of whose devices
-/// came online: wakes every waiting download whose uploader is among `accounts`, and every one in
-/// a Space one of `accounts` mirrors. One bounded read per Space a download waits in, never a
-/// walk of a Space's members.
-pub(super) fn holders_came_online(app: &HubApp, accounts: &BTreeSet<AccountId>) {
+/// came online: wakes every waiting download whose uploader is among `accounts`, every one in
+/// a Space one of `accounts` mirrors, and every direct message file one of `accounts` may hold
+/// (`local` is this account: its other devices may hold any). One bounded read per Space a
+/// download waits in, never a walk of a Space's members.
+pub(super) fn holders_came_online(app: &HubApp, local: AccountId, accounts: &BTreeSet<AccountId>) {
     let book = app.scoped_room_runtime.attachment_retries();
     if accounts.is_empty() || book.is_empty() {
         return;
@@ -890,12 +967,29 @@ pub(super) fn holders_came_online(app: &HubApp, accounts: &BTreeSet<AccountId>) 
                 .collect()
         })
         .unwrap_or_default();
-    book.wake_where(Instant::now(), |request| {
-        request
-            .uploader_account_id
-            .is_some_and(|uploader| accounts.contains(&uploader))
-            || mirrored.contains(&request.room_id)
+    book.wake_where(Instant::now(), |request| match &request.file {
+        RetryFile::Space(file) => {
+            file.uploader_account_id
+                .is_some_and(|uploader| accounts.contains(&uploader))
+                || mirrored.contains(&file.room_id)
+        }
+        RetryFile::DirectMessage(file) => {
+            accounts.contains(&file.peer_account_id) || accounts.contains(&local)
+        }
     });
+}
+
+/// Whether `device_id` of `account_id` shows online in a Space this device is in.
+pub(crate) fn device_shows_online(
+    app: &HubApp,
+    account_id: AccountId,
+    device_id: DeviceId,
+) -> bool {
+    presence_now_ms().is_some_and(|now_ms| {
+        app.scoped_room_runtime
+            .space_presence()
+            .device_online_in_any_space(account_id, device_id, now_ms)
+    })
 }
 
 /// A Space session with `peer` just started in `room_id`: every download waiting in that Space for
@@ -919,7 +1013,9 @@ pub(super) fn holder_linked(app: &HubApp, room_id: RoomId, peer: AccountId) {
             .is_empty()
     });
     let woken = book.wake_where(Instant::now(), |request| {
-        request.room_id == room_id && (mirror || request.uploader_account_id == Some(peer))
+        request.space().is_some_and(|file| {
+            file.room_id == room_id && (mirror || file.uploader_account_id == Some(peer))
+        })
     });
     if woken > 0 {
         tracing::info!(
@@ -938,7 +1034,41 @@ pub(crate) fn fetched_elsewhere(app: &Arc<HubApp>, origin_operation_id: RoomOper
         .attachment_retries()
         .fetched(origin_operation_id)
     {
-        crate::scoped_attachment_fetch::wake_projection(app, request.room_id, request.channel_id);
+        read_again(app, &request);
+    }
+}
+
+/// Puts `request`, whose fetch left it at `progress`, among the waiting downloads, and has its
+/// card read again, and that of an automatic one it displaced. Whether it waits.
+pub(crate) fn begin_waiting(
+    app: &Arc<HubApp>,
+    request: RetryRequest,
+    progress: WaitProgress,
+) -> bool {
+    let admission = app.scoped_room_runtime.attachment_retries().wait(
+        request.clone(),
+        progress,
+        Instant::now(),
+    );
+    if let WaitAdmission::Displaced(displaced) = &admission {
+        read_again(app, displaced);
+    }
+    let waits = admission.waits();
+    if waits {
+        read_again(app, &request);
+    }
+    waits
+}
+
+/// The channel or the conversation of `request`'s file is read again: how its wait reads changed.
+pub(crate) fn read_again(app: &Arc<HubApp>, request: &RetryRequest) {
+    match &request.file {
+        RetryFile::Space(file) => {
+            crate::scoped_attachment_fetch::wake_projection(app, file.room_id, file.channel_id);
+        }
+        RetryFile::DirectMessage(file) => {
+            crate::dm_attachment_retries::read_conversation_again(app, file.peer_account_id);
+        }
     }
 }
 
@@ -959,11 +1089,7 @@ impl ScopedRoomUseCases {
         ) else {
             return false;
         };
-        crate::scoped_attachment_fetch::wake_projection(
-            &self.app,
-            request.room_id,
-            request.channel_id,
-        );
+        read_again(&self.app, &request);
         true
     }
 
@@ -1015,13 +1141,15 @@ mod tests {
             plaintext_bytes: 1_024,
         };
         RetryRequest {
-            room_id: RoomId::from_bytes([1; 32]),
-            channel_id: RoomChannelId::from_bytes([2; 32]),
-            create_operation_id: RoomOperationId::from_bytes([3; 32]),
-            origin_operation_id: origin,
+            file: RetryFile::Space(SpaceRetryFile {
+                room_id: RoomId::from_bytes([1; 32]),
+                channel_id: RoomChannelId::from_bytes([2; 32]),
+                create_operation_id: RoomOperationId::from_bytes([3; 32]),
+                origin_operation_id: origin,
+                uploader_account_id: Some(AccountId::from_bytes([4; 32])),
+            }),
             content_id: ContentId::from_bytes(*origin.as_bytes()),
             ciphertext_blob_hash: CiphertextBlobHash::from_bytes(*origin.as_bytes()),
-            uploader_account_id: Some(AccountId::from_bytes([4; 32])),
             intent: match purpose {
                 AttachmentFetchPurpose::Manual => AttachmentFetchIntent::manual(metadata),
                 AttachmentFetchPurpose::Automatic => AttachmentFetchIntent::automatic(metadata),
@@ -1086,7 +1214,9 @@ mod tests {
             transfer(T::Connect),
             transfer(T::Blob(BlobStoreError::IncompleteDownload)),
             transfer(T::Blob(BlobStoreError::SpaceBlobFetchIdleTimeout)),
-            transfer(T::Blob(BlobStoreError::SpaceBlobFetchInterrupted)),
+            transfer(T::Blob(BlobStoreError::SpaceBlobFetchInterrupted(
+                hub_net::BlobFetchInterruption::Broken,
+            ))),
         ] {
             assert!(
                 waits_for_holder(&broken) && interrupted(&broken),
@@ -1184,9 +1314,8 @@ mod tests {
         book.wait_offline(manual(id(1)), now);
         let (_, cancel, _) = book.take_any(now + retry_wait(1, false)).unwrap();
         assert_eq!(
-            book.fetched(id(1))
-                .map(|request| request.origin_operation_id),
-            Some(id(1))
+            book.fetched(id(1)).map(|request| request.key()),
+            Some(id(1).into())
         );
         assert!(cancel.is_cancelled() && !book.is_waiting(id(1)));
         assert!(book.fetched(id(1)).is_none());
@@ -1223,7 +1352,9 @@ mod tests {
             transfer(T::Blob(BlobStoreError::IncompleteDownload)),
             transfer(T::Blob(BlobStoreError::SpaceBlobFetchIdleTimeout)),
             // The holder's connection broke mid-transfer (#212).
-            transfer(T::Blob(BlobStoreError::SpaceBlobFetchInterrupted)),
+            transfer(T::Blob(BlobStoreError::SpaceBlobFetchInterrupted(
+                hub_net::BlobFetchInterruption::Broken,
+            ))),
         ] {
             assert!(waits_for_holder(&waits), "{waits:?} waits for a holder");
         }
@@ -1303,7 +1434,7 @@ mod tests {
             at = due;
         }
         let late = now + RETRY_MAX_AGE;
-        book.lock().get_mut(&origin).unwrap().due = late;
+        book.lock().get_mut(&origin.into()).unwrap().due = late;
         let (_, _, generation) = book.take_any(late).expect("due");
         assert!(book.finish(
             origin,
@@ -1320,7 +1451,7 @@ mod tests {
     }
 
     fn purpose(book: &AttachmentRetryBook, origin: RoomOperationId) -> AttachmentFetchPurpose {
-        book.lock()[&origin].request.intent.purpose
+        book.lock()[&origin.into()].request.intent.purpose
     }
 
     /// A full book of automatic waits never locks out a download a person asked for: it takes
@@ -1337,7 +1468,7 @@ mod tests {
         }
         // The oldest runs: it is not the one displaced.
         let (running, _, _) = book.take_any(now + retry_wait(1, false)).unwrap();
-        assert_eq!(running.origin_operation_id, numbered(0));
+        assert_eq!(running.key(), numbered(0).into());
 
         assert!(matches!(
             book.wait_offline(automatic(id(0xee)), now),
@@ -1346,7 +1477,7 @@ mod tests {
         let WaitAdmission::Displaced(displaced) = book.wait_offline(manual(id(0xef)), now) else {
             panic!("a person's download takes an automatic wait's place");
         };
-        assert_eq!(displaced.origin_operation_id, numbered(1));
+        assert_eq!(displaced.key(), numbered(1).into());
         assert!(!book.is_waiting(numbered(1)));
         assert!(book.is_waiting(id(0xef)) && book.is_waiting(numbered(0)));
 
@@ -1392,7 +1523,7 @@ mod tests {
             Some(RetryOutcome::HoldersOffline(WaitProgress::default())),
             ended
         ));
-        assert_eq!(book.lock()[&id(3)].failures, 1, "no failure counted");
+        assert_eq!(book.lock()[&id(3).into()].failures, 1, "no failure counted");
         let (_, _, generation) = book.take_any(ended).expect("due at once");
         assert_eq!(book.stats().woken_early, 1);
 
@@ -1403,7 +1534,7 @@ mod tests {
             Some(RetryOutcome::HoldersOffline(WaitProgress::default())),
             ended
         ));
-        assert_eq!(book.lock()[&id(3)].failures, 2);
+        assert_eq!(book.lock()[&id(3).into()].failures, 2);
         assert!(book.take_any(ended).is_none());
         assert!(book.take_any(ended + retry_wait(2, false)).is_some());
     }
@@ -1433,7 +1564,7 @@ mod tests {
         book.abandon(id(4), cancelled, due);
         {
             let waiting = book.lock();
-            let entry = &waiting[&id(4)];
+            let entry = &waiting[&id(4).into()];
             assert_eq!((entry.failures, entry.due), (1, due + retry_wait(1, false)));
         }
         let stats = book.stats();
@@ -1452,12 +1583,12 @@ mod tests {
         tokio::time::advance(retry_wait(1, false)).await;
         drop(Attempt {
             book: Arc::clone(&book),
-            origin_operation_id: id(5),
+            file: id(5).into(),
             generation,
             finished: false,
         });
         let waiting = book.lock();
-        let entry = &waiting[&id(5)];
+        let entry = &waiting[&id(5).into()];
         assert!(!entry.running);
         assert_eq!((entry.failures, entry.due), (2, due + retry_wait(2, false)));
     }
@@ -1480,7 +1611,7 @@ mod tests {
         let (taken, _, _) = book
             .take_any(now)
             .expect("the announced file is due at once");
-        assert_eq!(taken.origin_operation_id, id(7));
+        assert_eq!(taken.key(), id(7).into());
         assert!(book.take_any(now).is_none(), "the other one still waits");
         assert_eq!(book.stats().woken_early, 1);
     }
@@ -1521,8 +1652,8 @@ mod tests {
         book.wait_offline(request(id(1), AttachmentFetchPurpose::Automatic), now);
         book.wait_offline(manual(id(2)), now + Duration::from_secs(1));
         let due = now + Duration::from_secs(60);
-        assert_eq!(book.take_any(due).unwrap().0.origin_operation_id, id(2));
-        assert_eq!(book.take_any(due).unwrap().0.origin_operation_id, id(1));
+        assert_eq!(book.take_any(due).unwrap().0.key(), id(2).into());
+        assert_eq!(book.take_any(due).unwrap().0.key(), id(1).into());
     }
 
     /// The stand-in holder: serves the file once it is online.
@@ -1536,7 +1667,7 @@ mod tests {
         started: AtomicUsize,
         fetched: AtomicUsize,
         abandoned: AtomicUsize,
-        changed: Mutex<Vec<RoomOperationId>>,
+        changed: Mutex<Vec<AttachmentDownloadFile>>,
     }
 
     impl Holder {
@@ -1579,10 +1710,7 @@ mod tests {
         }
 
         fn changed(&self, request: &RetryRequest) {
-            self.changed
-                .lock()
-                .unwrap()
-                .push(request.origin_operation_id);
+            self.changed.lock().unwrap().push(request.key());
         }
     }
 
@@ -1645,7 +1773,7 @@ mod tests {
         );
         wait_until(|| !fixture.book.is_waiting(id(9))).await;
         // Each retry's start and end is read again: two retries.
-        assert_eq!(*fixture.holder.changed.lock().unwrap(), [id(9); 4]);
+        assert_eq!(*fixture.holder.changed.lock().unwrap(), [id(9).into(); 4]);
         let stats = fixture.book.stats();
         assert_eq!((stats.attempts, stats.recovered, stats.waiting), (2, 1, 0));
         fixture.runtime.shutdown().await.unwrap();
@@ -1668,7 +1796,7 @@ mod tests {
         );
         wait_until(|| !fixture.book.is_waiting(id(12))).await;
         // The panicked retry's start and end, then the second retry's.
-        assert_eq!(*fixture.holder.changed.lock().unwrap(), [id(12); 4]);
+        assert_eq!(*fixture.holder.changed.lock().unwrap(), [id(12).into(); 4]);
         let stats = fixture.book.stats();
         assert_eq!((stats.attempts, stats.recovered), (2, 1));
         fixture.runtime.shutdown().await.unwrap();
@@ -1683,7 +1811,9 @@ mod tests {
         fixture.holder.online.store(true, Ordering::Release);
         let uploader = AccountId::from_bytes([4; 32]);
         fixture.book.wake_where(Instant::now(), |request| {
-            request.uploader_account_id == Some(uploader)
+            request
+                .space()
+                .is_some_and(|file| file.uploader_account_id == Some(uploader))
         });
         wait_until(|| Holder::count(&fixture.holder.fetched) == 1).await;
         assert!(started.elapsed() < Duration::from_secs(1));
@@ -1788,7 +1918,7 @@ mod tests {
         assert!(fixture.book.cancel(room, channel, id(11)).is_some());
         wait_until(|| Holder::count(&fixture.holder.abandoned) == 1).await;
         // Only the retry's start was read; the cancel itself reads the card, not the runtime.
-        assert_eq!(*fixture.holder.changed.lock().unwrap(), [id(11)]);
+        assert_eq!(*fixture.holder.changed.lock().unwrap(), [id(11).into()]);
         assert_eq!(fixture.book.stats().cancelled, 1);
         fixture.runtime.shutdown().await.unwrap();
     }

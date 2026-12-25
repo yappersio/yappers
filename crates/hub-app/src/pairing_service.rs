@@ -3,7 +3,7 @@ use std::{
     fmt,
     net::SocketAddr,
     sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use hub_core::{
@@ -175,7 +175,9 @@ pub trait PairingClock: Send + Sync + 'static {
 
 /// The wall time is read on every call: a service that lives as long as the network runs would
 /// otherwise fall behind by every sleep, since `Instant` stands still while most systems are
-/// suspended, and refuse a fresh code as clock skew.
+/// suspended, and refuse a fresh code as clock skew. It is the clock the codes are written with
+/// (`hub_core::time`): against the raw one, a system clock set back a little below the time floor
+/// would refuse every code this device makes as living too long.
 #[derive(Clone, Debug)]
 pub struct SystemPairingClock {
     started_at: Instant,
@@ -199,7 +201,7 @@ impl Default for SystemPairingClock {
 impl PairingClock for SystemPairingClock {
     fn now(&self) -> PairingNow {
         PairingNow::new(
-            system_time_ms(SystemTime::now()),
+            hub_core::time::unix_now_ms_saturating(),
             duration_ms(self.started_at.elapsed()),
         )
     }
@@ -1784,10 +1786,6 @@ fn prune_authenticated(
 
 fn duration_ms(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
-
-fn system_time_ms(time: SystemTime) -> u64 {
-    time.duration_since(UNIX_EPOCH).map_or(0, duration_ms)
 }
 
 mod bootstrap;

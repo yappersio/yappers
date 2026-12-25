@@ -1152,6 +1152,42 @@ async fn fetch_from_late_holder() {
     let _ = a_runtime.shutdown().await;
 }
 
+/// 0.0.3, found by the owner: an account's sixth device stopped the account from making any
+/// channel ("room scoped writer keys sealed action is invalid"), since its keys no longer fit one
+/// group. A seven-device account makes a Space with two channels, rotates their keys, and every
+/// device reads both.
+#[tokio::test(start_paused = true)]
+async fn an_account_with_seven_devices_makes_channels_every_one_of_them_reads() {
+    let seed = fresh_seed();
+    let mut devices = Vec::new();
+    for index in 0..7 {
+        devices.push(Device::import(&format!("seven-devices-{index}"), &seed).await);
+    }
+    pair_all(&devices.iter().collect::<Vec<_>>());
+    let first = &devices[0];
+    let base = test_now_ms() - 60_000;
+    let rooms = first.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&first.device, "Seven", base)
+        .expect("create the Space")
+        .room_id;
+    for (step, name) in ["general", "random"].into_iter().enumerate() {
+        let at = base + 10 + 100 * step as u64;
+        let channel_id = rooms
+            .create_channel(&first.device, room_id, name, at)
+            .expect("create a channel");
+        send(first, room_id, channel_id, name, at + 10);
+        rotate(first, room_id, channel_id, at + 20);
+        let later = format!("{name} after the rotation");
+        send(first, room_id, channel_id, &later, at + 30);
+        for device in &devices[1..] {
+            import_room(first, device, room_id, channel_id);
+            assert!(shows_text(device, room_id, channel_id, name));
+            assert!(shows_text(device, room_id, channel_id, &later));
+        }
+    }
+}
+
 /// Three or four devices of one account holding a Space: after the first
 /// sessions settle, each device keeps its sessions with its siblings for a
 /// whole virtual hour -- no dial after dial -- and they stay connected, a

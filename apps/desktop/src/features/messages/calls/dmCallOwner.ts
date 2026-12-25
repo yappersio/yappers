@@ -28,7 +28,7 @@ import {
   incomingCallToast,
   type DmCallRinger,
 } from "./dmCallAlerts";
-import { dmCallEndNotice, dmCallStage } from "./dmCallModel";
+import { dmCallEndNotice, dmCallStage, isRingingOut } from "./dmCallModel";
 import { recordDmCallEnded, type DmCallLogStore } from "./dmCallLogStore";
 import { nextDmCallGeneration, type DmCallStore } from "./dmCallStore";
 
@@ -41,6 +41,8 @@ export interface DmCallOwnerDependencies {
   /** Reads the call state again into the store. */
   refresh(): Promise<void>;
   ringer: DmCallRinger;
+  /** The friend this device was ringing rings it instead: both called at once (`video`: as here). */
+  crossed?(ring: { callId: string; video: boolean }): void;
   notifier: OsNotifier;
   preferences(): NotificationPreferences;
   /** The window is focused and visible: the person can see the card. */
@@ -185,7 +187,14 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
         deps.listenChanged((state) => {
           if (!active()) return;
           if (state.owner === null) { void deps.refresh(); return; }
-          if (currentAttachment(state.owner)) store.getState().applyState(nextDmCallGeneration(), state);
+          if (!currentAttachment(state.owner)) return;
+          const before = store.getState().state.call, now = state.call;
+          store.getState().applyState(nextDmCallGeneration(), state);
+          if (before !== null && now !== null && before.callId !== now.callId &&
+            before.peerAccountId === now.peerAccountId && isRingingOut(dmCallStage(before)) &&
+            dmCallStage(now) === "incoming") {
+            deps.crossed?.({ callId: now.callId, video: before.video });
+          }
         }),
       ),
       keep(

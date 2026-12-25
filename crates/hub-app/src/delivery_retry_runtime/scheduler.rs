@@ -753,6 +753,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 // reachable again.
                 peer_backoff.clear();
                 app.unreachable_devices.clear();
+                crate::dm_attachment_retries::own_network_changed(&app);
                 selector.recover_all(DeliveryRetryTrigger::EndpointAddressChanged);
             },
             _ = tokio::task::yield_now(), if !selector.recovery.is_empty() => {

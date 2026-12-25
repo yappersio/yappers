@@ -49,6 +49,26 @@ describe("downloads store (test 0.0.1 #10-#12)", () => {
     expect(downloadRunningLine(entry(dm()), "en", units, text)).toBe("100% \u{b7} 341.8 KB/s");
   });
 
+  it("says whom a direct message's file waits for while no bytes come, not a speed of nothing", () => {
+    start(dm(), true, 0);
+    const line = () => downloadRunningLine(entry(dm()), "en", units, text);
+    const report = (receivedBytes: number, at: number) =>
+      applyDownloadProgress([{ kind: "dm", id: CONTENT, receivedBytes, totalBytes: 1_000 }], at);
+    report(0, 500);
+    report(0, 1_500);
+    expect(line()).not.toContain("Kenji");
+    report(0, 2_500);
+    expect(line()).toBe("Waiting for Kenji");
+    report(400, 3_500);
+    expect(line()).toMatch(/^40% \u{b7} .+\/s$/u);
+    // A short gap is no wait; a longer one is, with the share that came.
+    report(400, 4_500);
+    expect(line()).toContain("/s");
+    report(400, 5_500);
+    expect(line()).toBe("40% \u{b7} Waiting for Kenji");
+    expect(downloadRunningLine({ ...entry(dm()), received: false }, "en", units, text)).toBe("40% \u{b7} Waiting for your other device");
+  });
+
   it("keeps a listed download once it ends and drops an automatic one that did not finish", () => {
     start(dm(), true);
     start(dm("e".repeat(64)), false);

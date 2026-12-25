@@ -1060,8 +1060,27 @@ async fn a_file_restored_devices_resync_request_keeps_the_friendship_and_its_fir
         "first DM after the restore admitted in {} ms",
         started.elapsed().as_millis()
     );
-    assert_eq!(friend.contact(owner), Some(ContactState::ACCEPTED));
-    assert_eq!(restored.contact(peer), Some(ContactState::ACCEPTED));
+    // The DM just marked its peer's row for a refresh, and a view with such a row reads as `None`
+    // until the next pass. Any other state than accepted is a lost friendship at once.
+    until(
+        &mut [&mut restored, &mut friend],
+        "the friendship kept on both sides",
+        |devices| {
+            let states = [devices[0].contact(peer), devices[1].contact(owner)];
+            for state in states.into_iter().flatten() {
+                assert_eq!(state, ContactState::ACCEPTED);
+            }
+            states.iter().all(Option::is_some)
+        },
+        |devices| {
+            format!(
+                "restored={:?} friend={:?}",
+                devices[0].contact(peer),
+                devices[1].contact(owner)
+            )
+        },
+    )
+    .await;
     restored.audit();
     friend.audit();
     restored.stop().await;

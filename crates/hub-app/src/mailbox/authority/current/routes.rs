@@ -1,5 +1,6 @@
 //! Open and reconcile at most two current owner sources under the original account deadline.
 use super::*;
+use hub_store::mailbox::control::OwnerReconciliation;
 #[expect(
     clippy::too_many_arguments,
     reason = "Keeps one admitted account opportunity and its authenticated transports through source reconciliation."
@@ -63,18 +64,30 @@ pub(super) async fn gather(
                 .reconcile_foreground(opportunity, grants, resources, &mut OsEntropy)
                 .await?;
             control_progress |= progressed;
-            owner_sync |=
-                reconciled == hub_store::mailbox::control::OwnerReconciliation::RefreshControl;
-            if reconciled == hub_store::mailbox::control::OwnerReconciliation::RefreshControl {
+            let control_differs = reconciled == OwnerReconciliation::RefreshControl;
+            let grants_differ = reconciled == OwnerReconciliation::GrantsDiffer;
+            owner_sync |= control_differs || grants_differ;
+            if control_differs {
                 tracing::debug!(
                     progressed,
-                    "the store's roster or grants differ from this device's; its records wait"
+                    "the store's roster differs from this device's or its grants could not be \
+                     replayed; its records wait"
+                );
+            } else if grants_differ {
+                tracing::debug!(
+                    "the store holds a sibling's grant this device does not know; its request \
+                     policy and recovery record wait"
                 );
             }
             let mut route =
                 reconcile::resolve(store, resources, opportunity, connection, target, now).await?;
-            route.write_ready =
-                reconciled != hub_store::mailbox::control::OwnerReconciliation::RefreshControl;
+            // The authority record carries the device list and no grant, so a sibling's unknown
+            // grant does not hold it back; its own checks (union before write, compare-and-swap)
+            // still do. The recovery record copies the whole grant ledger and would lose that
+            // grant. The request policy says nothing of a newer one it replaces, and new
+            // discovery keys show only as an unknown read grant. Both wait for the sibling.
+            route.write_ready = !control_differs;
+            route.support_ready = !control_differs && !grants_differ;
             Ok(route)
         })
         .await;

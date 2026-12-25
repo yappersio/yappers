@@ -111,6 +111,8 @@ function sameFiles(
           file.plaintextBytes === other.plaintextBytes &&
           file.fetchCancelId === other.fetchCancelId &&
           file.state === other.state &&
+          file.wait?.receivedBytes === other.wait?.receivedBytes &&
+          file.wait?.retrying === other.wait?.retrying &&
           file.failure === other.failure
         );
       }))

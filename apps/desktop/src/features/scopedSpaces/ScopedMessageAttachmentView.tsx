@@ -2,7 +2,6 @@ import { Download, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { scopedExportAttachment, previewScopedAttachment } from "../../bridge/scopedAttachmentsBridge";
-import { attachmentDownloadProgress } from "../../bridge/downloadsBridge";
 import { mobileAttachmentRuntime, viewMobileExport } from "../../shared/platform/mobileAttachmentActions";
 import { loadStoredAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { attachmentSafetyKey, cachedAttachmentSafety, invalidateAttachmentSafety } from "../../bridge/attachmentSafetyBridge";
@@ -35,6 +34,7 @@ import { startForward } from "../forward/forwardStart";
 import { downloadFraction, downloadKey, markDownloadSaved, type DownloadFile } from "../downloads/downloadsStore";
 import { downloadRunningLine } from "../downloads/downloadText";
 import { trackDownload, useDownloadEntry } from "../downloads/trackDownload";
+import { useRetryProgress } from "../downloads/useRetryProgress";
 import { cancelScopedAttachmentFetch, cancelScopedAttachmentWait, downloadScopedAttachment, retryScopedAttachmentWait, saveScopedAttachment } from "./scopedAttachmentReceiveActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
@@ -154,7 +154,6 @@ export function ScopedMessageAttachmentView({
   const [exporting, setExporting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [retrying, setRetrying] = useState(false);
-  const [liveReceivedBytes, setLiveReceivedBytes] = useState<number | null>(null);
   const [note, setNote] = useState<{ tone: "danger"; text: string } | null>(null);
   const [viewer, setViewer] = useState<"never" | "open" | "closed">("never");
   // One of a message's picture grid: its viewer steps to the neighbours, which open themselves.
@@ -187,6 +186,7 @@ export function ScopedMessageAttachmentView({
 
   // #212: a wait being retried reports its live bytes; the card reads them while `wait.retrying`.
   const waitRetrying = attachment.wait?.retrying === true;
+  const retryProgress = useRetryProgress("space", attachment.originOperationId, waitRetrying);
   const waitFacts = useAttachmentWaitCause(accountId, spaceId, senderAccountId, attachment.state === "waiting");
   // A Retry the reader pressed that ends with the file still waiting says so: never a silent no-op.
   const askedRetry = useRef(false);
@@ -198,31 +198,6 @@ export function ScopedMessageAttachmentView({
     }
     wasRetrying.current = waitRetrying;
   }, [attachment.state, text.attachmentRetryStillWaiting, waitRetrying]);
-  useEffect(() => {
-    if (!waitRetrying) {
-      setLiveReceivedBytes(null);
-      return;
-    }
-    let live = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const read = async () => {
-      try {
-        const reports = await attachmentDownloadProgress();
-        if (!live) return;
-        const report = reports.find((row) => row.kind === "space" && row.id === attachment.originOperationId);
-        if (report !== undefined) setLiveReceivedBytes(report.receivedBytes);
-      } catch {
-        // The next read tries again; the card keeps its last known bytes.
-      }
-      if (live) timer = setTimeout(read, 1_000);
-    };
-    void read();
-    return () => {
-      live = false;
-      if (timer !== null) clearTimeout(timer);
-    };
-  }, [attachment.originOperationId, waitRetrying]);
-
   async function retryWait(): Promise<void> {
     if (retrying || !actionTarget.isCurrent()) return;
     const mine = generation.current;
@@ -395,7 +370,7 @@ export function ScopedMessageAttachmentView({
 
   // The size, then the status: on this device, or the share done and the speed while it downloads.
   const wait = attachment.wait;
-  const receivedBytes = liveReceivedBytes ?? wait?.receivedBytes ?? 0;
+  const receivedBytes = retryProgress?.receivedBytes ?? wait?.receivedBytes ?? 0;
   const waitMessage = wait === null || wait === undefined
     ? text.attachmentWaitingHolder
     : waitRetrying

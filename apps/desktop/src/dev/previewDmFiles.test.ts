@@ -173,7 +173,7 @@ describe("the preview's files in direct messages (test round 1, T29h)", () => {
     await expect(dmExportAttachment(...args, expectedMetadata)).rejects.toMatchObject({ code: "dm_attachment_not_downloaded" });
     const fetching = dmFetchAttachment(...args, "manual", expectedMetadata);
     runScheduled();
-    await expect(fetching).resolves.toEqual({ fetched: true });
+    await expect(fetching).resolves.toEqual({ fetched: true, waiting: false });
     const after = (await newest(KENJI))
       .flatMap((message) => message.attachments)
       .find((file) => file.contentId === target.file.contentId);
@@ -181,7 +181,7 @@ describe("the preview's files in direct messages (test round 1, T29h)", () => {
     await expect(previewDmAttachment(...args)).resolves.toBeInstanceOf(ArrayBuffer);
     await expect(dmExportAttachment(...args, expectedMetadata)).resolves.toMatchObject({ fileBytes: target.file.plaintextBytes });
     // A second fetch of a file held is no work.
-    await expect(dmFetchAttachment(...args, "manual", expectedMetadata)).resolves.toEqual({ fetched: true });
+    await expect(dmFetchAttachment(...args, "manual", expectedMetadata)).resolves.toEqual({ fetched: true, waiting: false });
   });
 
   it("fails a fetch while the network is down, and remembers the failure with its code", async () => {

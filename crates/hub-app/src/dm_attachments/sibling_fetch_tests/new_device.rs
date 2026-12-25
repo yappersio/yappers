@@ -15,7 +15,7 @@ use super::*;
 
 /// `device`'s account authorizes one more device, as an approved pairing does; `device`'s store
 /// takes the new governance and manifest, as the approving device holds them.
-fn pair_new_device(device: &Device, words: &str, marker: u8) {
+pub(super) fn pair_new_device(device: &Device, words: &str, marker: u8) {
     let root = AccountMnemonic::import(words)
         .unwrap()
         .derive_root_signing_key()
@@ -82,7 +82,12 @@ fn profile_card(device: &Device, name: &str, revision: u64) -> ProfileCard {
 }
 
 /// `from` sends `to` a packet; `to` takes it from its mailbox.
-fn deliver(from: &Device, to: &Device, content_type: ContentType, payload: &[u8]) -> DeliveryId {
+pub(super) fn deliver(
+    from: &Device,
+    to: &Device,
+    content_type: ContentType,
+    payload: &[u8],
+) -> DeliveryId {
     let delivery = from
         .app
         .friend_packet_authoring()

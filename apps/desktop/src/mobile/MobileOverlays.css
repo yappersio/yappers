@@ -68,7 +68,15 @@
     flex: 1 1 auto; min-block-size: 0; min-inline-size: 0; overflow-y: auto; overscroll-behavior: contain;
     scroll-padding-block: 16px; touch-action: pan-y;
   }
+  /* One side inset for the title, the body, a notice and the buttons. */
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content { --hub-dialog-inset: 16px; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-feedback { padding-inline: var(--hub-dialog-inset); }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-header { padding: 8px 16px; align-items: center; gap: 8px; }
+  /* A title with a line under it is taller than the close key, and a body with no buttons under it
+     ends the dialog: both keep the side inset's room from the edge. */
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-mobile-presentation="compact"] > .hub-part-header:has(> .hub-part-heading > .hub-part-description) { align-items: flex-start; padding-block-start: 16px; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-mobile-presentation="compact"] > .hub-part-header:has(> .hub-part-heading > .hub-part-description) > .hub-part-close { margin-block-start: -12px; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-mobile-presentation="compact"]:not(:has(> .hub-part-footer)) > .hub-part-body { padding-block-end: 16px; }
   /* m50: the restore-from-a-friend dialog reads as a titled sheet, never a bare corner label. */
   :root[data-mobile-runtime] [data-restore-ask] > .hub-part-header { padding: var(--hub-space-4); }
   :root[data-mobile-runtime] [data-restore-ask] > .hub-part-header .hub-part-title { white-space: normal; text-overflow: clip; overflow-wrap: anywhere; }
@@ -80,7 +88,7 @@
   :root[data-mobile-runtime] header.hub-scope-sheet.hub-part-header { align-items: center; justify-content: flex-start; gap: var(--hub-space-2); padding: var(--hub-space-2) var(--hub-space-4) var(--hub-space-2) var(--hub-space-2); }
   :root[data-mobile-runtime] :is(.hub-scope-sheet, .hub-scope-dialog).hub-part-heading { flex: 1 1 auto; text-align: start; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-header { justify-content: flex-start; }
-  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-mobile-presentation="compact"] > header > .hub-part-close { order:1; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-mobile-presentation="compact"] > header > .hub-part-close { order:1; margin-inline-end:-12px; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.hub-prompt-field) > .hub-part-feedback:empty { display:none; }
   /* A dialog that is a page on a phone (channel settings #55, a new group's people #11): full screen,
      no inset or corners, Back left of the title. */
@@ -104,7 +112,7 @@
   /* The footer's two buttons share one row in equal widths while both labels fit; when they do not,
      each takes a whole row, the action over Cancel. Three or more stack, the documented dialog
      pattern. A label never wraps (UI polish pass). */
-  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer { display: flex; flex-wrap: wrap-reverse; gap: 8px; padding: 8px 16px; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer { display: flex; flex-wrap: wrap-reverse; gap: 8px; padding: 8px 16px 16px; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer:has(> :nth-child(3)) { flex-direction: column; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer > * { flex: 1 1 0; min-inline-size: fit-content; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer > .hub-part-footer-secondary { display: flex; gap: 8px; }
@@ -151,6 +159,8 @@
     transform-origin: 50% 0;
     transform: translate(var(--toast-drag, 0px), var(--_enter-y)) scale(var(--_enter-s));
   }
+  /* The close key fills the row's height; two lines or more keep their own room above and below. */
+  :root[data-mobile-runtime] .hub-scope-toast.hub-part-root > .hub-part-text { padding-block: var(--hub-space-2-5); }
   :root[data-mobile-runtime] .hub-scope-toast.hub-part-root[data-behind] > * { opacity: 1; }
 
   /* m57: an action toast stacks on the phone: the icon, its title and the close key on the first

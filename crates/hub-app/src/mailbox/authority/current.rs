@@ -290,7 +290,7 @@ pub(crate) async fn publish(
     let remaining = routes.len();
     for (index, route) in routes.into_iter().enumerate() {
         let service = route.target.service;
-        let support_ready = route.write_ready;
+        let support_ready = route.support_ready;
         let scope = route.target.ownership.source_id()?;
         let now =
             now_ms.saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));

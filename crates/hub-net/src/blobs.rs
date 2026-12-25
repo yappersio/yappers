@@ -2128,13 +2128,43 @@ async fn await_space_blob_get_with_progress(
                     || error.remote_read().is_some()
                     || error.remote_write().is_some() =>
             {
-                return Err(BlobStoreError::SpaceBlobFetchInterrupted);
+                return Err(BlobStoreError::SpaceBlobFetchInterrupted(
+                    BlobFetchInterruption::of(&error),
+                ));
             }
             Ok(Some(GetProgressItem::Error(error))) => {
                 return Err(BlobStoreError::upstream("download Space attachment", error));
             }
             Ok(None) => return Err(BlobStoreError::SpaceBlobFetchClosed),
             Err(_) => return Err(BlobStoreError::SpaceBlobFetchIdleTimeout),
+        }
+    }
+}
+
+/// How a holder ended a fetch, as far as the blob protocol tells: it resets the stream with a
+/// code of its own for a request it refuses and for one over its limits. Everything else --
+/// a lost connection, a holder that quit -- is a break.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlobFetchInterruption {
+    /// The holder does not serve this file to this device now.
+    Refused,
+    /// The holder is over a limit of its own and asks to try again.
+    Busy,
+    /// The connection or the stream broke.
+    Broken,
+}
+
+impl BlobFetchInterruption {
+    fn of(error: &iroh_blobs::get::GetError) -> Self {
+        // A code that closed the whole connection is another protocol's reason, not an answer to
+        // this request.
+        if error.open().is_some() {
+            return Self::Broken;
+        }
+        match error.iroh_error_code() {
+            Some(iroh_blobs::protocol::ERR_PERMISSION) => Self::Refused,
+            Some(iroh_blobs::protocol::ERR_LIMIT) => Self::Busy,
+            _ => Self::Broken,
         }
     }
 }
@@ -2401,11 +2431,11 @@ pub enum BlobStoreError {
     SpaceBlobFetchClosed,
     #[error("Space attachment fetch made no verified progress before its idle deadline")]
     SpaceBlobFetchIdleTimeout,
-    /// The holder's connection or stream broke mid-transfer (it went offline, quit or reset
-    /// the stream): the verified ranges stay, and a later fetch resumes after them. A local
-    /// write failure or bytes that do not verify are never this.
-    #[error("Space attachment fetch was interrupted by its holder")]
-    SpaceBlobFetchInterrupted,
+    /// The holder refused the fetch, or its connection or stream broke mid-transfer (it went
+    /// offline, quit or reset the stream): the verified ranges stay, and a later fetch resumes
+    /// after them. A local write failure or bytes that do not verify are never this.
+    #[error("Space attachment fetch was interrupted by its holder: {0:?}")]
+    SpaceBlobFetchInterrupted(BlobFetchInterruption),
     #[error("Space attachment fetch size differs: expected {expected}, actual {actual}")]
     SpaceBlobFetchSizeMismatch { expected: u64, actual: u64 },
     /// D4: one of the store's database files is damaged -- redb reported damage, panicked on

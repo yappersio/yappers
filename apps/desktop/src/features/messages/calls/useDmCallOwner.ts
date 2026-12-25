@@ -38,7 +38,7 @@ import { scopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
 import { useDmVideoIntent } from "./useDmVideoIntent";
 
 import { createDmCallRinger } from "./dmCallAlerts";
-import { refreshDmCallState } from "./dmCallActions";
+import { acceptDmCall, refreshDmCallState } from "./dmCallActions";
 import { dmCallLogStore } from "./dmCallLogStore";
 import { createDmCallOwner, type DmCallOwner } from "./dmCallOwner";
 import { peerNameOf } from "./dmCallPeer";
@@ -74,6 +74,7 @@ function createProductionOwner(messages: () => MessageCatalog): DmCallOwner {
         return () => window.clearInterval(timer);
       },
     }),
+    crossed: ({ callId, video }) => void acceptDmCall(dmCallStore, callId, video),
     notifier: createOsNotifier(chatLockCopy),
     preferences: () => notificationPreferencesStore.getState().preferences,
     attended: () => windowAttention.attended(),

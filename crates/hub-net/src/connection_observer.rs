@@ -658,6 +658,31 @@ fn live_remotes_except(this: &ConnectionObserver) -> BTreeSet<EndpointId> {
     live
 }
 
+/// The peers `local_endpoint` has an open connection with now, whatever protocol it carries:
+/// devices that answer. Empty when the endpoint is not observed.
+#[must_use]
+pub fn live_peers(local_endpoint: EndpointId) -> BTreeSet<hub_core::ids::IrohEndpointId> {
+    let Some(observer) = observer_for(local_endpoint) else {
+        return BTreeSet::new();
+    };
+    let handles: Vec<WeakConnectionHandle> = observer
+        .state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entries
+        .iter()
+        .map(|entry| entry.connection.clone())
+        .collect();
+    handles
+        .iter()
+        .filter_map(WeakConnectionHandle::upgrade)
+        .filter(|connection| connection.close_reason().is_none())
+        .map(|connection| {
+            hub_core::ids::IrohEndpointId::from_bytes(*connection.remote_id().as_bytes())
+        })
+        .collect()
+}
+
 /// The protocols whose open connections a relay change must not break while they run on
 /// a direct path: a DM call's audio, a voice channel's links (its screen shares too), a
 /// screen share's data, and a file transfer.
@@ -1150,7 +1175,7 @@ mod tests {
     }
 
     /// A call on a direct path counts as live until it closes; another protocol on a
-    /// direct path does not.
+    /// direct path does not. Either shows its peer answers.
     #[tokio::test]
     async fn a_direct_call_is_live_until_it_closes() {
         let client = endpoint(0x8a).await;
@@ -1175,12 +1200,19 @@ mod tests {
         .expect("both ends observe the call");
         assert_eq!(live.len(), 1);
         assert_eq!(direct_live_connections(server.id()).len(), 1);
+        let answering = BTreeSet::from([hub_core::ids::IrohEndpointId::from_bytes(
+            *server.id().as_bytes(),
+        )]);
+        assert_eq!(live_peers(client.id()), answering);
         outgoing.close(VarInt::from_u32(0), b"hung up");
         assert!(all_close(live).await);
         timeout(Duration::from_secs(5), incoming.closed())
             .await
             .unwrap();
         assert!(direct_live_connections(client.id()).is_empty());
+        assert_eq!(live_peers(client.id()), answering);
+        other.close(VarInt::from_u32(0), b"closed");
+        assert!(live_peers(client.id()).is_empty());
         drop((other, other_inbound, outgoing, incoming));
         client.close().await;
         server.close().await;

@@ -20,7 +20,7 @@ import { useFirstRunPulse } from "../features/onboarding/firstSpace/useFirstRun"
 import { MobileDock } from "./MobileDock";
 import { HubIconButton } from "../shared/ui/primitive/HubButton";
 import { useMobileCopy } from "./mobileCopy";
-import { setMobileDrawerGestureEligible } from "./nativeMetrics";
+import { setMobileDrawerEdges } from "./nativeMetrics";
 import { useMobileDrawer } from "./useMobileDrawer";
 import { useMobileRouteHistory } from "./useMobileLayer";
 import "./mobileShell.css";
@@ -91,7 +91,8 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
   const channelOpen = path.includes("/channels/") || dmOpen;
   const drawerRoute = /^\/spaces\/[^/]+\/channels\/[^/]+$/u.test(path) || dmOpen;
   const drawer = useMobileDrawer(drawerRoute);
-  useLayoutEffect(()=>{setMobileDrawerGestureEligible(drawerRoute);return()=>setMobileDrawerGestureEligible(false);},[accountId,path,drawerRoute]);
+  // A conversation is a page over the Messages list: its left edge is Back, like its header's button.
+  useLayoutEffect(()=>{setMobileDrawerEdges(drawerRoute&&!dmOpen,drawerRoute);return()=>setMobileDrawerEdges(false,false);},[accountId,path,drawerRoute,dmOpen]);
   const voiceChannel = useScopedVoiceStore((state) => state.voice?.channel ?? null);
   const stage = useRef<HTMLDivElement>(null);
   const navHeader = useRef<HTMLDivElement>(null);

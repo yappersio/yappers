@@ -57,6 +57,8 @@ export interface SharedFileItemProps {
   state: SharedFileState;
   /** The state in words: "On this device". */
   stateLabel: string;
+  /** A press tries a waiting file at once; without it a waiting file has no action. */
+  triesWaiting?: boolean;
   /** Why the last download failed, in words. */
   reason: string | null;
   /** The main button's name: "Open x", "Download x". */
@@ -144,6 +146,7 @@ export function SharedFileItem({
   detail,
   state,
   stateLabel,
+  triesWaiting = false,
   reason,
   primaryLabel,
   onPrimary,
@@ -156,7 +159,7 @@ export function SharedFileItem({
 }: SharedFileItemProps) {
   const { icon } = detectFileKind(fileName, mediaType);
   // Nothing to press while a fetch runs, while the file is still coming, or when it cannot come.
-  const inert = state === "downloading" || state === "waiting" || state === "unavailable";
+  const inert = state === "downloading" || (state === "waiting" && !triesWaiting) || state === "unavailable";
   return (
     <div
       ref={rootRef}

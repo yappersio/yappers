@@ -155,7 +155,23 @@ impl<A: AudioSessionInitiatorAuth> LiveAudioClient<A> {
         destination: EndpointAddr,
         hello: AudioSessionHello,
     ) -> Result<LiveAudioSession<A::Authorization>, LiveAudioConnectError> {
-        let connection = self.dialer.connect(endpoint, destination).await?;
+        let reach = crate::resources::dial_deadline(&self.dialer.limits());
+        self.connect_within(endpoint, destination, hello, reach)
+            .await
+    }
+
+    /// [`Self::connect`], giving the peer `reach` to answer at all. The handshake that follows
+    /// has its own deadlines, so a slow peer that did answer is not cut off.
+    pub async fn connect_within(
+        &self,
+        endpoint: &Endpoint,
+        destination: EndpointAddr,
+        hello: AudioSessionHello,
+        reach: std::time::Duration,
+    ) -> Result<LiveAudioSession<A::Authorization>, LiveAudioConnectError> {
+        let connection = tokio::time::timeout(reach, self.dialer.connect(endpoint, destination))
+            .await
+            .map_err(|_| crate::HubConnectError::Timeout)??;
         let established = establish_initiator(
             &connection,
             self.local_endpoint_id,

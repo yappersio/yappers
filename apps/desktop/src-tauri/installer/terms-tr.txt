@@ -10,6 +10,6 @@ Paylaştıkların saklanabilir. Mesaj gönderdiğin kişiler ve bir Space'in üy
 
 Düzgün ol. Yappers'ı yasa dışı içerik için ya da başkalarına zarar vermek için kullanma. Space moderatörleri seni Space'lerinden çıkarabilir.
 
-Alfa yazılım. Yappers "olduğu gibi", hiçbir garanti olmadan sunulur. Kullanım riski sana ait.
+Beta yazılım. Yappers "olduğu gibi", hiçbir garanti olmadan sunulur. Kullanım riski sana ait.
 
 Devam edersen bu koşulları kabul etmiş olursun. Koşulların tam metni yappers.io adresinde yayımlanacak.

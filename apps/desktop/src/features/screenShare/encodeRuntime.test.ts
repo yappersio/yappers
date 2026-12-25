@@ -34,7 +34,8 @@ class FakeFrame {
   ) {}
   clone(): FakeFrame {
     this.cloneCount += 1;
-    return new FakeFrame(this.timestamp, this.displayWidth, this.displayHeight);
+    const { rotation = 0, flip = false } = this as FakeFrame & { rotation?: number; flip?: boolean };
+    return Object.assign(new FakeFrame(this.timestamp, this.displayWidth, this.displayHeight), { rotation, flip });
   }
   close() {
     this.closed = true;
@@ -456,6 +457,20 @@ describe("scaling", () => {
     expect((lowFrame.canvas as FakeCanvas).width).toBe(320);
     expect((lowFrame.canvas as FakeCanvas).height).toBe(180);
     expect(h.logs.filter((line) => line.startsWith("camera low:"))).toHaveLength(1);
+  });
+
+  it("draws a turned or mirrored camera frame upright, also at the wanted size", async () => {
+    const h = harness();
+    const size = { width: 720, height: 1_280 };
+    const capture = h.start([main({ size })]);
+    const upright = new FakeFrame(0, 720, 1_280);
+    const sideways = Object.assign(new FakeFrame(33_333, 720, 1_280), { rotation: 90, flip: false });
+    const mirrored = Object.assign(new FakeFrame(66_666, 720, 1_280), { rotation: 0, flip: true });
+    await capture.feed(upright, sideways, mirrored);
+    const sent = h.encoder().encoded.map(({ frame }) => frame);
+    expect(sent.map((frame) => (frame as FakeScaledFrame).canvas instanceof FakeCanvas)).toEqual([false, true, true]);
+    expect([sent[1]?.displayWidth, sent[1]?.displayHeight]).toEqual([720, 1_280]);
+    expect(sideways.closed).toBe(true);
   });
 
   it("logs a screen's fallback with the delivered and the wanted size", async () => {

@@ -290,12 +290,13 @@ a valid loading surface; an unnamed or hidden cover and an otherwise empty root 
 
 - `dm-files-backend.mjs` answers `pick_dm_attachments`, `discard_dm_attachment_selection`,
   `remove_dm_attachment_selection_file`, `dm_send_attachments`, `dm_fetch_attachment`,
-  `dm_cancel_attachment_fetch`, `dm_export_attachment`, `dm_preview_attachment` and
+  `dm_cancel_attachment_fetch`, `dm_cancel_attachment_wait`, `set_dm_photo_downloads`,
+  `dm_export_attachment`, `dm_preview_attachment` and
   `dm_shared_content` over the conversations
   `dm-backend.mjs` keeps; a DM's files are records on the message (`fixtures/direct.mjs`'s
   optional fourth tuple element, made by `file()`), so a fetch, a send and the shared-content
-  pages read and change the same state. A fetch takes about 1.6 s and fails with
-  `dm_attachment_sender_unreachable` for Mert and Sofia (their devices are away) and with
+  pages read and change the same state. A fetch takes about 1.6 s, leaves the file `waiting`
+  for Mert and Sofia (their devices are away) and fails with
   `dm_attachment_network_unavailable` in the `offline` scenario, and ends with
   `attachment_fetch_cancelled` when `dm_cancel_attachment_fetch` names it by the `fetchCancelId`
   its snapshot shows while it runs; a send takes about 1.2 s (the

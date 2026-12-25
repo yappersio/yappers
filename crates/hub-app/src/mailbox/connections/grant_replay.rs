@@ -5,7 +5,10 @@ use crate::mailbox::resources::{AccountResources, GrantReplay};
 use hub_core::{
     bounded::BoundedVec,
     mailbox::{
-        grants::GrantState, inbox::GrantResultState, replies::ControlState, requests::GrantBatch,
+        grants::{GrantKind, GrantState},
+        inbox::GrantResultState,
+        replies::ControlState,
+        requests::GrantBatch,
     },
 };
 use hub_store::mailbox::control::{GrantAcknowledgement, OwnGrantSnapshot, OwnerReconciliation};
@@ -60,20 +63,22 @@ impl SlotConnection {
             }
             self.refresh_auth(opportunity, entropy).await?;
             action = self.observe_auth(opportunity, snapshot).await?;
-            let complete = resources
+            let (complete, differs) = resources
                 .grant_replays
                 .lock()
                 .map_err(|_| FetchError::Poisoned)?
                 .get(&self.prepared.store_id())
-                .is_some_and(|cursor| cursor.after.is_none());
-            if complete
-                && matches!(
-                    action,
-                    OwnerReconciliation::ReplayGrants | OwnerReconciliation::Rebuilding
-                )
-            {
-                action = OwnerReconciliation::RefreshControl;
-            }
+                .map_or((false, false), |cursor| {
+                    (cursor.after.is_none(), cursor.differs)
+                });
+            action = match action {
+                // This fresh Auth reply matched the exact roster, plan and control floor.
+                OwnerReconciliation::ReplayGrants if complete || differs => {
+                    OwnerReconciliation::GrantsDiffer
+                }
+                OwnerReconciliation::Rebuilding if complete => OwnerReconciliation::RefreshControl,
+                action => action,
+            };
         }
         if action == OwnerReconciliation::Ready {
             resources
@@ -84,7 +89,11 @@ impl SlotConnection {
         }
         Ok((
             action,
-            progressed && action != OwnerReconciliation::RefreshControl,
+            progressed
+                && !matches!(
+                    action,
+                    OwnerReconciliation::RefreshControl | OwnerReconciliation::GrantsDiffer
+                ),
         ))
     }
 
@@ -106,11 +115,17 @@ impl SlotConnection {
             if cursors.len() == 3 && !cursors.contains_key(&source) {
                 return Err(FetchError::Busy);
             }
-            let cursor = cursors
-                .entry(source)
-                .or_insert(GrantReplay { scope, after: None });
+            let cursor = cursors.entry(source).or_insert(GrantReplay {
+                scope,
+                after: None,
+                differs: false,
+            });
             if cursor.scope != scope {
-                *cursor = GrantReplay { scope, after: None };
+                *cursor = GrantReplay {
+                    scope,
+                    after: None,
+                    differs: false,
+                };
             }
             cursor.after.clone()
         };
@@ -134,6 +149,7 @@ impl SlotConnection {
             .publish_grants(&self.reader, id, &request)
             .await?;
         let mut retired = false;
+        let mut differs = false;
         for (sent, result) in request
             .grants
             .as_slice()
@@ -161,6 +177,21 @@ impl SlotConnection {
                         GrantResultState::APPLIED | GrantResultState::STALE
                     )
                 {
+                    // A sibling's newer decision for a contact or a wake: the store keeps it and
+                    // only that sibling can bring it here. The other decisions still go out. A
+                    // read grant or an opaque decision the store does not hold stops the replay,
+                    // because the account authority record is read through one.
+                    if decision.is_some()
+                        && matches!(update.kind, GrantKind::WRITE | GrantKind::WAKE)
+                        && matches!(
+                            result.state,
+                            GrantResultState::STALE | GrantResultState::CONFLICT
+                        )
+                        && result.revision >= revision
+                    {
+                        differs = true;
+                        continue;
+                    }
                     return Ok((false, retired));
                 } else if result.state == GrantResultState::APPLIED
                     && decision.is_some_and(|(_, state)| state == GrantState::REVOKED)
@@ -197,6 +228,7 @@ impl SlotConnection {
             .filter(|cursor| cursor.scope == scope)
         {
             cursor.after = page.after;
+            cursor.differs |= differs;
         }
         Ok((true, retired))
     }

@@ -127,6 +127,7 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
         media_type: "image/png".to_owned(),
         plaintext_bytes: 100,
         available: false,
+        wait: None,
     };
     assert_eq!(
         messages[1].attachments.as_slice(),
@@ -140,6 +141,7 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
         media_type: "text/plain".to_owned(),
         plaintext_bytes: 20,
         available: true,
+        wait: None,
     };
     assert_eq!(
         sent.attachments.as_slice(),

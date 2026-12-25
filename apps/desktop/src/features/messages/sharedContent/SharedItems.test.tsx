@@ -97,6 +97,12 @@ describe("SharedFileItem (test round 1, T23)", () => {
     }
   });
 
+  it("tries a waiting file when pressed, where the owner can", () => {
+    const html = file({ state: "waiting", stateLabel: "Waiting for Hiroto", triesWaiting: true, primaryLabel: "Download report.pdf" });
+    expect(byRole(html, "button", "Download report.pdf")?.attrs["aria-disabled"]).toBeUndefined();
+    expect(html).toContain("Waiting for Hiroto");
+  });
+
   it("marks the show in chat that is being found as busy, and says where a message could not be found", () => {
     const busy = file({ show: { ...show, busy: true } });
     expect(byRole(busy, "button", "Show report.pdf in the chat")?.attrs["aria-busy"]).toBe("true");

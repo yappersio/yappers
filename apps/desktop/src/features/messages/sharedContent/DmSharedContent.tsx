@@ -7,7 +7,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { dmExportAttachment, dmSharedContent } from "../../../bridge/dmAttachmentsBridge";
+import { dmExportAttachment, dmSharedContent, type DmAttachmentSnapshot } from "../../../bridge/dmAttachmentsBridge";
 import { mobileAttachmentRuntime, viewMobileExport } from "../../../shared/platform/mobileAttachmentActions";
 import { loadStoredAttachmentImage } from "../../../shared/ui/viewer/attachmentImageLoader";
 import { attachmentSafetyKey } from "../../../bridge/attachmentSafetyBridge";
@@ -22,6 +22,7 @@ import { toast } from "../../../shared/ui/overlay/toast";
 import { useConfirm } from "../../../shared/ui/overlay/useConfirm";
 import { attachmentSaveError, saveAttachmentSafely } from "../../../shared/ui/viewer/attachmentActions";
 import { useAttachmentActionTarget, useAttachmentSafety } from "../../../shared/ui/viewer/useAttachmentSafety";
+import { dmWaitingLine } from "../../downloads/downloadText";
 import { useLinkOpener } from "../../messageBody/linkOpen";
 import { scopedFileKind } from "../../scopedSpaces/ScopedMessageAttachmentView";
 import { dmFetchRetryable } from "../dmAttachmentModel";
@@ -89,6 +90,11 @@ export function DmSharedContent({
     if (before.content === content && before.signal !== signal) content.refreshNewest();
   }, [content, signal]);
 
+  // How the loaded messages show their files now: a file the app fetched by itself is here before
+  // the panel reads its pages again.
+  const current = useMemo(() => new Map<string, DmAttachmentSnapshot>(entry.messages.flatMap((message) =>
+    message.attachments.map((file) => [`${message.deliveryId}:${file.contentId}`, file] as const))), [entry.messages]);
+
   const time = useMemo(() => new Intl.DateTimeFormat(localeTag, { dateStyle: "medium" }), [localeTag]);
   const showInChat = useShowInChat();
   const openLink = useLinkOpener(accountId);
@@ -141,6 +147,7 @@ export function DmSharedContent({
               versions={sourceVersions.current}
               show={show(row, row.fileName)}
               showInChat={showInChat}
+              current={current.get(row.key)}
               onOpen={() => setViewing({ row, open: true })}
             />
           ) : (
@@ -195,6 +202,7 @@ function DmSharedFile({
   versions,
   show,
   showInChat,
+  current,
   onOpen,
 }: {
   row: DmSharedFileRow;
@@ -205,6 +213,8 @@ function DmSharedFile({
   versions: Map<string, string>;
   show: SharedShowAction;
   showInChat: ShowInChat;
+  /** The file as its loaded message shows it; undefined while the message is not loaded. */
+  current?: DmAttachmentSnapshot;
   onOpen(): void;
 }) {
   const { localeTag, messages } = useI18n();
@@ -215,18 +225,20 @@ function DmSharedFile({
   const [saving, setSaving] = useState(false);
   const target: DmFileTarget = { accountId, peerAccountId, deliveryId: row.origin.deliveryId, contentId: attachment.contentId };
   const expected = attachmentMetadataSnapshot(attachment);
-  const shown = effectiveDmAttachment(attachment, useDmTransfer(target, expected));
+  const shown = effectiveDmAttachment(current ?? attachment, useDmTransfer(target, expected));
   const retryable = shown.failure === null || dmFetchRetryable(shown.failure);
   const state: SharedFileState =
     shown.state === "available"
       ? "available"
       : shown.state === "downloading"
         ? "downloading"
-        : shown.state === "failed"
-          ? retryable
-            ? "failed"
-            : "unavailable"
-          : "downloadable";
+        : shown.state === "waiting"
+          ? "waiting"
+          : shown.state === "failed"
+            ? retryable
+              ? "failed"
+              : "unavailable"
+            : "downloadable";
   const safetyRoot = useRef<HTMLDivElement | null>(null);
   const actionTarget = useAttachmentActionTarget(accountId, attachmentSafetyKey(accountId, { kind: "directMessage", peerAccountId, deliveryId: row.origin.deliveryId, contentId: shown.contentId }, attachmentMetadataSnapshot(attachment)));
   versions.set(row.key, actionTarget.key);
@@ -254,7 +266,7 @@ function DmSharedFile({
     downloadable: text.notOnDevice,
     downloading: files.downloading,
     failed: text.notOnDevice,
-    waiting: text.waiting,
+    waiting: dmWaitingLine(detail.who, row.origin.direction === "incoming", messages.downloads),
     unavailable: messages.scopedSpaces.attachmentUnavailable,
   };
   return (
@@ -285,6 +297,7 @@ function DmSharedFile({
       detail={detail}
       state={state}
       stateLabel={stateLabels[state]}
+      triesWaiting
       reason={shown.state === "failed" && shown.failure !== null ? files.errorMessage(shown.failure) : null}
       primaryLabel={state === "available" ? text.openFile(row.fileName) : text.downloadFile(row.fileName)}
       onPrimary={state === "available" ? onOpen : () => void dmTransfers.download(target, "manual", attachmentMetadataSnapshot(source))}

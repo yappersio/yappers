@@ -113,6 +113,8 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
   private var activating: [UUID: (authorized: Bool, video: Bool)] = [:]
   private var answered = Set<UUID>()
   private var pendingEnds = Set<UUID>()
+  /// The call that rings here now, as Rust last told; nil without one.
+  private var ringing: String?
   /// M3: route tags whose wake belonged to another account, with that account's slot. Their
   /// system alerts are never taken for the active account's, and a tap opens their own slot.
   private var routedSlots: [String: String] = [:]
@@ -293,10 +295,18 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     update.localizedCallerName = "Yappers"
     update.remoteHandle = CXHandle(type: .generic, value: "Yappers")
     update.supportsHolding = false; update.supportsGrouping = false; update.supportsUngrouping = false
+    // The live ring came before its push and shows already: on the open app's own screen, or as
+    // the CallKit call it made.
+    let shown = ringing.map { id in
+      UIApplication.shared.applicationState == .active || calls.values.contains(id)
+    } ?? false
     // Required on every push, before any async wake, even if disabled or duplicated.
     provider?.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
       completion()
-      if error != nil { DispatchQueue.main.async { self?.remove(uuid) } }
+      DispatchQueue.main.async {
+        guard let self else { return }
+        if error != nil { self.remove(uuid) } else if shown { self.end(uuid, reason: .remoteEnded) }
+      }
     }
     calls[uuid] = ""
     var wake: [String: Any] = ["kind": "wake", "class": 2]
@@ -304,14 +314,16 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     send(wake, seconds: 25) { [weak self] value in
       guard let self else { return }
       self.remember(routed: value, tag: wake["tag"] as? String)
-      guard self.calls[uuid] != nil else { return }
+      // Another account's call has its notice even when the placeholder ended early.
       if value["routed"] as? Bool == true {
-        self.end(uuid, reason: .remoteEnded)
+        if self.calls[uuid] != nil { self.end(uuid, reason: .remoteEnded) }
         self.routedNotice(value["label"] as? String ?? "", slot: value["slot"] as? String, call: true) {}
         return
       }
+      guard self.calls[uuid] != nil else { return }
       guard self.enabled, let call = value["incomingCall"] as? [String: Any], let id = call["callId"] as? String,
-        !self.calls.contains(where: { $0.key != uuid && $0.value == id }) else {
+        !self.calls.contains(where: { $0.key != uuid && $0.value == id }),
+        !self.ringsOnScreen(uuid) else {
         self.end(uuid, reason: .remoteEnded); return
       }
       self.calls[uuid] = id
@@ -346,13 +358,20 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
       delegate.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completion)
     } else { completion() }
   }
+  /// Whether the open app rings on its own screen, so the placeholder `uuid` would be a second
+  /// ring; not once the person answered or declined the placeholder.
+  private func ringsOnScreen(_ uuid: UUID) -> Bool {
+    UIApplication.shared.applicationState == .active && waiting[uuid] == nil && !pendingEnds.contains(uuid)
+  }
   private func callChanged(_ state: [String: Any]) {
     let id = state["callId"] as? String
+    ringing = state["ringing"] as? Bool == true ? id : nil
     for (uuid, existing) in calls where !existing.isEmpty && existing != id { end(uuid, reason: .remoteEnded) }
     guard let id else { return }
     var uuid = calls.first(where: { $0.value == id })?.key
     if uuid == nil, state["ringing"] as? Bool == true {
       uuid = calls.first(where: { $0.value.isEmpty })?.key
+      if let uuid, ringsOnScreen(uuid) { end(uuid, reason: .remoteEnded); return }
       if let uuid { calls[uuid] = id }
       else if UIApplication.shared.applicationState != .active {
         let fresh = UUID()

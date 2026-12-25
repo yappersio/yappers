@@ -33,6 +33,14 @@ pub struct PushWakeOutcome {
 }
 /// The longest a MESSAGE wake keeps its native caller's push thread.
 pub(crate) const MESSAGE_WAKE_CAP: Duration = Duration::from_secs(8);
+/// The longest a CALL wake waits for its ring, its fetch included.
+///
+/// An iPhone already shows the call while this runs, and a push cannot tell that its caller has
+/// hung up since: for such a call the phone rings this long and stops. So the wait is no longer
+/// than a caller still ringing needs to reach a phone that just came up: about three seconds
+/// until this device is on its relay, four until the caller's next dial, and three for a
+/// handshake through a slow relay. A ring that comes later still rings, as a call of its own.
+pub(crate) const CALL_RING_WAIT: Duration = Duration::from_secs(10);
 pub(crate) fn wall_ms() -> u64 {
     hub_core::time::unix_now_ms_saturating()
 }
@@ -114,13 +122,17 @@ impl PushNetwork {
         registration::register(self, tokens, decision_version, gateways).await
     }
     /// One request to the existing fetch/ingress owner; no second fetch loop. A CALL returns
-    /// once its fetch ends. A MESSAGE also waits for the Space catch-up it starts to settle,
-    /// never longer than [`MESSAGE_WAKE_CAP`]: its caller holds the native push thread.
+    /// with its ring as soon as one is here, without one as soon as it was turned away, or after
+    /// [`CALL_RING_WAIT`]. A MESSAGE also waits for the Space catch-up it starts to settle, never
+    /// longer than [`MESSAGE_WAKE_CAP`]: its caller holds the native push thread.
     pub async fn handle_push_wake(
         &self,
         class: PushWakeClass,
         budget: Duration,
     ) -> PushWakeOutcome {
+        if class == PushWakeClass::CALL {
+            return self.handle_call_wake(budget).await;
+        }
         let space_window = class == PushWakeClass::MESSAGE;
         let budget = if space_window {
             budget.min(MESSAGE_WAKE_CAP)
@@ -158,19 +170,64 @@ impl PushNetwork {
                 .settle_catchup(progress, fetched_items > 0, deadline)
                 .await;
         }
-        let incoming_call = (class == PushWakeClass::CALL)
-            .then(|| self.app.dm_calls().current())
-            .flatten()
-            .filter(|call| {
-                call.owner.account_id == self.account_id
-                    && call.direction == DmCallDirection::Incoming
-                    && call.phase == DmCallPhase::Ringing
-            });
+        PushWakeOutcome {
+            fetched_items,
+            incoming_call: None,
+            timed_out,
+        }
+    }
+
+    /// Fetches once and waits for the ring the push announced, which the caller dials directly:
+    /// the mailbox never carries it. A ring that is here already ends the wait at once.
+    async fn handle_call_wake(&self, budget: Duration) -> PushWakeOutcome {
+        let budget = budget.min(CALL_RING_WAIT);
+        let deadline = tokio::time::Instant::now() + budget;
+        let fetch = async {
+            match &self.poll {
+                Some(poll) => bounded_fetch(poll.poll_now(), budget).await,
+                None => (0, false),
+            }
+        };
+        let ring = self.incoming_ring();
+        let mut turned_away = self.app.dm_calls().subscribe_turned_away();
+        tokio::pin!(fetch, ring);
+        let mut fetched = None;
+        let incoming_call = loop {
+            tokio::select! {
+                biased;
+                call = &mut ring => break call,
+                done = &mut fetch, if fetched.is_none() => fetched = Some(done),
+                // The call came and is not to ring here: nothing is left to wait for.
+                Ok(()) = turned_away.changed() => {
+                    fetched.get_or_insert((0, false));
+                    break None;
+                }
+                () = tokio::time::sleep_until(deadline) => break None,
+            }
+        };
+        let (fetched_items, timed_out) = fetched.unwrap_or((0, true));
         PushWakeOutcome {
             fetched_items,
             incoming_call,
-            timed_out,
+            // A ring that is here shows itself: the caller needs no notice in its place.
+            timed_out: timed_out && incoming_call.is_none(),
         }
+    }
+
+    /// The call that rings for this account, once one does; `None` when none can any more.
+    async fn incoming_ring(&self) -> Option<DmCallView> {
+        let mut calls = self.app.dm_calls().subscribe();
+        calls
+            .wait_for(|call| {
+                call.is_some_and(|call| {
+                    call.owner.account_id == self.account_id
+                        && call.direction == DmCallDirection::Incoming
+                        && call.phase == DmCallPhase::Ringing
+                })
+            })
+            .await
+            .ok()
+            .and_then(|call| *call)
     }
 }
 

@@ -617,6 +617,17 @@ async fn run_runtime(
                                     app.notify_dm_history_peer_ready(
                                         identity.account_id(), completion.key.1, completion.key.2,
                                     );
+                                    // It is back, not merely synced again: a file waiting for
+                                    // a copy of its own is fetched now.
+                                    if was_away
+                                        || matches!(
+                                            completion.trigger,
+                                            AccountSyncTrigger::Startup
+                                                | AccountSyncTrigger::RouteUpsert
+                                        )
+                                    {
+                                        crate::dm_attachment_retries::own_device_connected(&app);
+                                    }
                                 }
                             if completion.report.succeeded > 0
                                 && completion.report.failed == 0

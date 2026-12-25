@@ -8,6 +8,8 @@ use super::{
 
 pub const MAX_ACTIVITY_QUERY_ITEMS: usize = hub_store::MAX_PACKET_ACTIVITY_PAGE;
 pub const MAX_RECENT_ACTIVITY_ITEMS: usize = 50;
+/// How many index pages [`NetworkActivityUseCases::recent`] reads when rows are left out.
+const MAX_RECENT_PAGES: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActivityQueryCursor {
@@ -52,7 +54,18 @@ impl NetworkActivityUseCases<'_> {
         if !(1..=MAX_RECENT_ACTIVITY_ITEMS).contains(&limit) {
             return Err(ActivityQueryError::InvalidRecentLimit);
         }
-        Ok(self.history_page(account_id, None, limit)?.items)
+        let mut items = Vec::with_capacity(limit);
+        let mut after = None;
+        for _ in 0..MAX_RECENT_PAGES {
+            let page = self.history_page(account_id, after, limit)?;
+            items.extend(page.items);
+            after = page.next_cursor;
+            if items.len() >= limit || after.is_none() {
+                break;
+            }
+        }
+        items.truncate(limit);
+        Ok(items)
     }
 
     /// One page of the account's local activity index, newest first, each packet joined with
@@ -127,6 +140,11 @@ fn project_rows(
 ) -> Result<Vec<NetworkActivityItem>, NetworkActivityError> {
     let mut items = Vec::with_capacity(records.len());
     for record in records {
+        // A call's offer and its other controls are the call's own signals: the call list shows
+        // the call, and nobody sent anybody a message.
+        if hub_core::audio::is_audio_control_content_type(record.content_type.as_str()) {
+            continue;
+        }
         let fact = match local_fact(record) {
             Ok(fact) => fact,
             Err(

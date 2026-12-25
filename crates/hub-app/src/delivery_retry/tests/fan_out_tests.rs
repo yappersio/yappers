@@ -1127,3 +1127,128 @@ async fn a_privacy_peer_on_an_untrusted_relay_alone_gets_the_message_in_its_mail
 mod custody;
 mod offline_sibling;
 mod renewal;
+
+/// Queues the offer of a call to the peer in place of the fixture's message, and the receipts
+/// its devices give for it.
+fn queue_call_offer(
+    fixture: &FanOutFixture,
+) -> (
+    hub_core::ids::DeliveryId,
+    BTreeMap<[u8; 32], hub_net::FriendReceipt>,
+) {
+    fixture
+        .app
+        .store()
+        .outbox()
+        .cancel(fixture.queued.envelope.delivery_id, 3_001)
+        .unwrap();
+    let offer = fixture
+        .app
+        .audio_control_authoring()
+        .call_offer(
+            Arc::clone(&fixture.local.device),
+            fixture.local.root.account_id(),
+            fixture.peer.root.account_id(),
+            3_000,
+            35_000,
+            &mut PatternEntropy(171),
+        )
+        .unwrap()
+        .envelope;
+    let receipts = fixture
+        .peer_devices
+        .iter()
+        .map(|(endpoint, device)| (*endpoint, receipt_from(&fixture.peer_app, device, &offer)))
+        .collect();
+    (offer.delivery_id, receipts)
+}
+
+/// A friend's computer takes a call's offer while the phone beside it stays silent: the copy
+/// that wakes the phone goes at the hedge delay, not at the end of the grace a message gives it.
+#[tokio::test(start_paused = true)]
+async fn a_calls_offer_reaches_a_closed_phone_beside_an_open_device_at_the_hedge_delay() {
+    let fixture = FanOutFixture::new(101);
+    let (offer, receipts) = queue_call_offer(&fixture);
+    let phone = *fixture.peer_endpoints.last().unwrap();
+    let endpoint = fixture.endpoint().await;
+    let submits = Arc::new(Mutex::new(Vec::new()));
+    let started = Instant::now();
+
+    let report = fixture
+        .flush_with(
+            &endpoint,
+            answering(receipts, move |id| (*id != phone).then_some(Duration::ZERO)),
+            timed_mailbox(started, Arc::clone(&submits), Duration::ZERO),
+            DeliveryRetryBatch::route(NOW_MS, 100, true),
+            Some(true),
+        )
+        .await;
+
+    let submitted = submitted_at(&submits);
+    assert_eq!(report.delivered, 1);
+    assert_eq!(report.mailbox_acknowledged, 1, "{submitted:?}");
+    assert_due(submitted[0], MAILBOX_HEDGE_DELAY);
+    let sent = fixture
+        .app
+        .store()
+        .mailbox()
+        .load_send(hub_store::mailbox::send_intent::SendKey {
+            account: fixture.local.root.account_id(),
+            logical_id: offer,
+            revision: 0,
+            kind: hub_core::mailbox::copy::InnerKind::PACKET,
+        })
+        .unwrap()
+        .expect("the offer has its mailbox work");
+    for destination in sent.row.destinations.as_slice() {
+        let header = destination.decode().unwrap().header.expect("a sealed copy");
+        assert_eq!(
+            header.decode().unwrap().wake,
+            hub_core::mailbox::copy::Wake::CALL
+        );
+    }
+    assert_eq!(
+        fixture
+            .app
+            .store()
+            .outbox()
+            .status(offer)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Delivered
+    );
+    endpoint.close().await;
+}
+
+/// A call answered at once wakes nobody: not the friend's closed phone, whose copy was still to
+/// leave when the computer took the call.
+#[tokio::test(start_paused = true)]
+async fn a_call_answered_at_once_sends_no_mailbox_copy() {
+    let fixture = FanOutFixture::new(101);
+    let (offer, receipts) = queue_call_offer(&fixture);
+    let phone = *fixture.peer_endpoints.last().unwrap();
+    let endpoint = fixture.endpoint().await;
+    let submits = Arc::new(Mutex::new(Vec::new()));
+    let started = Instant::now();
+
+    let (report, ()) = tokio::join!(
+        fixture.flush_with(
+            &endpoint,
+            answering(receipts, move |id| (*id != phone).then_some(Duration::ZERO)),
+            timed_mailbox(started, Arc::clone(&submits), Duration::ZERO),
+            DeliveryRetryBatch::route(NOW_MS, 100, true),
+            Some(true),
+        ),
+        async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            fixture.app.dm_calls.offer_withdrawn(offer);
+        }
+    );
+
+    assert_eq!(report.delivered, 1);
+    assert!(submitted_at(&submits).is_empty(), "no mailbox copy");
+    assert_eq!(report.mailbox_acknowledged, 0);
+    assert_eq!(report.mailbox_failed, 0);
+    endpoint.close().await;
+}

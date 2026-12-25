@@ -335,7 +335,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     while (receipts.size > 128) { val old = receipts.removeAt(0); cancel(old) }
     saveReceipts(receipts)
     manager.notify(tags.systemTag, id, notice)
-    if (call == null) ColdPushNotifications.clearMessage(activity)
+    if (call == null) ColdPushNotifications.clearMessage(activity) else ColdPushNotifications.clearCall(activity)
     return true
   }
 

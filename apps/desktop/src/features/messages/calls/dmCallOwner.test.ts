@@ -94,6 +94,7 @@ function harness(
   const notifier = { show: vi.fn() } satisfies OsNotifier;
   const notices: { tone: string; title: string; dedupeKey: string }[] = [];
   const refresh = vi.fn(async () => {});
+  const crossed = vi.fn();
   const preferences = { ...DEFAULT_NOTIFICATION_PREFERENCES, ...options.preferences };
   const dependencies: DmCallOwnerDependencies = {
     store,
@@ -112,6 +113,7 @@ function harness(
     },
     refresh,
     ringer,
+    crossed,
     notifier,
     preferences: () => preferences,
     attended: () => options.attended ?? false,
@@ -133,11 +135,39 @@ function harness(
     notifier,
     notices,
     refresh,
+    crossed,
     showWindow: () => shown(),
     /** Lets the listener subscriptions settle. */
     settle: () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
   };
 }
+
+describe("two friends who call each other at once", () => {
+  const outgoing = { callId: CALL_ID, direction: "outgoing", phase: "ringing", video: true } as const;
+  const arriving = { callId: "d".repeat(32), direction: "incoming", phase: "ringing", video: true } as const;
+
+  it("answers the ring that took this device's own call's place", async () => {
+    const h = harness();
+    h.owner.start("acc-1");
+    await h.settle();
+    h.handlers.changed?.(state(outgoing));
+    h.handlers.changed?.(state(arriving));
+    expect(h.crossed).toHaveBeenCalledTimes(1);
+    expect(h.crossed).toHaveBeenCalledWith({ callId: arriving.callId, video: true });
+  });
+
+  it("only rings for anyone else, and after this device's own call ended", async () => {
+    const h = harness();
+    h.owner.start("acc-1");
+    await h.settle();
+    h.handlers.changed?.(state(outgoing));
+    h.handlers.changed?.(state({ ...arriving, peerAccountId: "e".repeat(64) }));
+    h.handlers.changed?.(state(outgoing));
+    h.handlers.changed?.({ ...state(outgoing), call: null });
+    h.handlers.changed?.(state(arriving));
+    expect(h.crossed).not.toHaveBeenCalled();
+  });
+});
 
 describe("starting and stopping", () => {
   it("activates the stores, listens to the three events and reads the state once they stand", async () => {

@@ -118,6 +118,7 @@ pub(super) fn receive(
         };
         let mut held_need = None;
         let mut held_peer = None;
+        let mut audio_control = false;
         let result = match opened.kind() {
             InnerKind::PACKET if !key.own_history() => {
                 held_peer = Some(key.peer());
@@ -134,6 +135,8 @@ pub(super) fn receive(
                         return Ok(Action::Done);
                     }
                 };
+                audio_control =
+                    hub_core::audio::is_audio_control_content_type(packet.content_type.as_str());
                 let content = if packet.kind == PacketKind::FRIEND_DECISION {
                     match super::decision::receive(
                         app, device, source, &header, &opened, &key, &packet, now,
@@ -210,6 +213,18 @@ pub(super) fn receive(
             Err(MailboxError::Capacity(hub_store::mailbox::MailboxPool::PeerShare)) => {
                 let peer = held_peer.ok_or(MailboxError::Integrity("peer share sender missing"))?;
                 peer_share_full(store, account, source, &copy, peer, held_need)
+            }
+            // A call offer lives for one ring, and a mailbox serves it a few minutes longer: a
+            // phone that comes back in between meets a call that is over. It is no damaged
+            // evidence to keep but simply refused, so the mailbox drops it; the friend's other
+            // packets are judged on their own.
+            Err(
+                MailboxError::Inbox(hub_store::InboxStoreError::AudioControlExpired)
+                | MailboxError::Crypto(hub_crypto::CryptoError::PacketExpired),
+            ) if audio_control => {
+                tracing::debug!("mailbox: a call control past its life was dropped");
+                repo.reject_received_copy(account, source, &copy)?;
+                Ok(Action::Done)
             }
             Err(error) => quarantine(store, account, source, &copy, now, error),
         };

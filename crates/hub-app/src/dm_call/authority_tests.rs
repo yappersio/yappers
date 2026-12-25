@@ -116,11 +116,11 @@ async fn retiring_one_invalid_ring_keeps_a_queued_other_device_result_and_late_e
     call.retire_ring_links(&[old_link]);
     assert!(call.recheck(None).is_ok());
     assert_eq!(call.end_reason, None);
-    call.dial_finished(
-        RingTarget::Memory(hub_core::ids::DeviceId::from_bytes([2; 32])),
-        Ok(RingSession::Memory(second)),
-        &mut Vec::new(),
-    );
+    call.dial_finished(Dialed {
+        target: RingTarget::Memory(hub_core::ids::DeviceId::from_bytes([2; 32])),
+        started: Instant::now(),
+        session: Ok(RingSession::Memory(second)),
+    });
     assert_eq!(call.pending_dials, 0);
     let next_link = *call.links.keys().next().unwrap();
     assert!(

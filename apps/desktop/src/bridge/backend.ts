@@ -614,10 +614,12 @@ export interface DirectPinnedMessagesResponse {
  * How one DM file stands on this device (test round 1, T29h,
  * `src-tauri/src/state/dm_attachments.rs`): `available` once held here (the
  * sender's own copy, or a download), `downloading` while this session fetches
- * it, `failed` when this session's last fetch failed (`failure` then holds
- * that fetch's error code), and `not_downloaded` otherwise.
+ * it, `waiting` while it waits for a device that has it and is fetched again
+ * without anyone asking, `failed` when this session's last fetch failed for
+ * good (`failure` then holds that fetch's error code), and `not_downloaded`
+ * otherwise.
  */
-export type DmAttachmentState = "available" | "downloading" | "not_downloaded" | "failed";
+export type DmAttachmentState = "available" | "downloading" | "waiting" | "not_downloaded" | "failed";
 
 /** One file a DM carries; `dmAttachmentsBridge.ts` fetches, previews and saves it. */
 export interface DmAttachmentSnapshot {
@@ -632,6 +634,8 @@ export interface DmAttachmentSnapshot {
    * stop it (the backend mints it per fetch); `null` otherwise.
    */
   fetchCancelId: string | null;
+  /** While `state` is `waiting`: the ciphertext bytes here, and whether a retry runs now. */
+  wait?: { receivedBytes: number; retrying: boolean } | null;
 }
 
 export interface ConversationPageResponse {
