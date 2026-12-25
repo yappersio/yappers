@@ -34,6 +34,8 @@ export async function checkForUpdates(manual = false): Promise<void> {
     if (manual) updateStore.setState({ open: true });
     return;
   }
+  // An automatic check never changes or closes the dialog someone is reading.
+  if (!manual && previous.open) return;
   updateStore.setState({ phase: "checking", error: null, status: null });
   try {
     const settings = await config();
@@ -51,6 +53,12 @@ export async function checkForUpdates(manual = false): Promise<void> {
     const phase = release ? previous.phase === "handoff" && previous.release?.version === release.version ? "handoff" : "available" : "idle";
     updateStore.setState({ release, phase, error: settings.previousError ? updateError(settings.previousError) : null, open: release !== null && (manual || previous.release?.version !== release.version), status: release ? null : "latest" });
   } catch (error) {
+    // A failed automatic check keeps the release already found, so the next good one does
+    // not announce it again.
+    if (!manual && previous.release) {
+      updateStore.setState(previous);
+      return;
+    }
     // A check the user asked for shows its own error; an automatic one keeps the failed
     // install the restored app reported.
     const shown = updateError(manual ? error : configuration?.previousError ?? error);

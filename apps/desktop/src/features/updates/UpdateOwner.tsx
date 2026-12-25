@@ -10,7 +10,7 @@ import { formatBytes } from "../../i18n/format";
 import { cancelUpdate, checkForUpdates, dismissUpdate, downloadUpdate, openAndroidInstaller, restartUpdate, updatesSupported, updateStore } from "./updateStore";
 import "./updates.css";
 
-const SIX_HOURS = 6 * 60 * 60 * 1000;
+const CHECK_EVERY = 15 * 60 * 1000;
 export function UpdateOwner({ ready }: { ready: boolean }) {
   const state = useStore(updateStore);
   const { messages, locale, localeTag } = useI18n();
@@ -22,8 +22,8 @@ export function UpdateOwner({ ready }: { ready: boolean }) {
     let last = 0;
     const check = () => { last = Date.now(); void checkForUpdates(); };
     const startup = setTimeout(check, 2000);
-    const interval = setInterval(check, SIX_HOURS);
-    const resume = () => { if (document.visibilityState === "visible" && Date.now() - last >= SIX_HOURS) check(); };
+    const interval = setInterval(check, CHECK_EVERY);
+    const resume = () => { if (document.visibilityState === "visible" && Date.now() - last >= CHECK_EVERY) check(); };
     document.addEventListener("visibilitychange", resume);
     return () => { clearTimeout(startup); clearInterval(interval); document.removeEventListener("visibilitychange", resume); };
   }, [ready]);
