@@ -137,6 +137,8 @@ pub(super) fn control_injection_blocked(peer: &str, report: super::control::Inje
         peer,
         local_input = report.local_input,
         app_window = report.app_window,
+        off_monitor = report.off_monitor,
+        shell_window = report.shell_window,
         blocked_shortcut = report.blocked_shortcut,
         elevated = report.elevated,
         failed = report.failed,

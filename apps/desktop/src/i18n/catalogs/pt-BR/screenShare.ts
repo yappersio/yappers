@@ -278,7 +278,9 @@ export const screenShareMessages = {
     "Allow Yappers in Privacy & Security → Accessibility, then ask again.",
   controlWayland: "Control isn't supported on Wayland yet.",
   controlFailed: "That control request couldn't be answered.",
-  controlBlocked: (reason: "elevated"): string => reason === "elevated" ? "An administrator window can't be controlled" : "That surface can't be controlled",
+  controlBlocked: (reason: "elevated" | "app_window"): string => reason === "elevated"
+    ? "Uma janela de administrador não pode ser controlada"
+    : "As janelas do Yappers não podem ser controladas. Afaste-as ou mude para outra janela.",
   controlEnded: (reason:
     | "released"
     | "revoked"

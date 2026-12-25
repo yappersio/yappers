@@ -284,7 +284,9 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
     "Yappers'a Gizlilik ve Güvenlik → Erişilebilirlik iznini ver, sonra yeniden iste.",
   controlWayland: "Wayland'de kontrol henüz desteklenmiyor.",
   controlFailed: "Bu kontrol isteği yanıtlanamadı.",
-  controlBlocked: (reason: "elevated"): string => reason === "elevated" ? "Yönetici penceresi kontrol edilemez" : "Kontrol edilemez",
+  controlBlocked: (reason: "elevated" | "app_window"): string => reason === "elevated"
+    ? "Yönetici penceresi kontrol edilemez"
+    : "Yappers'ın kendi penceresi kontrol edilemez. Kenara al ya da başka bir pencereye geç.",
   controlEnded: (reason:
     | "released"
     | "revoked"

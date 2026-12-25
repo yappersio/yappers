@@ -9,6 +9,7 @@ import { createStore } from "zustand/vanilla";
 
 import type {
   ControlAvailability,
+  ControlBlockedReason,
   ControlEndReason,
   ControlState,
   StreamPeer,
@@ -26,7 +27,7 @@ interface ControlStoreState {
   sharer: ControlState;
   availability: ControlAvailability;
   ended: { reason: ControlEndReason; seq: number } | null;
-  blocked: { reason: "elevated"; seq: number } | null;
+  blocked: { reason: ControlBlockedReason; seq: number } | null;
 }
 
 const NOBODY: readonly StreamPeer[] = [];
@@ -91,7 +92,7 @@ export const controls = {
     controlStore.setState({ ended: { reason, seq } });
   },
   /** A remote event was refused locally, for the sharer's notice. */
-  blocked(reason: "elevated", seq: number): void {
+  blocked(reason: ControlBlockedReason, seq: number): void {
     controlStore.setState({ blocked: { reason, seq } });
   },
 };
@@ -112,7 +113,7 @@ export function useControlEnded(): { reason: ControlEndReason; seq: number } | n
 }
 
 /** The last locally refused remote event, for the sharer's notice. */
-export function useControlBlocked(): { reason: "elevated"; seq: number } | null {
+export function useControlBlocked(): { reason: ControlBlockedReason; seq: number } | null {
   return useStore(controlStore, (state) => state.blocked);
 }
 

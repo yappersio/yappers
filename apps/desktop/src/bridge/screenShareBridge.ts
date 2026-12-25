@@ -978,7 +978,7 @@ export const CONTROL_END_REASONS = [
 export type ControlEndReason = (typeof CONTROL_END_REASONS)[number];
 
 /** Why a remote event was refused locally. */
-export const CONTROL_BLOCKED_REASONS = ["elevated"] as const;
+export const CONTROL_BLOCKED_REASONS = ["elevated", "app_window"] as const;
 export type ControlBlockedReason = (typeof CONTROL_BLOCKED_REASONS)[number];
 
 /** What became of this device's control, or who controls a screen now. */

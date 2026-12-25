@@ -26,7 +26,7 @@
 //! [`RemoteControl`] is the guard between an accepted batch and the
 //! operating system. Every event passes the same checks in order: the
 //! sharer's own input wins for a second, a Yappers window under the pointer
-//! or in front ignores input, a blocked OS shortcut is dropped unless the
+//! ignores the pointer and one in front ignores keys, text and the wheel, a blocked OS shortcut is dropped unless the
 //! grant allows system shortcuts, and the point is clamped to the captured
 //! monitor. Held keys and buttons are tracked and released on every stop
 //! path, and [`RemoteControl`]'s `Drop` releases them too.
@@ -105,6 +105,8 @@ pub enum ControlStatus {
 pub enum ControlBlocked {
     /// The target runs elevated; UIPI cannot be bypassed.
     Elevated,
+    /// A click or a key met a Yappers window, which never takes remote input.
+    AppWindow,
 }
 
 /// Why control ended, for the sharer's notice after it did.
@@ -272,7 +274,7 @@ pub struct InjectReport {
     pub injected: usize,
     /// The sharer was using the device: every event was ignored.
     pub local_input: bool,
-    /// A Yappers window was in front or under the pointer.
+    /// A Yappers window was under the pointer, or in front of a key, text or wheel event.
     pub app_window: bool,
     /// A key or text event found the focused window off the shared monitor:
     /// the batch stopped and held input was released.
@@ -432,7 +434,18 @@ impl RemoteControl {
                     self.release_all_locked();
                     return report;
                 }
-                if self.windows.foreground_is_app() {
+                // What goes to the focused window never goes to Yappers. The pointer is judged
+                // by the window under it instead (below): Yappers is in front the moment the
+                // sharer pressed Allow, and a click on another window is what brings that
+                // one forward.
+                if matches!(
+                    event.kind,
+                    ControlEvent::KEY_DOWN
+                        | ControlEvent::KEY_UP
+                        | ControlEvent::TEXT
+                        | ControlEvent::WHEEL
+                ) && self.windows.foreground_is_app()
+                {
                     report.app_window = true;
                     self.release_all_locked();
                     return report;
@@ -868,8 +881,11 @@ struct Grant {
     last_sequence: u64,
     last_input: Instant,
     limiter: ControlLimiter,
-    /// The sharer was told this grant hit an elevated surface already.
-    elevated_blocked: bool,
+    /// What the sharer was told this grant does not reach.
+    told_blocked: Vec<ControlBlocked>,
+    /// Why the last skipped batch was skipped, so the log says each reason once and not
+    /// for every pointer move.
+    last_skip: Option<InjectReport>,
 }
 
 /// The sharer's side of control on one publication.
@@ -966,7 +982,8 @@ impl ControlBoard {
             last_sequence: 0,
             last_input: now,
             limiter: ControlLimiter::default(),
-            elevated_blocked: false,
+            told_blocked: Vec::new(),
+            last_skip: None,
         });
         self.viewers.remove(&viewer);
         Ok(ControlAnswer {
@@ -1113,17 +1130,29 @@ impl ControlBoard {
         Some(AcceptedInput::Events(admitted))
     }
 
-    /// Tell the sharer that this grant hit an elevated surface once, not on
+    /// Tell the sharer once per grant that it does not reach `blocked`, not on
     /// every batch that keeps hitting it.
-    pub(super) fn note_elevated(&mut self, viewer: StreamPeer) -> bool {
+    pub(super) fn note_blocked(&mut self, viewer: StreamPeer, blocked: ControlBlocked) -> bool {
         let Some(grant) = self.grant.as_mut() else {
             return false;
         };
-        if grant.peer != viewer || grant.elevated_blocked {
+        if grant.peer != viewer || grant.told_blocked.contains(&blocked) {
             return false;
         }
-        grant.elevated_blocked = true;
+        grant.told_blocked.push(blocked);
         true
+    }
+
+    /// Whether `report`'s reasons differ from those of the grant's last skipped batch.
+    pub(super) fn note_skip(&mut self, viewer: StreamPeer, report: InjectReport) -> bool {
+        let reasons = InjectReport {
+            injected: 0,
+            ..report
+        };
+        self.grant
+            .as_mut()
+            .filter(|grant| grant.peer == viewer)
+            .is_some_and(|grant| grant.last_skip.replace(reasons) != Some(reasons))
     }
 
     /// The controller's `ControlRelease`: the grant ends.
@@ -2001,14 +2030,35 @@ impl ShareHub {
                     .get(&track)
                     .is_some_and(|sharer| sharer.control.controls().allow_shortcuts);
                 let report = self.scope.control.inject(&events, allow_shortcuts);
-                if report.elevated || report.app_window || report.blocked_shortcut {
+                let Some(sharer) = self.published.get_mut(&track) else {
+                    return;
+                };
+                if (report.elevated
+                    || report.app_window
+                    || report.off_monitor
+                    || report.shell_window
+                    || report.blocked_shortcut
+                    || report.failed)
+                    && sharer.control.note_skip(from, report)
+                {
                     super::log::control_injection_blocked(&super::log::short_peer(from), report);
                 }
-                if report.elevated
-                    && let Some(sharer) = self.published.get_mut(&track)
-                    && sharer.control.note_elevated(from)
+                // A pointer only passing over Yappers is no news; a click or a key is.
+                let acts = events.iter().any(|event| {
+                    matches!(
+                        event.kind,
+                        ControlEvent::BUTTON_DOWN | ControlEvent::KEY_DOWN | ControlEvent::TEXT
+                    )
+                });
+                let blocked = if report.elevated {
+                    Some(ControlBlocked::Elevated)
+                } else {
+                    (report.app_window && acts).then_some(ControlBlocked::AppWindow)
+                };
+                if let Some(blocked) = blocked
+                    && sharer.control.note_blocked(from, blocked)
                 {
-                    sharer.emit(super::SharerEvent::ControlBlocked(ControlBlocked::Elevated));
+                    sharer.emit(super::SharerEvent::ControlBlocked(blocked));
                 }
             }
             Some(AcceptedInput::Flood) => {
@@ -3032,9 +3082,19 @@ mod tests {
     fn a_yappers_window_never_takes_remote_input() {
         let (control, injector, windows, _) = harness();
         *lock(&windows.foreground) = true;
-        let report = control.inject(&[event(ControlEvent::MOVE)], false);
-        assert!(report.app_window);
-        assert_eq!(report.injected, 0);
+        let text = ControlEvent {
+            text: BoundedString::new("hi".to_owned()).unwrap(),
+            ..event(ControlEvent::TEXT)
+        };
+        for refused in [
+            key_event(ControlEvent::KEY_DOWN, ControlKey::A.0, 0),
+            text,
+            event(ControlEvent::WHEEL),
+        ] {
+            let report = control.inject(&[refused], false);
+            assert!(report.app_window);
+            assert_eq!(report.injected, 0);
+        }
         assert!(injector.recorded().is_empty());
 
         *lock(&windows.foreground) = false;
@@ -3057,6 +3117,46 @@ mod tests {
         assert!(report.app_window);
         assert_eq!(report.injected, 0, "the whole batch stops at our window");
         assert!(injector.recorded().is_empty());
+    }
+
+    /// Owner report of 2026-12-25: Yappers is in front the moment the sharer pressed Allow, and
+    /// every click and move was dropped, so no other window could ever come forward.
+    #[test]
+    fn a_click_beside_yappers_works_while_yappers_is_in_front() {
+        let (control, injector, windows, _) = harness();
+        *lock(&windows.foreground) = true;
+        let report = control.inject(
+            &[
+                event(ControlEvent::MOVE),
+                key_event(ControlEvent::BUTTON_DOWN, 1, 0),
+            ],
+            false,
+        );
+        assert!(!report.app_window);
+        assert_eq!(report.injected, 2);
+        let report = control.inject(&[key_event(ControlEvent::BUTTON_UP, 1, 0)], false);
+        assert_eq!(report.injected, 1);
+        // The click brought the other window forward: keys go to it now.
+        let key = key_event(ControlEvent::KEY_DOWN, ControlKey::A.0, 0);
+        assert!(control.inject(std::slice::from_ref(&key), false).app_window);
+        *lock(&windows.foreground) = false;
+        assert_eq!(control.inject(&[key], false).injected, 1);
+        // A release moves to its point first.
+        let kinds: Vec<_> = injector
+            .recorded()
+            .iter()
+            .map(|event| event.event.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ControlEvent::MOVE,
+                ControlEvent::BUTTON_DOWN,
+                ControlEvent::MOVE,
+                ControlEvent::BUTTON_UP,
+                ControlEvent::KEY_DOWN,
+            ]
+        );
     }
 
     #[test]
@@ -3679,16 +3779,36 @@ mod tests {
     }
 
     #[test]
-    fn an_elevated_block_is_told_once_per_grant() {
+    fn a_block_is_told_once_per_grant_and_a_skip_logged_once_per_reason() {
         let now = Instant::now();
         let mut board = ControlBoard::default();
         let viewer = peer(1);
         granted(&mut board, viewer, now);
-        assert!(board.note_elevated(viewer));
-        assert!(!board.note_elevated(viewer));
+        assert!(board.note_blocked(viewer, ControlBlocked::Elevated));
+        assert!(!board.note_blocked(viewer, ControlBlocked::Elevated));
+        assert!(board.note_blocked(viewer, ControlBlocked::AppWindow));
+        assert!(!board.note_blocked(peer(2), ControlBlocked::AppWindow));
+        let ours = InjectReport {
+            app_window: true,
+            ..InjectReport::default()
+        };
+        assert!(board.note_skip(viewer, ours));
+        let partly = InjectReport {
+            injected: 1,
+            ..ours
+        };
+        assert!(!board.note_skip(viewer, partly), "the same reason again");
+        let elevated = InjectReport {
+            elevated: true,
+            ..InjectReport::default()
+        };
+        assert!(board.note_skip(viewer, elevated));
         assert_eq!(board.revoke(viewer, now), Ok(()));
         granted(&mut board, viewer, now + ASK_AGAIN_AFTER);
-        assert!(board.note_elevated(viewer), "a new grant tells again");
+        assert!(
+            board.note_blocked(viewer, ControlBlocked::Elevated),
+            "a new grant tells again"
+        );
     }
 
     #[test]

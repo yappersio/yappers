@@ -1314,12 +1314,15 @@ pub enum ControlEndDto {
 pub enum ControlBlockedDto {
     /// The target runs elevated.
     Elevated,
+    /// A Yappers window, which never takes remote input.
+    AppWindow,
 }
 
 impl ControlBlockedDto {
     pub(super) const fn of(reason: hub_app::ControlBlocked) -> Self {
         match reason {
             hub_app::ControlBlocked::Elevated => Self::Elevated,
+            hub_app::ControlBlocked::AppWindow => Self::AppWindow,
         }
     }
 }
