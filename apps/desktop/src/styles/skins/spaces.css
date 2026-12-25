@@ -751,7 +751,7 @@
     /* .composer-wrap: the typing line's 26 px above the composer, which starts and ends on the
        messages' avatar inset (#108) */
     .hub-scope-space-composer.hub-part-root {
-      padding: 0 var(--space-skeleton-x) 0;
+      padding: 0 var(--space-skeleton-x) var(--hub-space-2);
     }
 
     .hub-scope-space-composer.hub-part-typing {
@@ -2082,7 +2082,7 @@
     /* .composer: 0 24 18, the typing line's 22 px; .cbox 48, framed in ink on a shelf; .send 40 x 32, framed, on a
      * shelf */
     .hub-scope-space-composer.hub-part-root {
-      padding: 0 var(--space-skeleton-x);
+      padding: 0 var(--space-skeleton-x) var(--hub-space-4);
     }
 
     .hub-scope-space-composer.hub-part-typing {
