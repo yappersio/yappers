@@ -136,7 +136,7 @@ pub(crate) fn waits_for_holder(error: &ScopedAttachmentFetchError) -> bool {
             T::Blob(
                 BlobStoreError::IncompleteDownload
                     | BlobStoreError::SpaceBlobFetchIdleTimeout
-                    | BlobStoreError::SpaceBlobFetchInterrupted
+                    | BlobStoreError::SpaceBlobFetchInterrupted(_)
             ) | T::Connect
                 | T::Endpoint(_)
         ),
@@ -163,7 +163,7 @@ pub(crate) fn interrupted(error: &ScopedAttachmentFetchError) -> bool {
             T::Blob(
                 BlobStoreError::IncompleteDownload
                     | BlobStoreError::SpaceBlobFetchIdleTimeout
-                    | BlobStoreError::SpaceBlobFetchInterrupted
+                    | BlobStoreError::SpaceBlobFetchInterrupted(_)
             ) | T::Connect
         ),
         _ => false,
@@ -1086,7 +1086,9 @@ mod tests {
             transfer(T::Connect),
             transfer(T::Blob(BlobStoreError::IncompleteDownload)),
             transfer(T::Blob(BlobStoreError::SpaceBlobFetchIdleTimeout)),
-            transfer(T::Blob(BlobStoreError::SpaceBlobFetchInterrupted)),
+            transfer(T::Blob(BlobStoreError::SpaceBlobFetchInterrupted(
+                hub_net::BlobFetchInterruption::Broken,
+            ))),
         ] {
             assert!(
                 waits_for_holder(&broken) && interrupted(&broken),
@@ -1223,7 +1225,9 @@ mod tests {
             transfer(T::Blob(BlobStoreError::IncompleteDownload)),
             transfer(T::Blob(BlobStoreError::SpaceBlobFetchIdleTimeout)),
             // The holder's connection broke mid-transfer (#212).
-            transfer(T::Blob(BlobStoreError::SpaceBlobFetchInterrupted)),
+            transfer(T::Blob(BlobStoreError::SpaceBlobFetchInterrupted(
+                hub_net::BlobFetchInterruption::Broken,
+            ))),
         ] {
             assert!(waits_for_holder(&waits), "{waits:?} waits for a holder");
         }
