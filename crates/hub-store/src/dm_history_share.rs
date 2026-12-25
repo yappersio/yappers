@@ -573,6 +573,32 @@ impl Store {
         Ok(())
     }
 
+    /// Drops the pending request `request_id` of one contact, whose device is no longer theirs. A
+    /// decided or newer row stays.
+    pub fn drop_pending_dm_history_share_request(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        request_id: [u8; 16],
+    ) -> Result<(), StoreError> {
+        let write = crate::durable_write(&self.database())?;
+        {
+            let mut table = write.open_table(schema::DM_HISTORY_SHARE_INCOMING)?;
+            let key = share_key(account_id, peer_account_id);
+            let stored = table
+                .get(key.as_slice())?
+                .map(|value| decode_incoming(account_id, peer_account_id, value.value()))
+                .transpose()?;
+            if stored.is_some_and(|row| {
+                row.request_id == request_id && row.state == IncomingShareState::Pending
+            }) {
+                table.remove(key.as_slice())?;
+            }
+        }
+        write.commit()?;
+        Ok(())
+    }
+
     /// #182: deletes the share rows, every first-seen row and the share-decision log entry of
     /// one contact, as blocking or unfriending it does.
     pub fn remove_dm_history_share_contact(

@@ -58,16 +58,25 @@ impl DesktopState {
             .dm_history_share_outgoing(account, peer)
             .map_err(|_| DesktopStateError::StateUnavailable)?
             .map(|row| outgoing_dto(&row, now));
-        let is_friend = share::contact_is_friend(&self.app, account, peer)
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
-        let incoming = self
+        let row = self
             .app
             .store()
             .dm_history_share_incoming(account, peer)
-            .map_err(|_| DesktopStateError::StateUnavailable)?
-            .filter(|row| is_friend && row.state != hub_store::IncomingShareState::Declined)
-            .map(|row| incoming_dto(&self.app, &row))
-            .transpose()?;
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let mut incoming = None;
+        if let Some(row) = row {
+            let shown = match row.state {
+                hub_store::IncomingShareState::Declined => Ok(false),
+                // Only a request Send can still answer, as the bell shows it.
+                hub_store::IncomingShareState::Pending => {
+                    share::prompt_stands(&self.app, &row, now)
+                }
+                _ => share::contact_is_friend(&self.app, account, peer),
+            };
+            if shown.map_err(|_| DesktopStateError::StateUnavailable)? {
+                incoming = Some(incoming_dto(&self.app, &row)?);
+            }
+        }
         Ok(DmHistoryShareStateResponse { outgoing, incoming })
     }
 
@@ -86,15 +95,12 @@ impl DesktopState {
         let blocked = self.chat_lock_blocked_targets();
         let mut pending = Vec::new();
         for row in rows {
-            if !share::prompt_is_live(&row, now) {
-                continue;
-            }
             // #173: a locked chat's request stays out of the bell while the session is
             // closed, exactly as its page and summary do.
             if blocked.contains(&hub_store::ChatLockTarget::dm(row.peer_account_id)) {
                 continue;
             }
-            if !share::contact_is_friend(&self.app, account, row.peer_account_id)
+            if !share::prompt_stands(&self.app, &row, now)
                 .map_err(|_| DesktopStateError::StateUnavailable)?
             {
                 continue;

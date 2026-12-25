@@ -1744,28 +1744,8 @@ async fn blocking_or_unfriending_mid_transfer_ends_the_next_page_gone() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn removing_the_requesting_device_mid_transfer_ends_the_next_page_gone() {
-    let requesters = account(REQUESTER_WORDS, &[78, 79]).await;
-    let requester = &requesters[0];
-    let friend = account(FRIEND_WORDS, &[80]).await.pop().unwrap();
-    befriend(requester, &friend);
-    archive_message(&friend, requester.account, 1);
-    archive_message(&friend, requester.account, 2);
-    let server = FriendServer::start(&friend);
-    let now = now_ms();
-    let grant = signed_grant(&friend, requester, now);
-    let mut client = ShareClient::connect(requester, &friend).await;
-    client.send(&hello(&grant)).await;
-    client.send(&want(None)).await;
-    let frame = client.read().await;
-    let DmHistorySharePayload::Page(page) = frame.payload().unwrap() else {
-        panic!("expected a first page");
-    };
-    assert!(!page.done);
-    let cursor = page.next.expect("a first page has a cursor");
-
-    // The requester's account revokes the connected device; the friend learns the new manifest.
+/// The requester's account revokes `requester`'s device, and the friend learns the new manifest.
+fn remove_requesting_device(requester: &TestDevice, friend: &TestDevice) {
     let root = AccountMnemonic::import(REQUESTER_WORDS)
         .unwrap()
         .derive_root_signing_key()
@@ -1814,6 +1794,30 @@ async fn removing_the_requesting_device_mid_transfer_ends_the_next_page_gone() {
         requester.account,
         current.operations(),
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removing_the_requesting_device_mid_transfer_ends_the_next_page_gone() {
+    let requesters = account(REQUESTER_WORDS, &[78, 79]).await;
+    let requester = &requesters[0];
+    let friend = account(FRIEND_WORDS, &[80]).await.pop().unwrap();
+    befriend(requester, &friend);
+    archive_message(&friend, requester.account, 1);
+    archive_message(&friend, requester.account, 2);
+    let server = FriendServer::start(&friend);
+    let now = now_ms();
+    let grant = signed_grant(&friend, requester, now);
+    let mut client = ShareClient::connect(requester, &friend).await;
+    client.send(&hello(&grant)).await;
+    client.send(&want(None)).await;
+    let frame = client.read().await;
+    let DmHistorySharePayload::Page(page) = frame.payload().unwrap() else {
+        panic!("expected a first page");
+    };
+    assert!(!page.done);
+    let cursor = page.next.expect("a first page has a cursor");
+
+    remove_requesting_device(requester, &friend);
 
     client.send(&want_with(Some(cursor), 64)).await;
     assert_eq!(
@@ -2730,4 +2734,113 @@ async fn a_share_delivers_five_thousand_updates_of_one_app_across_pages() {
         );
     }
     assert_eq!(count, 5_000, "the requester keeps every update");
+}
+
+/// A prompt shows only while Send can answer it: not past its seven days, and not once the friend
+/// has removed the device that asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_prompt_stands_only_while_it_can_be_approved() {
+    let requesters = account(REQUESTER_WORDS, &[90, 91]).await;
+    let requester = &requesters[0];
+    let friend = account(FRIEND_WORDS, &[92]).await.pop().unwrap();
+    befriend(requester, &friend);
+    let now = now_ms();
+    let row = pending_share_row(&friend, requester, [0x90; 16], now);
+    assert!(super::prompt_stands(&friend.app, &row, now).unwrap());
+    assert!(!super::prompt_stands(&friend.app, &row, now + super::PROMPT_LIFETIME_MS).unwrap());
+    remove_requesting_device(requester, &friend);
+    assert!(!super::prompt_stands(&friend.app, &row, now).unwrap());
+}
+
+/// A request left by a removed device does not hold back the next device's request, while one of
+/// a standing device still does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_devices_request_makes_way_for_the_next_devices() {
+    let requesters = account(REQUESTER_WORDS, &[93, 94]).await;
+    let friend = account(FRIEND_WORDS, &[95]).await.pop().unwrap();
+    befriend(&requesters[0], &friend);
+    let now = now_ms();
+    friend
+        .app
+        .store()
+        .put_dm_history_share_incoming(&pending_share_row(&friend, &requesters[0], [0x91; 16], now))
+        .unwrap();
+    let ask = encode_canonical_body(&hub_core::dm_history_share::DmHistoryShareRequest {
+        version: WireVersion::new(),
+        request_id: [0x92; 16],
+        days: 30,
+        ext: Default::default(),
+    })
+    .unwrap();
+    let plan = || {
+        super::plan_request(
+            &friend.app,
+            friend.account,
+            requesters[1].account,
+            requesters[1].device.device_id(),
+            requesters[1].device.generation(),
+            &ask,
+            now + 1,
+        )
+        .unwrap()
+    };
+    assert!(plan().is_none(), "a standing device's request still blocks");
+    remove_requesting_device(&requesters[0], &friend);
+    let planned = plan().expect("the removed device's request no longer blocks");
+    assert_eq!(planned.request_id, [0x92; 16]);
+    assert!(
+        friend
+            .app
+            .store()
+            .dm_history_share_incoming(friend.account, requesters[1].account)
+            .unwrap()
+            .is_none(),
+        "the old row is gone, so the receipt's own check lets the new one in"
+    );
+}
+
+/// A standing friendship whose stored acceptance is missing here (a device paired later) does not
+/// refuse a request the person approves now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approval_does_not_need_the_friendships_stored_acceptance() {
+    let requester = account(REQUESTER_WORDS, &[96]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[97]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let request_id = [0x93; 16];
+    friend
+        .app
+        .store()
+        .put_dm_history_share_incoming(&pending_share_row(&friend, &requester, request_id, now))
+        .unwrap();
+    for (event_id, _) in crate::relationship_authoring::standing_friendships(
+        &friend.app,
+        friend.account,
+        requester.account,
+    )
+    .unwrap()
+    {
+        friend
+            .app
+            .store()
+            .relationships()
+            .remove_event_for_test(friend.account, event_id)
+            .unwrap();
+    }
+    assert!(
+        !super::grant_after_friendship(&friend.app, friend.account, requester.account, now)
+            .unwrap()
+    );
+    let row = super::approve(
+        &friend.app,
+        &friend.device,
+        friend.account,
+        friend.endpoint_id(),
+        requester.account,
+        request_id,
+        now,
+        &mut PatternEntropy(0x74),
+    )
+    .unwrap();
+    assert_eq!(row.state, IncomingShareState::Approved);
 }

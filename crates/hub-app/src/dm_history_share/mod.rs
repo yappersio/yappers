@@ -63,6 +63,19 @@ pub fn prompt_is_live(row: &IncomingShare, now_ms: u64) -> bool {
         && now_ms < row.received_at_ms.saturating_add(PROMPT_LIFETIME_MS)
 }
 
+/// Whether `row` is a prompt the person here can still say yes to: it is live, its account is a
+/// current friend and the device that asked is still one of that friend's devices. What a card or
+/// the bell shows, so neither offers a request [`approve`] would refuse.
+pub fn prompt_stands(
+    app: &HubApp,
+    row: &IncomingShare,
+    now_ms: u64,
+) -> Result<bool, DmHistoryShareError> {
+    Ok(prompt_is_live(row, now_ms)
+        && contact_is_friend(app, row.account_id, row.peer_account_id)?
+        && requester_is_active(app, row)? == Some(true))
+}
+
 /// The state a stored outgoing row reads as now: an unanswered ask expires after
 /// [`ASK_LIFETIME_MS`] even though its row still says `asked`.
 #[must_use]
@@ -92,10 +105,24 @@ pub(crate) fn plan_request(
     let incoming = app
         .store()
         .dm_history_share_incoming(local_account, from_account)?;
-    if let Some(row) = &incoming
-        && (row.request_id == request.request_id || incoming_share_blocks(row, now_ms))
-    {
-        return Ok(None);
+    if let Some(row) = &incoming {
+        if row.request_id == request.request_id {
+            return Ok(None);
+        }
+        if incoming_share_blocks(row, now_ms) {
+            // A prompt whose device the friend has removed can never be approved, so it does not
+            // hold back the request of the device that took its place.
+            if row.state != IncomingShareState::Pending
+                || requester_is_active(app, row)? != Some(false)
+            {
+                return Ok(None);
+            }
+            app.store().drop_pending_dm_history_share_request(
+                local_account,
+                from_account,
+                row.request_id,
+            )?;
+        }
     }
     Ok(Some(IncomingShare {
         account_id: local_account,
@@ -370,16 +397,10 @@ pub fn approve(
     entropy: &mut impl EntropySource,
 ) -> Result<IncomingShare, DmHistoryShareError> {
     let mut row = pending_row(app, local_account, peer_account, request_id)?;
-    friend_gate(
-        app,
-        local_account,
-        local_endpoint,
-        peer_account,
-        Some((row.requester_device_id, row.requester_device_generation)),
-    )?;
-    if !grant_after_friendship(app, local_account, peer_account, now_ms)? {
-        return Err(DmHistoryShareError::Gone);
-    }
+    friend_gate(app, local_account, local_endpoint, peer_account, Some(&row))?;
+    // No friendship date is checked here: the grant is signed now, for a contact accepted now, so
+    // it cannot predate the friendship. The check could only refuse a good request, when this
+    // device lacks the stored acceptance or its clock is behind.
     let until_ms = now_ms;
     let since_ms = grant_since_ms(row.days, until_ms);
     let unsigned = DmHistoryShareGrantUnsigned {
@@ -561,33 +582,48 @@ fn friend_gate(
     local_account: AccountId,
     local_endpoint: hub_core::ids::IrohEndpointId,
     peer_account: AccountId,
-    requester_device: Option<(DeviceId, u32)>,
+    request: Option<&IncomingShare>,
 ) -> Result<(), DmHistoryShareError> {
     crate::profile_photo::participants(app, local_account, local_endpoint, peer_account, None)
         .map_err(|_| DmHistoryShareError::NotFriend)?;
-    if let Some((device, device_generation)) = requester_device {
-        let (snapshot, guard) = app
-            .store()
-            .peer_governance()
-            .snapshot_with_guard(local_account, peer_account)?;
-        if snapshot.is_none() {
-            return Err(DmHistoryShareError::NotFriend);
+    match request
+        .map(|row| requester_is_active(app, row))
+        .transpose()?
+    {
+        None | Some(Some(true)) => Ok(()),
+        Some(Some(false)) => {
+            tracing::info!("history share: the device that asked is no longer the friend's");
+            Err(DmHistoryShareError::Gone)
         }
-        let manifest = guard
-            .current_manifest()
-            .ok_or(DmHistoryShareError::NotFriend)?;
-        // A grant binds the requesting device's id and generation; match both.
-        if !manifest
+        Some(None) => Err(DmHistoryShareError::NotFriend),
+    }
+}
+
+/// Whether the device that made the request `row` is one of its account's current devices; `None`
+/// while this device holds no current manifest of that account. A grant binds the requesting
+/// device's id and generation, so both must match.
+fn requester_is_active(
+    app: &HubApp,
+    row: &IncomingShare,
+) -> Result<Option<bool>, DmHistoryShareError> {
+    let (snapshot, guard) = app
+        .store()
+        .peer_governance()
+        .snapshot_with_guard(row.account_id, row.peer_account_id)?;
+    if snapshot.is_none() {
+        return Ok(None);
+    }
+    Ok(guard.current_manifest().map(|manifest| {
+        manifest
             .id_body
             .active_devices
             .as_slice()
             .iter()
-            .any(|entry| entry.device_id == device && entry.device_generation == device_generation)
-        {
-            return Err(DmHistoryShareError::Gone);
-        }
-    }
-    Ok(())
+            .any(|entry| {
+                entry.device_id == row.requester_device_id
+                    && entry.device_generation == row.requester_device_generation
+            })
+    }))
 }
 
 fn publish(app: &HubApp, local_account: AccountId, peer_account: AccountId) {

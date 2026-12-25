@@ -100,6 +100,8 @@ export const useHistoryShareStore = create<HistoryShareStore>((set, get) => ({
       await get().load(accountId, peerAccountId);
     } catch (error) {
       report(error);
+      // The request may have ended meanwhile: the card reads the row again rather than stay.
+      await get().load(accountId, peerAccountId);
       throw error;
     }
   },
@@ -109,6 +111,8 @@ export const useHistoryShareStore = create<HistoryShareStore>((set, get) => ({
       await get().load(accountId, peerAccountId);
     } catch (error) {
       report(error);
+      // The request may have ended meanwhile: the card reads the row again rather than stay.
+      await get().load(accountId, peerAccountId);
       throw error;
     }
   },
