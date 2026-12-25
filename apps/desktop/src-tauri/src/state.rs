@@ -294,12 +294,14 @@ pub use restore_devices::{
 };
 mod device_unlock;
 mod dm_attachments;
+mod dm_automatic_downloads;
 mod dm_fetch_cancellation;
 use dm_attachments::DmAttachmentTransfers;
 pub use dm_attachments::{
     AttachmentDownloadProgress, DmAttachmentSelectionRef, DmExportAttachmentResponse,
     DmFetchAttachmentResponse, DmSharedContentResponse, ScopedSharedContentResponse,
 };
+pub use dm_automatic_downloads::DmPhotoDownloads;
 mod dm_calls;
 #[cfg(feature = "gui")]
 mod dm_poke;
@@ -739,6 +741,8 @@ pub struct DesktopState {
     /// This session's running and failed DM file fetches (test round 1,
     /// T29h; see `state/dm_attachments.rs`).
     dm_attachment_transfers: Mutex<DmAttachmentTransfers>,
+    /// What the webview last said of automatic photo downloads.
+    dm_photo_choice: Arc<dm_automatic_downloads::DmPhotoChoice>,
     /// This session's running Space file fetches, which
     /// `scoped_cancel_attachment_fetch` ends (see
     /// `state/scoped_fetch_cancellation.rs`).
@@ -2523,6 +2527,7 @@ impl DesktopState {
             dropped_paths: Mutex::default(),
             pending_pastes: Mutex::default(),
             dm_attachment_transfers: Mutex::new(DmAttachmentTransfers::default()),
+            dm_photo_choice: Arc::default(),
             scoped_fetch_cancellations: ScopedFetchCancellations::default(),
             content_resource_signals,
             device_revocation_notice: Mutex::new(None),
@@ -2597,6 +2602,7 @@ impl DesktopState {
             deadhand: DesktopDeadhand::new(false),
             screen_share,
         };
+        state.install_dm_automatic_download_rule();
         state.apply_presence_settings();
         #[cfg(feature = "gui")]
         state.apply_poke_settings();

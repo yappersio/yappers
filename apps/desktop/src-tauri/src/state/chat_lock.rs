@@ -930,6 +930,8 @@ impl DesktopState {
         self.chat_lock
             .open_session(&self.app, gate, now_ms(), epoch)
             .await?;
+        // A locked chat's files waited for this.
+        self.app.dm_automatic_download_rule_changed();
         self.chat_lock_session()
             .await?
             .ok_or_else(|| CommandError::from_code("state_unavailable"))
@@ -944,6 +946,8 @@ impl DesktopState {
         self.chat_lock
             .open_with_code(&self.app, code, now_ms(), epoch)
             .await?;
+        // A locked chat's files waited for this.
+        self.app.dm_automatic_download_rule_changed();
         self.chat_lock_session()
             .await?
             .ok_or_else(|| CommandError::from_code("state_unavailable"))

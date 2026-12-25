@@ -14,8 +14,8 @@ use crate::commands::{RemoveSpaceAttachmentSelectionFileResponse, emit_dm_result
 use crate::state::{
     AttachmentDownloadProgress, DesktopStateError, DiscardSpaceAttachmentSelectionResponse,
     DmAttachmentSelectionRef, DmExportAttachmentResponse, DmFetchAttachmentResponse,
-    DmSharedContentResponse, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
-    ScopedSharedContentResponse,
+    DmPhotoDownloads, DmSharedContentResponse, PacketDeliveryResponse,
+    PickSpaceAttachmentsResponse, ScopedSharedContentResponse,
 };
 
 /// Opens the native file picker and holds the picked files as a selection
@@ -288,4 +288,28 @@ pub async fn dm_cancel_attachment_fetch(
         .dm_cancel_attachment_fetch(peer_account_id, delivery_id, content_id, fetch_cancel_id)
         .await
         .map_err(Into::into)
+}
+
+/// Ends the wait of a file waiting for a holder, and its retry in flight: the conversation reads
+/// it `not_downloaded` again. Whether it waited.
+#[tauri::command]
+pub async fn dm_cancel_attachment_wait(
+    peer_account_id: String,
+    delivery_id: String,
+    content_id: String,
+    state: Active,
+) -> Result<bool, CommandError> {
+    state
+        .dm_cancel_attachment_wait(&peer_account_id, &delivery_id, &content_id)
+        .map_err(Into::into)
+}
+
+/// The webview reports what the reader's photo choice and the transport allow now.
+#[tauri::command]
+pub async fn set_dm_photo_downloads(
+    choice: DmPhotoDownloads,
+    state: Active,
+) -> Result<(), CommandError> {
+    state.set_dm_photo_downloads(choice);
+    Ok(())
 }

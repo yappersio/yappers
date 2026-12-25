@@ -56,6 +56,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "dm_call_speakers",
     "dm_call_state",
     "dm_cancel_attachment_fetch",
+    "dm_cancel_attachment_wait",
     "dm_history_share_pending",
     "dm_history_share_state",
     "friend_request_sources",
@@ -178,6 +179,8 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     // The lock screen draws the active look too; the icon carries no content.
     "set_app_icon",
     "set_background_notify_policy",
+    // The photo choice alone: which waiting files may go on, naming none.
+    "set_dm_photo_downloads",
     "set_main_window_background",
     "set_tray_locale",
     "quit_app",

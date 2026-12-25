@@ -36,8 +36,7 @@ impl DmFetchCancellation {
         }
     }
 
-    #[cfg(test)]
-    fn is_cancelled(&self) -> bool {
+    pub(crate) fn is_cancelled(&self) -> bool {
         *self.state.borrow()
     }
 }

@@ -1929,6 +1929,7 @@ mod tests {
             media_type: "image/png".to_owned(),
             plaintext_bytes: 12,
             available: true,
+            wait: None,
         }];
         let snapshot = serde_json::to_value(ConversationMessageSnapshot::new(
             message,
@@ -1955,6 +1956,7 @@ mod tests {
             media_type: "image/png".to_owned(),
             plaintext_bytes: 12,
             available: false,
+            wait: None,
         }];
         let snapshot = serde_json::to_value(ConversationMessageSnapshot::new(
             with_files,
@@ -1973,6 +1975,7 @@ mod tests {
                 "state": "not_downloaded",
                 "failure": null,
                 "fetchCancelId": null,
+                "wait": null,
             }])
         );
         let plain = serde_json::to_value(ConversationMessageSnapshot::new(

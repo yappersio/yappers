@@ -10,9 +10,12 @@
 //!
 //! A DM file is `available` once this device holds its ciphertext (the
 //! sender's own copy, or a download), `downloading` while a fetch of it runs
-//! in this session, `failed` when this session's last fetch of it failed --
+//! in this session, `waiting` while it waits for a holder and is fetched
+//! again without anyone asking (`hub_app`'s `dm_attachment_retries`; `wait`
+//! then says how far it got and whether a retry runs), `failed` when this
+//! session's last fetch of it failed for good --
 //! `failure` then carries that fetch's error code -- and `not_downloaded`
-//! otherwise. The last two are this session's memory only: after a restart a
+//! otherwise. The last three are this session's memory only: after a restart a
 //! file not held reads `not_downloaded`, and a fetch resumes whatever part of
 //! it had arrived.
 //!
@@ -277,6 +280,16 @@ pub(super) struct DmAttachmentSnapshot {
     state: DmAttachmentStateSnapshot,
     failure: Option<&'static str>,
     fetch_cancel_id: Option<String>,
+    /// Set exactly while `state` is `waiting`.
+    wait: Option<DmAttachmentWaitSnapshot>,
+}
+
+/// How a waiting file stands: the ciphertext bytes already here, and whether a retry runs now.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DmAttachmentWaitSnapshot {
+    received_bytes: u64,
+    retrying: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -284,6 +297,7 @@ pub(super) struct DmAttachmentSnapshot {
 enum DmAttachmentStateSnapshot {
     Available,
     Downloading,
+    Waiting,
     NotDownloaded,
     Failed,
 }
@@ -293,18 +307,23 @@ impl DmAttachmentSnapshot {
         attachment: ConversationAttachment,
         transfers: &DmAttachmentTransfers,
     ) -> Self {
+        let transfer = transfers.get(attachment.content_id);
+        let mut wait = None;
         let (state, failure) = if attachment.available {
             (DmAttachmentStateSnapshot::Available, None)
+        } else if transfer == Some(DmAttachmentTransfer::Downloading) {
+            // A person's own try of a waiting file.
+            (DmAttachmentStateSnapshot::Downloading, None)
+        } else if let Some(waits) = attachment.wait {
+            wait = Some(DmAttachmentWaitSnapshot {
+                received_bytes: waits.received_bytes,
+                retrying: waits.retrying,
+            });
+            (DmAttachmentStateSnapshot::Waiting, None)
+        } else if let Some(DmAttachmentTransfer::Failed(kind)) = transfer {
+            (DmAttachmentStateSnapshot::Failed, Some(kind.code()))
         } else {
-            match transfers.get(attachment.content_id) {
-                Some(DmAttachmentTransfer::Downloading) => {
-                    (DmAttachmentStateSnapshot::Downloading, None)
-                }
-                Some(DmAttachmentTransfer::Failed(kind)) => {
-                    (DmAttachmentStateSnapshot::Failed, Some(kind.code()))
-                }
-                None => (DmAttachmentStateSnapshot::NotDownloaded, None),
-            }
+            (DmAttachmentStateSnapshot::NotDownloaded, None)
         };
         Self {
             content_id: encode_id(attachment.content_id.as_bytes()),
@@ -314,16 +333,37 @@ impl DmAttachmentSnapshot {
             state,
             failure,
             fetch_cancel_id: transfers.cancel_id(attachment.content_id),
+            wait,
         }
     }
 }
 
 /// `fetched` is true both when this call downloaded the file and when this
-/// device already held it.
+/// device already held it; otherwise the file is `waiting` for a holder.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DmFetchAttachmentResponse {
     fetched: bool,
+    waiting: bool,
+}
+
+impl DmFetchAttachmentResponse {
+    const FETCHED: Self = Self {
+        fetched: true,
+        waiting: false,
+    };
+    const WAITING: Self = Self {
+        fetched: false,
+        waiting: true,
+    };
+
+    /// Test-only (the bot swarm's file checks, `swarm_hooks`): whether the file
+    /// waits for a holder rather than being here.
+    #[cfg(feature = "swarm-hooks")]
+    #[must_use]
+    pub const fn waits_for_holder(&self) -> bool {
+        self.waiting
+    }
 }
 
 /// Test 0.0.1 #10: one running attachment download, by the id its card knows (a DM file's
@@ -1111,6 +1151,8 @@ impl DesktopState {
                 },
             )
             .await?;
+            // One that waits now reads "not downloaded" below: the row shows its file card, and
+            // the sticker once the file is here.
         }
         self.read_dm_sticker_bytes(peer_account, delivery).await
     }
@@ -1160,9 +1202,10 @@ impl DesktopState {
     /// take its fetcher (R-DESK-2), and ends when shutdown begins
     /// (`dm_attachment_network_unavailable`).
     /// A file this device already holds is `fetched: true` at once. While it
-    /// runs, the conversation shows the file `downloading`; a failure leaves
-    /// it `failed` with its code (see the module doc). A second fetch of the
-    /// same file waits for the first and then finds it held.
+    /// runs, the conversation shows the file `downloading`. One no device could
+    /// serve just now answers `waiting: true` and reads `waiting`; any other
+    /// failure leaves it `failed` with its code (see the module doc). A second
+    /// fetch of the same file waits for the first and then finds it held.
     async fn dm_fetch_context_changed(&self, context: super::NetworkOperationContext) {
         let mut changes = self.network_generation.subscribe();
         while self.network_operation_is_current(context) {
@@ -1255,6 +1298,21 @@ impl DesktopState {
         self.update_dm_attachment_transfers(|transfers| transfers.cancellations.cancel(scope, id))
     }
 
+    /// Ends the wait of `content_id` for a holder, and its retry in flight
+    /// (`hub_app::HubApp::cancel_direct_message_attachment_wait`). Whether it waited.
+    pub fn dm_cancel_attachment_wait(
+        &self,
+        peer_account_id: &str,
+        delivery_id: &str,
+        content_id: &str,
+    ) -> Result<bool, DesktopStateError> {
+        Ok(self.app.cancel_direct_message_attachment_wait(
+            parse_account_id(peer_account_id)?,
+            parse_delivery_id(delivery_id)?,
+            parse_content_id(content_id)?,
+        ))
+    }
+
     pub async fn dm_fetch_attachment(
         &self,
         peer_account_id: String,
@@ -1287,7 +1345,7 @@ impl DesktopState {
                 &intent,
             )?;
             if available {
-                return Ok(DmFetchAttachmentResponse { fetched: true });
+                return Ok(DmFetchAttachmentResponse::FETCHED);
             }
             let scope = DmFetchScope { session: context.session_id, activation: context.network_generation,
                 account: context.identity.account_id(), device: context.identity.device_id(),
@@ -1301,8 +1359,16 @@ impl DesktopState {
                 result = self.run_dm_attachment_fetch(context, device.signing_device(), peer_account,
                     delivery_id, content_id, &intent) => result,
             };
+            // A cancel that came as this fetch settled ends its wait too.
+            let result = match result {
+                Ok(response) if response.waiting && fetch_lease.cancellation().is_cancelled() => {
+                    self.app.cancel_direct_message_attachment_wait(peer_account, delivery_id, content_id);
+                    Err(dm_error(DmAttachmentErrorKind::Cancelled))
+                }
+                result => result,
+            };
             let failure = match &result {
-                Ok(()) => None,
+                Ok(_) => None,
                 Err(DesktopStateError::AttachmentAutomaticDownloadLimit) => {
                     Some(DmAttachmentErrorKind::AutomaticDownloadLimit)
                 }
@@ -1326,9 +1392,21 @@ impl DesktopState {
                 )
             })?;
             if !current {
+                // The same device under a new network: the file goes on with that one.
+                let here = result.is_ok_and(|response| response.fetched);
+                if !here && self.device_binding_is_current(&binding, &device) {
+                    self.app.keep_direct_message_attachment_waiting(
+                        device.signing_device(),
+                        device.identity().account_id(),
+                        peer_account,
+                        delivery_id,
+                        content_id,
+                        &intent,
+                    );
+                }
                 return Err(DesktopStateError::StateUnavailable);
             }
-            result.map(|()| DmFetchAttachmentResponse { fetched: true })
+            result
         }
         .await;
         device.lock();
@@ -1344,7 +1422,7 @@ impl DesktopState {
         delivery_id: DeliveryId,
         content_id: ContentId,
         intent: &hub_app::AttachmentFetchIntent,
-    ) -> Result<(), DesktopStateError> {
+    ) -> Result<DmFetchAttachmentResponse, DesktopStateError> {
         // SW-17: before any lock (see `open_network_content`).
         self.open_network_content().await;
         let _slot = self.attachment_fetch_slot().await?;
@@ -1363,7 +1441,7 @@ impl DesktopState {
             content_id,
             intent,
         )? {
-            return Ok(());
+            return Ok(DmFetchAttachmentResponse::FETCHED);
         }
         network
             .ensure_running(Arc::clone(&self.app))
@@ -1383,7 +1461,7 @@ impl DesktopState {
             content_id,
             intent,
         )? {
-            return Ok(());
+            return Ok(DmFetchAttachmentResponse::FETCHED);
         }
         let fetcher = network
             .attachment_fetcher(DesktopDmAttachmentFetchNetworkError::Unconfigured)
@@ -1401,10 +1479,27 @@ impl DesktopState {
             return Err(DesktopStateError::StateUnavailable);
         }
         match fetched.ok_or(dm_error(DmAttachmentErrorKind::NetworkUnavailable))? {
-            Ok(_) | Err(DirectMessageAttachmentFetchError::AlreadyAvailable) => Ok(()),
+            Ok(_) | Err(DirectMessageAttachmentFetchError::AlreadyAvailable) => {
+                Ok(DmFetchAttachmentResponse::FETCHED)
+            }
             Err(DirectMessageAttachmentFetchError::Intent(error)) => Err(
                 super::attachment_safety::map_attachment_fetch_intent_error(&error),
             ),
+            // No device could serve it, for a reason that can pass: it waits and is fetched
+            // again without anyone asking.
+            Err(error)
+                if fetcher
+                    .wait_for_direct_message_holder(
+                        peer_account,
+                        delivery_id,
+                        content_id,
+                        intent,
+                        &error,
+                    )
+                    .await =>
+            {
+                Ok(DmFetchAttachmentResponse::WAITING)
+            }
             Err(error) => Err(dm_error(dm_fetch_error_kind(&error.into()))),
         }
     }
@@ -2187,6 +2282,7 @@ mod tests {
             media_type: "text/plain".to_owned(),
             plaintext_bytes: 5,
             available,
+            wait: None,
         };
         let state = |available, transfers: &DmAttachmentTransfers| {
             let snapshot =
@@ -2220,6 +2316,37 @@ mod tests {
             None,
         );
         assert_eq!(state(false, &transfers).0, "not_downloaded");
+
+        // A waiting file reads so, over an older failure and under a person's own try of it.
+        let waiting = |transfers: &DmAttachmentTransfers| {
+            serde_json::to_value(DmAttachmentSnapshot::new(
+                ConversationAttachment {
+                    wait: Some(hub_app::ScopedAttachmentWait {
+                        received_bytes: 3,
+                        retrying: true,
+                    }),
+                    ..attachment(false)
+                },
+                transfers,
+            ))
+            .unwrap()
+        };
+        let operation = transfers.begin(content_id);
+        assert_eq!(waiting(&transfers)["state"], "downloading");
+        assert!(waiting(&transfers)["wait"].is_null());
+        transfers.finish(
+            content_id,
+            operation,
+            hub_app::AttachmentFetchPurpose::Manual,
+            Some(DmAttachmentErrorKind::SenderUnreachable),
+        );
+        let shown = waiting(&transfers);
+        assert_eq!(shown["state"], "waiting");
+        assert!(shown["failure"].is_null());
+        assert_eq!(
+            shown["wait"],
+            serde_json::json!({"receivedBytes": 3, "retrying": true})
+        );
 
         for marker in 0..=MAX_REMEMBERED_FAILURES as u64 {
             let mut bytes = [0; 32];
@@ -2612,23 +2739,20 @@ mod tests {
                 assert_eq!(state_b.attachment_stored_image_preview(gif_target).await.unwrap().unwrap(), clean_gif);
 
                 assert!(state_a.shutdown_network().await.is_clean());
-                assert!(matches!(
-                    state_b
-                        .dm_fetch_attachment(
-                            account_a.clone(),
-                            delivery_id.clone(),
-                            notes_id.clone(),
-                            super::super::super::attachment_safety::ReceivedAttachmentFetchPurpose::Manual,
-                            notes_metadata.clone(),
-                        )
-                        .await,
-                    Err(DesktopStateError::DmAttachment(
-                        DmAttachmentErrorKind::SenderUnreachable
-                            | DmAttachmentErrorKind::TransferFailed
-                    ))
-                ));
+                // The only holder is gone: the file waits for it instead of failing.
+                let response = state_b
+                    .dm_fetch_attachment(
+                        account_a.clone(),
+                        delivery_id.clone(),
+                        notes_id.clone(),
+                        super::super::super::attachment_safety::ReceivedAttachmentFetchPurpose::Manual,
+                        notes_metadata.clone(),
+                    )
+                    .await
+                    .unwrap();
+                assert!(response.waiting && !response.fetched);
                 let page = conversation_with(&state_b, &account_a, 3).await;
-                assert_eq!(page["messages"][2]["attachments"][1]["state"], "failed");
+                assert_eq!(page["messages"][2]["attachments"][1]["state"], "waiting");
 
                 state_b.block_contact(account_a.clone()).await.unwrap();
                 assert!(matches!(
