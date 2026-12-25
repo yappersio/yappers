@@ -248,39 +248,39 @@ export const screenShareMessages = {
   permissionControl: "Peut contrôler",
   permissionStop: "Arrêter",
   // Remote control during a screen share.
-  controlRequest: "Request control",
-  controlAsked: "Asked…",
-  controlStop: "Stop control",
+  controlRequest: "Demander le contrôle",
+  controlAsked: "Demandé…",
+  controlStop: "Rendre le contrôle",
   controlStopNamed: (name: string) => `Retirer le contrôle à ${name}`,
-  controlDeclined: "Your request to control was declined",
-  controlExpired: "Nobody answered your request to control",
-  controlRevoked: "You can no longer control this screen",
+  controlDeclined: "Ta demande de contrôle a été refusée",
+  controlExpired: "Personne n'a répondu à ta demande de contrôle",
+  controlRevoked: "Tu ne peux plus contrôler cet écran",
   controlActive: (name: string) => `${name} a le contrôle`,
-  controlYou: "You are controlling",
-  controlLayer: "Controlling the shared screen. Press Escape twice to stop.",
-  controlKeyboard: "Keyboard",
-  controlGlow: "Show a glow while someone controls",
+  controlYou: "Tu as le contrôle",
+  controlLayer: "Tu contrôles l'écran partagé. Appuie deux fois sur Échap pour arrêter.",
+  controlKeyboard: "Clavier",
+  controlGlow: "Afficher un halo quand quelqu'un contrôle",
   controlGlowHint:
-    "A soft border marks the controlled screen. The Stop pill stays either way.",
+    "Une bordure douce marque l'écran contrôlé. Le bouton Arrêter reste toujours visible.",
   controlRequestTitle: (name: string) =>
-    `${name} wants to control your mouse and keyboard.`,
+    `${name} veut contrôler ta souris et ton clavier.`,
   controlRequestBody:
     "Cette personne aura un accès complet à ton bureau sur l'écran partagé et pourra y ouvrir n'importe quelle app ou réglage, même avec les raccourcis système désactivés.",
-  controlAllowShortcuts: "Allow system shortcuts",
+  controlAllowShortcuts: "Autoriser les raccourcis système",
   controlAllowShortcutsHint:
-    "Windows, Alt+Tab and similar system shortcuts. Off by default.",
+    "Touche Windows, Alt+Tab et raccourcis système similaires. Désactivé par défaut.",
   controlContact: "Dans vos contacts",
   controlNotContact: "Pas dans vos contacts",
   controlAccountCode: (code: string) => `Code du compte ${code}`,
   controlUnverified: "Le contrôle à distance n'est pas encore disponible sur cette plateforme.",
   controlElevated: "Yappers s'exécute en tant qu'administrateur. Redémarrez-le normalement pour autoriser le contrôle.",
-  controlCtrlAltDel: "Ctrl+Alt+Del can't be sent.",
-  controlAllow: "Allow",
-  controlDecline: "Decline",
+  controlCtrlAltDel: "Ctrl+Alt+Suppr ne peut pas être envoyé.",
+  controlAllow: "Autoriser",
+  controlDecline: "Refuser",
   controlAccessibility:
-    "Allow Yappers in Privacy & Security → Accessibility, then ask again.",
-  controlWayland: "Control isn't supported on Wayland yet.",
-  controlFailed: "That control request couldn't be answered.",
+    "Autorise Yappers dans Confidentialité et sécurité → Accessibilité, puis redemande.",
+  controlWayland: "Le contrôle n'est pas encore pris en charge sous Wayland.",
+  controlFailed: "Impossible de répondre à cette demande de contrôle.",
   controlBlocked: (reason: "elevated" | "app_window"): string => reason === "elevated"
     ? "Une fenêtre administrateur ne peut pas être contrôlée"
     : "Les fenêtres de Yappers ne peuvent pas être contrôlées. Déplace-les ou passe à une autre fenêtre.",
@@ -298,18 +298,18 @@ export const screenShareMessages = {
     | "hotkey"
     | "hook_lost"): string => {
     switch (reason) {
-      case "released": return "Control ended";
-      case "revoked": return "Control stopped";
-      case "controller_left": return "The controller left";
-      case "idle": return "Control ended after 10 minutes without input";
-      case "flood": return "Control ended: too much input";
-      case "app_locked": return "Control ended: the app was locked";
-      case "chat_locked": return "Control ended: a chat lock engaged";
-      case "screen_locked": return "Control ended: the screen was locked";
-      case "share_ended": return "Control ended with the stream";
-      case "replaced": return "Another person took control";
+      case "released": return "Contrôle terminé";
+      case "revoked": return "Contrôle arrêté";
+      case "controller_left": return "La personne qui contrôlait est partie";
+      case "idle": return "Contrôle terminé après 10 minutes sans action";
+      case "flood": return "Contrôle terminé : trop d'actions";
+      case "app_locked": return "Contrôle terminé : l'app a été verrouillée";
+      case "chat_locked": return "Contrôle terminé : un verrou de discussion s'est activé";
+      case "screen_locked": return "Contrôle terminé : l'écran a été verrouillé";
+      case "share_ended": return "Contrôle terminé avec le stream";
+      case "replaced": return "Une autre personne a pris le contrôle";
       case "hook_lost": return "Contrôle terminé : les hooks d'entrée ne répondent plus";
-      case "hotkey": return "Control ended with the emergency hotkey";
+      case "hotkey": return "Contrôle terminé avec le raccourci d'urgence";
     }
   },
 } as const;
