@@ -20,21 +20,20 @@ enum WindowFault {
     FailWrite,
 }
 
-struct WindowFaults {
-    profile: std::path::PathBuf,
-    pending: std::collections::VecDeque<(WindowBoundary, WindowFault)>,
-}
+type WindowFaults = std::collections::VecDeque<(WindowBoundary, WindowFault)>;
 
-static WINDOW_FAULTS: std::sync::Mutex<Option<WindowFaults>> = std::sync::Mutex::new(None);
+/// The boundaries each profile still expects, so tests running side by side keep their own.
+static WINDOW_FAULTS: std::sync::Mutex<
+    std::collections::BTreeMap<std::path::PathBuf, WindowFaults>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 pub(crate) fn window_fault(app: &HubApp, boundary: WindowBoundary) -> hub_store::StoreResult<()> {
     let mut faults = WINDOW_FAULTS.lock().unwrap();
-    if let Some(faults) = faults.as_mut()
-        && faults.profile.as_path() == app.store().data_dir()
-        && let Some(&(expected, fault)) = faults.pending.front()
+    if let Some(pending) = faults.get_mut(app.store().data_dir())
+        && let Some(&(expected, fault)) = pending.front()
         && expected == boundary
     {
-        faults.pending.pop_front();
+        pending.pop_front();
         if matches!(fault, WindowFault::FailWrite) {
             return Err(hub_store::StoreError::IdentityInitConflict);
         }
@@ -43,15 +42,15 @@ pub(crate) fn window_fault(app: &HubApp, boundary: WindowBoundary) -> hub_store:
 }
 
 fn track_window_boundaries(app: &HubApp, pending: &[(WindowBoundary, WindowFault)]) {
-    *WINDOW_FAULTS.lock().unwrap() = Some(WindowFaults {
-        profile: app.store().data_dir().to_owned(),
-        pending: pending.iter().copied().collect(),
-    });
+    WINDOW_FAULTS.lock().unwrap().insert(
+        app.store().data_dir().to_owned(),
+        pending.iter().copied().collect(),
+    );
 }
 
-fn assert_next_window_boundary(expected: Option<WindowBoundary>) {
+fn assert_next_window_boundary(app: &HubApp, expected: Option<WindowBoundary>) {
     let faults = WINDOW_FAULTS.lock().unwrap();
-    let pending = &faults.as_ref().unwrap().pending;
+    let pending = &faults[app.store().data_dir()];
     assert_eq!(pending.front().map(|(boundary, _)| *boundary), expected);
 }
 
@@ -171,7 +170,7 @@ async fn check_window_at_temporary_ready(fault_key: &[u8], corrupt_read: bool) {
         );
         let runtime = fixture.start(&app).await;
         let stopped = window_failure_or_ready(&app, 0, None).await;
-        assert_next_window_boundary(None);
+        assert_next_window_boundary(&app, None);
         // Desktop starts a joined local handoff on this precise incomplete signal.
         assert_eq!(stopped.phase, AccountRestorePhase::Incomplete);
         assert_eq!(stopped.reason, Some(MailboxUnavailable));
@@ -244,7 +243,7 @@ async fn check_window_at_temporary_ready(fault_key: &[u8], corrupt_read: bool) {
                     .await;
             assert_eq!(status.phase, AccountRestorePhase::Incomplete);
             assert!(app.store().restore_backup_search_window().is_err());
-            assert_next_window_boundary(None);
+            assert_next_window_boundary(&app, None);
         }
         assert_eq!(
             window_fixture_authorizations(&app, fixture.identity),
@@ -308,7 +307,7 @@ async fn window_003_service_retries_early_open_before_mailbox_and_failed_complet
             window_failure_or_ready(&app, activated.status.attempt_generation + 1, None).await;
         assert_eq!(status.phase, AccountRestorePhase::Incomplete);
         assert_eq!(status.reason, Some(ActivationFailed));
-        assert_next_window_boundary(Some(WindowBoundary::ServiceReady));
+        assert_next_window_boundary(&app, Some(WindowBoundary::ServiceReady));
 
         // The same service must retry the initial open before the paused mailbox can finish.
         let window = loop {
@@ -331,7 +330,7 @@ async fn window_003_service_retries_early_open_before_mailbox_and_failed_complet
         let status = window_failure_or_ready(&app, before, Some(ActivationFailed)).await;
         assert_eq!(status.phase, AccountRestorePhase::Incomplete);
         assert_eq!(status.reason, Some(ActivationFailed));
-        assert_next_window_boundary(None);
+        assert_next_window_boundary(&app, None);
 
         wait_for_window_ready(&app).await;
         assert_eq!(network.endpoint_addr().id, endpoint);
@@ -367,7 +366,7 @@ async fn window_003_service_completion_rejects_a_window_torn_after_open() {
                 .await
                 .unwrap();
         let window = app.store().restore_backup_search_window().unwrap().unwrap();
-        assert_next_window_boundary(Some(WindowBoundary::ServiceReady));
+        assert_next_window_boundary(&app, Some(WindowBoundary::ServiceReady));
         app.store()
             .write_raw_restore_backup_search_window(TORN_WINDOW)
             .unwrap();
@@ -380,7 +379,7 @@ async fn window_003_service_completion_rejects_a_window_torn_after_open() {
         fixture.mailbox.resume().await;
         let status = window_failure_or_ready(&app, before, Some(ActivationFailed)).await;
         assert_eq!(status.phase, AccountRestorePhase::Incomplete);
-        assert_next_window_boundary(None);
+        assert_next_window_boundary(&app, None);
         network.shutdown().await.unwrap();
         drop(app);
 
