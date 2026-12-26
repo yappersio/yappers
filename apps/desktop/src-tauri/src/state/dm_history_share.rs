@@ -319,13 +319,7 @@ mod tests {
                 .unwrap()
                 .account_id();
             // The request comes from B's own device: only one Send can answer is shown.
-            let requester = pair
-                .state_b
-                .app
-                .store()
-                .local_identity()
-                .unwrap()
-                .unwrap();
+            let requester = pair.state_b.app.store().local_identity().unwrap().unwrap();
             let peer = requester.account_id();
             pair.state_a
                 .app
