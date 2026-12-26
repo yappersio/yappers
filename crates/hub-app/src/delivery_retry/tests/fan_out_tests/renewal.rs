@@ -75,7 +75,7 @@ async fn an_expired_pending_copy_is_renewed_with_a_new_identity_and_later_deadli
         .app
         .store()
         .mailbox()
-        .retire_sends(fixture.local.root.account_id(), renewal_at)
+        .retire_sends(fixture.local.root.account_id(), renewal_at, None)
         .unwrap();
     assert!(
         fixture
@@ -329,7 +329,7 @@ async fn a_message_own_expiry_stops_renewal() {
         .app
         .store()
         .mailbox()
-        .retire_sends(fixture.local.root.account_id(), 4_001)
+        .retire_sends(fixture.local.root.account_id(), 4_001, None)
         .unwrap();
     fixture
         .flush_batch(
@@ -1276,4 +1276,55 @@ async fn custody_003_give_up_boundary_keeps_the_message_for_visible_resend() {
                 .any(|message| message.delivery_id == id && message.text == text)
         );
     }
+}
+
+/// 0.0.5: 64 pending messages past their copies' horizon kept the retention sweep running for
+/// good and hid every later row from it.
+#[tokio::test]
+async fn many_pending_messages_do_not_keep_the_retention_sweep_running() {
+    let fixture = FanOutFixture::new(116);
+    let account = fixture.local.root.account_id();
+    for marker in 1..=70 {
+        fixture
+            .app
+            .friend_packet_authoring()
+            .enqueue(
+                Arc::clone(&fixture.local.device),
+                fixture.app.current_manifest_authority(account).unwrap(),
+                fixture.peer.root.account_id(),
+                ContentType::new("application/octet-stream".to_owned()).unwrap(),
+                b"waiting direct message",
+                3_000,
+                &mut PatternEntropy(marker),
+            )
+            .unwrap();
+    }
+    let later = 200 * 24 * 60 * 60 * 1000;
+    let mut maintenance = crate::mailbox::maintenance::Maintenance::default();
+    let turns = (1..=20).find(|_| {
+        !maintenance
+            .turn(fixture.app.store(), account, later)
+            .unwrap()
+            .1
+    });
+    assert_eq!(
+        turns,
+        Some(3),
+        "71 waiting messages, met again at their horizon once their copies expired"
+    );
+    let first = fixture
+        .app
+        .store()
+        .mailbox()
+        .retire_sends(account, later, None)
+        .unwrap();
+    assert_eq!((first.scanned, first.removed), (64, 0));
+    let rest = fixture
+        .app
+        .store()
+        .mailbox()
+        .retire_sends(account, later, first.next.as_ref())
+        .unwrap();
+    assert_eq!((rest.scanned, rest.removed), (7, 0));
+    assert!(rest.next.is_none());
 }

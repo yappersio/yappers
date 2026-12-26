@@ -56,7 +56,8 @@ pub(crate) use lifecycle::{cancel_follow_up_in_write, cancel_revision_in_write};
 pub(crate) use persistence::transition_send_in_write;
 pub use queries::{SendPage, SendScanIssue, SendScanIssueKind, due_send_cursor};
 pub use retirement::{
-    MAX_UNFROZEN_AGE_MS, SendRetirementPage, carrier_needs_renewal, send_deadline,
+    MAX_UNFROZEN_AGE_MS, SendRetirementCursor, SendRetirementPage, carrier_needs_renewal,
+    send_deadline,
 };
 pub use variant_evidence::{VariantEvidence, reduce_variant_evidence};
 

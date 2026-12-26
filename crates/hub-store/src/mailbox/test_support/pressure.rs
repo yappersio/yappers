@@ -39,6 +39,57 @@ pub fn fill_expired_pools(
     sends(store, account)?;
     totals(store)
 }
+/// Keeps `acks` acknowledgements and `receipts` receipt duties no cleanup may remove yet.
+pub fn fill_lasting_rows(
+    store: &crate::Store,
+    account: AccountId,
+    device: DeviceId,
+    acks: u32,
+    receipts: u32,
+) -> MailboxResult<()> {
+    let lasting = u64::MAX / 2;
+    let tx = crate::durable_write(&store.database())?;
+    for n in 1..=acks {
+        inbox_state::persist_ack(&tx, &ack(account, n, lasting))?;
+    }
+    for n in 1..=receipts {
+        if !receipt_intent::queue_in_write(&tx, &receipt(account, device, n, lasting))? {
+            return Err(MailboxError::Integrity("receipt fixture refused"));
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+fn ack(account: AccountId, n: u32, not_after: u64) -> ClientAckRow {
+    ClientAckRow {
+        account,
+        store: StoreId::from_bytes([255; 16]),
+        copy_id: CopyId::from_bytes(bytes(n)),
+        identity: bytes(n),
+        not_after,
+        disposition: AckDisposition::STORED,
+        state: ReceiveAckState::ACKED,
+        catchup_pending: false,
+        ext: Default::default(),
+    }
+}
+fn receipt(account: AccountId, device: DeviceId, n: u32, not_after: u64) -> ClientReceiptIntent {
+    ClientReceiptIntent {
+        account,
+        peer: AccountId::from_bytes([255; 32]),
+        logical_id: logical(n),
+        revision: 1,
+        receipt_state: ReceiptState::DELIVERED,
+        device,
+        generation: 1,
+        not_after,
+        source_not_after: not_after,
+        not_before_ms: 1,
+        state: ReceiptIntentState::SETTLED,
+        batch_id: None,
+        ext: Default::default(),
+    }
+}
 fn totals(store: &crate::Store) -> MailboxResult<[usize; 5]> {
     use hub_core::mailbox::storage_types::{
         client_receive::ClientReceiveUsage, client_send::ClientSendUsage,
@@ -79,17 +130,7 @@ fn receive(store: &crate::Store, account: AccountId) -> MailboxResult<usize> {
     let tx = crate::durable_write(&store.database())?;
     let mut count = 0;
     for n in 1..=65_537 {
-        let row = ClientAckRow {
-            account,
-            store: StoreId::from_bytes([255; 16]),
-            copy_id: CopyId::from_bytes(bytes(n)),
-            identity: bytes(n),
-            not_after: 1,
-            disposition: AckDisposition::STORED,
-            state: ReceiveAckState::ACKED,
-            catchup_pending: false,
-            ext: Default::default(),
-        };
+        let row = ack(account, n, 1);
         match inbox_state::persist_ack(&tx, &row) {
             Ok(()) => count += 1,
             Err(MailboxError::Capacity(_)) => {
@@ -106,21 +147,7 @@ fn receive(store: &crate::Store, account: AccountId) -> MailboxResult<usize> {
 fn receipts(store: &crate::Store, account: AccountId, device: DeviceId) -> MailboxResult<usize> {
     let tx = crate::durable_write(&store.database())?;
     for (count, n) in (1..=65_537).enumerate() {
-        let row = ClientReceiptIntent {
-            account,
-            peer: AccountId::from_bytes([255; 32]),
-            logical_id: logical(n),
-            revision: 1,
-            receipt_state: ReceiptState::DELIVERED,
-            device,
-            generation: 1,
-            not_after: 1,
-            source_not_after: 1,
-            not_before_ms: 1,
-            state: ReceiptIntentState::SETTLED,
-            batch_id: None,
-            ext: Default::default(),
-        };
+        let row = receipt(account, device, n, 1);
         if !receipt_intent::queue_in_write(&tx, &row)? {
             tx.commit()?;
             return Ok(count);

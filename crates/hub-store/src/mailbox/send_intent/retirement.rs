@@ -9,6 +9,10 @@ use redb::WriteTransaction;
 pub const MAX_UNFROZEN_AGE_MS: u64 = hub_core::mailbox::provisioning::MAX_RETENTION_MS;
 const TAG: u8 = 0;
 
+/// Where the next retirement turn of one sweep goes on; disposable, a new sweep starts without it.
+#[derive(Clone)]
+pub struct SendRetirementCursor(Vec<u8>);
+
 /// One finite maintenance turn, independent of Quit and send due work.
 #[derive(Default)]
 pub struct SendRetirementPage {
@@ -20,6 +24,9 @@ pub struct SendRetirementPage {
     pub removed: usize,
     /// Bad or unknown entries skipped without failing later work.
     pub issues: usize,
+    /// Goes on behind the last row of a full page. A due row may stay (a pending message keeps
+    /// its intent), so without it 64 such rows would hide every later one.
+    pub next: Option<SendRetirementCursor>,
 }
 
 /// Original copy deadline, intrinsic unfrozen expiry, or the finite ticket-wait horizon.
@@ -140,6 +147,7 @@ impl MailboxRepository<'_> {
         &self,
         account: AccountId,
         now_ms: u64,
+        after: Option<&SendRetirementCursor>,
     ) -> MailboxResult<SendRetirementPage> {
         let tx = crate::durable_write(&self.store.database())?;
         let start = [vec![TAG], account.as_bytes().to_vec()].concat();
@@ -149,13 +157,28 @@ impl MailboxRepository<'_> {
             vec![255; KEY_BYTES + 1],
         ]
         .concat();
+        // The key right behind the cursor's: the shortest one greater than it.
+        let from = match after {
+            Some(after) if after.0.starts_with(&start) => [after.0.as_slice(), &[0]].concat(),
+            Some(_) => return Err(MailboxError::InvalidInput("send retirement cursor")),
+            None => start,
+        };
+        if from >= end {
+            return Ok(SendRetirementPage::default());
+        }
         let entries = tx
             .open_table(schema::MAILBOX_SEND_USAGE)?
-            .range(start.as_slice()..end.as_slice())?
+            .range(from.as_slice()..end.as_slice())?
             .take(MAX_SEND_PAGE)
             .map(|r| r.map(|(k, v)| (k.value().to_vec(), v.value().to_vec())))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut page = SendRetirementPage::default();
+        let mut page = SendRetirementPage {
+            next: (entries.len() == MAX_SEND_PAGE)
+                .then(|| entries.last())
+                .flatten()
+                .map(|(key, _)| SendRetirementCursor(key.clone())),
+            ..SendRetirementPage::default()
+        };
         for (indexed, encoded) in entries {
             page.scanned += 1;
             let row = tx

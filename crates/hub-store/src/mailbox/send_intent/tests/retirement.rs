@@ -112,7 +112,7 @@ fn an_authenticated_ticket_cannot_extend_frozen_custody_beyond_the_protocol_ceil
     );
     store
         .mailbox()
-        .retire_sends(row.account, row.not_after.unwrap())
+        .retire_sends(row.account, row.not_after.unwrap(), None)
         .unwrap();
     assert_eq!(store.mailbox().send_pool_usage().unwrap().frozen_items, 0);
 }
@@ -127,7 +127,10 @@ fn phone_own_history_expires_and_releases_without_a_quit_turn() {
         .freeze_send(key, row.generation, &frozen)
         .unwrap();
     let deadline = row.not_after.unwrap();
-    let page = store.mailbox().retire_sends(key.account, deadline).unwrap();
+    let page = store
+        .mailbox()
+        .retire_sends(key.account, deadline, None)
+        .unwrap();
     assert_eq!(page.expired, 1);
     assert_eq!(store.mailbox().send_pool_usage().unwrap().frozen_items, 0);
     assert_eq!(
@@ -139,6 +142,7 @@ fn phone_own_history_expires_and_releases_without_a_quit_turn() {
         .retire_sends(
             key.account,
             deadline + hub_core::limits::ALLOWED_CLOCK_SKEW_MS,
+            None,
         )
         .unwrap();
     assert_eq!(page.removed, 1);
@@ -178,6 +182,7 @@ fn ten_thousand_sends_with_pruning_have_no_lifetime_metadata_charge() {
                 AccountId::from_bytes([1; 32]),
                 2 * super::super::retirement::MAX_UNFROZEN_AGE_MS
                     + hub_core::limits::ALLOWED_CLOCK_SKEW_MS,
+                None,
             )
             .unwrap();
         assert_eq!(page.removed, 64);
