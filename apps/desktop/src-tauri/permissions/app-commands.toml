@@ -501,6 +501,7 @@ permissions = [
   "allow-scoped-voice-set-noise-suppression",
   "allow-scoped-voice-set-peer-volume",
   "allow-scoped-voice-set-push-to-talk",
+  "allow-scoped-voice-set-system-echo",
   "allow-scoped-voice-set-transmit",
   "allow-scoped-voice-speakers",
   "allow-scoped-voice-state",
