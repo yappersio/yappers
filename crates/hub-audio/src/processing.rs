@@ -24,6 +24,7 @@ use nnnoiseless::DenoiseState;
 use sonora::config::{
     AdaptiveDigital, EchoCanceller, GainController2, HighPassFilter, MaxProcessingRate,
     NoiseSuppression, NoiseSuppressionLevel as SonoraNoiseSuppressionLevel, Pipeline,
+    TransparentModeType,
 };
 use sonora::{AudioProcessing, StreamConfig};
 
@@ -159,6 +160,17 @@ impl AiNoiseSuppressor {
             *sample = (denoised / AI_SAMPLE_SCALE).clamp(-1.0, 1.0);
         }
     }
+}
+
+/// The echo canceller's own figures (AEC3's metrics).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EchoStats {
+    /// Echo return loss: how much quieter the microphone hears the reference, in dB.
+    pub return_loss_db: f32,
+    /// Echo return loss enhancement: what the canceller's linear filter takes off on top, in dB.
+    pub enhancement_db: f32,
+    /// How far the echo runs behind the reference, as the canceller aligned them.
+    pub delay_ms: i32,
 }
 
 /// A preallocated AI noise suppression / echo cancellation / noise
@@ -320,6 +332,18 @@ impl VoiceProcessor {
         Ok(())
     }
 
+    /// What the echo canceller says of itself now; `None` before its first capture block or
+    /// while it is off.
+    #[must_use]
+    pub fn echo_stats(&self) -> Option<EchoStats> {
+        let stats = self.apm.statistics();
+        Some(EchoStats {
+            return_loss_db: stats.echo_return_loss? as f32,
+            enhancement_db: stats.echo_return_loss_enhancement? as f32,
+            delay_ms: stats.delay_ms?,
+        })
+    }
+
     /// Hints whether the processed capture output is currently used, e.g.
     /// the local microphone is muted and its output is being discarded.
     /// Some stages skip work while `false`. Purely a runtime toggle;
@@ -418,7 +442,13 @@ fn build_apm_config(config: VoiceProcessingConfig) -> sonora::Config {
             maximum_internal_processing_rate: MaxProcessingRate::Rate48kHz,
             ..Pipeline::default()
         },
-        echo_canceller: config.echo_cancellation.then(EchoCanceller::default),
+        // AEC3's Markov model of "no echo comes back here" (a headset) decides within a second or
+        // two what the older counters take six for, during which the near voice is muffled; with
+        // an echo the two did the same in the echo bench (hub-audio-platform, `echo_bench`).
+        echo_canceller: config.echo_cancellation.then(|| EchoCanceller {
+            transparent_mode: TransparentModeType::Hmm,
+            ..EchoCanceller::default()
+        }),
         noise_suppression: config.noise_suppression.map(|level| NoiseSuppression {
             level: map_ns_level(level),
             ..NoiseSuppression::default()
