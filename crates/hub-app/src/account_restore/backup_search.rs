@@ -1729,6 +1729,31 @@ impl PreparedRestoreBackupSearch {
     }
 }
 
+/// One publication of a search of `app` that continues no locator, as after a restart: the
+/// generation it was sealed at.
+#[cfg(test)]
+pub(crate) async fn publish_first_for_test(
+    app: &Arc<HubApp>,
+    registry: Arc<dyn hub_net::short_code_registry::ShortCodeRegistry>,
+    endpoint: IrohEndpoint,
+    secrets: Arc<RestoreRendezvousSecrets>,
+    device: Arc<hub_crypto::DeviceKeyBundle>,
+) -> Option<u32> {
+    let identity = app.store().local_identity().ok()??;
+    let prepared = PreparedRestoreBackupSearch::new(identity, secrets)?;
+    let mut search = Search {
+        registry: Some(registry),
+        endpoint,
+        mode: EndpointMode::LocalOnly,
+        identity,
+        device,
+        seal: prepared.floor,
+        prepared,
+    };
+    search.publish(&Arc::downgrade(app)).await?;
+    Some(search.seal)
+}
+
 impl RestoreBackupSearch {
     pub(crate) async fn shutdown(mut self) {
         self.cancel.cancel();
@@ -1760,11 +1785,24 @@ struct Search {
 impl Search {
     /// Publishes the locator; when it stops being live. Nothing goes out while the account's
     /// own seal generation does not read (RT-2: never a guess).
+    ///
+    /// The words phase moves the account past the generation it read, but it may end before its
+    /// read answers, or the read may fail. The first publication of this process that continues
+    /// no locator then does it with what it reads, so the account never goes on in an epoch
+    /// whose grants were given out before the restore.
     async fn publish(&mut self, app: &Weak<HubApp>) -> Option<Instant> {
         let registry = self.registry.as_ref()?;
         let store = app.upgrade()?.store().restore_seal_generation().ok()?;
         let floor = self.seal;
-        let choose = move |read: u32| search_seal_generation(read.max(floor), store);
+        let first = app
+            .upgrade()?
+            .restore_locator_seal(self.identity.account_id())
+            .is_none();
+        let seen = std::sync::atomic::AtomicU32::new(0);
+        let choose = |read: u32| {
+            seen.store(read, std::sync::atomic::Ordering::SeqCst);
+            search_seal_generation(read.max(floor), store)
+        };
         let (until, generation) = super::runtime::publish_locator(
             registry.as_ref(),
             &self.prepared.secrets,
@@ -1778,6 +1816,12 @@ impl Search {
         .await?;
         self.seal = generation;
         if let Some(app) = app.upgrade() {
+            if first {
+                friends::continue_after_words_restore(
+                    &app,
+                    Some(seen.load(std::sync::atomic::Ordering::SeqCst)),
+                );
+            }
             app.remember_restore_locator_seal(RestoreLocatorSeal {
                 account: self.identity.account_id(),
                 nonce: self.prepared.nonce,

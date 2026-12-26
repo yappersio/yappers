@@ -5,8 +5,9 @@
 //!   grant that friend sent the local account, verified and sealed to this device's own key
 //!   (`hub_crypto::seal_rendezvous_grant`) in the commit that receipts its packet
 //!   (`crate::InboxRepository::receive_restore_rendezvous_grant_with_prepared_authority`). A grant
-//!   from a blocked contact is not kept, a later grant of the same friend replaces it, and the
-//!   grant goes once its owner is no longer an accepted, unblocked contact
+//!   from a blocked contact is not kept, a grant of the same friend replaces it unless it is of an
+//!   earlier seal generation (an owner's devices grant on their own, so an older grant can
+//!   arrive last), and the grant goes once its owner is no longer an accepted, unblocked contact
 //!   ([`Store::prune_restore_rendezvous_grants_held`]). This device looks a friend's restore
 //!   locator up only with the grant held here.
 //! - `restore_rendezvous_grants_sent`, keyed by contact account: the expiry of the grant this
@@ -16,7 +17,12 @@
 //!   the signed packet that parks the locator key at it ([`PARKED_PACKET_KEY`]). An unfriend or
 //!   block of a granted contact moves the account to the next generation and forgets every sent
 //!   row, so each remaining friend is sent a grant of the new generation
-//!   ([`Store::rotate_restore_seal_generation`]).
+//!   ([`Store::rotate_restore_seal_generation`]). A sent row whose expiry is 0 is a contact owed a
+//!   grant that a sibling may have granted already, so its departure revokes too
+//!   ([`Store::note_restore_grant_holders`]). Two more short keys are flags: a revocation the
+//!   record on the relays was not yet checked against ([`REVOKED_KEY`]), and the one repair of
+//!   accounts whose friends may hold a sibling's older grant ([`REGRANTED_KEY`]). A build that
+//!   does not know them passes over them like the other short keys.
 //!
 //! Each holds one row per contact under [`MAX_RESTORE_RENDEZVOUS_GRANTS`]. A row that does not
 //! read back is treated as absent: at worst a grant is sent again or a lookup is skipped.
@@ -47,6 +53,15 @@ const HELD_VALUE_BYTES: usize = 2 + 32 + 32 + 4 + 32 + 8 + 4 + NEWEST_BACKUP_BYT
 const SEAL_GENERATION_KEY: &[u8] = b"seal-generation";
 /// The sent table's row of the signed packet parking the locator key at that generation.
 const PARKED_PACKET_KEY: &[u8] = b"parked-packet";
+/// The sent table's flag of a revocation on this device since its record was last parked.
+const REVOKED_KEY: &[u8] = b"revoked-unparked";
+/// The sent table's flag that every contact was owed its grant once more
+/// ([`Store::owe_restore_grants_once_more`]).
+const REGRANTED_KEY: &[u8] = b"regranted-1";
+/// The flags' value.
+const FLAG: &[u8] = &[1];
+/// A sent row's expiry that is owed: due at the next grant pass.
+const OWED: [u8; 8] = [0; 8];
 
 impl Store {
     /// The sealed grant `owner` gave the local account `local`, if this store holds one.
@@ -63,7 +78,8 @@ impl Store {
         Ok(decode_held(owner, value.value()).filter(|sealed| sealed.holder == local))
     }
 
-    /// Keeps `sealed`, replacing an older grant of the same owner. A new owner past
+    /// Keeps `sealed` in place of the owner's held grant, unless that one is newer: of a later
+    /// seal generation, or of the same one and expiring later. A new owner past
     /// [`MAX_RESTORE_RENDEZVOUS_GRANTS`] is not kept; returns whether it was.
     pub fn keep_restore_rendezvous_grant(
         &self,
@@ -245,7 +261,8 @@ impl Store {
             // Four billion revocations is beyond any account's life; the saturation only keeps
             // the arithmetic total.
             let next = current.saturating_add(1);
-            table.retain(|_, _| false)?;
+            table.retain(|key, _| key == REGRANTED_KEY)?;
+            table.insert(REVOKED_KEY, FLAG)?;
             table.insert(SEAL_GENERATION_KEY, next.to_be_bytes().as_slice())?;
             next
         };
@@ -254,9 +271,10 @@ impl Store {
     }
 
     /// Raises the account's seal generation to at least `generation`, as a device restored
-    /// from the words moves to a new seal epoch; a raise forgets every sent row, as a rotation
-    /// does, so each friend is owed a grant of the new generation, and drops the parked packet
-    /// of the old one. Returns the generation now kept.
+    /// from the words moves to a new seal epoch, or one learns the generation its siblings are
+    /// at; a raise makes every sent row owed, so each friend is due a grant of the new
+    /// generation while its departure still revokes, and drops the parked packet of the old
+    /// one. Returns the generation now kept.
     pub fn raise_restore_seal_generation(&self, generation: u32) -> StoreResult<u32> {
         let mut write = self.database().begin_write()?;
         write.set_durability(redb::Durability::Immediate)?;
@@ -267,13 +285,78 @@ impl Store {
                 .and_then(|value| <[u8; 4]>::try_from(value.value()).ok())
                 .map_or(0, u32::from_be_bytes);
             if generation > current {
-                table.retain(|_, _| false)?;
+                owe_every_row(&mut table)?;
+                table.remove(PARKED_PACKET_KEY)?;
                 table.insert(SEAL_GENERATION_KEY, generation.to_be_bytes().as_slice())?;
             }
             current.max(generation)
         };
         write.commit()?;
         Ok(kept)
+    }
+
+    /// Records that each of `peers` may hold a grant of the current generation, from this
+    /// device or a sibling, and is owed one: a contact without a row gets an owed one. Returns
+    /// how many did; writes nothing when none is missing.
+    pub fn note_restore_grant_holders(&self, peers: &[AccountId]) -> StoreResult<usize> {
+        if peers.is_empty() {
+            return Ok(0);
+        }
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        let mut noted = 0;
+        {
+            let mut table = write.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_SENT)?;
+            for peer in peers {
+                if table.len()? >= MAX_RESTORE_RENDEZVOUS_GRANTS as u64 {
+                    break;
+                }
+                if table.get(peer.as_bytes().as_slice())?.is_none() {
+                    table.insert(peer.as_bytes().as_slice(), OWED.as_slice())?;
+                    noted += 1;
+                }
+            }
+        }
+        write.commit()?;
+        Ok(noted)
+    }
+
+    /// Whether this device revoked its grants since its record was last parked: a sibling may
+    /// have granted the departed friend at any generation up to the one the relays show.
+    pub fn restore_revocation_unparked(&self) -> StoreResult<bool> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_SENT)?;
+        Ok(table.get(REVOKED_KEY)?.is_some())
+    }
+
+    /// Owes every contact its grant once more, the first time this is called on a store: builds
+    /// up to 0.0.4 let a sibling's older grant replace a newer one at the friend, and the sent
+    /// row does not show it. A device that revoked grants under such a build also counts that
+    /// revocation as not yet parked. Returns whether this was the first call.
+    pub fn owe_restore_grants_once_more(&self) -> StoreResult<bool> {
+        {
+            let read = self.database().begin_read()?;
+            let table = read.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_SENT)?;
+            if table.get(REGRANTED_KEY)?.is_some() {
+                return Ok(false);
+            }
+        }
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        {
+            let mut table = write.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_SENT)?;
+            let current = table
+                .get(SEAL_GENERATION_KEY)?
+                .and_then(|value| <[u8; 4]>::try_from(value.value()).ok())
+                .map_or(0, u32::from_be_bytes);
+            owe_every_row(&mut table)?;
+            table.insert(REGRANTED_KEY, FLAG)?;
+            if hub_core::restore_locator::restore_seal_step(current) != 0 {
+                table.insert(REVOKED_KEY, FLAG)?;
+            }
+        }
+        write.commit()?;
+        Ok(true)
     }
 
     /// The signed packet parking the locator key at the current generation, once signed.
@@ -285,8 +368,9 @@ impl Store {
             .map(|value| value.value().to_vec()))
     }
 
-    /// Keeps `packet`, the signed parked record of `generation`, unless the account moved past
-    /// that generation meanwhile; returns whether it was kept.
+    /// Keeps `packet`, the signed parked record of `generation` the relays hold now, unless the
+    /// account moved past that generation meanwhile; returns whether it was kept. A revocation
+    /// up to that generation is parked with it.
     pub fn keep_restore_parked_packet(&self, generation: u32, packet: &[u8]) -> StoreResult<bool> {
         let mut write = self.database().begin_write()?;
         write.set_durability(redb::Durability::Immediate)?;
@@ -298,6 +382,7 @@ impl Store {
                 .map_or(0, u32::from_be_bytes);
             if current == generation {
                 table.insert(PARKED_PACKET_KEY, packet)?;
+                table.remove(REVOKED_KEY)?;
                 true
             } else {
                 false
@@ -328,15 +413,42 @@ impl Store {
     }
 }
 
+/// Makes every contact's sent row owed, the short keys left as they are.
+fn owe_every_row(table: &mut redb::Table<'_, &'static [u8], &'static [u8]>) -> StoreResult<()> {
+    let peers = table
+        .iter()?
+        .map(|row| row.map(|(key, _)| key.value().to_vec()))
+        .collect::<Result<Vec<_>, _>>()?;
+    for peer in peers.iter().filter(|key| key.len() == 32) {
+        table.insert(peer.as_slice(), OWED.as_slice())?;
+    }
+    Ok(())
+}
+
 /// Keeps `sealed` in `write` (see [`Store::keep_restore_rendezvous_grant`]).
 pub(crate) fn keep_held_grant_in_write(
     write: &WriteTransaction,
     sealed: &SealedRendezvousGrant,
 ) -> StoreResult<bool> {
     let mut table = write.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_HELD)?;
-    let exists = table.get(sealed.owner.as_bytes().as_slice())?.is_some();
-    if !exists && table.len()? >= MAX_RESTORE_RENDEZVOUS_GRANTS as u64 {
-        return Ok(false);
+    let held = table
+        .get(sealed.owner.as_bytes().as_slice())?
+        .map(|value| decode_held(sealed.owner, value.value()));
+    match held {
+        None if table.len()? >= MAX_RESTORE_RENDEZVOUS_GRANTS as u64 => return Ok(false),
+        // The owner never lowers its generation, so a lower one is an older grant arriving
+        // late, or a sibling's that stayed behind. Only a grant this device can open counts.
+        Some(Some(held))
+            if held.holder == sealed.holder
+                && held.locator_key == sealed.locator_key
+                && held.device_id == sealed.device_id
+                && held.device_generation == sealed.device_generation
+                && (held.generation, held.expires_at_ms)
+                    > (sealed.generation, sealed.expires_at_ms) =>
+        {
+            return Ok(false);
+        }
+        _ => {}
     }
     table.insert(
         sealed.owner.as_bytes().as_slice(),
@@ -666,6 +778,136 @@ mod tests {
         assert_eq!(store.raise_restore_seal_generation(0).unwrap(), 1);
         assert_eq!(store.raise_restore_seal_generation(5).unwrap(), 5);
         assert_eq!(store.restore_seal_generation().unwrap(), 5);
+    }
+
+    /// A grant of an earlier generation, or an older one of the same, never takes the place of a
+    /// newer grant this device can open; a held row it cannot open gives way.
+    #[test]
+    fn a_held_grant_gives_way_only_to_a_newer_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let device = device();
+        let (local, owner) = (
+            AccountId::from_bytes([2; 32]),
+            AccountId::from_bytes([1; 32]),
+        );
+        let of = |generation: u32, expires_at_ms: u64| {
+            let mut grant = grant(1, 2, 7);
+            grant.generation = generation;
+            grant.expires_at_ms = expires_at_ms;
+            grant
+        };
+        let held = |store: &Store| {
+            let held = store
+                .restore_rendezvous_grant(local, owner)
+                .unwrap()
+                .unwrap();
+            (held.generation, held.expires_at_ms)
+        };
+        let keep = |store: &Store, grant: &RestoreRendezvousGrant| {
+            store
+                .keep_restore_rendezvous_grant(&sealed(&device, grant))
+                .unwrap()
+        };
+        assert!(keep(&store, &of(65_536, 100)));
+        assert!(!keep(&store, &of(3, 900)));
+        assert!(!keep(&store, &of(65_536, 99)));
+        assert_eq!(held(&store), (65_536, 100));
+        assert!(keep(&store, &of(65_536, 100)));
+        assert!(keep(&store, &of(65_536, 101)));
+        assert!(keep(&store, &of(65_537, 50)));
+        assert_eq!(held(&store), (65_537, 50));
+
+        let replaced = DeviceKeyBundle::generate(2, &mut Counter(90)).unwrap();
+        assert!(
+            store
+                .keep_restore_rendezvous_grant(&sealed(&replaced, &of(0, 10)))
+                .unwrap(),
+            "a grant sealed to an earlier device key opens nothing"
+        );
+        assert_eq!(held(&store), (0, 10));
+    }
+
+    /// The rows a followed generation leaves: every contact is owed, the parked packet is
+    /// dropped, and a revocation stays unparked until a packet of its generation is kept.
+    #[test]
+    fn a_raise_owes_every_contact_and_a_revocation_waits_for_its_packet() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let (first, second) = (
+            AccountId::from_bytes([3; 32]),
+            AccountId::from_bytes([4; 32]),
+        );
+        store
+            .record_restore_rendezvous_grant_sent(first, 7)
+            .unwrap();
+        assert!(store.keep_restore_parked_packet(0, b"parked").unwrap());
+        assert_eq!(store.raise_restore_seal_generation(9).unwrap(), 9);
+        assert_eq!(
+            store.restore_rendezvous_grants_sent().unwrap(),
+            BTreeMap::from([(first, 0)])
+        );
+        assert_eq!(store.restore_parked_packet().unwrap(), None);
+        assert!(!store.restore_revocation_unparked().unwrap());
+
+        assert_eq!(
+            store.note_restore_grant_holders(&[first, second]).unwrap(),
+            1
+        );
+        store
+            .record_restore_rendezvous_grant_sent(second, 8)
+            .unwrap();
+        assert_eq!(
+            store.note_restore_grant_holders(&[first, second]).unwrap(),
+            0
+        );
+        assert_eq!(
+            store.restore_rendezvous_grants_sent().unwrap(),
+            BTreeMap::from([(first, 0), (second, 8)]),
+            "a noted contact keeps what it was sent"
+        );
+
+        assert_eq!(store.rotate_restore_seal_generation().unwrap(), 10);
+        assert_eq!(store.raise_restore_seal_generation(12).unwrap(), 12);
+        assert!(store.restore_revocation_unparked().unwrap());
+        assert!(!store.keep_restore_parked_packet(10, b"late").unwrap());
+        assert!(store.restore_revocation_unparked().unwrap());
+        assert!(store.keep_restore_parked_packet(12, b"now").unwrap());
+        assert!(!store.restore_revocation_unparked().unwrap());
+    }
+
+    /// The repair of a store an earlier build wrote runs once, across rotations and a reopen,
+    /// and counts a revocation that build made as not yet parked.
+    #[test]
+    fn every_contact_is_owed_once_more_a_single_time() {
+        for revoked_before in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let store = Store::open(Some(temp.path())).unwrap();
+            let friend = AccountId::from_bytes([3; 32]);
+            store
+                .raise_restore_seal_generation(65_536 + u32::from(revoked_before))
+                .unwrap();
+            store
+                .record_restore_rendezvous_grant_sent(friend, 7)
+                .unwrap();
+            assert!(store.owe_restore_grants_once_more().unwrap());
+            assert_eq!(
+                store.restore_rendezvous_grants_sent().unwrap(),
+                BTreeMap::from([(friend, 0)])
+            );
+            assert_eq!(store.restore_revocation_unparked().unwrap(), revoked_before);
+            store.rotate_restore_seal_generation().unwrap();
+            store
+                .record_restore_rendezvous_grant_sent(friend, 8)
+                .unwrap();
+            drop(store);
+            let store = Store::open(Some(temp.path())).unwrap();
+            assert!(!store.owe_restore_grants_once_more().unwrap());
+            assert_eq!(
+                store.restore_rendezvous_grants_sent().unwrap(),
+                BTreeMap::from([(friend, 8)])
+            );
+        }
     }
 
     /// C1: the old wall kept the account on generation 65,535 forever, so later unfriends no

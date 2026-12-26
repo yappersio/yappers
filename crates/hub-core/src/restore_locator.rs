@@ -51,6 +51,18 @@ pub const RESTORE_LOCATOR_LIFETIME_MS: u64 = 5 * 60 * 1000;
 ///
 /// bound: object -- one time window or age; nothing accumulates.
 pub const RESTORE_LOCATOR_MAX_LIFETIME_MS: u64 = 2 * 60 * 60 * 1000;
+
+/// Whether a locator record issued at `issued_at_ms` is past every lifetime a locator can have
+/// at `now_ms`, clock skew included. The issue time is on the record itself, so this holds for
+/// a record the reader cannot open.
+#[must_use]
+pub const fn restore_locator_is_over(issued_at_ms: u64, now_ms: u64) -> bool {
+    now_ms
+        > issued_at_ms
+            .saturating_add(RESTORE_LOCATOR_MAX_LIFETIME_MS)
+            .saturating_add(crate::limits::ALLOWED_CLOCK_SKEW_MS)
+}
+
 /// How long a restore rendezvous grant stays valid from its issue: long enough
 /// that a restore works for years after the last device went silent. The owner
 /// renews it while the friendship lasts; an unfriend or block revokes it at
@@ -379,6 +391,19 @@ mod tests {
             relay_urls: RelayUrls::new(vec![]).unwrap(),
             holder_proof: [5; 32],
         }
+    }
+
+    /// A locator that can still be live is never called over: not by the longest lifetime, nor
+    /// by a reader whose clock runs ahead within the allowed skew.
+    #[test]
+    fn a_locator_is_over_only_past_every_lifetime() {
+        let issued = 1_000_000;
+        let last = issued + RESTORE_LOCATOR_MAX_LIFETIME_MS + crate::limits::ALLOWED_CLOCK_SKEW_MS;
+        for now in [0, issued, last] {
+            assert!(!restore_locator_is_over(issued, now));
+        }
+        assert!(restore_locator_is_over(issued, last + 1));
+        assert!(!restore_locator_is_over(u64::MAX, u64::MAX));
     }
 
     #[test]

@@ -1336,16 +1336,24 @@ async fn a_former_friend_cannot_open_a_later_restore_locator_but_a_current_one_c
             1,
             "block={block}: the next grant pass moves to a new generation"
         );
-        let parked = alice
-            .app
-            .store()
-            .restore_parked_packet()
-            .unwrap()
-            .expect("the new generation is parked");
+        let registry: Arc<dyn ShortCodeRegistry> = Arc::new(MemoryShortCodeRegistry::default());
+        let look = crate::account_restore::parked_record::look(
+            &Arc::downgrade(&alice.app),
+            registry.as_ref(),
+            &secrets(ALICE_WORDS),
+            alice.account_id,
+            endpoint_id(0x65),
+        )
+        .await;
+        assert!(
+            matches!(
+                look,
+                crate::account_restore::parked_record::Look::Settled(_)
+            ),
+            "the new generation is parked"
+        );
 
         // Every device of Alice is gone; a new one restores from her words alone.
-        let registry: Arc<dyn ShortCodeRegistry> = Arc::new(MemoryShortCodeRegistry::default());
-        registry.publish_packet(&parked).await.unwrap();
         let claimant = hub_net::EndpointConfig::new(
             hub_net::IrohSecretKey::from_bytes(&[0x66; 32]),
             EndpointMode::LocalOnly,
@@ -2204,3 +2212,6 @@ async fn the_search_seals_for_the_friends_grants_until_a_revocation() {
     );
     claimant.close().await;
 }
+
+#[path = "friends_restore_again_tests.rs"]
+mod restore_again;
