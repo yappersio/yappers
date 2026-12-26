@@ -318,14 +318,15 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .account_id();
-            let peer = pair
+            // The request comes from B's own device: only one Send can answer is shown.
+            let requester = pair
                 .state_b
                 .app
                 .store()
                 .local_identity()
                 .unwrap()
-                .unwrap()
-                .account_id();
+                .unwrap();
+            let peer = requester.account_id();
             pair.state_a
                 .app
                 .store()
@@ -334,8 +335,8 @@ mod tests {
                     peer_account_id: peer,
                     request_id: [9; 16],
                     days: 30,
-                    requester_device_id: hub_core::ids::DeviceId::from_bytes([8; 32]),
-                    requester_device_generation: 1,
+                    requester_device_id: requester.device_id(),
+                    requester_device_generation: requester.device_generation(),
                     received_at_ms: hub_core::time::unix_now_ms().unwrap(),
                     state: hub_store::IncomingShareState::Pending,
                     decided_at_ms: None,
