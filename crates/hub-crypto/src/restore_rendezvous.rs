@@ -296,6 +296,22 @@ impl RestoreRendezvousSecrets {
         )
     }
 
+    /// The locator body `sealed` (a record's decoded TXT payload) carries, whatever generation
+    /// it was sealed at: the account's own devices tell a live restore of the account from one
+    /// that ended.
+    pub fn open_locator(&self, sealed: &[u8]) -> Result<RestoreLocatorBody, CryptoError> {
+        let Some(RestoreRecordKind::Locator(generation)) = restore_record_kind(sealed) else {
+            return Err(CryptoError::PayloadDecryptionFailed);
+        };
+        open_sealed_locator(
+            &self.seal_key_for(generation),
+            generation,
+            &self.locator_key(),
+            self.account,
+            sealed,
+        )
+    }
+
     /// Whether `hint`'s proof is the one its holder account's secret makes for this account's
     /// restore at `claimant_endpoint_id`, whose locator is sealed at `sealed_generation`. Only a
     /// friend this account granted produces it, and only with a grant of that generation or a
@@ -383,7 +399,23 @@ pub fn open_restore_locator(
     {
         return Err(CryptoError::PayloadDecryptionFailed);
     }
-    let seal_key = step_down_seal_key(&grant.seal_key, grant.generation - generation);
+    open_sealed_locator(
+        &step_down_seal_key(&grant.seal_key, grant.generation - generation),
+        generation,
+        &grant.locator_key,
+        grant.owner,
+        sealed,
+    )
+}
+
+/// Opens a record of the locator layout with the seal key of its own `generation`.
+fn open_sealed_locator(
+    seal_key: &[u8; 32],
+    generation: u32,
+    locator_key: &[u8; 32],
+    account: AccountId,
+    sealed: &[u8],
+) -> Result<RestoreLocatorBody, CryptoError> {
     let (_, sealed) = sealed.split_at(GENERATION_BYTES);
     let (nonce, rest) = sealed.split_at(SEAL_NONCE_BYTES);
     let (ciphertext, tag) = rest.split_at(rest.len() - SEAL_TAG_BYTES);
@@ -398,14 +430,14 @@ pub fn open_restore_locator(
         .map_err(|_| CryptoError::EncryptionKeyConstructionFailed)?
         .decrypt_inout_detached(
             &XNonce::from(nonce),
-            &seal_aad(&grant.locator_key, generation),
+            &seal_aad(locator_key, generation),
             (&mut plaintext[..]).into(),
             &Tag::from(tag),
         )
         .map_err(|_| CryptoError::PayloadDecryptionFailed)?;
     let body: RestoreLocatorBody =
         decode_canonical_body(&plaintext).map_err(|_| CryptoError::InvalidProtocolBody)?;
-    if body.account_id != grant.owner {
+    if body.account_id != account {
         return Err(CryptoError::SigningIdentityMismatch);
     }
     Ok(body)
@@ -1013,6 +1045,18 @@ mod tests {
                 locator
             );
         }
+        // The account's own devices open its locator at any generation, in any epoch, and no
+        // other account's.
+        let next_epoch = hub_core::restore_locator::RESTORE_SEAL_GENERATIONS;
+        for generation in [0, 2, 9, next_epoch, next_epoch + 1] {
+            assert_eq!(owner.open_locator(&sealed_at(generation)).unwrap(), locator);
+        }
+        assert!(
+            secrets("legal winner thank year wave sausage worth useful legal winner thank yellow")
+                .open_locator(&sealed_at(2))
+                .is_err()
+        );
+        assert!(owner.open_locator(&next_epoch.to_be_bytes()).is_err());
         assert_eq!(
             open_restore_locator(&former, &sealed_at(1)).unwrap(),
             locator

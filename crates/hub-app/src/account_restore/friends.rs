@@ -47,6 +47,7 @@ use hub_core::{
     restore_locator::{
         RESTORE_LOCATOR_LIFETIME_MS, RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE, RecoveryHolderHint,
         RestoreLocatorBody, RestoreRendezvousGrant, SignedRestoreRendezvousGrant,
+        restore_locator_is_over,
     },
     wire::{ContactState, ContentType, PayloadClass, WireVersion},
 };
@@ -917,6 +918,21 @@ pub(crate) enum ProbeOutcome {
     Undelivered,
 }
 
+/// What the last lookup of each friend's locator came to.
+type LastOutcomes = BTreeMap<AccountId, Result<ProbeOutcome, ShortCodeRegistryError>>;
+
+/// Records `outcome` as `peer`'s last one; whether the log should have it. A watch lookup comes
+/// back every few minutes for as long as this device holds the friend's backup, so it is said
+/// only when it differs from the last one.
+fn worth_saying(
+    last: &mut LastOutcomes,
+    peer: AccountId,
+    cause: ProbeCause,
+    outcome: Result<ProbeOutcome, ShortCodeRegistryError>,
+) -> bool {
+    last.insert(peer, outcome) != Some(outcome) || cause != ProbeCause::Watch
+}
+
 /// [`probe_within`] bounded by [`PROBE_TIMEOUT`].
 #[cfg(test)]
 pub(crate) async fn probe(
@@ -991,6 +1007,11 @@ async fn live_locator(
         // No restore runs. The owner signed this record; a friend keeps it on the relays, so
         // a restore after the owner's last device went silent still reads its generation.
         let _ = registry.publish_packet(&packet).await;
+        return Ok(None);
+    }
+    // The last locator of a restore that ended stays until the owner parks again. It may be
+    // sealed above this grant or in another epoch, so its age decides before it is opened.
+    if restore_locator_is_over(record.issued_at_ms, unix_now_ms_saturating()) {
         return Ok(None);
     }
     let locator = hub_crypto::open_restore_locator(grant, &record.sealed)
@@ -1328,6 +1349,8 @@ impl FriendRecoveryDiscovery {
             // again, and the undelivered lookups in a row so far.
             let mut retries = BTreeMap::<AccountId, tokio::time::Instant>::new();
             let mut undelivered = BTreeMap::<AccountId, u8>::new();
+            // What the last lookup of each friend came to.
+            let mut watched = LastOutcomes::new();
             // #32: once per start, the held grants' owners, paced like every lookup.
             if registry.is_some()
                 && let Some(app) = weak.upgrade()
@@ -1382,11 +1405,13 @@ impl FriendRecoveryDiscovery {
                         ProbeCause::Watch => WATCH_PROBE_DELAY,
                         ProbeCause::FailedDelivery => pacing.signal,
                     };
-                    tracing::info!(
-                        ?peer,
-                        ?cause,
-                        "restore: looking up a friend's restore locator"
-                    );
+                    if cause != ProbeCause::Watch {
+                        tracing::info!(
+                            ?peer,
+                            ?cause,
+                            "restore: looking up a friend's restore locator"
+                        );
+                    }
                     let at = (tokio::time::Instant::now() + lookup_delay(range, &mut OsEntropy))
                         .max(next_slot);
                     next_slot = at + pacing.spacing;
@@ -1460,7 +1485,11 @@ impl FriendRecoveryDiscovery {
                     },
                     Some(result) = active.join_next(), if !active.is_empty() => {
                         if let Ok((peer, cause, outcome)) = result {
+                            // The watch comes back every few minutes: it says what it found when
+                            // that changed.
+                            let repeated = !worth_saying(&mut watched, peer, cause, outcome);
                             match &outcome {
+                                _ if repeated => {}
                                 Ok(ProbeOutcome::Offered) => tracing::info!(?peer, ?cause, "restore: offered the held backup to a friend's restoring device"),
                                 Ok(ProbeOutcome::NoRestore) => tracing::info!(?peer, ?cause, "restore: a friend's restore locator shows no restore running"),
                                 Ok(ProbeOutcome::Undelivered) => tracing::info!(?peer, ?cause, "restore: a friend's restoring device did not take the hint"),
