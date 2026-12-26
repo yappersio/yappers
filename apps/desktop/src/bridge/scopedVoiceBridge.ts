@@ -166,6 +166,11 @@ export interface ScopedVoiceState {
   aiNoiseSuppression: boolean;
   /** The voice gate's sensitivity: `0..=100` percent of the meter's scale, `0` letting all through. */
   inputSensitivity: number;
+  /**
+   * Whether the echo canceller may hear the whole system's sound; `null` where there is nothing
+   * to choose (only macOS asks the person for it).
+   */
+  systemEcho: boolean | null;
   call: ScopedVoiceCall;
 }
 
@@ -352,6 +357,7 @@ export function parseScopedVoiceState(value: unknown): ScopedVoiceState {
       "outputDeviceId",
       "aiNoiseSuppression",
       "inputSensitivity",
+      "systemEcho",
       "call",
     ],
     "Scoped voice state",
@@ -374,6 +380,8 @@ export function parseScopedVoiceState(value: unknown): ScopedVoiceState {
     "Scoped voice state inputSensitivity",
     MAX_VOICE_INPUT_SENSITIVITY,
   );
+  const systemEcho = state.systemEcho;
+  if (systemEcho !== null) assertBoolean(systemEcho, "Scoped voice state systemEcho");
   return {
     channel,
     mediaActive: state.mediaActive,
@@ -385,6 +393,7 @@ export function parseScopedVoiceState(value: unknown): ScopedVoiceState {
     outputDeviceId: state.outputDeviceId,
     aiNoiseSuppression: state.aiNoiseSuppression,
     inputSensitivity: state.inputSensitivity,
+    systemEcho,
     call: parseScopedVoiceCall(state.call),
   };
 }
@@ -638,6 +647,12 @@ export async function scopedVoiceSetNoiseSuppression(enabled: boolean): Promise<
   return invoke<unknown>("scoped_voice_set_noise_suppression", { enabled }).then(
     parseScopedVoiceState,
   );
+}
+
+/** Lets the echo canceller hear the whole system's sound or not; a running call follows at once. */
+export async function scopedVoiceSetSystemEcho(enabled: boolean): Promise<ScopedVoiceState> {
+  assertBoolean(enabled, "enabled");
+  return invoke<unknown>("scoped_voice_set_system_echo", { enabled }).then(parseScopedVoiceState);
 }
 
 /**

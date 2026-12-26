@@ -7,7 +7,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Yappers uses the microphone for voice channels.</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Yappers shares what your Mac plays with the people watching your screen, without your call's voices.</string>
+	<string>Yappers shares what your Mac plays with the people watching your screen, without your call's voices, and keeps it out of your own microphone.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Yappers connects directly to your devices and friends on the same network, so messages and voice skip the relay.</string>
 	<key>NSAppSleepDisabled</key>

@@ -202,9 +202,27 @@ pub(crate) fn next_audio_session() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Whether the echo canceller takes the whole system's sound as its reference on this platform,
+/// so other apps' sound on the speakers does not leave through the microphone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Each platform makes one of them.
+pub(crate) enum SystemEcho {
+    /// It cannot.
+    Never,
+    /// By itself: the system asks for nothing.
+    Always,
+    /// Once the person turns it on: the system asks them for permission, and no public call
+    /// tells whether they gave it already.
+    Asked,
+}
+
 /// Lists and opens audio devices (see the module doc). Both may block on the
 /// system's audio stack, so callers run them on a blocking thread.
 pub(crate) trait VoiceAudioBackend: Send + Sync {
+    /// How the whole system's sound is had for the echo canceller here.
+    fn system_echo(&self) -> SystemEcho {
+        SystemEcho::Never
+    }
     fn open_with_purpose(
         &self,
         selection: &VoiceDeviceSelection,

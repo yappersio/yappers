@@ -148,6 +148,7 @@ export function voiceBackend(context) {
       outputDeviceId: voice.outputDeviceId,
       aiNoiseSuppression: voice.aiNoiseSuppression ?? false,
       inputSensitivity: voice.inputSensitivity ?? 0,
+      systemEcho: voice.systemEcho ?? null,
       call: { forwarded: false, relayingFor: 0, notice: null, ...voice.call },
     };
   }
@@ -338,6 +339,11 @@ export function voiceBackend(context) {
     },
     scoped_voice_set_noise_suppression(args) {
       state.voice.aiNoiseSuppression = args.enabled;
+      return stateView();
+    },
+    scoped_voice_set_system_echo(args) {
+      if ((state.voice.systemEcho ?? null) === null) refuse("scoped_invalid_input");
+      state.voice.systemEcho = args.enabled;
       return stateView();
     },
     scoped_voice_set_input_sensitivity(args) {

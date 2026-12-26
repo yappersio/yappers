@@ -298,6 +298,7 @@ export function createHarness(options: HarnessOptions = {}) {
         outputDeviceId: null,
         aiNoiseSuppression: false,
         inputSensitivity: 0,
+        systemEcho: null,
         call: { forwarded: false, relayingFor: 0, notice: null },
       };
       voiceStore.getState().applyVoice(++world.revision, voice);

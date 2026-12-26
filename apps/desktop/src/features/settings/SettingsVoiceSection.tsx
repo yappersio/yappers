@@ -5,6 +5,7 @@ import { NativeCaptureSwitch } from "../screenShare/NativeCaptureSwitch";
 import { ScopedVoiceMicTestPanel } from "../scopedSpaces/ScopedVoiceMicTestPanel";
 import { ScopedVoiceNoiseSuppression } from "../scopedSpaces/ScopedVoiceNoiseSuppression";
 import { ScopedVoiceSettings } from "../scopedSpaces/ScopedVoiceSettings";
+import { ScopedVoiceSystemEcho } from "../scopedSpaces/ScopedVoiceSystemEcho";
 import { SettingsGroup, SettingsPage } from "./SettingsPage";
 import { SettingsKeyboardGroup } from "./SettingsKeyboardGroup";
 import { PersonalSoundsSection } from "../soundboard/PersonalSoundsSection";
@@ -12,7 +13,8 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 /**
  * The settings page's own voice section (plan slice V9, design-system 10.12.5): the same device
- * and push-to-talk controls the voice panel's gear opens, the AI noise suppression switch, the
+ * and push-to-talk controls the voice panel's gear opens, the AI noise suppression switch, on a
+ * Mac the switch that keeps other apps' sound out of the microphone, the
  * microphone test (test round 1, T27: its level meter, sensitivity and Hear myself, running while
  * the section is open), Help relay streams (T13: this device passes the streams it watches on) and
  * the fixed mute/deafen keys. Kept on this device. "My sounds", the account's own soundboard
@@ -33,6 +35,7 @@ export function SettingsVoiceSection() {
       </SettingsGroup>
       <SettingsGroup>
         <ScopedVoiceNoiseSuppression />
+        <ScopedVoiceSystemEcho />
       </SettingsGroup>
       <SettingsGroup title={voice.soundboard.tabPersonal}>
         <PersonalSoundsSection />

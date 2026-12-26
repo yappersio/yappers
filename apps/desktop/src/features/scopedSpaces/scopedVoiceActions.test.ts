@@ -9,6 +9,7 @@ import {
   scopedVoiceSelectDevices,
   scopedVoiceSetFlags,
   scopedVoiceSetNoiseSuppression,
+  scopedVoiceSetSystemEcho,
   scopedVoiceSetPushToTalk,
   scopedVoiceSetTransmit,
   scopedVoiceSpeakers,
@@ -30,6 +31,7 @@ import {
   selectScopedVoiceDevices,
   sendScopedVoiceTransmit,
   setScopedVoiceNoiseSuppression,
+  setScopedVoiceSystemEcho,
   setScopedVoicePushToTalk,
   setScopedVoiceShortcut,
   toggleScopedVoiceFlag,
@@ -53,6 +55,7 @@ vi.mock("../../bridge/scopedVoiceBridge", () => ({
   scopedVoiceSelectDevices: vi.fn(),
   scopedVoiceSetFlags: vi.fn(),
   scopedVoiceSetNoiseSuppression: vi.fn(),
+  scopedVoiceSetSystemEcho: vi.fn(),
   scopedVoiceSetPushToTalk: vi.fn(),
   scopedVoiceSetTransmit: vi.fn(),
   scopedVoiceSpeakers: vi.fn(),
@@ -76,6 +79,7 @@ function voiceState(overrides: Partial<ScopedVoiceState> = {}): ScopedVoiceState
     outputDeviceId: null,
     aiNoiseSuppression: true,
     inputSensitivity: 0,
+    systemEcho: null,
     call: { forwarded: false, relayingFor: 0, notice: null },
     ...overrides,
   };
@@ -484,6 +488,26 @@ describe("devices", () => {
     await retryScopedVoiceMedia(store);
     expect(scopedVoiceSelectDevices).toHaveBeenCalledWith(null, "speakers");
     expect(store.getState().voice?.mediaError).toBeNull();
+  });
+});
+
+describe("other apps' sound", () => {
+  it("is turned on through the bridge, marked while it runs, and kept off when refused", async () => {
+    const { store } = stores(voiceState({ systemEcho: false }));
+    vi.mocked(scopedVoiceSetSystemEcho).mockReset().mockResolvedValue(
+      voiceState({ systemEcho: true }),
+    );
+    const running = setScopedVoiceSystemEcho(store, true);
+    expect(store.getState().pending).toBe("systemEcho");
+    await running;
+    expect(scopedVoiceSetSystemEcho).toHaveBeenCalledWith(true);
+    expect(store.getState().voice?.systemEcho).toBe(true);
+    expect(store.getState().pending).toBeNull();
+
+    vi.mocked(scopedVoiceSetSystemEcho).mockRejectedValue({ code: "scoped_storage_unavailable" });
+    await setScopedVoiceSystemEcho(store, false);
+    expect(store.getState().voice?.systemEcho).toBe(true);
+    expect(store.getState().errorCode).toBe("scoped_storage_unavailable");
   });
 });
 

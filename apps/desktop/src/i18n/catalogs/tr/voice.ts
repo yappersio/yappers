@@ -229,6 +229,9 @@ export const voiceMessages: MessageCatalog["voice"] = {
   aiNoiseSuppression: "Akıllı gürültü engelleme",
   aiNoiseSuppressionHint:
     "Klavye, vantilatör gibi gürültüleri bu cihazda temizler.",
+  systemEcho: "Diğer uygulamaların sesini temizle",
+  systemEchoHint:
+    "Bu Mac'te çalan müzik ve videolar mikrofonundan karşıya gitmez. macOS bir kez izin ister.",
   micTestTitle: "Mikrofon testi",
   micTestDescription:
     "Mikrofonunu denemek için konuş. Hiçbir şey gönderilmez.",

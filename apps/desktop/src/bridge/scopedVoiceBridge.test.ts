@@ -17,6 +17,7 @@ import {
   scopedVoiceSetFlags,
   scopedVoiceSetInputSensitivity,
   scopedVoiceSetNoiseSuppression,
+  scopedVoiceSetSystemEcho,
   scopedVoiceSetPeerVolume,
   scopedVoiceSetPushToTalk,
   scopedVoiceSetTransmit,
@@ -55,6 +56,7 @@ const joinedState = {
   outputDeviceId: "speakers",
   aiNoiseSuppression: true,
   inputSensitivity: 0,
+  systemEcho: null,
   call: { forwarded: false, relayingFor: 0, notice: null },
 };
 
@@ -69,6 +71,7 @@ const idleState = {
   outputDeviceId: null,
   aiNoiseSuppression: false,
   inputSensitivity: 35,
+  systemEcho: null,
   call: { forwarded: false, relayingFor: 0, notice: null },
 };
 
@@ -361,6 +364,8 @@ describe("state fields of the noise suppression and the sensitivity", () => {
       (({ inputSensitivity: _dropped, ...rest }) => rest)(joinedState),
     ],
     ["a non-boolean aiNoiseSuppression", { ...joinedState, aiNoiseSuppression: "on" }],
+    ["a missing systemEcho", (({ systemEcho: _dropped, ...rest }) => rest)(joinedState)],
+    ["a non-boolean systemEcho", { ...joinedState, systemEcho: "on" }],
     ["a sensitivity beyond 100", { ...joinedState, inputSensitivity: 101 }],
     ["a fractional sensitivity", { ...joinedState, inputSensitivity: 12.5 }],
     ["a negative sensitivity", { ...joinedState, inputSensitivity: -1 }],
@@ -383,6 +388,22 @@ describe("scopedVoiceSetNoiseSuppression", () => {
 
   it("refuses a value that is not a boolean before invoking", async () => {
     await expect(scopedVoiceSetNoiseSuppression("yes" as unknown as boolean)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("scopedVoiceSetSystemEcho", () => {
+  it("turns it on or off and returns the state", async () => {
+    vi.mocked(invoke).mockResolvedValue({ ...idleState, systemEcho: true });
+    await expect(scopedVoiceSetSystemEcho(true)).resolves.toEqual({
+      ...idleState,
+      systemEcho: true,
+    });
+    expect(invoke).toHaveBeenCalledWith("scoped_voice_set_system_echo", { enabled: true });
+  });
+
+  it("refuses a value that is not a boolean before invoking", async () => {
+    await expect(scopedVoiceSetSystemEcho("yes" as unknown as boolean)).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();
   });
 });

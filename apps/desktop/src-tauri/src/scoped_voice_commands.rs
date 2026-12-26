@@ -134,6 +134,17 @@ pub async fn scoped_voice_set_noise_suppression(
         .map_err(Into::into)
 }
 
+#[tauri::command]
+pub async fn scoped_voice_set_system_echo(
+    enabled: bool,
+    state: Active,
+) -> Result<ScopedVoiceStateResponse, CommandError> {
+    state
+        .scoped_voice_set_system_echo(enabled)
+        .await
+        .map_err(Into::into)
+}
+
 /// `commit` keeps the sensitivity across restarts; without it, a slider being
 /// dragged only applies it.
 #[tauri::command]

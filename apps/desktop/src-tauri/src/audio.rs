@@ -10,8 +10,8 @@ use hub_audio_platform::{
 
 use crate::voice_audio::SoundPreviewStreams;
 use crate::voice_audio::{
-    MicTestStreams, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError,
-    VoiceAudioFailure, VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault,
+    MicTestStreams, SystemEcho, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices,
+    VoiceAudioError, VoiceAudioFailure, VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault,
     VoiceTransmitGate,
 };
 #[cfg(any(target_os = "android", test))]
@@ -130,6 +130,18 @@ impl Drop for HubDesktopAudioBridge {
     }
 }
 
+/// Windows captures its own sound without asking. macOS from 14.2 asks the person, so it waits for
+/// the switch in the voice settings. A phone cancels its echo itself.
+fn system_echo() -> SystemEcho {
+    if cfg!(target_os = "windows") {
+        SystemEcho::Always
+    } else if cfg!(target_os = "macos") && hub_audio_platform::SystemAudioCapture::probe() {
+        SystemEcho::Asked
+    } else {
+        SystemEcho::Never
+    }
+}
+
 impl DesktopAudioBridge for HubDesktopAudioBridge {
     fn platform_fault(&self) -> Option<AudioStreamFault> {
         #[cfg(target_os = "android")]
@@ -160,6 +172,14 @@ impl DesktopAudioBridge for HubDesktopAudioBridge {
         self.media.is_stopped()
     }
 
+    fn wants_system_reference(&self) -> bool {
+        match system_echo() {
+            SystemEcho::Never => false,
+            SystemEcho::Always => true,
+            SystemEcho::Asked => self.media.settings().system_echo(),
+        }
+    }
+
     fn fail(&mut self, error: &DesktopAudioWorkerError) {
         self.fail_with_detail(error, None);
     }
@@ -174,12 +194,14 @@ impl DesktopAudioBridge for HubDesktopAudioBridge {
         }
     }
 
-    fn submit_capture(&mut self, frame: DesktopAudioCaptureFrame) -> bool {
+    fn submit_capture(&mut self, mut frame: DesktopAudioCaptureFrame) -> bool {
+        let reference = frame.take_reference();
         let (pcm, _, discontinuous) = frame.into_parts();
         let timestamp = self.media.next_capture_timestamp_us(discontinuous);
         let Ok(frame) = AudioCaptureFrame::new(pcm, timestamp) else {
             return false;
         };
+        let frame = frame.with_echo_reference(reference);
         let frame = if discontinuous {
             frame.with_discontinuity()
         } else {
@@ -272,6 +294,10 @@ impl PlatformVoiceAudio {
 }
 
 impl VoiceAudioBackend for PlatformVoiceAudio {
+    fn system_echo(&self) -> SystemEcho {
+        system_echo()
+    }
+
     fn open_with_purpose(
         &self,
         selection: &VoiceDeviceSelection,
