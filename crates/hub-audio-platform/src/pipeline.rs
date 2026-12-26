@@ -112,6 +112,12 @@ impl DesktopAudioPipeline {
         Ok(())
     }
 
+    /// How many capture frames [`Self::next_capture_frame`] has ready.
+    #[must_use]
+    pub fn capture_frames_ready(&self) -> usize {
+        self.capture_hub.len() / FRAME_SAMPLES_PER_CHANNEL
+    }
+
     pub fn next_capture_frame(&mut self) -> Option<Vec<i16>> {
         if self.capture_hub.len() < FRAME_SAMPLES_PER_CHANNEL {
             return None;

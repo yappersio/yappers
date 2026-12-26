@@ -7,11 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, FRAME_TIMESTAMP_STEP_US};
+use hub_audio::{EchoReference, FRAME_SAMPLES_PER_CHANNEL, FRAME_TIMESTAMP_STEP_US};
 
 use crate::{
     AudioCallbackReport, AudioFailureDetail, AudioPipelineError, AudioPlatformError,
     AudioStreamFault, DesktopAudioPipeline, DesktopAudioStreams, SelectedAudioDevices,
+    echo_reference::ReferenceFeed, system_tap::SystemTap,
 };
 
 /// The worker's native-device seam; CPAL desktop and Android voice-communication share all DSP.
@@ -22,6 +23,17 @@ pub trait AudioWorkerStreams: Send + 'static {
     fn drain_capture(&self, maximum: usize) -> Vec<f32>;
     fn queue_playback(&self, samples: &[f32]) -> usize;
     fn playback_queued(&self) -> usize;
+    /// What the output device played since the last look, silence included, mono at its rate,
+    /// `maximum` samples at most, for the echo canceller; `None` where the device does not tell
+    /// (a phone, whose system cancels the echo itself).
+    fn drain_played(&self, _maximum: usize) -> Option<Vec<f32>> {
+        None
+    }
+    /// The output is worn on the ears: no echo of other apps' sound to take off, and a tap of
+    /// it would only muffle the voice while the canceller finds that out.
+    fn output_is_worn(&self) -> bool {
+        false
+    }
     fn fault(&self) -> Option<AudioStreamFault>;
     fn callback_report(&self) -> AudioCallbackReport;
     /// Wakes `thread`, the worker, when capture samples land; a device without it wakes the
@@ -52,6 +64,12 @@ impl AudioWorkerStreams for DesktopAudioStreams {
     fn playback_queued(&self) -> usize {
         self.playback_queued()
     }
+    fn drain_played(&self, maximum: usize) -> Option<Vec<f32>> {
+        Some(self.drain_played(maximum))
+    }
+    fn output_is_worn(&self) -> bool {
+        self.output_is_worn()
+    }
     fn fault(&self) -> Option<AudioStreamFault> {
         self.fault()
     }
@@ -73,6 +91,9 @@ impl AudioWorkerStreams for DesktopAudioStreams {
 const WORKER_TICK: Duration = Duration::from_millis(10);
 const CAPTURE_DRAIN_MILLIS: u32 = 40;
 const PLAYBACK_PULL_FRAMES: usize = 4;
+/// How long a mute lasts before the tap of the system's output stops with it: push-to-talk
+/// does not start it anew with every word.
+const TAP_MUTE_GRACE: Duration = Duration::from_secs(5);
 
 pub trait DesktopAudioBridge: Send + 'static {
     /// A platform lifecycle/permission fault invalidates these streams while the media lives on.
@@ -81,6 +102,11 @@ pub trait DesktopAudioBridge: Send + 'static {
     }
     fn is_muted(&self) -> bool;
     fn is_stopped(&self) -> bool;
+    /// Whether the echo canceller may take the whole system's output as its reference now: only
+    /// in a call, and only where the person was asked if the system asks for it.
+    fn wants_system_reference(&self) -> bool {
+        false
+    }
     /// The worker ended on `error` (a device fault, among others), on its
     /// own thread; what that means for the bridge's side is the bridge's
     /// call: a voice media runs on and the devices are reopened.
@@ -101,9 +127,16 @@ pub struct DesktopAudioCaptureFrame {
     pcm: Vec<i16>,
     capture_timestamp_us: u64,
     discontinuous: bool,
+    reference: Option<EchoReference>,
 }
 
 impl DesktopAudioCaptureFrame {
+    /// What the speakers played meanwhile, for the echo canceller alone; `None` where the
+    /// device does not tell.
+    pub fn take_reference(&mut self) -> Option<EchoReference> {
+        self.reference.take()
+    }
+
     #[must_use]
     pub fn pcm(&self) -> &[i16] {
         &self.pcm
@@ -231,6 +264,12 @@ fn run_worker(
     }
 }
 
+/// Whether the tap of the system's whole output runs now: only for a call that asked for it, with
+/// a microphone open that is not muted for long, and not where the output is worn on the ears.
+fn tap_wanted(microphone: bool, worn: bool, muted_for: Option<Duration>, asked: bool) -> bool {
+    asked && microphone && !worn && muted_for.is_none_or(|muted| muted < TAP_MUTE_GRACE)
+}
+
 /// Moves audio between the devices and the bridge until the worker stops or fails.
 fn pump(
     streams: &impl AudioWorkerStreams,
@@ -246,6 +285,15 @@ fn pump(
     // session's sequence runs on, so its first frame is a discontinuity for the receiver.
     let mut discontinuous = true;
     let mut previous_callback = streams.callback_report();
+    let selected = streams.selected_devices();
+    let mut references = ReferenceFeed::new(selected.output_sample_rate_hz)?;
+    let microphone = selected.input_device_id.is_some();
+    // As much time as one pass takes of the capture, so a backlog of both is worked off in step.
+    let max_played_drain = usize::try_from(selected.output_sample_rate_hz / 1_000)
+        .map_err(|_| DesktopAudioWorkerError::SampleRate)?
+        * CAPTURE_DRAIN_MILLIS as usize;
+    let mut tap: Option<SystemTap> = None;
+    let mut muted_since: Option<Instant> = None;
     streams.wake_on_capture(thread::current());
 
     while !stop.load(Ordering::Acquire) && !bridge.is_stopped() {
@@ -266,15 +314,56 @@ fn pump(
         }
         previous_callback = callback;
 
-        if bridge.is_muted() {
-            let _ = streams.drain_capture(usize::MAX);
-            pipeline.clear_capture();
+        let muted = bridge.is_muted();
+        let played = streams.drain_played(if muted { usize::MAX } else { max_played_drain });
+        let told = played.is_some();
+        if let Some(played) = played.filter(|_| microphone) {
+            references.played(&played)?;
+        }
+        if muted {
+            muted_since.get_or_insert_with(Instant::now);
+        } else {
+            muted_since = None;
+        }
+        let wanted = told
+            && tap_wanted(
+                microphone,
+                streams.output_is_worn(),
+                muted_since.map(|since| since.elapsed()),
+                bridge.wants_system_reference(),
+            );
+        if wanted && tap.is_none() {
+            tap = SystemTap::new();
+        }
+        if let Some(tap) = &tap {
+            tap.set_wanted(wanted);
+            references.tapped(&tap.drain());
+        }
+        if muted {
+            // The time runs on as silence, frame by frame with what was played meanwhile, so
+            // the unmute finds the echo canceller aligned as the mute left it. Nothing the
+            // microphone heard is kept.
+            let heard = streams.drain_capture(usize::MAX).len();
+            pipeline.push_capture(&vec![0.0; heard])?;
+            loop {
+                let ready = pipeline.capture_frames_ready();
+                if ready == 0 {
+                    break;
+                }
+                let _ = pipeline.next_capture_frame();
+                let _ = references.take(ready);
+            }
             discontinuous = true;
             next_timestamp_us = None;
         } else {
             let capture = streams.drain_capture(max_capture_drain);
             pipeline.push_capture(&capture)?;
-            while let Some(pcm) = pipeline.next_capture_frame() {
+            loop {
+                let ready = pipeline.capture_frames_ready();
+                let Some(pcm) = pipeline.next_capture_frame() else {
+                    break;
+                };
+                let reference = told.then(|| references.take(ready));
                 // Restarted from the clock, never behind the last frame's step.
                 let timestamp = *next_timestamp_us.get_or_insert_with(|| {
                     u64::try_from(started.elapsed().as_micros())
@@ -287,6 +376,7 @@ fn pump(
                     pcm,
                     capture_timestamp_us: timestamp,
                     discontinuous,
+                    reference,
                 });
                 next_timestamp_us =
                     (!discontinuous).then(|| timestamp.saturating_add(FRAME_TIMESTAMP_STEP_US));
@@ -342,6 +432,8 @@ pub enum DesktopAudioWorkerError {
     Platform(#[from] crate::AudioPlatformError),
     #[error(transparent)]
     Pipeline(#[from] AudioPipelineError),
+    #[error(transparent)]
+    Reference(#[from] crate::ResamplerError),
 }
 
 #[cfg(test)]
@@ -352,6 +444,8 @@ mod tests {
 
     struct FakeStreams {
         capture: Arc<CallbackRing>,
+        /// `None` as on a phone, whose device does not tell what it played.
+        played: Option<Arc<CallbackRing>>,
         selected: SelectedAudioDevices,
     }
 
@@ -374,6 +468,9 @@ mod tests {
         fn playback_queued(&self) -> usize {
             0
         }
+        fn drain_played(&self, maximum: usize) -> Option<Vec<f32>> {
+            Some(self.played.as_ref()?.drain(maximum))
+        }
         fn fault(&self) -> Option<AudioStreamFault> {
             None
         }
@@ -389,7 +486,11 @@ mod tests {
     struct FakeBridge {
         muted: Arc<AtomicBool>,
         frames: Arc<Mutex<Vec<(u64, bool)>>>,
+        /// Each frame's sound and what the speakers played with it.
+        heard: Arc<Mutex<Vec<Heard>>>,
     }
+
+    type Heard = (Vec<i16>, Option<EchoReference>);
 
     impl DesktopAudioBridge for FakeBridge {
         fn is_muted(&self) -> bool {
@@ -399,7 +500,12 @@ mod tests {
             false
         }
         fn fail(&mut self, _error: &DesktopAudioWorkerError) {}
-        fn submit_capture(&mut self, frame: DesktopAudioCaptureFrame) -> bool {
+        fn submit_capture(&mut self, mut frame: DesktopAudioCaptureFrame) -> bool {
+            let reference = frame.take_reference();
+            self.heard
+                .lock()
+                .unwrap()
+                .push((frame.pcm.clone(), reference));
             let mut frames = self.frames.lock().unwrap();
             frames.push((frame.capture_timestamp_us, frame.discontinuous));
             true
@@ -407,6 +513,132 @@ mod tests {
         fn try_next_playout(&mut self) -> Option<DesktopAudioPlayoutFrame> {
             None
         }
+    }
+
+    fn streams(capture: &Arc<CallbackRing>, played: Option<&Arc<CallbackRing>>) -> FakeStreams {
+        FakeStreams {
+            capture: Arc::clone(capture),
+            played: played.map(Arc::clone),
+            selected: SelectedAudioDevices {
+                input_device_id: Some("in".into()),
+                output_device_id: "out".into(),
+                input_sample_rate_hz: 48_000,
+                output_sample_rate_hz: 48_000,
+                input_channels: 1,
+                output_channels: 1,
+                input_sample_format: AudioSampleFormat::F32,
+                output_sample_format: AudioSampleFormat::F32,
+            },
+        }
+    }
+
+    /// Plays and records 10 ms blocks side by side as two devices do: block `n` plays the level
+    /// `n / 1000`, and the microphone hears the same, or `mic`.
+    fn run_devices(
+        capture: &CallbackRing,
+        played: &CallbackRing,
+        blocks: std::ops::Range<usize>,
+        mic: Option<f32>,
+    ) {
+        for block in blocks {
+            let level = block as f32 / 1_000.0;
+            played.push(&[level; 480]);
+            capture.push_interleaved_mono(&[mic.unwrap_or(level); 480], 1);
+            thread::sleep(Duration::from_millis(2));
+        }
+        thread::sleep(Duration::from_millis(60));
+    }
+
+    /// The block a sample was played or heard in (see [`run_devices`]).
+    fn block_of(sample: i16) -> f32 {
+        f32::from(sample) / f32::from(i16::MAX) * 1_000.0
+    }
+
+    /// Each capture frame brings what the output played since the last one; a mute moves
+    /// neither against the other, and nothing the microphone heard while muted ever comes.
+    #[test]
+    fn capture_and_reference_stay_a_pair_through_a_mute() {
+        let capture = Arc::new(CallbackRing::new(48_000));
+        let played = Arc::new(CallbackRing::new(48_000));
+        let bridge = FakeBridge::default();
+        let worker =
+            DesktopAudioWorker::spawn(streams(&capture, Some(&played)), bridge.clone()).unwrap();
+        // Muted for 60 blocks, then for two, too few to look like capture that was lost.
+        let mut spoken = Vec::new();
+        for (open, muted) in [(1..41, 41..101), (101..181, 181..183), (183..263, 263..263)] {
+            let from = bridge.heard.lock().unwrap().len();
+            run_devices(&capture, &played, open, None);
+            let to = bridge.heard.lock().unwrap().len();
+            spoken.push(from..to);
+            bridge.muted.store(true, Ordering::Release);
+            thread::sleep(Duration::from_millis(40));
+            run_devices(&capture, &played, muted, Some(0.9));
+            assert_eq!(
+                bridge.heard.lock().unwrap().len(),
+                to,
+                "nothing leaves a muted microphone"
+            );
+            bridge.muted.store(false, Ordering::Release);
+            thread::sleep(Duration::from_millis(40));
+        }
+        worker.shutdown().unwrap();
+
+        let heard = bridge.heard.lock().unwrap();
+        let loudest = heard.iter().flat_map(|(pcm, _)| pcm).max().unwrap();
+        assert!(
+            block_of(*loudest) < 300.0,
+            "what was said while muted stays unheard: {loudest}"
+        );
+        for frames in spoken {
+            assert!(frames.len() > 10, "{frames:?}");
+            let heard = &heard[frames];
+            // As much was played as was recorded: a surplus would stay in the echo canceller as
+            // delay for the rest of the call.
+            let blocks: usize = heard
+                .iter()
+                .map(|(_, reference)| reference.as_ref().unwrap().pcm().len() / 480)
+                .sum();
+            assert!(
+                blocks.abs_diff(2 * heard.len()) <= 1,
+                "{blocks} blocks for {} frames",
+                heard.len()
+            );
+            // And it is the sound of the same moment, give or take the resampler and a callback.
+            let (pcm, reference) = &heard[heard.len() / 2];
+            let last = reference.as_ref().unwrap().pcm().last().unwrap();
+            let ahead = block_of(*last) - block_of(*pcm.last().unwrap());
+            assert!((-0.1..=2.1).contains(&ahead), "{ahead} blocks ahead");
+        }
+    }
+
+    #[test]
+    fn a_device_that_does_not_tell_what_it_played_brings_no_reference() {
+        let capture = Arc::new(CallbackRing::new(48_000));
+        let bridge = FakeBridge::default();
+        let worker = DesktopAudioWorker::spawn(streams(&capture, None), bridge.clone()).unwrap();
+        capture.push_interleaved_mono(&[0.1_f32; FRAME_SAMPLES_PER_CHANNEL * 4], 1);
+        wait_for_frames(&bridge, 2);
+        worker.shutdown().unwrap();
+        let heard = bridge.heard.lock().unwrap();
+        assert!(!heard.is_empty() && heard.iter().all(|(_, reference)| reference.is_none()));
+    }
+
+    /// The system's sound is heard only for a call that asked, by an open microphone.
+    #[test]
+    fn the_tap_runs_only_for_a_call_with_an_open_microphone() {
+        assert!(tap_wanted(true, false, None, true));
+        assert!(!tap_wanted(true, false, None, false), "nobody asked");
+        assert!(!tap_wanted(false, false, None, true), "no microphone");
+        assert!(!tap_wanted(true, true, None, true), "headphones");
+        assert!(tap_wanted(true, false, Some(Duration::from_secs(1)), true));
+        assert!(
+            !tap_wanted(true, false, Some(TAP_MUTE_GRACE), true),
+            "muted"
+        );
+        assert!(
+            !FakeBridge::default().wants_system_reference(),
+            "a bridge asks by itself"
+        );
     }
 
     fn wait_for_frames(bridge: &FakeBridge, count: usize) -> Vec<(u64, bool)> {
@@ -425,19 +657,7 @@ mod tests {
     #[test]
     fn a_frame_after_a_mute_is_stamped_from_the_clock_and_marked_discontinuous() {
         let capture = Arc::new(CallbackRing::new(48_000));
-        let streams = FakeStreams {
-            capture: Arc::clone(&capture),
-            selected: SelectedAudioDevices {
-                input_device_id: Some("in".into()),
-                output_device_id: "out".into(),
-                input_sample_rate_hz: 48_000,
-                output_sample_rate_hz: 48_000,
-                input_channels: 1,
-                output_channels: 1,
-                input_sample_format: AudioSampleFormat::F32,
-                output_sample_format: AudioSampleFormat::F32,
-            },
-        };
+        let streams = streams(&capture, None);
         let bridge = FakeBridge::default();
         let worker = DesktopAudioWorker::spawn(streams, bridge.clone()).unwrap();
         // The resampler holds a little back: four frames' worth gives at least two frames.

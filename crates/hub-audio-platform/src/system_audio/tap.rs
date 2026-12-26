@@ -1,5 +1,6 @@
 //! macOS: what the system plays, from a Core Audio process tap of every
-//! process but this one (macOS 14.2 and later; see the parent module).
+//! process but this one (macOS 14.2 and later; see the parent module). The
+//! echo canceller's tap ([`Scope::Whole`]) leaves out none.
 //!
 //! - The tap leaves out this process, which plays the call's voices, so a
 //!   viewer never hears itself again. The page's own sounds play from
@@ -76,7 +77,7 @@ use objc2_core_audio_types::{
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFType};
 use objc2_foundation::{NSArray, NSNumber, NSString, NSUUID};
 
-use super::{SystemAudioError, SystemAudioSink, assembler::FrameAssembler};
+use super::{Scope, SystemAudioError, SystemAudioSink, assembler::FrameAssembler};
 use crate::{callback_ring::CallbackRing, resampler::MonoResampler};
 
 #[path = "tap_listeners.rs"]
@@ -117,10 +118,25 @@ impl Capture {
     /// Starts the capture thread, which sets the tap up: this returns at
     /// once, as the tap's first start waits on the person's permission.
     pub(super) fn start(sink: Box<dyn SystemAudioSink>) -> Result<Self, SystemAudioError> {
+        Self::start_scope(sink, Scope::Others)
+    }
+
+    /// As [`Self::start`], of everything the system plays.
+    pub(super) fn start_whole(sink: Box<dyn SystemAudioSink>) -> Result<Self, SystemAudioError> {
+        Self::start_scope(sink, Scope::Whole)
+    }
+
+    fn start_scope(sink: Box<dyn SystemAudioSink>, scope: Scope) -> Result<Self, SystemAudioError> {
         if !probe() {
             return Err(SystemAudioError::Unsupported);
         }
-        Self::start_with(sink, SystemTaps::default())
+        Self::start_with(
+            sink,
+            SystemTaps {
+                scope,
+                changes: listeners::Changes::default(),
+            },
+        )
     }
 
     fn start_with<T: Taps + Send + 'static>(
@@ -177,6 +193,8 @@ struct InputFormat {
 trait Taps {
     type Tap;
     type Watch;
+    /// What the taps take, and so how it is handed on.
+    fn scope(&self) -> Scope;
     fn watch(&self) -> Result<Self::Watch, SystemAudioError>;
     fn refresh(&self, watch: &mut Self::Watch);
     fn changed(&self) -> bool;
@@ -192,14 +210,18 @@ trait Taps {
 }
 
 /// The system's process taps.
-#[derive(Default)]
 struct SystemTaps {
+    scope: Scope,
     changes: listeners::Changes,
 }
 
 impl Taps for SystemTaps {
     type Tap = TapStream;
     type Watch = listeners::Processes;
+
+    fn scope(&self) -> Scope {
+        self.scope
+    }
 
     fn watch(&self) -> Result<Self::Watch, SystemAudioError> {
         listeners::Processes::new(&self.changes)
@@ -215,7 +237,7 @@ impl Taps for SystemTaps {
         &mut self,
         ring: &Arc<CallbackRing>,
     ) -> Result<(TapStream, InputFormat), SystemAudioError> {
-        let stream = TapStream::open(ring, &self.changes)?;
+        let stream = TapStream::open(ring, self.scope, &self.changes)?;
         let format = stream.format;
         Ok((stream, format))
     }
@@ -370,7 +392,7 @@ impl<Tap> Running<Tap> {
         ring: &Arc<CallbackRing>,
     ) -> Result<Self, SystemAudioError> {
         let (tap, format) = taps.open(ring)?;
-        let convert = Converter::new(format.rate_hz)?;
+        let convert = Converter::new(format.rate_hz, taps.scope().assembler())?;
         Ok(Self {
             tap,
             format,
@@ -393,16 +415,19 @@ struct TapStream {
 }
 
 impl TapStream {
-    /// Sets up a tap of every process but this one, and starts its device's
-    /// IO into `ring`.
+    /// Sets up a tap of every process but this one, or of every one, as
+    /// `scope` says, and starts its device's IO into `ring`.
     fn open(
         ring: &Arc<CallbackRing>,
+        scope: Scope,
         changes: &listeners::Changes,
     ) -> Result<Self, SystemAudioError> {
-        // Without this process's own object its voices would be captured:
-        // no tap then, as there is no plain loopback (the parent module).
-        let own = own_process().ok_or(SystemAudioError::Setup)?;
-        let mut stream = Self::build(&[own])?;
+        let mut stream = match scope {
+            // Without this process's own object its voices would be captured:
+            // no tap then, as there is no plain loopback (the parent module).
+            Scope::Others => Self::build(&[own_process().ok_or(SystemAudioError::Setup)?])?,
+            Scope::Whole => Self::build(&[])?,
+        };
         stream.format_listener =
             Some(changes.listen(stream.input, kAudioStreamPropertyVirtualFormat)?);
         let ring = Arc::clone(ring);
@@ -534,7 +559,7 @@ fn aggregate_description(tap_uid: &NSString) -> CFRetained<CFDictionary<CFString
         "computer.iroh.hub.system-audio.{}",
         NSUUID::new().UUIDString()
     ));
-    let name = CFString::from_str("Yappers screen share sound");
+    let name = CFString::from_str("Yappers system sound");
     let sub_taps = CFArray::from_objects(&[&*sub_tap]);
     CFDictionary::from_slices(
         &[
@@ -780,7 +805,7 @@ struct Output {
 }
 
 impl Converter {
-    fn new(rate_hz: u32) -> Result<Self, SystemAudioError> {
+    fn new(rate_hz: u32, assembler: FrameAssembler) -> Result<Self, SystemAudioError> {
         let resample = if rate_hz == SAMPLE_RATE_HZ {
             None
         } else {
@@ -795,7 +820,7 @@ impl Converter {
             left: Vec::new(),
             right: Vec::new(),
             out: Output {
-                assembler: FrameAssembler::default(),
+                assembler,
                 start_us: host_now_us().max(1),
                 frames: 0,
             },
@@ -1106,6 +1131,9 @@ mod tests {
     impl Taps for FakeTaps {
         type Tap = FakeTap;
         type Watch = ();
+        fn scope(&self) -> Scope {
+            Scope::Others
+        }
         fn watch(&self) -> Result<(), SystemAudioError> {
             Ok(())
         }
@@ -1306,7 +1334,7 @@ mod tests {
 
     #[test]
     fn the_tap_at_44_1_khz_becomes_20_ms_frames_at_48_khz_on_its_own_clock() {
-        let mut convert = Converter::new(44_100).unwrap();
+        let mut convert = Converter::new(44_100, Scope::Others.assembler()).unwrap();
         let mut sink = Recorder(Vec::new());
         let start = convert.out.start_us;
         // One second of a quiet tone, in 10 ms packets as the thread drains.
@@ -1336,7 +1364,7 @@ mod tests {
 
     #[test]
     fn the_tap_at_48_khz_is_handed_on_as_it_is() {
-        let mut convert = Converter::new(48_000).unwrap();
+        let mut convert = Converter::new(48_000, Scope::Others.assembler()).unwrap();
         let mut sink = Recorder(Vec::new());
         assert!(convert.feed(&[0.5; 960 * 2], &mut sink));
         assert_eq!(sink.0.len(), 1);

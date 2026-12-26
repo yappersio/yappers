@@ -557,7 +557,8 @@ fn worker_voice_error(error: &DesktopAudioWorkerError) -> VoiceAudioError {
         | DesktopAudioWorkerError::Panicked
         | DesktopAudioWorkerError::SampleRate
         | DesktopAudioWorkerError::PlayoutSamples(_)
-        | DesktopAudioWorkerError::Pipeline(_) => VoiceAudioError::Failed,
+        | DesktopAudioWorkerError::Pipeline(_)
+        | DesktopAudioWorkerError::Reference(_) => VoiceAudioError::Failed,
     }
 }
 

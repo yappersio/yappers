@@ -7,12 +7,14 @@
 mod callback_ring;
 mod device_watch;
 mod devices;
+mod echo_reference;
 mod mic_test;
 mod native_buffers;
 mod pipeline;
 mod resampler;
 mod streams;
 mod system_audio;
+mod system_tap;
 
 pub use device_watch::AudioDeviceWatch;
 pub use devices::{

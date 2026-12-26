@@ -43,7 +43,7 @@ use windows::{
     core::{IUnknown, Interface, PCWSTR},
 };
 
-use super::{SystemAudioError, SystemAudioSink, assembler::FrameAssembler};
+use super::{Scope, SystemAudioError, SystemAudioSink};
 
 /// How long activating the capture may take before it counts as failed.
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -61,6 +61,9 @@ const BUFFER_DURATION_HNS: i64 = 200_000;
 const CHANNELS: u16 = 2;
 const SAMPLE_RATE_HZ: u32 = 48_000;
 const BYTES_PER_SAMPLE: u16 = 2;
+/// The kernel's own process, which plays nothing: leaving out its tree leaves out no app, so
+/// the capture takes everything on every output (Chrome's all-devices loopback does the same).
+const SYSTEM_PROCESS_ID: u32 = 4;
 
 /// A Win32 event, closed when dropped.
 struct Event(HANDLE);
@@ -162,15 +165,19 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for CompletionHandler_Impl {
 }
 
 /// Activates and sets up a capture client of the process-loopback device
-/// that leaves out this process's tree. Must run in the multithreaded
-/// apartment.
-fn activate() -> Result<IAudioClient, SystemAudioError> {
+/// that leaves out this process's tree or, for the whole system, nothing.
+/// Must run in the multithreaded apartment.
+fn activate(scope: Scope) -> Result<IAudioClient, SystemAudioError> {
+    let left_out = match scope {
+        // SAFETY: no preconditions.
+        Scope::Others => unsafe { GetCurrentProcessId() },
+        Scope::Whole => SYSTEM_PROCESS_ID,
+    };
     let mut parameters = AUDIOCLIENT_ACTIVATION_PARAMS {
         ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
         Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
             ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
-                // SAFETY: no preconditions.
-                TargetProcessId: unsafe { GetCurrentProcessId() },
+                TargetProcessId: left_out,
                 ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
             },
         },
@@ -278,7 +285,7 @@ pub(super) fn probe() -> bool {
         .name("hub-system-audio-probe".to_owned())
         .spawn(|| {
             let _apartment = Apartment::enter()?;
-            activate().map(drop)
+            activate(Scope::Others).map(drop)
         });
     checked
         .ok()
@@ -296,12 +303,21 @@ pub(super) struct Capture {
 impl Capture {
     /// Starts the capture thread and waits until it runs, or failed to.
     pub(super) fn start(sink: Box<dyn SystemAudioSink>) -> Result<Self, SystemAudioError> {
+        Self::start_scope(sink, Scope::Others)
+    }
+
+    /// As [`Self::start`], of everything the system plays.
+    pub(super) fn start_whole(sink: Box<dyn SystemAudioSink>) -> Result<Self, SystemAudioError> {
+        Self::start_scope(sink, Scope::Whole)
+    }
+
+    fn start_scope(sink: Box<dyn SystemAudioSink>, scope: Scope) -> Result<Self, SystemAudioError> {
         let stop = Arc::new(Event::new()?);
         let (ready, started) = sync_channel(1);
         let thread_stop = Arc::clone(&stop);
         let thread = thread::Builder::new()
             .name("hub-system-audio".to_owned())
-            .spawn(move || run(&thread_stop, sink, &ready))
+            .spawn(move || run(&thread_stop, sink, scope, &ready))
             .map_err(|_| SystemAudioError::Thread)?;
         match started.recv_timeout(ACTIVATION_TIMEOUT + Duration::from_secs(1)) {
             Ok(Ok(())) => Ok(Self {
@@ -343,6 +359,7 @@ impl Drop for Capture {
 fn run(
     stop: &Event,
     mut sink: Box<dyn SystemAudioSink>,
+    scope: Scope,
     ready: &SyncSender<Result<(), SystemAudioError>>,
 ) {
     let apartment = match Apartment::enter() {
@@ -352,7 +369,7 @@ fn run(
             return;
         }
     };
-    let first = match start_capture() {
+    let first = match start_capture(scope) {
         Ok(running) => running,
         Err(error) => {
             let _ = ready.try_send(Err(error));
@@ -365,7 +382,7 @@ fn run(
     let mut pause = FIRST_RESTART;
     while let Some((client, capture, packets)) = running.take() {
         let started = Instant::now();
-        let failed = wanted && read(stop, &packets, &capture, sink.as_mut()).is_err();
+        let failed = wanted && read(stop, &packets, &capture, scope, sink.as_mut()).is_err();
         // SAFETY: the client was started by `start_capture`.
         let _ = unsafe { client.Stop() };
         drop((capture, client, packets));
@@ -375,7 +392,7 @@ fn run(
         if started.elapsed() >= STABLE_CAPTURE {
             pause = FIRST_RESTART;
         }
-        running = restart(stop, &mut pause);
+        running = restart(stop, scope, &mut pause);
         wanted = true;
     }
     drop(apartment);
@@ -386,6 +403,7 @@ fn run(
 /// or the wait itself fails.
 fn restart(
     stop: &Event,
+    scope: Scope,
     pause: &mut Duration,
 ) -> Option<(IAudioClient, IAudioCaptureClient, Event)> {
     loop {
@@ -396,7 +414,7 @@ fn restart(
             return None;
         }
         *pause = (*pause * 2).min(MAX_RESTART);
-        if let Ok(running) = start_capture() {
+        if let Ok(running) = start_capture(scope) {
             return Some(running);
         }
     }
@@ -405,9 +423,11 @@ fn restart(
 /// Activates the capture, points it at an event and starts it. The event is
 /// made first, so on every early return the client, dropped first, is
 /// released before the event it was given is closed.
-fn start_capture() -> Result<(IAudioClient, IAudioCaptureClient, Event), SystemAudioError> {
+fn start_capture(
+    scope: Scope,
+) -> Result<(IAudioClient, IAudioCaptureClient, Event), SystemAudioError> {
     let packets = Event::new()?;
-    let client = activate()?;
+    let client = activate(scope)?;
     // SAFETY: the event outlives the client, which is stopped and dropped
     // before it.
     unsafe { client.SetEventHandle(packets.0) }.map_err(|_| SystemAudioError::Setup)?;
@@ -425,10 +445,11 @@ fn read(
     stop: &Event,
     packets: &Event,
     capture: &IAudioCaptureClient,
+    scope: Scope,
     sink: &mut dyn SystemAudioSink,
 ) -> Result<(), SystemAudioError> {
     let started = Instant::now();
-    let mut assembler = FrameAssembler::default();
+    let mut assembler = scope.assembler();
     loop {
         // SAFETY: both handles are open for the whole loop.
         let woken = unsafe { WaitForMultipleObjects(&[stop.0, packets.0], false, INFINITE) };
@@ -532,6 +553,9 @@ mod tests {
             let capture = Capture::start(Box::new(|_frame: SystemAudioFrame| false))
                 .expect("a capture starts where the probe said yes");
             drop(capture);
+            let whole = Capture::start_whole(Box::new(|_frame: SystemAudioFrame| false))
+                .expect("and so does one of the whole system");
+            drop(whole);
         }
     }
 }
