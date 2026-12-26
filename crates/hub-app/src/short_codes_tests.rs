@@ -2093,6 +2093,46 @@ async fn a_friend_code_shows_within_seconds_of_the_network_coming_up() {
     assert!(relay.taken().is_empty(), "the relay still held it");
 }
 
+/// A new account's code goes out before its owner has given a name, and again with it: Home
+/// shows it at once, not after the records of the codes nobody waits for.
+#[tokio::test(start_paused = true)]
+async fn a_new_accounts_code_shows_at_once_after_the_name_is_given() {
+    use hub_net::short_code_registry::{
+        PkarrShortCodeRegistry, awaited,
+        test_support::{Health, SimulatedRelay},
+    };
+
+    let alice = running_account(ALICE_WORDS, "named-friend-code", 109).await;
+    let relay = SimulatedRelay::new(Health::Up);
+    let registry = Arc::new(PkarrShortCodeRegistry::over_simulated(&[&relay]));
+    let passing = tokio::spawn({
+        let app = Arc::clone(&alice.app);
+        let device = Arc::clone(&alice.device);
+        let registry = Arc::clone(&registry);
+        async move {
+            super::republish_pass(&app, registry.as_ref(), &device, true, None, NOW_MS).await;
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let before = relay.taken().len();
+    name_profile(&alice, "Alice");
+    let asked = tokio::time::Instant::now();
+    awaited(alice.app.short_codes().friend_code(
+        registry.as_ref(),
+        &alice.published_invite(),
+        NOW_MS,
+    ))
+    .await
+    .unwrap();
+    assert!(relay.taken().len() > before, "it went out with the name");
+    assert!(
+        asked.elapsed() < std::time::Duration::from_secs(1),
+        "{:?}",
+        asked.elapsed()
+    );
+    passing.await.unwrap();
+}
+
 /// The code asked for goes out first and alone; the other one follows
 /// through `publish_friend_code`, and a second ask, or an invite whose card
 /// differs in its device route alone, publishes nothing again.

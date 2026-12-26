@@ -16,7 +16,7 @@ use hub_core::{
     mailbox::request::FriendDiscovery,
 };
 use hub_crypto::{LOOKUP_TICKET_LIFETIME_MS, PermanentCode, ShortCode};
-use hub_net::short_code_registry::ShortCodeRegistry;
+use hub_net::short_code_registry::{ShortCodeRegistry, awaited};
 
 use crate::{
     AccountFriendControlError, AccountNetworkSupervisor, AccountNetworkSupervisorError, HubApp,
@@ -176,11 +176,13 @@ impl AccountShortCodeClient {
         policy: hub_core::bot_add::BotAddPolicy,
         now_ms: u64,
     ) -> Result<crate::BotAddCode, AccountShortCodeError> {
-        Ok(self
-            .app
-            .short_codes()
-            .bot_add_code(self.registry.as_ref(), invite, policy, now_ms)
-            .await?)
+        Ok(awaited(self.app.short_codes().bot_add_code(
+            self.registry.as_ref(),
+            invite,
+            policy,
+            now_ms,
+        ))
+        .await?)
     }
 
     /// The short friend code as of `now_ms`, with `invite` (a fresh friend
@@ -192,11 +194,12 @@ impl AccountShortCodeClient {
         invite: &FriendInvite,
         now_ms: u64,
     ) -> Result<ShortCode, AccountShortCodeError> {
-        let code = self
-            .app
-            .short_codes()
-            .friend_code(self.registry.as_ref(), invite, now_ms)
-            .await?;
+        let code = awaited(self.app.short_codes().friend_code(
+            self.registry.as_ref(),
+            invite,
+            now_ms,
+        ))
+        .await?;
         self.publish_in_background(FriendCodeForm::Permanent, now_ms);
         Ok(code)
     }
@@ -209,11 +212,12 @@ impl AccountShortCodeClient {
         invite: &FriendInvite,
         now_ms: u64,
     ) -> Result<ShortCode, AccountShortCodeError> {
-        let code = self
-            .app
-            .short_codes()
-            .rotate_friend_code(self.registry.as_ref(), invite, now_ms)
-            .await?;
+        let code = awaited(self.app.short_codes().rotate_friend_code(
+            self.registry.as_ref(),
+            invite,
+            now_ms,
+        ))
+        .await?;
         self.publish_in_background(FriendCodeForm::Permanent, now_ms);
         Ok(code)
     }
@@ -227,11 +231,12 @@ impl AccountShortCodeClient {
         invite: &FriendInvite,
         now_ms: u64,
     ) -> Result<PermanentCode, AccountShortCodeError> {
-        let code = self
-            .app
-            .short_codes()
-            .permanent_friend_code(self.registry.as_ref(), invite, now_ms)
-            .await?;
+        let code = awaited(self.app.short_codes().permanent_friend_code(
+            self.registry.as_ref(),
+            invite,
+            now_ms,
+        ))
+        .await?;
         self.publish_in_background(FriendCodeForm::Short, now_ms);
         Ok(code)
     }
@@ -245,11 +250,12 @@ impl AccountShortCodeClient {
         invite: &FriendInvite,
         now_ms: u64,
     ) -> Result<PermanentCode, AccountShortCodeError> {
-        let code = self
-            .app
-            .short_codes()
-            .rotate_permanent_friend_code(self.registry.as_ref(), invite, now_ms)
-            .await?;
+        let code = awaited(self.app.short_codes().rotate_permanent_friend_code(
+            self.registry.as_ref(),
+            invite,
+            now_ms,
+        ))
+        .await?;
         self.publish_in_background(FriendCodeForm::Short, now_ms);
         Ok(code)
     }
@@ -283,17 +289,14 @@ impl AccountShortCodeClient {
         short_lifetime: Option<SpaceShortCodeLifetime>,
         now_ms: u64,
     ) -> Result<SpaceShortCode, AccountShortCodeError> {
-        Ok(self
-            .app
-            .short_codes()
-            .create_space_code(
-                self.registry.as_ref(),
-                link_text,
-                expires_at_ms,
-                short_lifetime,
-                now_ms,
-            )
-            .await?)
+        Ok(awaited(self.app.short_codes().create_space_code(
+            self.registry.as_ref(),
+            link_text,
+            expires_at_ms,
+            short_lifetime,
+            now_ms,
+        ))
+        .await?)
     }
 
     /// A new short code for the Space code `code`, living `lifetime` (`None`:
@@ -304,11 +307,13 @@ impl AccountShortCodeClient {
         lifetime: Option<SpaceShortCodeLifetime>,
         now_ms: u64,
     ) -> Result<SpaceShortCode, AccountShortCodeError> {
-        Ok(self
-            .app
-            .short_codes()
-            .rotate_space_short_code(self.registry.as_ref(), code, lifetime, now_ms)
-            .await?)
+        Ok(awaited(self.app.short_codes().rotate_space_short_code(
+            self.registry.as_ref(),
+            code,
+            lifetime,
+            now_ms,
+        ))
+        .await?)
     }
 
     /// Writes the retirement of the codes that left this device's book and

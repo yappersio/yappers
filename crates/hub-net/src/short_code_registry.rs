@@ -30,7 +30,9 @@
 //! Each relay's writes from this process are paced to a share of that limit
 //! (`WritePacer`): [`RELAY_WRITE_BURST`] at once and then one per
 //! [`RELAY_WRITE_REFILL`], in the order they were asked for, rather than all
-//! at once to collect "too many requests". The endpoints' address records take their
+//! at once to collect "too many requests". A record whose code someone waits for on
+//! screen ([`awaited`]) goes before the others and may use a small reserve on top
+//! ([`RELAY_AWAITED_BURST`]). The endpoints' address records take their
 //! turns in the same line (`endpoint::paced_pkarr`). Other writers behind the
 //! same address -- the other devices of a household or an office -- spend the
 //! same budget, so the relay can still answer "too many requests". Such a relay is not counted as failed: the record waits in
@@ -68,7 +70,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, LazyLock, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -125,12 +127,19 @@ pub const RELAY_IP_WRITE_REFILL: Duration = Duration::from_secs(1);
 /// (a household, an office, a carrier NAT, a bot swarm on one machine) still
 /// fit the relay's burst.
 pub const RELAY_WRITE_BURST: u32 = 2;
+/// How many more writes go at once when someone waits for them ([`awaited`]): one short code's
+/// records. A new account's code goes out a second time with the name just given, and must not
+/// wait for the turns the first one took. They count like every other write, so the rate over
+/// time stays the same, and fifteen devices starting together behind one address still fit the
+/// relay's burst with all of theirs.
+pub const RELAY_AWAITED_BURST: u32 = 2;
 /// How often this process sends one relay another write once its burst is
 /// spent: a quarter of what one address may, so other devices behind the same
 /// address still get their turns.
 pub const RELAY_WRITE_REFILL: Duration = Duration::from_secs(4);
 const _: () = assert!(
     RELAY_WRITE_BURST * 30 <= RELAY_IP_WRITE_BURST
+        && (RELAY_WRITE_BURST + RELAY_AWAITED_BURST) * 15 <= RELAY_IP_WRITE_BURST
         && RELAY_WRITE_REFILL.as_millis() >= 4 * RELAY_IP_WRITE_REFILL.as_millis(),
     "one process's pacing stays a share of what the relay allows one address"
 );
@@ -351,16 +360,36 @@ pub(crate) const WRITE_TURN: Duration = RELAY_WRITE_REFILL.saturating_add(RELAY_
 /// How far ahead of now the next turn may be for a write to go at once: the
 /// rest of the burst.
 const WRITE_BURST_AHEAD: Duration = WRITE_TURN.saturating_mul(RELAY_WRITE_BURST - 1);
+/// The same for a write someone waits for, its reserve included.
+const AWAITED_BURST_AHEAD: Duration =
+    WRITE_TURN.saturating_mul(RELAY_WRITE_BURST + RELAY_AWAITED_BURST - 1);
+
+tokio::task_local! {
+    /// Set while the publishes a person waits for run (see [`awaited`]).
+    static AWAITED: ();
+}
+
+/// Runs `publishing`, whose records a person waits for on screen: they go before the records
+/// of this process nobody waits for, and may use [`RELAY_AWAITED_BURST`].
+pub async fn awaited<F: Future>(publishing: F) -> F::Output {
+    AWAITED.scope((), publishing).await
+}
 
 /// This process's writes to one relay, paced to the relay's limit on one
 /// address the way the relay counts it, by the generic cell rate algorithm:
 /// a write goes once the next turn is at most [`WRITE_BURST_AHEAD`] from
 /// now, and moves it on by one [`WRITE_TURN`]. Turns are given in the order
-/// they were asked for, so the pacer is also the relay's line.
+/// they were asked for, so the pacer is also the relay's line, but for the
+/// writes someone waits for: those have a line of their own, served first.
 #[derive(Debug)]
 pub(crate) struct WritePacer {
     /// The writes waiting for their turn, first come first served.
     line: tokio::sync::Mutex<()>,
+    /// The ones someone waits for, and how many there are.
+    awaited_line: tokio::sync::Mutex<()>,
+    awaited: AtomicUsize,
+    /// Told when one of those has had its turn.
+    served: tokio::sync::Notify,
     /// When the next turn falls due, the burst aside.
     next: Mutex<Instant>,
 }
@@ -369,6 +398,9 @@ impl WritePacer {
     fn new() -> Self {
         Self {
             line: tokio::sync::Mutex::new(()),
+            awaited_line: tokio::sync::Mutex::new(()),
+            awaited: AtomicUsize::new(0),
+            served: tokio::sync::Notify::new(),
             next: Mutex::new(Instant::now()),
         }
     }
@@ -377,12 +409,41 @@ impl WritePacer {
     /// waits, it takes none.
     pub(crate) async fn turn(&self) {
         let _first_in_line = self.line.lock().await;
+        self.wait_for_turn(WRITE_BURST_AHEAD, true).await;
+    }
+
+    /// [`Self::turn`] of a write someone waits for: before the others, and up to
+    /// [`RELAY_AWAITED_BURST`] writes sooner.
+    async fn awaited_turn(&self) {
+        struct Waiting<'a>(&'a WritePacer);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.awaited.fetch_sub(1, Ordering::AcqRel);
+                self.0.served.notify_waiters();
+            }
+        }
+        self.awaited.fetch_add(1, Ordering::AcqRel);
+        let _waiting = Waiting(self);
+        let _first_in_line = self.awaited_line.lock().await;
+        self.wait_for_turn(AWAITED_BURST_AHEAD, false).await;
+    }
+
+    /// Takes the next turn once it is at most `ahead` from now; with `gives_way`, not while a
+    /// write someone waits for has none yet.
+    async fn wait_for_turn(&self, ahead: Duration, gives_way: bool) {
         loop {
+            let served = self.served.notified();
+            tokio::pin!(served);
+            served.as_mut().enable();
+            if gives_way && self.awaited.load(Ordering::Acquire) > 0 {
+                served.await;
+                continue;
+            }
             let now = Instant::now();
             let at = {
                 let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
                 let due = (*next).max(now);
-                match due.checked_sub(WRITE_BURST_AHEAD) {
+                match due.checked_sub(ahead) {
                     Some(at) if at > now => at,
                     _ => {
                         *next = due + WRITE_TURN;
@@ -479,10 +540,14 @@ impl RegistryRelay {
             return FirstAnswer::Retrying(receiver);
         }
         let deadline = Instant::now() + RATE_LIMIT_PATIENCE;
-        if tokio::time::timeout_at(deadline, self.pacer.turn())
-            .await
-            .is_err()
-        {
+        let turn = async {
+            if AWAITED.try_with(|()| ()).is_ok() {
+                self.pacer.awaited_turn().await;
+            } else {
+                self.pacer.turn().await;
+            }
+        };
+        if tokio::time::timeout_at(deadline, turn).await.is_err() {
             return FirstAnswer::Refused;
         }
         match self.try_publish(packet).await {
@@ -1881,6 +1946,46 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    /// Records someone waits for go before the ones already in line, and two of them at once
+    /// although the burst is spent; the rate over time stays what it was.
+    #[tokio::test(start_paused = true)]
+    async fn a_code_someone_waits_for_goes_before_the_line() {
+        let ours = FakeRelay::new(Health::Up);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours]);
+        let started = tokio::time::Instant::now();
+        let line = tokio::spawn({
+            let registry = registry.clone();
+            async move { publish_code(&registry, &[seed(40), seed(41), seed(42), seed(43)]).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(ours.taken().len(), 2, "the burst is spent and a line waits");
+
+        super::awaited(publish_code(&registry, &[seed(44), seed(45)])).await;
+        assert_eq!(started.elapsed(), Duration::from_millis(100));
+        super::awaited(publish_code(&registry, &[seed(46)])).await;
+        assert!(ours.holds(&seed(46)).is_some());
+        assert!(ours.holds(&seed(42)).is_none(), "the line still waits");
+
+        line.await.unwrap();
+        assert_eq!(ours.taken().len(), 7);
+        assert!(started.elapsed() >= 5 * WRITE_TURN);
+        assert!(started.elapsed() < 6 * WRITE_TURN);
+    }
+
+    /// One that is given up on while it waits holds nobody up.
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_wait_lets_the_line_go_on() {
+        let pacer = WritePacer::new();
+        for _ in 0..4 {
+            pacer.awaited_turn().await;
+        }
+        let waited = tokio::time::timeout(Duration::from_millis(10), pacer.awaited_turn()).await;
+        assert!(waited.is_err());
+        tokio::time::timeout(5 * WRITE_TURN, pacer.turn())
+            .await
+            .expect("the line goes on");
     }
 
     /// Another writer behind the same address spent the budget: the first

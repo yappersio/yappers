@@ -146,7 +146,7 @@ use hub_crypto::{
     seal_short_ticket, short_code_publish_days, short_code_record_day,
 };
 use hub_net::short_code_registry::{
-    ShortCodeLookup, ShortCodeLookupError, ShortCodeRegistry, publish_all,
+    ShortCodeLookup, ShortCodeLookupError, ShortCodeRegistry, awaited, publish_all,
 };
 use tokio::time::Instant;
 use tokio::{sync::watch, task::JoinHandle};
@@ -2269,18 +2269,22 @@ impl<'app> ShortCodes<'app> {
                     self.app.friend_request_work_to_publish(account)
                 });
                 last_work_bits = Some(work_bits);
-                let published = self
-                    .publish_friend_form(
-                        registry,
-                        form,
-                        &publisher,
-                        &friend,
-                        work_bits,
-                        now_ms,
-                        held_for_ms,
-                        may_skip,
-                    )
-                    .await;
+                let publishing = self.publish_friend_form(
+                    registry,
+                    form,
+                    &publisher,
+                    &friend,
+                    work_bits,
+                    now_ms,
+                    held_for_ms,
+                    may_skip,
+                );
+                // Home waits for the short code at every start.
+                let published = if form == FriendCodeForm::Short {
+                    awaited(publishing).await
+                } else {
+                    publishing.await
+                };
                 match published {
                     Ok(published) => report.published += usize::from(published),
                     Err(error) => {
