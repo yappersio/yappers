@@ -7,6 +7,8 @@
 mod callback_ring;
 mod device_watch;
 mod devices;
+#[cfg(test)]
+mod echo_bench;
 mod echo_reference;
 mod mic_test;
 mod native_buffers;
