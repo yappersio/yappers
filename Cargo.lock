@@ -3237,7 +3237,7 @@ dependencies = [
 
 [[package]]
 name = "hub-desktop"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "blake3",
  "block2",
@@ -10494,7 +10494,7 @@ dependencies = [
 
 [[package]]
 name = "yappers-server"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "clap",
  "crossterm",

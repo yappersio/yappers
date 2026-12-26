@@ -53,7 +53,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         CFBundleDisplayName: Yappers
-        CFBundleShortVersionString: 0.0.4
+        CFBundleShortVersionString: 0.0.5
         CFBundleVersion: "4"
         # The owner's answer to App Store Connect (2026-12-23): only standard algorithms, not
         # distributed in France, so no export documents are needed. Answer again before adding France.
