@@ -15,8 +15,7 @@ import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast, type ToastId } from "../../shared/ui/overlay/toast";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
-import { knownContactProfile } from "../people/knownContactProfiles";
-import { useKnownMemberNames } from "../people/personName";
+import { useAccountName } from "../people/personName";
 
 import { glowStore, useControlGlow, useSharerControls } from "./controlStore";
 import { peerKey } from "./streamersStore";
@@ -34,7 +33,7 @@ export function ControlRequestToasts() {
   const text = messages.screenShare;
   const controls = useSharerControls();
   const glow = useControlGlow();
-  const names = useKnownMemberNames();
+  const nameOf = useAccountName();
   const friendIds = useCanonicalStore((state) => {
     if (state.loadState.kind !== "ready") return "";
     const account = state.loadState.snapshot.account;
@@ -47,10 +46,6 @@ export function ControlRequestToasts() {
   const [asking, setAsking] = useState<Asking | null>(null);
   const [allowShortcuts, setAllowShortcuts] = useState(false);
   const shown = useRef(new Map<string, ToastId>());
-  const nameOf = (accountId: string): string =>
-    names.get(accountId)
-    ?? (knownContactProfile(accountId)?.displayName.trim()
-      || messages.people.unnamedPerson(accountId.slice(0, 4).toUpperCase()));
   const nameRef = useRef(nameOf);
   nameRef.current = nameOf;
   const isContact = (accountId: string): boolean =>

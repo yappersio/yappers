@@ -6,12 +6,14 @@
 // from the member lists this session has read, then the contact's cached
 // profile name, then a placeholder: never the raw account id (#58).
 
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 
 import type { ContactSnapshot } from "../../bridge/backend";
+import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
+import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "../scopedSpaces/scopedSpaceQueryStore";
 import { knownContactProfile } from "./knownContactProfiles";
 
@@ -115,6 +117,39 @@ export function unnamedContactName(
   return contact.state === "accepted"
     ? messages.people.unnamedFriend(tag)
     : messages.people.unnamedPerson(tag);
+}
+
+/**
+ * The name of an account a request or a call names by its id alone: a contact's as People shows
+ * it, else a Space member's, else the last profile this session saw, else the placeholder.
+ */
+export function accountName(
+  accountId: string,
+  contacts: readonly ContactSnapshot[],
+  memberNames: ReadonlyMap<string, string>,
+  messages: MessageCatalog,
+): string {
+  const contact = contacts.find((entry) => entry.accountId === accountId);
+  if (contact !== undefined) return contactDisplayName(contact, memberNames, messages);
+  return memberNames.get(accountId)
+    ?? (knownContactProfile(accountId)?.displayName.trim()
+      || messages.people.unnamedPerson(accountId.slice(0, 4).toUpperCase()));
+}
+
+const NO_CONTACTS: readonly ContactSnapshot[] = [];
+
+/** `accountName` of the current contacts and member lists. */
+export function useAccountName(): (accountId: string) => string {
+  const { messages } = useI18n();
+  const names = useKnownMemberNames();
+  const contacts = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.contacts
+      : NO_CONTACTS);
+  return useCallback(
+    (accountId) => accountName(accountId, contacts, names, messages),
+    [contacts, names, messages],
+  );
 }
 
 /** `knownMemberNames` of the query store, kept current. */

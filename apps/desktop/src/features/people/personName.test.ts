@@ -6,7 +6,7 @@ import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 import type { ScopedQueryEntry } from "../scopedSpaces/scopedSpaceQueryStore";
 
-import { contactDisplayName, contactKnownName, knownMemberNames, selectMemberEntries } from "./personName";
+import { accountName, contactDisplayName, contactKnownName, knownMemberNames, selectMemberEntries } from "./personName";
 
 const YUKI = "b".repeat(64);
 const MERT = "d".repeat(64);
@@ -46,6 +46,21 @@ function members(names: Record<string, string | null>): ScopedQueryEntry {
     })),
   };
 }
+
+describe("the name of an account known by its id", () => {
+  const none = new Map<string, string>();
+
+  it("is the friend's own, though no screen has shown their profile yet", () => {
+    expect(accountName(YUKI, [contact("accepted", "Yuki")], none, enCatalog)).toBe("Yuki");
+    const members = new Map([[YUKI, "Someone else"]]);
+    expect(accountName(YUKI, [contact("accepted", "Yuki")], members, enCatalog)).toBe("Yuki");
+  });
+
+  it("is a Space member's when they are no contact, then the placeholder", () => {
+    expect(accountName(MERT, [], new Map([[MERT, "Mert"]]), enCatalog)).toBe("Mert");
+    expect(accountName(MERT, [], none, enCatalog)).toBe("Person DDDD");
+  });
+});
 
 describe("the name People shows", () => {
   const memberNames = knownMemberNames({ "members:a": members({ [YUKI]: "Yuki Sato", [MERT]: "  " }) });

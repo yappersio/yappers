@@ -10,8 +10,7 @@ import { useEffect, useRef } from "react";
 import { answerDrawRequest } from "../../bridge/screenShareBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { toast, type ToastId } from "../../shared/ui/overlay/toast";
-import { knownContactProfile } from "../people/knownContactProfiles";
-import { useKnownMemberNames } from "../people/personName";
+import { useAccountName } from "../people/personName";
 
 import { useDrawRequests } from "./drawStore";
 import { peerKey } from "./streamersStore";
@@ -23,12 +22,8 @@ export function DrawRequestToasts(): null {
   const { messages } = useI18n();
   const text = messages.screenShare;
   const requests = useDrawRequests();
-  const names = useKnownMemberNames();
+  const nameOf = useAccountName();
   const shown = useRef(new Map<string, ToastId>());
-  const nameOf = (accountId: string): string =>
-    names.get(accountId)
-    ?? (knownContactProfile(accountId)?.displayName.trim()
-      || messages.people.unnamedPerson(accountId.slice(0, 4).toUpperCase()));
   const nameRef = useRef(nameOf);
   nameRef.current = nameOf;
 

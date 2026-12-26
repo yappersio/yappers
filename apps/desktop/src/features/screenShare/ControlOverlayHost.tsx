@@ -9,8 +9,7 @@ import { showControlOverlay } from "../../bridge/screenShareBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { toast } from "../../shared/ui/overlay/toast";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { knownContactProfile } from "../people/knownContactProfiles";
-import { useKnownMemberNames } from "../people/personName";
+import { useAccountName } from "../people/personName";
 
 import {
   glowColorOf,
@@ -28,7 +27,7 @@ export function ControlOverlayHost(): null {
   const glow = useControlGlow();
   const ended = useControlEnded();
   const blocked = useControlBlocked();
-  const names = useKnownMemberNames();
+  const nameOf = useAccountName();
   const shown = useRef(false);
   const seenEnd = useRef(0);
   const seenBlocked = useRef(0);
@@ -46,14 +45,12 @@ export function ControlOverlayHost(): null {
       }
       return;
     }
-    const name = names.get(controller.accountId)
-      ?? (knownContactProfile(controller.accountId)?.displayName.trim()
-        || messages.people.unnamedPerson(controller.accountId.slice(0, 4).toUpperCase()));
+    const name = nameOf(controller.accountId);
     const target = currentShareControlTarget();
     if (target === null) return;
     shown.current = true;
     void showControlOverlay(target, true, name, glow, glowColorOf(), text.stop, text.controlActive(name)).catch(() => undefined);
-  }, [controls.controller, glow, names, messages.people]);
+  }, [controls.controller, glow, nameOf]);
 
   useEffect(() => {
     if (ended === null || ended.seq <= seenEnd.current) return;
