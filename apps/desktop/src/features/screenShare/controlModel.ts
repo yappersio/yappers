@@ -275,6 +275,10 @@ export class ControlBatcher {
     for (const code of this.heldButtons) {
       ups.push(event(CONTROL_EVENT_KIND.buttonUp, { code, x: this.last.x, y: this.last.y }));
     }
+    // A press that has not gone out yet never does: behind its release it would stay down.
+    this.pending = this.pending.filter((next) =>
+      !(next.kind === CONTROL_EVENT_KIND.keyDown && this.heldKeys.has(next.code))
+      && !(next.kind === CONTROL_EVENT_KIND.buttonDown && this.heldButtons.has(next.code)));
     // First, so a full batch can never leave one of them behind.
     this.pending.unshift(...ups);
     this.heldKeys.clear();
@@ -289,7 +293,11 @@ export class ControlBatcher {
     }
   }
 
-  /** The next batch; the pending move goes first, so a click lands where the pointer is. */
+  /**
+   * The next batch; the pending move goes first, so a click lands where the pointer is. A press or
+   * a release ends it: the sharer takes nothing after one in the same batch, as the click may have
+   * changed the window the rest would meet.
+   */
   take(): ControlInputEvent[] {
     const batch: ControlInputEvent[] = [];
     if (this.move !== null) {
@@ -303,6 +311,7 @@ export class ControlBatcher {
         this.characters = Math.max(0, this.characters - [...next.text].length);
       }
       batch.push(next);
+      if (next.kind === CONTROL_EVENT_KIND.buttonDown || next.kind === CONTROL_EVENT_KIND.buttonUp) break;
     }
     return batch;
   }

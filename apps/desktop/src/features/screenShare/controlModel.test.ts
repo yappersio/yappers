@@ -142,6 +142,17 @@ describe("the controller's batcher", () => {
     expect(batch.take()).toHaveLength(8);
   });
 
+  it("ends a batch at a press or a release, so nothing behind a tap is lost", () => {
+    const batch = new ControlBatcher();
+    batch.moveTo(5, 6, 0);
+    batch.button(true, 1, 5, 6);
+    batch.button(false, 1, 5, 6);
+    batch.text("a");
+    const { move, buttonDown, buttonUp, text } = CONTROL_EVENT_KIND;
+    const kinds = () => batch.take().map((event) => event.kind);
+    expect([kinds(), kinds(), kinds(), kinds()]).toEqual([[move, buttonDown], [buttonUp], [text], []]);
+  });
+
   it("releases every held key and button before a blur clears the layer", () => {
     const batch = new ControlBatcher();
     batch.moveTo(5, 6, 0);
@@ -163,6 +174,7 @@ describe("the controller's batcher", () => {
     batch.moveTo(7, 8, 0);
     batch.button(true, 1, 7, 8);
     batch.cancelButton(1);
+    batch.take();
     const up = batch.take().find((event) => event.kind === CONTROL_EVENT_KIND.buttonUp);
     expect(up).toMatchObject({ kind: CONTROL_EVENT_KIND.buttonUp, code: 1, x: 7, y: 8 });
   });

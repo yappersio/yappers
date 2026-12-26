@@ -400,6 +400,7 @@ impl RemoteControl {
             return report;
         }
         let platform = self.injector.platform();
+        let mut clicked = false;
         for event in events {
             if matches!(
                 event.kind,
@@ -422,6 +423,9 @@ impl RemoteControl {
                 // A blocked modifier's up was never injected: drop it and
                 // its modifier bit, so no lone up reaches the system.
                 lock(&self.held).clear_blocked(event.code);
+                continue;
+            }
+            if clicked && !is_held_up {
                 continue;
             }
             if !is_held_up {
@@ -547,15 +551,16 @@ impl RemoteControl {
                         *lock(&self.last_pointer) = Some(point);
                     }
                     lock(&self.held).track(event);
-                    // A press or click ends the batch: the rest waits for the
-                    // next one. The hook swallow remains the real guard; this
-                    // cut is defence in depth.
-                    if matches!(
+                    // After a press or a click only the ups of what is held still
+                    // go out: a tap's press and release share a batch, and without
+                    // its release the button stays down. Anything else would meet a
+                    // window the click may just have changed; a controller sends it
+                    // in the next batch. The hook swallow remains the real guard;
+                    // this cut is defence in depth.
+                    clicked |= matches!(
                         event.kind,
                         ControlEvent::BUTTON_DOWN | ControlEvent::BUTTON_UP
-                    ) {
-                        break;
-                    }
+                    );
                 }
                 Err(InjectError::Elevated) => {
                     report.elevated = true;
@@ -3402,7 +3407,7 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_stops_at_its_first_button_down_or_up() {
+    fn a_tap_in_one_batch_is_released_and_nothing_else_follows_it() {
         let (control, injector, _, _) = harness();
         let report = control.inject(
             &[
@@ -3413,8 +3418,23 @@ mod tests {
             ],
             false,
         );
-        assert_eq!(report.injected, 1, "the down ends the batch");
-        assert_eq!(injector.recorded().len(), 1);
+        assert_eq!(report.injected, 2, "the press and its release");
+        let kinds: Vec<_> = injector
+            .recorded()
+            .iter()
+            .map(|event| event.event.kind)
+            .collect();
+        // A release moves to its safe point first.
+        assert_eq!(
+            kinds,
+            [
+                ControlEvent::BUTTON_DOWN,
+                ControlEvent::MOVE,
+                ControlEvent::BUTTON_UP
+            ]
+        );
+
+        control.inject(&[key_event(ControlEvent::BUTTON_DOWN, 1, 0)], false);
 
         let report = control.inject(
             &[
@@ -3423,7 +3443,7 @@ mod tests {
             ],
             false,
         );
-        assert_eq!(report.injected, 1, "the up ends the batch");
+        assert_eq!(report.injected, 1, "no key follows the release");
         assert_eq!(
             injector.recorded().last().unwrap().event.kind,
             ControlEvent::BUTTON_UP
