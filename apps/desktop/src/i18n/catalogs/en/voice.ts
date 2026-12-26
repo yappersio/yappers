@@ -250,7 +250,7 @@ export const voiceMessages = {
     "Removes keyboard, fan and other noise, on this device.",
   systemEcho: "Remove other apps' sound",
   systemEchoHint:
-    "Keeps music and videos playing on this Mac out of your microphone. macOS asks for permission once.",
+    "Keeps music and videos playing on this computer out of your microphone. A Mac asks for permission once.",
   micTestTitle: "Microphone test",
   micTestDescription:
     "Speak to check your mic. Nothing here is sent.",

@@ -13,8 +13,8 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 /**
  * The settings page's own voice section (plan slice V9, design-system 10.12.5): the same device
- * and push-to-talk controls the voice panel's gear opens, the AI noise suppression switch, on a
- * Mac the switch that keeps other apps' sound out of the microphone, the
+ * and push-to-talk controls the voice panel's gear opens, the AI noise suppression switch, on
+ * Windows and Mac the switch that keeps other apps' sound out of the microphone, the
  * microphone test (test round 1, T27: its level meter, sensitivity and Hear myself, running while
  * the section is open), Help relay streams (T13: this device passes the streams it watches on) and
  * the fixed mute/deafen keys. Kept on this device. "My sounds", the account's own soundboard

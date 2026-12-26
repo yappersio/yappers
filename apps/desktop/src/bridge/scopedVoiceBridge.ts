@@ -168,7 +168,7 @@ export interface ScopedVoiceState {
   inputSensitivity: number;
   /**
    * Whether the echo canceller may hear the whole system's sound; `null` where there is nothing
-   * to choose (only macOS asks the person for it).
+   * to choose (Linux and phones).
    */
   systemEcho: boolean | null;
   call: ScopedVoiceCall;

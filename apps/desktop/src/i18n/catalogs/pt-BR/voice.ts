@@ -264,7 +264,7 @@ export const voiceMessages = {
     "Remove teclado, ventilador e outros ruídos, neste dispositivo.",
   systemEcho: "Remover o som de outros apps",
   systemEchoHint:
-    "Músicas e vídeos deste Mac não saem pelo seu microfone. O macOS pede permissão uma vez.",
+    "Músicas e vídeos deste computador não saem pelo seu microfone. Um Mac pede permissão uma vez.",
   micTestTitle: "Teste do microfone",
   micTestDescription:
     "Fale para testar seu microfone. Nada aqui é enviado.",

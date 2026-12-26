@@ -6,8 +6,8 @@ import { scopedVoiceStore, useScopedVoiceStore } from "./scopedVoiceStore";
 
 /**
  * The switch that lets the echo canceller hear the whole system's sound, so what other apps play on
- * the speakers does not leave through the microphone. Only a Mac shows it: macOS asks the person
- * for the system's sound, so it is off until they turn it on. Windows does it by itself.
+ * the speakers does not leave through the microphone. Windows and Mac show it. It is off until
+ * the person turns it on: macOS asks them for the system's sound, and on headphones it does nothing.
  */
 export function ScopedVoiceSystemEcho() {
   const enabled = useScopedVoiceStore((state) => state.voice?.systemEcho ?? null);

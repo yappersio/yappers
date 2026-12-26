@@ -90,9 +90,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use crate::voice_audio::{
-    SystemEcho, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError,
-    VoiceAudioFailure, VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault,
-    VoiceTransmitGate, platform_voice_audio,
+    VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError, VoiceAudioFailure,
+    VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault, VoiceTransmitGate,
+    platform_voice_audio,
 };
 
 use super::dm_calls::map_dm_call_error;
@@ -140,8 +140,7 @@ struct VoiceSettings {
     push_to_talk: bool,
     ai_noise_suppression: bool,
     input_sensitivity: u8,
-    /// Where the system asks for it (macOS): the echo canceller may hear the whole system's
-    /// sound. Off until the person turns it on.
+    /// The echo canceller may hear the whole system's sound. Off until the person turns it on.
     system_echo: bool,
     soundboard: SoundboardSettings,
 }
@@ -1140,7 +1139,7 @@ impl DesktopState {
     }
 
     /// Lets the echo canceller hear the whole system's sound, or not, and
-    /// persists it: a running call follows at once. The system asks the
+    /// persists it: a running call follows at once. macOS asks the
     /// person when a call first uses it. Refused `scoped_invalid_input`
     /// where the platform leaves nothing to choose; a setting that could not
     /// be saved changes nothing.
@@ -1148,7 +1147,7 @@ impl DesktopState {
         &self,
         enabled: bool,
     ) -> Result<ScopedVoiceStateResponse, DesktopStateError> {
-        if self.voice.backend().system_echo() != SystemEcho::Asked {
+        if !self.voice.backend().offers_system_echo() {
             return Err(scoped_invalid_input());
         }
         let identity = self.voice_identity().await?;
@@ -1435,7 +1434,10 @@ impl DesktopState {
             output_device_id: media.devices.output_device_id.clone(),
             ai_noise_suppression: tuning.ai_noise_suppression,
             input_sensitivity: tuning.gate_sensitivity,
-            system_echo: (self.voice.backend().system_echo() == SystemEcho::Asked)
+            system_echo: self
+                .voice
+                .backend()
+                .offers_system_echo()
                 .then(|| self.voice.media_hub.system_echo()),
             call: ScopedVoiceCallDto::of(rooms.voice_call_status()),
         }
@@ -1674,8 +1676,8 @@ mod tests {
         /// Refuses this many more opens with `refuse_next`'s error, then opens.
         refuse_next: Option<(usize, VoiceAudioError)>,
         unplugged: BTreeSet<String>,
-        /// The system asks the person before its sound may be heard, as macOS does.
-        asks_for_system_echo: bool,
+        /// The whole system's sound can be had, as on Windows and macOS.
+        offers_system_echo: bool,
         opened: Vec<VoiceDeviceSelection>,
         current: Option<FakeOpened>,
         mics: Vec<Arc<FakeMic>>,
@@ -1736,12 +1738,8 @@ mod tests {
     }
 
     impl VoiceAudioBackend for FakeVoiceAudio {
-        fn system_echo(&self) -> SystemEcho {
-            if self.state.lock().unwrap().asks_for_system_echo {
-                SystemEcho::Asked
-            } else {
-                SystemEcho::Always
-            }
+        fn offers_system_echo(&self) -> bool {
+            self.state.lock().unwrap().offers_system_echo
         }
 
         fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {
@@ -2833,10 +2831,10 @@ mod tests {
         );
     }
 
-    /// The system's sound for the echo canceller: a switch only where the system asks for it, off
+    /// The system's sound for the echo canceller: a switch only where it can be had, off
     /// until the person turns it on, kept across restarts and followed by a running call.
     #[tokio::test]
-    async fn the_system_sound_is_off_until_turned_on_and_offered_only_where_it_is_asked_for() {
+    async fn the_system_sound_is_off_until_turned_on_and_offered_only_where_it_can_be_had() {
         let (directory, state, audio) = voice_state().await;
         let (space_id, lounge, ..) = voice_space(&state).await;
         let path = directory.path().join(VOICE_SETTINGS_FILE);
@@ -2847,7 +2845,7 @@ mod tests {
             Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
         ));
 
-        audio.state.lock().unwrap().asks_for_system_echo = true;
+        audio.state.lock().unwrap().offers_system_echo = true;
         let idle = json(state.scoped_voice_state().await.unwrap());
         assert_eq!(idle["systemEcho"], false, "never by surprise");
         state.scoped_voice_join(space_id, lounge).await.unwrap();

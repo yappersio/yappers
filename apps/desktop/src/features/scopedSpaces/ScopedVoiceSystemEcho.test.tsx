@@ -26,7 +26,7 @@ describe("ScopedVoiceSystemEchoSwitch", () => {
   it("is a switch named for other apps' sound, described by what it does", () => {
     const html = render();
     expect(byRole(html, "switch", "Remove other apps' sound")).not.toBeNull();
-    expect(textContent(parseMarkup(html))).toContain("macOS asks for permission");
+    expect(textContent(parseMarkup(html))).toContain("asks for permission once");
   });
 
   it("shows the setting it is given", () => {

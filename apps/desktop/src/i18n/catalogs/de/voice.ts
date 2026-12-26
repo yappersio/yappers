@@ -257,7 +257,7 @@ export const voiceMessages = {
     "Entfernt Tastatur-, Lüfter- und andere Geräusche auf diesem Gerät.",
   systemEcho: "Ton anderer Apps entfernen",
   systemEchoHint:
-    "Hält Musik und Videos auf diesem Mac aus deinem Mikrofon heraus. macOS fragt einmal um Erlaubnis.",
+    "Hält Musik und Videos auf diesem Computer aus deinem Mikrofon heraus. Ein Mac fragt einmal um Erlaubnis.",
   micTestTitle: "Mikrofontest",
   micTestDescription:
     "Sprich, um dein Mikrofon zu prüfen. Hier wird nichts gesendet.",

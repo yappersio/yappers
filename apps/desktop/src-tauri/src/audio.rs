@@ -10,8 +10,8 @@ use hub_audio_platform::{
 
 use crate::voice_audio::SoundPreviewStreams;
 use crate::voice_audio::{
-    MicTestStreams, SystemEcho, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices,
-    VoiceAudioError, VoiceAudioFailure, VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault,
+    MicTestStreams, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError,
+    VoiceAudioFailure, VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault,
     VoiceTransmitGate,
 };
 #[cfg(any(target_os = "android", test))]
@@ -130,16 +130,12 @@ impl Drop for HubDesktopAudioBridge {
     }
 }
 
-/// Windows captures its own sound without asking. macOS from 14.2 asks the person, so it waits for
-/// the switch in the voice settings. A phone cancels its echo itself.
-fn system_echo() -> SystemEcho {
-    if cfg!(target_os = "windows") {
-        SystemEcho::Always
-    } else if cfg!(target_os = "macos") && hub_audio_platform::SystemAudioCapture::probe() {
-        SystemEcho::Asked
-    } else {
-        SystemEcho::Never
-    }
+/// Whether the system's whole sound can be had here: on Windows, where an old one without it only
+/// logs that it did not start, and on macOS from 14.2, which asks the person for it. A phone
+/// cancels its echo itself.
+fn offers_system_echo() -> bool {
+    cfg!(target_os = "windows")
+        || cfg!(target_os = "macos") && hub_audio_platform::SystemAudioCapture::probe()
 }
 
 impl DesktopAudioBridge for HubDesktopAudioBridge {
@@ -173,11 +169,7 @@ impl DesktopAudioBridge for HubDesktopAudioBridge {
     }
 
     fn wants_system_reference(&self) -> bool {
-        match system_echo() {
-            SystemEcho::Never => false,
-            SystemEcho::Always => true,
-            SystemEcho::Asked => self.media.settings().system_echo(),
-        }
+        self.media.settings().system_echo() && offers_system_echo()
     }
 
     fn fail(&mut self, error: &DesktopAudioWorkerError) {
@@ -294,8 +286,8 @@ impl PlatformVoiceAudio {
 }
 
 impl VoiceAudioBackend for PlatformVoiceAudio {
-    fn system_echo(&self) -> SystemEcho {
-        system_echo()
+    fn offers_system_echo(&self) -> bool {
+        offers_system_echo()
     }
 
     fn open_with_purpose(
