@@ -25,6 +25,10 @@ use crate::{
     voice_link::IrohVoiceLinkAcceptHandler,
 };
 
+mod lan_answers;
+
+use lan_answers::LanAnswers;
+
 const HANDSHAKE_ADMISSION_WINDOW: Duration = Duration::from_secs(1);
 // The device default: a device's router answers its own peers.
 const VALIDATED_HANDSHAKES_PER_WINDOW: usize = 16;
@@ -392,6 +396,7 @@ impl HubProtocol {
 pub struct HubRouterBuilder {
     inner: RouterBuilder,
     admission: Arc<Mutex<HandshakeAdmission>>,
+    lan_answers: LanAnswers,
     local_endpoint_id: iroh::EndpointId,
     protocols: HashSet<HubProtocol>,
     blobs_registered: bool,
@@ -410,6 +415,8 @@ impl HubRouterBuilder {
             HandshakeAdmissionPolicy::DEVICE,
         )));
         let filter_admission = Arc::clone(&admission);
+        let lan_answers = LanAnswers::default();
+        let filter_lan_answers = lan_answers.clone();
         let local_endpoint_id = endpoint.id();
         Self {
             // A stateless Retry only for an unvalidated direct attempt under pressure: its token
@@ -419,6 +426,9 @@ impl HubRouterBuilder {
             // Token" when every attempt got one (device pairing on one LAN, 2026-09-30). A
             // relay path is never retried: the relay vouches for its sender.
             inner: Router::builder(endpoint).incoming_filter(Arc::new(move |incoming| {
+                if filter_lan_answers.leaves_to_relay(Instant::now(), &incoming.remote_addr()) {
+                    return IncomingFilterOutcome::Ignore;
+                }
                 let source = HandshakeSource::from_incoming(incoming);
                 let validated = incoming.remote_addr_validated()
                     || !matches!(source, Some(HandshakeSource::Ip(_)));
@@ -430,6 +440,7 @@ impl HubRouterBuilder {
                 )
             })),
             admission,
+            lan_answers,
             local_endpoint_id,
             protocols: HashSet::new(),
             blobs_registered: false,
@@ -510,22 +521,21 @@ impl HubRouterBuilder {
         handler: impl HubProtocolHandler,
         limits: crate::ProtocolLimits,
     ) -> Result<Self, HubRouterBuildError> {
-        let connection_events = self.connection_events.clone();
-        let local_endpoint_id = self.local_endpoint_id;
-        let authority_transfer_resources = self.authority_transfer_resources.clone();
-        let admission = Arc::clone(&self.admission);
-        self.accept(
-            protocol,
-            BoundedProtocolHandler::new(
-                protocol,
-                local_endpoint_id,
-                handler,
-                limits,
-                connection_events,
-                authority_transfer_resources,
-                admission,
-            ),
-        )
+        let handler = BoundedProtocolHandler::new(protocol, handler, limits, &self);
+        self.accept(protocol, handler)
+    }
+
+    fn notes_peer_speaks(
+        &self,
+        alpn: &'static [u8],
+        inner: impl Into<Box<dyn DynProtocolHandler>>,
+    ) -> NotesPeerSpeaks {
+        NotesPeerSpeaks {
+            local_endpoint_id: self.local_endpoint_id,
+            lan_answers: self.lan_answers.clone(),
+            alpn,
+            inner: inner.into(),
+        }
     }
 
     pub fn accept_blob_protocol(
@@ -544,7 +554,7 @@ impl HubRouterBuilder {
                 .known
                 .standing(peer)
         }));
-        let handler = NotesPeerSpeaks::new(self.local_endpoint_id, iroh_blobs::ALPN, handler);
+        let handler = self.notes_peer_speaks(iroh_blobs::ALPN, handler);
         self.inner = self.inner.accept(iroh_blobs::ALPN, handler);
         self.blobs_registered = true;
         Ok(self)
@@ -569,7 +579,7 @@ impl HubRouterBuilder {
         if !self.raw_protocols.insert(alpn) {
             return Err(HubRouterBuildError::DuplicateRawProtocol);
         }
-        let handler = NotesPeerSpeaks::new(self.local_endpoint_id, alpn, handler);
+        let handler = self.notes_peer_speaks(alpn, handler);
         self.inner = self.inner.accept(alpn, handler);
         Ok(self)
     }
@@ -593,7 +603,7 @@ impl HubRouterBuilder {
             inner: handler,
             admission: Arc::clone(&self.admission),
         };
-        let handler = NotesPeerSpeaks::new(self.local_endpoint_id, ALPN_VOICE_LINK, handler);
+        let handler = self.notes_peer_speaks(ALPN_VOICE_LINK, handler);
         self.inner = self.inner.accept(ALPN_VOICE_LINK, handler);
         self.voice_link_registered = true;
         Ok(self)
@@ -691,22 +701,9 @@ impl ProtocolHandler for AdmittedVoiceLinks {
 #[derive(Debug)]
 struct NotesPeerSpeaks {
     local_endpoint_id: iroh::EndpointId,
+    lan_answers: LanAnswers,
     alpn: &'static [u8],
     inner: Box<dyn DynProtocolHandler>,
-}
-
-impl NotesPeerSpeaks {
-    fn new(
-        local_endpoint_id: iroh::EndpointId,
-        alpn: &'static [u8],
-        inner: impl Into<Box<dyn DynProtocolHandler>>,
-    ) -> Self {
-        Self {
-            local_endpoint_id,
-            alpn,
-            inner: inner.into(),
-        }
-    }
 }
 
 impl ProtocolHandler for NotesPeerSpeaks {
@@ -716,7 +713,8 @@ impl ProtocolHandler for NotesPeerSpeaks {
     ) -> Result<Connection, iroh::protocol::AcceptError> {
         timeout(
             RAW_PROTOCOL_ACCEPT_TIMEOUT,
-            self.inner.on_accepting(accepting),
+            self.lan_answers
+                .learn_from(accepting.remote_addr(), self.inner.on_accepting(accepting)),
         )
         .await
         .map_err(|_| iroh::protocol::AcceptError::from_err(ProtocolResourceError::AcceptTimeout))?
@@ -747,6 +745,7 @@ struct BoundedProtocolHandler<H> {
     /// The router's handshake admission, which learns the direct addresses
     /// known peers connect from.
     admission: Arc<Mutex<HandshakeAdmission>>,
+    lan_answers: LanAnswers,
     /// The live connections that may have to give way, oldest first within their kind.
     yielding: Yielding,
 }
@@ -850,13 +849,11 @@ struct ProtocolAcceptFailure {
 impl<H> BoundedProtocolHandler<H> {
     fn new(
         protocol: HubProtocol,
-        local_endpoint_id: iroh::EndpointId,
         inner: H,
         limits: crate::ProtocolLimits,
-        connection_events: Option<HubConnectionEvents>,
-        authority_transfer_resources: AuthorityTransferResources,
-        admission: Arc<Mutex<HandshakeAdmission>>,
+        router: &HubRouterBuilder,
     ) -> Self {
+        let local_endpoint_id = router.local_endpoint_id;
         let runtime = ProtocolRuntime::new(limits);
         #[cfg(feature = "swarm-hooks")]
         if protocol == HubProtocol::FriendPacket {
@@ -867,9 +864,10 @@ impl<H> BoundedProtocolHandler<H> {
             local_endpoint_id,
             runtime,
             protocol,
-            connection_events,
-            authority_transfer_resources,
-            admission,
+            connection_events: router.connection_events.clone(),
+            authority_transfer_resources: router.authority_transfer_resources.clone(),
+            admission: Arc::clone(&router.admission),
+            lan_answers: router.lan_answers.clone(),
             yielding: Yielding::default(),
         }
     }
@@ -918,7 +916,10 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
         &self,
         accepting: Accepting,
     ) -> Result<Connection, iroh::protocol::AcceptError> {
-        let result = timeout(self.runtime.limits().post_alpn_accept_timeout, accepting)
+        let handshake = self
+            .lan_answers
+            .learn_from(accepting.remote_addr(), accepting);
+        let result = timeout(self.runtime.limits().post_alpn_accept_timeout, handshake)
             .await
             .map_err(|_| {
                 iroh::protocol::AcceptError::from_err(ProtocolResourceError::AcceptTimeout)
