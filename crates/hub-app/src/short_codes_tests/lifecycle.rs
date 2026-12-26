@@ -4,12 +4,13 @@
 use super::*;
 use hub_core::ids::RoomOperationId;
 
-/// A registry over memory whose publishes wait, once `hold` is set, until
-/// [`GateRegistry::release`]; `entered` says one is waiting. What lets a test
+/// A registry over memory whose publishes wait, once `hold` is set and past
+/// the first `free` of them, until [`GateRegistry::release`]; `entered` says one is waiting. What lets a test
 /// put a rotation, a revoke or a pass in the middle of a publish.
 struct GateRegistry {
     inner: MemoryShortCodeRegistry,
     hold: AtomicBool,
+    free: std::sync::atomic::AtomicUsize,
     entered: tokio::sync::Notify,
     open: tokio::sync::Semaphore,
 }
@@ -19,6 +20,7 @@ impl Default for GateRegistry {
         Self {
             inner: MemoryShortCodeRegistry::default(),
             hold: AtomicBool::new(false),
+            free: std::sync::atomic::AtomicUsize::new(0),
             entered: tokio::sync::Notify::new(),
             open: tokio::sync::Semaphore::new(0),
         }
@@ -39,7 +41,14 @@ impl ShortCodeRegistry for GateRegistry {
         payload: &'a [u8],
     ) -> ShortCodeRegistryFuture<'a, Result<ShortCodePublishReport, ShortCodeRegistryError>> {
         Box::pin(async move {
-            if self.hold.load(Ordering::Acquire) {
+            let waits = self.hold.load(Ordering::Acquire)
+                && self
+                    .free
+                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |free| {
+                        free.checked_sub(1)
+                    })
+                    .is_err();
+            if waits {
                 self.entered.notify_one();
                 drop(self.open.acquire().await);
             }
@@ -53,6 +62,46 @@ impl ShortCodeRegistry for GateRegistry {
     ) -> ShortCodeRegistryFuture<'a, Result<Option<Vec<u8>>, ShortCodeRegistryError>> {
         self.inner.resolve(seed)
     }
+}
+
+/// The short code is what Home shows at a start. While the start's pass is still writing the
+/// permanent code, or a first ask makes one, whoever asks for the short code has it: the pass
+/// wrote it first, and a rotation of it writes only its own records.
+#[tokio::test]
+async fn the_short_code_does_not_wait_for_the_other_codes_records() {
+    let alice = local_account(ALICE_WORDS, "short-code-alone", 107).await;
+    let invite = alice.published_invite();
+    let codes = alice.app.short_codes();
+    let memory = MemoryShortCodeRegistry::default();
+    let short = codes.friend_code(&memory, &invite, NOW_MS).await.unwrap();
+    codes
+        .permanent_friend_code(&memory, &invite, NOW_MS)
+        .await
+        .unwrap();
+
+    let registry = Arc::new(GateRegistry::default());
+    registry.free.store(2, Ordering::Release);
+    registry.hold.store(true, Ordering::Release);
+    let passing = tokio::spawn({
+        let app = Arc::clone(&alice.app);
+        let registry = Arc::clone(&registry);
+        async move { app.short_codes().republish(registry.as_ref(), NOW_MS).await }
+    });
+    registry.entered.notified().await;
+    let within = std::time::Duration::from_secs(10);
+    let asked = tokio::time::timeout(within, codes.friend_code(&memory, &invite, NOW_MS))
+        .await
+        .expect("the short code waited for the permanent one");
+    assert_eq!(asked, Ok(short.clone()));
+    let rotated = tokio::time::timeout(within, codes.rotate_friend_code(&memory, &invite, NOW_MS))
+        .await
+        .expect("a new short code waited for the permanent one")
+        .unwrap();
+    assert_ne!(rotated, short);
+    registry.release();
+    let report = passing.await.unwrap().unwrap();
+    assert_eq!((report.published, report.failed), (2, 0));
+    assert_eq!(codes.current_friend_code(NOW_MS), Ok(Some(rotated)));
 }
 
 /// M1: a rotation that starts while the short code's ask is publishing

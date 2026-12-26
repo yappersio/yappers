@@ -109,7 +109,9 @@
 //! back and rewrites it if the registry no longer answers it with this
 //! device's ticket. Every change to the book is made whole under its lock, and
 //! the friend codes are published and changed under one friend lock, so a
-//! rotation and a concurrent ask or pass never undo one another.
+//! rotation and a concurrent ask or pass never undo one another. The short
+//! friend code has a lock of its own, so whoever waits for it on Home does not
+//! wait for the records of the others, which go out one per relay turn.
 //!
 //! ## Threat model
 //!
@@ -568,6 +570,14 @@ pub(crate) enum FriendCodeForm {
 impl FriendCodeForm {
     const BOTH: [Self; 3] = [Self::Short, Self::Permanent, Self::Member];
 
+    /// The lock one publish of this code holds (see [`ShortCodeState`]).
+    const fn lock(self, state: &ShortCodeState) -> &tokio::sync::Mutex<()> {
+        match self {
+            Self::Short => &state.friend_short,
+            Self::Permanent | Self::Member => &state.friend,
+        }
+    }
+
     const fn index(self) -> usize {
         match self {
             Self::Short => 0,
@@ -604,11 +614,17 @@ pub(crate) struct ShortCodeState {
     registry: Mutex<Option<Arc<dyn ShortCodeRegistry>>>,
     /// What the registry holds of each friend code, read from disk once.
     held: Mutex<Option<[Option<HeldRecords>; 3]>>,
-    /// Held from reading the friend codes through publishing them to keeping
-    /// what changed: one ask, rotation or pass at a time, so none writes back
-    /// a copy another changed meanwhile; a second publish of the same code
-    /// waits for the first and then finds it held.
+    /// Held from reading the permanent and member friend codes through
+    /// publishing them to keeping what changed: one ask, rotation or pass at
+    /// a time, so none writes back a copy another changed meanwhile; a second
+    /// publish of the same code waits for the first and then finds it held.
     friend: tokio::sync::Mutex<()>,
+    /// The same for the short friend code, the one Home shows, on its own:
+    /// the other codes' records go out one per relay turn, and whoever waits
+    /// for the short code must not wait for those too. Never taken together
+    /// with `friend`; each side keeps only what it changed
+    /// ([`ShortCodes::share_friend_locked`]).
+    friend_short: tokio::sync::Mutex<()>,
     /// #150: the Spaces whose departure already rotated the member code, so
     /// one departure rotates it once while the Space stays known here.
     departed: Mutex<std::collections::BTreeSet<RoomId>>,
@@ -1098,12 +1114,12 @@ impl<'app> ShortCodes<'app> {
         form: FriendCodeForm,
         change: impl FnOnce(&mut FriendCodes, &ShortCodePublisher) -> Result<(), ShortCodeUseError>,
     ) -> Result<(FriendCodes, ShortCodePublisher), ShortCodeUseError> {
-        let _friend = self.app.short_code_state().friend.lock().await;
+        let _friend = form.lock(self.app.short_code_state()).lock().await;
         self.share_friend_locked(registry, invite, now_ms, form, change)
             .await
     }
 
-    /// [`Self::share_friend`] with the friend lock held: the codes are read
+    /// [`Self::share_friend`] with `form`'s lock held: the codes are read
     /// under it, and only what this call changed is kept, merged into the
     /// book as it stands then.
     async fn share_friend_locked(
@@ -1153,8 +1169,12 @@ impl<'app> ShortCodes<'app> {
         let kept = friend.clone();
         self.update(|book| match &mut book.friend {
             Some(current) => {
-                current.ticket = kept.ticket;
-                current.label = kept.label;
+                if kept.ticket != before.ticket {
+                    current.ticket = kept.ticket;
+                }
+                if kept.label != before.label {
+                    current.label = kept.label;
+                }
                 if kept.permanent != before.permanent {
                     current.permanent = kept.permanent;
                 }
@@ -1180,7 +1200,7 @@ impl<'app> ShortCodes<'app> {
         form: FriendCodeForm,
         now_ms: u64,
     ) -> Result<bool, ShortCodeUseError> {
-        let _friend = self.app.short_code_state().friend.lock().await;
+        let _friend = form.lock(self.app.short_code_state()).lock().await;
         let (publisher, friend) = {
             let book = self.book()?;
             let Some(book) = book.as_ref() else {
@@ -1269,8 +1289,8 @@ impl<'app> ShortCodes<'app> {
     /// permanent code stands held until five days of its ticket are left);
     /// `false` when there was nothing to publish. With `read_back`, a held
     /// permanent code is read back and published again when the registry no
-    /// longer answers it with this device's ticket. The caller holds the
-    /// friend lock.
+    /// longer answers it with this device's ticket. The caller holds
+    /// `form`'s lock.
     #[allow(clippy::too_many_arguments)]
     async fn publish_friend_form(
         &self,
@@ -2225,74 +2245,60 @@ impl<'app> ShortCodes<'app> {
         }
         let may_skip = held_for_ms != 0;
         if selected(KeptKey::Friend) {
-            let _friend = self.app.short_code_state().friend.lock().await;
-            let mut renewal = Ok(());
-            self.update(|book| {
-                if let (Some(publisher), Some(friend)) = (&book.publisher, &mut book.friend)
-                    && friend
-                        .short
-                        .as_ref()
-                        .is_some_and(|short| short.is_due(now_ms))
-                {
-                    match friend_subject(friend)
-                        .ok_or(ShortCodeUseError::Storage)
-                        .and_then(|subject| new_friend_short(publisher, subject, now_ms))
-                    {
-                        Ok(short) => {
-                            friend.short = Some(short);
-                            report.renewed_friend_code = true;
-                        }
-                        Err(error) => renewal = Err(error),
-                    }
+            let mut failed = false;
+            let mut last_work_bits = None;
+            // The short code first: it is the one Home shows. Each code goes out under its own
+            // lock, from the book as it stands then.
+            for form in FriendCodeForm::BOTH {
+                let _friend = form.lock(self.app.short_code_state()).lock().await;
+                if form == FriendCodeForm::Short {
+                    report.renewed_friend_code = self.renew_due_friend_short(now_ms)?;
                 }
-            })?;
-            renewal?;
-            let (publisher, friend) = {
-                let book = self.book()?;
-                let book = book.as_ref();
-                (
-                    book.and_then(|book| book.publisher.clone()),
-                    book.and_then(|book| book.friend.clone()),
-                )
-            };
-            if let (Some(publisher), Some(friend)) = (publisher, friend) {
+                let (publisher, friend) = {
+                    let book = self.book()?;
+                    let book = book.as_ref();
+                    (
+                        book.and_then(|book| book.publisher.clone()),
+                        book.and_then(|book| book.friend.clone()),
+                    )
+                };
+                let (Some(publisher), Some(friend)) = (publisher, friend) else {
+                    continue;
+                };
                 let work_bits = friend_account(&friend).map_or(0, |account| {
                     self.app.friend_request_work_to_publish(account)
                 });
-                let mut failed = false;
-                // The short code first: it is the one Home shows.
-                for form in FriendCodeForm::BOTH {
-                    let published = self
-                        .publish_friend_form(
-                            registry,
-                            form,
-                            &publisher,
-                            &friend,
-                            work_bits,
-                            now_ms,
-                            held_for_ms,
-                            may_skip,
-                        )
-                        .await;
-                    match published {
-                        Ok(published) => report.published += usize::from(published),
-                        Err(error) => {
-                            tracing::warn!(
-                                ?error,
-                                ?form,
-                                "short codes: a friend code republish failed"
-                            );
-                            failed = true;
-                        }
+                last_work_bits = Some(work_bits);
+                let published = self
+                    .publish_friend_form(
+                        registry,
+                        form,
+                        &publisher,
+                        &friend,
+                        work_bits,
+                        now_ms,
+                        held_for_ms,
+                        may_skip,
+                    )
+                    .await;
+                match published {
+                    Ok(published) => report.published += usize::from(published),
+                    Err(error) => {
+                        tracing::warn!(
+                            ?error,
+                            ?form,
+                            "short codes: a friend code republish failed"
+                        );
+                        failed = true;
                     }
                 }
-                if failed {
-                    report.failed += 1;
-                    failed_keys.push(KeptKey::Friend);
-                } else {
-                    self.app
-                        .note_friend_request_work_published(work_bits, now_ms);
-                }
+            }
+            if failed {
+                report.failed += 1;
+                failed_keys.push(KeptKey::Friend);
+            } else if let Some(work_bits) = last_work_bits {
+                self.app
+                    .note_friend_request_work_published(work_bits, now_ms);
             }
         }
         if selected(KeptKey::BotAdd) {
@@ -2374,6 +2380,29 @@ impl<'app> ShortCodes<'app> {
             }
         }
         Ok((report, failed_keys))
+    }
+
+    /// Makes the short friend code anew when too little of it is left as of
+    /// `now_ms`; whether it did. The caller holds the short code's lock.
+    fn renew_due_friend_short(&self, now_ms: u64) -> Result<bool, ShortCodeUseError> {
+        let mut renewed = Ok(false);
+        self.update(|book| {
+            if let (Some(publisher), Some(friend)) = (&book.publisher, &mut book.friend)
+                && friend
+                    .short
+                    .as_ref()
+                    .is_some_and(|short| short.is_due(now_ms))
+            {
+                renewed = friend_subject(friend)
+                    .ok_or(ShortCodeUseError::Storage)
+                    .and_then(|subject| new_friend_short(publisher, subject, now_ms))
+                    .map(|short| {
+                        friend.short = Some(short);
+                        true
+                    });
+            }
+        })?;
+        renewed
     }
 
     /// The kept join-link codes whose link the Space's state shows no
