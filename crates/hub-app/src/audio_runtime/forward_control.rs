@@ -18,6 +18,10 @@ const MAX_PENDING_FORWARD: usize = CONTROL_KINDS
     * (super::voice_engine::MAX_VOICE_PEER_LINKS + super::voice_engine::MAX_VOICE_GATEWAY_LINKS);
 const FORWARD_BURST: u32 = 8;
 const FORWARD_WINDOW: Duration = Duration::from_secs(1);
+/// How many windows of a quiet link keep their budget. A path that stalls holds the peer's
+/// controls back and then delivers them all at once, so what one window was not used for counts
+/// for the next ones, for as long as a connection outlives a silent path (30 s).
+const FORWARD_SAVED_WINDOWS: u32 = 30;
 
 /// Controls (watch, stop, capacity, placement, video and media keys, reports,
 /// soundboard plays) one link may send per window. A 1:1 call where both
@@ -30,10 +34,11 @@ pub(crate) const STREAM_CONTROL_BURST: u32 = 64;
 /// Receiver reports one link may send per window; a peer sends one every 500 ms.
 pub(crate) const RECEIVER_REPORT_BURST: u32 = 8;
 
-/// A per-link budget of `burst` controls per second; a link over it is closed.
+/// A per-link budget of `burst` controls per second, saved up while the link is quiet; a link
+/// over it is closed.
 pub(crate) struct ForwardAdmission {
     starts: Instant,
-    admitted: u32,
+    left: u32,
     burst: u32,
 }
 impl ForwardAdmission {
@@ -43,19 +48,23 @@ impl ForwardAdmission {
     pub(crate) const fn with_burst(starts: Instant, burst: u32) -> Self {
         Self {
             starts,
-            admitted: 0,
+            left: burst,
             burst,
         }
     }
     pub(crate) fn admit(&mut self, now: Instant) -> bool {
-        if now.duration_since(self.starts) >= FORWARD_WINDOW {
-            self.starts = now;
-            self.admitted = 0;
+        let passed = now.duration_since(self.starts).as_secs() / FORWARD_WINDOW.as_secs();
+        if passed > 0 {
+            self.starts += Duration::from_secs(passed * FORWARD_WINDOW.as_secs());
+            let windows = u32::try_from(passed)
+                .unwrap_or(u32::MAX)
+                .min(FORWARD_SAVED_WINDOWS);
+            self.left = (self.left + windows * self.burst).min(FORWARD_SAVED_WINDOWS * self.burst);
         }
-        if self.admitted >= self.burst {
+        if self.left == 0 {
             return false;
         }
-        self.admitted += 1;
+        self.left -= 1;
         true
     }
 }
@@ -223,6 +232,26 @@ mod tests {
         let mut controls = ForwardAdmission::with_burst(at, STREAM_CONTROL_BURST);
         let admitted = (0..100).filter(|_| controls.admit(at)).count();
         assert_eq!(admitted, STREAM_CONTROL_BURST as usize);
+    }
+
+    /// A path that stood still for 20 s hands over every report and control sent meanwhile at once:
+    /// the link stays, and a flood after them still ends it.
+    #[test]
+    fn a_stalled_path_may_deliver_what_it_held_back() {
+        let at = Instant::now();
+        let mut reports = ForwardAdmission::with_burst(at, RECEIVER_REPORT_BURST);
+        assert!(reports.admit(at));
+        let back = at + Duration::from_secs(20);
+        assert!((0..2 * 20).all(|_| reports.admit(back)));
+        let flood = (0..100_000).filter(|_| reports.admit(back)).count();
+        assert!(flood <= (FORWARD_SAVED_WINDOWS * RECEIVER_REPORT_BURST) as usize);
+        // A long quiet link saves no more than that.
+        let late = back + Duration::from_secs(3_600);
+        let flood = (0..100_000).filter(|_| reports.admit(late)).count();
+        assert_eq!(
+            flood,
+            (FORWARD_SAVED_WINDOWS * RECEIVER_REPORT_BURST) as usize
+        );
     }
 
     /// N04's critical reproduction: one authorized peer floods while its reply
