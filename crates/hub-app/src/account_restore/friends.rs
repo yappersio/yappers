@@ -40,6 +40,7 @@
 //! The restoring side ([`RendezvousHandler`]) admits a hint only with its friend's holder proof,
 //! one candidate per friend account and at most [`MAX_RENDEZVOUS_HOLDERS`] of them (a full friend
 //! list), so no outsider takes a read slot and no friend is turned away.
+use super::parked_record::{self, ParkedRecord};
 use super::*;
 use hub_core::time::unix_now_ms_saturating;
 use hub_core::{
@@ -723,7 +724,7 @@ fn due_holders(
 /// RT-2 (way D): when a contact that was sent a grant is no longer an accepted, unblocked
 /// contact of `local` (an unfriend or a block, here or on a sibling), every grant is revoked
 /// at once: the account moves to the next seal generation, which the parked record names as
-/// soon as a device holding the locator key re-parks it ([`FriendRecoveryDiscovery`]), and
+/// soon as a device holding the locator key re-parks it ([`ParkedRecord`]), and
 /// every remaining friend is owed a grant of it. Store work only; no root. A device that sent
 /// no grant reads nothing more. `None` when the contacts cannot be read.
 pub(crate) fn revoke_departed_holders(app: &crate::HubApp, local: AccountId) -> Option<()> {
@@ -842,8 +843,6 @@ pub(crate) const STARTUP_PROBE_DELAY: (Duration, Duration) =
 pub(crate) const LOOKUP_SPACING: Duration = Duration::from_secs(5);
 /// The most held grants a network start looks up.
 pub(crate) const MAX_STARTUP_PROBES: usize = 16;
-/// How often a running device of the owner republishes its parked locator record.
-const PARKED_REPUBLISH_EVERY: Duration = Duration::from_secs(60 * 60);
 /// #59: how often the locators of the friends whose backup this device holds are looked at.
 pub(crate) const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// The random wait before a watch lookup: not tied to any event, so a short one.
@@ -1130,13 +1129,6 @@ impl GrantIssuer {
         let secrets = root.restore_rendezvous().ok()?;
         let now_ms = hub_core::time::unix_now_ms_saturating();
         let (generation, expires_at_ms, holders) = due_holders(app, local, now_ms)?;
-        // The parked record names the generation the friends are moving to, so a restore seals
-        // its locator for them alone; every start republishes it.
-        if app.store().restore_parked_packet().ok().flatten().is_none()
-            && let Ok(packet) = secrets.sign_generation_packet(generation, now_ms)
-        {
-            let _ = app.store().keep_restore_parked_packet(generation, &packet);
-        }
         // RT-12: every grant names the newest backup this device knows of.
         let newest_backup = app
             .store()
@@ -1155,11 +1147,8 @@ impl GrantIssuer {
     /// Whether an accepted, unblocked contact of `local` is still owed its grant under
     /// `locator_key`, read without the root, so a start opens the root only when one is.
     pub(crate) fn due(app: &crate::HubApp, local: AccountId, _locator_key: [u8; 32]) -> bool {
-        due_holders(app, local, hub_core::time::unix_now_ms_saturating()).is_some_and(
-            |(_, _, holders)| {
-                !holders.is_empty() || app.store().restore_parked_packet().ok().flatten().is_none()
-            },
-        )
+        due_holders(app, local, hub_core::time::unix_now_ms_saturating())
+            .is_some_and(|(_, _, holders)| !holders.is_empty())
     }
 
     /// Whether every grant went.
@@ -1186,10 +1175,15 @@ impl GrantIssuer {
         ) else {
             return Vec::new();
         };
+        let Ok(generation) = app.store().restore_seal_generation() else {
+            return Vec::new();
+        };
         let mut queued = Vec::new();
         self.pending.retain(|signed| {
             let peer = signed.grant.holder;
-            if !is_accepted_friend(app, local, peer) {
+            // A grant signed before the account moved on is not sent, nor recorded as sent: its
+            // holder is owed one of the new generation.
+            if signed.grant.generation != generation || !is_accepted_friend(app, local, peer) {
                 return false;
             }
             let Ok(payload) = encode_canonical_body(signed).map(zeroize::Zeroizing::new) else {
@@ -1272,10 +1266,15 @@ impl FriendRecoveryDiscovery {
         let data_dir = app.store().data_dir().to_path_buf();
         let registry = locator_registry(app, &endpoint, mode);
         let token = cancel.clone();
+        let here = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
+        let parks = registry.is_some() && parking.is_some();
         let task = tokio::spawn(async move {
             let pass = |app: &crate::HubApp, grants: &mut Option<GrantIssuer>| {
                 prune_held_grants(app, local);
                 revoke_departed_holders(app, local);
+                if parks {
+                    parked_record::note_grant_holders(app, local);
+                }
                 if let Some(issuer) = grants.as_mut() {
                     let queued = issuer.hand_out(app, &device, local, unix_now_ms_saturating());
                     if !queued.is_empty() {
@@ -1291,57 +1290,13 @@ impl FriendRecoveryDiscovery {
             }
             // The owner keeps its parked record on the relays while a device of it runs. RT-2
             // (way D): a device holding the locator key parks a generation a revocation moved
-            // to at once, without the root, and publishes it then.
-            let mut parked_at: Option<tokio::time::Instant> = None;
-            let mut republish_parked = |app: &crate::HubApp| {
-                // Cross-machine rank 20/38: while this device's restore backup search is
-                // open, its locator is the record under the key; a parked record would end it
-                // for every friend ("no restore running") and raise its seal past the grants
-                // they hold.
-                if app
-                    .store()
-                    .local_identity()
-                    .ok()
-                    .flatten()
-                    .is_some_and(|identity| {
-                        identity.account_id() == local && app.restore_backup_search_open(identity)
-                    })
-                {
-                    return;
-                }
-                if let Some(secrets) = parking.as_ref()
-                    && matches!(app.store().restore_parked_packet(), Ok(None))
-                    && let Ok(generation) = app.store().restore_seal_generation()
-                    && generation > 0
-                    && let Ok(packet) =
-                        secrets.sign_generation_packet(generation, unix_now_ms_saturating())
-                    && app
-                        .store()
-                        .keep_restore_parked_packet(generation, &packet)
-                        .unwrap_or(false)
-                {
-                    parked_at = None;
-                }
-                let (Some(registry), Ok(Some(packet))) =
-                    (registry.clone(), app.store().restore_parked_packet())
-                else {
-                    return;
-                };
-                if parked_at.is_some_and(|at| at.elapsed() < PARKED_REPUBLISH_EVERY) {
-                    return;
-                }
-                parked_at = Some(tokio::time::Instant::now());
-                tokio::spawn(async move {
-                    if let Err(error) = registry.publish_packet(&packet).await {
-                        tracing::debug!(
-                            ?error,
-                            "restore: the parked locator record did not go out"
-                        );
-                    }
-                });
-            };
-            if let Some(app) = weak.upgrade() {
-                republish_parked(&app);
+            // to at once, without the root.
+            let mut parked = registry
+                .clone()
+                .zip(parking)
+                .map(|(registry, secrets)| ParkedRecord::new(registry, secrets, local, here));
+            if let (Some(parked), Some(app)) = (parked.as_mut(), weak.upgrade()) {
+                parked.tend(&app);
             }
             let mut schedule = ProbeSchedule::load(&data_dir, unix_now_ms_saturating());
             let mut queued = BTreeMap::<AccountId, (RestoreRendezvousGrant, ProbeCause)>::new();
@@ -1442,9 +1397,22 @@ impl FriendRecoveryDiscovery {
                             }
                         }
                     }
+                    () = async {
+                        match parked.as_mut() {
+                            Some(parked) => parked.answered().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        // The generation may have moved on while the record was looked at.
+                        if let (Some(parked), Some(app)) = (parked.as_mut(), weak.upgrade()) {
+                            parked.tend(&app);
+                        }
+                    }
                     _ = watch.tick(), if registry.is_some() => {
                         let Some(app) = weak.upgrade() else { break };
-                        republish_parked(&app);
+                        if let Some(parked) = parked.as_mut() {
+                            parked.tend(&app);
+                        }
                         for peer in held_backup_owners(&app, local) {
                             if queued.len() < MAX_QUEUED_PROBES
                                 && !queued.contains_key(&peer)
@@ -1465,7 +1433,9 @@ impl FriendRecoveryDiscovery {
                                 break;
                             };
                             pass(&app, &mut grants);
-                            republish_parked(&app);
+                            if let Some(parked) = parked.as_mut() {
+                                parked.tend(&app);
+                            }
                         }
                         Err(broadcast::error::RecvError::Closed) => break,
                     },

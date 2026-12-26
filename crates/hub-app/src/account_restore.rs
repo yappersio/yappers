@@ -11,6 +11,7 @@ pub(crate) mod backup_search;
 pub(crate) mod friends;
 pub(crate) mod history_asks;
 mod mailbox;
+mod parked_record;
 pub(crate) mod relink;
 mod root_reconcile;
 mod runtime;
