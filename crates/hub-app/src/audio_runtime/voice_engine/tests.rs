@@ -290,7 +290,7 @@ fn link_removed_mid_session_stops_its_receiver_and_sending_without_disturbing_th
         // NetEq plays a frame the tick it arrives.
         assert!(mix.is_some(), "playback at tick {tick}");
         for (link, frame) in engine
-            .encode_capture(&speech, timestamp(tick), false)
+            .encode_capture(&speech, None, timestamp(tick), false)
             .unwrap()
         {
             sent.entry(link).or_default().push(frame);
@@ -334,7 +334,7 @@ fn mute_sends_nothing_and_keeps_playing_then_marks_the_pause() {
         // NetEq plays a frame the tick it arrives.
         assert!(mix.is_some(), "playback at tick {tick}");
         let outgoing = engine
-            .encode_capture(&speech, timestamp(tick), false)
+            .encode_capture(&speech, None, timestamp(tick), false)
             .unwrap();
         assert_eq!(outgoing.is_empty(), muted, "sending at tick {tick}");
         sent.extend(outgoing.into_iter().map(|(_, frame)| frame));
@@ -367,7 +367,7 @@ fn deafen_plays_nothing_while_receivers_drain_and_sending_follows_mute() {
         let mix = engine.playout(None, &[]).unwrap();
         assert_eq!(mix.is_some(), !deafened, "playback at tick {tick}");
         let outgoing = engine
-            .encode_capture(&speech, timestamp(tick), false)
+            .encode_capture(&speech, None, timestamp(tick), false)
             .unwrap();
         assert_eq!(outgoing.len(), 1, "sending continues while deafened");
     }
@@ -380,7 +380,7 @@ fn deafen_plays_nothing_while_receivers_drain_and_sending_follows_mute() {
     assert!(engine.playout(None, &[]).unwrap().is_none());
     assert!(
         engine
-            .encode_capture(&speech, timestamp(30), false)
+            .encode_capture(&speech, None, timestamp(30), false)
             .unwrap()
             .is_empty()
     );
@@ -464,7 +464,7 @@ fn actual_capture_speech_is_independent_of_silence_packet_emission() {
     let silence = [0; FRAME_SAMPLES_PER_CHANNEL];
     for tick in 0..64 {
         engine
-            .encode_capture(&silence, timestamp(tick), false)
+            .encode_capture(&silence, None, timestamp(tick), false)
             .unwrap();
         assert!(
             !engine.last_capture_speech(),
@@ -472,7 +472,7 @@ fn actual_capture_speech_is_independent_of_silence_packet_emission() {
         );
     }
     engine
-        .encode_capture(&tone(440), timestamp(64), false)
+        .encode_capture(&tone(440), None, timestamp(64), false)
         .unwrap();
     assert!(
         engine.last_capture_speech(),
@@ -480,7 +480,7 @@ fn actual_capture_speech_is_independent_of_silence_packet_emission() {
     );
     engine.set_muted(true);
     engine
-        .encode_capture(&tone(440), timestamp(65), false)
+        .encode_capture(&tone(440), None, timestamp(65), false)
         .unwrap();
     assert!(
         !engine.last_capture_speech(),
@@ -495,32 +495,32 @@ fn actual_capture_speech_is_independent_of_silence_packet_emission() {
 fn only_a_packet_continuing_the_one_before_is_voiced() {
     let mut engine = engine();
     engine
-        .encode_capture(&tone(440), timestamp(0), false)
+        .encode_capture(&tone(440), None, timestamp(0), false)
         .unwrap();
     assert!(
         !engine.last_frame_voiced(),
         "a first packet may be a lone comfort noise refresh"
     );
     engine
-        .encode_capture(&tone(440), timestamp(1), false)
+        .encode_capture(&tone(440), None, timestamp(1), false)
         .unwrap();
     assert!(engine.last_frame_voiced(), "speech goes on, with no link");
 
     engine.set_muted(true);
     engine
-        .encode_capture(&tone(440), timestamp(2), false)
+        .encode_capture(&tone(440), None, timestamp(2), false)
         .unwrap();
     assert!(!engine.last_frame_voiced(), "a muted frame is never voiced");
     engine.set_muted(false);
     engine
-        .encode_capture(&tone(440), timestamp(3), false)
+        .encode_capture(&tone(440), None, timestamp(3), false)
         .unwrap();
     assert!(
         !engine.last_frame_voiced(),
         "speech after a pause starts anew"
     );
     engine
-        .encode_capture(&tone(440), timestamp(4), false)
+        .encode_capture(&tone(440), None, timestamp(4), false)
         .unwrap();
     assert!(engine.last_frame_voiced());
 }
@@ -531,7 +531,7 @@ fn one_encode_is_sealed_once_for_each_of_74_links() {
     let mut engine = engine_with(&links, plain_processing());
 
     let outgoing = engine
-        .encode_capture(&tone(440), timestamp(0), false)
+        .encode_capture(&tone(440), None, timestamp(0), false)
         .unwrap();
     assert_eq!(outgoing.len(), 74);
     let payload = &outgoing[0].1.payload;
@@ -693,7 +693,7 @@ fn the_capture_reading_follows_the_frames_the_chain_processed() {
     assert_eq!(engine.last_capture(), None, "nothing processed yet");
 
     engine
-        .encode_capture(&tone(440), timestamp(0), false)
+        .encode_capture(&tone(440), None, timestamp(0), false)
         .unwrap();
     let reading = engine.last_capture().expect("the frame was processed");
     assert!(reading.open);
@@ -701,7 +701,7 @@ fn the_capture_reading_follows_the_frames_the_chain_processed() {
 
     engine.set_muted(true);
     engine
-        .encode_capture(&tone(440), timestamp(1), false)
+        .encode_capture(&tone(440), None, timestamp(1), false)
         .unwrap();
     assert_eq!(
         engine.last_capture(),
@@ -721,7 +721,7 @@ fn a_retune_reaches_the_capture_chain_once_and_holds_back_what_is_too_quiet() {
     engine.set_tuning(tuning).unwrap();
     for tick in 0..5_u64 {
         engine
-            .encode_capture(&tone(440), timestamp(tick), false)
+            .encode_capture(&tone(440), None, timestamp(tick), false)
             .unwrap();
     }
     let reading = engine.last_capture().unwrap();
@@ -738,7 +738,7 @@ fn a_retune_reaches_the_capture_chain_once_and_holds_back_what_is_too_quiet() {
         })
         .unwrap();
     engine
-        .encode_capture(&tone(440), timestamp(5), false)
+        .encode_capture(&tone(440), None, timestamp(5), false)
         .unwrap();
     assert!(engine.last_capture().unwrap().open);
 }
@@ -760,7 +760,7 @@ fn fan_out_to_74_links_fits_the_frame_budget() {
     for tick in 0..u64::from(FRAMES) {
         let started = std::time::Instant::now();
         let outgoing = engine
-            .encode_capture(&speech, timestamp(tick), false)
+            .encode_capture(&speech, None, timestamp(tick), false)
             .unwrap();
         for (link, frame) in &outgoing {
             let sealed = links.get_mut(link).unwrap();
@@ -992,19 +992,19 @@ fn a_forwarded_speaker_plays_from_its_forwarder_and_leaves_when_idle() {
 fn the_last_encoded_frame_is_kept_for_signing_and_cleared_when_none_was() {
     let mut engine = engine();
     engine
-        .encode_capture(&tone(440), timestamp(0), false)
+        .encode_capture(&tone(440), None, timestamp(0), false)
         .unwrap();
     let first = engine.last_encoded().cloned().expect("a tone encodes");
     assert_eq!(first.sequence, 1);
     assert!(!first.voiced);
     assert!(first.level < 20, "a loud tone: {}", first.level);
     engine
-        .encode_capture(&tone(440), timestamp(1), false)
+        .encode_capture(&tone(440), None, timestamp(1), false)
         .unwrap();
     assert!(engine.last_encoded().is_some_and(|own| own.voiced));
     engine.set_muted(true);
     engine
-        .encode_capture(&tone(440), timestamp(2), false)
+        .encode_capture(&tone(440), None, timestamp(2), false)
         .unwrap();
     assert_eq!(engine.last_encoded(), None);
 }
@@ -1097,4 +1097,44 @@ fn a_links_lowest_bitrate_counts_only_while_it_was_up() {
     assert_eq!(engine.link_min_bitrate_bps(first), Some(lowest));
     assert_eq!(engine.link_min_bitrate_bps(second), Some(joined_at));
     assert_eq!(engine.link_min_bitrate_bps(VoiceLinkId::new(3)), None);
+}
+
+/// A capture frame's own reference reaches the echo canceller and only it; a frame without one is
+/// compared with the ticks played, the silent ones included.
+#[test]
+fn the_echo_canceller_hears_the_frames_reference_or_every_tick() {
+    let mut engine =
+        VoiceEngine::new(VoiceProcessingConfig::default(), VoiceBitrate::default()).unwrap();
+    let silence = vec![0; FRAME_SAMPLES_PER_CHANNEL];
+    assert_eq!(
+        engine.take_echo_report(),
+        None,
+        "no capture, nothing to say"
+    );
+    for tick in 0..10 {
+        assert_eq!(engine.playout(None, &[]).unwrap(), None);
+        engine
+            .encode_capture(&silence, None, timestamp(tick), false)
+            .unwrap();
+    }
+    let report = engine.take_echo_report().unwrap();
+    assert_eq!(
+        (report.frames, report.missing_blocks),
+        (10, 0),
+        "{report:?}"
+    );
+    assert_eq!(report.reference_percent, 0);
+
+    let system = EchoReference::new(tone(500), true, 1);
+    for tick in 10..20 {
+        engine
+            .encode_capture(&silence, Some(&system), timestamp(tick), false)
+            .unwrap();
+    }
+    let report = engine.take_echo_report().unwrap();
+    assert_eq!(
+        (report.reference_percent, report.system_percent),
+        (100, 100)
+    );
+    assert_eq!(report.dropped_blocks, 10);
 }

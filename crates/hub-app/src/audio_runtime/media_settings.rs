@@ -15,7 +15,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -40,6 +40,8 @@ struct SettingsInner {
     volumes_changed: Notify,
     meter: CaptureMeter,
     voice_activity: AtomicU64,
+    /// The person lets the echo canceller hear the whole system's sound.
+    system_echo: AtomicBool,
     stop: CancellationToken,
 }
 
@@ -64,6 +66,7 @@ impl VoiceMediaSettings {
                 volumes_changed: Notify::new(),
                 meter: CaptureMeter::new(),
                 voice_activity: AtomicU64::new(0),
+                system_echo: AtomicBool::new(false),
                 stop,
             }),
         }
@@ -85,6 +88,17 @@ impl VoiceMediaSettings {
     #[must_use]
     pub fn tuning(&self) -> VoiceTuning {
         self.inner.tuning.get()
+    }
+
+    /// Whether the echo canceller may take the whole system's sound as its reference where the
+    /// system asks the person for it; whoever opens the devices follows it while they run.
+    pub fn set_system_echo(&self, allowed: bool) {
+        self.inner.system_echo.store(allowed, Ordering::Release);
+    }
+
+    #[must_use]
+    pub fn system_echo(&self) -> bool {
+        self.inner.system_echo.load(Ordering::Acquire)
     }
 
     /// Plays `account_id`'s voice at `volume` on this device, on every link
@@ -254,6 +268,7 @@ mod tests {
         );
         assert_eq!(settings.peer_volume(account(1)), PeerVolume::default());
         assert_eq!(settings.read_meter(), MeterReading::default());
+        assert!(!settings.system_echo(), "the system's sound is asked for");
     }
 
     #[test]
