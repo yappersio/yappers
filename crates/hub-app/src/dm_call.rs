@@ -449,7 +449,7 @@ impl LiveTransport {
         {
             Ok(prepared) => prepared,
             Err(error) => {
-                tracing::debug!(?error, "dm call: a ring was not prepared");
+                tracing::info!(?error, "dm call: a ring was not prepared");
                 return Err(RingDialFailure::Refused);
             }
         };
@@ -471,15 +471,15 @@ impl LiveTransport {
                 Err(RingDialFailure::PeerLacksProtocol)
             }
             Ok(Err(LiveAudioConnectError::Connect(error))) => {
-                tracing::debug!(?error, "dm call: a callee device was not reached");
+                tracing::info!(?error, "dm call: a callee device was not reached");
                 Err(RingDialFailure::Unreachable)
             }
             Ok(Err(LiveAudioConnectError::Handshake(error))) => {
-                tracing::debug!(?error, "dm call: a callee device refused the ring");
+                tracing::info!(?error, "dm call: a callee device refused the ring");
                 Err(RingDialFailure::Refused)
             }
             Err(_) => {
-                tracing::debug!("dm call: a callee device's handshake timed out");
+                tracing::info!("dm call: a callee device's handshake timed out");
                 Err(RingDialFailure::Refused)
             }
         }
